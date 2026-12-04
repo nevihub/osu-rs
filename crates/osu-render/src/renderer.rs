@@ -1,4 +1,4 @@
-use crate::builder::{Batch, FrameBuilder, ShapeInst};
+use crate::builder::{Batch, FrameBuilder, ImageRect, ShapeInst, IMAGE_BASE};
 use crate::config::{FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::layout::Layout;
 use crate::scene::{Scene, SpriteId};
@@ -56,6 +56,16 @@ impl GrowBuf {
     }
 }
 
+/// One texture of pictures added with `Renderer::add_image`, packed in rows (shelves).
+struct ImagePage {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    /// Next free texel of the current row, top of the row, height of the tallest picture in it.
+    x: u32,
+    y: u32,
+    row_h: u32,
+}
+
 enum Target {
     Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window> },
     Offscreen { texture: wgpu::Texture, view: wgpu::TextureView },
@@ -74,6 +84,10 @@ pub struct Renderer {
     adapter_name: String,
     globals_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    image_pages: Vec<ImagePage>,
+    image_scratch: Vec<u8>,
     shape_pipeline: wgpu::RenderPipeline,
     slider_depth_pipeline: wgpu::RenderPipeline,
     slider_color_pipeline: wgpu::RenderPipeline,
@@ -122,6 +136,30 @@ fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, 
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Target::Offscreen { texture, view }
+}
+
+/// Where `w` x `h` texels would go in the page (rows from the top, left to right): the top-left texel, and the
+/// shelf state after placing. Changes nothing.
+fn shelf_find(p: &ImagePage, size: u32, w: u32, h: u32) -> Option<(u32, u32, [u32; 3])> {
+    let (mut x, mut y, mut row_h) = (p.x, p.y, p.row_h);
+    if x + w > size {
+        x = 0;
+        y += row_h;
+        row_h = 0;
+    }
+    if y + h > size {
+        return None;
+    }
+    Some((x, y, [x + w, y, row_h.max(h)]))
+}
+
+/// Reserves the texels `shelf_find` named.
+fn shelf_place(p: &mut ImagePage, size: u32, w: u32, h: u32) -> Option<(u32, u32)> {
+    let (x, y, [nx, ny, nh]) = shelf_find(p, size, w, h)?;
+    p.x = nx;
+    p.y = ny;
+    p.row_h = nh;
+    Some((x, y))
 }
 
 impl Renderer {
@@ -338,7 +376,7 @@ impl Renderer {
         });
 
         let vert_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32];
-        let inst_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2, 8 => Float32x4, 9 => Float32x4];
+        let inst_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4];
         let slider_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SliderVertex>() as u64,
@@ -401,10 +439,15 @@ impl Renderer {
             adapter_name,
             globals_buf,
             bind_group,
+            bgl,
+            sampler,
+            image_pages: Vec::new(),
+            image_scratch: Vec::new(),
             shape_pipeline,
             slider_depth_pipeline,
             slider_color_pipeline,
         };
+        r.builder.page_size = r.device.limits().max_texture_dimension_2d.min(4096) as f32;
         r.write_globals();
         r
     }
@@ -462,7 +505,80 @@ impl Renderer {
 
     /// Size in pixels of an uploaded picture.
     pub fn sprite_size(&self, sprite: SpriteId) -> Option<[u32; 2]> {
-        self.builder.atlas.sprite_size(sprite.index)
+        self.builder.sprite_size(sprite.index)
+    }
+
+    /// Upload a picture (straight-alpha RGBA8, as a skin file decodes) to an image page and return its id for
+    /// `Scene::sprite`. The picture keeps its colours. A replicated border pixel is stored around it, so linear
+    /// filtering at its edge never reads a neighbour. Returns `None` for an empty picture, a wrong buffer size or
+    /// a picture larger than a page (4096 x 4096, less where the GPU allows less).
+    pub fn add_image(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<SpriteId> {
+        if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+            return None;
+        }
+        let page_size = self.builder.page_size as u32;
+        let (pw, ph) = (width + 2, height + 2);
+        if pw > page_size || ph > page_size {
+            return None;
+        }
+        let slot = self.image_pages.iter_mut().position(|p| shelf_find(p, page_size, pw, ph).is_some());
+        let index = match slot {
+            Some(i) => i,
+            None => {
+                self.new_image_page(page_size);
+                self.image_pages.len() - 1
+            }
+        };
+        let (x, y) = shelf_place(&mut self.image_pages[index], page_size, pw, ph)?;
+        // The picture with its border: edge pixels repeated once on every side.
+        let (w, h) = (width as usize, height as usize);
+        let buf = &mut self.image_scratch;
+        buf.clear();
+        buf.reserve(pw as usize * ph as usize * 4);
+        for row in 0..ph as usize {
+            let sy = row.saturating_sub(1).min(h - 1);
+            let line = &rgba[sy * w * 4..(sy + 1) * w * 4];
+            buf.extend_from_slice(&line[..4]);
+            buf.extend_from_slice(line);
+            buf.extend_from_slice(&line[(w - 1) * 4..]);
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.image_pages[index].texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            buf,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: Some(ph) },
+            wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+        );
+        self.builder.images.push(ImageRect { page: index as u32 + 1, x: x + 1, y: y + 1, w: width, h: height });
+        Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
+    }
+
+    fn new_image_page(&mut self, size: u32) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("osu-render image page"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("osu-render image page bind group"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        self.image_pages.push(ImagePage { texture, bind_group, x: 0, y: 0, row_h: 0 });
     }
 
     pub fn playfield_to_screen(&self, p: [f32; 2]) -> [f32; 2] {
@@ -577,11 +693,17 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
+            let mut page = 0u32;
             // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound
             let mut bound = 0;
             for b in &self.builder.batches {
                 match *b {
-                    Batch::Shapes { first, count } => {
+                    Batch::Shapes { first, count, page: want } => {
+                        if want != page {
+                            let bg = if want == 0 { &self.bind_group } else { &self.image_pages[want as usize - 1].bind_group };
+                            pass.set_bind_group(0, bg, &[]);
+                            page = want;
+                        }
                         if bound != 1 {
                             pass.set_pipeline(&self.shape_pipeline);
                             pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));

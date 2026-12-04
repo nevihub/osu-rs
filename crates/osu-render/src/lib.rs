@@ -12,6 +12,7 @@
 
 mod builder;
 mod config;
+mod font;
 mod layout;
 mod renderer;
 mod scene;
@@ -19,6 +20,7 @@ mod slider;
 mod text;
 
 pub use config::{FrameStats, PresentPreference, RenderConfig, RenderError};
+pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
 pub use renderer::Renderer;
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};

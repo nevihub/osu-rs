@@ -1521,6 +1521,7 @@ dependencies = [
  "osu-judge",
  "osu-library",
  "osu-render",
+ "osu-skin",
  "pollster",
  "serde_json",
  "winit",

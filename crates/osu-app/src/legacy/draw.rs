@@ -1,0 +1,519 @@
+//! Drawing the hit objects, judgements and cursor with the legacy skin's pictures.
+//!
+//! Every function names the lazer piece it follows. Times are map ms, positions playfield units
+//! (the spinner and the cursor have their own space, see their functions).
+
+use super::{CircleSet, Img, JudgeSet, Legacy};
+use crate::anim::{out_quad, progress, Approach, FollowEvent};
+use osu_render::{Blend, Color, Scene, SliderId};
+
+/// lazer: LegacyMainCirclePiece `legacy_fade_duration`.
+const HIT_FADE: f64 = 240.0;
+
+/// The look of one circle piece for one frame.
+#[derive(Clone, Copy)]
+pub struct PieceArgs {
+    pub center: [f32; 2],
+    /// `HitObject.Scale`.
+    pub scale: f32,
+    pub accent: Color,
+    /// lazer: DrawableOsuHitObject.applyDim, a colour factor.
+    pub dim: f32,
+    /// Fade-in (or miss fade) alpha before the hit.
+    pub alpha: f32,
+    /// A further alpha factor for the whole piece (the slider's fade-out, a repeat's fade-out).
+    pub fade: f32,
+    /// Milliseconds since the hit, once hit.
+    pub since_hit: Option<f64>,
+    /// The combo number, `None` for pieces without one.
+    pub number: Option<u32>,
+}
+
+/// Decimal digits of `n` in `buf`.
+fn digits(n: u32, buf: &mut [u8; 12]) -> &str {
+    let mut i = buf.len();
+    let mut n = n;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
+}
+
+fn grey(dim: f32, alpha: f32) -> Color {
+    [dim, dim, dim, alpha]
+}
+
+impl Legacy {
+    /// lazer: LegacyMainCirclePiece, the circle picture. After the hit it fades out over 240 ms (linear) while
+    /// growing to 1.4 (Out), as `updateStateTransforms` does.
+    pub fn circle_back(&self, scene: &mut Scene, set: &CircleSet, p: &PieceArgs) {
+        let (alpha, k) = hit_look(p);
+        let col = [p.accent[0] * p.dim, p.accent[1] * p.dim, p.accent[2] * p.dim, alpha * p.fade];
+        set.circle.draw_k(scene, p.center, p.scale * k, 0.0, col, Blend::Alpha);
+    }
+
+    /// The overlay layer of the piece: the overlay and the number, in the order `HitCircleOverlayAboveNumber`
+    /// says (overlay on top by default).
+    pub fn circle_front(&self, scene: &mut Scene, set: &CircleSet, p: &PieceArgs) {
+        let (alpha, k) = hit_look(p);
+        let over = |scene: &mut Scene| {
+            if let Some(o) = &set.overlay {
+                o.draw_k(scene, p.center, p.scale * k, 0.0, grey(p.dim, alpha * p.fade), Blend::Alpha);
+            }
+        };
+        if !set.overlay_above_number {
+            over(scene);
+        }
+        if let (Some(n), Some(font)) = (p.number, &self.number) {
+            // lazer: LegacyMainCirclePiece.updateStateTransforms: skins newer than 1.0 only fade the number out
+            // (in 240 / 4 ms); older ones scale and fade it with the circle.
+            let (na, nk) = match p.since_hit {
+                Some(e) if self.version > 1.0 => (1.0 - progress(e, 0.0, HIT_FADE / 4.0) as f32, 1.0),
+                _ => (alpha, k),
+            };
+            let mut buf = [0u8; 12];
+            // lazer: OsuLegacySkinTransformer HitCircleText: a blanket 0.8 scale.
+            scene.sprite_text(font, p.center, [0.5, 0.5], p.scale * nk * 0.8, grey(p.dim, na * p.fade), Blend::Alpha, digits(n, &mut buf));
+        }
+        if set.overlay_above_number {
+            over(scene);
+        }
+    }
+
+    /// A whole circle piece: circle, then overlay layer.
+    pub fn circle(&self, scene: &mut Scene, set: &CircleSet, p: &PieceArgs) {
+        self.circle_back(scene, set, p);
+        self.circle_front(scene, set, p);
+    }
+
+    /// lazer: LegacyApproachCircle: the picture tinted by the combo colour, `ap.scale` times its size.
+    pub fn approach_circle(&self, scene: &mut Scene, center: [f32; 2], scale: f32, accent: Color, ap: Approach) {
+        if let Some(img) = &self.approach {
+            img.draw_k(scene, center, scale * ap.scale, 0.0, [accent[0], accent[1], accent[2], ap.alpha], Blend::Alpha);
+        }
+    }
+
+    /// lazer: LegacySliderBody + LegacyDrawableSliderPath.ColourAt. An empty `points` reuses the mesh of `id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_body(&self, scene: &mut Scene, id: SliderId, points: &[[f32; 2]], scale: f32, accent: Color, dim: f32, alpha: f32, range: (f32, f32)) {
+        // lazer: GetBodyAccentColour: the track override or the combo colour at opacity 0.7.
+        let track = self.slider_track.unwrap_or(accent);
+        let c = |v: Color| [v[0] * dim, v[1] * dim, v[2] * dim, v[3]];
+        // lazer: ColourAt: outer = AccentColour.Darken(0.1), inner = lighten(AccentColour, 0.5).
+        let outer = c([track[0] / 1.1, track[1] / 1.1, track[2] / 1.1, 0.7]);
+        let inner = c([lighten(track[0], 0.5), lighten(track[1], 0.5), lighten(track[2], 0.5), 0.7]);
+        let border = c(self.slider_border);
+        // lazer: LegacySliderBody shadow_portion = 1 - LEGACY_CIRCLE_RADIUS / OBJECT_RADIUS, border_portion 0.1875,
+        // the shadow colour is black at opacity 0.25. The path radius is OBJECT_RADIUS * scale.
+        let shadow_portion = 1.0 - elements_circle_radius() / 64.0;
+        scene.slider_body_gradient(id, points, 64.0 * scale, border, outer, inner, shadow_portion, 0.25, 0.1875, alpha, range.0, range.1);
+    }
+
+    /// lazer: DrawableSliderTick with the legacy `sliderscorepoint`: the picture at the tick's place, `k` times its size.
+    pub fn score_point(&self, scene: &mut Scene, center: [f32; 2], scale: f32, k: f32, alpha: f32) {
+        if let Some(img) = &self.score_point {
+            img.draw_k(scene, center, scale * k, 0.0, [1.0, 1.0, 1.0, alpha], Blend::Alpha);
+        }
+    }
+
+    /// lazer: LegacyReverseArrow. `appear` is the repeat's animation start; `hit` the hit time once hit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reverse_arrow(&self, scene: &mut Scene, center: [f32; 2], scale: f32, angle: f32, t: f64, appear: f64, hit: Option<f64>, span_duration: f64, accent: Color, dim: f32, alpha: f32) {
+        let Some(a) = &self.arrow else { return };
+        let (k, rot) = match hit {
+            Some(h) => (1.0 + 0.4 * out_quad(progress(t, h, span_duration.min(300.0))) as f32, 0.0),
+            None => {
+                let loop_t = (t - appear).rem_euclid(300.0);
+                if a.rotates {
+                    let f = (loop_t / 300.0) as f32;
+                    (1.3 + (1.0 - 1.3) * f, (5.625 + (-5.625 - 5.625) * f).to_radians())
+                } else {
+                    (1.3 + (1.0 - 1.3) * out_quad(loop_t / 300.0) as f32, 0.0)
+                }
+            }
+        };
+        // lazer: arrow.Colour = black on light combo colours when the picture is the classic skin's.
+        let light = accent[0] + accent[1] + accent[2] > 600.0 / 255.0;
+        let tint = if a.black_on_light && light { 0.0 } else { 1.0 };
+        a.img.draw_k(scene, center, scale * k, angle + rot, [tint * dim, tint * dim, tint * dim, alpha], Blend::Alpha);
+    }
+
+    /// lazer: LegacySliderBall (ball frames, `sliderb-nd`, `sliderb-spec`) and LegacyFollowCircle.
+    /// `angle` is the direction of travel; `e` the time since the slider started; `follow` the follow circle's
+    /// `(scale, alpha)` (relative to the ball) when it is visible.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ball(&self, scene: &mut Scene, center: [f32; 2], scale: f32, angle: f32, e: f64, velocity: f64, accent: Color, follow: Option<(f32, f32)>, alpha: f32) {
+        if let (Some(fc), Some((fs, fa))) = (&self.follow_circle, follow) {
+            // lazer: LegacyFollowCircle: the content is drawn at half its size ("2x the hitcircle resolution").
+            fc.at(e).draw_k(scene, center, scale * 0.5 * fs, 0.0, [1.0, 1.0, 1.0, fa * alpha], Blend::Alpha);
+        }
+        let Some(b) = &self.ball else { return };
+        if let Some(nd) = &b.nd {
+            // lazer: layerNd is un-rotated and tinted (5, 5, 5).
+            nd.draw_k(scene, center, scale, 0.0, [5.0 / 255.0, 5.0 / 255.0, 5.0 / 255.0, alpha], Blend::Alpha);
+        }
+        let delay = osu_skin::SkinStack::slider_ball_frame_delay_ms(velocity);
+        let n = b.frames.len();
+        if n > 0 {
+            let i = if n == 1 { 0 } else { ((e.max(0.0) / delay) as usize) % n };
+            // lazer: AllowSliderBallTint: the combo colour replaces the skin's `SliderBall` colour.
+            let col = if b.allow_tint { accent } else { b.colour };
+            b.frames[i].draw_k(scene, center, scale, angle, [col[0], col[1], col[2], alpha], Blend::Alpha);
+        }
+        if let Some(sp) = &b.spec {
+            sp.draw_k(scene, center, scale, 0.0, [1.0, 1.0, 1.0, alpha], Blend::Additive);
+        }
+    }
+
+    /// lazer: FollowPointConnection with the legacy `followpoint` animation. `e` is the time since the point
+    /// appeared (the animation's own clock).
+    pub fn follow_point(&self, scene: &mut Scene, center: [f32; 2], angle: f32, scale: f32, alpha: f32, e: f64) {
+        if let Some(a) = &self.follow_point {
+            a.at(e).draw_k(scene, center, scale, angle, [1.0, 1.0, 1.0, alpha], Blend::Alpha);
+        }
+    }
+
+    /// lazer: LegacyJudgementPieceOld, for a skin whose judgement pictures have no particle image. `e` is the
+    /// time since the result, `seed` varies the random rotation of a miss (lazer rolls `RNG`).
+    /// `miss` is a miss of a circle or head (not of a tick or tail part).
+    #[allow(clippy::too_many_arguments)]
+    pub fn judgement(&self, scene: &mut Scene, set: &JudgeSet, pos: [f32; 2], scale: f32, miss: bool, tick_miss: bool, e: f64, seed: u32) {
+        if !(0.0..=1100.0).contains(&e) {
+            return;
+        }
+        let img = set.frames.at(e);
+        let fade_in = 120.0;
+        let multi = set.frames.frames.len() > 1;
+        let mut alpha = progress(e, 0.0, fade_in);
+        let (mut k, mut rot, mut dy) = (1.0f64, 0.0f64, 0.0f64);
+        if tick_miss {
+            // lazer: isMissedTick: ScaleTo(1.2), ScaleTo(1, 100, In); the fade-out starts after 250 ms.
+            k = 1.2 + (1.0 - 1.2) * progress(e, 0.0, 100.0).powi(2);
+            alpha *= 1.0 - progress(e, 250.0, 600.0);
+        } else {
+            alpha *= 1.0 - progress(e, 500.0, 600.0);
+            if !multi {
+                if miss {
+                    k = 1.6 + (1.0 - 1.6) * progress(e, 0.0, 100.0).powi(2);
+                    if self.version > 1.0 {
+                        // MoveTo(0, -5), then MoveToOffset(0, 80) over 1100 ms (In).
+                        dy = -5.0 + 80.0 * progress(e, 0.0, 1100.0).powi(2);
+                    }
+                    let r = f64::from(hash_range(seed)) * 8.6;
+                    rot = if e < fade_in { r * progress(e, 0.0, fade_in) } else { r + r * progress(e, fade_in, 1100.0 - fade_in).powi(2) };
+                } else {
+                    // 0.6 -> 1.1 (96 ms), hold 24, -> 0.9 (24), -> 0.95 -> 1 (24).
+                    k = if e < 96.0 {
+                        0.6 + 0.5 * progress(e, 0.0, 96.0)
+                    } else if e < 120.0 {
+                        1.1
+                    } else if e < 144.0 {
+                        1.1 + (0.9 - 1.1) * progress(e, 120.0, 24.0)
+                    } else {
+                        0.95 + 0.05 * progress(e, 144.0, 24.0)
+                    };
+                }
+            }
+        }
+        let c = [pos[0], pos[1] + (dy * f64::from(scale)) as f32];
+        img.draw_k(scene, c, scale * k as f32, rot.to_radians() as f32, [1.0, 1.0, 1.0, alpha as f32], Blend::Alpha);
+    }
+
+    /// Whether any of the miss pictures is a deliberate nothing (an empty set draws nothing).
+    pub fn judgement_set(&self, kind: crate::skin::Judgement) -> Option<&JudgeSet> {
+        match kind {
+            crate::skin::Judgement::Miss => self.miss.as_ref(),
+            crate::skin::Judgement::Meh => self.meh.as_ref(),
+            crate::skin::Judgement::Ok => self.ok.as_ref(),
+            crate::skin::Judgement::Great => self.great.as_ref(),
+        }
+    }
+}
+
+/// `(alpha, scale)` of a circle piece's layers at the hit animation `since_hit`.
+fn hit_look(p: &PieceArgs) -> (f32, f32) {
+    match p.since_hit {
+        None => (p.alpha, 1.0),
+        Some(e) => (1.0 - progress(e, 0.0, HIT_FADE) as f32, 1.0 + 0.4 * out_quad(progress(e, 0.0, HIT_FADE)) as f32),
+    }
+}
+
+/// lazer: LegacySliderBody.lighten.
+fn lighten(c: f32, amount: f32) -> f32 {
+    let a = amount * 0.5;
+    (c * (1.0 + 0.5 * a) + a).min(1.0)
+}
+
+fn elements_circle_radius() -> f32 {
+    osu_skin::elements::LEGACY_CIRCLE_RADIUS
+}
+
+/// Deterministic number in -1..1 from a seed (lazer rolls `RNG.NextSingle(-8.6, 8.6)`; the picture must not change
+/// between runs).
+fn hash_range(seed: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 32767.5 - 1.0
+}
+
+/// The follow circle of a slider as lazer's `LegacyFollowCircle` animates it: `(scale, alpha)` at `t` after
+/// `events`, or `None` while it is invisible. `end` is the slider's end time.
+///
+/// lazer: FollowCircle (tracking changes), LegacyFollowCircle.OnSliderPress (`ScaleTo(1).ScaleTo(2, min(180,
+/// remaining), Out)`, `FadeTo(0).FadeTo(1, min(60, remaining))`), OnSliderEnd (`ScaleTo(1.6, 200, Out)`,
+/// `FadeOut(200, In)`), OnSliderTick (`ScaleTo(2.2).ScaleTo(2, 200)` while the scale is at least 2), OnSliderBreak
+/// (`ScaleTo(4, 100)`, `FadeTo(0, 100)`). A new transform on a property starts from the value it has at that moment.
+pub fn follow_state(events: impl Iterator<Item = FollowEvent>, t: f64, end: f64) -> Option<(f32, f32)> {
+    #[derive(Clone, Copy)]
+    struct Seg {
+        t0: f64,
+        from: f64,
+        to: f64,
+        dur: f64,
+        /// 0 linear, 1 out (quad), 2 in (quad)
+        ease: u8,
+    }
+    impl Seg {
+        fn rest(v: f64) -> Self {
+            Seg { t0: f64::NEG_INFINITY, from: v, to: v, dur: 1.0, ease: 0 }
+        }
+        fn value(&self, t: f64) -> f64 {
+            if t <= self.t0 {
+                return self.from;
+            }
+            let k = progress(t, self.t0, self.dur);
+            let k = match self.ease {
+                1 => out_quad(k),
+                2 => k * k,
+                _ => k,
+            };
+            self.from + (self.to - self.from) * k
+        }
+    }
+    let mut scale = Seg::rest(1.0);
+    let mut alpha = Seg::rest(0.0);
+    for ev in events {
+        let et = ev.time();
+        if et > t {
+            break;
+        }
+        let (s_now, a_now) = (scale.value(et), alpha.value(et));
+        match ev {
+            FollowEvent::Press(_) => {
+                let remaining = (end - et).max(0.0);
+                scale = Seg { t0: et, from: 1.0, to: 2.0, dur: remaining.min(180.0), ease: 1 };
+                alpha = Seg { t0: et, from: 0.0, to: 1.0, dur: remaining.min(60.0), ease: 0 };
+            }
+            FollowEvent::Release(_) | FollowEvent::EndMissed(_) => {}
+            FollowEvent::Tick(_) => {
+                if s_now >= 2.0 {
+                    scale = Seg { t0: et, from: 2.2, to: 2.0, dur: 200.0, ease: 0 };
+                }
+            }
+            FollowEvent::End(_) => {
+                scale = Seg { t0: et, from: s_now, to: 1.6, dur: 200.0, ease: 1 };
+                alpha = Seg { t0: et, from: a_now, to: 0.0, dur: 200.0, ease: 2 };
+            }
+            FollowEvent::Break(_) => {
+                scale = Seg { t0: et, from: s_now, to: 4.0, dur: 100.0, ease: 0 };
+                alpha = Seg { t0: et, from: a_now, to: 0.0, dur: 100.0, ease: 0 };
+            }
+        }
+    }
+    let a = alpha.value(t);
+    (a > 0.002).then(|| (scale.value(t) as f32, a as f32))
+}
+
+/// The spinner of the legacy skin, old style (`LegacyOldStyleSpinner` and `LegacySpinner`).
+pub struct SpinnerArgs {
+    pub t: f64,
+    pub start: f64,
+    pub end: f64,
+    pub fade_in: f64,
+    pub rotation: f32,
+    pub progress: f32,
+    /// A deterministic number for the metre blink.
+    pub seed: u32,
+    pub index: usize,
+}
+
+impl Legacy {
+    /// lazer: LegacySpinner (positions in stable's 640 x 480 window space, shifted into the playfield) and
+    /// LegacyOldStyleSpinner. The new style stops the program at load time.
+    pub fn spinner(&self, scene: &mut Scene, a: &SpinnerArgs) {
+        let Some(s) = &self.spinner else { return };
+        let fade = progress(a.t, a.start - a.fade_in, a.fade_in) * (1.0 - progress(a.t, a.end, 240.0));
+        if fade <= 0.0 {
+            return;
+        }
+        let fade = fade as f32;
+        // lazer: LegacySpinner.Size 640 x 480 at Position (0, -8) from the playfield centre (256, 192).
+        let at = |bx: f32, by: f32| [bx - 64.0, by - 56.0];
+        const SCALE: f32 = osu_skin::elements::SPINNER_SPRITE_SCALE;
+        const Y_CENTRE: f32 = 45.0 - 16.0 + 219.0;
+        const TOP: f32 = 45.0 - 16.0;
+        let white = [1.0, 1.0, 1.0, fade];
+        if let Some(bg) = &s.background {
+            let c = s.background_colour;
+            bg.draw_k(scene, at(320.0, Y_CENTRE), SCALE, 0.0, [c[0], c[1], c[2], fade], Blend::Alpha);
+        }
+        if let Some(d) = &s.circle {
+            d.draw_k(scene, at(320.0, Y_CENTRE), SCALE, a.rotation, white, Blend::Alpha);
+        }
+        if let Some(m) = &s.metre
+            && let Some(id) = m.id
+        {
+            // lazer: the metre shows `barCount / 10` of its final height from the bottom, one bar more at random
+            // (`spinnerBlink`), masked by its container.
+            let final_h = 692.0 * SCALE;
+            let mut p = a.progress * 100.0;
+            if s.blink {
+                p = p.min(99.0);
+            }
+            let mut bars = (p as i32) / 10;
+            if s.blink && hash01(a.seed) < ((p as i32 % 10) as f32 / 10.0) {
+                bars += 1;
+            }
+            let mh = bars as f32 / 10.0 * final_h;
+            let full_h = m.size[1] * SCALE;
+            let top = (final_h - mh).max(0.0);
+            // Visible rows of the picture, in box units from its top: [top, full_h].
+            if top < full_h {
+                let rows_px = (full_h - top) / SCALE / m.size[1] * m.px[1];
+                let src = [0.0, m.px[1] - rows_px, m.px[0], rows_px];
+                let (w, h) = (m.size[0] * SCALE, full_h - top);
+                let c = at(w / 2.0, TOP + top + h / 2.0);
+                scene.sprite(id, src, c, [w, h], 0.0, white, Blend::Alpha);
+            }
+        }
+        if let Some(ap) = &s.approach {
+            // lazer: the approach circle shrinks from SPRITE_SCALE * 1.86 to SPRITE_SCALE * 0.1 over the duration.
+            let k = SCALE * 1.86 + (SCALE * 0.1 - SCALE * 1.86) * progress(a.t, a.start, a.end - a.start) as f32;
+            ap.draw_k(scene, at(320.0, Y_CENTRE), k, 0.0, white, Blend::Alpha);
+        }
+        // The rpm panel slides in from 50 units below over `fade_in` (Out).
+        let slide = 50.0 * (1.0 - out_quad(progress(a.t, a.start - a.fade_in, a.fade_in)) as f32);
+        if let Some(r) = &s.rpm {
+            let c = at(233.0 + r.size[0] * SCALE / 2.0, 445.0 + slide + r.size[1] * SCALE / 2.0);
+            r.draw_k(scene, c, SCALE, 0.0, white, Blend::Alpha);
+        }
+        if let (Some(font), spm) = (&self.hud.score, self.spm_at(a.t, a.rotation)) {
+            let mut buf = [0u8; 12];
+            // Origin top right at (400, 448); scale 0.625 * 0.9.
+            scene.sprite_text(font, at(400.0, 448.0 + slide), [1.0, 0.0], SCALE * 0.9, white, Blend::Alpha, digits(spm, &mut buf));
+        }
+        if let Some(sp) = &s.spin {
+            let k = progress(a.t, a.start - a.fade_in / 2.0, a.fade_in / 2.0) as f32 * (1.0 - progress(a.t, a.end - 400.0f64.min(a.end - a.start), 400.0f64.min(a.end - a.start)) as f32);
+            sp.draw_k(scene, at(320.0, TOP + 335.0), SCALE, 0.0, [1.0, 1.0, 1.0, fade * k], Blend::Alpha);
+        }
+        if let Some(c) = &s.clear
+            && a.progress >= 1.0
+        {
+            let done = self.spinner_done(a.index, a.t);
+            let e = a.t - done;
+            let k = if e < 0.0 {
+                SCALE * 2.0
+            } else if e < 240.0 {
+                SCALE * 2.0 + (SCALE * 0.8 - SCALE * 2.0) * out_quad(e / 240.0) as f32
+            } else {
+                SCALE * 0.8 + (SCALE - SCALE * 0.8) * progress(e, 240.0, 160.0) as f32
+            };
+            let al = out_quad(progress(e, 0.0, 400.0)) as f32 * (1.0 - progress(a.t, a.end - 50.0, 50.0) as f32);
+            c.draw_k(scene, at(320.0, TOP + 115.0), k, 0.0, [1.0, 1.0, 1.0, al], Blend::Alpha);
+        }
+    }
+
+    /// When spinner `index` was seen complete first (for the `clear` animation).
+    fn spinner_done(&self, index: usize, t: f64) -> f64 {
+        let (i, at) = self.spinner_clear.get();
+        if i == index && at <= t {
+            return at;
+        }
+        self.spinner_clear.set((index, t));
+        t
+    }
+
+    /// Spins per minute shown on the rpm panel. // shortcut: the change of the disc rotation since the last
+    /// frame, smoothed; lazer's `SpinnerRotationTracker` smooths it differently. Upgrade when it matters.
+    fn spm_at(&self, t: f64, rotation: f32) -> u32 {
+        let (t0, r0, v0) = self.spm.get();
+        if t < t0 || t - t0 > 500.0 {
+            self.spm.set((t, rotation, 0.0));
+            return 0;
+        }
+        if t - t0 < 1.0 {
+            return v0 as u32;
+        }
+        let turns = f64::from((rotation - r0).abs()) / std::f64::consts::TAU;
+        let inst = (turns / (t - t0) * 60_000.0) as f32;
+        let v = v0 + (inst - v0) * 0.1;
+        self.spm.set((t, rotation, v));
+        v as u32
+    }
+}
+
+fn hash01(seed: u32) -> f32 {
+    (hash_range(seed) + 1.0) / 2.0
+}
+
+impl Legacy {
+    /// lazer: LegacyCursor (the `cursor` picture, rotating once per 10 s when `CursorRotate`, 1.3 times larger
+    /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space.
+    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], t: f64, pressed: bool, map_scale: f32) {
+        let Some(c) = &self.cursor else { return };
+        let size = self.cursor_size * if self.auto_cursor_size { map_scale / 0.5 } else { 1.0 };
+        // Expand: ScaleTo(1) then ScaleTo(1.3, 100, Out) on press; ScaleTo(1, 100, Out) on release.
+        let (t0, from, was) = self.cursor_state.get();
+        let target = if pressed { 1.3 } else { 1.0 };
+        let mut cur = from;
+        if c.expand {
+            if was != pressed || t < t0 {
+                let v_now = from + (if was { 1.3 } else { 1.0 } - from) * out_quad(progress(t, t0, 100.0)) as f32;
+                let start = if pressed { 1.0f32.min(v_now) } else { v_now };
+                self.cursor_state.set((t, start, pressed));
+                cur = start;
+            } else {
+                cur = from + (target - from) * out_quad(progress(t, t0, 100.0)) as f32;
+            }
+        }
+        let angle = if c.rotate { ((t / 10_000.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32 } else { 0.0 };
+        let k = size * cur;
+        let origin = |img: &Img, k: f32| {
+            if c.centre {
+                pos
+            } else {
+                [pos[0] + img.size[0] * k / 2.0, pos[1] + img.size[1] * k / 2.0]
+            }
+        };
+        c.cursor.draw_k(scene, origin(&c.cursor, k), k, angle, [1.0; 4], Blend::Alpha);
+        if let Some(m) = &c.middle {
+            m.draw_k(scene, origin(m, size), size, 0.0, [1.0; 4], Blend::Alpha);
+        }
+    }
+
+    /// lazer: LegacyCursorTrail. A stamp of the `cursortrail` picture for each trail point of the last 150 ms (separate
+    /// stamps, normal blending) or 500 ms (smooth trail, additive).
+    /// `points` are `(age in ms, position in window space)`.
+    pub fn cursor_trail(&self, scene: &mut Scene, points: impl Iterator<Item = (f64, [f32; 2])>) {
+        let Some(c) = &self.cursor else { return };
+        let Some(tr) = &c.trail else { return };
+        let life = if c.trail_disjoint { 150.0 } else { 500.0 };
+        let blend = if c.trail_disjoint { Blend::Alpha } else { Blend::Additive };
+        let size = self.cursor_size;
+        for (age, p) in points {
+            if !(0.0..life).contains(&age) {
+                continue;
+            }
+            let alpha = (1.0 - age / life) as f32;
+            let _ = c.trail_rotate;
+            tr.draw_k(scene, p, size, 0.0, [1.0, 1.0, 1.0, alpha], blend);
+        }
+    }
+}

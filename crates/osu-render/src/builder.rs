@@ -2,7 +2,7 @@
 //! glyph uploads into the atlas. All buffers are reused between frames.
 
 use crate::layout::Layout;
-use crate::scene::{Align, Cmd, Color, Kind, Scene, ShapeCmd, SliderId};
+use crate::scene::{Align, Cmd, Color, Gradient, Kind, Scene, ShapeCmd, SliderId};
 use crate::slider::{MeshArena, SliderInst};
 use crate::text::TextAtlas;
 use crate::RenderError;
@@ -12,6 +12,9 @@ use bytemuck::{Pod, Zeroable};
 const AA_MARGIN: f32 = 1.5;
 /// Meshes unused for this many frames are dropped.
 const MESH_MAX_AGE: u64 = 1200;
+/// Sprite ids from this number up are pictures in image pages (`Renderer::add_image`), below it sprites of the
+/// glyph atlas (`Renderer::add_sprite`). Kept small enough for an `f32` to hold it exactly.
+pub(crate) const IMAGE_BASE: u32 = 1 << 20;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -30,8 +33,20 @@ pub(crate) struct ShapeInst {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Batch {
-    Shapes { first: u32, count: u32 },
+    /// Shape instances `first..first + count`, drawn with the atlas page `page` bound (0 is the glyph atlas).
+    Shapes { first: u32, count: u32, page: u32 },
     Slider { inst: u32, first_index: u32, index_count: u32, base_vertex: i32, cap_first: u32, cap_count: u32 },
+}
+
+/// Where a picture of an image page sits: `x`, `y` is its top-left texel inside the page (the replicated
+/// border pixel is outside it).
+#[derive(Clone, Copy)]
+pub(crate) struct ImageRect {
+    pub page: u32,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
 }
 
 pub(crate) struct FrameBuilder {
@@ -42,8 +57,14 @@ pub(crate) struct FrameBuilder {
     pub sliders: Vec<SliderInst>,
     pub batches: Vec<Batch>,
     pub frame: u64,
+    /// Pictures of the image pages; `page` counts from 1 (0 is the glyph atlas).
+    pub images: Vec<ImageRect>,
+    /// Width and height of an image page in texels.
+    pub page_size: f32,
     slider_index: u32,
     slab: f32,
+    run_start: usize,
+    run_page: u32,
 }
 
 impl FrameBuilder {
@@ -56,8 +77,52 @@ impl FrameBuilder {
             sliders: Vec::new(),
             batches: Vec::new(),
             frame: 0,
+            images: Vec::new(),
+            page_size: 4096.0,
             slider_index: 0,
             slab: 1.0,
+            run_start: 0,
+            run_page: 0,
+        }
+    }
+
+    /// Atlas page and uv rectangle `[u0, v0, u1, v1]` of part `src = [x, y, w, h]` (picture pixels) of a sprite.
+    fn sprite_uv(&self, index: u32, src: [f32; 4]) -> Option<(u32, [f32; 4])> {
+        if index < IMAGE_BASE {
+            return self.atlas.sprite_uv(index, src).map(|uv| (0, uv));
+        }
+        let r = self.images.get((index - IMAGE_BASE) as usize)?;
+        let s = self.page_size;
+        let (x, y) = (r.x as f32 + src[0].clamp(0.0, r.w as f32), r.y as f32 + src[1].clamp(0.0, r.h as f32));
+        let (x1, y1) = ((x + src[2]).min((r.x + r.w) as f32), (y + src[3]).min((r.y + r.h) as f32));
+        Some((r.page, [x / s, y / s, x1 / s, y1 / s]))
+    }
+
+    /// Size in pixels of a sprite of either kind.
+    pub fn sprite_size(&self, index: u32) -> Option<[u32; 2]> {
+        if index < IMAGE_BASE {
+            return self.atlas.sprite_size(index);
+        }
+        self.images.get((index - IMAGE_BASE) as usize).map(|r| [r.w, r.h])
+    }
+
+    /// Ends the run of shapes that started at `run_start` as one batch.
+    fn flush(&mut self) {
+        if self.shapes.len() > self.run_start {
+            self.batches.push(Batch::Shapes {
+                first: self.run_start as u32,
+                count: (self.shapes.len() - self.run_start) as u32,
+                page: self.run_page,
+            });
+        }
+        self.run_start = self.shapes.len();
+    }
+
+    /// The next shapes sample page `page`: start a new batch when that differs from the current one.
+    fn use_page(&mut self, page: u32) {
+        if page != self.run_page {
+            self.flush();
+            self.run_page = page;
         }
     }
 
@@ -67,6 +132,8 @@ impl FrameBuilder {
         self.sliders.clear();
         self.batches.clear();
         self.slider_index = 0;
+        self.run_start = 0;
+        self.run_page = 0;
         self.slab = 1.0 / scene.slider_count.max(1) as f32;
         if self.atlas.full {
             self.atlas.reset();
@@ -74,29 +141,18 @@ impl FrameBuilder {
         if self.frame.is_multiple_of(240) {
             self.arena.evict(self.frame, MESH_MAX_AGE);
         }
-        let mut run_start = 0usize;
         for cmd in &scene.cmds {
             match *cmd {
-                Cmd::Slider { id, pts, pts_len, radius, border, body, alpha, border_frac, start, end } => {
-                    if self.shapes.len() > run_start {
-                        self.batches.push(Batch::Shapes {
-                            first: run_start as u32,
-                            count: (self.shapes.len() - run_start) as u32,
-                        });
-                    }
+                Cmd::Slider { id, pts, pts_len, radius, border, body, alpha, border_frac, start, end, grad } => {
+                    self.flush();
                     let pts = &scene.points[pts as usize..(pts + pts_len) as usize];
-                    self.push_slider(id, pts, radius, border, body, alpha, border_frac, start, end)?;
-                    run_start = self.shapes.len();
+                    self.push_slider(id, pts, radius, border, body, alpha, border_frac, start, end, grad)?;
+                    self.run_start = self.shapes.len();
                 }
                 other => self.push_shapes(other, scene, queue),
             }
         }
-        if self.shapes.len() > run_start {
-            self.batches.push(Batch::Shapes {
-                first: run_start as u32,
-                count: (self.shapes.len() - run_start) as u32,
-            });
-        }
+        self.flush();
         Ok(())
     }
 
@@ -112,6 +168,7 @@ impl FrameBuilder {
         border_frac: f32,
         start: f32,
         end: f32,
+        grad: Option<Gradient>,
     ) -> Result<(), RenderError> {
         if !pts.is_empty() && !self.arena.entries.contains_key(&id.0) {
             self.arena.insert(id.0, pts, self.frame);
@@ -143,6 +200,8 @@ impl FrameBuilder {
             tail,
             arcs: [arc0, arc1],
             misc: [radius, base, self.slab * 0.99, border_frac],
+            inner: grad.map_or([0.0; 4], |g| [g.inner[0], g.inner[1], g.inner[2], g.inner[3] * alpha]),
+            ramp: grad.map_or([0.0; 4], |g| [g.shadow, g.border, g.shadow_alpha * alpha, 1.0]),
         });
         let snaking = start > 0.0 || end < 1.0;
         let (c0, c1) = e.cap_range();
@@ -162,6 +221,7 @@ impl FrameBuilder {
             Cmd::Slider { .. } => unreachable!("sliders are handled by build"),
             Cmd::Shape(s) => self.shape(&s),
             Cmd::Text { window, middle, pos, size, color, align, text, len } => {
+                self.use_page(0);
                 let s = &scene.text[text as usize..(text + len) as usize];
                 let (unit, c) = if window { (1.0, pos) } else { (self.layout.scale, self.layout.to_screen(pos)) };
                 let px = (size * unit).round().clamp(1.0, 512.0) as u16;
@@ -178,18 +238,22 @@ impl FrameBuilder {
 
     fn shape(&mut self, s: &ShapeCmd) {
         let (unit, pos) = if s.window { (1.0, s.pos) } else { (self.layout.scale, self.layout.to_screen(s.pos)) };
-        let pad = AA_MARGIN / unit;
         let add = if s.additive { 1.0 } else { 0.0 };
-        let (color2, aux) = if s.kind == Kind::Textured {
-            // `color2` holds the source rectangle in picture pixels and `aux.x` the picture.
-            let Some(uv) = self.atlas.sprite_uv(s.aux[0] as u32, s.color2) else { return };
-            (uv, [0.0, 0.0, 0.0, add])
+        let textured = s.kind == Kind::Textured;
+        let (color2, aux, pad) = if textured {
+            // `color2` holds the source rectangle in picture pixels and `aux.x` the picture. A textured quad
+            // has no anti-aliasing margin: it would stretch the picture.
+            let Some((page, uv)) = self.sprite_uv(s.aux[0] as u32, s.color2) else { return };
+            self.use_page(page);
+            (uv, [0.0, 0.0, 0.0, add], 0.0)
         } else {
-            (s.color2, [s.aux[0], s.aux[1], s.aux[2], add])
+            (s.color2, [s.aux[0], s.aux[1], s.aux[2], add], AA_MARGIN / unit)
         };
+        // A negative half size mirrors the shape (the uv corners stay with the vertices).
+        let grow = |h: f32| if h < 0.0 { h - pad } else { h + pad };
         self.shapes.push(ShapeInst {
             pos,
-            half: [s.half[0] + pad, s.half[1] + pad],
+            half: [grow(s.half[0]), grow(s.half[1])],
             color: s.color,
             color2,
             params: [s.kind as u32 as f32, s.params[0], s.params[1], s.params[2]],

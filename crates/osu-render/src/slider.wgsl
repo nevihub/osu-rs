@@ -21,6 +21,8 @@ struct VIn {
     @location(7) arcs: vec2<f32>,
     @location(8) misc: vec4<f32>, // radius, depth base, depth scale, border fraction
     @location(9) body: vec4<f32>,
+    @location(10) inner: vec4<f32>,
+    @location(11) ramp: vec4<f32>,
 };
 
 struct VOut {
@@ -34,6 +36,8 @@ struct VOut {
     @location(6) @interpolate(flat) arcs: vec2<f32>,
     @location(7) @interpolate(flat) misc: vec4<f32>,
     @location(8) @interpolate(flat) body: vec4<f32>,
+    @location(9) @interpolate(flat) inner: vec4<f32>,
+    @location(10) @interpolate(flat) ramp: vec4<f32>,
 };
 
 @vertex
@@ -61,7 +65,23 @@ fn vs_main(i: VIn) -> VOut {
     o.arcs = i.arcs;
     o.misc = i.misc;
     o.body = i.body;
+    o.inner = i.inner;
+    o.ramp = i.ramp;
     return o;
+}
+
+// lazer: LegacySliderBody.LegacyDrawableSliderPath.ColourAt. `p` is 0 at the outer edge of the path and 1 on the
+// centre line. The colours are interpolated directly in the (gamma) values, as LegacyUtils.InterpolateNonLinear does.
+fn legacy_colour(p: f32, i: VOut) -> vec4<f32> {
+    let shadow = i.ramp.x;
+    let border = i.ramp.y;
+    if (p <= shadow) {
+        return vec4<f32>(0.0, 0.0, 0.0, i.ramp.z * (p / shadow));
+    }
+    if (p <= border) {
+        return i.color;
+    }
+    return mix(i.body, i.inner, (p - border) / (1.0 - border));
 }
 
 fn dist_norm(i: VOut) -> f32 {
@@ -114,7 +134,10 @@ fn fs_color(i: VOut) -> ColorOut {
     // the border colour, the rest the body colour. One pixel of blend between the two.
     let edge = (1.0 - d) * i.misc.x * g.misc.x; // screen pixels from the outer edge
     let to_body = clamp((edge - i.misc.w * i.misc.x * g.misc.x) + 0.5, 0.0, 1.0);
-    let c = mix(i.color, i.body, to_body);
+    var c = mix(i.color, i.body, to_body);
+    if (i.ramp.w > 0.5) {
+        c = legacy_colour(clamp(1.0 - d, 0.0, 1.0), i);
+    }
     let rgb = c.rgb;
     let a = c.a * cov;
     var o: ColorOut;

@@ -1,5 +1,6 @@
 //! The player's input as of the latest frame, and the place where judging plugs in.
 
+use crate::anim::FollowEvent;
 use crate::skin::Judgement;
 use osu_core::{HitObjectKind, NestedKind, PlayableBeatmap};
 
@@ -79,6 +80,8 @@ pub struct HudStats {
     pub max_combo: u32,
     /// 0..1.
     pub accuracy: f64,
+    /// Total score. // shortcut: osu-judge has no total score yet, so this is 0 until it gives one (proposal in the report).
+    pub score: u64,
 }
 
 /// A sound a hit asks for.
@@ -165,6 +168,12 @@ pub trait Judging {
         Follow::Ideal
     }
 
+    /// What changed the follow circle of slider `index`, oldest first, for skins that animate it themselves.
+    /// `None` (watch mode): every slider is tracked from its start to its end and every tick is hit on time.
+    fn follow_events(&self, _index: usize) -> Option<&[FollowEvent]> {
+        None
+    }
+
     /// How spinner `index` is spun; `None` lets the painter spin it by itself (watch mode).
     fn spinner(&self, _index: usize) -> Option<SpinnerLook> {
         None
@@ -241,7 +250,7 @@ impl Judging for WatchMode {
 
     fn stats(&self, time_ms: f64) -> HudStats {
         let n = self.events.partition_point(|&e| e <= time_ms);
-        HudStats { combo: n as u32, max_combo: n as u32, accuracy: 1.0 }
+        HudStats { combo: n as u32, max_combo: n as u32, accuracy: 1.0, score: 0 }
     }
 
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>) {

@@ -9,8 +9,9 @@
 //! circle or slider head (`result`), of ticks, repeats and the tail (`nested`), the follow circle (`follow`)
 //! and the spinner (`spinner`). Watch mode answers with an all-perfect play.
 
-use crate::anim::{self, Approach, Fate};
+use crate::anim::{self, Approach, Fate, FollowEvent};
 use crate::input::{Follow, HitErrorMark, Judging};
+use crate::legacy::{self, Legacy, PieceArgs, SpinnerArgs};
 use crate::skin::{self, Assets, CirclePiece, Judgement, SpinnerPiece, SLIDER_BORDER_FRACTION};
 use crate::visible::VisibleIndex;
 use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider, Spinner};
@@ -34,6 +35,8 @@ const PREEMPT_MIN: f64 = 450.0;
 pub struct DrawCtx<'a> {
     pub assets: &'a Assets,
     pub judge: &'a dyn Judging,
+    /// The legacy skin to draw with; `None` draws the Argon look.
+    pub legacy: Option<&'a Legacy>,
 }
 
 struct Item {
@@ -116,6 +119,14 @@ impl Playfield {
         &self.index
     }
 
+    /// Takes the combo colours from a legacy skin (and its settings) instead of the map's own list.
+    /// lazer: DrawableHitObject.UpdateComboColour.
+    pub fn recolour(&mut self, l: &Legacy) {
+        for (it, o) in self.items.iter_mut().zip(&self.map.objects) {
+            it.colour = l.combo_colour(o.combo_index, o.combo_index_with_offsets, &self.map.combo_colours);
+        }
+    }
+
     /// Start of playback: lazer starts 2 s before the first object, and never later than map time 0.
     /// lazer: DrawableRuleset.GameplayStartTime (`first start - 2000`).
     pub fn lead_in_ms(&self) -> f64 {
@@ -160,19 +171,20 @@ impl Playfield {
                 self.draw_spinner(scene, i as usize, t, ctx);
             }
         }
-        self.draw_follow_points(scene, t);
+        self.draw_follow_points(scene, t, ctx);
         for &i in vis.iter().rev() {
             self.draw_rings(scene, i as usize, t, ctx);
         }
         for &i in vis.iter().rev() {
             if let HitObjectKind::Slider(_) = &self.map.objects[i as usize].kind {
-                self.draw_slider_body(scene, i as usize, t);
+                self.draw_slider_body(scene, i as usize, t, ctx);
             }
         }
         for &i in vis.iter().rev() {
             let i = i as usize;
             match &self.map.objects[i].kind {
                 HitObjectKind::Circle => self.draw_circle(scene, i, t, ctx),
+                HitObjectKind::Slider(_) if ctx.legacy.is_some() => self.draw_slider_parts_legacy(scene, i, t, ctx),
                 HitObjectKind::Slider(_) => self.draw_slider_parts(scene, i, t, ctx),
                 HitObjectKind::Spinner(_) => {}
             }
@@ -221,6 +233,20 @@ impl Playfield {
         let it = &self.items[i];
         let fate = self.head_fate(i, t, ctx);
         let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in) else { return };
+        if let Some(l) = ctx.legacy {
+            let p = PieceArgs {
+                center: it.pos,
+                scale: o.scale,
+                accent: it.colour,
+                dim: look.dim,
+                alpha: look.alpha,
+                fade: 1.0,
+                since_hit: look.since_hit,
+                number: Some(it.number),
+            };
+            l.circle(scene, &l.hit, &p);
+            return;
+        }
         let piece = CirclePiece {
             center: it.pos,
             scale: o.scale,
@@ -245,11 +271,15 @@ impl Playfield {
         if let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in)
             && let Some(ap) = look.approach
         {
+            if let Some(l) = ctx.legacy {
+                l.approach_circle(scene, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
+                return;
+            }
             skin::approach_circle(scene, ctx.assets, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
         }
     }
 
-    fn draw_slider_body(&mut self, scene: &mut Scene, i: usize, t: f64) {
+    fn draw_slider_body(&mut self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
         let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in)
@@ -267,6 +297,13 @@ impl Playfield {
             s.progress_at(completion),
         );
         let it = &mut self.items[i];
+        if let Some(l) = ctx.legacy {
+            let cached = it.last_drawn.wrapping_add(1) == self.frame;
+            let points: &[[f32; 2]] = if cached { &[] } else { &it.points };
+            l.slider_body(scene, SliderId(i as u64 + 1), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32));
+            it.last_drawn = self.frame;
+            return;
+        }
         let (border, body) = skin::slider_colors(it.colour, anim::dim_at(t, o.start_time));
         let radius = skin::slider_radius(o.scale);
         let id = SliderId(i as u64 + 1);
@@ -295,6 +332,20 @@ impl Playfield {
                 (rotation, progress, if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) })
             }
         };
+        if let Some(l) = ctx.legacy {
+            let a = SpinnerArgs {
+                t,
+                start: o.start_time,
+                end: o.end_time,
+                fade_in: o.time_fade_in,
+                rotation: rotation as f32,
+                progress: progress as f32,
+                seed: i as u32,
+                index: i,
+            };
+            l.spinner(scene, &a);
+            return;
+        }
         let piece = SpinnerPiece {
             center: self.items[i].pos,
             disc_scale: disc,
@@ -388,6 +439,139 @@ impl Playfield {
         }
     }
 
+    /// The parts of a slider drawn with a legacy skin, back to front as lazer's DrawableSlider orders them: the tail
+    /// circle (proxied beneath the ticks), the ticks, the repeats' end circles, the head circle, then the overlay
+    /// layer (reverse arrows, then the head's overlay and number), the follow circle and the ball.
+    fn draw_slider_parts_legacy(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
+        let Some(l) = ctx.legacy else { return };
+        let o = &self.map.objects[i];
+        let HitObjectKind::Slider(s) = &o.kind else { return };
+        let it = &self.items[i];
+        let out = anim::slider_out_alpha(t, o.end_time);
+        if out <= 0.0 {
+            return;
+        }
+        let scale = o.scale;
+        let stack = o.stack_offset();
+        let dim = anim::dim_at(t, o.start_time);
+        let completion = s.completion_at_time(t);
+        let snake = anim::snake_range(t, o.start_time, o.time_preempt, s.span_count(), s.span_at(completion), s.progress_at(completion));
+        let upto = s.nested.partition_point(|n| n.start_time <= t);
+        let lo = s.nested.partition_point(|n| n.start_time < t - 300.0);
+        let hi = s.nested.partition_point(|n| n.start_time <= t + it.nested_preempt).max(lo);
+        let pos_of = |n: &osu_core::SliderNested| [n.position.x + stack.x, n.position.y + stack.y];
+
+        for (off, n) in s.nested[lo..hi].iter().enumerate() {
+            if n.kind == NestedKind::Tail {
+                self.end_piece(scene, ctx, i, lo + off, t, n.start_time, n.time_preempt, n.span_index, false, pos_of(n), dim, out);
+            }
+        }
+        for (off, n) in s.nested[lo..hi].iter().enumerate() {
+            if n.kind != NestedKind::Tick {
+                continue;
+            }
+            let appear = (n.start_time - n.time_preempt).max(o.start_time - o.time_preempt);
+            let fate = self.nested_fate(i, lo + off, n.start_time, t, ctx);
+            if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
+                l.score_point(scene, pos_of(n), scale, k, alpha * out);
+            }
+        }
+        for (off, n) in s.nested[lo..hi].iter().enumerate() {
+            if n.kind == NestedKind::Repeat {
+                self.end_piece(scene, ctx, i, lo + off, t, n.start_time, n.time_preempt, n.span_index, true, pos_of(n), dim, out);
+            }
+        }
+
+        // The head circle; the overlay layer of it goes in front of the arrows.
+        let head_fate = self.head_fate(i, t, ctx);
+        let head = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, o.time_fade_in).map(|look| PieceArgs {
+            center: it.pos,
+            scale,
+            accent: it.colour,
+            dim: look.dim,
+            alpha: look.alpha,
+            fade: out,
+            since_hit: look.since_hit,
+            number: Some(it.number),
+        });
+        if let Some(p) = &head {
+            l.circle_back(scene, &l.head, p);
+        }
+        for (off, n) in s.nested[lo..hi].iter().enumerate() {
+            if n.kind == NestedKind::Repeat {
+                let appear = (n.start_time - n.time_preempt).max(o.start_time - o.time_preempt);
+                let fate = self.nested_fate(i, lo + off, n.start_time, t, ctx);
+                self.draw_repeat(scene, ctx, i, s, n.span_index, fate, appear, t, snake, dim, out);
+            }
+        }
+        if let Some(p) = &head {
+            l.circle_front(scene, &l.head, p);
+        }
+
+        // Follow circle and ball. lazer: DrawableSliderBall holds both; the ball shows from the slider's start.
+        if t >= o.start_time {
+            let ball = self.ball_pos(i, s, t);
+            let follow = match ctx.judge.follow_events(i) {
+                Some(ev) => legacy::follow_state(ev.iter().copied(), t, o.end_time),
+                None => {
+                    // Everybody tracks perfectly: pressed at the start, every tick and repeat hit on time, ended at the end.
+                    let ticks = s.nested[..upto].iter().filter(|n| matches!(n.kind, NestedKind::Tick | NestedKind::Repeat)).map(|n| FollowEvent::Tick(n.start_time));
+                    let events = std::iter::once(FollowEvent::Press(o.start_time)).chain(ticks).chain(std::iter::once(FollowEvent::End(o.end_time)));
+                    legacy::follow_state(events, t, o.end_time)
+                }
+            };
+            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - o.start_time, s.velocity, it.colour, follow, out);
+        }
+    }
+
+    /// A slider's tail circle or a repeat's end circle (lazer: `LegacyMainCirclePiece("sliderendcircle", false)`).
+    /// Before its result it fades in once the body has snaked there (`ApplyRepeatFadeIn`); a hit explodes it like
+    /// a circle (a repeat's drawable also fades out over `min(300, span)`), a miss fades it out.
+    #[allow(clippy::too_many_arguments)]
+    fn end_piece(
+        &self,
+        scene: &mut Scene,
+        ctx: &DrawCtx,
+        i: usize,
+        k: usize,
+        t: f64,
+        start_time: f64,
+        time_preempt: f64,
+        span_index: i32,
+        is_repeat: bool,
+        center: [f32; 2],
+        dim: f32,
+        out: f32,
+    ) {
+        let Some(l) = ctx.legacy else { return };
+        let o = &self.map.objects[i];
+        let HitObjectKind::Slider(s) = &o.kind else { return };
+        let appear = (start_time - time_preempt).max(o.start_time - o.time_preempt);
+        if t < appear {
+            return;
+        }
+        // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body, later ones fade over at most a span.
+        let fade_time = if span_index > 0 { o.time_fade_in.min(s.span_duration) } else { o.time_fade_in };
+        let delay = if span_index > 0 { 0.0 } else { o.time_preempt / 3.0 };
+        let alpha = anim::progress(t, appear + delay, fade_time) as f32;
+        let (mut since_hit, mut fade) = (None, 1.0f32);
+        match self.nested_fate(i, k, start_time, t, ctx) {
+            Fate::Pending => {}
+            Fate::Hit(h) => {
+                since_hit = Some(t - h);
+                if is_repeat {
+                    fade = 1.0 - anim::out_quad(anim::progress(t, h, s.span_duration.min(300.0))) as f32;
+                }
+            }
+            Fate::Miss(m) => {
+                let dur = if is_repeat { s.span_duration.min(300.0) } else { anim::MISS_FADE };
+                fade = 1.0 - anim::progress(t, m, dur) as f32;
+            }
+        }
+        let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, fade: fade * out, since_hit, number: None };
+        l.circle(scene, &l.tail, &p);
+    }
+
     /// Direction the ball moves in. lazer: ArgonSliderBall rotates its icon towards the movement.
     fn ball_angle(&self, i: usize, s: &Slider, t: f64, o: &HitObject) -> f32 {
         let t = t.clamp(o.start_time, o.end_time);
@@ -446,6 +630,11 @@ impl Playfield {
         let p = s.path.position_at(frac);
         let pos = [it.pos[0] + p.x, it.pos[1] + p.y];
         let angle = self.arrow_angle(it, s, at_end, (a, b), pos);
+        if let Some(l) = ctx.legacy {
+            let hit = if let Fate::Hit(h) = fate { Some(h) } else { None };
+            l.reverse_arrow(scene, pos, o.scale, angle, t, appear, hit, s.span_duration, it.colour, dim, alpha * out);
+            return;
+        }
         skin::reverse_arrow(scene, ctx.assets, pos, o.scale, angle, pulse, whole, it.colour, dim, alpha * out);
     }
 
@@ -498,7 +687,7 @@ impl Playfield {
 
     fn draw_rings(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let Some(r) = ctx.judge.result(i) else { return };
-        if r.time_ms > t || r.skipped {
+        if ctx.legacy.is_some() || r.time_ms > t || r.skipped {
             return;
         }
         skin::judgement_rings(scene, self.judgement_pos(i), self.map.objects[i].scale, r.kind, t - r.time_ms, i as u32);
@@ -510,6 +699,12 @@ impl Playfield {
             return;
         }
         let o = &self.map.objects[i];
+        if let Some(l) = ctx.legacy {
+            if let Some(set) = l.judgement_set(r.kind) {
+                l.judgement(scene, set, self.judgement_pos(i), o.scale, r.kind == Judgement::Miss, false, t - r.time_ms, i as u32);
+            }
+            return;
+        }
         if let Some(j) = skin::judgement_text(self.judgement_pos(i), o.scale, r.kind, t - r.time_ms) {
             // lazer: ArgonJudgementPiece text: Torus Bold 20, 5 px between characters, additive.
             skin::text_centered(scene, ctx.assets, j.pos, 20.0 * j.scale, 5.0 * j.scale, j.color, r.kind.text());
@@ -534,6 +729,13 @@ impl Playfield {
                 continue;
             }
             let pos = [n.position.x + stack.x, n.position.y + stack.y];
+            if let Some(l) = ctx.legacy {
+                let set = if n.kind == NestedKind::Tail { l.end_miss.as_ref() } else { l.tick_miss.as_ref() };
+                if let Some(set) = set {
+                    l.judgement(scene, set, pos, o.scale, false, true, t - m.time_ms, (i * 31 + lo + off) as u32);
+                }
+                continue;
+            }
             skin::slider_part_miss(scene, pos, o.scale, n.kind == NestedKind::Tail, t - m.time_ms);
         }
     }
@@ -541,7 +743,7 @@ impl Playfield {
     /// lazer: FollowPointRenderer and FollowPointConnection. One connection from each object to the next
     /// (by start time) unless the next starts a new combo or either is a spinner; points every 32 px that
     /// slide in over 400 ms and fade out again as the next object nears.
-    fn draw_follow_points(&self, scene: &mut Scene, t: f64) {
+    fn draw_follow_points(&self, scene: &mut Scene, t: f64, ctx: &DrawCtx) {
         let objs = &self.map.objects;
         if objs.len() < 2 {
             return;
@@ -583,7 +785,11 @@ impl Playfield {
                 let f = from + (fraction - from) * m;
                 let pos = [sp[0] + f * dx, sp[1] + f * dy];
                 let sc = b.scale * (1.5 + (1.0 - 1.5) * m);
-                skin::follow_point(scene, pos, rotation, sc, alpha);
+                match ctx.legacy {
+                    // lazer: the animation runs on its own clock, from when the point appears.
+                    Some(l) => l.follow_point(scene, pos, rotation, sc, alpha, t - fade_in),
+                    None => skin::follow_point(scene, pos, rotation, sc, alpha),
+                }
             }
         }
     }

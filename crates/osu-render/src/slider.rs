@@ -31,6 +31,10 @@ pub(crate) struct SliderInst {
     pub misc: [f32; 4],
     /// Body colour (same convention as `color`). Last, to match the attribute order in the pipeline.
     pub body: [f32; 4],
+    /// Legacy ramp: colour at the centre line (alpha already multiplied by the slider alpha).
+    pub inner: [f32; 4],
+    /// Legacy ramp: shadow portion, border portion, shadow alpha, mode (1 = legacy ramp, 0 = two colours).
+    pub ramp: [f32; 4],
 }
 
 /// Hasher for integer keys (ids are already well spread).

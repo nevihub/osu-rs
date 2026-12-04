@@ -1,0 +1,418 @@
+//! Opening the skin and uploading its images.
+
+use super::hud::{HealthSet, HudSet};
+use super::{Anim, ArrowSet, BallSet, CircleSet, CursorSet, Img, JudgeSet, Legacy, SpinnerSet};
+use osu_render::{Color, Renderer, SpriteFont};
+use osu_skin::elements::{self, CircleKind, Judgement, JudgementKind};
+use osu_skin::{Colour, Font, Skin, SkinIndex, SkinOptions, SkinStack, Tex};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// Which skin the window draws with.
+pub enum Selection {
+    /// The Argon look: no index, or `--skin argon`, or the selected skin has no image files.
+    Argon,
+    Legacy(Box<Legacy>),
+}
+
+/// The command that creates the classic fall-back folder.
+const EXTRACT_COMMAND: &str = ".tools/dotnet/dotnet.exe run --project crates/osu-app/tools/extract-lazer-assets -- <osu.Game.Resources.dll> .assets/lazer";
+
+/// Where lazer's classic skin files are: `$OSU_RS_CLASSIC`, else `.assets/lazer-classic` next to the working
+/// directory, the executable or the source tree.
+pub fn classic_dir() -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("OSU_RS_CLASSIC") {
+        cands.push(p.into());
+    }
+    cands.push(".assets/lazer-classic".into());
+    if let Ok(exe) = std::env::current_exe() {
+        for a in exe.ancestors().skip(1).take(6) {
+            cands.push(a.join(".assets/lazer-classic"));
+        }
+    }
+    cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer-classic"));
+    cands.into_iter().find(|p| p.is_dir())
+}
+
+/// Uploads pictures once each and remembers them.
+struct Uploader<'a> {
+    r: &'a mut Renderer,
+    seen: HashMap<usize, Img>,
+    keep: Vec<Tex>,
+    count: usize,
+    classic: bool,
+    skin: String,
+}
+
+impl Uploader<'_> {
+    fn img(&mut self, t: &Tex) -> Result<Img, String> {
+        let key = std::sync::Arc::as_ptr(t) as usize;
+        if let Some(i) = self.seen.get(&key) {
+            return Ok(*i);
+        }
+        let img = if t.is_placeholder() {
+            // A 1x1 image hides its element (lazer counts it as found, so nothing else is asked).
+            Img { id: None, size: [1.0, 1.0], px: [1.0, 1.0] }
+        } else {
+            let id = self
+                .r
+                .add_image(&t.rgba, t.width, t.height)
+                .ok_or_else(|| format!("the picture {} ({}x{}) does not fit the renderer's image pages", t.file, t.width, t.height))?;
+            self.count += 1;
+            Img { id: Some(id), size: [t.display_width(), t.display_height()], px: [t.width as f32, t.height as f32] }
+        };
+        self.keep.push(t.clone());
+        self.seen.insert(key, img);
+        Ok(img)
+    }
+
+    fn opt(&mut self, t: &Option<Tex>) -> Result<Option<Img>, String> {
+        t.as_ref().map(|t| self.img(t)).transpose()
+    }
+
+    fn anim(&mut self, a: &osu_skin::Animation) -> Result<Anim, String> {
+        let frames = a.frames.iter().map(|t| self.img(t)).collect::<Result<Vec<_>, _>>()?;
+        Ok(Anim { frames, frame_ms: a.frame_length_ms.unwrap_or(1000.0 / 60.0), looping: a.looping })
+    }
+
+    /// The error for an element that neither skin has although lazer's classic skin does.
+    fn missing(&self, what: &str) -> String {
+        if self.classic {
+            format!("skin {:?} and the classic fall-back both lack the element {what}", self.skin)
+        } else {
+            format!(
+                "skin {:?} has no {what} and the classic fall-back skin is not installed; create it with: {EXTRACT_COMMAND}",
+                self.skin
+            )
+        }
+    }
+
+    fn need<T>(&self, what: &str, v: Option<T>) -> Result<T, String> {
+        v.ok_or_else(|| self.missing(what))
+    }
+}
+
+fn colour(c: Colour) -> Color {
+    c.to_f32()
+}
+
+fn err(e: osu_skin::SkinError) -> String {
+    e.to_string()
+}
+
+/// Chooses and opens the skin. `choice` is `--skin`: `None` is the selected skin of lazer, `argon` the Argon look,
+/// anything else the words of a skin name.
+pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String> {
+    let started = Instant::now();
+    if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
+        return Ok(Selection::Argon);
+    }
+    let path = SkinIndex::default_path();
+    if !path.exists() {
+        return match choice {
+            Some(c) => Err(format!("--skin {c:?}: there is no skin index at {} (it comes from the lazer database tool)", path.display())),
+            None => Ok(Selection::Argon),
+        };
+    }
+    let index = SkinIndex::load(&path).map_err(err)?;
+    let entry = match choice {
+        Some(c) => {
+            let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
+            let found = index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
+                let n = s.name.to_lowercase();
+                words.iter().all(|w| n.contains(w))
+            });
+            match found {
+                Some(s) => s,
+                None => {
+                    let names: Vec<&str> = index.skins.iter().map(|s| s.name.as_str()).collect();
+                    return Err(format!("--skin {c:?}: no skin name contains all those words; the index has: {}", names.join(" | ")));
+                }
+            }
+        }
+        None => match index.selected() {
+            Some(s) => s,
+            None => return Ok(Selection::Argon),
+        },
+    };
+    let classic_path = classic_dir();
+    let classic_opts = SkinOptions { is_classic_default: true, ..SkinOptions::default() };
+    let (user, fallback) = if entry.class.ends_with("DefaultLegacySkin") {
+        // lazer's own classic skin selected: its files are the user layer.
+        let dir = classic_path.clone().ok_or_else(|| {
+            format!("the selected skin is lazer's classic skin, which needs the folder .assets/lazer-classic; create it with: {EXTRACT_COMMAND}")
+        })?;
+        (Skin::from_folder(&dir, classic_opts).map_err(err)?, None)
+    } else if entry.is_file_skin() {
+        let fb = match &classic_path {
+            Some(dir) => Some(Skin::from_folder(dir, classic_opts).map_err(err)?),
+            None => None,
+        };
+        (index.open_entry(entry).map_err(err)?, fb)
+    } else {
+        // Argon, Triangles and the 2008 skin have no image files here.
+        return match choice {
+            Some(c) => Err(format!("--skin {c:?} is {} ({}), a built-in skin without image files; only `argon` is available", entry.name, entry.class)),
+            None => Ok(Selection::Argon),
+        };
+    };
+    let mut legacy = load_skins(r, user, fallback, &index)?;
+    legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    Ok(Selection::Legacy(Box::new(legacy)))
+}
+
+/// Uploads the pictures of a user skin (and its optional fall-back) and builds the look. `index` gives lazer's
+/// gameplay settings.
+pub fn load_skins(r: &mut Renderer, user: Skin, fallback: Option<Skin>, index: &SkinIndex) -> Result<Legacy, String> {
+    let started = Instant::now();
+    let name = user.name().to_string();
+    let stack = SkinStack::new(user, fallback);
+    let mut up = Uploader { r, seen: HashMap::new(), keep: Vec::new(), count: 0, classic: stack.fallback().is_some(), skin: name.clone() };
+    let mut legacy = build(&mut up, &stack, index)?;
+    legacy.name = name;
+    legacy.uploaded = up.count;
+    legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    Ok(legacy)
+}
+
+fn circle_set(up: &mut Uploader, stack: &SkinStack, kind: CircleKind, what: &str) -> Result<CircleSet, String> {
+    let p = up.need("hitcircle", stack.circle(kind).map_err(err)?)?;
+    let circle = up.need(what, p.circle)?;
+    let circle = up.img(&circle.value)?;
+    let overlay = match &p.overlay {
+        Some(o) => Some(up.img(&o.value)?),
+        None => None,
+    };
+    Ok(CircleSet { circle, overlay, overlay_above_number: p.overlay_above_number })
+}
+
+fn judge_set(up: &mut Uploader, stack: &SkinStack, kind: JudgementKind, what: &str) -> Result<Option<JudgeSet>, String> {
+    match stack.judgement(kind).map_err(err)? {
+        None => Err(up.missing(what)),
+        Some(l) => match l.value {
+            Judgement::Animation { animation, particle } => {
+                if particle.is_some() {
+                    // lazer: LegacyJudgementPieceNew (the particle explosion) is not drawn yet: stop instead of drawing it wrong.
+                    return Err(format!("skin {:?} has a particle picture for {what}; the new judgement piece is not drawn yet", up.skin));
+                }
+                let frames = up.anim(&animation)?;
+                let particle = up.opt(&particle)?;
+                Ok(Some(JudgeSet { frames, particle }))
+            }
+            // A deliberate nothing, or the old skin's slider points: not drawn.
+            Judgement::Nothing | Judgement::SliderPoint(_) => Ok(None),
+        },
+    }
+}
+
+fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Legacy, String> {
+    let version = stack.version();
+    let hit = circle_set(up, stack, CircleKind::HitCircle, "hitcircle")?;
+    let head = circle_set(up, stack, CircleKind::SliderHead, "hitcircle")?;
+    let tail = circle_set(up, stack, CircleKind::SliderTail, "hitcircle")?;
+
+    // lazer: OsuLegacySkinTransformer HitCircleText + LegacySpriteText.
+    let number = match stack.hit_circle_number().map_err(err)? {
+        Some(n) => {
+            let mut font = SpriteFont::new(-n.spec.overlap);
+            for ch in '0'..='9' {
+                if let Some(g) = stack.glyph(&n.spec.prefix, ch, Some(n.max_glyph_size)).map_err(err)? {
+                    let img = up.img(&g.value)?;
+                    if let Some(id) = img.id {
+                        font.insert(ch, id, img.size);
+                    }
+                }
+            }
+            Some(font)
+        }
+        None => None,
+    };
+
+    let approach = {
+        let t = up.need("approachcircle", stack.approach_circle().map_err(err)?)?;
+        Some(up.img(&t.value)?)
+    };
+    let ball = match stack.slider_ball().map_err(err)? {
+        Some(b) => {
+            let frames = b.frames.iter().map(|t| up.img(t)).collect::<Result<Vec<_>, _>>()?;
+            Some(BallSet { frames, nd: up.opt(&b.nd)?, spec: up.opt(&b.spec)?, colour: colour(b.colour), allow_tint: b.allow_tint })
+        }
+        None => return Err(up.missing("sliderb")),
+    };
+    let follow_circle = match stack.slider_follow_circle().map_err(err)? {
+        Some(a) => Some(up.anim(&a)?),
+        None => return Err(up.missing("sliderfollowcircle")),
+    };
+    let score_point = match stack.slider_score_point().map_err(err)? {
+        Some(a) => Some(up.img(&a.frames[0])?),
+        None => return Err(up.missing("sliderscorepoint")),
+    };
+    let arrow = match stack.reverse_arrow().map_err(err)? {
+        Some(a) => {
+            let t = up.need("reversearrow", a.texture)?;
+            Some(ArrowSet { img: up.img(&t.value)?, black_on_light: a.tint_black_on_light_combo, rotates: a.rotates })
+        }
+        None => return Err(up.missing("hitcircle")),
+    };
+    let follow_point = match stack.follow_point().map_err(err)? {
+        Some(a) => Some(up.anim(&a)?),
+        None => return Err(up.missing("followpoint")),
+    };
+    let miss = judge_set(up, stack, JudgementKind::Miss, "hit0")?;
+    let meh = judge_set(up, stack, JudgementKind::Meh, "hit50")?;
+    let ok = judge_set(up, stack, JudgementKind::Ok, "hit100")?;
+    let great = judge_set(up, stack, JudgementKind::Great, "hit300")?;
+    let tick_miss = judge_set(up, stack, JudgementKind::LargeTickMiss, "slidertickmiss")?;
+    let end_miss = judge_set(up, stack, JudgementKind::SliderEndMiss, "sliderendmiss")?;
+    let hit_lighting = index.setting_bool("HitLighting").unwrap_or(true);
+    let lighting = if hit_lighting {
+        let t = up.need("lighting", stack.texture("lighting").map_err(err)?)?;
+        Some(up.img(&t.value)?)
+    } else {
+        None
+    };
+
+    let spinner = match stack.spinner().map_err(err)? {
+        Some(s) => {
+            if s.style == elements::SpinnerStyle::NewStyle {
+                // lazer: LegacyNewStyleSpinner is not drawn yet: stop instead of drawing it wrong.
+                return Err(format!("skin {:?} has a new-style spinner (spinner-top); it is not drawn yet", up.skin));
+            }
+            let part = |up: &mut Uploader, name: &str| -> Result<Option<Img>, String> {
+                match s.parts.iter().find(|(n, _)| n == name).and_then(|(_, t)| t.as_ref()) {
+                    Some(t) => Ok(Some(up.img(&t.value)?)),
+                    None => Ok(None),
+                }
+            };
+            Some(SpinnerSet {
+                background: part(up, "spinner-background")?,
+                background_colour: colour(s.background_colour),
+                circle: part(up, "spinner-circle")?,
+                metre: part(up, "spinner-metre")?,
+                approach: part(up, "spinner-approachcircle")?,
+                rpm: part(up, "spinner-rpm")?,
+                spin: part(up, "spinner-spin")?,
+                clear: part(up, "spinner-clear")?,
+                blink: s.blink,
+                new_style: s.style == elements::SpinnerStyle::NewStyle,
+            })
+        }
+        None => return Err(up.missing("spinner-background")),
+    };
+
+    let cursor = match stack.cursor().map_err(err)? {
+        Some(c) => {
+            let trail = stack.cursor_trail().map_err(err)?;
+            Some(CursorSet {
+                cursor: up.img(&c.cursor)?,
+                middle: up.opt(&c.middle)?,
+                centre: c.centre,
+                rotate: c.rotate,
+                expand: c.expand,
+                trail: match &trail {
+                    Some(t) => Some(up.img(&t.texture)?),
+                    None => None,
+                },
+                trail_disjoint: trail.as_ref().is_none_or(|t| t.disjoint),
+                trail_rotate: trail.as_ref().is_none_or(|t| t.rotate),
+            })
+        }
+        None => return Err(up.missing("cursor")),
+    };
+    // lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR on cursor, cursormiddle and cursortrail.
+    let cursor = cursor.map(|mut c| {
+        let k = osu_skin::STABLE_MAGIC_SCALE_FACTOR;
+        let shrink = |i: &mut Img| i.size = [i.size[0] / k, i.size[1] / k];
+        shrink(&mut c.cursor);
+        if let Some(m) = c.middle.as_mut() {
+            shrink(m);
+        }
+        if let Some(t) = c.trail.as_mut() {
+            shrink(t);
+        }
+        c
+    });
+
+    let hud = load_hud(up, stack)?;
+
+    let palette: Vec<Color> = stack.combo_colours().iter().map(|c| colour(*c)).collect();
+    let beatmap_skins = index.setting_bool("BeatmapSkins").unwrap_or(true);
+    let beatmap_colours = index.setting_bool("BeatmapColours").unwrap_or(true);
+    Ok(Legacy {
+        name: String::new(),
+        load_ms: 0.0,
+        uploaded: 0,
+        version,
+        hit_lighting,
+        cursor_size: index.setting_f64("GameplayCursorSize").unwrap_or(1.0) as f32,
+        auto_cursor_size: index.setting_bool("AutoCursorSize").unwrap_or(false),
+        combo_normalisation: index.setting_f64("ComboColourNormalisationAmount").unwrap_or(0.2) as f32,
+        palette,
+        map_colours: beatmap_skins && beatmap_colours,
+        hit,
+        head,
+        tail,
+        number,
+        approach,
+        slider_border: colour(stack.slider_border()),
+        slider_track: stack.slider_track_override().map(colour),
+        ball,
+        follow_circle,
+        score_point,
+        arrow,
+        follow_point,
+        miss,
+        meh,
+        ok,
+        great,
+        tick_miss,
+        end_miss,
+        lighting,
+        spinner,
+        cursor,
+        hud,
+        cursor_state: std::cell::Cell::new((f64::NEG_INFINITY, 1.0, false)),
+        spinner_clear: std::cell::Cell::new((usize::MAX, 0.0)),
+        spm: std::cell::Cell::new((f64::NEG_INFINITY, 0.0, 0.0)),
+    })
+}
+
+/// A number font (`LegacySpriteText`): the glyph images of `prefix`, `0-9 , . % x`.
+fn number_font(up: &mut Uploader, stack: &SkinStack, font: Font) -> Result<Option<SpriteFont>, String> {
+    let spec = stack.font(font);
+    if !stack.has_font(font).map_err(err)? {
+        return Ok(None);
+    }
+    let mut f = SpriteFont::new(-spec.overlap).fixed_width('5', &[',', '.', '%', 'x']);
+    for ch in "0123456789,.%x".chars() {
+        if let Some(g) = stack.glyph(&spec.prefix, ch, None).map_err(err)? {
+            let img = up.img(&g.value)?;
+            if let Some(id) = img.id {
+                f.insert(ch, id, img.size);
+            }
+        }
+    }
+    Ok(Some(f))
+}
+
+fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
+    let combo = number_font(up, stack, Font::Combo)?;
+    let score = number_font(up, stack, Font::Score)?;
+    let health = match stack.health_bar().map_err(err)? {
+        Some(h) => {
+            let bg = up.img(&h.bg)?;
+            let fill = match &h.fill {
+                Some(a) => Some(up.anim(a)?),
+                None => None,
+            };
+            let marker = if h.new_style { up.opt(&h.marker)? } else { up.opt(&h.ki)? };
+            let danger = if h.new_style { None } else { up.opt(&h.ki_danger)? };
+            let danger2 = if h.new_style { None } else { up.opt(&h.ki_danger2)? };
+            Some(HealthSet { bg, fill, marker, danger, danger2, new_style: h.new_style })
+        }
+        None => return Err(up.missing("scorebar-bg")),
+    };
+    Ok(HudSet::new(combo, score, health))
+}

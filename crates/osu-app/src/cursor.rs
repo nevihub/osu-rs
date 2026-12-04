@@ -94,6 +94,11 @@ impl Trail {
         }
     }
 
+    /// The trail points as `(map time, position)`, oldest first.
+    pub fn points(&self) -> impl Iterator<Item = (f64, [f32; 2])> + '_ {
+        self.points.iter().copied()
+    }
+
     /// Draws the trail as it looks at map time `t`, ending at `now_pos`.
     pub fn draw(&self, scene: &mut osu_render::Scene, t: f64, now_pos: [f32; 2]) {
         let mut prev: Option<[f32; 2]> = None;

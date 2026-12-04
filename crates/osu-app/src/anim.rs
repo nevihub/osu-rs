@@ -191,12 +191,21 @@ pub enum FollowEvent {
     Tick(f64),
     /// The slider ended (`OnSliderEnd`).
     End(f64),
+    /// A tick, repeat or the tail was missed (lazer: `OnSliderBreak`; Argon ignores it).
+    Break(f64),
+    /// The tail was missed: the slider is over without an end animation of the hit kind (`End` for Argon).
+    EndMissed(f64),
 }
 
 impl FollowEvent {
     pub fn time(self) -> f64 {
         match self {
-            FollowEvent::Press(t) | FollowEvent::Release(t) | FollowEvent::Tick(t) | FollowEvent::End(t) => t,
+            FollowEvent::Press(t)
+            | FollowEvent::Release(t)
+            | FollowEvent::Tick(t)
+            | FollowEvent::End(t)
+            | FollowEvent::Break(t)
+            | FollowEvent::EndMissed(t) => t,
         }
     }
 }
@@ -257,7 +266,8 @@ pub fn follow_from_events(events: &[FollowEvent], t: f64) -> (f32, f32) {
                 scale = Chan { t0: et, from: s_now, to: full * 1.2, dur: 150.0, mid: None };
                 alpha = Chan { t0: et, from: a_now, to: 0.0, dur: 150.0, mid: None };
             }
-            FollowEvent::End(_) => {
+            FollowEvent::Break(_) => {}
+            FollowEvent::End(_) | FollowEvent::EndMissed(_) => {
                 scale = Chan { t0: et, from: s_now, to: 1.0, dur: 300.0, mid: None };
                 alpha = Chan { t0: et, from: a_now, to: 0.0, dur: 150.0, mid: None };
             }

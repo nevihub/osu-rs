@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+DT] [--rate 0.75] [--index <path>] [--osz <file>] [--osu <file>]
                [--list] [--fps-cap N] [--exit-after SECONDS] [--size WxH]
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
+               [--skin <name words|argon>]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>]
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
@@ -41,6 +42,8 @@ pub struct Args {
     pub no_hitsounds: bool,
     /// Pictures: drive the judge with the frames of this replay file (`reference/golden/*.frames.json`).
     pub replay: Option<PathBuf>,
+    /// `--skin`: the words of a skin name from the index, or `argon`. `None`: the skin lazer has selected.
+    pub skin: Option<String>,
 }
 
 impl Args {
@@ -58,7 +61,8 @@ fn number<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f64, Str
     v.parse::<f64>().map_err(|_| format!("{flag}: {v:?} is not a number"))
 }
 
-pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Args, String> {
+pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
+    let mut it = it.peekable();
     let mut a = Args {
         words: Vec::new(),
         pick: 1,
@@ -83,6 +87,7 @@ pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Args, String> {
         mute: false,
         no_hitsounds: false,
         replay: None,
+        skin: None,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -118,6 +123,16 @@ pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Args, String> {
             "--mute" => a.mute = true,
             "--no-hitsounds" => a.no_hitsounds = true,
             "--replay" => a.replay = Some(value(&mut it, "--replay")?.into()),
+            "--skin" => {
+                let mut words = Vec::new();
+                while let Some(w) = it.next_if(|w| !w.starts_with("--")) {
+                    words.push(w);
+                }
+                if words.is_empty() {
+                    return Err("--skin needs a skin name or argon".into());
+                }
+                a.skin = Some(words.join(" "));
+            }
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.words.push(arg),

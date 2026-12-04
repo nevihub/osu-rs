@@ -62,6 +62,7 @@ struct App {
     result_shown: bool,
     title: String,
     assets: Assets,
+    legacy: Option<crate::legacy::Legacy>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Scene,
@@ -74,6 +75,8 @@ struct App {
     next_frame: Instant,
     stats: Stats,
     done: bool,
+    /// Why the window had to close at start (a skin that cannot be drawn).
+    failed: Option<String>,
 }
 
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
@@ -126,6 +129,7 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
         result_shown: false,
         title: loaded.title,
         assets: Assets::default(),
+        legacy: None,
         window: None,
         renderer: None,
         scene: Scene::new(),
@@ -140,10 +144,14 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
         // went backwards: the first frame reads, say, -785 ms.)
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
         done: false,
+        failed: None,
     };
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    if let Some(e) = app.failed.take() {
+        return Err(e);
+    }
     app.report();
     Ok(())
 }
@@ -325,7 +333,7 @@ impl App {
             offset_age_ms: self.offset_changed.map(|c| c.elapsed().as_secs_f64() * 1000.0),
             auto: !self.play,
         };
-        let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref() };
+        let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
         compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx);
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
@@ -388,6 +396,20 @@ impl ApplicationHandler for App {
         println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
         let mut r = r;
         self.assets = Assets::load(&mut r);
+        match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
+            Ok(crate::legacy::Selection::Legacy(l)) => {
+                println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+                self.pf.recolour(&l);
+                self.legacy = Some(*l);
+            }
+            Ok(crate::legacy::Selection::Argon) => println!("skin: Argon"),
+            Err(e) => {
+                eprintln!("osu-app: {e}");
+                self.failed = Some(e);
+                el.exit();
+                return;
+            }
+        }
         if self.play {
             // The system cursor is replaced by the game's own.
             window.set_cursor_visible(false);

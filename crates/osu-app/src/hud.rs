@@ -221,16 +221,20 @@ fn hit_error_meter(scene: &mut Scene, w: f32, h: f32, left: bool, d: &HudData, t
     scene.chevron([ax, ay], if left { 0.0 } else { std::f32::consts::PI }, 8.0, 2.0, WHITE, Blend::Alpha);
 }
 
-pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets) {
+pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy: Option<&crate::legacy::Legacy>) {
     use std::fmt::Write;
     scene.set_window_space(true);
     let (w, hh) = (h.window[0], h.window[1]);
 
-    accuracy(scene, assets, w, d.stats.accuracy);
-    combo(scene, assets, hh, d.stats.combo);
-    song_progress(scene, assets, w, hh, h.time_ms, d.first_hit_ms, d.last_hit_ms);
-    hit_error_meter(scene, w, hh, true, d, h.time_ms);
-    hit_error_meter(scene, w, hh, false, d, h.time_ms);
+    if let Some(l) = legacy {
+        l.draw_hud(scene, h, d);
+    } else {
+        accuracy(scene, assets, w, d.stats.accuracy);
+        combo(scene, assets, hh, d.stats.combo);
+        song_progress(scene, assets, w, hh, h.time_ms, d.first_hit_ms, d.last_hit_ms);
+        hit_error_meter(scene, w, hh, true, d, h.time_ms);
+        hit_error_meter(scene, w, hh, false, d, h.time_ms);
+    }
 
     // Debug read-out, top left.
     let dim = [0.8, 0.85, 1.0, 0.6];

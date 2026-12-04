@@ -190,11 +190,13 @@ impl PlayMode {
                                 self.follow[j.index].push(FollowEvent::Tick(time_ms));
                             }
                             (CoreNested::Tail, true) => self.sounds.push(HitSound::Normal),
+                            (_, false) => self.follow[j.index].push(FollowEvent::Break(time_ms)),
                             _ => {}
                         }
                         if n.kind == CoreNested::Tail {
                             // lazer: the follow circle ends with the slider, not with the early tail result.
-                            self.follow[j.index].push(FollowEvent::End(o.end_time));
+                            let end = o.end_time;
+                            self.follow[j.index].push(if hit { FollowEvent::End(end) } else { FollowEvent::EndMissed(end) });
                         }
                     }
                 }
@@ -296,6 +298,10 @@ impl Judging for PlayMode {
         self.parts.get(index)?.get(k).copied().flatten()
     }
 
+    fn follow_events(&self, index: usize) -> Option<&[FollowEvent]> {
+        self.follow.get(index).map(Vec::as_slice)
+    }
+
     fn follow(&self, index: usize, t: f64) -> Follow {
         let (scale, alpha) = anim::follow_from_events(&self.follow[index], t);
         Follow::Anim { scale, alpha }
@@ -308,7 +314,7 @@ impl Judging for PlayMode {
 
     fn stats(&self, _time_ms: f64) -> HudStats {
         let s = self.judge.score();
-        HudStats { combo: s.combo, max_combo: s.max_combo, accuracy: s.accuracy() }
+        HudStats { combo: s.combo, max_combo: s.max_combo, accuracy: s.accuracy(), score: 0 }
     }
 
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>) {

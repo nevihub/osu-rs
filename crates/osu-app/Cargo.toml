@@ -11,6 +11,7 @@ osu-core = { path = "../osu-core" }
 osu-judge = { path = "../osu-judge" }
 osu-library = { path = "../osu-library" }
 osu-render = { path = "../osu-render" }
+osu-skin = { path = "../osu-skin" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 pollster = "1.0.3"
 serde_json = "1.0.154"

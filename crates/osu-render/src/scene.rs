@@ -22,6 +22,17 @@ pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SliderId(pub u64);
 
+/// Radial colour ramp of a legacy slider body (lazer: LegacySliderBody.LegacyDrawableSliderPath.ColourAt). Position
+/// 0 is the outer edge of the path, 1 the centre line: a shadow ramp up to `shadow`, the border colour up to
+/// `border`, then a straight ramp from the body colour to `inner`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Gradient {
+    pub inner: Color,
+    pub shadow: f32,
+    pub border: f32,
+    pub shadow_alpha: f32,
+}
+
 /// A picture uploaded with `Renderer::add_sprite`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpriteId {
@@ -76,7 +87,7 @@ pub(crate) struct ShapeCmd {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cmd {
     Shape(ShapeCmd),
-    Slider { id: SliderId, pts: u32, pts_len: u32, radius: f32, border: Color, body: Color, alpha: f32, border_frac: f32, start: f32, end: f32 },
+    Slider { id: SliderId, pts: u32, pts_len: u32, radius: f32, border: Color, body: Color, alpha: f32, border_frac: f32, start: f32, end: f32, grad: Option<Gradient> },
     Text { window: bool, middle: bool, pos: [f32; 2], size: f32, color: Color, align: Align, text: u32, len: u32 },
 }
 
@@ -160,7 +171,35 @@ impl Scene {
         let pts = self.points.len() as u32;
         self.points.extend_from_slice(points);
         self.slider_count += 1;
-        self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body, alpha, border_frac, start, end });
+        self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body, alpha, border_frac, start, end, grad: None });
+    }
+
+    /// Slider body with lazer's legacy radial colour ramp, as `slider_body` otherwise (an empty `points` reuses the
+    /// mesh of an id drawn before). From the outer edge of the path (position 0) to the centre line (position 1):
+    /// black fading to `shadow_alpha` black over `shadow` of the radius, `border` colour up to `border_portion`,
+    /// then `outer` fading linearly to `inner`. `alpha` multiplies everything.
+    /// lazer: osu.Game.Rulesets.Osu/Skinning/Legacy/LegacySliderBody.cs LegacyDrawableSliderPath.ColourAt.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_body_gradient(
+        &mut self,
+        id: SliderId,
+        points: &[[f32; 2]],
+        radius: f32,
+        border: Color,
+        outer: Color,
+        inner: Color,
+        shadow: f32,
+        shadow_alpha: f32,
+        border_portion: f32,
+        alpha: f32,
+        start: f32,
+        end: f32,
+    ) {
+        let pts = self.points.len() as u32;
+        self.points.extend_from_slice(points);
+        self.slider_count += 1;
+        let grad = Some(Gradient { inner, shadow, border: border_portion, shadow_alpha });
+        self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body: outer, alpha, border_frac: 0.0, start, end, grad });
     }
 
     /// Slider body whose id was drawn before. Rendering fails with `RenderError::UnknownSlider` if the
@@ -178,7 +217,7 @@ impl Scene {
         end: f32,
     ) {
         self.slider_count += 1;
-        self.cmds.push(Cmd::Slider { id, pts: 0, pts_len: 0, radius, border, body, alpha, border_frac, start, end });
+        self.cmds.push(Cmd::Slider { id, pts: 0, pts_len: 0, radius, border, body, alpha, border_frac, start, end, grad: None });
     }
 
     /// Filled circle. The colour runs from `top` (top edge) to `bottom` (bottom edge) in a vertical
@@ -284,6 +323,13 @@ impl Scene {
         s.aux = [sprite.index as f32, 1.0, 0.0];
         s.rot = [angle.cos(), angle.sin()];
         self.push(s);
+    }
+
+    /// A whole picture (added with `Renderer::add_image` or `add_sprite`) drawn `size` big (a negative width or height
+    /// mirrors it), centred on `center`, rotated by `angle` radians, tinted by `color`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image(&mut self, sprite: SpriteId, center: [f32; 2], size: [f32; 2], angle: f32, color: Color, blend: Blend) {
+        self.sprite(sprite, [0.0, 0.0, 1.0e9, 1.0e9], center, size, angle, color, blend);
     }
 
     /// Text with the bundled font. `pos` is the top of the line; x is the left, centre or right edge

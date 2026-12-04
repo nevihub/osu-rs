@@ -35,6 +35,13 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     println!("adapter: {}", r.adapter_name());
     let assets = Assets::load(&mut r);
+    let legacy = match crate::legacy::load(&mut r, args.skin.as_deref())? {
+        crate::legacy::Selection::Legacy(l) => {
+            println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+            Some(l)
+        }
+        crate::legacy::Selection::Argon => None,
+    };
     let map = Arc::new(loaded.map.clone());
     let mut replay = match &args.replay {
         Some(p) => Some(load_replay(p, &map)?),
@@ -42,6 +49,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     };
     let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&loaded.map)) };
     let mut pf = Playfield::new(loaded.map);
+    if let Some(l) = &legacy {
+        pf.recolour(l);
+    }
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
     let mut trail = Trail::new();
@@ -70,7 +80,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 rp.next += 1;
             }
         }
-        let ctx = DrawCtx { assets: &assets, judge: judge.as_ref() };
+        let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         let info = HudInfo {
             time_ms: t,
             rate: args.rate.unwrap_or(args.mods.rate),

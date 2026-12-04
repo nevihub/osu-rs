@@ -1,0 +1,234 @@
+//! The legacy HUD in window pixels, laid out as lazer's default legacy layout does
+//! (`LegacySkin.GetDrawableComponent` for `MainHUDComponents`, with and without a ruleset): score counter and
+//! accuracy counter at the top right, the song progress circle left of the accuracy, the combo counter at the
+//! bottom left, the health display at the top left, the bar hit error meter at the bottom centre.
+
+use super::{Anim, Img, Legacy};
+use crate::anim::{out_quad, progress};
+use crate::hud::{HudData, HudInfo};
+use crate::skin::Judgement;
+use osu_render::{Blend, Color, Scene, SpriteFont};
+use std::cell::Cell;
+
+/// lazer: LegacyHealthDisplay's pieces.
+#[derive(Clone, Debug)]
+pub struct HealthSet {
+    pub bg: Img,
+    pub fill: Option<Anim>,
+    pub marker: Option<Img>,
+    pub danger: Option<Img>,
+    pub danger2: Option<Img>,
+    pub new_style: bool,
+}
+
+/// The HUD pictures and the little state its animations need.
+pub struct HudSet {
+    pub combo: Option<SpriteFont>,
+    pub score: Option<SpriteFont>,
+    pub health: Option<HealthSet>,
+    /// Combo seen last frame: `(combo, map time it changed, combo before)`.
+    combo_state: Cell<(u32, f64, u32)>,
+}
+
+impl HudSet {
+    pub fn new(combo: Option<SpriteFont>, score: Option<SpriteFont>, health: Option<HealthSet>) -> Self {
+        Self { combo, score, health, combo_state: Cell::new((0, f64::NEG_INFINITY, 0)) }
+    }
+}
+
+const WHITE: Color = [1.0; 4];
+
+/// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR.
+const MAGIC: f32 = 1.6;
+
+fn digits_into(n: u64, buf: &mut [u8; 24]) -> &str {
+    let mut i = buf.len();
+    let mut n = n;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
+}
+
+/// A filled pie from `start` (radians, 0 = +x, clockwise on screen) over `sweep`.
+/// // shortcut: radial strips of a pill, about 4 degrees each, instead of a pie primitive; the strips overlap near
+/// the centre, which makes the middle slightly more opaque. Upgrade with a pie shape in the renderer.
+fn pie(scene: &mut Scene, c: [f32; 2], r: f32, start: f32, sweep: f32, color: Color) {
+    let n = ((sweep.abs() / std::f32::consts::TAU) * 90.0).ceil() as i32;
+    let w = std::f32::consts::TAU * r / 90.0 * 1.15;
+    for i in 0..n {
+        let a = start + sweep * (i as f32 + 0.5) / n as f32;
+        let mid = [c[0] + a.cos() * r / 2.0, c[1] + a.sin() * r / 2.0];
+        scene.pill(mid, [r, w], a, 0.0, color, 0.0, color, 0.0, 0.0, Blend::Alpha);
+    }
+}
+
+impl Legacy {
+    /// Draws the legacy HUD pieces (not the debug read-out or the result panel).
+    pub fn draw_hud(&self, scene: &mut Scene, h: &HudInfo, d: &HudData) {
+        let (w, hh) = (h.window[0], h.window[1]);
+        self.health_display(scene, h.time_ms);
+        let score_bottom = self.score_counter(scene, w, d.stats.score);
+        let acc_box = self.accuracy_counter(scene, w, score_bottom, d.stats.accuracy);
+        self.song_progress(scene, acc_box, h.time_ms, d.first_hit_ms, d.last_hit_ms);
+        self.combo_counter(scene, hh, d.stats.combo, h.time_ms);
+        self.hit_error_meter(scene, w, hh, d, h.time_ms);
+    }
+
+    /// lazer: LegacyScoreCounter: `LegacySpriteText(Score)`, fixed width, anchored top right, scale 0.96, 10 px
+    /// beside the edge, at least 6 digits (standardised score display). Returns the bottom of the text.
+    fn score_counter(&self, scene: &mut Scene, w: f32, score: u64) -> f32 {
+        let Some(font) = &self.hud.score else { return 0.0 };
+        let mut buf = [b'0'; 24];
+        // lazer: ScoreCounter pads with zeros to the required digits.
+        let s = {
+            let text = digits_into(score, &mut buf);
+            if text.len() >= 6 { text.to_string() } else { format!("{text:0>6}") }
+        };
+        let k = 0.96;
+        scene.sprite_text(font, [w - 10.0, 0.0], [1.0, 0.0], k, WHITE, Blend::Alpha, &s);
+        font.measure(&s)[1] * k
+    }
+
+    /// lazer: LegacyAccuracyCounter: scale 0.6 * 0.96, top right with margins 17 and 9, below the score counter.
+    /// Returns `(right edge x, top y, width, height)` of the text.
+    fn accuracy_counter(&self, scene: &mut Scene, w: f32, score_bottom: f32, acc: f64) -> [f32; 4] {
+        let Some(font) = &self.hud.score else { return [w - 17.0, score_bottom + 9.0, 0.0, 0.0] };
+        let s = format!("{:.2}%", (acc * 100.0).clamp(0.0, 100.0));
+        let k = 0.6 * 0.96;
+        let (right, top) = (w - 17.0, score_bottom + 9.0);
+        scene.sprite_text(font, [right, top], [1.0, 0.0], k, WHITE, Blend::Alpha, &s);
+        let m = font.measure(&s);
+        [right, top, m[0] * k, m[1] * k]
+    }
+
+    /// lazer: LegacySongProgress: a pie of the progress in a 33 unit circle with a 2 unit white outline and a 4 unit
+    /// dot in the middle, left of the accuracy counter (18 units gap), centred on its height.
+    fn song_progress(&self, scene: &mut Scene, acc: [f32; 4], t: f64, first: f64, last: f64) {
+        let size = 33.0;
+        let c = [acc[0] - acc[2] - 18.0 - size / 2.0, acc[1] + acc[3] / 2.0];
+        let r = size * 0.92 / 2.0;
+        if t < first {
+            // lazer: the intro runs backwards in green (199, 255, 47) at opacity 0.6; it counts the 2 s lead-in down.
+            let k = (1.0 - ((first - t) / 2000.0).clamp(0.0, 1.0)) as f32;
+            pie(scene, c, r, -std::f32::consts::FRAC_PI_2, -std::f32::consts::TAU * (1.0 - k), [199.0 / 255.0, 1.0, 47.0 / 255.0, 0.6]);
+        } else if last > first {
+            let k = ((t.min(last) - first) / (last - first)).clamp(0.0, 1.0) as f32;
+            pie(scene, c, r, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * k, [1.0, 1.0, 1.0, 0.6]);
+        }
+        scene.ring(c, size / 2.0, 2.0, WHITE, WHITE, 0.0, Blend::Alpha);
+        scene.disc(c, 2.0, WHITE, WHITE, Blend::Alpha);
+    }
+
+    /// lazer: LegacyDefaultComboCounter at scale 1.28 in the bottom left corner, margin 10. A new combo of one more
+    /// pops out: a 1.56 times larger additive copy shrinks and fades over 300 ms, and the number itself changes
+    /// 160 ms in with a small bounce.
+    fn combo_counter(&self, scene: &mut Scene, h: f32, combo: u32, t: f64) {
+        let Some(font) = &self.hud.combo else { return };
+        let (last, at, before) = self.hud.combo_state.get();
+        let (mut last, mut at, mut before) = (last, at, before);
+        if combo != last || t < at {
+            before = if t < at { combo } else { last };
+            at = if combo == last + 1 { t } else { f64::NEG_INFINITY };
+            last = combo;
+            self.hud.combo_state.set((last, at, before));
+        }
+        let incremented = at.is_finite();
+        let e = t - at;
+        let shown = if incremented && e < 160.0 { before } else { combo };
+        if shown == 0 {
+            return;
+        }
+        let text = format!("{shown}x");
+        let m = font.measure(&text);
+        let (k0, left, bottom) = (1.28f32, 10.0f32, h - 10.0);
+        // The small bounce of the number (In then Out, 50 ms each) after the change.
+        let bounce = if incremented && (160.0..260.0).contains(&e) {
+            let x = (e - 160.0) / 100.0;
+            1.0 + 0.1 * if x < 0.5 { (x * 2.0).powi(2) } else { 1.0 - out_quad((x - 0.5) * 2.0) } as f32
+        } else {
+            1.0
+        };
+        // The text box's centre; the bounce scales about the box's own origin point (left, 0.625 of its height + 9).
+        let local_centre = [m[0] / 2.0, -m[1] / 2.0];
+        let pivot = [0.0, -m[1] + (0.625 * m[1] + 9.0)];
+        let sc = |p: [f32; 2], s: f32| [pivot[0] + (p[0] - pivot[0]) * s, pivot[1] + (p[1] - pivot[1]) * s];
+        let win = |p: [f32; 2]| [left + p[0] * k0, bottom + p[1] * k0];
+        scene.sprite_text(font, win(sc(local_centre, bounce)), [0.5, 0.5], k0 * bounce, WHITE, Blend::Alpha, &text);
+        if incremented && e < 300.0 {
+            let p = (e / 300.0) as f32;
+            let s = 1.56 + (1.0 - 1.56) * p;
+            let alpha = 0.6 * (1.0 - p);
+            let text = format!("{combo}x");
+            let m2 = font.measure(&text);
+            let pivot2 = [3.0, -m2[1] + (0.625 * m2[1] + 9.0)];
+            let c0 = [m2[0] / 2.0, -m2[1] / 2.0];
+            let c = [pivot2[0] + (c0[0] - pivot2[0]) * s, pivot2[1] + (c0[1] - pivot2[1]) * s];
+            scene.sprite_text(font, win(c), [0.5, 0.5], k0 * s, [1.0, 1.0, 1.0, alpha], Blend::Additive, &text);
+        }
+    }
+
+    /// lazer: LegacyHealthDisplay at the top left: the background picture, the fill (masked to the health,
+    /// here full) and the marker at the end of the fill.
+    /// // shortcut: health is drawn full; osu-judge has no health yet. Upgrade when it does.
+    fn health_display(&self, scene: &mut Scene, t: f64) {
+        let Some(hp) = &self.hud.health else { return };
+        let top_left = |img: &Img| [img.size[0] / 2.0, img.size[1] / 2.0];
+        hp.bg.draw_k(scene, top_left(&hp.bg), 1.0, 0.0, WHITE, Blend::Alpha);
+        let (pos, fill_w, centre_y) = {
+            let p = if hp.new_style { [7.5 * MAGIC, 7.8 * MAGIC] } else { [3.0 * MAGIC, 10.0 * MAGIC] };
+            match &hp.fill {
+                Some(a) => {
+                    let f = a.at(t);
+                    f.draw_k(scene, [p[0] + f.size[0] / 2.0, p[1] + f.size[1] / 2.0], 1.0, 0.0, WHITE, Blend::Alpha);
+                    (p, f.size[0], f.size[1] / 2.0)
+                }
+                None => (p, 0.0, 0.0),
+            }
+        };
+        if let Some(m) = &hp.marker {
+            let c = [pos[0] + fill_w, pos[1] + if hp.new_style { centre_y } else { 0.0 }];
+            // lazer: the new style marker is additive from half health up.
+            m.draw_k(scene, c, 1.0, 0.0, WHITE, if hp.new_style { Blend::Additive } else { Blend::Alpha });
+        }
+    }
+
+    /// lazer: LegacyBarHitErrorMeter at the bottom centre: a black 0.6 background 19.2 tall, the hit windows as
+    /// coloured bars (widest at the back, 1.6 units per ms), a centre line, a 3 wide line per hit at its error
+    /// (additive, 0.4 fading to nothing over 10 s) and a small arrow at the smoothed average error.
+    fn hit_error_meter(&self, scene: &mut Scene, w: f32, h: f32, d: &HudData, t: f64) {
+        let Some(win) = d.windows else { return };
+        let max = win.meh.max(1.0);
+        let bar = 3.0 * MAGIC;
+        let (cx, bottom) = (w / 2.0, h);
+        let cy = bottom - bar * 4.0 / 2.0;
+        let full = (max as f32) * MAGIC;
+        scene.rect([cx - full / 2.0, cy - bar * 2.0], [full, bar * 4.0], [0.0, 0.0, 0.0, 0.6]);
+        for (len, kind) in [(win.meh, Judgement::Meh), (win.ok, Judgement::Ok), (win.great, Judgement::Great)] {
+            let bw = len as f32 * MAGIC;
+            scene.rect([cx - bw / 2.0, cy - bar / 2.0], [bw, bar], kind.color());
+        }
+        scene.rect([cx - 0.75 * MAGIC, cy - bar * 2.0], [1.5 * MAGIC, bar * 4.0], WHITE);
+        let mut floating = 0.0f32;
+        for m in d.errors {
+            let e = t - m.time_ms;
+            if !(0.0..10_000.0).contains(&e) {
+                continue;
+            }
+            // lazer: getRelativeJudgementPosition: error / max window / 2 of the meter's width.
+            let rel = ((m.error_ms / max) as f32 / 2.0).clamp(-0.5, 0.5);
+            floating = floating * 0.8 + rel * 0.2;
+            let col = m.kind.color();
+            let a = 0.4 * (1.0 - progress(e, 0.0, 10_000.0) as f32);
+            scene.rect([cx + rel * full - 1.5, cy - bar * 2.0], [3.0, bar * 4.0], [col[0], col[1], col[2], a]);
+        }
+        // The arrow: a Triangle (17, 8) * 0.6 above the bar, pointing down.
+        let ax = cx + floating * full;
+        scene.chevron([ax, cy - bar * 2.0 - 3.0], std::f32::consts::FRAC_PI_2, 5.0, 2.0, WHITE, Blend::Alpha);
+    }
+}

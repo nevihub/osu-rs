@@ -7,6 +7,7 @@ pub mod cursor;
 pub mod frame;
 pub mod hud;
 pub mod input;
+pub mod legacy;
 pub mod loader;
 pub mod offscreen;
 pub mod play;
