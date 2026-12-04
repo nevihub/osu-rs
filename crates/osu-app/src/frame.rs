@@ -24,6 +24,15 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     // 100 % background dim: black behind everything (the window's clear colour is the menu's).
     scene.set_window_space(true);
     scene.rect([0.0, 0.0], info.window, [0.0, 0.0, 0.0, 1.0]);
+    // hook (options/overlay): with the background dim below 100 % the map's picture shows, darkened by the dim.
+    let dim = crate::settings::dim();
+    if dim < 0.999
+        && let Some(bg) = crate::hub::background()
+    {
+        let k = (info.window[0] / bg.size[0]).max(info.window[1] / bg.size[1]);
+        let t = 1.0 - dim;
+        scene.image(bg.id, [info.window[0] / 2.0, info.window[1] / 2.0], [bg.size[0] * k, bg.size[1] * k], 0.0, [t, t, t, 1.0], osu_render::Blend::Alpha);
+    }
     scene.set_window_space(false);
     pf.build_scene(scene, t, ctx);
     if ctx.legacy.is_none() {

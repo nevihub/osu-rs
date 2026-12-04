@@ -68,10 +68,6 @@ mod imp {
         WNDCLASSW,
     };
 
-    /// Set-1 scan codes of the Z and X keys (the physical keys; their place on the keyboard does not depend on the layout).
-    const SCAN_Z: u16 = 0x2C;
-    const SCAN_X: u16 = 0x2D;
-
     /// `QueryPerformanceCounter` now.
     pub fn qpc_now() -> i64 {
         let mut c = 0i64;
@@ -335,10 +331,14 @@ mod imp {
         if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
             // SAFETY: the header says this report is a keyboard one, so the `keyboard` member is the one that was written.
             let kb = unsafe { ri.data.keyboard };
-            let button = match kb.MakeCode {
-                SCAN_Z if u32::from(kb.Flags) & RI_KEY_E0 == 0 => Button::Z,
-                SCAN_X if u32::from(kb.Flags) & RI_KEY_E0 == 0 => Button::X,
-                _ => return,
+            // hook (options/overlay): the two keys are the ones in the settings (Z and X unless rebound)
+            let plain = u32::from(kb.Flags) & RI_KEY_E0 == 0;
+            let button = if plain && kb.MakeCode == crate::settings::scan_left() {
+                Button::Z
+            } else if plain && kb.MakeCode == crate::settings::scan_right() {
+                Button::X
+            } else {
+                return;
             };
             if cursor_client(shared).is_none() {
                 return;

@@ -10,7 +10,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
-               [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
@@ -39,6 +39,8 @@ pub struct Args {
     pub auto: bool,
     /// Notes later than the music by this many ms (negative: earlier).
     pub offset: f64,
+    /// The global offset from our settings (lazer's sign, multiplied by the rate); `None`: lazer's own global offset.
+    pub global_offset: Option<f64>,
     /// Begin at this map time.
     pub start_at: Option<f64>,
     /// Music and hit sounds at volume 0.
@@ -81,6 +83,8 @@ pub struct Args {
     /// `--play-keys 5:esc,6:down,6.5:enter`: test-only. Keys pressed by themselves during a play: seconds since the
     /// play window opened, then a key name (`esc`, `enter`, `up`, `down`, `r`).
     pub play_keys: Vec<(f64, String)>,
+    /// `--windowed`: open in a window whatever the display mode setting says (the test flags imply it).
+    pub windowed: bool,
 }
 
 impl Args {
@@ -136,6 +140,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         step: 100.0,
         auto: false,
         offset: 0.0,
+        global_offset: None,
         start_at: None,
         mute: false,
         no_hitsounds: false,
@@ -155,6 +160,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         loop_cycles: 0,
         menu_script: None,
         play_keys: Vec::new(),
+        windowed: false,
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -189,6 +195,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--offset" => a.offset = number(&mut it, "--offset")?,
             "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
             "--mute" => a.mute = true,
+            "--windowed" => a.windowed = true,
             "--no-hitsounds" => a.no_hitsounds = true,
             "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
             "--music-volume" => a.music_volume = Some(fraction(&mut it, "--music-volume")?),

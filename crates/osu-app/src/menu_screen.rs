@@ -447,6 +447,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(n) = self.shell.notice.as_ref() {
             n.draw(&mut self.scene, w as f32, h as f32);
         }
+        // hook (options/overlay): the stats overlay's audio numbers (the preview), then the overlay and the options panel
+        if let Some(e) = self.preview.engine.as_ref() {
+            crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
+        }
+        crate::hub::paint(&mut self.scene, r);
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
             self.exit = Some(MenuExit::Quit);
@@ -494,6 +499,26 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     pub(crate) fn about_to_wait(&mut self) {
         if let Some(w) = &self.window {
             w.request_redraw();
+        }
+    }
+}
+
+// hook (options/overlay): what the options panel changes while the menu is up.
+impl MenuApp<'_, '_, '_> {
+    /// The music preview's volumes. (Frame limit and the rest are the window owner's.)
+    pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
+        if !self.args.mute {
+            self.preview.set_volumes(s.master, s.music);
+        }
+    }
+}
+
+impl Preview {
+    fn set_volumes(&mut self, master: f32, music: f32) {
+        self.settings.master = master;
+        self.settings.music = music;
+        if let Some(e) = &self.engine {
+            e.set_volumes(master, music, 1.0);
         }
     }
 }

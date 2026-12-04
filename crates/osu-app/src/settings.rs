@@ -1,0 +1,501 @@
+//! The player's own settings, kept in our own file (`%APPDATA%\osu-rs\settings.json`, or the file named by the
+//! `OSU_RS_SETTINGS` environment variable). lazer's folder is never written.
+//!
+//! The first time there is no file, the settings are seeded from the user's lazer settings (`framework.ini`,
+//! `game.ini` and `reference/library/skins.json`, read only, and only the keys named in [`seed_from_lazer`]).
+//!
+//! The panel ([`crate::options`]) changes the copy kept here with [`update`]; the window owner applies it
+//! (`Settings::apply_to_args` for the next play, `App::apply_settings` for the play that is up).
+
+use crate::args::Args;
+use crate::sounds::AudioSettings;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// What limits the frame rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameLimit {
+    Unlimited,
+    /// The frame-rate cap in frames per second.
+    Fps(u32),
+    /// The display's refresh (needs the swap chain's FIFO mode; chosen when the window opens).
+    VSync,
+}
+
+impl FrameLimit {
+    pub const CHOICES: [FrameLimit; 5] = [FrameLimit::Unlimited, FrameLimit::Fps(240), FrameLimit::Fps(480), FrameLimit::Fps(1000), FrameLimit::VSync];
+
+    pub fn label(self) -> String {
+        match self {
+            FrameLimit::Unlimited => "Unlimited".into(),
+            FrameLimit::Fps(n) => format!("{n} fps"),
+            FrameLimit::VSync => "VSync".into(),
+        }
+    }
+
+    fn to_json(self) -> Value {
+        match self {
+            FrameLimit::Unlimited => json!("unlimited"),
+            FrameLimit::Fps(n) => json!(n),
+            FrameLimit::VSync => json!("vsync"),
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        match v {
+            Value::String(s) if s.eq_ignore_ascii_case("unlimited") => Some(FrameLimit::Unlimited),
+            Value::String(s) if s.eq_ignore_ascii_case("vsync") => Some(FrameLimit::VSync),
+            Value::Number(n) => n.as_u64().filter(|n| (30..=10_000).contains(n)).map(|n| FrameLimit::Fps(n as u32)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    Windowed,
+    /// A window with no border over the whole screen.
+    Borderless,
+    /// Exclusive fullscreen (the display's mode is switched to the window's size).
+    Fullscreen,
+}
+
+impl DisplayMode {
+    pub const CHOICES: [DisplayMode; 3] = [DisplayMode::Windowed, DisplayMode::Borderless, DisplayMode::Fullscreen];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DisplayMode::Windowed => "Windowed",
+            DisplayMode::Borderless => "Borderless",
+            DisplayMode::Fullscreen => "Fullscreen",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            DisplayMode::Windowed => "windowed",
+            DisplayMode::Borderless => "borderless",
+            DisplayMode::Fullscreen => "fullscreen",
+        }
+    }
+
+    fn from_name(s: &str) -> Option<Self> {
+        Self::CHOICES.into_iter().find(|m| m.name().eq_ignore_ascii_case(s))
+    }
+}
+
+/// A physical key: its hardware scan code (the numbers `rawinput` reports) and the label shown for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub scan: u16,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// Notes are this many ms later than the music (lazer: `AudioOffset`).
+    pub offset_ms: f64,
+    pub master: f32,
+    pub music: f32,
+    /// Hit sounds and effects.
+    pub effects: f32,
+    /// A skin's name as in `skins.json`, or `argon`; `None`: no choice, the skin lazer has selected.
+    pub skin: Option<String>,
+    /// Gameplay cursor size, 1.0 = the skin's own size (lazer: `GameplayCursorSize`).
+    pub cursor_size: f32,
+    /// How dark the map's picture is behind the playfield: 1.0 is black (lazer: `DimLevel`).
+    pub dim: f32,
+    pub frame_limit: FrameLimit,
+    pub key_left: KeyBinding,
+    pub key_right: KeyBinding,
+    pub exclusive_audio: bool,
+    pub raw_input: bool,
+    pub display: DisplayMode,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            offset_ms: 0.0,
+            master: 1.0,
+            music: 1.0,
+            effects: 1.0,
+            skin: None,
+            cursor_size: 1.0,
+            dim: 1.0,
+            frame_limit: FrameLimit::Unlimited,
+            key_left: KeyBinding { scan: 0x2C, label: "Z".into() },
+            key_right: KeyBinding { scan: 0x2D, label: "X".into() },
+            exclusive_audio: false,
+            raw_input: true,
+            // Like the real osu!: the whole screen, no border.
+            display: DisplayMode::Borderless,
+        }
+    }
+}
+
+fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        lo
+    }
+}
+
+impl Settings {
+    /// The file's content as JSON.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schema": 1,
+            "offset_ms": self.offset_ms,
+            "volume_master": self.master,
+            "volume_music": self.music,
+            "volume_effects": self.effects,
+            "skin": self.skin,
+            "cursor_size": self.cursor_size,
+            "background_dim": self.dim,
+            "frame_limit": self.frame_limit.to_json(),
+            "key_left": { "scan": self.key_left.scan, "label": self.key_left.label },
+            "key_right": { "scan": self.key_right.scan, "label": self.key_right.label },
+            "exclusive_audio": self.exclusive_audio,
+            "raw_input": self.raw_input,
+            "display_mode": self.display.name(),
+        })
+    }
+
+    /// Settings from JSON; a missing or unusable value keeps `base`'s.
+    pub fn from_json(v: &Value, base: &Settings) -> Settings {
+        let mut s = base.clone();
+        let f = |k: &str| v.get(k).and_then(Value::as_f64);
+        if let Some(x) = f("offset_ms") {
+            s.offset_ms = clamp(x, -500.0, 500.0);
+        }
+        if let Some(x) = f("volume_master") {
+            s.master = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(x) = f("volume_music") {
+            s.music = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(x) = f("volume_effects") {
+            s.effects = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(k) = v.get("skin") {
+            s.skin = k.as_str().filter(|n| !n.is_empty()).map(str::to_string);
+        }
+        if let Some(x) = f("cursor_size") {
+            s.cursor_size = clamp(x, 0.1, 2.0) as f32;
+        }
+        if let Some(x) = f("background_dim") {
+            s.dim = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(l) = v.get("frame_limit").and_then(FrameLimit::from_json) {
+            s.frame_limit = l;
+        }
+        let key = |k: &str| {
+            let o = v.get(k)?;
+            let scan = o.get("scan")?.as_u64().filter(|n| (1..=0xFF).contains(n))? as u16;
+            let label = o.get("label")?.as_str()?.to_string();
+            Some(KeyBinding { scan, label })
+        };
+        if let Some(k) = key("key_left") {
+            s.key_left = k;
+        }
+        if let Some(k) = key("key_right") {
+            s.key_right = k;
+        }
+        if let Some(b) = v.get("exclusive_audio").and_then(Value::as_bool) {
+            s.exclusive_audio = b;
+        }
+        if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
+            s.raw_input = b;
+        }
+        if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
+            s.display = m;
+        }
+        s
+    }
+
+    /// What `fps_cap` of the play's arguments is for this frame limit.
+    pub fn fps_cap(&self) -> Option<f64> {
+        match self.frame_limit {
+            FrameLimit::Fps(n) => Some(f64::from(n)),
+            _ => None,
+        }
+    }
+
+    /// The command line wins: a setting only fills in what the command line left at its default.
+    pub fn apply_to_args(&self, a: &mut Args) {
+        // The settings' offset is the global offset (seeded from lazer's), not the per-run `--offset`.
+        a.global_offset = Some(self.offset_ms);
+        a.volume = a.volume.or(Some(self.master));
+        a.music_volume = a.music_volume.or(Some(self.music));
+        a.effects_volume = a.effects_volume.or(Some(self.effects));
+        if a.fps_cap.is_none() {
+            a.fps_cap = self.fps_cap();
+        }
+        if a.skin.is_none() {
+            a.skin = self.skin.clone();
+        }
+        a.exclusive |= self.exclusive_audio;
+        a.no_raw_input |= !self.raw_input;
+    }
+}
+
+// ---- seeding from lazer ----------------------------------------------------------------------------------------
+
+fn ini_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim() == key).then(|| v.trim())
+    })
+}
+
+/// The selected skin's name in `skins.json` (read only), if the file is there.
+fn lazer_skin_name() -> Option<String> {
+    let path = crate::paths::skin_index().ok()?;
+    let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let id = v.get("selected_skin_id")?.as_str()?;
+    v.get("skins")?.as_array()?.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id))?.get("name")?.as_str().map(str::to_string)
+}
+
+/// Our settings with the values lazer has for them. Reads only these keys: `VolumeUniversal`, `VolumeMusic`,
+/// `VolumeEffect`, `HitsoundVolume` (through [`AudioSettings`]), `FrameSync`, `WindowMode` (framework.ini),
+/// `AudioOffset`, `GameplayCursorSize`, `DimLevel` (game.ini) and the selected skin's name.
+pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let (framework, game) = (read("framework.ini"), read("game.ini"));
+    let a = AudioSettings::from_text(&framework, &game);
+    let mut s = Settings { master: a.master, music: a.music, effects: a.hitsound, skin, ..Settings::default() };
+    let num = |t: &str, k: &str| ini_value(t, k).and_then(|v| v.parse::<f64>().ok());
+    if let Some(x) = num(&game, "AudioOffset") {
+        s.offset_ms = clamp(x, -500.0, 500.0);
+    }
+    if let Some(x) = num(&game, "GameplayCursorSize") {
+        s.cursor_size = clamp(x, 0.1, 2.0) as f32;
+    }
+    if let Some(x) = num(&game, "DimLevel") {
+        s.dim = clamp(x, 0.0, 1.0) as f32;
+    }
+    match ini_value(&framework, "FrameSync") {
+        // lazer: `VSync`, `Limit2x`, `Limit4x`, `Limit8x` (multiples of the refresh rate), `Unlimited`.
+        Some("VSync") => s.frame_limit = FrameLimit::VSync,
+        Some("Unlimited") => s.frame_limit = FrameLimit::Unlimited,
+        Some(_) => s.frame_limit = FrameLimit::Fps(480),
+        None => {}
+    }
+    match ini_value(&framework, "WindowMode") {
+        // lazer's `Fullscreen` (and `Borderless`) become our borderless fullscreen: see the report on exclusive mode.
+        Some("Fullscreen") | Some("Borderless") => s.display = DisplayMode::Borderless,
+        Some("Windowed") => s.display = DisplayMode::Windowed,
+        _ => {}
+    }
+    s
+}
+
+// ---- the file -------------------------------------------------------------------------------------------------
+
+/// Where the settings file is.
+pub fn file_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("OSU_RS_SETTINGS") {
+        return Some(PathBuf::from(p));
+    }
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("settings.json"))
+}
+
+/// The settings in `path`, or (no file) seeded from lazer's folder and written to `path`.
+pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => return Settings::from_json(&v, &Settings::default()),
+            Err(e) => eprintln!("settings: {} is not readable ({e}); starting from the defaults", path.display()),
+        }
+    }
+    let s = match lazer_dir.filter(|d| d.is_dir()) {
+        Some(d) => seed_from_lazer(d, lazer_skin_name()),
+        None => Settings::default(),
+    };
+    if let Err(e) = save_to(path, &s) {
+        eprintln!("settings: {e}");
+    }
+    s
+}
+
+pub fn save_to(path: &Path, s: &Settings) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let text = serde_json::to_string_pretty(&s.to_json()).map_err(|e| e.to_string())?;
+    // Written to a side file and renamed, so a crash never leaves half a file.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+}
+
+// ---- the live copy ----------------------------------------------------------------------------------------------
+
+static CURRENT: OnceLock<Mutex<Settings>> = OnceLock::new();
+/// Counts changes, so a reader can tell cheaply whether it has to look again.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static SCAN_LEFT: AtomicU16 = AtomicU16::new(0x2C);
+static SCAN_RIGHT: AtomicU16 = AtomicU16::new(0x2D);
+/// The background dim as f32 bits (1.0): read every frame by the play's scene, so it is lock-free.
+static DIM: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+fn cell() -> &'static Mutex<Settings> {
+    CURRENT.get_or_init(|| {
+        let s = match file_path() {
+            Some(p) => load_from(&p, AudioSettings::lazer_dir().as_deref()),
+            None => Settings::default(),
+        };
+        SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
+        SCAN_RIGHT.store(s.key_right.scan, Ordering::Relaxed);
+        DIM.store(s.dim.to_bits(), Ordering::Relaxed);
+        Mutex::new(s)
+    })
+}
+
+/// A copy of the settings in force.
+pub fn current() -> Settings {
+    cell().lock().expect("settings lock").clone()
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// Changes the settings (the panel calls this) and writes the file.
+pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
+    let mut g = cell().lock().expect("settings lock");
+    f(&mut g);
+    SCAN_LEFT.store(g.key_left.scan, Ordering::Relaxed);
+    SCAN_RIGHT.store(g.key_right.scan, Ordering::Relaxed);
+    DIM.store(g.dim.to_bits(), Ordering::Relaxed);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    if let Some(p) = file_path()
+        && let Err(e) = save_to(&p, &g)
+    {
+        eprintln!("settings: {e}");
+    }
+    g.clone()
+}
+
+/// The background dim now (1.0: black behind the playfield). Starts the settings (file read) on the first call.
+pub fn dim() -> f32 {
+    let _ = cell();
+    f32::from_bits(DIM.load(Ordering::Relaxed))
+}
+
+/// The scan code of the left key (Z unless rebound). Lock-free: the raw input thread reads it.
+pub fn scan_left() -> u16 {
+    SCAN_LEFT.load(Ordering::Relaxed)
+}
+
+pub fn scan_right() -> u16 {
+    SCAN_RIGHT.load(Ordering::Relaxed)
+}
+
+/// The winit key of a scan code.
+pub fn key_of_scan(scan: u16) -> Option<winit::keyboard::KeyCode> {
+    use winit::platform::scancode::PhysicalKeyExtScancode;
+    match winit::keyboard::PhysicalKey::from_scancode(u32::from(scan)) {
+        winit::keyboard::PhysicalKey::Code(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// The scan code of a winit key, when it is a plain (not extended) key a binding can use.
+pub fn scan_of_key(key: winit::keyboard::KeyCode) -> Option<u16> {
+    use winit::platform::scancode::PhysicalKeyExtScancode;
+    let s = winit::keyboard::PhysicalKey::Code(key).to_scancode()?;
+    (1..=0xFF).contains(&s).then_some(s as u16)
+}
+
+/// Which button a winit key is, under the current bindings: `Some(false)` left, `Some(true)` right.
+pub fn button_of_key(key: winit::keyboard::KeyCode) -> Option<bool> {
+    let scan = scan_of_key(key)?;
+    if scan == scan_left() {
+        Some(false)
+    } else if scan == scan_right() {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// The skin names the player can pick: `argon`, then every skin of `skins.json`.
+pub fn skin_names() -> Vec<String> {
+    let mut out = vec!["argon".to_string()];
+    let Ok(path) = crate::paths::skin_index() else { return out };
+    let Ok(bytes) = std::fs::read(path) else { return out };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return out };
+    if let Some(list) = v.get("skins").and_then(Value::as_array) {
+        for n in list.iter().filter_map(|s| s.get("name").and_then(Value::as_str)) {
+            if !out.iter().any(|o| o == n) {
+                out.push(n.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_round_trip() {
+        let s = Settings {
+            offset_ms: -12.5,
+            skin: Some("My skin".into()),
+            frame_limit: FrameLimit::Fps(480),
+            display: DisplayMode::Windowed,
+            key_left: KeyBinding { scan: 0x1E, label: "A".into() },
+            raw_input: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);
+    }
+
+    #[test]
+    fn bad_values_keep_the_base() {
+        let v = json!({"volume_master": "loud", "cursor_size": 99.0, "frame_limit": 3, "key_left": {"scan": 0xE01C, "label": "x"}});
+        let s = Settings::from_json(&v, &Settings::default());
+        assert_eq!(s.master, 1.0);
+        assert_eq!(s.cursor_size, 2.0);
+        assert_eq!(s.frame_limit, FrameLimit::Unlimited);
+        assert_eq!(s.key_left.scan, 0x2C);
+    }
+
+    #[test]
+    fn seeds_from_lazer_files_and_writes_our_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("framework.ini"), "VolumeUniversal = 0.2\nVolumeMusic = 0.28\nVolumeEffect = 1.0\nFrameSync = VSync\nWindowMode = Fullscreen\n").unwrap();
+        std::fs::write(dir.path().join("game.ini"), "AudioOffset = -5.5\nGameplayCursorSize = 0.69\nDimLevel = 0.8\nToken = SECRET\n").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("sub").join("settings.json");
+        let s = load_from(&file, Some(dir.path()));
+        assert_eq!((s.master, s.music), (0.2, 0.28));
+        assert_eq!(s.offset_ms, -5.5);
+        assert_eq!(s.cursor_size, 0.69);
+        assert_eq!(s.dim, 0.8);
+        assert_eq!(s.frame_limit, FrameLimit::VSync);
+        assert_eq!(s.display, DisplayMode::Borderless);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("SECRET"));
+        // The second load reads our file, not lazer's.
+        assert_eq!(load_from(&file, None), s);
+    }
+
+    #[test]
+    fn command_line_wins() {
+        let mut a = crate::args::parse(["--offset".to_string(), "7".to_string(), "--volume".to_string(), "0.5".to_string()].into_iter()).unwrap();
+        let s = Settings { offset_ms: 3.0, master: 0.9, music: 0.4, frame_limit: FrameLimit::Fps(240), ..Settings::default() };
+        s.apply_to_args(&mut a);
+        assert_eq!(a.offset, 7.0);
+        assert_eq!(a.volume, Some(0.5));
+        assert_eq!(a.music_volume, Some(0.4));
+        assert_eq!(a.fps_cap, Some(240.0));
+    }
+}

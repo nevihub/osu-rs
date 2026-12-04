@@ -7,18 +7,22 @@ use crate::app::{self, App, Kit, BLACK};
 use crate::args::Args;
 use crate::loader::{self, Loaded};
 use crate::menu_screen::{MenuApp, MenuExit};
+use crate::hub;
+use crate::settings::{self, DisplayMode, FrameLimit, Settings};
 use crate::shell::Shell;
 use crate::ui_assets::UiAssets;
 use osu_library::Library;
 use osu_render::{PresentPreference, RenderConfig, Renderer};
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 /// The menu's clear colour is the renderer's (it is fixed when the renderer is made); the play covers it with black.
 const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
@@ -36,6 +40,41 @@ struct Game<'r, 's, 'a> {
     window: Option<Arc<Window>>,
     started: bool,
     failed: Option<String>,
+    /// The settings the window and the screens have been given (the panel changes the live copy in [`settings`]).
+    applied: Settings,
+    /// The command line as typed; each play starts from it with the settings under it.
+    base_args: Args,
+    mods: ModifiersState,
+    /// `OSU_RS_UI_SCRIPT` (test only): words acted on one by one, 0.7 s apart: `overlay`, `options`, `scroll:N`.
+    ui_script: Vec<String>,
+    ui_next: Instant,
+}
+
+/// Steps of `OSU_RS_UI_SCRIPT` are this far apart.
+const UI_SCRIPT_STEP: Duration = Duration::from_millis(700);
+
+fn ui_script() -> Vec<String> {
+    std::env::var("OSU_RS_UI_SCRIPT").map(|v| v.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()).unwrap_or_default()
+}
+
+/// The command line with the player's settings filled in where it said nothing.
+fn with_settings(base: &Args) -> Args {
+    let mut a = base.clone();
+    settings::current().apply_to_args(&mut a);
+    a
+}
+
+fn fullscreen_of(mode: DisplayMode, window: &Window) -> Option<Fullscreen> {
+    match mode {
+        DisplayMode::Windowed => None,
+        DisplayMode::Borderless => Some(Fullscreen::Borderless(None)),
+        DisplayMode::Fullscreen => {
+            // The largest, fastest mode of the display the window is on.
+            let m = window.current_monitor()?;
+            let best = m.video_modes().max_by_key(|v| (v.size().width * v.size().height, v.refresh_rate_millihertz(), v.bit_depth()))?;
+            Some(Fullscreen::Exclusive(best))
+        }
+    }
 }
 
 /// Plays the one map the command line named, in a window of its own.
@@ -46,13 +85,18 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         menu: None,
         lib: None,
         play: None,
-        first_play: Some((args.clone(), loaded)),
+        first_play: Some((with_settings(&args), loaded)),
         kit: Kit::default(),
-        args,
+        args: with_settings(&args),
         proxy: el.create_proxy(),
         window: None,
         started: false,
         failed: None,
+        applied: settings::current(),
+        base_args: args,
+        mods: ModifiersState::empty(),
+        ui_script: ui_script(),
+        ui_next: Instant::now() + UI_SCRIPT_STEP,
     };
     el.run_app_on_demand(&mut game).map_err(|e| e.to_string())?;
     game.failed.take().map_or(Ok(()), Err)
@@ -62,24 +106,180 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
 pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<(), String> {
     let mut el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
-    let menu = MenuApp::new(lib, shell, args, args.menu_script.clone());
+    // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
+    let with: &'static Args = Box::leak(Box::new(with_settings(args)));
+    let menu = MenuApp::new(lib, shell, with, args.menu_script.clone());
     let mut game = Game {
         menu: Some(menu),
         lib: Some(Arc::clone(lib)),
         play: None,
         first_play: None,
         kit: Kit::default(),
-        args: args.clone(),
+        args: with.clone(),
         proxy: el.create_proxy(),
         window: None,
         started: false,
         failed: None,
+        applied: settings::current(),
+        base_args: args.clone(),
+        mods: ModifiersState::empty(),
+        ui_script: ui_script(),
+        ui_next: Instant::now() + UI_SCRIPT_STEP,
     };
     el.run_app_on_demand(&mut game).map_err(|e| e.to_string())?;
     game.failed.take().map_or(Ok(()), Err)
 }
 
 impl Game<'_, '_, '_> {
+    /// Ctrl+F11 (the stats overlay) and Ctrl+O (the options panel), and the options panel's own input while it is
+    /// open. Returns true when the event is used up and the screens must not see it.
+    fn hub_event(&mut self, event: &WindowEvent) -> bool {
+        let used = match event {
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                false
+            }
+            WindowEvent::CursorMoved { position, .. } => hub::with(|h| {
+                h.pointer = [position.x as f32, position.y as f32];
+                h.options.pointer_moved(h.pointer);
+                h.options.is_open()
+            }),
+            WindowEvent::MouseInput { state, button, .. } => hub::with(|h| {
+                if !h.options.is_open() {
+                    return false;
+                }
+                if *button == MouseButton::Left {
+                    if *state == ElementState::Pressed {
+                        let p = h.pointer;
+                        h.options.click(p);
+                    } else {
+                        h.options.release();
+                    }
+                }
+                true
+            }),
+            WindowEvent::MouseWheel { delta, .. } => hub::with(|h| {
+                let n = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                h.options.wheel(n);
+                h.options.is_open()
+            }),
+            WindowEvent::KeyboardInput { event: ke, .. } => {
+                let pressed = ke.state == ElementState::Pressed;
+                match ke.physical_key {
+                    PhysicalKey::Code(KeyCode::Enter) if self.mods.alt_key() => {
+                    // Alt+Enter: windowed and fullscreen, as in stable.
+                    if pressed && !ke.repeat {
+                        let full = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+                        let next = if full { DisplayMode::Windowed } else { DisplayMode::Borderless };
+                        if let Some(w) = &self.window {
+                            w.set_fullscreen(fullscreen_of(next, w));
+                        }
+                        self.applied.display = next;
+                        settings::update(|s| s.display = next);
+                    }
+                    true
+                }
+                    PhysicalKey::Code(KeyCode::F11) if self.mods.control_key() => {
+                        if pressed && !ke.repeat {
+                            hub::with(|h| h.overlay.toggle());
+                        }
+                        true
+                    }
+                    PhysicalKey::Code(KeyCode::KeyO) if self.mods.control_key() => {
+                        if pressed && !ke.repeat {
+                            self.toggle_options();
+                        }
+                        true
+                    }
+                    PhysicalKey::Code(code) => hub::with(|h| {
+                        if !h.options.is_open() {
+                            return false;
+                        }
+                        if pressed {
+                            h.options.key(code);
+                        }
+                        true
+                    }),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        self.sync_settings();
+        used
+    }
+
+    fn toggle_options(&mut self) {
+        let open = !hub::with(|h| h.options.is_open());
+        hub::with(|h| h.options.set_open(open));
+        if open {
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(true);
+            }
+            // A play waits while the panel is up (the window "loses the focus", which pauses it).
+            if let Some(p) = self.play.as_mut() {
+                p.window_event(WindowEvent::Focused(false));
+            }
+        } else if let (Some(w), Some(p)) = (&self.window, self.play.as_ref()) {
+            w.set_cursor_visible(p.want_cursor());
+        }
+    }
+
+    /// Gives what the panel changed to the window and the screens.
+    fn sync_settings(&mut self) {
+        let now = settings::current();
+        if now == self.applied {
+            return;
+        }
+        if now.display != self.applied.display
+            && let Some(w) = &self.window
+        {
+            w.set_fullscreen(fullscreen_of(now.display, w));
+        }
+        if now.skin != self.applied.skin {
+            // The next play loads the skin again.
+            self.kit.skin = None;
+        }
+        if let Some(p) = self.play.as_mut() {
+            p.apply_settings(&now);
+        }
+        if let Some(menu) = self.menu.as_mut() {
+            menu.apply_settings(&now);
+        }
+        self.applied = now;
+    }
+
+    /// `OSU_RS_UI_SCRIPT` (test only).
+    fn run_ui_script(&mut self) {
+        if self.ui_script.is_empty() || Instant::now() < self.ui_next {
+            return;
+        }
+        let word = self.ui_script.remove(0);
+        self.ui_next = Instant::now() + UI_SCRIPT_STEP;
+        match word.as_str() {
+            "overlay" => hub::with(|h| h.overlay.toggle()),
+            "options" => self.toggle_options(),
+            w => {
+                if let Some(n) = w.strip_prefix("scroll:").and_then(|n| n.parse::<f32>().ok()) {
+                    hub::with(|h| h.options.wheel(-n));
+                } else if let Some(n) = w.strip_prefix("click:") {
+                    let p: Vec<f32> = n.split('x').filter_map(|v| v.parse().ok()).collect();
+                    if let [x, y] = p[..] {
+                        hub::with(|h| {
+                            h.pointer = [x, y];
+                            h.options.click([x, y]);
+                            h.options.release();
+                        });
+                        self.sync_settings();
+                    }
+                }
+            }
+        }
+    }
+
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
         eprintln!("osu-app: {msg}");
         self.failed = Some(msg);
@@ -97,7 +297,10 @@ impl Game<'_, '_, '_> {
     /// Starts `play` on the window and renderer that were taken out.
     fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, Renderer)) {
         match play.attach(gfx.0, gfx.1, &mut self.kit) {
-            Ok(()) => self.play = Some(play),
+            Ok(()) => {
+                hub::set_background(play.background());
+                self.play = Some(play);
+            }
             Err(e) => {
                 // Back to the menu with the reason (the play kept the window and renderer for this).
                 match (play.detach(&mut self.kit), self.menu.as_mut()) {
@@ -116,6 +319,7 @@ impl Game<'_, '_, '_> {
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
             let Some(gfx) = self.take_gfx() else { return el.exit() };
             let mut play = self.play.take().expect("a play that just ended");
+            hub::set_background(None);
             play.report();
             let failure = play.take_failure();
             match self.menu.as_mut() {
@@ -138,7 +342,8 @@ impl Game<'_, '_, '_> {
             None => {}
             Some(MenuExit::Quit) => el.exit(),
             Some(MenuExit::Play(launch)) => {
-                let mut a = self.args.clone();
+                // The command line with the settings as they are now (the panel may have changed them since the start).
+                let mut a = with_settings(&self.base_args);
                 a.mods = launch.mods;
                 a.rate = Some(launch.rate);
                 let Some(lib) = self.lib.clone() else { return };
@@ -169,17 +374,29 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             return;
         }
         let size = if self.first_play.is_some() { PhysicalSize::new(1280, 960) } else { PhysicalSize::new(1280, 720) };
-        let window = match el.create_window(Window::default_attributes().with_title("osu-rs").with_inner_size(size)) {
+        let mut set = settings::current();
+        // Test runs (and --windowed) stay in a window so they never take over the screen.
+        let a = &self.args;
+        if a.windowed || a.menu_script.is_some() || !a.play_keys.is_empty() || a.exit_after.is_some() {
+            set.display = DisplayMode::Windowed;
+        }
+        let attrs = Window::default_attributes().with_title("osu-rs").with_inner_size(size);
+        let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
         };
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
-        let cfg = RenderConfig { present: PresentPreference::LowestLatency, background, ..Default::default() };
+        // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
+        let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
+        let cfg = RenderConfig { present, background, ..Default::default() };
         let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
             Ok(r) => r,
             Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),
         };
         println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
+        if set.display != DisplayMode::Windowed {
+            window.set_fullscreen(fullscreen_of(set.display, &window));
+        }
         self.started = true;
         self.kit.ui = Some(UiAssets::load(&mut r));
         self.window = Some(Arc::clone(&window));
@@ -194,10 +411,20 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if self.hub_event(&event) {
+            return;
+        }
+        let redraw = matches!(event, WindowEvent::RedrawRequested);
+        let t0 = Instant::now();
         if let Some(p) = self.play.as_mut() {
             p.window_event(event);
         } else if let Some(m) = self.menu.as_mut() {
             m.window_event(event);
+        }
+        if redraw {
+            let t1 = Instant::now();
+            hub::with(|h| h.overlay.record(t0, t1));
+            self.run_ui_script();
         }
         self.settle(el);
     }

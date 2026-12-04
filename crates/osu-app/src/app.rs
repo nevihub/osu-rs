@@ -122,6 +122,8 @@ pub(crate) struct App {
     trail: Trail,
     /// The offsets between the audio and gameplay time (see [`crate::offsets`]).
     offsets: Offsets,
+    /// lazer's platform offset (kept so a new global offset from the options panel can be applied live).
+    platform_offset_ms: f64,
     offset_changed: Option<Instant>,
     /// MD5 of the map's `.osu` file: the key of the saved beatmap offset.
     md5: String,
@@ -283,11 +285,12 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     let offset_store = OffsetStore::open(OffsetStore::default_path());
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
-    let offsets = Offsets { fixed_ms: lazer_offsets.fixed_ms(), beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
+    let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
+    let offsets = Offsets { fixed_ms: lazer_offsets.platform_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
     println!(
         "offsets: platform {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
         lazer_offsets.platform_ms,
-        lazer_offsets.global_ms,
+        global_ms,
         offsets.beatmap_ms,
         offsets.extra_ms,
         offsets.total(rate)
@@ -347,6 +350,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         debug: false,
         trail: Trail::new(),
         offsets,
+        platform_offset_ms: lazer_offsets.platform_ms,
         offset_changed: None,
         md5,
         offset_store,
@@ -440,6 +444,8 @@ impl App {
                     stats.raw_buttons += 1;
                     stats.raw_delay_sum_ms += d;
                     stats.raw_delay_max_ms = stats.raw_delay_max_ms.max(d);
+                    // hook (options/overlay): the stats overlay's input delay
+                    crate::hub::feed_input_delay(d);
                 }
                 if probing {
                     probe::record(probe::Record { path, button, down, stamp_qpc: ev.stamp_qpc, seen_qpc: seen, map_ms: t });
@@ -770,10 +776,11 @@ impl App {
         }
         // With the raw input thread, Z and X come from it (stamped when Windows reported them), not from here.
         if self.raw.is_none() {
-            match code {
-                KeyCode::KeyZ => self.winit_event(InputKind::Button { button: Button::Z, down: pressed }),
-                KeyCode::KeyX => self.winit_event(InputKind::Button { button: Button::X, down: pressed }),
-                _ => {}
+            // hook (options/overlay): the two keys are the ones in the settings (Z and X unless rebound)
+            match crate::settings::button_of_key(code) {
+                Some(false) => self.winit_event(InputKind::Button { button: Button::Z, down: pressed }),
+                Some(true) => self.winit_event(InputKind::Button { button: Button::X, down: pressed }),
+                None => {}
             }
         }
         if !pressed {
@@ -1014,6 +1021,8 @@ impl App {
         s.expect_jump = false;
         s.frames += 1;
         let mut t = self.offsets.map_time(raw, self.rate);
+        // hook (options/overlay): the stats overlay's audio and clock numbers
+        crate::hub::feed_audio(&self.audio, raw, self.rate, !self.paused);
 
         self.poll_pitch();
         if let Some(Ok(())) = self.audio.recover() {
@@ -1135,6 +1144,8 @@ impl App {
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
             }
         }
+        // hook (options/overlay): the stats overlay and the options panel go on top
+        crate::hub::paint(&mut self.scene, r);
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
             self.finish(PlayEnd::Closed);
@@ -1384,5 +1395,33 @@ impl App {
         }
         el.set_control_flow(ControlFlow::Poll);
         w.request_redraw();
+    }
+}
+
+// hook (options/overlay): what the options panel changes while a play is up.
+impl App {
+    /// Gives the play the settings the options panel changed: offset, master and music volume, the frame-rate cap and
+    /// the cursor size. (Effect volume, exclusive audio, raw input and the skin start with the next play.)
+    pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
+        self.offsets.fixed_ms = self.platform_offset_ms + s.offset_ms;
+        if !self.args.mute {
+            self.settings.master = s.master;
+            self.settings.music = s.music;
+            self.audio.set_volumes(self.settings.master, self.settings.music, 1.0);
+        }
+        self.args.fps_cap = s.fps_cap();
+        if let Some(l) = self.legacy.as_mut() {
+            l.cursor_size = s.cursor_size;
+        }
+    }
+
+    /// The map's picture (uploaded at the start of the play), for the background dim.
+    pub(crate) fn background(&self) -> Option<osu_menu::Img> {
+        self.background
+    }
+
+    /// Whether the system cursor is wanted now (the game draws its own during the play itself).
+    pub(crate) fn want_cursor(&self) -> bool {
+        !self.play || self.screen != Screen::Play
     }
 }

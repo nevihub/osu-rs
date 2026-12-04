@@ -10,6 +10,20 @@ use osu_render::{rgb8, Align, Blend, Color, Scene};
 
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
 
+/// A rectangle exactly where asked. osu-render's `Scene::rect` covers 2 px more on the left and top and 1 px more on
+/// the right and bottom than it is given (measured: a rect at 100,100 of 50 x 40 fills x 98..=150 and y 98..=140), which
+/// puts these screens 1 to 2 px off stable's, so the edges are pulled in here. A proposal for osu-render is in the report.
+fn crisp(scene: &mut Scene, pos: [f32; 2], size: [f32; 2], color: Color) {
+    scene.rect([pos[0] + 2.0, pos[1] + 2.0], [(size[0] - 3.0).max(0.0), (size[1] - 3.0).max(0.0)], color);
+}
+
+/// Like [`crisp`] for one row of a vertical gradient: only the first row has the top edge and only the last the bottom
+/// (the rows in between overlap their neighbours' spill).
+fn crisp_row(scene: &mut Scene, pos: [f32; 2], size: [f32; 2], color: Color, first: bool, last: bool) {
+    let (top, bottom) = (if first { 2.0 } else { 0.0 }, if last { 1.0 } else { 0.0 });
+    scene.rect([pos[0] + 2.0, pos[1] + top], [(size[0] - 3.0).max(0.0), (size[1] - top - bottom).max(0.0)], color);
+}
+
 /// The 1920 x 1080 design fitted into the window, centred.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -76,7 +90,7 @@ pub fn button_rect(v: &View, kind: PauseKind, i: usize) -> Rect {
         PauseKind::Pause => i,
         PauseKind::Fail => i + 1,
     };
-    Rect { x: v.x(695.0), y: v.y(253.0 + 247.0 * slot as f32), w: 530.0 * v.s, h: 124.0 * v.s }
+    Rect { x: v.x(694.0), y: v.y(252.0 + 247.0 * slot as f32), w: 531.0 * v.s, h: 126.0 * v.s }
 }
 
 pub fn hit_choice(v: &View, kind: PauseKind, x: f32, y: f32) -> Option<usize> {
@@ -114,8 +128,15 @@ fn chamfered(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32)
         let ty = i as f32 * step;
         let left = (cut - ty).max(0.0);
         let right = (cut - (r.h - ty - step)).max(0.0);
-        scene.rect([r.x + left, r.y + ty], [r.w - left - right, step + 0.5], c);
+        crisp_row(scene, [r.x + left, r.y + ty], [r.w - left - right, step + 0.5], c, i == 0, i + 1 == rows);
     }
+}
+
+/// A chamfered button as stable draws it: a thin black edge round the colour.
+fn button(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32, s: f32) {
+    chamfered(scene, r, cut, [[0.0, 0.0, 0.0, 1.0]; 3], 0.0);
+    let e = 1.5 * s.max(0.6);
+    chamfered(scene, Rect { x: r.x + e, y: r.y + e, w: r.w - 2.0 * e, h: r.h - 2.0 * e }, (cut - e).max(0.0), stops, lift);
 }
 
 /// The pause screen (Continue, Retry, Back to Menu) or the fail screen (Retry, Back to Menu) over the frozen play.
@@ -123,6 +144,11 @@ fn chamfered(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32)
 pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) {
     scene.set_window_space(true);
     scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 }]);
+    // The strip along the bottom (stable's "Visual Settings" bar, collapsed).
+    crisp(scene, [0.0, v.y(980.0)], [v.w, v.h - v.y(980.0)], [0.0, 0.0, 0.0, 0.85]);
+    crisp(scene, [0.0, v.y(980.0)], [v.w, 6.0 * v.s], rgb8(32, 92, 176));
+    ui.text(scene, v.x(8.0), v.y(1012.0), 48.0 * v.s, rgb8(160, 205, 235), Align::Left, W::Bold, "Visual");
+    ui.text(scene, v.x(120.0), v.y(1044.0), 48.0 * v.s, WHITE, Align::Left, W::Bold, "Settings");
     if let Some(t) = fail_text {
         ui.text(scene, v.x(27.0), v.y(40.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, t);
         ui.text(scene, v.x(27.0), v.y(77.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, "Press R to retry");
@@ -136,7 +162,7 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             r = Rect { x: cx - r.w * k / 2.0, y: cy - r.h * k / 2.0, w: r.w * k, h: r.h * k };
         }
-        chamfered(scene, r, 24.0 * v.s, colours(*c), if hot { 0.10 } else { 0.0 });
+        button(scene, r, 24.0 * v.s, colours(*c), if hot { 0.10 } else { 0.0 }, v.s);
         ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0, 74.0 * v.s * if hot { 1.1 } else { 1.0 }, WHITE, Align::Center, W::Light, label(*c));
     }
     scene.set_window_space(false);
@@ -239,23 +265,23 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
         scene.image(img.id, [v.w / 2.0, v.h / 2.0], [iw * k, ih * k], 0.0, [0.6, 0.6, 0.6, 1.0], Blend::Alpha);
     }
     // The top band with the map's names.
-    scene.rect([0.0, 0.0], [v.w, v.y(135.0)], [0.09, 0.05, 0.055, 0.82]);
-    ui.text(scene, v.x(8.0), v.y(25.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
-    ui.text(scene, v.x(8.0), v.y(63.0), 30.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
-    ui.text(scene, v.x(8.0), v.y(94.0), 30.0 * s, WHITE, Align::Left, W::Light, r.played);
+    scene.rect([0.0, 0.0], [v.w, v.y(135.0) - 1.0], [0.09, 0.05, 0.055, 0.82]);
+    ui.text(scene, v.x(8.0), v.y(26.0), 49.0 * s, WHITE, Align::Left, W::Regular, r.title);
+    ui.text(scene, v.x(8.0), v.y(63.0), 36.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
+    ui.text(scene, v.x(8.0), v.y(96.0), 36.0 * s, WHITE, Align::Left, W::Light, r.played);
     match ui.tex.get("ranking-title") {
         Some(img) => draw_img(scene, *img, [v.x(1620.0), v.y(66.0)], 128.0 * s, WHITE),
         None => ui.text(scene, v.x(1870.0), v.y(70.0), 150.0 * s, WHITE, Align::Right, W::Light, "Ranking"),
     }
     // Score box.
-    scene.rect([v.x(14.0), v.y(158.0)], [846.0 * s, 98.0 * s], rgb8(227, 204, 164));
+    crisp(scene, [v.x(14.0), v.y(158.0)], [846.0 * s, 98.0 * s], rgb8(227, 204, 164));
     ui.text(scene, v.x(26.0), v.y(208.0), 84.0 * s, [1.0, 1.0, 1.0, 0.4], Align::Left, W::Light, "Score");
-    shadowed(scene, ui, v.x(250.0), v.y(207.0), 96.0 * s, WHITE, Align::Left, W::Bold, &format!("{:08}", sm.total_score), 3.0 * s);
+    shadowed(scene, ui, v.x(256.0), v.y(210.0), 130.0 * s, WHITE, Align::Left, W::Bold, &format!("{:08}", sm.total_score), 3.0 * s);
     // The blue panel with the counts.
     let (px, py, pw, ph) = (v.x(14.0), v.y(278.0), 846.0 * s, 562.0 * s);
     for i in 0..28 {
         let t = i as f32 / 28.0;
-        scene.rect([px, py + ph * t], [pw, ph / 28.0 + 0.6], lerp(rgb8(62, 125, 211), rgb8(55, 110, 187), t));
+        crisp_row(scene, [px, py + ph * t], [pw, ph / 28.0 + 0.6], lerp(rgb8(62, 125, 211), rgb8(55, 110, 187), t), i == 0, i == 27);
     }
     ui.text(scene, v.x(24.0), v.y(325.0), 90.0 * s, [0.12, 0.25, 0.6, 0.45], Align::Left, W::Light, "Results");
     let judge = |scene: &mut Scene, name: &str, fallback: &str, col: Color, cx: f32, cy: f32| match ui.tex.get(name) {
@@ -279,9 +305,11 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
     count(scene, sm.miss, 630.0, rows[2]);
     // Combo and accuracy.
     ui.text(scene, v.x(18.0), v.y(715.0), 84.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
-    shadowed(scene, ui, v.x(34.0), v.y(785.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
+    shadowed(scene, ui, v.x(33.0), v.y(779.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
     ui.text(scene, v.x(418.0), v.y(715.0), 84.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Accuracy");
-    shadowed(scene, ui, v.x(440.0), v.y(785.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
+    shadowed(scene, ui, v.x(438.0), v.y(779.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
+    // The performance graph's panel (under the "Perfect" picture). Its numbers show only while the pointer is over it.
+    draw_graph_panel(scene, ui, graph_rect(v), s);
     // "Full combo" where stable says Perfect.
     if sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0 {
         match ui.tex.get("ranking-perfect") {
@@ -301,27 +329,59 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
             draw_img(scene, *img, [v.x(1840.0 - 100.0 * i as f32), v.y(590.0)], 90.0 * s, WHITE);
         }
     }
-    // Our numbers, where stable has the replay button.
-    let box_ = Rect { x: v.x(1365.0), y: v.y(748.0), w: 535.0 * s, h: 205.0 * s };
-    scene.rect([box_.x, box_.y], [box_.w, box_.h], [0.12, 0.25, 0.5, 0.72]);
-    scene.rect([box_.x, box_.y], [box_.w, 3.0 * s], rgb8(49, 94, 237));
-    let line = |scene: &mut Scene, i: usize, name: &str, value: &str, col: Color| {
-        let cy = box_.y + (34.0 + 40.0 * i as f32) * s;
-        ui.text(scene, box_.x + 22.0 * s, cy, 28.0 * s, [0.75, 0.88, 1.0, 1.0], Align::Left, W::Regular, name);
-        ui.text(scene, box_.x + box_.w - 22.0 * s, cy, 30.0 * s, col, Align::Right, W::Semi, value);
-    };
-    line(scene, 0, "Unstable rate", &sm.unstable_rate.map_or("-".into(), |u| format!("{u:.1}")), WHITE);
-    line(scene, 1, "Mean hit error", &sm.mean_error_ms.map_or("-".into(), |m| format!("{m:+.1} ms")), WHITE);
-    match r.attempts {
-        Some((n, best)) => line(scene, 2, "Section attempts", &format!("{n}{}", best.map_or(String::new(), |b| format!("  best {:.2}%", b * 100.0))), WHITE),
-        None => line(scene, 2, "Section attempts", "-", [1.0, 1.0, 1.0, 0.5]),
-    }
-    match sm.would_fail_ms {
-        Some(t) => line(scene, 3, "lazer would fail", &format!("at {:.1} s", t / 1000.0), rgb8(255, 110, 110)),
-        None => line(scene, 3, "lazer would fail", "no", [1.0, 1.0, 1.0, 0.7]),
+    let [px, py] = crate::hub::pointer();
+    if graph_rect(v).contains(px, py) {
+        tooltip(scene, ui, v, r, [px, py]);
     }
     draw_back(scene, ui, back_rect(v), v, hover_back);
     scene.set_window_space(false);
+}
+
+/// Stable's performance graph: bottom middle of the results screen (measured on `13-results.png`).
+pub fn graph_rect(v: &View) -> Rect {
+    Rect { x: v.x(368.0), y: v.y(861.0), w: 431.0 * v.s, h: 200.0 * v.s }
+}
+
+/// The graph's blue panel with its two captions.
+// shortcut: no curve. The summary keeps no per-hit series, so there is nothing to draw in it; upgrade by keeping the
+// hit errors (time, error) in `Summary`.
+fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32) {
+    crisp(scene, [g.x, g.y], [g.w, g.h], [0.0, 0.0, 0.0, 1.0]);
+    let rows = 40;
+    for i in 0..rows {
+        let t = i as f32 / (rows - 1) as f32;
+        let c = lerp(rgb8(22, 90, 174), rgb8(15, 47, 86), t);
+        let (ih, iw) = (g.h - 3.0 * s, g.w - 3.0 * s);
+        crisp_row(scene, [g.x + 1.5 * s, g.y + 1.5 * s + ih * i as f32 / rows as f32], [iw, ih / rows as f32 + 0.6], c, i == 0, i == rows - 1);
+    }
+    ui.text(scene, g.x + 4.0 * s, g.y + 16.0 * s, 26.0 * s, rgb8(190, 215, 240), Align::Left, W::Light, "performance");
+    ui.text(scene, g.x + g.w - 50.0 * s, g.y + g.h - 14.0 * s, 24.0 * s, rgb8(190, 215, 240), Align::Left, W::Light, "time");
+}
+
+/// The tooltip stable shows over the graph: the timing numbers (here also the practice numbers).
+fn tooltip(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, at: [f32; 2]) {
+    let sm = r.summary;
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(match sm.mean_error_ms {
+        Some(m) => format!("Accuracy: Error {m:+.2}ms avg"),
+        None => "Accuracy: no hits".to_string(),
+    });
+    lines.push(format!("Unstable Rate: {}", sm.unstable_rate.map_or("-".into(), |u| format!("{u:.2}"))));
+    if let Some((n, best)) = r.attempts {
+        lines.push(format!("Section attempts: {n}{}", best.map_or(String::new(), |b| format!(", best {:.2}%", b * 100.0))));
+    }
+    if let Some(t) = sm.would_fail_ms {
+        lines.push(format!("lazer would fail at {:.1} s", t / 1000.0));
+    }
+    let size = 24.0 * v.s;
+    let w = lines.iter().map(|l| ui.width(size, W::Regular, l)).fold(0.0f32, f32::max) + 24.0 * v.s;
+    let h = (lines.len() as f32 * 32.0 + 12.0) * v.s;
+    let x = (at[0] + 14.0 * v.s).min(v.w - w - 2.0).max(0.0);
+    let y = (at[1] + 18.0 * v.s).min(v.h - h - 2.0).max(0.0);
+    crisp(scene, [x, y], [w, h], [0.0, 0.0, 0.0, 0.88]);
+    for (i, l) in lines.iter().enumerate() {
+        ui.text(scene, x + 12.0 * v.s, y + (22.0 + 32.0 * i as f32) * v.s, size, WHITE, Align::Left, W::Regular, l);
+    }
 }
 
 #[cfg(test)]
