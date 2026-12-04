@@ -17,6 +17,7 @@ namespace LazerOracle
               skin-index    [--data <lazer data folder>] -o <out.json>
               offsets       [--data <lazer data folder>] -o <out.json>
               decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
+              decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
             Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.
@@ -147,6 +148,10 @@ namespace LazerOracle
                     DecodeHeadCommand.Run(onePositional("audio file"), frames, options.GetValueOrDefault("--chain") ?? "full", seek, outPath());
                     return 0;
                 }
+
+                case "decode-sample":
+                    DecodeSampleCommand.Run(positional.ToArray(), outPath());
+                    return 0;
 
                 default:
                     throw new ArgumentException($"Unknown command {command}.\n{usage}");

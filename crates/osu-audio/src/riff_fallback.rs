@@ -1,12 +1,16 @@
 //! A small RIFF/WAVE decoder for the files symphonia 0.6 turns down but BASS (lazer's decoder) plays.
 //!
 //! Skins ship such files (found by scanning every `.wav` of the user's 892 distinct skin sounds; symphonia rejects
-//! 8): GSM 6.10 (tag 0x31), Microsoft ADPCM (tag 2), PCM with a `fmt ` chunk symphonia calls malformed (26 bytes),
-//! and files whose `data`/`LIST` chunk size is larger than the file (cut off). Windows' ACM codecs (which BASS uses
-//! for tags it does not decode itself) handle GSM and MS ADPCM; this module does the same by hand.
+//! 9, one of them empty): GSM 6.10 (tag 0x31), Microsoft ADPCM (tag 2), PCM with a `fmt ` chunk symphonia calls
+//! malformed (26 bytes), and files whose `data`/`LIST` chunk size is larger than the file (cut off). Windows' ACM
+//! codecs (which BASS uses for tags it does not decode itself) handle GSM and MS ADPCM; this module does the same by hand.
 //! It also takes plain PCM (8/16/24/32-bit, float, WAVE_FORMAT_EXTENSIBLE) so a damaged header of any of those
-//! still plays; a cut-off data chunk plays up to the end of the file. The exact GSM / ADPCM sample values are
-//! LEAD (written from the codec specs, no BASS answer to compare to); that these files play at all is STRONG.
+//! still plays; a cut-off data chunk plays up to the end of the file.
+//!
+//! PROVEN against BASS (`bass_golden` tests, oracle `decode-sample`): GSM and MS ADPCM sample values are bit-exact,
+//! frame counts match (a `fact` chunk caps a compressed file, see `decode_riff_wave`), and so do the cut-off,
+//! odd-fmt, junk-chunk and header-only cases. The GSM test vectors are one real (very quiet) skin file and one loud
+//! synthetic file made with libgsm via ffmpeg, so the whole decoder path is exercised.
 //! Not handled: IMA ADPCM (tag 0x11), MP3-in-WAV (tag 0x55) and others; they stay an error.
 
 use crate::decode::DecodedAudio;
@@ -38,8 +42,9 @@ fn u32le(b: &[u8], at: usize) -> u32 {
 }
 
 /// Walks the chunks; a chunk that claims more than the file holds ends at the end of the file.
-fn find_chunks(b: &[u8]) -> (Option<&[u8]>, Option<&[u8]>) {
-    let (mut fmt, mut data) = (None, None);
+/// Returns the `fmt ` chunk, the `data` chunk and the `fact` sample count (frames per channel) if one comes first.
+fn find_chunks(b: &[u8]) -> (Option<&[u8]>, Option<&[u8]>, Option<usize>) {
+    let (mut fmt, mut data, mut fact) = (None, None, None);
     let mut at = 12usize;
     while at + 8 <= b.len() {
         let id = &b[at..at + 4];
@@ -48,20 +53,22 @@ fn find_chunks(b: &[u8]) -> (Option<&[u8]>, Option<&[u8]>) {
         let end = start.saturating_add(size).min(b.len());
         if id == b"fmt " && fmt.is_none() {
             fmt = Some(&b[start..end]);
+        } else if id == b"fact" && fact.is_none() && end - start >= 4 {
+            fact = Some(u32le(b, start) as usize);
         } else if id == b"data" {
             data = Some(&b[start..end]);
             break;
         }
         at = start.saturating_add(size).saturating_add(size & 1);
     }
-    (fmt, data)
+    (fmt, data, fact)
 }
 
 pub(crate) fn decode_riff_wave(b: &[u8]) -> Result<DecodedAudio, AudioError> {
     if !is_riff_wave(b) {
         return Err(err("not a RIFF/WAVE file"));
     }
-    let (fmt, data) = find_chunks(b);
+    let (fmt, data, fact) = find_chunks(b);
     let fmt = fmt.filter(|f| f.len() >= 16).ok_or_else(|| err("no usable fmt chunk"))?;
     let data = data.ok_or_else(|| err("no data chunk"))?;
     let mut f = Fmt {
@@ -87,7 +94,13 @@ pub(crate) fn decode_riff_wave(b: &[u8]) -> Result<DecodedAudio, AudioError> {
         0x31 => decode_gsm_wav49(&f, data)?,
         t => return Err(err(&format!("unsupported format tag {t:#06x}"))),
     };
-    let frames = per_channel.iter().map(Vec::len).min().unwrap_or(0);
+    let mut frames = per_channel.iter().map(Vec::len).min().unwrap_or(0);
+    if let (2 | 0x31, Some(fact @ 1..)) = (f.tag, fact) {
+        // BASS (ACM codecs, oracle) stops a compressed file at the `fact` chunk's sample count, which is shorter than
+        // the whole blocks decode to (PROVEN on the 5 skin files that carry one, see `bass_golden`). A `fact` of 0 or one above
+        // the decoded length changes nothing, and PCM ignores `fact` (PROVEN: `edge_adpcm_fact0`, `edge_adpcm_factbig`, `edge_pcm_fact_short`).
+        frames = frames.min(fact);
+    }
     let mut samples = Vec::with_capacity(frames * 2);
     for i in 0..frames {
         let l = per_channel[0][i];
@@ -193,11 +206,9 @@ fn add(a: i32, b: i32) -> i32 {
 fn sub(a: i32, b: i32) -> i32 {
     (a - b).clamp(-32768, 32767)
 }
-fn mult(a: i32, b: i32) -> i32 {
-    (a * b) >> 15
-}
+/// Rounded 16x16 multiply (the spec's `mult_r`); -32768 * -32768 saturates like libgsm's.
 fn mult_r(a: i32, b: i32) -> i32 {
-    (a * b + 16384) >> 15
+    ((a * b + 16384) >> 15).min(32767)
 }
 
 struct BitReader<'a> {
@@ -345,7 +356,7 @@ fn gsm_decode_frame(s: &mut GsmState, fr: &GsmFrame, out: &mut Vec<f32>) {
         for k in from..to {
             let mut sri = wt[k];
             for i in (1..=8).rev() {
-                sri = sub(sri, mult(larp[i - 1], s.v[i - 1]));
+                sri = sub(sri, mult_r(larp[i - 1], s.v[i - 1]));
                 s.v[i] = add(s.v[i - 1], mult_r(larp[i - 1], sri));
             }
             sr[k] = sri;
@@ -419,14 +430,8 @@ mod tests {
         assert!(d.samples.iter().any(|s| *s != 0.0));
     }
 
-    #[test]
-    fn gsm_silence_frame_stays_quiet() {
-        // All-zero parameters (xmaxc 0 -> exp -4): the output is tiny, not a burst.
-        let b = wav(0x31, 1, 8000, 65, 0, &[2, 0, 0x40, 0x01], &[0u8; 65], 65);
-        let d = decode_riff_wave(&b).unwrap();
-        assert_eq!(d.frames, 320);
-        assert!(d.samples.iter().all(|s| s.abs() < 0.05));
-    }
+    // An all-zero GSM block is not silence (BASS and libgsm give a peak of 5472 for it): it is one of the fixtures of
+    // `bass_golden` (`edge_gsm_zero_params`), which holds the exact values.
 
     #[test]
     fn ms_adpcm_block_starts_with_its_two_header_samples() {
@@ -466,5 +471,100 @@ mod tests {
     fn unknown_tags_stay_errors() {
         let b = wav(0x11, 1, 22050, 256, 4, &[], &[0u8; 256], 256);
         assert!(decode_riff_wave(&b).is_err());
+    }
+
+    /// What BASS (lazer's decoder) holds for WAV files our decoder has to read itself. The oracle command
+    ///   lazer-oracle decode-sample <files>... -o <folder>
+    /// writes `<name>.sample.json` per input: `Bass.SampleLoad` with the flags of `SampleBassFactory.loadSample`,
+    /// the integer data read back with `SampleGetData` (see `tools/lazer-oracle/DecodeSampleCommand.cs`).
+    ///
+    /// Two sets: `tests/data/riff` (synthetic files made with ffmpeg and a script, committed with their oracle output:
+    /// loud GSM, MS ADPCM mono and stereo, and edge cases of damaged headers), and the 9 skin sounds symphonia rejects
+    /// (third-party files, out of git: `reference/library/skinwav/<lazer hash>.wav`, oracle output in `reference/golden`).
+    mod bass_golden {
+        use crate::decode::decode_sample_bytes;
+        use std::path::{Path, PathBuf};
+
+        fn root() -> PathBuf {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+        }
+
+        /// What we and BASS may differ by, in 16-bit steps. Every file matches exactly (0) except 24-bit PCM (1): BASS
+        /// stores samples as 16-bit integers, we keep the exact value and round it to the 16-bit grid for this check.
+        const TOLERANCE_LSB: f32 = 1.0;
+
+        /// Compares our decode of `bytes` with the oracle file; returns a table row.
+        fn compare(label: &str, bytes: Vec<u8>, golden: &Path) -> String {
+            let text = std::fs::read_to_string(golden).unwrap_or_else(|e| panic!("{}: {e}. Run the oracle's decode-sample.", golden.display()));
+            let g: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(g["input_bytes"].as_u64().unwrap(), bytes.len() as u64, "{label}: the input is not the one the oracle read");
+            let bass: Vec<i16> = g["samples"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap() as i16).collect();
+            let loaded = g["loaded"].as_bool().unwrap();
+            let channels = g["channels"].as_u64().unwrap() as usize;
+            let frames = g["frames"].as_u64().unwrap() as usize;
+            let rate = g["sample_rate"].as_u64().unwrap() as u32;
+            let ours = decode_sample_bytes(bytes, false);
+            if !loaded {
+                // BASS returns no sample handle: lazer plays nothing. Silence (0 frames) or an error is the same here.
+                let ours_frames = ours.as_ref().map_or_else(|e| format!("error ({e})"), |d| format!("{} frames", d.frames));
+                if let Ok(d) = &ours {
+                    assert_eq!(d.frames, 0, "{label}: BASS does not load it ({}), we play {} frames", g["error"], d.frames);
+                }
+                return format!("{label:<34} BASS not loaded ({}); ours {ours_frames}", g["error"].as_str().unwrap());
+            }
+            let ours = ours.unwrap_or_else(|e| panic!("{label}: BASS loads it, we fail: {e}"));
+            assert_eq!(ours.sample_rate, rate, "{label}: rate");
+            assert_eq!(usize::from(ours.source_channels), channels, "{label}: channels");
+            assert_eq!(ours.frames, frames, "{label}: frame count (ours {}, BASS {frames})", ours.frames);
+            let mut worst = 0.0f32;
+            for f in 0..frames {
+                for c in 0..channels {
+                    let o = (ours.samples[f * 2 + c] * 32768.0).round();
+                    worst = worst.max((o - f32::from(bass[f * channels + c])).abs());
+                }
+            }
+            assert!(worst <= TOLERANCE_LSB, "{label}: differs from BASS by up to {worst} steps");
+            format!("{label:<34} {frames:>7} frames @{rate} x{channels}  ours = BASS frames, max diff {worst}")
+        }
+
+        fn names_in(dir: &Path, ext: &str) -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(ext))
+                .collect();
+            v.sort();
+            v
+        }
+
+        #[test]
+        fn synthetic_wavs_match_bass() {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/riff");
+            let names = names_in(&dir, ".wav");
+            assert!(names.len() >= 27, "the committed fixtures are missing from {}", dir.display());
+            for name in names {
+                let stem = name.trim_end_matches(".wav");
+                let row = compare(stem, std::fs::read(dir.join(&name)).unwrap(), &dir.join(format!("{stem}.sample.json")));
+                eprintln!("{row}");
+            }
+        }
+
+        #[test]
+        fn skin_wavs_symphonia_rejects_match_bass() {
+            let inputs = root().join("reference/library/skinwav");
+            let golden = root().join("reference/golden");
+            let names = names_in(&inputs, ".wav");
+            assert_eq!(
+                names.len(),
+                9,
+                "expected the 9 skin wavs in {} (copy them out of the lazer file store by hash, see the module doc)",
+                inputs.display()
+            );
+            for name in names {
+                let stem = name.trim_end_matches(".wav");
+                let row = compare(&stem[..8], std::fs::read(inputs.join(&name)).unwrap(), &golden.join(format!("{stem}.sample.json")));
+                eprintln!("{row}");
+            }
+        }
     }
 }

@@ -1010,7 +1010,7 @@ impl AudioEngine {
 
     /// Decodes a short sound (hit sound, skin sound) into memory and converts it to
     /// the device rate (pitch and length are kept). WAV (8/16/24/32-bit PCM and float,
-    /// mono or stereo), MP3 and OGG Vorbis load. An empty file and a WAV that has a
+    /// mono or stereo), GSM 6.10 and Microsoft ADPCM WAV (bit-exact with BASS), MP3 and OGG Vorbis load. An empty file and a WAV that has a
     /// header and no audio load as a silent sample: playing it does nothing. Any other
     /// file that does not decode is an error.
     pub fn load_sample(&self, bytes: Vec<u8>) -> Result<SampleId, AudioError> {

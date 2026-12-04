@@ -1538,6 +1538,7 @@ dependencies = [
  "cpal",
  "osu-stretch",
  "rtrb",
+ "serde_json",
  "symphonia",
  "thiserror 2.0.21",
  "windows",
