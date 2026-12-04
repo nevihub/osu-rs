@@ -43,7 +43,6 @@ pub struct PlayMode {
     director: Option<Director>,
     sound_out: Vec<TimedSound>,
     paused: bool,
-    rate: f64,
     last_time: f64,
     end_time: f64,
     // Timing error statistics over the hits that have one (circles and slider heads that were hit).
@@ -128,7 +127,6 @@ impl PlayMode {
             director: None,
             sound_out: Vec::with_capacity(64),
             paused: false,
-            rate: 1.0,
             last_time: f64::NEG_INFINITY,
             end_time,
             err_count: 0,
@@ -185,7 +183,10 @@ impl PlayMode {
         let left = input.z || input.mouse_left;
         let right = input.x || input.mouse_right;
         let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
-        self.judge.update(time, cursor, left, right, &mut self.raised);
+        // lazer: FrameStabilityContainer catches up in 1/60 s passes, so a long frame never skips a note. The cursor and
+        // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
+        // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
+        self.judge.update_stepped(time, cursor, left, right, &mut self.raised);
         let mut raised = std::mem::take(&mut self.raised);
         for j in &raised {
             self.note_health_and_section(time, j);
@@ -276,8 +277,8 @@ impl PlayMode {
         self.heads[j.index] = Some(ObjectResult { kind, time_ms, skipped: false });
         if j.result.is_hit() {
             self.marks.push(HitErrorMark { time_ms, error_ms: j.time_offset, kind });
-            // lazer: HitEventExtensions.CalculateUnstableRate divides by the gameplay rate.
-            let x = j.time_offset / self.rate;
+            // lazer: HitEventExtensions.CalculateUnstableRate divides each offset by that hit's own GameplayRate.
+            let x = j.time_offset / j.gameplay_rate;
             self.err_count += 1;
             self.err_sum += j.time_offset;
             let next_mean = self.ur_mean + (x - self.ur_mean) / f64::from(self.err_count);
@@ -358,7 +359,8 @@ impl Judging for PlayMode {
     }
 
     fn set_rate(&mut self, rate: f64) {
-        self.rate = rate.max(0.01);
+        // lazer: the judge stamps its rate on every result; the unstable rate divides by that stamp.
+        self.judge.set_rate(rate.max(0.01));
     }
 
     fn take_sounds(&mut self, out: &mut Vec<TimedSound>) {

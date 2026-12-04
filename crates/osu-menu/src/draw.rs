@@ -294,9 +294,12 @@ impl Menu<'_> {
         let qw = (right_x - right_w - 24.0 * g.s - qx).max(10.0);
         let size = 18.0 * g.s;
         if query.is_empty() {
-            p.text(qx, r.y + r.h / 2.0, size, TEXT_FAINT, Align::Left, "Type to search   (stars>5  bpm<200  artist=...)", qw);
+            // The caret sits at the start of the box; the hint text starts after it with a small gap.
+            let caret_w = 2.0 * g.s;
+            let gap = caret_w + 6.0 * g.s;
+            p.text(qx + gap, r.y + r.h / 2.0, size, TEXT_FAINT, Align::Left, "Type to search   (stars>5  bpm<200  artist=...)", qw - gap);
             if caret_on {
-                p.scene.rect([qx - 2.0 * g.s, r.y + r.h / 2.0 - 10.0 * g.s], [2.0 * g.s, 20.0 * g.s], [1.0, 1.0, 1.0, 0.8]);
+                p.scene.rect([qx, r.y + r.h / 2.0 - 10.0 * g.s], [caret_w, 20.0 * g.s], [1.0, 1.0, 1.0, 0.8]);
             }
         } else {
             // Show the tail of a long query so the caret stays visible.
