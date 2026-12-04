@@ -91,11 +91,12 @@ fn drain_runs_between_the_first_and_the_last_object_only() {
 
     step(&mut j, 0.0, false);
     assert_eq!(j.health(), 1.0, "no drain before the first object");
-    step(&mut j, 1500.0, false);
-    assert!((j.health() - (1.0 - rate * 500.0)).abs() < 1e-15);
+    // (inside the first circle's meh window: a later time would also miss it)
+    step(&mut j, 1100.0, false);
+    assert!((j.health() - (1.0 - rate * 100.0)).abs() < 1e-15);
     // time never goes backwards: the same time again drains nothing more
     let before = j.health();
-    step(&mut j, 1500.0, false);
+    step(&mut j, 1100.0, false);
     assert_eq!(j.health(), before);
 }
 

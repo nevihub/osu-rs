@@ -236,6 +236,10 @@ pub struct Judgement {
     pub health_change: f64,
     /// lazer: `HealthProcessor.Health` right after this result was applied.
     pub health: f64,
+    /// lazer: `JudgementResult.GameplayRate`: the speed of the song when the result was applied
+    /// ([`crate::Judge::rate`]). lazer divides time offsets by it for the unstable rate. The golden files do not hold
+    /// it: `golden::parse_judge` leaves 1.
+    pub gameplay_rate: f64,
 }
 
 /// What lazer's `ScoreProcessor.ApplyBeatmap` works out before the first note: it simulates a perfect play (every
@@ -340,14 +344,9 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
     }
 
     if mods.rate > 1.0 {
-        // Floor to the nearest multiple of 0.1.
-        let value = ((mods.rate * 10.0) as i32) as f64 / 10.0;
-        // 0.01 penalty for non-default rates.
-        let penalty = if value != 1.5 && value != 1.0 { 0.01 } else { 0.0 };
-        result *= (value - 1.0) * 0.46 + 1.0 - penalty;
+        result *= double_time_multiplier(mods.rate);
     } else if mods.rate < 1.0 {
-        // 0.2x at 0.5x speed, +0.07x per 0.05x speed increment.
-        result *= ((mods.rate * 20.0) as i32) as f64 / 20.0 * 1.4 - 0.5;
+        result *= half_time_multiplier(mods.rate);
     }
 
     let o = &mods.overrides;
@@ -360,6 +359,36 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
     }
 
     result
+}
+
+/// lazer: a `BindableDouble` setting with a range and a precision of 0.01: the value is clamped to the range, then
+/// rounded to the precision (`BindableNumber.setValue` rounds as a decimal, to even on a tie, and the result is the
+/// double nearest to the decimal, which is what dividing the whole number of hundredths by 100 gives).
+fn setting(value: f64, min: f64, max: f64) -> f64 {
+    let hundredths = (value.clamp(min, max) * 100.0 * 1e9).round() / 1e9;
+    hundredths.round_ties_even() / 100.0
+}
+
+/// lazer: `OsuScoreMultiplierCalculatorV2.halfTimeMultiplier` for a rate below 1. The rate is lazer's
+/// `ModHalfTime.SpeedChange`, a setting from 0.5 to 0.99 in steps of 0.01; lazer has no mod for a lower rate (the
+/// practice speeds of this client go down to 0.25), so a lower rate counts as 0.5x, the multiplier of lazer's slowest
+/// Half Time. Without the clamp the formula goes negative below 0.357.
+fn half_time_multiplier(rate: f64) -> f64 {
+    let speed_change = setting(rate, 0.5, 0.99);
+    // 0.2x at 0.5x speed, +0.07x per 0.05x speed increment.
+    ((speed_change * 20.0) as i32) as f64 / 20.0 * 1.4 - 0.5
+}
+
+/// lazer: `OsuScoreMultiplierCalculatorV2.doubleTimeMultiplier` for a rate above 1. The rate is lazer's
+/// `ModDoubleTime.SpeedChange`, a setting from 1.01 to 2 in steps of 0.01 (a higher rate counts as 2x).
+fn double_time_multiplier(rate: f64) -> f64 {
+    let speed_change = setting(rate, 1.01, 2.0);
+    // Floor to the nearest multiple of 0.1.
+    let value = ((speed_change * 10.0) as i32) as f64 / 10.0;
+    // 0.01 penalty for non-default rates.
+    let penalty = if value != 1.5 && value != 1.0 { 0.01 } else { 0.0 };
+    // Linear from 1.0 to 1.46, minus the penalty.
+    (value - 1.0) * 0.46 + 1.0 - penalty
 }
 
 /// Combo, accuracy, total score and result counts (lazer: `ScoreProcessor`, without health).

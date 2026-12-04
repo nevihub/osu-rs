@@ -186,8 +186,12 @@ struct Obj {
     res: Option<Res>,
     /// lazer: DrawableHitCircle.HitReceptor.HitAction.
     hit_action: Option<Btn>,
-    /// Skipped by `seek`: never played, never counted.
+    /// Skipped by `seek` (or passed before the first frame): never played, never counted.
     skipped: bool,
+    /// While `Time.Current` is before this, a judged hit circle or slider is still in lazer's list of alive objects
+    /// (it fades out first) and still counts as a note-lock blocker (`check_hittable`). Negative infinity: not judged,
+    /// or gone with its result.
+    expire: f64,
     slider: Option<SliderDyn>,
     spinner: Option<SpinnerDyn>,
 }
@@ -208,11 +212,30 @@ pub struct SpinnerView {
     pub rotation: f32,
 }
 
+/// How long lazer keeps a judged hit circle in its list of alive objects. lazer:
+/// `DrawableHitCircle.UpdateHitStateTransforms`: `this.Delay(800).FadeOut(); Expire()`. `Expire` sets
+/// `LifetimeEnd = LatestTransformEndTime`, which is the end of the last transform plus 1 ms.
+const CIRCLE_ALIVE_AFTER_RESULT: f64 = 801.0;
+
+/// How long lazer keeps a judged slider in its list of alive objects. lazer:
+/// `DrawableSlider.UpdateHitStateTransforms`: `this.FadeOut(240).Expire()`.
+const SLIDER_ALIVE_AFTER_RESULT: f64 = 241.0;
+
+/// lazer: FrameStabilityContainer.applyFrameStability `sixty_frame_time`.
+const SIXTY_FRAME_TIME: f64 = 1000.0 / 60.0;
+
 /// The judge. See the module docs.
 pub struct Judge {
     map: Arc<PlayableBeatmap>,
+    /// Everything that changes while playing. A separate struct so that the map can be borrowed while it is mutated.
+    st: State,
+}
+
+struct State {
     objs: Vec<Obj>,
-    /// Alive objects, ascending by (start time, index).
+    /// Alive objects that are not judged yet, ascending by (start time, index): lazer's
+    /// `HitObjectContainer.AliveObjects` without the judged ones that are still fading out (see `Obj::expire` and
+    /// `check_hittable` for why those matter).
     alive: Vec<usize>,
     /// Next object that has not been made alive yet.
     next_spawn: usize,
@@ -223,6 +246,48 @@ pub struct Judge {
     pressed: [bool; 2],
     score: ScoreState,
     health: HealthState,
+    /// lazer: `GetTrueGameplayRate()`, the speed of the song now. Starts as the map's `mods.rate`.
+    rate: f64,
+    /// lazer: `DrawableRuleset.GameplayStartTime`, the first object's start time minus 2000 ms.
+    gameplay_start: f64,
+}
+
+impl Judge {
+    /// The moments between which an object can be in the alive list when time is stepped like lazer does it: from
+    /// `StartTime - TimePreempt` until its result (a circle: its miss window at the latest; a slider or spinner: its end;
+    /// 20 ms of slack for the step).
+    fn lifetime_bound(o: &HitObject) -> (f64, f64) {
+        let start = o.start_time - o.time_preempt;
+        let end = match &o.kind {
+            HitObjectKind::Circle => o.end_time + MISS_WINDOW + 20.0,
+            HitObjectKind::Slider(_) | HitObjectKind::Spinner(_) => o.end_time + 20.0,
+        };
+        (start, end)
+    }
+}
+
+/// The largest number of objects that can be alive at the same moment, for a play that steps time like lazer does
+/// (passes at most about 17 ms apart). Each object counts from `StartTime - TimePreempt` until the last moment it can
+/// still be in the alive list.
+fn max_alive(map: &PlayableBeatmap) -> usize {
+    let mut events: Vec<(f64, i32)> = Vec::with_capacity(map.objects.len() * 2);
+
+    for o in &map.objects {
+        let (start, end) = Judge::lifetime_bound(o);
+        events.push((start, 1));
+        events.push((end, -1));
+    }
+
+    // At the same time an object that starts counts before an object that ends.
+    events.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+
+    let (mut now, mut most) = (0i32, 0i32);
+    for (_, d) in events {
+        now += d;
+        most = most.max(now);
+    }
+
+    most as usize
 }
 
 impl Judge {
@@ -235,6 +300,7 @@ impl Judge {
                 res: None,
                 hit_action: None,
                 skipped: false,
+                expire: f64::NEG_INFINITY,
                 slider: match &o.kind {
                     HitObjectKind::Slider(s) => Some(SliderDyn {
                         nested: vec![None; s.nested.len()],
@@ -260,11 +326,16 @@ impl Judge {
             });
         }
 
-        let alive = Vec::with_capacity(objs.len().min(256));
+        // Room for the most objects that can be alive together, so that `update` never has to grow the list.
+        let alive = Vec::with_capacity(max_alive(&map));
         let score = ScoreState::with_setup(ScoreSetup::simulate(&map));
         let health = HealthState::new(&map);
+        let rate = map.mods.rate;
+        let gameplay_start = map.objects.first().map_or(f64::NEG_INFINITY, |o| o.start_time - 2000.0);
 
-        Judge { map, objs, alive, next_spawn: 0, now: f64::NEG_INFINITY, cursor: Vec2::ZERO, have_cursor: false, pressed: [false; 2], score, health }
+        let st = State { objs, alive, next_spawn: 0, now: f64::NEG_INFINITY, cursor: Vec2::ZERO, have_cursor: false, pressed: [false; 2], score, health, rate, gameplay_start };
+
+        Judge { map, st }
     }
 
     pub fn map(&self) -> &Arc<PlayableBeatmap> {
@@ -272,56 +343,195 @@ impl Judge {
     }
 
     pub fn score(&self) -> &ScoreState {
-        &self.score
+        &self.st.score
     }
 
     /// What the score processor worked out before the first note: the score multiplier of the mods and the
     /// totals of a perfect play.
     pub fn score_setup(&self) -> &ScoreSetup {
-        self.score.setup()
+        self.st.score.setup()
     }
 
     /// lazer: `HealthProcessor.Health` now (0..=1): full at the start, draining with time, changed by every result.
     pub fn health(&self) -> f64 {
-        self.health.value()
+        self.st.health.value()
     }
 
     /// What the health processor worked out before the first note: the drain rate, the no-drain periods, ...
     pub fn health_setup(&self) -> &HealthSetup {
-        self.health.setup()
+        self.st.health.setup()
     }
 
     /// The first moment health reached lazer's fail condition (checked at every result except bonus results and
     /// `IgnoreHit`), if it has: the judgement that did it and the time of its pass. Failing is not enforced unless
     /// [`Judge::set_enforce_fail`] says so; the play goes on and this keeps the first moment.
     pub fn would_have_failed(&self) -> Option<FailInfo> {
-        self.health.would_fail()
+        self.st.health.would_fail()
     }
 
     /// Whether the play has failed because failing is enforced (see [`Judge::set_enforce_fail`]).
     pub fn is_failed(&self) -> bool {
-        self.health.is_failed()
+        self.st.health.is_failed()
     }
 
     /// With `true`, reaching the fail condition freezes score and health: later results are still raised but change
     /// neither (lazer: `HasFailed`, `FailedAtJudgement`). Off by default. Survives `reset` and `seek`.
     /// Not modelled: Easy's extra lives, which lazer spends instead of failing.
     pub fn set_enforce_fail(&mut self, enforce: bool) {
-        self.health.set_enforce_fail(enforce);
+        self.st.health.set_enforce_fail(enforce);
+    }
+
+    /// The speed of the song now, as lazer's `GetTrueGameplayRate()` sees it (the aggregate frequency and tempo of the
+    /// speed mods): 1.5 for Double Time. Starts as the map's `mods.rate`.
+    pub fn rate(&self) -> f64 {
+        self.st.rate
+    }
+
+    /// Tells the judge the speed of the song changed (the practice speed keys). lazer scales a spinner's rotation by
+    /// this rate (`SpinnerRotationTracker.AddRotation`) and stamps it on every result (`JudgementResult.GameplayRate`,
+    /// [`Judgement::gameplay_rate`]); nothing else in the rules depends on it: times are in map ms and the hit windows
+    /// are in map ms. Takes effect from the next [`Judge::update`]. Survives `reset` and `seek`.
+    ///
+    /// The score multiplier is not touched: lazer fixes it from the mods before the first note.
+    ///
+    /// # Panics
+    /// If `rate` is not a finite number. Only its size counts (lazer uses `Math.Abs(rate)`).
+    pub fn set_rate(&mut self, rate: f64) {
+        assert!(rate.is_finite(), "set_rate: the rate must be a finite number, got {rate}");
+        self.st.rate = rate.abs();
     }
 
     /// `Time.Current` of the last frame, in map ms (negative infinity before the first frame).
     pub fn now(&self) -> f64 {
-        self.now
+        self.st.now
     }
 
-    /// Instant restart: the state of a fresh judge.
+    /// Instant restart: the state of a fresh judge (the rate and the enforce-fail switch are kept).
     pub fn reset(&mut self) {
+        self.st.reset();
+    }
+
+    /// Practice: jump to `time`. Objects that start before `time` count as not played: they raise no
+    /// judgements and are not counted. Everything else starts fresh.
+    pub fn seek(&mut self, time: f64) {
+        self.st.reset();
+        self.st.seek(&self.map, time);
+    }
+
+    /// Whether every object has been judged or skipped.
+    pub fn all_judged(&self) -> bool {
+        self.st.objs.iter().all(|o| o.skipped || o.res.is_some())
+    }
+
+    /// Result of the object itself, with `Time.Current` when it was applied.
+    pub fn object_result(&self, index: usize) -> Option<(HitResult, f64)> {
+        self.st.objs[index].res.map(|r| (r.ty, r.raw))
+    }
+
+    /// Result of nested object `k` of a slider (index into `Slider::nested`).
+    pub fn slider_nested_result(&self, index: usize, k: usize) -> Option<(HitResult, f64)> {
+        self.st.objs[index].slider.as_ref()?.nested.get(k).copied().flatten().map(|r| (r.ty, r.raw))
+    }
+
+    /// Result of tick `k` of a spinner (index into `Spinner::ticks`).
+    pub fn spinner_tick_result(&self, index: usize, k: usize) -> Option<(HitResult, f64)> {
+        self.st.objs[index].spinner.as_ref()?.ticks.get(k).copied().flatten().map(|r| (r.ty, r.raw))
+    }
+
+    pub fn is_alive(&self, index: usize) -> bool {
+        self.st.objs[index].phase == Phase::Alive
+    }
+
+    pub fn is_skipped(&self, index: usize) -> bool {
+        self.st.objs[index].skipped
+    }
+
+    /// Whether a slider is being tracked (lazer: `SliderInputManager.Tracking`). `None` for other objects.
+    pub fn slider_tracking(&self, index: usize) -> Option<bool> {
+        self.st.objs[index].slider.as_ref().map(|s| s.tracking)
+    }
+
+    /// Rotation and progress of a spinner. `None` for other objects.
+    pub fn spinner_view(&self, index: usize) -> Option<SpinnerView> {
+        let o = &self.st.objs[index];
+        let s = o.spinner.as_ref()?;
+        let HitObjectKind::Spinner(sp) = &self.map.objects[index].kind else { return None };
+        Some(SpinnerView {
+            total_rotation: s.history.total_rotation(),
+            progress: spinner_progress(s.history.total_rotation(), sp.spins_required),
+            completed_spins: s.completed_full_spins,
+            spinning: s.tracking,
+            rotation: s.history.total_accumulated_rotation,
+        })
+    }
+
+    /// Advances to `time` (map ms) with this input state and appends the judgements raised to `out`.
+    ///
+    /// One call is one lazer frame, so `time` must not run ahead of the last call by more than lazer's frame stability
+    /// allows (about 17 ms, see [`Judge::update_stepped`]); a game loop whose frames can be longer than that, or whose
+    /// song runs faster than 1x, calls [`Judge::update_stepped`] instead. A time earlier than the previous call is
+    /// treated as the previous time.
+    ///
+    /// A jump past objects does not lose them: every object whose time has come is made alive and judged by this and
+    /// the next calls, with the offsets of a pass at `time` (not what lazer would have said step by step).
+    /// Does not allocate once `out` has room and the stepping stayed within lazer's frame stability.
+    pub fn update(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
+        let m: &PlayableBeatmap = &self.map;
+        self.st.update(m, time, cursor, left, right, out);
+    }
+
+    /// Advances to `time` the way lazer's `FrameStabilityContainer.UpdateSubTree` does, and returns the number of
+    /// passes it ran.
+    ///
+    /// lazer never lets the gameplay clock jump: when the reference clock (the music) is more than 1.2 sixtieths of a
+    /// second ahead of the frame-stable clock, the frame-stable clock moves by one sixtieth (16.67 ms) and the whole
+    /// playfield runs again, repeating until it has caught up (`applyFrameStability`, and the `RequiresCatchUp` loop of
+    /// `UpdateSubTree`). So a stall of the game loop (dragging the window, a hitch) with the music running on produces
+    /// many passes, and every object that passed in the stall is judged on its own pass, in order, with lazer's own
+    /// offsets and health effects. The same applies to a song faster than 1x, whose steps per frame are longer
+    /// than 20 ms at low frame rates.
+    ///
+    /// The cursor and the buttons are the ones at `time`; they are held for every step (a press that began and ended
+    /// inside a stall is lost, as input events would be coalesced). The first call after construction, `reset` or a
+    /// jump back is a single pass straight to `time` (lazer's first consumption). Before the first object's gameplay
+    /// start (`start - 2000 ms`) the clock goes there in one pass (lazer: `GameplayStartTime`).
+    /// lazer: FrameStabilityContainer.updateClock / applyFrameStability. lazer also stops the catch-up loop after 10 ms
+    /// of real time and goes on in the next host frame; here it always finishes, which gives the same judgements.
+    pub fn update_stepped(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) -> usize {
+        let m: &PlayableBeatmap = &self.map;
+        let mut passes = 0;
+
+        loop {
+            let manual = self.st.now;
+            let mut proposed = time;
+
+            if manual.is_finite() && time > manual {
+                if manual < self.st.gameplay_start {
+                    proposed = self.st.gameplay_start.min(proposed);
+                } else if (manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+                    proposed = proposed.min(manual + SIXTY_FRAME_TIME);
+                }
+            }
+
+            self.st.update(m, proposed, cursor, left, right, out);
+            passes += 1;
+
+            // Done on arrival, and on anything that did not move forward (a time in the past runs one pass at the old time).
+            if proposed >= time || self.st.now <= manual {
+                return passes;
+            }
+        }
+    }
+}
+
+impl State {
+    fn reset(&mut self) {
         for o in self.objs.iter_mut() {
             o.phase = Phase::Waiting;
             o.res = None;
             o.hit_action = None;
             o.skipped = false;
+            o.expire = f64::NEG_INFINITY;
 
             if let Some(s) = &mut o.slider {
                 s.nested.iter_mut().for_each(|r| *r = None);
@@ -352,12 +562,8 @@ impl Judge {
         self.health.reset();
     }
 
-    /// Practice: jump to `time`. Objects that start before `time` count as not played: they raise no
-    /// judgements and are not counted. Everything else starts fresh.
-    pub fn seek(&mut self, time: f64) {
-        self.reset();
-
-        for (i, o) in self.map.objects.iter().enumerate() {
+    fn seek(&mut self, m: &PlayableBeatmap, time: f64) {
+        for (i, o) in m.objects.iter().enumerate() {
             if o.start_time < time {
                 self.objs[i].phase = Phase::Done;
                 self.objs[i].skipped = true;
@@ -372,61 +578,7 @@ impl Judge {
         self.now = time;
     }
 
-    /// Whether every object has been judged or skipped.
-    pub fn all_judged(&self) -> bool {
-        self.objs.iter().all(|o| o.skipped || o.res.is_some())
-    }
-
-    /// Result of the object itself, with `Time.Current` when it was applied.
-    pub fn object_result(&self, index: usize) -> Option<(HitResult, f64)> {
-        self.objs[index].res.map(|r| (r.ty, r.raw))
-    }
-
-    /// Result of nested object `k` of a slider (index into `Slider::nested`).
-    pub fn slider_nested_result(&self, index: usize, k: usize) -> Option<(HitResult, f64)> {
-        self.objs[index].slider.as_ref()?.nested.get(k).copied().flatten().map(|r| (r.ty, r.raw))
-    }
-
-    /// Result of tick `k` of a spinner (index into `Spinner::ticks`).
-    pub fn spinner_tick_result(&self, index: usize, k: usize) -> Option<(HitResult, f64)> {
-        self.objs[index].spinner.as_ref()?.ticks.get(k).copied().flatten().map(|r| (r.ty, r.raw))
-    }
-
-    pub fn is_alive(&self, index: usize) -> bool {
-        self.objs[index].phase == Phase::Alive
-    }
-
-    pub fn is_skipped(&self, index: usize) -> bool {
-        self.objs[index].skipped
-    }
-
-    /// Whether a slider is being tracked (lazer: `SliderInputManager.Tracking`). `None` for other objects.
-    pub fn slider_tracking(&self, index: usize) -> Option<bool> {
-        self.objs[index].slider.as_ref().map(|s| s.tracking)
-    }
-
-    /// Rotation and progress of a spinner. `None` for other objects.
-    pub fn spinner_view(&self, index: usize) -> Option<SpinnerView> {
-        let o = &self.objs[index];
-        let s = o.spinner.as_ref()?;
-        let HitObjectKind::Spinner(sp) = &self.map.objects[index].kind else { return None };
-        Some(SpinnerView {
-            total_rotation: s.history.total_rotation(),
-            progress: spinner_progress(s.history.total_rotation(), sp.spins_required),
-            completed_spins: s.completed_full_spins,
-            spinning: s.tracking,
-            rotation: s.history.total_accumulated_rotation,
-        })
-    }
-
-    /// Advances to `time` (map ms) with this input state and appends the judgements raised to `out`.
-    ///
-    /// One call is one lazer frame. A time earlier than the previous call is treated as the previous time.
-    /// Does not allocate once `out` has room and the first frames have run.
-    pub fn update(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
-        let map = Arc::clone(&self.map);
-        let m: &PlayableBeatmap = &map;
-
+    fn update(&mut self, m: &PlayableBeatmap, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
         let previous = self.now;
 
         if time > self.now {
@@ -445,7 +597,7 @@ impl Judge {
         self.input_phase(m, moved, left, right, out);
 
         // 2. Lifetime phase.
-        self.lifetime_phase(m);
+        self.lifetime_phase(m, previous);
 
         // 3. Update phase: latest start time first.
         let mut pos = self.alive.len();
@@ -463,8 +615,8 @@ impl Judge {
             }
         }
 
-        // Clean up: dead objects and judged circles can no longer matter (judged circles ignore input and
-        // never block).
+        // Clean up: dead objects and judged ones can no longer matter, except as a note-lock blocker, which
+        // `check_hittable` finds through `Obj::expire` (judged circles ignore input and never block).
         let objs = &mut self.objs;
         self.alive.retain(|&i| {
             let o = &objs[i];
@@ -569,7 +721,7 @@ impl Judge {
         (o.start_time - o.time_preempt, end)
     }
 
-    fn lifetime_phase(&mut self, m: &PlayableBeatmap) {
+    fn lifetime_phase(&mut self, m: &PlayableBeatmap, previous: f64) {
         // lazer: an object that is alive is NOT killed by time. `OsuHitObjectLifetimeEntry` sets
         // `LifetimeEnd = end + miss window`, but applying the entry to a drawable runs
         // `DrawableHitObject.UpdateState(Idle)`, which sets `LifetimeEnd = double.MaxValue` and leaves it there
@@ -593,12 +745,17 @@ impl Judge {
 
             self.next_spawn += 1;
 
-            if le <= self.now {
-                // The whole lifetime is in the past: lazer never makes the object alive.
+            if le <= self.now && previous == f64::NEG_INFINITY {
+                // The first frame, and its time is already past this object's whole lifetime: lazer's lifetime manager
+                // never makes it alive, so it is never judged. Nothing was played of it, like an object skipped by a seek.
                 self.objs[i].phase = Phase::Done;
+                self.objs[i].skipped = true;
                 continue;
             }
 
+            // Otherwise the object is made alive, even when time has already run past its window (a long gap
+            // between two frames): lazer never jumps (see `Judge::update_stepped`), so an object is alive from
+            // `StartTime - TimePreempt` and is judged by the update phase when its window has passed.
             self.objs[i].phase = Phase::Alive;
             self.alive.push(i);
         }
@@ -674,7 +831,7 @@ impl Judge {
     /// lazer: StartTimeOrderedHitPolicy.CheckHittable.
     fn check_hittable(&self, m: &PlayableBeatmap, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
         // The last hit circle (or slider head) that starts before the target blocks it until its start time.
-        let mut blocking: Option<(bool, f64)> = None;
+        let mut blocking: Option<(bool, f64, usize)> = None;
 
         for &i in &self.alive {
             let o = &m.objects[i];
@@ -684,21 +841,21 @@ impl Judge {
             }
 
             match &o.kind {
-                HitObjectKind::Circle => blocking = Some((self.objs[i].res.is_some(), o.start_time)),
+                HitObjectKind::Circle => blocking = Some((self.objs[i].res.is_some(), o.start_time, i)),
                 HitObjectKind::Slider(s) => {
                     // The head starts with the slider, so it is always before the target here.
                     if s.nested[0].start_time < target_start {
                         let judged = self.objs[i].slider.as_ref().is_some_and(|d| d.nested[0].is_some());
-                        blocking = Some((judged, s.nested[0].start_time));
+                        blocking = Some((judged, s.nested[0].start_time, i));
                     }
                 }
                 HitObjectKind::Spinner(_) => {}
             }
         }
 
-        if let Some((judged, start)) = blocking {
+        if let Some((judged, start, index)) = blocking {
             // lazer: `!blockingObject.Judged && time < blockingObject.HitObject.StartTime`.
-            if !judged && time < start {
+            if !judged && time < start && !self.judged_sibling_after(m, index, start) {
                 return ClickAction::Shake;
             }
         }
@@ -709,6 +866,53 @@ impl Judge {
         }
 
         ClickAction::Hit
+    }
+
+    /// Whether an object after `index` that starts at the same time is a hit circle (or slider head) that is judged but
+    /// still in lazer's list of alive objects.
+    ///
+    /// lazer keeps a judged hit circle in `AliveObjects` while it fades out (800 ms), and `CheckHittable` takes the
+    /// last circle before the target in that list as the blocker. The alive list here drops objects when they are
+    /// judged, which is the same except when the last circle in lazer's list is a judged one that starts at the same
+    /// time as an unjudged one before it: `HandleHit` only misses circles that start strictly earlier than the one hit,
+    /// so such a pair can exist, and the judged one (last) unblocks the target. Objects are sorted by start time, so
+    /// the objects that start at the same time are next to each other.
+    ///
+    /// shortcut: objects that start at the same time are ordered by index, as lazer's `AliveObjects.OrderBy(StartTime)`
+    /// orders them when its dictionary of alive objects has not reused a slot; upgrade if a map shows otherwise.
+    fn judged_sibling_after(&self, m: &PlayableBeatmap, index: usize, start: f64) -> bool {
+        for k in index + 1..m.objects.len() {
+            let o = &m.objects[k];
+            let (kind_start, blocks) = match &o.kind {
+                HitObjectKind::Circle => (o.start_time, true),
+                HitObjectKind::Slider(s) => (s.nested[0].start_time, true),
+                HitObjectKind::Spinner(_) => (o.start_time, false),
+            };
+
+            if o.start_time != start {
+                break;
+            }
+
+            if !blocks || kind_start != start || self.objs[k].phase != Phase::Alive {
+                continue;
+            }
+
+            let d = &self.objs[k];
+
+            let fading = match &o.kind {
+                // judged, and not yet gone
+                HitObjectKind::Circle => d.res.is_some() && self.now < d.expire,
+                // the head is judged, and the slider is not yet gone
+                HitObjectKind::Slider(_) => d.slider.as_ref().is_some_and(|s| s.nested[0].is_some()) && (d.res.is_none() || self.now < d.expire),
+                HitObjectKind::Spinner(_) => false,
+            };
+
+            if fading {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// lazer: StartTimeOrderedHitPolicy.HandleHit. A judged hit circle or head misses every earlier one that is still
@@ -851,6 +1055,16 @@ impl Judge {
         let info = self.info(m, target);
         let time_offset = (self.now - info.end).min(info.max_offset);
 
+        // lazer: `DrawableHitObject.UpdateState` on the result: a hit circle or slider leaves the list of alive objects
+        // when its fade-out ends, counted from `HitStateUpdateTime = EndTime + TimeOffset`.
+        if let Tgt::Top(i) = target {
+            self.objs[i].expire = match &m.objects[i].kind {
+                HitObjectKind::Circle => info.end + time_offset + CIRCLE_ALIVE_AFTER_RESULT,
+                HitObjectKind::Slider(_) => info.end + time_offset + SLIDER_ALIVE_AFTER_RESULT,
+                HitObjectKind::Spinner(_) => f64::NEG_INFINITY,
+            };
+        }
+
         // lazer: Player wires `HealthProcessor.ApplyResult` before `ScoreProcessor.ApplyResult`. A result that comes after
         // an enforced failure changes neither (`FailedAtJudgement`).
         let failed_before = self.health.is_failed();
@@ -873,6 +1087,7 @@ impl Judge {
             health_before,
             health_change,
             health,
+            gameplay_rate: self.rate,
         });
     }
 
@@ -1111,7 +1326,7 @@ impl Judge {
     fn update_spinner(&mut self, m: &PlayableBeatmap, i: usize, out: &mut Vec<Judgement>) {
         let o = &m.objects[i];
         let now = self.now;
-        let rate = m.mods.rate;
+        let rate = self.rate;
         let pressed = self.pressed[0] || self.pressed[1];
         let judged = self.objs[i].res.is_some();
         let spinnable = o.start_time <= now && o.end_time > now;

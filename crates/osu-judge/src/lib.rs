@@ -1,7 +1,9 @@
 //! Judging: turns player input into lazer-exact hit results. Headless. See AGENTS.md.
 //!
 //! [`Judge`] is the state machine: feed it the cursor and buttons at a time with [`Judge::update`] and it returns
-//! the judgements lazer raises, in lazer's order, and keeps combo, accuracy, total score and health. [`run_replay`] plays a list of
+//! the judgements lazer raises, in lazer's order, and keeps combo, accuracy, total score and health. A game loop whose frames
+//! can be longer than lazer's frame stability allows (a stall, a song faster than 1x) calls [`Judge::update_stepped`], which runs
+//! the catch-up passes lazer would; [`Judge::set_rate`] follows the speed keys. [`run_replay`] plays a list of
 //! replay frames through a [`Judge`] the way lazer's replay playback steps time.
 
 pub mod golden;
