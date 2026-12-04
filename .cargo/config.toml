@@ -1,0 +1,3 @@
+[build]
+# Build output goes to the V: scratch drive, shared by every crate and agent.
+target-dir = "V:/cargo-target/osu-rs"

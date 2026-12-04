@@ -1,0 +1,57 @@
+# osu-rs
+
+A lightweight osu!standard practice client in Rust, for one person's own use. osu!lazer is the truth for every game rule.
+
+In scope: circles, sliders, spinners, judging, combo, accuracy, health, practice tools (speed, difficulty overrides, seek, section loop, instant restart, hit error bar), a plain song picker.
+Out of scope: editor, multiplayer, online scores, storyboards, video, other game modes, cosmetics.
+
+## Layout and owners
+
+Each worker owns one folder and edits only that folder. A change you need in another folder goes in your report as a proposal.
+
+| Folder | Job | May depend on |
+|---|---|---|
+| `crates/osu-core` | Game rules. Headless: runs with no window, sound or GPU. | `rosu-map`, small pure crates |
+| `crates/osu-audio` | Sound output and the game clock. | audio crates |
+| `crates/osu-render` | Draws a `Scene` (a list of shapes). Knows no game rules. | `wgpu`, `winit` |
+| `crates/osu-app` | The window. Joins rules, sound and drawing. | the three crates above |
+| `tools/lazer-oracle` | C# program that runs lazer's own code and prints its answers as JSON. | lazer NuGet packages |
+| `reference/golden` | Oracle answers. Format: `reference/golden/SCHEMA.md`. | |
+| `reference/maps` | Test maps copied from the user's library. | |
+| `reference/upstream` | Read-only source of lazer, osu-framework, taiko-rs, rosu-map. Versions: `reference/upstream.lock`. | |
+
+## Rules
+
+- **Oracle is the truth.** A rule matches lazer once a test compares it to an oracle file in `reference/golden`. Golden files change only by re-running the oracle. When a test disagrees with a golden file, the Rust code is what changes.
+- **Port from source.** Read the lazer code in `reference/upstream/osu` and mark ported logic with `// lazer: <file> <Class.Method>`. Use `f32` where lazer uses `float` and `f64` where it uses `double`, so results match to the last digits.
+- **Unfinished work fails loudly.** Use `todo!("what is missing")` or return an error, and list it in your report. Every function either does the real thing or stops the program.
+- **Time is audio time.** Rules take times as `f64` milliseconds. Results are the same at any frame rate.
+- **Measure, then optimize.** A speed claim comes with the number and the command that produced it.
+- **Read crate APIs from source.** Versions here are newer than your memory: `wgpu` 30, `winit` 0.30, `cpal` 0.18, `symphonia` 0.6. Check `~/.cargo/registry/src` or `cargo doc` before using an API.
+- **The user's lazer data is read-only.** `%APPDATA%\osu` is opened only for reading; a tool that needs to open the database works on a copy in a temp folder.
+- **Licences.** MIT code (lazer, taiko-rs, rosu-map, rosu-pp) may be ported with a credit comment. GPL projects (McOsu, danser) are for ideas only.
+- **Git belongs to the orchestrator.** Workers leave commits, branches and stashes alone. The orchestrator commits locally in small steps; nobody pushes.
+- **Label what you know.** A claim about lazer's behaviour is PROVEN (oracle output or a test), STRONG (read in the source) or LEAD (a guess). A guess in code is `// shortcut: <limit>, <when to upgrade>`. A lazer question that takes over an hour becomes a `shortcut:` plus a line in your report.
+- **Timed checks go last.** Workers prove with tests and quick runs. Speed numbers taken while other workers are building are rough; the orchestrator re-measures once on a quiet PC.
+- **Stop only what you started.** End a process by the PID your own command created, never by name.
+- **Spend few tokens.** Grep before reading; read ranges of large files; let a script do heavy reading and print one summary line.
+
+## Models
+
+The orchestrator is the only session on a top model. Helper agents run on Sonnet 5.5 at medium effort (high for exact-match porting). Gemini 4 Neon is used sparingly: audits and a little speed-critical building.
+
+## Commands
+
+Windows. .NET 10 lives in the project: `.tools/dotnet/dotnet.exe`.
+
+```sh
+cargo build -p <crate>
+cargo test -p <crate>
+cargo clippy -p <crate> --all-targets -- -D warnings
+```
+
+While several workers build at once, each sets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-<crate>`.
+
+## Done
+
+Build, tests and clippy pass for your crate, and your report shows the real output of each, what is unfinished, and any proposal for another folder.
