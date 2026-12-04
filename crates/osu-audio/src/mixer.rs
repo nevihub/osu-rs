@@ -79,6 +79,19 @@ pub(crate) enum Cmd {
         map_ms: f64,
         rate: f64,
     },
+    /// Switches the speed processor (built on the control thread) and restarts the stream at `map_ms`.
+    SetSpeedProcessor {
+        epoch: u64,
+        at_time_ns: u64,
+        map_ms: f64,
+        processor: Box<dyn SpeedProcessor>,
+    },
+    /// Removes every sample from slot `from` up; the removed buffers go into `bin` (preallocated by the sender
+    /// with room for all of them) and the bin goes back as garbage.
+    ClearSamplesFrom {
+        from: usize,
+        bin: Vec<Arc<SampleBuffer>>,
+    },
     RegisterSample {
         id: SampleId,
         sample: Arc<SampleBuffer>,
@@ -101,6 +114,8 @@ pub(crate) enum Cmd {
 pub(crate) enum Garbage {
     Music(Arc<MusicBuffer>),
     Sample(Arc<SampleBuffer>),
+    Processor(Box<dyn SpeedProcessor>),
+    Bin(Vec<Arc<SampleBuffer>>),
 }
 
 struct Voice {
@@ -371,6 +386,40 @@ impl Mixer {
                         rate,
                         reset_processor: prev_reset,
                     });
+                }
+                Cmd::SetSpeedProcessor {
+                    epoch,
+                    at_time_ns,
+                    map_ms,
+                    processor,
+                } => {
+                    let old = std::mem::replace(&mut self.speed_processor, processor);
+                    self.send_garbage(Garbage::Processor(old));
+                    let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
+                    let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
+                    let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch: prev_seek,
+                        at_time_ns,
+                        map_ms,
+                        playing: prev_playing,
+                        rate: prev_rate,
+                        reset_processor: true,
+                    });
+                }
+                Cmd::ClearSamplesFrom { from, mut bin } => {
+                    for slot in self.samples.iter_mut().skip(from) {
+                        if let Some(old) = slot.take() {
+                            // The sender sized `bin` for every sample it knows of; a full bin keeps the rest.
+                            if bin.len() < bin.capacity() {
+                                bin.push(old);
+                            } else {
+                                *slot = Some(old);
+                            }
+                        }
+                    }
+                    self.send_garbage(Garbage::Bin(bin));
                 }
                 Cmd::RegisterSample { id, sample } => {
                     let idx = id.0 as usize;

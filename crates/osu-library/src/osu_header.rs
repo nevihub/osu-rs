@@ -11,6 +11,8 @@ pub(crate) struct Header {
     pub set_id: Option<u64>,
     pub background: String,
     pub bpm: f64,
+    /// `PreviewTime` with the format offset applied; `None` when absent or negative.
+    pub preview_time_ms: Option<i64>,
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Header {
@@ -38,6 +40,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
                 match k {
                     "Mode" => h.mode = v.parse().unwrap_or(0),
                     "AudioFilename" => h.audio = v.to_string(),
+                    "PreviewTime" => h.preview_time_ms = v.parse::<i64>().ok().filter(|t| *t >= 0),
                     "Title" => h.title = v.to_string(),
                     "Artist" => h.artist = v.to_string(),
                     "Creator" => h.creator = v.to_string(),
@@ -66,6 +69,12 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
             }
             _ => {}
         }
+    }
+    // lazer: LegacyBeatmapDecoder moves every time of a file older than format version 5 by 24 ms.
+    let first = text.lines().next().unwrap_or("").trim();
+    let version: u32 = first.strip_prefix("osu file format v").and_then(|n| n.trim().parse().ok()).unwrap_or(14);
+    if version < 5 {
+        h.preview_time_ms = h.preview_time_ms.map(|t| t + 24);
     }
     h
 }

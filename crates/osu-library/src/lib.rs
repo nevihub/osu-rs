@@ -8,14 +8,16 @@
 //! The crate never parses hit objects. It reads only the header fields of a `.osu` file
 //! that are needed to list a difficulty.
 
+mod cache;
 mod error;
 mod import;
 mod lazer;
 mod osu_header;
 
+pub use cache::default_cache_dir;
 pub use error::LibraryError;
 
-use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::path::{Path, PathBuf};
 
 /// Index of a set inside [`Library::sets`]. Stable while the library lives
@@ -37,7 +39,7 @@ pub enum Source {
     Imported,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Difficulty {
     pub name: String,
     pub audio_file: String,
@@ -53,11 +55,15 @@ pub struct Difficulty {
     pub md5: Option<String>,
     /// Lazer's `BeatmapInfo.LastPlayed` as milliseconds since 1970; `None` when never played or unknown.
     pub last_played_ms: Option<i64>,
+    /// The map's preview point (`PreviewTime`) in ms, when known without reading the `.osu` file: lazer's stored value
+    /// when the index has one (`preview_time_ms`), the file's own value (format offset applied) for imported sets.
+    /// `None` when unknown or when the map has no preview point.
+    pub preview_time_ms: Option<i64>,
     /// Lazer: sha256 of the .osu file. Imported: the .osu file name inside the set folder.
     pub(crate) osu_ref: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BeatmapSet {
     pub title: String,
     pub artist: String,
@@ -70,12 +76,32 @@ pub struct BeatmapSet {
     pub(crate) files: SetFiles,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SetFiles {
-    /// file name in set -> sha256
-    Lazer(HashMap<String, String>),
+    /// (file name in set, sha256), in the index's order
+    Lazer(LazerFiles),
     /// Folder under the songs dir, and the names (relative, `/` separated) of its files.
     Dir { dir: PathBuf, names: Vec<String> },
+}
+
+/// The (file name, sha256) pairs of a lazer set in one allocation: `name\0hash\0name\0hash\0`. A set has a dozen
+/// files and they are only looked at when one is read, so they are not worth a string each.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct LazerFiles(Box<str>);
+
+impl LazerFiles {
+    pub(crate) fn from_blob(blob: String) -> Self {
+        Self(blob.into_boxed_str())
+    }
+
+    pub(crate) fn blob(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut parts = self.0.split_terminator('\0');
+        std::iter::from_fn(move || Some((parts.next()?, parts.next()?)))
+    }
 }
 
 /// A lazer collection: a name and the md5 of each difficulty in it (`Difficulty::md5`).
@@ -91,8 +117,23 @@ pub struct Library {
     songs_dir: PathBuf,
     sets: Vec<BeatmapSet>,
     collections: Vec<Collection>,
-    /// Lowercased "title artist creator difficulty" text per difficulty, for `search`.
-    haystacks: Vec<(DifficultyRef, String)>,
+    /// Lowercased "title artist creator difficulty" text per difficulty, for `search`; built by the first search.
+    haystacks: OnceLock<Vec<(DifficultyRef, String)>>,
+    index_source: IndexSource,
+}
+
+/// [`Library::open`] keeps no cache for an index smaller than this.
+const CACHE_MIN_INDEX_BYTES: u64 = 256 * 1024;
+
+/// Where the lazer part of a [`Library`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexSource {
+    /// No lazer index was given.
+    None,
+    /// Parsed from `index.json`.
+    Json,
+    /// Read from the binary cache (see [`default_cache_dir`]).
+    Cache,
 }
 
 fn norm_name(s: &str) -> String {
@@ -102,39 +143,77 @@ fn norm_name(s: &str) -> String {
 impl Library {
     /// Loads the lazer index (if given) and scans `songs_dir` for imported sets.
     /// A missing `songs_dir` counts as empty; it is created on the first import.
+    ///
+    /// The parsed lazer index is kept in a binary cache under [`default_cache_dir`] (`%APPDATA%\osu-rs\cache`), made
+    /// again whenever the index file's size or modified time changes. See [`Library::open_with_cache`].
     pub fn open(lazer_index: Option<&Path>, songs_dir: &Path) -> Result<Self, LibraryError> {
+        // A small index parses in well under a millisecond: no cache file for it (tests and fakes make those).
+        let big = lazer_index.and_then(cache::Stamp::of).is_some_and(|s| s.len >= CACHE_MIN_INDEX_BYTES);
+        let dir = if big { cache::default_cache_dir() } else { None };
+        Self::open_with_cache(lazer_index, songs_dir, dir.as_deref())
+    }
+
+    /// [`Library::open`] with the cache folder given: `None` parses the JSON every time and writes nothing. A missing,
+    /// stale or damaged cache file is ignored and replaced after the JSON load; a folder that cannot be written only
+    /// costs the speed-up.
+    pub fn open_with_cache(lazer_index: Option<&Path>, songs_dir: &Path, cache_dir: Option<&Path>) -> Result<Self, LibraryError> {
         let mut sets = Vec::new();
         let mut lazer_root = None;
         let mut collections = Vec::new();
+        let mut index_source = IndexSource::None;
         if let Some(index) = lazer_index {
-            let (root, lazer_sets, colls) = lazer::load_index(index)?;
-            lazer_root = Some(root);
-            sets = lazer_sets;
-            collections = colls;
+            let stamp = cache::Stamp::of(index);
+            let cached = match (cache_dir, stamp) {
+                (Some(dir), Some(stamp)) => cache::read(dir, index, stamp),
+                _ => None,
+            };
+            let loaded = match cached {
+                Some(l) => {
+                    index_source = IndexSource::Cache;
+                    l
+                }
+                None => {
+                    let l = lazer::load_index(index)?;
+                    index_source = IndexSource::Json;
+                    if let (Some(dir), Some(stamp)) = (cache_dir, stamp) {
+                        cache::write(dir, index, stamp, &l);
+                    }
+                    l
+                }
+            };
+            lazer_root = Some(loaded.root);
+            sets = loaded.sets;
+            collections = loaded.collections;
         }
         sets.extend(import::scan_songs_dir(songs_dir)?);
-        let mut lib = Library {
+        Ok(Library {
             lazer_root,
             songs_dir: songs_dir.to_path_buf(),
             sets,
             collections,
-            haystacks: Vec::new(),
-        };
-        lib.rebuild_search();
-        Ok(lib)
+            haystacks: OnceLock::new(),
+            index_source,
+        })
     }
 
-    fn rebuild_search(&mut self) {
-        let mut h = Vec::with_capacity(self.haystacks.len().max(1024));
-        for (si, set) in self.sets.iter().enumerate() {
-            let head = format!("{}\n{}\n{}\n", set.title, set.artist, set.creator).to_lowercase();
-            for (di, d) in set.difficulties.iter().enumerate() {
-                let mut s = head.clone();
-                s.push_str(&d.name.to_lowercase());
-                h.push((DifficultyRef { set: SetId(si), index: di }, s));
+    /// Whether the lazer index came from the binary cache or from `index.json`.
+    pub fn index_source(&self) -> IndexSource {
+        self.index_source
+    }
+
+    fn haystacks(&self) -> &[(DifficultyRef, String)] {
+        self.haystacks.get_or_init(|| {
+            let mut h = Vec::with_capacity(self.sets.iter().map(|s| s.difficulties.len()).sum());
+            for (si, set) in self.sets.iter().enumerate() {
+                let head = format!("{}\n{}\n{}\n", set.title, set.artist, set.creator).to_lowercase();
+                for (di, d) in set.difficulties.iter().enumerate() {
+                    let mut s = head.clone();
+                    s.push_str(&d.name.to_lowercase());
+                    h.push((DifficultyRef { set: SetId(si), index: di }, s));
+                }
             }
-        }
-        self.haystacks = h;
+            h
+        })
     }
 
     /// Unpacks an `.osz` into the songs folder and lists its osu!standard difficulties.
@@ -158,7 +237,7 @@ impl Library {
                 self.sets.len() - 1
             }
         };
-        self.rebuild_search();
+        self.haystacks = OnceLock::new();
         Ok(SetId(id))
     }
 
@@ -180,7 +259,7 @@ impl Library {
     /// difficulty name. All words must match. An empty query returns everything.
     pub fn search(&self, query: &str) -> Vec<DifficultyRef> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        self.haystacks
+        self.haystacks()
             .iter()
             .filter(|(_, h)| words.iter().all(|w| h.contains(w.as_str())))
             .map(|(r, _)| *r)
@@ -205,8 +284,10 @@ impl Library {
         match &s.files {
             SetFiles::Lazer(map) => {
                 let hash = map
-                    .get(name)
-                    .or_else(|| map.iter().find(|(k, _)| norm_name(k) == want).map(|(_, v)| v))
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .or_else(|| map.iter().find(|(k, _)| norm_name(k) == want))
+                    .map(|(_, v)| v)
                     .ok_or_else(missing)?;
                 self.read_lazer_hash(hash)
             }

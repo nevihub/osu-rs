@@ -1,4 +1,4 @@
-use osu_library::{Library, LibraryError, Source};
+use osu_library::{IndexSource, Library, LibraryError, Source};
 use std::io::Write;
 use std::path::Path;
 
@@ -139,7 +139,7 @@ fn real_index() {
     let want_sets = raw["set_count"].as_u64().unwrap() as usize;
     let want_diffs = raw["difficulty_count"].as_u64().unwrap() as usize;
     let tmp = tempfile::tempdir().unwrap();
-    let lib = Library::open(Some(&index), tmp.path()).unwrap();
+    let lib = Library::open_with_cache(Some(&index), tmp.path(), None).unwrap();
     assert_eq!(lib.sets().len(), want_sets);
     let all = lib.search("");
     assert_eq!(all.len(), want_diffs);
@@ -195,4 +195,159 @@ fn collections_dates_and_old_index() {
     let lib = Library::open(Some(&p), &tmp.path().join("songs")).unwrap();
     assert!(lib.collections().is_empty());
     assert_eq!(lib.sets()[0].date_added_ms, None);
+}
+
+// ---- binary cache of the parsed index ----
+
+/// A fake index with every optional field both present and absent, non-ASCII text and a collection.
+fn fake_index(root: &Path, sets: usize) -> serde_json::Value {
+    let mut out = Vec::new();
+    for n in 0..sets {
+        let mut diffs = Vec::new();
+        for d in 0..(n % 4 + 1) {
+            let mut o = serde_json::json!({
+                "difficulty_name": format!("Diff {n}/{d} \u{3042}"), "md5": format!("md5-{n}-{d}"), "osu_sha256": fake_hash((n % 200) as u8),
+                "audio_file": "audio.mp3", "background_file": if d % 2 == 0 { "bg.jpg" } else { "" },
+                "length_ms": 1000.5 + n as f64, "bpm": 140.25, "star_rating": if d == 0 { serde_json::Value::Null } else { serde_json::json!(d as f64 + 0.123456789012345) },
+            });
+            if n % 3 != 0 {
+                o["last_played_ms"] = serde_json::json!(1_700_000_000_000i64 + n as i64);
+            }
+            if n % 2 == 0 {
+                o["preview_time_ms"] = serde_json::json!(30_000 + n);
+            }
+            diffs.push(o);
+        }
+        let mut s = serde_json::json!({
+            "online_id": if n % 5 == 0 { serde_json::Value::Null } else { serde_json::json!(1000 + n) },
+            "title": format!("Title \u{30c6}{n}"), "artist": format!("Artist {n}"), "creator": "Mapper",
+            "files": { "audio.mp3": fake_hash(1), "bg.jpg": fake_hash(2), format!("a{n}.osu"): fake_hash((n % 200) as u8) },
+            "difficulties": diffs,
+        });
+        if n % 4 != 0 {
+            s["date_added_ms"] = serde_json::json!(1_650_000_000_000i64 + n as i64);
+        }
+        out.push(s);
+    }
+    serde_json::json!({
+        "schema": 1, "files_root": root, "collections": [{"name":"Favs","md5s":["md5-1-0","md5-2-0"]},{"name":"Empty","md5s":[]}],
+        "sets": out
+    })
+}
+
+fn assert_same(a: &Library, b: &Library) {
+    assert_eq!(a.sets(), b.sets());
+    assert_eq!(a.collections(), b.collections());
+    assert_eq!(a.search(""), b.search(""));
+    assert_eq!(a.search("title \u{30c6}7"), b.search("title \u{30c6}7"));
+}
+
+#[test]
+fn cache_round_trip_equals_the_json_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("files");
+    put_store(&root, &fake_hash(1), b"audio bytes");
+    let index = tmp.path().join("index.json");
+    std::fs::write(&index, fake_index(&root, 300).to_string()).unwrap();
+    let (cache, songs) = (tmp.path().join("cache"), tmp.path().join("songs"));
+
+    let plain = Library::open_with_cache(Some(&index), &songs, None).unwrap();
+    assert_eq!(plain.index_source(), IndexSource::Json);
+    assert!(!cache.exists(), "no cache folder without a cache dir");
+
+    let first = Library::open_with_cache(Some(&index), &songs, Some(&cache)).unwrap();
+    assert_eq!(first.index_source(), IndexSource::Json, "nothing cached yet");
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "one cache file, no leftovers");
+    let second = Library::open_with_cache(Some(&index), &songs, Some(&cache)).unwrap();
+    assert_eq!(second.index_source(), IndexSource::Cache);
+    assert_same(&plain, &second);
+    assert_same(&first, &second);
+    // Files are read through the restored root and file lists.
+    let some = second.search("")[0];
+    assert_eq!(second.read_file(some.set, "AUDIO.mp3").unwrap(), b"audio bytes");
+    assert_eq!(second.sets()[1].difficulties[0].preview_time_ms, None);
+    assert_eq!(second.sets()[0].difficulties[0].preview_time_ms, Some(30_000));
+}
+
+#[test]
+fn cache_is_ignored_when_the_index_changes_or_the_file_is_damaged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("files");
+    let index = tmp.path().join("index.json");
+    std::fs::write(&index, fake_index(&root, 50).to_string()).unwrap();
+    let (cache, songs) = (tmp.path().join("cache"), tmp.path().join("songs"));
+    let open = || Library::open_with_cache(Some(&index), &songs, Some(&cache)).unwrap();
+    assert_eq!(open().index_source(), IndexSource::Json);
+    assert_eq!(open().index_source(), IndexSource::Cache);
+
+    // The index changes size: JSON again, with the new content, and the cache is made again.
+    std::fs::write(&index, fake_index(&root, 51).to_string()).unwrap();
+    let l = open();
+    assert_eq!((l.index_source(), l.sets().len()), (IndexSource::Json, 51));
+    let l = open();
+    assert_eq!((l.index_source(), l.sets().len()), (IndexSource::Cache, 51));
+
+    // A damaged cache (truncated; one byte flipped in the middle; garbage) is never trusted.
+    let file = std::fs::read_dir(&cache).unwrap().next().unwrap().unwrap().path();
+    let good = std::fs::read(&file).unwrap();
+    let variants: Vec<Vec<u8>> = vec![
+        good[..good.len() / 2].to_vec(),
+        { let mut v = good.clone(); let m = v.len() / 2; v[m] ^= 0x01; v },
+        { let mut v = good.clone(); let n = v.len(); v[n - 1] ^= 0xff; v },
+        b"not a cache".to_vec(),
+        Vec::new(),
+    ];
+    for (i, bad) in variants.into_iter().enumerate() {
+        std::fs::write(&file, bad).unwrap();
+        let l = open();
+        assert_eq!((l.index_source(), l.sets().len()), (IndexSource::Json, 51), "damage {i}");
+        assert_eq!(open().index_source(), IndexSource::Cache, "rebuilt after damage {i}");
+    }
+
+    // A cache folder that cannot be made (a file is in the way) costs nothing but the speed-up.
+    let blocked = tmp.path().join("blocked");
+    std::fs::write(&blocked, b"file").unwrap();
+    let l = Library::open_with_cache(Some(&index), &songs, Some(&blocked.join("sub"))).unwrap();
+    assert_eq!((l.index_source(), l.sets().len()), (IndexSource::Json, 51));
+}
+
+#[test]
+fn real_index_cache_equals_the_json_load() {
+    let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
+    if !index.exists() {
+        eprintln!("SKIPPED real_index_cache_equals_the_json_load: {} is absent", index.display());
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let songs = tmp.path().join("songs");
+    let plain = Library::open_with_cache(Some(&index), &songs, None).unwrap();
+    let built = Library::open_with_cache(Some(&index), &songs, Some(&cache)).unwrap();
+    let cached = Library::open_with_cache(Some(&index), &songs, Some(&cache)).unwrap();
+    assert_eq!(built.index_source(), IndexSource::Json);
+    assert_eq!(cached.index_source(), IndexSource::Cache);
+    assert_same(&plain, &cached);
+    assert_same(&built, &cached);
+    assert!(cached.sets().len() > 100, "the real library has sets");
+}
+
+#[test]
+fn imported_sets_carry_their_preview_point() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let mut lib = Library::open(None, &songs).unwrap();
+    let with = |version: u32, extra: &str| {
+        format!("osu file format v{version}\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n{extra}\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:V\n\n[HitObjects]\n256,192,1000,1,0\n")
+    };
+    for (name, version, extra, want) in [
+        ("new.osz", 14, "PreviewTime: 12345\n", Some(12345)),
+        ("old.osz", 4, "PreviewTime: 12345\n", Some(12369)), // lazer moves format < 5 by 24 ms
+        ("none.osz", 14, "PreviewTime: -1\n", None),
+        ("absent.osz", 14, "", None),
+    ] {
+        let osz = tmp.path().join(name);
+        write_osz(&osz, &[("m.osu", with(version, extra).into_bytes())]);
+        let id = lib.import_osz(&osz).unwrap();
+        assert_eq!(lib.sets()[id.0].difficulties[0].preview_time_ms, want, "{name}");
+    }
 }

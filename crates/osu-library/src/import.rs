@@ -171,6 +171,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             star_rating: None,
             md5: None,
             last_played_ms: None,
+            preview_time_ms: h.preview_time_ms,
             osu_ref: n.clone(),
         });
     }

@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
+use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig, SpeedMode};
 
 struct Counting;
 
@@ -181,4 +181,67 @@ fn many_music_replacements_never_deallocate_on_sound_thread() {
     engine
         .load_music(music_wav)
         .expect("load_music should succeed again after callback drained previous replacements");
+}
+
+#[test]
+fn speed_mode_switch_clearing_samples_and_streamed_music_never_touch_the_heap_on_the_sound_thread() {
+    let (engine, mut dev) = AudioEngine::new_fake(
+        AudioConfig::default(),
+        FakeDeviceConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: 128,
+            output_delay: Duration::from_millis(5),
+        },
+    );
+    let tone = |hz: f32| move |i: usize| (i as f32 * hz * std::f32::consts::TAU / 44_100.0).sin() * 0.2;
+    let skin = engine.load_sample(wav(44_100, 4_410, tone(1000.0))).unwrap();
+    let from = engine.sample_count();
+    let mut maps = Vec::new();
+    for k in 0..40 {
+        maps.push(engine.load_sample(wav(44_100, 2_000, tone(200.0 + k as f32))).unwrap());
+    }
+    engine.load_music(wav(44_100, 44_100 * 30, tone(220.0))).unwrap();
+    engine.play();
+    let mut out = vec![0.0f32; 128 * 2];
+    for _ in 0..100 {
+        dev.step_into(&mut out);
+    }
+    let mut sound_thread_calls = 0usize;
+    let mut run = |dev: &mut osu_audio::FakeAudioDevice, n: usize| {
+        let (_, c) = count(|| {
+            for _ in 0..n {
+                dev.step_into(&mut out);
+            }
+        });
+        sound_thread_calls += c;
+    };
+
+    // Speed mode switches (the new stretcher is built on this thread; the callback only swaps it).
+    for mode in [SpeedMode::Resample, SpeedMode::PreservePitch, SpeedMode::Resample, SpeedMode::PreservePitch] {
+        engine.set_speed_mode(mode).unwrap();
+        run(&mut dev, 30);
+        engine.play_sample_with(skin, 0.5, 0.0);
+        run(&mut dev, 5);
+    }
+
+    // Clearing the map's samples (40 buffers go back through one garbage item), twice, then loading again.
+    engine.play_sample_with(maps[3], 0.5, 0.0);
+    engine.clear_samples_from(from).unwrap();
+    run(&mut dev, 30);
+    engine.clear_samples_from(from).unwrap();
+    run(&mut dev, 5);
+    let again = engine.load_sample(wav(44_100, 2_000, tone(300.0))).unwrap();
+    engine.play_sample_with(again, 0.5, 0.0);
+    run(&mut dev, 30);
+
+    // Music that a worker is still filling: chunks appear while the callback reads them.
+    let music = wav(44_100, 44_100 * 60, tone(330.0));
+    engine.load_music_streaming(music, 0.0).unwrap();
+    engine.play();
+    run(&mut dev, 2_000);
+    engine.seek(40_000.0);
+    run(&mut dev, 500);
+    println!("heap calls on the sound thread across mode switches, sample clears and streamed music: {sound_thread_calls}");
+    assert_eq!(sound_thread_calls, 0, "the sound callback touched the heap");
 }

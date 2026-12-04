@@ -50,6 +50,7 @@ fn run_silent_probe(spec: &PathSpec, duration: Duration) {
         stats.buffer_frames, buf_ms
     );
     println!("  clock_delay_ms:      {:.3} ms", stats.output_delay_ms);
+    println!("  raw_mode:            {}", stats.raw_mode);
     println!("  callbacks:           {}", stats.callback_count);
     println!("  max_callback_gap_ms: {:.3} ms", stats.max_callback_gap_ms);
     println!("  stream_error:        {:?}", stats.stream_error);
@@ -170,6 +171,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             key: "default",
             label: "Default (WASAPI IAudioClient3 low-latency shared)",
             cfg: AudioConfig::default(),
+        },
+        PathSpec {
+            key: "noraw",
+            label: "IAudioClient3 low-latency shared, normal stream (no RAW option)",
+            cfg: AudioConfig {
+                raw_mode: false,
+                ..AudioConfig::default()
+            },
         },
         PathSpec {
             key: "exclusive",

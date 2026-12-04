@@ -1,8 +1,9 @@
 //! Reads `reference/library/index.json` (shape: tools/lazer-oracle/README.md).
 
-use crate::{BeatmapSet, Collection, Difficulty, LibraryError, SetFiles, Source};
+use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, LibraryError, SetFiles, Source};
+use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -29,7 +30,8 @@ struct RawSet {
     creator: String,
     #[serde(default)]
     date_added_ms: Option<i64>,
-    files: HashMap<String, String>,
+    #[serde(deserialize_with = "pairs")]
+    files: LazerFiles,
     difficulties: Vec<RawDiff>,
 }
 
@@ -45,9 +47,44 @@ struct RawDiff {
     star_rating: Option<f64>,
     #[serde(default)]
     last_played_ms: Option<i64>,
+    /// `BeatmapMetadata.PreviewTime` (lazer's own value, offsets applied); absent in older indexes.
+    #[serde(default)]
+    preview_time_ms: Option<i64>,
 }
 
-pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>, Vec<Collection>), LibraryError> {
+/// A JSON object as a list of pairs in file order (no hash map to build: a set has a handful of files).
+fn pairs<'de, D: Deserializer<'de>>(d: D) -> Result<LazerFiles, D::Error> {
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = LazerFiles;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("an object of file names to hashes")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+            let mut blob = String::new();
+            while let Some((k, v)) = m.next_entry::<String, String>()? {
+                if k.contains('\0') || v.contains('\0') {
+                    return Err(serde::de::Error::custom("a NUL in a file name or hash"));
+                }
+                blob.push_str(&k);
+                blob.push('\0');
+                blob.push_str(&v);
+                blob.push('\0');
+            }
+            Ok(LazerFiles::from_blob(blob))
+        }
+    }
+    d.deserialize_map(V)
+}
+
+/// What an index holds.
+pub(crate) struct Loaded {
+    pub root: PathBuf,
+    pub sets: Vec<BeatmapSet>,
+    pub collections: Vec<Collection>,
+}
+
+pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
     let bytes = std::fs::read(path).map_err(|e| LibraryError::io(path, e))?;
     let index: Index = serde_json::from_slice(&bytes)
         .map_err(|e| LibraryError::Json { path: path.to_path_buf(), source: e })?;
@@ -76,6 +113,7 @@ pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>, Vec<C
                     star_rating: d.star_rating,
                     md5: Some(d.md5),
                     last_played_ms: d.last_played_ms,
+                    preview_time_ms: d.preview_time_ms,
                     osu_ref: d.osu_sha256,
                 })
                 .collect(),
@@ -83,7 +121,7 @@ pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>, Vec<C
         })
         .collect();
     let collections = index.collections.into_iter().map(|c| Collection { name: c.name, md5s: c.md5s }).collect();
-    Ok((index.files_root, sets, collections))
+    Ok(Loaded { root: index.files_root, sets, collections })
 }
 
 /// Lazer stores a file with sha256 `h` at `<root>/<h[0]>/<h[0..2]>/<h>`.

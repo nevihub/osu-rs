@@ -11,6 +11,7 @@ mod clock;
 mod decode;
 mod mixer;
 mod resample;
+mod stream;
 mod voices;
 #[cfg(target_os = "windows")]
 mod wasapi;
@@ -35,11 +36,12 @@ pub const MAX_VOICES: usize = crate::mixer::MAX_VOICES;
 
 use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
-use crate::decode::{decode_audio_bytes, decode_sample_bytes, resample_stereo_offline};
+use crate::decode::{Bytes, ProbeInfo, decode_sample_bytes, resample_stereo_offline};
+use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, load_streaming, load_whole};
 use crate::mixer::{
     CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SampleBuffer,
 };
-use crate::resample::MusicBuffer;
+use crate::resample::make_speed_processor;
 use crate::voices::{
     LoopBank, TRIGGER_QUEUE_CAPACITY, Trigger, TriggerQueue, clean_balance, clean_volume,
 };
@@ -51,6 +53,11 @@ const RECOVER_BACKOFF: Duration = Duration::from_millis(1000);
 pub const MIN_RATE: f64 = 0.25;
 /// Maximum allowed playback rate.
 pub const MAX_RATE: f64 = 3.0;
+
+/// How much music [`AudioEngine::load_music_streaming`] decodes before it returns, from the start position.
+pub const STREAM_HEAD_MS: f64 = 4000.0;
+/// Chunk size of a preview: 8192 frames (186 ms at 44.1 kHz), so a short head is not rounded up to seconds.
+const PREVIEW_CHUNK_SHIFT: u32 = 13;
 
 /// Active output backend path reported by [`AudioStats`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +127,10 @@ pub struct AudioConfig {
     pub exclusive: bool,
     /// Output backend selection override. Defaults to [`BackendPreference::Auto`].
     pub backend: BackendPreference,
+    /// Ask Windows for a raw shared stream (`AUDCLNT_STREAMOPTIONS_RAW`): no system effects or enhancements on the
+    /// way out (a driver that does not support it falls back to the normal stream; see
+    /// [`AudioStats::raw_mode`]). Defaults to `true`.
+    pub raw_mode: bool,
 }
 
 impl Default for AudioConfig {
@@ -131,6 +142,7 @@ impl Default for AudioConfig {
             speed_mode: SpeedMode::default(),
             exclusive: false,
             backend: BackendPreference::Auto,
+            raw_mode: true,
         }
     }
 }
@@ -165,33 +177,81 @@ pub enum StreamError {
     Other(String),
 }
 
-/// A stretch of a track decoded by [`AudioEngine::decode_music_segment`], ready for [`AudioEngine::install_music`].
+/// A stretch of a track decoded by [`AudioEngine::decode_music_segment`] or
+/// [`AudioEngine::decode_music_preview`], ready for [`AudioEngine::install_music`]. A preview may still be
+/// filling in behind the head ([`is_complete`](Self::is_complete)); playing it is safe at any time.
 pub struct DecodedMusic {
-    audio: crate::decode::DecodedAudio,
-    starts_at_ms: f64,
+    buffer: Arc<MusicBuffer>,
+    info: ProbeInfo,
+    /// What the stretch is bounded by (`decode_music_segment`'s `max_ms`), for the length estimate while it loads.
+    max_ms: Option<f64>,
+    bytes_len: usize,
 }
 
 impl DecodedMusic {
     /// Where in the track the first decoded frame is, in ms.
     pub fn starts_at_ms(&self) -> f64 {
-        self.starts_at_ms
+        let rate = self.buffer.sample_rate();
+        match self.buffer.origin_frame() {
+            0 => 0.0,
+            f => f as f64 * 1000.0 / f64::from(rate.max(1)),
+        }
     }
 
-    /// Length of the decoded stretch in ms.
+    /// Length of the decoded stretch in ms: exact when [`is_complete`](Self::is_complete), else an estimate.
     pub fn duration_ms(&self) -> f64 {
-        self.audio.duration_ms
+        music_length(&self.buffer, &self.info, self.max_ms, self.bytes_len).1
+    }
+
+    /// True when the whole stretch is decoded (always the case for [`AudioEngine::decode_music_segment`]).
+    pub fn is_complete(&self) -> bool {
+        self.buffer.is_complete()
     }
 }
 
-/// Metadata returned when loading music into memory.
+/// Metadata returned when loading music.
 #[derive(Clone, Copy, Debug)]
 pub struct MusicInfo {
     pub sample_rate: u32,
     pub channels: u16,
+    /// Frames in the track. An estimate while `complete` is false (see [`AudioEngine::music_progress`]).
     pub frames: usize,
     pub duration_ms: f64,
     /// Leading encoder delay reported by the container/demuxer, if any (frames).
     pub encoder_delay_frames: Option<u32>,
+    /// False when the rest of the track is still being decoded in the background; `frames` and `duration_ms`
+    /// are then estimates from the container (or the file size).
+    pub complete: bool,
+}
+
+/// How far a streamed music load is, from [`AudioEngine::music_progress`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MusicProgress {
+    /// The whole track is decoded.
+    pub complete: bool,
+    /// Frames in the track when `complete`, else the estimate (see [`MusicInfo::frames`]).
+    pub frames: usize,
+    pub duration_ms: f64,
+    /// Why the background decode stopped early (the rest of the track is then silent).
+    pub error: Option<String>,
+}
+
+/// Frames and ms of a loaded or loading buffer: exact when complete, else from the container, else the file size at
+/// 128 kbit/s.
+fn music_length(buf: &MusicBuffer, info: &ProbeInfo, max_ms: Option<f64>, bytes_len: usize) -> (usize, f64) {
+    let rate = f64::from(buf.sample_rate().max(1));
+    let frames = match buf.state.total_frames() {
+        Some(t) => t,
+        None => {
+            let track = info.frames.map_or_else(|| (bytes_len as f64 * 8.0 / 128_000.0 * rate) as usize, |f| f as usize);
+            let mut est = track.saturating_sub(buf.origin_frame());
+            if let Some(m) = max_ms {
+                est = est.min((m / 1000.0 * rate) as usize);
+            }
+            est.max(buf.frames_so_far())
+        }
+    };
+    (frames, (frames as f64 / rate) * 1000.0)
 }
 
 /// Opaque identifier for a loaded short hit-sound sample.
@@ -227,6 +287,8 @@ pub struct AudioStats {
     pub active_voices: u32,
     /// Looping sounds running at the end of the last callback.
     pub active_loops: u32,
+    /// The shared stream bypasses the Windows audio effects (`AUDCLNT_STREAMOPTIONS_RAW`).
+    pub raw_mode: bool,
 }
 
 /// Handle to a looping sound started with [`AudioEngine::start_loop`]. Copy it
@@ -321,6 +383,10 @@ struct ControlState {
     backend: OutputBackend,
     info: OpenedDeviceInfo,
     music: Option<Arc<MusicBuffer>>,
+    /// What the music was loaded from, for the length estimate while it still loads.
+    music_meta: Option<(ProbeInfo, Option<f64>, usize)>,
+    /// The speed mode in use (it can change after the engine is opened).
+    speed_mode: SpeedMode,
     sources: Vec<SampleSource>,
     reopen_count: u64,
     last_recover: Option<Instant>,
@@ -477,6 +543,7 @@ impl AudioEngine {
             channels: device_cfg.channels,
             period_frames: device_cfg.buffer_frames,
             buffer_frames: device_cfg.buffer_frames,
+            raw_mode: false,
         };
         (device, info, cmd_tx, garbage_rx)
     }
@@ -490,6 +557,7 @@ impl AudioEngine {
         cmd_tx: Producer<Cmd>,
         garbage_rx: Consumer<Garbage>,
     ) -> Self {
+        let speed_mode = cfg.speed_mode;
         Self {
             cfg,
             shared,
@@ -508,6 +576,8 @@ impl AudioEngine {
                 backend,
                 info,
                 music: None,
+                music_meta: None,
+                speed_mode,
                 sources: Vec::new(),
                 reopen_count: 0,
                 last_recover: None,
@@ -522,8 +592,53 @@ impl AudioEngine {
     /// Decodes an MP3, OGG Vorbis, or WAV track fully into memory and installs it
     /// as the active music buffer (paused at `0.0` ms).
     pub fn load_music(&self, bytes: Vec<u8>) -> Result<MusicInfo, AudioError> {
-        let decoded = decode_audio_bytes(bytes, self.cfg.gapless)?;
-        self.install_decoded(decoded)
+        let bytes_len = bytes.len();
+        let plan = Plan { gapless: self.cfg.gapless, start_ms: None, max_ms: None, shift: CHUNK_SHIFT };
+        let loaded = load_whole(&Bytes::new(bytes), plan, &|| false)?;
+        self.install_loaded(loaded, None, bytes_len)
+    }
+
+    /// Like [`load_music`](Self::load_music), but returns as soon as the music from `start_ms` on has been
+    /// decoded for [`STREAM_HEAD_MS`]; the rest of the track is decoded on a worker thread and appears in the
+    /// player behind it, in the same coordinates (frame 0 of the track is 0 ms) and with exactly the same samples
+    /// as a full decode makes. The track can be played, paused and sought at once: a part the worker has not
+    /// reached yet is silent (the worker decodes far faster than real time, a long song in about a quarter of a
+    /// second). While it works, `MusicInfo::duration_ms` is an estimate; [`music_progress`](Self::music_progress)
+    /// tells when it is exact. The worker ends by itself when the music is replaced.
+    pub fn load_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<MusicInfo, AudioError> {
+        let bytes_len = bytes.len();
+        let plan = Plan { gapless: self.cfg.gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: CHUNK_SHIFT };
+        let loaded = load_streaming(&Bytes::new(bytes), plan, false, STREAM_HEAD_MS, &|| false)?;
+        self.install_loaded(loaded, None, bytes_len)
+    }
+
+    /// For a song preview: decodes the track from `start_ms` on a worker thread and returns once `head_ms` of
+    /// it (from the preview point) is ready, which takes a few milliseconds; the worker carries on for `max_ms` in
+    /// all (or the end of the track). Install the result with [`install_music`](Self::install_music): it can be
+    /// played at once, 0 ms of it is [`DecodedMusic::starts_at_ms`] of the track. Needs no engine, so any thread can
+    /// call it. `cancel` is asked between packets and ends the decode with an error; the worker stops by itself
+    /// when the result is dropped or replaced.
+    pub fn decode_music_preview(
+        bytes: Vec<u8>,
+        gapless: bool,
+        start_ms: f64,
+        head_ms: f64,
+        max_ms: f64,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<DecodedMusic, AudioError> {
+        let bytes_len = bytes.len();
+        let plan = Plan { gapless, start_ms: Some(start_ms.max(0.0)), max_ms: Some(max_ms), shift: PREVIEW_CHUNK_SHIFT };
+        let loaded = load_streaming(&Bytes::new(bytes), plan, true, head_ms, cancel)?;
+        Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: Some(max_ms), bytes_len })
+    }
+
+    /// How far the background decode of the current music is (`None` with no music loaded).
+    pub fn music_progress(&self) -> Option<MusicProgress> {
+        let ctrl = self.lock();
+        let m = ctrl.music.as_ref()?;
+        let (info, max_ms, bytes_len) = ctrl.music_meta?;
+        let (frames, duration_ms) = music_length(m, &info, max_ms, bytes_len);
+        Some(MusicProgress { complete: m.is_complete(), frames, duration_ms, error: m.state.error() })
     }
 
     /// Decodes a stretch of a track without an engine, on any thread: from `start_ms` (the container is seeked
@@ -536,30 +651,32 @@ impl AudioEngine {
         max_ms: f64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<DecodedMusic, AudioError> {
-        let (audio, starts_at_ms) = crate::decode::decode_audio_range(bytes, gapless, Some(start_ms), Some(max_ms), cancel)?;
-        Ok(DecodedMusic { audio, starts_at_ms })
+        let bytes_len = bytes.len();
+        let plan = Plan { gapless, start_ms: Some(start_ms), max_ms: Some(max_ms), shift: CHUNK_SHIFT };
+        let loaded = load_whole(&Bytes::new(bytes), plan, cancel)?;
+        Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: Some(max_ms), bytes_len })
     }
 
     /// Installs a decoded segment as the active music buffer (paused at `0.0` ms, which is the segment's first
     /// frame: [`DecodedMusic::starts_at_ms`] says where in the track that is).
     pub fn install_music(&self, music: DecodedMusic) -> Result<MusicInfo, AudioError> {
-        self.install_decoded(music.audio)
+        self.install_buffer(music.buffer, music.info, music.max_ms, music.bytes_len)
     }
 
-    fn install_decoded(&self, decoded: crate::decode::DecodedAudio) -> Result<MusicInfo, AudioError> {
-        let info = MusicInfo {
-            sample_rate: decoded.sample_rate,
-            channels: decoded.source_channels,
-            frames: decoded.frames,
-            duration_ms: decoded.duration_ms,
-            encoder_delay_frames: decoded.encoder_delay_frames,
-        };
+    fn install_loaded(&self, loaded: Loaded, max_ms: Option<f64>, bytes_len: usize) -> Result<MusicInfo, AudioError> {
+        self.install_buffer(loaded.buffer, loaded.info, max_ms, bytes_len)
+    }
 
-        let music = Arc::new(MusicBuffer {
-            samples: decoded.samples,
-            sample_rate: decoded.sample_rate,
-            frames: decoded.frames,
-        });
+    fn install_buffer(&self, music: Arc<MusicBuffer>, probe: ProbeInfo, max_ms: Option<f64>, bytes_len: usize) -> Result<MusicInfo, AudioError> {
+        let (frames, duration_ms) = music_length(&music, &probe, max_ms, bytes_len);
+        let info = MusicInfo {
+            sample_rate: music.sample_rate(),
+            channels: probe.channels.max(1),
+            frames,
+            duration_ms,
+            encoder_delay_frames: probe.delay,
+            complete: music.is_complete(),
+        };
 
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
@@ -584,6 +701,7 @@ impl AudioEngine {
 
         ctrl.in_flight_garbage += garbage_needed;
         ctrl.music = Some(music);
+        ctrl.music_meta = Some((probe, max_ms, bytes_len));
         ctrl.epoch = epoch;
         ctrl.seek_epoch = seek_epoch;
         ctrl.playing = false;
@@ -805,6 +923,80 @@ impl AudioEngine {
         let _ = self.try_set_rate(rate);
     }
 
+    /// Switches between keeping the pitch and changing it with the speed, without opening the device again. The
+    /// music carries on from the clock position (the stream restarts there, so there can be a click at the
+    /// switch); the clock does not jump. The new processor is built here, on the calling thread; the sound thread
+    /// only swaps it in and hands the old one back, so it never allocates or frees.
+    ///
+    /// Returns [`AudioError::CommandQueueFull`] without changing anything if the command or garbage ring is full.
+    pub fn set_speed_mode(&self, mode: SpeedMode) -> Result<(), AudioError> {
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        if ctrl.speed_mode == mode {
+            return Ok(());
+        }
+        if !ctrl.has_room(1) {
+            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
+        }
+        let processor = make_speed_processor(mode, ctrl.info.sample_rate.max(1));
+        let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let epoch = next_epoch(ctrl.epoch);
+        let seek_epoch = ctrl.seek_epoch;
+        let playing = ctrl.playing;
+        let rate = ctrl.rate;
+        ctrl.push_cmd(Cmd::SetSpeedProcessor { epoch, at_time_ns: now_ns, map_ms: pos_ms, processor })?;
+        ctrl.in_flight_garbage += 1;
+        ctrl.epoch = epoch;
+        ctrl.speed_mode = mode;
+        self.shared.clock.ctrl_slot.write(ClockSnapshot {
+            epoch,
+            seek_epoch,
+            anchor_map_ms: pos_ms,
+            anchor_time_ns: now_ns,
+            effective_rate: if playing { rate } else { 0.0 },
+            playing,
+        });
+        Ok(())
+    }
+
+    /// The speed mode in use.
+    pub fn speed_mode(&self) -> SpeedMode {
+        self.lock().speed_mode
+    }
+
+    /// Number of hit-sound samples loaded (the next [`load_sample`](Self::load_sample) gets this index).
+    pub fn sample_count(&self) -> usize {
+        self.sample_count.load(Ordering::Acquire) as usize
+    }
+
+    /// Unloads the samples loaded from number `from` on (in loading order; `sample_count()` before a map's samples
+    /// were loaded is the `from` that removes exactly those), and keeps the ones before: load the skin's sounds
+    /// first, then a map's, and clear the map's when it ends. [`SampleId`]s of cleared samples stop working
+    /// (and the next [`load_sample`](Self::load_sample) reuses their numbers): drop them. Stop loops that use them
+    /// first; voices still playing one are cut. Nothing is allocated or freed on the sound thread.
+    ///
+    /// Returns [`AudioError::CommandQueueFull`] without changing anything if the command or garbage ring is full.
+    pub fn clear_samples_from(&self, from: usize) -> Result<(), AudioError> {
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        let count = ctrl.next_sample_id as usize;
+        if from >= count {
+            return Ok(());
+        }
+        if !ctrl.has_room(1) {
+            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
+        }
+        let bin = Vec::with_capacity(count - from);
+        ctrl.push_cmd(Cmd::ClearSamplesFrom { from, bin })?;
+        ctrl.in_flight_garbage += 1;
+        ctrl.sources.truncate(from);
+        ctrl.next_sample_id = from as u32;
+        self.sample_count.store(from as u32, Ordering::Release);
+        Ok(())
+    }
+
     /// Number of control commands rejected because the command or garbage ring was full.
     pub fn dropped_commands(&self) -> u64 {
         self.shared.stats.dropped_commands.load(Ordering::Relaxed)
@@ -974,7 +1166,7 @@ impl AudioEngine {
         // exclusive mode needs the device back before a new stream can open it.
         drop(std::mem::replace(&mut ctrl.backend, OutputBackend::Fake));
         let previous_error = self.shared.error_slot.take();
-        match open_stream(&self.cfg, &self.shared) {
+        match open_stream(&AudioConfig { speed_mode: ctrl.speed_mode, ..self.cfg.clone() }, &self.shared) {
             Ok((backend, info, cmd_tx, garbage_rx)) => {
                 self.install(&mut ctrl, backend, info, cmd_tx, garbage_rx)
             }
@@ -1034,7 +1226,7 @@ impl AudioEngine {
         self.anchor_ctrl_for_reopen(&mut ctrl);
         self.shared.error_slot.take();
         let (mut device, info, cmd_tx, garbage_rx) =
-            Self::fake_stream(&self.cfg, &self.shared, time_ns, &device_cfg);
+            Self::fake_stream(&AudioConfig { speed_mode: ctrl.speed_mode, ..self.cfg.clone() }, &self.shared, time_ns, &device_cfg);
         during_open(&mut device);
         self.install(&mut ctrl, OutputBackend::Fake, info, cmd_tx, garbage_rx)?;
         Ok(device)
@@ -1124,7 +1316,7 @@ impl AudioEngine {
 
     /// Returns a snapshot of current device and callback telemetry.
     pub fn stats(&self) -> AudioStats {
-        let (device_name, output_path, fallback_reason, sample_rate, channels, reopen_count) = {
+        let (device_name, output_path, fallback_reason, sample_rate, channels, reopen_count, raw_mode) = {
             let ctrl = self.lock();
             (
                 ctrl.info.device_name.clone(),
@@ -1133,6 +1325,7 @@ impl AudioEngine {
                 ctrl.info.sample_rate,
                 ctrl.info.channels,
                 ctrl.reopen_count,
+                ctrl.info.raw_mode,
             )
         };
         let st = &self.shared.stats;
@@ -1155,6 +1348,7 @@ impl AudioEngine {
             reopen_count,
             active_voices: st.active_voices.load(Ordering::Relaxed),
             active_loops: st.active_loops.load(Ordering::Relaxed),
+            raw_mode,
         }
     }
 }
@@ -1610,7 +1804,7 @@ mod tests {
         assert!((seg.duration_ms() - 2_000.0).abs() < 200.0, "about 2 s decoded, got {}", seg.duration_ms());
         assert!((seg.starts_at_ms() - 10_000.0).abs() < 250.0, "starts near 10 s, got {}", seg.starts_at_ms());
         // The audio really is from there: the ramp's value at the first frame says which millisecond it is.
-        let first = seg.audio.samples[0];
+        let first = seg.buffer.frame(0).0;
         assert!((ramp_ms(first) - seg.starts_at_ms()).abs() < 1.0, "first frame is at {} ms, said {}", ramp_ms(first), seg.starts_at_ms());
         // A stop request ends the decode.
         assert!(AudioEngine::decode_music_segment(bytes.clone(), true, 0.0, 2_000.0, &|| true).is_err());

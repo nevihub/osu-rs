@@ -611,3 +611,146 @@ fn stats_count_active_voices_and_loops() {
     render(&mut dev, 9_600);
     assert_eq!(engine.stats().active_loops, 0);
 }
+
+// ---- streamed music, speed mode switch, clearing samples ------------------------
+
+fn wait_complete(engine: &AudioEngine) -> MusicProgress {
+    let t = std::time::Instant::now();
+    loop {
+        let p = engine.music_progress().expect("music loaded");
+        if p.complete || p.error.is_some() {
+            return p;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "the background decode did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn data_file(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+#[test]
+fn streamed_music_plays_the_same_samples_as_a_full_load() {
+    let mp3 = data_file("gap_xing_vbr.mp3");
+    let (full, mut dev_full) = fake(48_000, 480);
+    let info_full = full.load_music(mp3.clone()).unwrap();
+    assert!(info_full.complete);
+
+    for start_ms in [0.0, 600.0] {
+        let (streamed, mut dev_streamed) = fake(48_000, 480);
+        let info = streamed.load_music_streaming(mp3.clone(), start_ms).unwrap();
+        // While loading, the length is an estimate; once done it is the exact one.
+        assert_eq!(info.sample_rate, info_full.sample_rate);
+        let done = wait_complete(&streamed);
+        assert!(done.complete && done.error.is_none());
+        assert_eq!(done.frames, info_full.frames, "exact length after the load");
+        assert_eq!(done.duration_ms, info_full.duration_ms);
+
+        full.seek(0.0);
+        streamed.seek(0.0);
+        full.play();
+        streamed.play();
+        let a = render(&mut dev_full, 40_000);
+        let b = render(&mut dev_streamed, 40_000);
+        assert_eq!(a.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), b.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), "output from a load that started at {start_ms} ms");
+        assert!(a.iter().any(|x| x.abs() > 0.01), "the test music is not silent");
+        full.pause();
+        full.seek(0.0);
+        // The full engine plays on for the next round from the start.
+        let _ = render(&mut dev_full, 480);
+    }
+}
+
+#[test]
+fn a_preview_head_is_ready_and_plays_like_the_segment_decode() {
+    let mp3 = data_file("gap_info_cbr.mp3");
+    let seg = AudioEngine::decode_music_segment(mp3.clone(), true, 300.0, 600.0, &|| false).unwrap();
+    let prev = AudioEngine::decode_music_preview(mp3, true, 300.0, 50.0, 600.0, &|| false).unwrap();
+    assert!((prev.starts_at_ms() - seg.starts_at_ms()).abs() < 1e-9, "same start");
+    let (a_engine, mut a_dev) = fake(44_100, 441);
+    let (b_engine, mut b_dev) = fake(44_100, 441);
+    a_engine.install_music(seg).unwrap();
+    b_engine.install_music(prev).unwrap();
+    assert!(wait_complete(&b_engine).complete);
+    for e in [&a_engine, &b_engine] {
+        e.seek(0.0);
+        e.play();
+    }
+    let a = render(&mut a_dev, 22_000);
+    let b = render(&mut b_dev, 22_000);
+    assert_eq!(a, b);
+    assert!(a.iter().any(|x| x.abs() > 0.01));
+}
+
+#[test]
+fn the_speed_mode_switches_on_a_running_engine() {
+    let rate = 48_000;
+    let (engine, mut dev) = AudioEngine::new_fake(
+        AudioConfig { speed_mode: SpeedMode::Resample, ..AudioConfig::default() },
+        FakeDeviceConfig { sample_rate: rate, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
+    );
+    engine.load_music(sine_loop_wav(rate, 1000.0, rate as usize * 20, 0.5)).unwrap();
+    let clock = engine.clock();
+    engine.set_rate(1.5);
+    engine.play();
+    let _ = render(&mut dev, 24_000); // settle
+    let hz_resampled = measure_hz(&left(&render(&mut dev, 24_000)), rate);
+    assert!((hz_resampled - 1500.0).abs() < 15.0, "resampling raises the pitch, got {hz_resampled}");
+
+    let before = clock.now_ms();
+    engine.set_speed_mode(SpeedMode::PreservePitch).unwrap();
+    assert_eq!(engine.speed_mode(), SpeedMode::PreservePitch);
+    assert!((clock.now_ms() - before).abs() < 2.0, "the clock does not jump at the switch");
+    let _ = render(&mut dev, 24_000);
+    let hz_kept = measure_hz(&left(&render(&mut dev, 24_000)), rate);
+    assert!((hz_kept - 1000.0).abs() < 15.0, "the stretcher keeps the pitch, got {hz_kept}");
+    assert!(clock.now_ms() > before + 400.0, "playing on");
+    assert_eq!(engine.stats().reopen_count, 0, "no device was opened");
+
+    // And back, then a reopen keeps the mode that was set last.
+    engine.set_speed_mode(SpeedMode::Resample).unwrap();
+    let _ = render(&mut dev, 24_000);
+    let hz_again = measure_hz(&left(&render(&mut dev, 24_000)), rate);
+    assert!((hz_again - 1500.0).abs() < 15.0, "back to resampling, got {hz_again}");
+    let mut dev = engine.reopen_fake(FakeDeviceConfig { sample_rate: rate, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) }).unwrap();
+    assert_eq!(engine.speed_mode(), SpeedMode::Resample);
+    let _ = render(&mut dev, 24_000);
+    let hz_reopened = measure_hz(&left(&render(&mut dev, 24_000)), rate);
+    assert!((hz_reopened - 1500.0).abs() < 15.0, "a reopened engine keeps the mode, got {hz_reopened}");
+}
+
+#[test]
+fn clearing_samples_keeps_the_ones_before() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let skin_a = engine.load_sample(const_wav(48_000, 480, 0.25)).unwrap();
+    let skin_b = engine.load_sample(const_wav(48_000, 480, 0.5)).unwrap();
+    let from = engine.sample_count();
+    assert_eq!(from, 2);
+    let map_a = engine.load_sample(const_wav(48_000, 480, 0.125)).unwrap();
+    assert_eq!(engine.sample_count(), 3);
+    let _ = render(&mut dev, 480);
+
+    engine.clear_samples_from(from).unwrap();
+    assert_eq!(engine.sample_count(), 2);
+    assert!(!engine.play_sample_with(map_a, 1.0, 0.0), "a cleared sample cannot be played");
+    assert!(engine.play_sample_with(skin_a, 1.0, 0.0));
+    let out = render(&mut dev, 480);
+    assert!((out[0] - 0.25).abs() < 1e-6, "the skin's sample still plays: {}", out[0]);
+    assert!(engine.play_sample_with(skin_b, 1.0, 0.0));
+    assert!((render(&mut dev, 480)[0] - 0.5).abs() < 1e-6);
+
+    // The numbers are reused by the next map.
+    let next = engine.load_sample(const_wav(48_000, 480, 0.0625)).unwrap();
+    assert_eq!(next, map_a);
+    assert!(engine.play_sample_with(next, 1.0, 0.0));
+    assert!((render(&mut dev, 480)[0] - 0.0625).abs() < 1e-6);
+
+    // Clearing past the end or twice does nothing; and a full clear leaves an empty bank.
+    engine.clear_samples_from(10).unwrap();
+    engine.clear_samples_from(0).unwrap();
+    engine.clear_samples_from(0).unwrap();
+    assert_eq!(engine.sample_count(), 0);
+    assert!(!engine.play_sample_with(skin_a, 1.0, 0.0));
+    let _ = render(&mut dev, 480);
+}

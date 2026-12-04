@@ -68,6 +68,8 @@ pub(crate) struct OpenedDeviceInfo {
     pub channels: u16,
     pub period_frames: u32,
     pub buffer_frames: u32,
+    /// The stream was opened with `AUDCLNT_STREAMOPTIONS_RAW` (no Windows audio effects).
+    pub raw_mode: bool,
 }
 
 /// Active output stream handle (direct WASAPI, `cpal`, or fake test driver).
@@ -388,6 +390,7 @@ where
             channels,
             period_frames,
             buffer_frames: period_frames,
+            raw_mode: false,
         },
     ))
 }

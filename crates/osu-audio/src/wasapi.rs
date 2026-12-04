@@ -30,7 +30,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_E_ENDPOINT_CREATE_FAILED, AUDCLNT_E_ENGINE_PERIODICITY_LOCKED,
     AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_E_RESOURCES_INVALIDATED,
     AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS_NONE, AudioCategory_GameEffects,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMOPTIONS, AUDCLNT_STREAMOPTIONS_NONE, AUDCLNT_STREAMOPTIONS_RAW, AudioCategory_GameEffects,
     AudioClientProperties, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioClient,
     IAudioClient2, IAudioClient3, IAudioClock, IAudioRenderClient, IMMDevice,
     IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
@@ -580,27 +580,51 @@ struct InitializedClient {
     period_frames: u32,
     buffer_frames: u32,
     exclusive: bool,
+    /// Opened with `AUDCLNT_STREAMOPTIONS_RAW`.
+    raw: bool,
     fallback_reason: Option<String>,
 }
 
-/// Attempts `IAudioClient3::InitializeSharedAudioStream` at the smallest allowed engine period.
+/// Attempts `IAudioClient3::InitializeSharedAudioStream` at the smallest allowed engine period. With `raw` the
+/// stream asks for `AUDCLNT_STREAMOPTIONS_RAW` first (no Windows audio effects or enhancements on the way out)
+/// and falls back to the normal stream when the driver or endpoint does not take it.
 fn try_open_shared_low_latency(
     device: &IMMDevice,
     requested_frames: Option<u32>,
+    raw: bool,
+) -> Result<InitializedClient, String> {
+    if raw {
+        // A failed raw attempt leaves no stream behind: the normal one is opened on a fresh client.
+        if let Ok(mut c) = open_shared_low_latency(device, requested_frames, AUDCLNT_STREAMOPTIONS_RAW) {
+            c.raw = true;
+            return Ok(c);
+        }
+    }
+    open_shared_low_latency(device, requested_frames, AUDCLNT_STREAMOPTIONS_NONE)
+}
+
+fn open_shared_low_latency(
+    device: &IMMDevice,
+    requested_frames: Option<u32>,
+    options: AUDCLNT_STREAMOPTIONS,
 ) -> Result<InitializedClient, String> {
     // SAFETY: Activates `IAudioClient3` on a valid COM `IMMDevice` in the MTA thread.
     let client3: IAudioClient3 = unsafe { device.Activate(CLSCTX_ALL, None) }
         .map_err(|e| format!("Activate(IAudioClient3): {}", describe_hresult(&e)))?;
 
-    // Hint low-latency game audio category (best-effort; ignore if driver rejects).
+    // Hint low-latency game audio category (best-effort; ignore if driver rejects) and the stream options.
     let props = AudioClientProperties {
         cbSize: size_of::<AudioClientProperties>() as u32,
         bIsOffload: FALSE,
         eCategory: AudioCategory_GameEffects,
-        Options: AUDCLNT_STREAMOPTIONS_NONE,
+        Options: options,
     };
     // SAFETY: `props.cbSize` matches `size_of::<AudioClientProperties>()`, called before Initialize.
-    let _ = unsafe { client3.SetClientProperties(&props) };
+    let set_res = unsafe { client3.SetClientProperties(&props) };
+    if options != AUDCLNT_STREAMOPTIONS_NONE {
+        // A raw stream that did not take the option is no raw stream: let the caller fall back.
+        set_res.map_err(|e| format!("SetClientProperties(RAW): {}", describe_hresult(&e)))?;
+    }
 
     // SAFETY: `GetMixFormat` returns a `CoTaskMem`-allocated `WAVEFORMATEX`.
     let mix_ptr = unsafe { client3.GetMixFormat() }
@@ -712,6 +736,7 @@ fn try_open_shared_low_latency(
         period_frames: active_period,
         buffer_frames,
         exclusive: false,
+        raw: false,
         fallback_reason: None,
     })
 }
@@ -803,6 +828,7 @@ fn try_open_shared_plain(
                     period_frames,
                     buffer_frames,
                     exclusive: false,
+                    raw: false,
                     fallback_reason: prior_fallback,
                 });
             }
@@ -918,6 +944,7 @@ fn try_open_exclusive(
                         period_frames: buffer_frames,
                         buffer_frames,
                         exclusive: true,
+                        raw: false,
                         fallback_reason: None,
                     });
                 }
@@ -1185,6 +1212,7 @@ where
     let stop_event = Arc::new(OwnedHandle::create(true).map_err(AudioError::Device)?);
     let stop_event_thread = Arc::clone(&stop_event);
     let requested_frames = cfg.buffer_frames;
+    let raw_mode = cfg.raw_mode;
 
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<OpenedDeviceInfo, AudioError>>(1);
 
@@ -1194,6 +1222,7 @@ where
             run_wasapi_thread(
                 request,
                 requested_frames,
+                raw_mode,
                 stop_event_thread,
                 error_slot,
                 make_mixer,
@@ -1226,6 +1255,7 @@ where
 fn run_wasapi_thread<F>(
     request: WasapiRequest,
     requested_frames: Option<u32>,
+    raw_mode: bool,
     stop_event: Arc<OwnedHandle>,
     error_slot: Arc<StreamErrorSlot>,
     make_mixer: F,
@@ -1293,7 +1323,7 @@ fn run_wasapi_thread<F>(
     };
 
     let init = match request {
-        WasapiRequest::AutoShared => match try_open_shared_low_latency(&device, requested_frames) {
+        WasapiRequest::AutoShared => match try_open_shared_low_latency(&device, requested_frames, raw_mode) {
             Ok(c) => Ok(c),
             Err(low_lat_err) => {
                 let reason = format!("IAudioClient3 shared unavailable ({low_lat_err})");
@@ -1458,6 +1488,7 @@ fn run_wasapi_thread<F>(
         channels: init.channels,
         period_frames: init.period_frames,
         buffer_frames: init.buffer_frames,
+        raw_mode: init.raw,
     };
 
     if ready_tx.send(Ok(info)).is_err() {
@@ -1593,7 +1624,7 @@ fn map_runtime_hresult(op: &str, err: windows::core::Error) -> StreamError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Media::Audio::AUDCLNT_STREAMOPTIONS_RAW;
+
 
     /// Diagnostic test (run manually with `-- --ignored --nocapture`) that prints
     /// raw WASAPI latency/period/padding/clock numbers on the host audio device.

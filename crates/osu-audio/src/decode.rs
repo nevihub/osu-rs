@@ -17,6 +17,7 @@
 //! the same coordinates (frame 0 = BASS position 0).
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -36,6 +37,7 @@ const MP3_DECODER_DELAY: u32 = 529;
 const SEEK_PREROLL_MS: f64 = 250.0;
 
 /// Decoded interleaved stereo `f32` PCM audio held fully in memory.
+#[allow(dead_code)] // the music path uses only `samples` and `sample_rate`; tests read the rest
 pub(crate) struct DecodedAudio {
     /// Interleaved stereo samples (`[L0, R0, L1, R1, ...]`), length = `frames * 2`.
     pub samples: Vec<f32>,
@@ -49,6 +51,73 @@ pub(crate) struct DecodedAudio {
     pub duration_ms: f64,
     /// Leading encoder delay reported by the demuxer (e.g. from LAME Xing/Info tag).
     pub encoder_delay_frames: Option<u32>,
+}
+
+/// Shared, immutable file bytes: one copy serves the head decode and the worker decode of a streamed load.
+#[derive(Clone)]
+pub(crate) struct Bytes(Arc<Vec<u8>>);
+
+impl Bytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// What a decode learned about the track while it ran.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // `frames` is read by tests
+pub(crate) struct DecodeMeta {
+    pub sample_rate: u32,
+    pub source_channels: u16,
+    pub encoder_delay_frames: Option<u32>,
+    /// Frames the container says the track has (before gapless trims), when it says.
+    pub container_frames: Option<u64>,
+    /// BASS frame number (frame 0 = BASS position 0) of the first kept frame.
+    pub first_frame: usize,
+    /// Kept frames handed to the sink.
+    pub frames: usize,
+}
+
+/// What opening a file tells without decoding a packet.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProbeInfo {
+    /// Sample rate in Hz; 0 when the container does not say.
+    pub rate: u32,
+    pub channels: u16,
+    /// Encoder delay of an MP3 with a LAME tag.
+    pub delay: Option<u32>,
+    /// Frames the container says the track has, when it says.
+    pub frames: Option<u64>,
+}
+
+/// Opens `bytes` and reads the track's parameters; no packet is decoded.
+pub(crate) fn probe_info(bytes: &Bytes) -> Result<ProbeInfo, AudioError> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), MediaSourceStreamOptions::default());
+    let format = symphonia::default::get_probe()
+        .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| AudioError::Decode(format!("failed to probe audio format: {e}")))?;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.track_type() == Some(TrackType::Audio))
+        .ok_or_else(|| AudioError::Decode("no audio track found".into()))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|cp| cp.audio())
+        .ok_or_else(|| AudioError::Decode("missing audio codec parameters".into()))?;
+    Ok(ProbeInfo {
+        rate: params.sample_rate.unwrap_or(0),
+        channels: params.channels.as_ref().map_or(0, |c| c.count() as u16).max(1),
+        delay: track.delay,
+        frames: track.num_frames,
+    })
 }
 
 /// Decodes MP3, OGG Vorbis, or WAV bytes fully into interleaved stereo `f32` PCM.
@@ -70,8 +139,45 @@ pub(crate) fn decode_audio_range(
     if bytes.is_empty() {
         return Err(AudioError::Decode("empty audio buffer".into()));
     }
+    let mut samples: Vec<f32> = Vec::new();
+    let meta = decode_into(&Bytes::new(bytes), gapless, start_ms, max_ms, cancel, &mut |_, frames| {
+        samples.extend_from_slice(frames);
+        true
+    })?;
+    let rate = f64::from(meta.sample_rate);
+    let started_at_ms = if meta.first_frame > 0 { meta.first_frame as f64 * 1000.0 / rate } else { 0.0 };
+    let frames = samples.len() / 2;
+    Ok((
+        DecodedAudio {
+            samples,
+            sample_rate: meta.sample_rate,
+            source_channels: meta.source_channels.max(1),
+            frames,
+            duration_ms: (frames as f64 / rate) * 1000.0,
+            encoder_delay_frames: meta.encoder_delay_frames,
+        },
+        started_at_ms,
+    ))
+}
 
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), MediaSourceStreamOptions::default());
+/// The decode loop. Hands the kept stereo frames to `sink(first_frame, frames)` in order, `first_frame` being the BASS
+/// frame number of `frames[0]` (frame 0 = BASS position 0; for a decode from a start position the first call has the
+/// frame BASS lands on). The sink returns false to stop early. Frames that are dropped at the front (decoder delay,
+/// the part between the seek landing and the wanted start) never reach the sink, so nothing is moved afterwards.
+/// `start_ms`, `max_ms` and `cancel` are as in [`decode_audio_range`].
+pub(crate) fn decode_into(
+    bytes: &Bytes,
+    gapless: bool,
+    start_ms: Option<f64>,
+    max_ms: Option<f64>,
+    cancel: &dyn Fn() -> bool,
+    sink: &mut dyn FnMut(usize, &[f32]) -> bool,
+) -> Result<DecodeMeta, AudioError> {
+    if bytes.as_ref().is_empty() {
+        return Err(AudioError::Decode("empty audio buffer".into()));
+    }
+
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), MediaSourceStreamOptions::default());
 
     let mut format = symphonia::default::get_probe()
         .probe(
@@ -82,7 +188,7 @@ pub(crate) fn decode_audio_range(
         )
         .map_err(|e| AudioError::Decode(format!("failed to probe audio format: {e}")))?;
 
-    let (track_id, audio_params, encoder_delay_frames) = {
+    let (track_id, audio_params, encoder_delay_frames, container_frames) = {
         let track = format
             .tracks()
             .iter()
@@ -94,7 +200,7 @@ pub(crate) fn decode_audio_range(
             .and_then(|cp| cp.audio())
             .ok_or_else(|| AudioError::Decode("missing audio codec parameters".into()))?
             .clone();
-        (track.id, params, track.delay)
+        (track.id, params, track.delay, track.num_frames)
     };
 
     // Frames symphonia leaves in front of what BASS plays (see the module comment). Only MP3, only with gapless on.
@@ -116,10 +222,9 @@ pub(crate) fn decode_audio_range(
         .map(|c| c.count() as u16)
         .unwrap_or(0);
 
-    let mut stereo_samples: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();
+    let mut stereo: Vec<f32> = Vec::new();
 
-    let mut started_at_ms = 0.0;
     // Output frames to drop at the front, and the frame number (BASS position) of the first one that is kept.
     // Worked out at the first packet that really decodes (see `start_known` below).
     let mut skip_frames = extra_trim;
@@ -142,12 +247,34 @@ pub(crate) fn decode_audio_range(
     }
     let mut max_frames: Option<usize> = None;
     let mut start_known = false;
+    // Frames the decoder made since the first one that decoded (kept or not), and the kept ones handed over.
+    let mut produced = 0usize;
+    let mut kept = 0usize;
+    // BASS frame number of the first kept frame.
+    let mut first_frame = 0usize;
+    let mut stopped = false;
 
-    loop {
+    // Hands `data` (interleaved stereo) on: the part still inside the front skip is dropped.
+    macro_rules! emit {
+        ($data:expr) => {{
+            let data: &[f32] = $data;
+            let n = data.len() / 2;
+            let drop_n = skip_frames.saturating_sub(produced).min(n);
+            produced += n;
+            if drop_n < n {
+                if !sink(first_frame + kept, &data[drop_n * 2..]) {
+                    stopped = true;
+                }
+                kept += n - drop_n;
+            }
+        }};
+    }
+
+    while !stopped {
         if cancel() {
             return Err(AudioError::Decode("cancelled".into()));
         }
-        if max_frames.is_some_and(|m| stereo_samples.len() / 2 >= m) {
+        if max_frames.is_some_and(|m| produced >= m) {
             break;
         }
         let packet = match format.next_packet() {
@@ -180,8 +307,14 @@ pub(crate) fn decode_audio_range(
                 // time is filled with silence instead of being dropped, which would play later audio early.
                 // shortcut: BASS plays the frame's garbled bits where we play silence; upgrade if that is audible.
                 if start_known {
-                    let lost = packet.dur.get() as usize;
-                    stereo_samples.resize(stereo_samples.len() + lost * 2, 0.0);
+                    let mut lost = packet.dur.get() as usize;
+                    stereo.clear();
+                    stereo.resize(lost.min(4096) * 2, 0.0);
+                    while lost > 0 && !stopped {
+                        let n = lost.min(4096);
+                        emit!(&stereo[..n * 2]);
+                        lost -= n;
+                    }
                 }
                 continue;
             }
@@ -215,7 +348,7 @@ pub(crate) fn decode_audio_range(
             let target = wanted_start_ms.map_or(0, |ms| (ms * rate / 1000.0).round() as i64);
             if gapless || wanted_start_ms.is_some() {
                 skip_frames = (target.max(0) - first_bass).max(0) as usize;
-                started_at_ms = (first_bass + skip_frames as i64) as f64 * 1000.0 / rate;
+                first_frame = (first_bass + skip_frames as i64).max(0) as usize;
             } else {
                 // gapless off, from the start: everything the decoder makes, the way the file is.
                 skip_frames = 0;
@@ -232,22 +365,24 @@ pub(crate) fn decode_audio_range(
 
         match ch {
             0 => {}
+            2 => emit!(&scratch),
             1 => {
-                stereo_samples.reserve(frames * 2);
+                stereo.clear();
+                stereo.reserve(frames * 2);
                 for &s in &scratch {
-                    stereo_samples.push(s);
-                    stereo_samples.push(s);
+                    stereo.push(s);
+                    stereo.push(s);
                 }
-            }
-            2 => {
-                stereo_samples.extend_from_slice(&scratch);
+                emit!(&stereo);
             }
             n => {
-                stereo_samples.reserve(frames * 2);
+                stereo.clear();
+                stereo.reserve(frames * 2);
                 for frame in scratch.chunks_exact(n) {
-                    stereo_samples.push(frame[0]);
-                    stereo_samples.push(frame[1]);
+                    stereo.push(frame[0]);
+                    stereo.push(frame[1]);
                 }
+                emit!(&stereo);
             }
         }
     }
@@ -257,26 +392,19 @@ pub(crate) fn decode_audio_range(
     }
 
     if let Some(start) = wanted_start_ms
-        && stereo_samples.len() / 2 <= skip_frames
+        && kept == 0
     {
         return Err(AudioError::Decode(format!("start {start} ms is beyond the end of the track")));
     }
-    stereo_samples.drain(..(skip_frames * 2).min(stereo_samples.len()));
 
-    let frames = stereo_samples.len() / 2;
-    let duration_ms = (frames as f64 / f64::from(sample_rate)) * 1000.0;
-
-    Ok((
-        DecodedAudio {
-            samples: stereo_samples,
-            sample_rate,
-            source_channels: source_channels.max(1),
-            frames,
-            duration_ms,
-            encoder_delay_frames,
-        },
-        started_at_ms,
-    ))
+    Ok(DecodeMeta {
+        sample_rate,
+        source_channels: source_channels.max(1),
+        encoder_delay_frames,
+        container_frames,
+        first_frame,
+        frames: kept,
+    })
 }
 
 /// Resamples interleaved stereo `f32` PCM offline to `target_rate` using linear

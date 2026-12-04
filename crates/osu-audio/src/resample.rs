@@ -11,24 +11,7 @@
 //! bit. Stretching first would make the resampler's ratio change with every
 //! speed change.
 
-/// Interleaved stereo `f32` music buffer shared between control and audio threads.
-pub(crate) struct MusicBuffer {
-    pub samples: Vec<f32>,
-    pub sample_rate: u32,
-    pub frames: usize,
-}
-
-impl MusicBuffer {
-    #[inline]
-    pub fn sample_clamped(&self, idx: isize) -> (f32, f32) {
-        if idx < 0 || (idx as usize) >= self.frames {
-            (0.0, 0.0)
-        } else {
-            let i = (idx as usize) * 2;
-            (self.samples[i], self.samples[i + 1])
-        }
-    }
-}
+pub(crate) use crate::stream::MusicBuffer;
 
 use osu_stretch::Stretcher;
 
@@ -88,32 +71,34 @@ pub(crate) fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
         + (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3)
 }
 
-/// Reads one stereo frame of `music` at `raw_music_ms` (silence outside the track).
+/// Reads one stereo frame of `music` at `raw_music_ms` (silence outside the track, and in a part of it that the
+/// decode has not reached yet).
 #[inline]
 fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
-    if raw_music_ms < 0.0 || music.frames == 0 {
+    let rate = music.sample_rate();
+    if raw_music_ms < 0.0 || rate == 0 {
         return (0.0, 0.0);
     }
-    let pos = raw_music_ms * (f64::from(music.sample_rate) / 1000.0);
+    let pos = raw_music_ms * (f64::from(rate) / 1000.0);
     let idx = pos.floor() as isize;
-    if idx >= music.frames as isize {
+    if idx as usize >= music.end_frame() {
         return (0.0, 0.0);
     }
     let frac = (pos - idx as f64) as f32;
 
-    // Fast path when aligned within interior of the track.
-    if idx >= 1 && (idx as usize) + 2 < music.frames {
-        let base = ((idx - 1) as usize) * 2;
-        let s = &music.samples[base..base + 8];
+    // Fast path: the four frames around the position sit in one chunk.
+    if idx >= 1
+        && let Some(s) = music.window4((idx - 1) as usize)
+    {
         let l = catmull_rom(s[0], s[2], s[4], s[6], frac);
         let r = catmull_rom(s[1], s[3], s[5], s[7], frac);
         return (l, r);
     }
 
-    let (l0, r0) = music.sample_clamped(idx - 1);
-    let (l1, r1) = music.sample_clamped(idx);
-    let (l2, r2) = music.sample_clamped(idx + 1);
-    let (l3, r3) = music.sample_clamped(idx + 2);
+    let (l0, r0) = music.frame(idx - 1);
+    let (l1, r1) = music.frame(idx);
+    let (l2, r2) = music.frame(idx + 1);
+    let (l3, r3) = music.frame(idx + 2);
     (
         catmull_rom(l0, l1, l2, l3, frac),
         catmull_rom(r0, r1, r2, r3, frac),
