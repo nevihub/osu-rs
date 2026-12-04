@@ -177,6 +177,16 @@ pub(crate) struct StretchSpeedProcessor {
     out_total: u64,
     /// The stretcher's output hop (10 ms of device frames), see `new`.
     hop: u64,
+    /// Input position where the previous hop's sound would have continued
+    /// (`source_position` right after a whole hop was delivered).
+    ref_prev: Option<f64>,
+    /// Real splice jump of the newest hop: its window start minus `ref_prev`
+    /// (input frames). Near zero when the splice search lined the sound up.
+    splice_jump: f64,
+    /// Input position where the newest hop's window starts.
+    block_start: f64,
+    /// The next piece of output starts a hop whose start is not yet known.
+    pending_block: bool,
 }
 
 impl StretchSpeedProcessor {
@@ -200,6 +210,10 @@ impl StretchSpeedProcessor {
             in_next: 0,
             out_total: 0,
             hop: hop as u64,
+            ref_prev: None,
+            splice_jump: 0.0,
+            block_start: 0.0,
+            pending_block: true,
         }
     }
 }
@@ -210,6 +224,10 @@ impl SpeedProcessor for StretchSpeedProcessor {
         self.start_raw_ms = start_raw_ms;
         self.in_next = 0;
         self.out_total = 0;
+        self.ref_prev = None;
+        self.splice_jump = 0.0;
+        self.block_start = 0.0;
+        self.pending_block = true;
     }
 
     fn keeps_stream_on_rate_change(&self) -> bool {
@@ -242,8 +260,31 @@ impl SpeedProcessor for StretchSpeedProcessor {
             *in_next += n as u64;
             n
         };
-        self.stretcher.process(&mut read, out);
-        self.out_total += (out.len() / 2) as u64;
+        // Run in pieces that end on hop edges so the real splice jump of every hop
+        // can be read from `source_position` just before and just after the edge.
+        let total = out.len() / 2;
+        let mut done = 0usize;
+        while done < total {
+            let to_edge = (self.hop - self.out_total % self.hop) as usize;
+            let n = to_edge.min(total - done);
+            self.stretcher
+                .process(&mut read, &mut out[done * 2..(done + n) * 2]);
+            self.out_total += n as u64;
+            done += n;
+            let in_hop = self.out_total % self.hop;
+            let pos = self.stretcher.source_position();
+            if self.pending_block {
+                // Position = window start + frames of this hop delivered so far.
+                let delivered = if in_hop == 0 { self.hop } else { in_hop } as f64;
+                self.block_start = pos - delivered;
+                self.splice_jump = self.ref_prev.map_or(0.0, |prev| self.block_start - prev);
+                self.pending_block = false;
+            }
+            if in_hop == 0 {
+                self.ref_prev = Some(pos); // whole hop delivered: where the sound would go on
+                self.pending_block = true;
+            }
+        }
     }
 
     fn written_raw_ms(
@@ -253,22 +294,24 @@ impl SpeedProcessor for StretchSpeedProcessor {
         device_rate: u32,
         rate: f64,
     ) -> f64 {
-        // `source_position` is the start of the newest window plus the frames
-        // delivered from it. The sound actually coming out is a Hann cross-fade from the
-        // previous window's continuation into the new window, so it trails that by
-        // (1 - r(d)) of the splice jump, with d the offset inside the hop, r the fade
-        // gain and the jump about (rate - 1) hops (plus a splice search shift of a few
-        // ms that is left in as real wobble). The first hop is not cross-faded, and at
-        // rate 1.0 the term is exactly zero.
-        let mut pos = self.stretcher.source_position();
-        if self.out_total > self.hop && (rate - 1.0).abs() > 1e-9 {
-            let mut d = self.out_total % self.hop;
-            if d == 0 {
-                d = self.hop; // exactly at a hop edge: the whole hop was delivered
-            }
-            let fade = 0.5 * (1.0 - (std::f64::consts::PI * d as f64 / self.hop as f64).cos());
-            pos -= (1.0 - fade) * (rate - 1.0) * self.hop as f64;
+        // The sound of a hop is a Hann cross-fade from the previous hop's continuation
+        // into a window that starts `splice_jump` away, so the position heard in the
+        // middle of the hop is the window start + hop/2 - jump/2 (the mean of both
+        // sources). Heard positions inside a hop are not a straight line (the splice
+        // search makes the sound run at speed 1 while it is lined up), so the clock
+        // uses the straight line of slope `rate` through that mid-hop point: this is
+        // where a sharp sound is heard on average. The first hop has no jump; at rate
+        // 1.0 the jump is zero and this is exactly window start + frames delivered.
+        let hop = self.hop as f64;
+        let mut d = (self.out_total % self.hop) as f64;
+        if self.out_total > 0 && d == 0.0 {
+            d = hop; // exactly at a hop edge: the whole hop was delivered
         }
+        let pos = if self.out_total == 0 {
+            0.0
+        } else {
+            self.block_start + 0.5 * hop - 0.5 * self.splice_jump + rate * (d - 0.5 * hop)
+        };
         self.start_raw_ms + (pos / f64::from(device_rate)) * 1000.0
     }
 }

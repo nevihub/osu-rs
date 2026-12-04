@@ -1253,4 +1253,216 @@ mod tests {
         assert!((clock.now_ms() - (-1_000.0 + 3_000.0)).abs() < CLOCK_BOUND_MS);
         assert!(last.iter().all(|&s| s == 0.0), "audio past the end must be silent");
     }
+
+    // ---- Beats against the clock (click test) ---------------------------------
+
+    /// Silence with a 5-sample click centred exactly on every 250 ms (44.1 kHz).
+    fn click_wav(seconds: u32, period: usize) -> Vec<u8> {
+        let mut frames = vec![(0.0f32, 0.0f32); 44_100 * seconds as usize];
+        let mut k = 1;
+        while k * period + 3 < frames.len() {
+            for j in 0..5 {
+                frames[k * period - 2 + j] = (0.8, 0.8);
+            }
+            k += 1;
+        }
+        make_wav_f32_stereo(44_100, &frames)
+    }
+
+    /// Per-run click statistics: signed errors (ms, clock at the click minus its true
+    /// map time), clicks with no output peak, and extra peaks beyond one per click.
+    struct ClickStats {
+        errors: Vec<f64>,
+        dropped: usize,
+        doubled: usize,
+    }
+
+    impl ClickStats {
+        fn mean(&self) -> f64 {
+            self.errors.iter().sum::<f64>() / self.errors.len() as f64
+        }
+        fn spread(&self) -> f64 {
+            let m = self.mean();
+            (self.errors.iter().map(|e| (e - m).powi(2)).sum::<f64>() / self.errors.len() as f64)
+                .sqrt()
+        }
+        fn worst(&self) -> f64 {
+            self.errors.iter().fold(0.0f64, |a, &e| a.max(e.abs()))
+        }
+    }
+
+    fn click_run(
+        rate: f64,
+        buffer_frames: u32,
+        delay_ms: u64,
+        music_secs: f64,
+        period: usize,
+    ) -> ClickStats {
+        let pms = period as f64 / 44.1;
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                buffer_frames,
+                ..fake_cfg(delay_ms)
+            },
+        );
+        engine.load_music(click_wav(25, period)).unwrap();
+        let clock = engine.clock();
+        engine.set_rate(rate);
+        engine.seek(0.0);
+        engine.play();
+
+        let step_ns = u64::from(buffer_frames) * 1_000_000_000 / 48_000;
+        let callbacks = (music_secs / rate * 1e9 / step_ns as f64) as u64;
+        let mut buf = vec![0.0f32; buffer_frames as usize * 2];
+        let mut out_l: Vec<f32> = Vec::new();
+        // (time ns, clock ms) readings, 4 per callback.
+        let mut table: Vec<(f64, f64)> = Vec::new();
+        for _ in 0..callbacks {
+            let t0 = dev.time_ns();
+            dev.pull_into(&mut buf);
+            out_l.extend(buf.chunks_exact(2).map(|f| f[0]));
+            for sub in 1..=4u64 {
+                let t = t0 + step_ns * sub / 4;
+                dev.set_time_ns(t);
+                table.push((t as f64, clock.now_ms()));
+            }
+        }
+        let clock_at = |t_ns: f64| -> Option<f64> {
+            let i = table.partition_point(|&(t, _)| t <= t_ns);
+            if i == 0 || i >= table.len() {
+                return None;
+            }
+            let (ta, ca) = table[i - 1];
+            let (tb, cb) = table[i];
+            Some(ca + (cb - ca) * (t_ns - ta) / (tb - ta))
+        };
+
+        // 1 ms boxcar energy, then local maxima over +/- 10 ms.
+        let n = out_l.len();
+        let mut pre = vec![0.0f64; n + 1];
+        for i in 0..n {
+            pre[i + 1] = pre[i] + f64::from(out_l[i]).powi(2);
+        }
+        let w = 48usize;
+        let sm = |i: usize| pre[(i + w).min(n)] - pre[i];
+        // Each click group: (energy centroid in output frames over +/- 15 ms, extra
+        // echoes >= 20 % of the main peak's energy and >= 2 ms from it).
+        let mut peaks: Vec<(f64, usize)> = Vec::new();
+        let mut i = 0;
+        while i + 480 < n {
+            let e = sm(i);
+            if e > 0.05 {
+                let lo = i.saturating_sub(480);
+                let hi = (i + 480).min(n - w);
+                if (lo..=hi).all(|j| sm(j) <= e) {
+                    let (from, to) = (i.saturating_sub(1920), (i + 1920).min(n));
+                    let (mut num, mut den) = (0.0, 0.0);
+                    for (j, &x) in out_l.iter().enumerate().take(to).skip(from) {
+                        let v = f64::from(x).powi(2);
+                        num += v * (j as f64 + 0.5);
+                        den += v;
+                    }
+                    let mut echoes = 0;
+                    for j in from..to.saturating_sub(w) {
+                        let a = j.saturating_sub(96);
+                        let b = (j + 96).min(n - w);
+                        if sm(j) >= 0.2 * e && (a..=b).all(|q| sm(q) <= sm(j)) && j.abs_diff(i) >= 96
+                        {
+                            echoes += 1;
+                        }
+                    }
+                    peaks.push((num / den, echoes));
+                    i += 480;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+
+        // Match peaks to true clicks (every 250 ms of map time) by the clock reading.
+        let mut stats = ClickStats {
+            errors: Vec::new(),
+            dropped: 0,
+            doubled: 0,
+        };
+        let mut per_click: std::collections::BTreeMap<i64, Vec<f64>> = Default::default();
+        let mut extra_echoes: std::collections::BTreeMap<i64, usize> = Default::default();
+        for &(pos, echoes) in &peaks {
+            let t_ns = pos / 48_000.0 * 1e9 + delay_ms as f64 * 1e6;
+            let Some(map_ms) = clock_at(t_ns) else { continue };
+            let k = (map_ms / pms).round() as i64;
+                        per_click.entry(k).or_default().push(map_ms - pms * k as f64);
+            *extra_echoes.entry(k).or_default() += echoes;
+        }
+        // Clicks fully inside the measured window (skip the first second and the tail).
+        let first = (1500.0 / pms) as i64 + 1;
+        let last = ((music_secs * 1000.0 - 1000.0) / pms) as i64;
+        for k in first..=last {
+            match per_click.get(&k) {
+                None => stats.dropped += 1,
+                Some(v) => {
+                    if v.len() > 1 || extra_echoes[&k] > 0 {
+                        stats.doubled += 1;
+                    }
+                    stats.errors.push(v[0]);
+                }
+            }
+        }
+        stats
+    }
+
+    /// Beats against the clock. Music is silence with 5-sample clicks; every output
+    /// click group's energy centre is turned into map time through the clock reading at
+    /// the moment it reaches the speakers (output delay included) and compared with the
+    /// click's true map time. Measured over 5 setups (buffers 128..1056, click periods
+    /// 226-250 ms, 265 clicks per rate): mean range / spread / worst (ms), clicks lost/doubled:
+    ///   0.5:  +0.01 / 0.01 / 0.03   0 / all (stretched twice over, echoes 5 ms apart)
+    ///   0.75: -1.4..-1.2 / 0.40 / 1.75   0 / 28
+    ///   1.0:  +0.01 / 0 / 0.01      0 / 0 (exact)
+    ///   1.25: -0.15..+0.97 / 0.83 / 2.5   0 / 0
+    ///   1.5:  -0.1..+0.2 / 2.06 / 3.0   0 / 15
+    ///   2.0:  -0.1..+0.2 / 4.5 / 7.6   79 lost (a click on the join of two windows gets
+    ///         zero weight from both) / 0
+    /// The 0.75 and 1.25 means come from the splice search: it lines the new window up with
+    /// the sound already in the cross-fade, so a click keeps the earlier hop's position
+    /// instead of the straight-line one (verified: with the search off the mean is +0.01).
+    #[test]
+    fn beats_line_up_with_the_clock() {
+        let setups = [
+            (480u32, 11_025usize),
+            (480, 10_465),
+            (441, 10_000),
+            (1056, 9_871),
+            (128, 10_465),
+        ];
+        for rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+            let (mut means, mut spread, mut worst) = (Vec::new(), 0.0f64, 0.0f64);
+            let (mut dropped, mut doubled, mut total) = (0, 0, 0);
+            for (bf, period) in setups {
+                let st = click_run(rate, bf, 20, 15.0, period);
+                means.push(st.mean());
+                spread = spread.max(st.spread());
+                worst = worst.max(st.worst());
+                dropped += st.dropped;
+                doubled += st.doubled;
+                total += st.errors.len() + st.dropped;
+            }
+            let lo = means.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = means.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            eprintln!(
+                "BEATS rate {rate}: mean {lo:+.2}..{hi:+.2} ms, spread {spread:.2}, worst {worst:.2},                  dropped {dropped}, doubled {doubled} of {total} clicks"
+            );
+            // The stretcher's own bias for sharp sounds: within 1.5 ms at every rate.
+            assert!(lo > -1.5 && hi < 1.5, "rate {rate}: mean error {lo}..{hi} ms");
+            assert!(worst < 8.0, "rate {rate}: worst click {worst} ms off");
+            if rate <= 1.5 {
+                assert_eq!(dropped, 0, "rate {rate}: clicks lost");
+            }
+            if rate == 1.0 {
+                assert_eq!(doubled, 0);
+                assert!(worst < 0.05, "rate 1.0 must be exact, got {worst} ms");
+            }
+        }
+    }
 }
