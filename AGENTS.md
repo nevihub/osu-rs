@@ -14,7 +14,11 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 | `crates/osu-core` | Game rules. Headless: runs with no window, sound or GPU. | `rosu-map`, small pure crates |
 | `crates/osu-audio` | Sound output and the game clock. | audio crates |
 | `crates/osu-render` | Draws a `Scene` (a list of shapes). Knows no game rules. | `wgpu`, `winit` |
-| `crates/osu-app` | The window. Joins rules, sound and drawing. | the three crates above |
+| `crates/osu-judge` | Hit judging, combo, accuracy. Headless. Matches lazer's judge files. | `osu-core` |
+| `crates/osu-stretch` | Speed change that keeps pitch. Pure maths, no sound device. | nothing |
+| `crates/osu-library` | Finds maps in the user's lazer library (read-only) and in `.osz` files. | small pure crates |
+| `crates/osu-skin` | Reads a lazer skin: files, `skin.ini`, images, sounds. No drawing. | small pure crates, `image` |
+| `crates/osu-app` | The window. Joins rules, sound and drawing. | every crate above |
 | `tools/lazer-oracle` | C# program that runs lazer's own code and prints its answers as JSON. | lazer NuGet packages |
 | `reference/golden` | Oracle answers. Format: `reference/golden/SCHEMA.md`. | |
 | `reference/maps` | Test maps copied from the user's library. | |
