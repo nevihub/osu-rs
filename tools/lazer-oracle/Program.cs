@@ -10,17 +10,28 @@ namespace LazerOracle
 
               objects       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
+              perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
               library-index [--data <lazer data folder>] -o <out.json>
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
+            Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.
             """;
 
         public static int Main(string[] args)
         {
             try
             {
+                // judge runs in a copy of this program with one lazer constant changed (see LazerPatch)
+                if (args.Length > 0 && args[0] == "judge" && Environment.GetEnvironmentVariable("ORACLE_PATCHED") == null && Environment.GetEnvironmentVariable("ORACLE_NO_PATCH") == null)
+                    return LazerPatch.RunPatched(args);
+
                 return run(args);
+            }
+            catch (NothingToDoException e)
+            {
+                Console.Error.WriteLine($"lazer-oracle: perturb: {e.Message}");
+                return 3;
             }
             catch (Exception e)
             {
@@ -46,7 +57,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -79,6 +90,18 @@ namespace LazerOracle
                 case "autoplay":
                     AutoplayCommand.Run(onePositional("map file"), mods(), outPath());
                     return 0;
+
+                case "perturb":
+                {
+                    string profile = options.GetValueOrDefault("--profile") ?? throw new ArgumentException("--profile <name> is required.");
+                    string seedText = options.GetValueOrDefault("--seed") ?? throw new ArgumentException("--seed <n> is required.");
+
+                    if (!ulong.TryParse(seedText, out ulong seed))
+                        throw new ArgumentException($"--seed must be a whole number, got {seedText}.");
+
+                    PerturbCommand.Run(onePositional("autoplay file"), options.GetValueOrDefault("--map"), mods(), profile, seed, outPath());
+                    return 0;
+                }
 
                 case "judge":
                     if (positional.Count != 2)

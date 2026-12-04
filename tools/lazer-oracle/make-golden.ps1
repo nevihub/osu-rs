@@ -1,5 +1,9 @@
-# Regenerates every file in reference/golden from lazer's own code. Run from anywhere.
+# Regenerates files in reference/golden from lazer's own code. Run from anywhere.
+#   -Stage base   (default) objects for six mod sets and autoplay for NM, per map. Judge files are never touched.
+#   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
+#                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
+param([ValidateSet('base', 'judge')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -7,6 +11,98 @@ $env:DOTNET_ROOT = Join-Path $root '.tools\dotnet'
 $dll = Join-Path $PSScriptRoot 'bin\lazer-oracle.dll'
 $golden = Join-Path $root 'reference\golden'
 if (-not (Test-Path $dll)) { throw "Build the tool first: $dll is missing." }
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# judge stage
+# ---------------------------------------------------------------------------------------------------------------------
+function Invoke-JudgeStage {
+    $seed = 1
+    $parallel = 3         # judge runs at once; the PC is shared with other builds
+    $retries = 5          # a run can stall while loading (seen once with three starting together): it errors out, we run it again
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) 'lazer-oracle-judge-stage'
+    New-Item -ItemType Directory -Force $scratch | Out-Null
+    $maps = Join-Path $root 'reference\maps'
+
+    # (map, mods, profile): auto on every map; the other profiles on five maps with NM; mixed also with HR and EZ.
+    $jobs = @()
+    foreach ($m in Get-ChildItem $maps -Filter *.osu | Sort-Object Name) { $jobs += ,@($m.BaseName, 'NM', 'auto') }
+    foreach ($m in @('stacks', 'repeat_sliders', 'spinner_heavy', 'catmull', 'old_v5')) {
+        foreach ($p in @('timing', 'aim', 'sliders', 'spinners', 'notelock', 'mixed')) { $jobs += ,@($m, 'NM', $p) }
+    }
+    $jobs += ,@('stacks', 'HR', 'mixed')
+    $jobs += ,@('repeat_sliders', 'EZ', 'mixed')
+
+    # 1. inputs: autoplay frames (golden for NM, a scratch copy for other mods) and perturbed frames. Quick, run one by one.
+    $ready = @()
+    $skipped = @()
+    $failedPerturb = @()
+    foreach ($j in $jobs) {
+        $name, $mods, $prof = $j
+        $mapFile = Join-Path $maps "$name.osu"
+        $tag = (($mods -split '\+') | Sort-Object) -join '+'
+        $judgeOut = Join-Path $golden "$name.$tag.$prof.judge.json"
+
+        if ($mods -eq 'NM') { $auto = Join-Path $golden "$name.NM.autoplay.json" }
+        else {
+            $auto = Join-Path $scratch "$name.$tag.autoplay.json"
+            & $dotnet $dll autoplay $mapFile --mods $mods -o $auto | Out-Null
+            if ($LASTEXITCODE -ne 0) { $failedPerturb += "$name.$tag autoplay"; continue }
+        }
+        if (-not (Test-Path $auto)) { throw "missing $auto (run the base stage first)" }
+
+        if ($prof -eq 'auto') { $frames = $auto }
+        else {
+            $frames = Join-Path $golden "$name.$tag.$prof.frames.json"
+            & $dotnet $dll perturb $auto --profile $prof --seed $seed --map $mapFile --mods $mods -o $frames
+            if ($LASTEXITCODE -eq 3) { $skipped += "$name.$tag.$prof"; if (Test-Path $judgeOut) { Remove-Item $judgeOut }; continue }
+            if ($LASTEXITCODE -ne 0) { $failedPerturb += "$name.$tag.$prof perturb"; continue }
+        }
+        $ready += ,@($mapFile, $frames, $mods, $judgeOut)
+    }
+
+    # 2. judge runs, `$parallel` at a time, started a few seconds apart.
+    $failed = @() + $failedPerturb
+    $judged = 0
+    $queue = New-Object System.Collections.Queue
+    foreach ($r in $ready) { $queue.Enqueue(@{ Job = $r; Try = 1 }) }
+    $running = @()
+
+    while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+        while ($queue.Count -gt 0 -and $running.Count -lt $parallel) {
+            $item = $queue.Dequeue()
+            $mapFile, $frames, $mods, $judgeOut = $item.Job
+            $log = "$judgeOut.log"
+            $argList = @('"' + $dll + '"', 'judge', '"' + $mapFile + '"', '"' + $frames + '"', '--mods', $mods, '-o', '"' + $judgeOut + '"')
+            $proc = Start-Process -FilePath $dotnet -ArgumentList $argList -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            $null = $proc.Handle
+            $running += ,@{ Proc = $proc; Item = $item; Log = $log }
+            Start-Sleep -Seconds 6
+        }
+        Start-Sleep -Milliseconds 500
+        $still = @()
+        foreach ($r in $running) {
+            if (-not $r.Proc.HasExited) { $still += ,$r; continue }
+            $out = [IO.Path]::GetFileName($r.Item.Job[3])
+            if ($r.Proc.ExitCode -eq 0) { $judged++; Write-Host ("judged  " + $out + "  " + ((Get-Content $r.Log | ForEach-Object { $_ -replace ' -> .*$', '' }) -join ' | ')) }
+            elseif ($r.Item.Try -lt $retries) {
+                Write-Host "retry   $out (try $($r.Item.Try) failed: $((Get-Content "$($r.Log).err" -TotalCount 1)))"
+                $r.Item.Try++
+                $queue.Enqueue($r.Item)
+            }
+            else { $failed += $out }
+            if ($r.Proc.ExitCode -eq 0 -or $r.Item.Try -ge $retries) { Remove-Item $r.Log, "$($r.Log).err" -ErrorAction SilentlyContinue }
+        }
+        $running = $still
+    }
+
+    Write-Host "make-golden judge: $judged judge files written, $($skipped.Count) skipped (profile has nothing to do), $($failed.Count) failed"
+    $skipped | ForEach-Object { Write-Host "SKIPPED: $_" }
+    $failed | ForEach-Object { Write-Host "FAILED: $_" }
+    if ($failed.Count) { exit 1 }
+}
+
+if ($Stage -eq 'judge') { Invoke-JudgeStage; exit 0 }
 
 # Mod sets as the user types them; file names use the codes in alphabetical order (SCHEMA.md).
 $modSets = @('NM', 'HR', 'EZ', 'DT', 'HR+DT', 'EZ+HT')

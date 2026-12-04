@@ -11,6 +11,7 @@ using osu.Game;
 using osu.Game.Beatmaps;
 using osu.Game.Replays;
 using osu.Game.Rulesets.Judgements;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Beatmaps;
@@ -29,6 +30,9 @@ namespace LazerOracle
     /// </summary>
     public static class JudgeCommand
     {
+        /// <summary>One update frame of the judge run, in ms of game time (62.5 fps; a power of two keeps every sum exact, so the pass times do not depend on rounding). ORACLE_STEP_MS overrides it for experiments.</summary>
+        public const double DEFAULT_STEP_MS = 16.0;
+
         public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath)
         {
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(framesPath));
@@ -37,16 +41,21 @@ namespace LazerOracle
             string? mods = modsArgument ?? string.Join("+", doc.RootElement.GetProperty("mods").EnumerateArray().Select(m => m.GetString()));
             LoadedMap map = LoadedMap.Load(mapPath, mods);
 
-            var replay = new Replay();
-
-            foreach (JsonElement f in doc.RootElement.GetProperty("frames").EnumerateArray())
+            Replay makeReplay()
             {
-                var actions = new List<OsuAction>();
-                if (f.GetProperty("left").GetBoolean()) actions.Add(OsuAction.LeftButton);
-                if (f.GetProperty("right").GetBoolean()) actions.Add(OsuAction.RightButton);
+                var replay = new Replay();
 
-                replay.Frames.Add(new OsuReplayFrame(f.GetProperty("time").GetDouble(),
-                    new Vector2(f.GetProperty("x").GetSingle(), f.GetProperty("y").GetSingle()), actions.ToArray()));
+                foreach (JsonElement f in doc.RootElement.GetProperty("frames").EnumerateArray())
+                {
+                    var actions = new List<OsuAction>();
+                    if (f.GetProperty("left").GetBoolean()) actions.Add(OsuAction.LeftButton);
+                    if (f.GetProperty("right").GetBoolean()) actions.Add(OsuAction.RightButton);
+
+                    replay.Frames.Add(new OsuReplayFrame(f.GetProperty("time").GetDouble(),
+                        new Vector2(f.GetProperty("x").GetSingle(), f.GetProperty("y").GetSingle()), actions.ToArray()));
+                }
+
+                return replay;
             }
 
             // Run in a scratch folder: the headless host keeps its storage under ./headless relative to the working directory.
@@ -55,18 +64,51 @@ namespace LazerOracle
             string oldCwd = Environment.CurrentDirectory;
             string absOut = Path.GetFullPath(outPath, oldCwd);
 
+            // A run that cannot finish must leave no file behind, not even an old one.
+            if (File.Exists(absOut)) File.Delete(absOut);
+
+            // frames files from `perturb` carry a profile; an autoplay file has none
+            string absMap = Path.GetFullPath(mapPath, oldCwd);
+            string profile = doc.RootElement.TryGetProperty("profile", out JsonElement pe) ? pe.GetString()! : "auto";
+
             if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null)
                 osu.Framework.Logging.Logger.NewEntry += e => { if (e.Level >= osu.Framework.Logging.LogLevel.Important) Console.Error.WriteLine($"[log] {e.Message} {e.Exception}"); };
 
             JudgeGame game;
 
+            // Lazer cuts its catch-up loop off after 10 ms of real time (see CheckCatchUp). Fewer stalls: no preemption, few GC pauses.
+            try
+            {
+                System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.High;
+                System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
+            }
+            catch (Exception) { }
+
+            double stepMs = double.TryParse(Environment.GetEnvironmentVariable("ORACLE_STEP_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double envStep)
+                ? envStep
+                : DEFAULT_STEP_MS;
+
+            JudgeGame play(LoadedMap m)
+            {
+                var g = new JudgeGame(m, makeReplay()) { RunTag = m == map ? "final" : "warm-up" };
+
+                using (var host = new SteppedHost("lazer-oracle-judge-" + Guid.NewGuid().ToString("N"), stepMs))
+                {
+                    host.OnStep = _ => g.StepTracks();
+                    host.AfterFrame = g.CheckCatchUp;
+                    g.Host_ = host;
+                    g.StepMs = stepMs;
+                    host.Run(g);
+                }
+
+                return g;
+            }
+
             try
             {
                 Environment.CurrentDirectory = scratch;
-                game = new JudgeGame(map, replay);
 
-                using (var host = new HeadlessGameHost("lazer-oracle-judge", new HostOptions(), realtime: false))
-                    host.Run(game);
+                game = play(map);
             }
             finally
             {
@@ -77,13 +119,18 @@ namespace LazerOracle
             if (game.Failure != null)
                 throw new InvalidOperationException("judge failed: " + game.Failure);
 
+            if (game.traceLines != null) File.WriteAllLines(Environment.GetEnvironmentVariable("ORACLE_TRACE")!, game.traceLines);
+
+            if (game.CatchUpCutOffs > 0)
+                throw new InvalidOperationException($"judge: {game.CatchUpCutOffs} frame-stability catch-up loops were cut off by lazer's 10 ms real-time limit (PC too busy); the pass times of this run are not reproducible");
+
             if (!game.Completed)
                 throw new InvalidOperationException("judge: the replay never reached the end of gameplay");
 
-            write(absOut, map, game);
+            write(absOut, map, game, profile);
         }
 
-        private static void write(string outPath, LoadedMap map, JudgeGame game)
+        private static void write(string outPath, LoadedMap map, JudgeGame game, string profile)
         {
             OsuBeatmap playable = (OsuBeatmap)game.PlayableBeatmap!;
 
@@ -122,6 +169,17 @@ namespace LazerOracle
                 ("lazer_version", JsonOut.Str(LoadedMap.LazerVersion)),
                 ("map_md5", JsonOut.Str(map.Md5)),
                 ("mods", JsonOut.StrArray(map.ModCodes)),
+                ("profile", JsonOut.Str(profile)),
+                ("step_ms", JsonOut.Compact(w => w.WriteNumberValue(game.StepMs))),
+                ("passes", JsonOut.Compact(w =>
+                {
+                    w.WriteStartArray();
+                    // The run ends a few passes after the last judgement, and how many depends on the host frame at which the end is noticed;
+                    // the list stops at the pass that raised the last judgement.
+                    foreach (double t in game.Passes!.Times)
+                        if (t <= game.LastJudgementPassTime) w.WriteNumberValue(t);
+                    w.WriteEndArray();
+                })),
                 ("final", JsonOut.Compact(w =>
                 {
                     w.WriteStartObject();
@@ -157,22 +215,185 @@ namespace LazerOracle
             }
 
             JsonOut.WriteFile(outPath, header, "judgements", lines);
+            if (game.WouldHaveFailedAt != null)
+                Console.WriteLine($"judge: note: lazer's health reached zero at {game.WouldHaveFailedAt:F0} ms; failing was switched off, so the play ran to the end");
+
             Console.WriteLine($"judge: {lines.Count} judgements, max combo {game.FinalMaxCombo}, accuracy {game.FinalAccuracy} -> {outPath}");
+        }
+
+        /// <summary>A clock that moves only when told to.</summary>
+        private sealed class StepClock : osu.Framework.Timing.IClock
+        {
+            private double time;
+            public double CurrentTime => time;
+            public double Rate => 1;
+            public bool IsRunning => true;
+            public void Advance(double ms) => time += ms;
+        }
+
+        /// <summary>
+        /// A headless host whose game clock moves by exactly one fixed step per update frame.
+        /// HeadlessGameHost's own clock falls back to real elapsed time whenever one of the host's threads has not run a frame
+        /// since the last read, so with the PC busy the step of a frame varies and so do the time offsets of everything that
+        /// lazer judges "on the next update" (timeouts, slider ticks and tails). Here the step never varies.
+        /// </summary>
+        private sealed class SteppedHost : HeadlessGameHost
+        {
+            private readonly StepClock clock = new StepClock();
+            private readonly osu.Framework.Timing.FramedClock framed;
+            private readonly double stepMs;
+
+            /// <summary>Called once per update frame, before the frame's clock is processed, with the step in ms.</summary>
+            public Action<double>? OnStep;
+            public Action? AfterFrame;
+            public long Frames;
+            public double HostTime => clock.CurrentTime;
+            public osu.Framework.Timing.IClock StepSource => clock;
+
+            public SteppedHost(string name, double stepMs)
+                : base(name, new HostOptions(), realtime: false)
+            {
+                this.stepMs = stepMs;
+                framed = new osu.Framework.Timing.FramedClock(clock);
+            }
+
+            protected override osu.Framework.Timing.IFrameBasedClock SceneGraphClock => framed;
+
+            protected override void SetupForRun()
+            {
+                base.SetupForRun();
+
+                // DecouplingFramedClock (the gameplay clock before the track starts) reads this internal clock.
+                var prop = typeof(osu.Framework.Development.DebugUtils).GetProperty("RealtimeClock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                           ?? throw new InvalidOperationException("osu-framework has no DebugUtils.RealtimeClock any more");
+                prop.SetValue(null, clock);
+                if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null) Console.Error.WriteLine($"[judge] osu.Game from {typeof(osu.Game.Rulesets.UI.FrameStabilityContainer).Assembly.Location}"); if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null) Console.Error.WriteLine($"[judge] RealtimeClock is now {prop.GetValue(null)?.GetType().Name}");
+            }
+
+            protected override void UpdateFrame()
+            {
+                clock.Advance(stepMs);
+                Frames++;
+                framed.ProcessFrame();
+                OnStep?.Invoke(stepMs);
+                base.UpdateFrame();
+                AfterFrame?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// lazer's own test track (it follows a reference clock), moved by us on the update thread right after the host's clock moved.
+        /// In lazer's test scenes the audio thread moves it, reading the game clock at whatever moment it happens to run;
+        /// that made the gameplay clock differ between runs. The track is not added to an audio store, so nothing else moves it.
+        /// </summary>
+        private sealed class SteppedTrack : osu.Game.Tests.Visual.OsuTestScene.ClockBackedTestWorkingBeatmap.TrackVirtualManual
+        {
+            public SteppedTrack(osu.Framework.Timing.IFrameBasedClock reference, double length)
+                : base(reference)
+            {
+                Length = length;
+            }
+
+            public void StepNow() => UpdateState();
+        }
+
+        /// <summary>
+        /// The replay player with failing switched off. Health still runs and every judgement is lazer's; only the
+        /// "health is zero, stop the play" step is skipped (Player.CheckModsAllowFailure), so a bad play is judged to the end.
+        /// Same effect as the No Fail mod, without putting NF in the score's mods (ORACLE_NF_MOD=1 uses the mod instead).
+        /// </summary>
+        private partial class JudgePlayer : osu.Game.Tests.Visual.TestReplayPlayer
+        {
+            public double? FirstFailTime;
+
+            public JudgePlayer(Score score)
+                : base(score, allowPause: false, showResults: false)
+            {
+            }
+
+            protected override bool CheckModsAllowFailure()
+            {
+                if (Environment.GetEnvironmentVariable("ORACLE_NF_MOD") != null)
+                    return base.CheckModsAllowFailure();
+
+                FirstFailTime ??= GameplayClockContainer.CurrentTime;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Sits inside the playfield and notes the time its hit objects see (Time.Current of the frame-stable clock)
+        /// at every update pass, including the extra passes the frame-stable container makes at replay frame times.
+        /// </summary>
+        private partial class PassRecorder : Component
+        {
+            public readonly List<double> Times = new List<double>();
+
+            protected override void Update()
+            {
+                base.Update();
+                Times.Add(Time.Current);
+            }
         }
 
         private partial class JudgeGame : OsuGameBase
         {
             private readonly LoadedMap map;
             private readonly Replay replay;
-            private osu.Game.Tests.Visual.TestReplayPlayer? player;
+            private JudgePlayer? player;
             private OsuScreenStack? stack;
             private double wallStart;
             private long lastLog;
+
+            private object? frameStability;
+            private System.Reflection.FieldInfo? frameStabilityState;
+            public int CatchUpCutOffs;
+            public string RunTag = "";
+
+            /// <summary>
+            /// FrameStabilityContainer.UpdateSubTree repeats its passes to catch up with the gameplay clock, but stops after 10 ms of
+            /// REAL time (max_catchup_milliseconds). On a busy PC that cut-off falls at different passes in different runs, so the
+            /// pass times differ. A frame that ends still catching up is such a cut-off; the run is then not reproducible and is
+            /// rejected (the caller runs it again).
+            /// </summary>
+            public void CheckCatchUp()
+            {
+                if (frameStability != null && frameStabilityState!.GetValue(frameStability)!.ToString() == "RequiresCatchUp")
+                {
+                    CatchUpCutOffs++;
+                    if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null) Console.Error.WriteLine($"[cutoff] run {RunTag} gameplay time {player?.GameplayClockContainer.CurrentTime:F1}, passes so far {Passes?.Times.Count}");
+                }
+            }
+
+            private void findFrameStability(osu.Game.Rulesets.UI.DrawableRuleset ruleset)
+            {
+                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+
+                for (Type? t = ruleset.GetType(); t != null && frameStability == null; t = t.BaseType)
+                    frameStability = t.GetField("frameStabilityContainer", any)?.GetValue(ruleset);
+
+                frameStabilityState = typeof(osu.Game.Rulesets.UI.FrameStabilityContainer).GetField("state", any);
+
+                if (frameStability == null || frameStabilityState == null)
+                    throw new InvalidOperationException("FrameStabilityContainer not found: cannot check for catch-up cut-offs");
+            }
+
+            public PassRecorder? Passes;
+            public double StepMs;
+            public double LastJudgementPassTime = double.NegativeInfinity;
+            public SteppedTrack? Track;
+            public readonly List<SteppedTrack> Tracks = new List<SteppedTrack>();
+
+            /// <summary>lazer may ask the working beatmap for its track more than once; every track made must move.</summary>
+            public void StepTracks() { foreach (var t in Tracks) t.StepNow(); }
+            public SteppedHost? Host_;
+            public List<string>? traceLines = Environment.GetEnvironmentVariable("ORACLE_TRACE") != null ? new List<string>() : null;
 
             public readonly List<JudgementResult> Results = new List<JudgementResult>();
             public IBeatmap? PlayableBeatmap;
             public bool Completed;
             public string? Failure;
+            public double? WouldHaveFailedAt;
             public int FinalCombo, FinalMaxCombo;
             public double FinalAccuracy;
             public long FinalTotalScore;
@@ -183,32 +404,60 @@ namespace LazerOracle
                 this.replay = replay;
             }
 
+            /// <summary>
+            /// The gameplay clock smooths the track time with an InterpolatingFramedClock that has its own real-time stopwatch
+            /// (osu.Framework InterpolatingFramedClock.realtimeClock). Real elapsed time differs from run to run, so the gameplay
+            /// time did too (by up to a few ms). The stopwatch is replaced by the host's fixed-step clock.
+            /// </summary>
+            private static void removeRealTimeFromGameplayClock(osu.Game.Screens.Play.GameplayClockContainer container, osu.Framework.Timing.IClock stepSource)
+            {
+                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+
+                object beatmapClock = typeof(osu.Game.Screens.Play.GameplayClockContainer).GetField("GameplayClock", any)?.GetValue(container)
+                                      ?? throw new InvalidOperationException("GameplayClockContainer.GameplayClock not found");
+                object interpolating = typeof(osu.Game.Beatmaps.FramedBeatmapClock).GetField("interpolatedTrack", any)?.GetValue(beatmapClock)
+                                       ?? throw new InvalidOperationException("FramedBeatmapClock.interpolatedTrack not found");
+                var field = typeof(osu.Framework.Timing.InterpolatingFramedClock).GetField("realtimeClock", any)
+                            ?? throw new InvalidOperationException("InterpolatingFramedClock.realtimeClock not found");
+                field.SetValue(interpolating, new osu.Framework.Timing.FramedClock(stepSource));
+            }
+
             protected override void LoadComplete()
             {
                 base.LoadComplete();
 
-                // The track must follow the host's (fast, fixed-step) clock, or gameplay would run in real time.
-                var store = new osu.Game.Tests.Visual.OsuTestScene.ClockBackedTestWorkingBeatmap.TrackVirtualStore(Clock);
-                Audio.AddItem(store);
-                map.Working.TrackFactory = length => store.GetVirtual(length);
+                // The track is moved by the host's fixed step (SteppedTrack), on the update thread.
+                map.Working.TrackFactory = length => { var t = new SteppedTrack(Clock, length); Tracks.Add(t); Track = t; return t; };
                 map.Working.LoadTrack();
                 Beatmap.Value = map.Working;
                 Ruleset.Value = map.Ruleset.RulesetInfo;
-                SelectedMods.Value = map.Mods;
+                Mod[] mods = map.Mods;
+
+                if (Environment.GetEnvironmentVariable("ORACLE_NF_MOD") != null)
+                    mods = mods.Append(new osu.Game.Rulesets.Osu.Mods.OsuModNoFail()).ToArray();
+
+                SelectedMods.Value = mods;
 
                 var score = new Score
                 {
                     Replay = replay,
-                    ScoreInfo = new ScoreInfo(map.Working.BeatmapInfo, map.Ruleset.RulesetInfo) { Mods = map.Mods },
+                    ScoreInfo = new ScoreInfo(map.Working.BeatmapInfo, map.Ruleset.RulesetInfo) { Mods = mods },
                 };
 
                 Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
 
-                player = new osu.Game.Tests.Visual.TestReplayPlayer(score, allowPause: false, showResults: false);
+                player = new JudgePlayer(score);
                 player.OnLoadComplete += _ =>
                 {
                     PlayableBeatmap = player.GameplayState.Beatmap;
-                    player.GameplayState.ScoreProcessor.NewJudgement += r => Results.Add(r);
+                    if (Host_ != null) removeRealTimeFromGameplayClock(player.GameplayClockContainer, Host_.StepSource);
+                    player.GameplayState.ScoreProcessor.NewJudgement += r => { Results.Add(r); LastJudgementPassTime = player.DrawableRuleset.FrameStableClock.CurrentTime; };
+
+                    findFrameStability(player.DrawableRuleset);
+                    Passes = new PassRecorder();
+                    var addInternal = typeof(osu.Framework.Graphics.Containers.CompositeDrawable).GetMethod("AddInternal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                                      ?? throw new InvalidOperationException("CompositeDrawable.AddInternal not found");
+                    addInternal.Invoke(player.DrawableRuleset.Playfield, new object[] { Passes });
                 };
 
                 stack.Push(player);
@@ -226,18 +475,29 @@ namespace LazerOracle
                 {
                     lastLog = Environment.TickCount64;
                     Console.Error.WriteLine($"[judge] load={player.LoadState} current={player.IsCurrentScreen()} results={Results.Count}" +
-                        (player.LoadState >= osu.Framework.Graphics.LoadState.Ready ? $" clock={player.GameplayClockContainer.CurrentTime:F0} running={player.GameplayClockContainer.IsRunning} completed={player.GameplayState.HasCompleted}" : ""));
+                        $" frames={Host_?.Frames} host={Host_?.HostTime:F0} track={Track?.CurrentTime:F0} trackRunning={Track?.IsRunning} rate={Track?.Rate}" + (player.LoadState >= osu.Framework.Graphics.LoadState.Ready ? $" clock={player.GameplayClockContainer.CurrentTime:F0} running={player.GameplayClockContainer.IsRunning} completed={player.GameplayState.HasCompleted}" : ""));
                 }
 
-                if (Environment.TickCount64 - wallStart > (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null ? 25 : 300) * 1000)
+                if (Environment.TickCount64 - wallStart > (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null ? 120 : 300) * 1000)
                 {
                     Failure = "timed out after 5 minutes of wall time";
                     Host.Exit();
                     return;
                 }
 
+                // Seen once when three judge runs started together: the player stayed in "Loading" for ever. Fail early so the caller can retry.
+                if (player.LoadState < osu.Framework.Graphics.LoadState.Ready && Environment.TickCount64 - wallStart > 40 * 1000)
+                {
+                    Failure = "the player did not finish loading within 40 s of wall time";
+                    Host.Exit();
+                    return;
+                }
+
                 if (player.LoadState < osu.Framework.Graphics.LoadState.Ready || !player.IsCurrentScreen())
                     return;
+
+                if (traceLines != null && traceLines.Count < 4000)
+                    traceLines.Add($"{player.GameplayClockContainer.CurrentTime:R} {Clock.CurrentTime:R} {Results.Count} {player.DrawableRuleset.FrameStableClock.CurrentTime:R}");
 
                 if (player.GameplayState.HasFailed)
                 {
@@ -253,6 +513,7 @@ namespace LazerOracle
                     FinalMaxCombo = sp.HighestCombo.Value;
                     FinalAccuracy = sp.Accuracy.Value;
                     FinalTotalScore = sp.TotalScore.Value;
+                    WouldHaveFailedAt = player.FirstFailTime;
                     Completed = true;
                     Host.Exit();
                 }
