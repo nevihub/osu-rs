@@ -20,7 +20,7 @@ mod text;
 pub use colour::{star_colour, star_text_colour};
 pub use images::{ImageKey, ImageKind, Want};
 pub use header::{parse_header, Header};
-pub use menu::{Action, Event, Key, Menu, PlayRequest, Selection, Stats};
+pub use menu::{Action, Event, Key, ListRow, Menu, PlayRequest, Selection, Stats};
 pub use look::set_override as set_skin_picture;
 pub use model::{GroupMode, SortMode};
 pub use options::{Override, PlayOptions};

@@ -227,22 +227,23 @@ fn scroll_limits_and_smoothing() {
     assert!(end > 0.0);
     m.handle(Event::Wheel(-5.0));
     assert_eq!(m.scroll_target(), end);
-    // smooth: after one short step it has moved but not arrived; after a second it has arrived
+    // smooth: after one short step it has moved but not arrived; the scroll eases at exp(-8 dt), so the longest
+    // possible scroll has arrived after a few seconds
     m.update(0.016);
     assert!(m.scroll() > 0.0 && m.scroll() < end);
-    for _ in 0..60 {
+    for _ in 0..300 {
         m.update(0.016);
     }
     assert_eq!(m.scroll(), end);
     // a different frame rate reaches the same place
     m.handle(Event::Wheel(1.0e6));
-    for _ in 0..30 {
+    for _ in 0..150 {
         m.update(0.033);
     }
     assert_eq!(m.scroll(), 0.0);
     // keyboard to the end keeps the selected row reachable
     m.handle(Event::Key(Key::End));
-    for _ in 0..60 {
+    for _ in 0..300 {
         m.update(0.016);
     }
     assert!(m.scroll() <= m.scroll_target() + 0.01 && m.scroll() > 0.0);

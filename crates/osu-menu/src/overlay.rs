@@ -131,8 +131,8 @@ pub(crate) fn layout(g: &Geo) -> OvLayout {
     let sliders = [Stepper::Speed, Stepper::Diff(Override::Ar), Stepper::Diff(Override::Cs), Stepper::Diff(Override::Od), Stepper::Diff(Override::Hp)];
     for (i, st) in sliders.iter().enumerate() {
         let x = 495.0 + 195.0 * i as f32;
-        cells.push((*st, r(x, 630.0, 175.0, 80.0)));
-        items.push((OvItem::Slider(*st), r(x, 676.0, 175.0, 26.0)));
+        cells.push((*st, r(x, 640.0, 175.0, 72.0)));
+        items.push((OvItem::Slider(*st), r(x, 686.0, 175.0, 26.0)));
     }
     items.push((OvItem::Reset, r(453.0, 722.0, 1017.0, 78.0)));
     items.push((OvItem::Close, r(453.0, 834.0, 1017.0, 78.0)));
@@ -144,7 +144,7 @@ pub(crate) fn layout(g: &Geo) -> OvLayout {
         multiplier_baseline: 203.0 * s,
         cat_x: ox + 55.0 * s,
         cat_baseline: [326.0 * s, 459.0 * s, 596.0 * s],
-        practice_label: (ox + 55.0 * s, 683.0 * s),
+        practice_label: (ox + 55.0 * s, 693.0 * s),
         bar_baseline: [777.0 * s, 889.0 * s],
     }
 }

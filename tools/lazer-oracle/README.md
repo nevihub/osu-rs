@@ -60,19 +60,22 @@ Coverage: `reference/maps` holds ten maps chosen for object shapes and six chose
   "schema": 1, "lazer_version": "...",
   "files_root": "C:\Users\...\osu\files",   // file with hash h is at files_root/h[0]/h[0..2]/h
   "set_count": 0, "difficulty_count": 0,
+  "collections": [{ "name": "", "md5s": ["<difficulty md5>"] }],   // BeatmapCollection, in lazer's order (may be empty)
   "sets": [{
     "online_id": 123 /* or null */, "title": "", "artist": "", "creator": "",
+    "date_added_ms": 0,                      // BeatmapSetInfo.DateAdded, ms since 1970
     "files": { "<file name in set>": "<sha256>" },
     "difficulties": [{                      // osu!standard only
       "difficulty_name": "", "md5": "", "osu_sha256": "<sha256 of the .osu file>",
       "audio_file": "", "background_file": "",   // names, look them up in "files"; background may be ""
-      "length_ms": 0.0, "bpm": 0.0, "star_rating": 0.0 /* or null when not stored */
+      "length_ms": 0.0, "bpm": 0.0, "star_rating": 0.0 /* or null when not stored */,
+      "last_played_ms": 0                    // BeatmapInfo.LastPlayed, ms since 1970; the key is missing when never played
     }]
   }]
 }
 ```
 
-Sets marked delete-pending in lazer are left out. `length_ms` and `bpm` are the values lazer stored (length can be 0 for old imports).
+`collections`, `date_added_ms` and `last_played_ms` were added without changing `schema`: osu-library reads older files without them. Sets marked delete-pending in lazer are left out. `length_ms` and `bpm` are the values lazer stored (length can be 0 for old imports).
 
 ## skin-index shape
 

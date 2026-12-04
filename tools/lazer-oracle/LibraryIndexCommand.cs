@@ -100,6 +100,11 @@ namespace LazerOracle
                         else
                             w.WriteNull("star_rating");
 
+                        DateTimeOffset? played = map.DynamicApi.Get<DateTimeOffset?>("LastPlayed");
+
+                        if (played.HasValue)
+                            w.WriteNumber("last_played_ms", played.Value.ToUnixTimeMilliseconds());
+
                         w.WriteEndObject();
                     }));
                 }
@@ -125,6 +130,7 @@ namespace LazerOracle
                     w.WriteString("title", title);
                     w.WriteString("artist", artist);
                     w.WriteString("creator", creator);
+                    w.WriteNumber("date_added_ms", set.DynamicApi.Get<DateTimeOffset>("DateAdded").ToUnixTimeMilliseconds());
                     w.WriteStartObject("files");
 
                     // A name can appear once per set; later duplicates would make invalid JSON keys, so fail loudly.
@@ -142,6 +148,27 @@ namespace LazerOracle
                 }));
             }
 
+            // Collections: name and the md5 of each difficulty in it (library-index "md5").
+            var collections = new List<string>();
+
+            foreach (IRealmObject c in realm.DynamicApi.All("BeatmapCollection"))
+            {
+                string cname = c.DynamicApi.Get<string>("Name");
+                var md5s = c.DynamicApi.GetList<string>("BeatmapMD5Hashes");
+                collections.Add(JsonOut.Compact(w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteString("name", cname);
+                    w.WriteStartArray("md5s");
+
+                    foreach (string h in md5s)
+                        w.WriteStringValue(h);
+
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                }));
+            }
+
             var header = new List<(string, string)>
             {
                 ("schema", "1"),
@@ -149,10 +176,11 @@ namespace LazerOracle
                 ("files_root", JsonOut.Str(Path.Combine(data, "files"))),
                 ("set_count", sets.Count.ToString()),
                 ("difficulty_count", difficulties.ToString()),
+                ("collections", "[" + string.Join(",", collections) + "]"),
             };
 
             JsonOut.WriteFile(outPath, header, "sets", sets);
-            Console.WriteLine($"library-index: {sets.Count} sets, {difficulties} osu!standard difficulties -> {outPath} (skipped: {skippedPending} delete-pending sets, {skippedNoStd} sets without osu!standard)");
+            Console.WriteLine($"library-index: {sets.Count} sets, {difficulties} osu!standard difficulties -> {outPath} (skipped: {skippedPending} delete-pending sets, {skippedNoStd} sets without osu!standard), {collections.Count} collections");
         }
     }
 }

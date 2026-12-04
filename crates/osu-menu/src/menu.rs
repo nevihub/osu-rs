@@ -6,7 +6,7 @@ use crate::images::{ImageKey, Images, Want};
 use crate::overlay::{self, ModKind, OvItem, Stepper};
 use crate::ui::{Img, Ui};
 use crate::header::{parse_header, Header};
-use crate::model::{Group, GroupMode, HeaderCache, Model, SortMode};
+use crate::model::{Group, GroupMode, HeaderCache, HeaderDef, Model, SortMode};
 use crate::options::{Override, PlayOptions};
 use crate::text::Fonts;
 use osu_library::{DifficultyRef, Library, SetId};
@@ -98,13 +98,24 @@ pub struct Menu<'a> {
     /// The Beatmap Options pop-up above the button.
     pub(crate) bm_menu: bool,
     /// How far each hovered row has slid left (0..1), by `row_key`.
-    pub(crate) slide: HashMap<u32, f32>,
+    pub(crate) slide: HashMap<u32, [f32; 2]>,
     /// Draw the skin's cursor at the mouse (the app hides the system cursor when it turns this on).
     pub draw_cursor: bool,
+    /// The rows of the list as drawn: group headers and the sets of the open group (all sets when not grouped).
     pub(crate) groups: Vec<Group>,
+    /// Every filtered row, with the sets of closed groups too.
+    full: Vec<Group>,
+    pub(crate) hdrs: Vec<HeaderDef>,
+    /// Title of the open group header (one is open at a time).
+    open_hdr: Option<String>,
+    /// The header the keyboard cursor is on, when it is not on a set.
+    pub(crate) cursor_hdr: Option<u32>,
+    now_ms: i64,
     pub(crate) pool: Vec<u16>,
-    /// Position in `groups` of every set, `u32::MAX` when filtered out.
+    /// Position in `groups` of every set, `u32::MAX` when filtered out or in a closed group.
     pos_of_set: Vec<u32>,
+    /// Position in `full` of every set, `u32::MAX` when filtered out.
+    full_pos: Vec<u32>,
     pub(crate) sel: Option<(u32, u16)>,
     reported: Option<(u32, u16)>,
     pub(crate) scroll: f32,
@@ -131,6 +142,17 @@ pub struct Menu<'a> {
     rng: u64,
 }
 
+/// One row of the list, see [`Menu::list_rows`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListRow {
+    pub header: bool,
+    pub title: String,
+    /// A header whose group is open.
+    pub open: bool,
+    /// The keyboard cursor is on this header.
+    pub cursor: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dropdown {
     Group,
@@ -147,6 +169,19 @@ pub(crate) fn row_key(r: Row) -> u32 {
 
 pub(crate) fn dref(set: u32, di: u16) -> DifficultyRef {
     DifficultyRef { set: SetId(set as usize), index: di as usize }
+}
+
+/// Scroll easing: the remaining distance shrinks by exp(-8 dt) (measured from stable's video: 0.77 of the distance
+/// is left after each 1/30 s frame, over three scrolls).
+const SCROLL_RATE: f32 = 8.0;
+/// Hover slide (measured, see `draw.rs`): 77% of the slide is done within two frames, the last 23% takes about 0.6 s.
+const SLIDE_FAST_RATE: f32 = 30.0;
+const SLIDE_SLOW_RATE: f32 = 4.0;
+const SLIDE_FAST_SHARE: f32 = 0.77;
+
+/// A row's slide, 0 (rest) to 1 (fully slid), from its fast and slow parts.
+pub(crate) fn slide_value(v: [f32; 2]) -> f32 {
+    SLIDE_FAST_SHARE * v[0] + (1.0 - SLIDE_FAST_SHARE) * v[1]
 }
 
 /// How long the selection must rest before its `.osu` is read for the details panel.
@@ -172,8 +207,14 @@ impl<'a> Menu<'a> {
             slide: HashMap::new(),
             draw_cursor: false,
             groups: Vec::new(),
+            full: Vec::new(),
+            hdrs: Vec::new(),
+            open_hdr: None,
+            cursor_hdr: None,
+            now_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
             pool: Vec::new(),
             pos_of_set: vec![u32::MAX; n],
+            full_pos: vec![u32::MAX; n],
             sel: None,
             reported: None,
             scroll: 0.0,
@@ -212,6 +253,7 @@ impl<'a> Menu<'a> {
     /// Moves the cursor to `d` (a starting selection). A search that hides it is cleared. Returns false when the
     /// library has no such difficulty. Reports no action; the app reads `selection()` after.
     pub fn select(&mut self, d: DifficultyRef) -> bool {
+        self.cursor_hdr = None;
         if self.lib.difficulty(d).is_none() {
             return false;
         }
@@ -225,6 +267,7 @@ impl<'a> Menu<'a> {
         }
         self.sel = Some((s, di));
         self.reported = self.sel;
+        self.open_sel_header();
         self.reveal(true);
         self.scroll = self.target;
         true
@@ -286,6 +329,29 @@ impl<'a> Menu<'a> {
         Some([self.geo.panel_x(y, diff.is_none()) + 200.0 * self.geo.s, y])
     }
 
+    /// The list as drawn, top to bottom: a group header as `("#", title)` with `open`, a set as `("", title)`. For
+    /// tests and the proof tool.
+    pub fn list_rows(&self) -> Vec<ListRow> {
+        self.groups
+            .iter()
+            .map(|g| {
+                if g.set == u32::MAX {
+                    let h = &self.hdrs[g.hdr as usize];
+                    ListRow { header: true, title: h.title.clone(), open: self.header_open(g.hdr), cursor: self.cursor_hdr == Some(g.hdr) }
+                } else {
+                    ListRow { header: false, title: self.lib.sets()[g.set as usize].title.clone(), open: false, cursor: false }
+                }
+            })
+            .collect()
+    }
+
+    /// Sets the clock the date groups (Today, Last week, ...) measure from, in milliseconds since 1970. It starts at the
+    /// system time.
+    pub fn set_now_ms(&mut self, now_ms: i64) {
+        self.now_ms = now_ms;
+        self.refilter(false);
+    }
+
     pub fn options(&self) -> &PlayOptions {
         &self.options
     }
@@ -315,7 +381,7 @@ impl<'a> Menu<'a> {
 
     /// Sets and difficulties in the filtered list.
     pub fn result_counts(&self) -> (usize, usize) {
-        (self.groups.len(), self.pool.len())
+        (self.full.iter().filter(|g| g.set != u32::MAX).count(), self.pool.len())
     }
 
     /// Filter keys the library cannot serve, as typed in the search so far.
@@ -340,11 +406,24 @@ impl<'a> Menu<'a> {
     // ---- list state ----
 
     fn in_list(&self, s: u32, di: u16) -> bool {
-        let p = self.pos_of_set[s as usize];
+        let p = self.full_pos[s as usize];
         p != u32::MAX && {
-            let g = self.groups[p as usize];
+            let g = self.full[p as usize];
             self.pool[g.start as usize..g.start as usize + g.len as usize].contains(&di)
         }
+    }
+
+    pub(crate) fn is_header(&self, gi: usize) -> bool {
+        self.groups[gi].set == u32::MAX
+    }
+
+    /// Visible row of header `h`.
+    pub(crate) fn header_row(&self, h: u32) -> Option<usize> {
+        self.groups.iter().position(|g| g.set == u32::MAX && g.hdr == h)
+    }
+
+    pub(crate) fn header_open(&self, h: u32) -> bool {
+        self.hdrs.get(h as usize).is_some_and(|d| self.open_hdr.as_deref() == Some(d.title.as_str()))
     }
 
     pub(crate) fn sel_pos(&self) -> Option<usize> {
@@ -367,30 +446,79 @@ impl<'a> Menu<'a> {
         self.model.diff(s, di).stars.unwrap_or(0.0)
     }
 
+    /// The header title of the selected set, when the list is grouped.
+    fn sel_header_title(&self) -> Option<String> {
+        let (s, _) = self.sel?;
+        let p = self.full_pos[s as usize];
+        if p == u32::MAX {
+            return None;
+        }
+        let h = self.full[p as usize].hdr;
+        self.hdrs.get(h as usize).map(|d| d.title.clone())
+    }
+
+    /// Opens the group the selection is in (stable shows the selected map; its group is open).
+    fn open_sel_header(&mut self) {
+        if self.group != GroupMode::None
+            && let Some(t) = self.sel_header_title()
+        {
+            self.open_hdr = Some(t);
+        }
+        self.apply_visible();
+    }
+
+    /// Builds the drawn rows from the filtered ones: closed groups lose their sets.
+    fn apply_visible(&mut self) {
+        self.groups.clear();
+        if self.group == GroupMode::None {
+            self.groups.extend_from_slice(&self.full);
+        } else {
+            let open = self.open_hdr.as_ref().and_then(|t| self.hdrs.iter().position(|h| &h.title == t)).map(|i| i as u32);
+            for g in &self.full {
+                if g.set == u32::MAX || Some(g.hdr) == open {
+                    self.groups.push(*g);
+                }
+            }
+        }
+        self.pos_of_set.iter_mut().for_each(|p| *p = u32::MAX);
+        for (i, g) in self.groups.iter().enumerate() {
+            if g.set != u32::MAX {
+                self.pos_of_set[g.set as usize] = i as u32;
+            }
+        }
+    }
+
     /// Filters and sorts again. With `snap` the scroll jumps to keep the selection in view.
     fn refilter(&mut self, snap: bool) {
         self.crit = filter::parse(&self.query);
-        let mut groups = std::mem::take(&mut self.groups);
+        let mut full = std::mem::take(&mut self.full);
         let mut pool = std::mem::take(&mut self.pool);
         let mut pending = std::mem::take(&mut self.pending);
+        let mut hdrs = std::mem::take(&mut self.hdrs);
         self.model.build_groups(
             &self.crit,
             self.sort,
             self.reverse,
             dref,
             &self.headers,
-            &mut groups,
+            &mut full,
             &mut pool,
             &mut pending,
+            self.group,
+            self.now_ms,
+            &mut hdrs,
         );
-        self.groups = groups;
+        self.full = full;
         self.pool = pool;
         self.pending = pending;
+        self.hdrs = hdrs;
         self.pending_done = 0;
         self.since_refilter = 0.0;
-        self.pos_of_set.iter_mut().for_each(|p| *p = u32::MAX);
-        for (i, g) in self.groups.iter().enumerate() {
-            self.pos_of_set[g.set as usize] = i as u32;
+        self.full_pos.iter_mut().for_each(|p| *p = u32::MAX);
+        for (i, g) in self.full.iter().enumerate() {
+            if g.set != u32::MAX {
+                self.full_pos[g.set as usize] = i as u32;
+            }
         }
         let old = self.sel;
         // Keep the selection when it is still listed; else the nearest star rating in the first set.
@@ -400,13 +528,26 @@ impl<'a> Menu<'a> {
             (None, old) => {
                 let want = old.map(|(s, d)| self.stars_of(s, d)).unwrap_or(0.0);
                 let in_same_set = old.and_then(|(s, _)| {
-                    let p = self.pos_of_set[s as usize];
+                    let p = self.full_pos[s as usize];
                     (p != u32::MAX).then_some(p as usize)
                 });
-                let g = in_same_set.or(if self.groups.is_empty() { None } else { Some(0) });
-                g.map(|g| self.nearest(g, want))
+                let first_set = self.full.iter().position(|g| g.set != u32::MAX);
+                in_same_set.or(first_set).map(|g| self.nearest(self.full[g], want))
             }
         };
+        if self.group == GroupMode::None {
+            self.open_hdr = None;
+            self.cursor_hdr = None;
+        } else {
+            if self.cursor_hdr.is_some_and(|h| h as usize >= self.hdrs.len()) {
+                self.cursor_hdr = None;
+            }
+            let open_exists = self.open_hdr.as_ref().is_some_and(|t| self.hdrs.iter().any(|h| &h.title == t));
+            if keep.is_none() || !open_exists {
+                self.open_hdr = self.sel_header_title().or(if open_exists { self.open_hdr.clone() } else { None });
+            }
+        }
+        self.apply_visible();
         if snap {
             self.reveal(true);
             self.scroll = self.target;
@@ -415,16 +556,15 @@ impl<'a> Menu<'a> {
         }
     }
 
-    /// The difficulty of list position `g` whose stars are closest to `want`.
-    fn nearest(&self, g: usize, want: f64) -> (u32, u16) {
-        let set = self.groups[g].set;
-        let best = self
-            .group_diffs(g)
+    /// The difficulty of row `grp` whose stars are closest to `want`.
+    fn nearest(&self, grp: Group, want: f64) -> (u32, u16) {
+        let diffs = &self.pool[grp.start as usize..grp.start as usize + grp.len as usize];
+        let best = diffs
             .iter()
             .copied()
-            .min_by(|a, b| (self.stars_of(set, *a) - want).abs().total_cmp(&(self.stars_of(set, *b) - want).abs()))
+            .min_by(|a, b| (self.stars_of(grp.set, *a) - want).abs().total_cmp(&(self.stars_of(grp.set, *b) - want).abs()))
             .unwrap_or(0);
-        (set, best)
+        (grp.set, best)
     }
 
     fn clamp_scroll(&mut self) {
@@ -433,10 +573,18 @@ impl<'a> Menu<'a> {
         self.scroll = self.scroll.clamp(0.0, max);
     }
 
-    /// Chooses the scroll target that puts the selected row (the chosen difficulty, or the set) on the focus line, as
-    /// stable does. `_centre` is kept from the earlier layout, where a new set was placed higher than a new difficulty.
+    /// Chooses the scroll target that puts the selected row (the header the cursor is on, else the chosen difficulty,
+    /// else the set) on the focus line, as stable does. `_centre` is kept from the earlier layout, where a new set was
+    /// placed higher than a new difficulty.
     fn reveal(&mut self, _centre: bool) {
         let lay = self.lay();
+        if let Some(h) = self.cursor_hdr
+            && let Some(gi) = self.header_row(h)
+        {
+            let c = lay.row_y(Row::Set(gi)) + lay.row_h(Row::Set(gi)) / 2.0;
+            self.target = c.clamp(0.0, lay.max_scroll());
+            return;
+        }
         let Some(p) = lay.sp else {
             self.clamp_scroll();
             return;
@@ -455,6 +603,7 @@ impl<'a> Menu<'a> {
     /// Changes the selection and keeps the rows on screen where they were: the rows below the old and new open sets
     /// move when one closes and another opens.
     fn set_selection(&mut self, new: Option<(u32, u16)>, centre: bool) {
+        self.cursor_hdr = None;
         let before = self.lay();
         let anchor = before.row_at((self.scroll - before.geo.gap).max(0.0) + 0.5).map(|r| match r {
             Row::Set(g) | Row::Diff(g, _) => g,
@@ -475,23 +624,60 @@ impl<'a> Menu<'a> {
         if g >= self.groups.len() {
             return;
         }
+        if self.is_header(g) {
+            self.toggle_header(self.groups[g].hdr);
+            return;
+        }
         let want = self.sel.map(|(s, d)| self.stars_of(s, d)).unwrap_or(0.0);
-        let sel = self.nearest(g, want);
+        let sel = self.nearest(self.groups[g], want);
         self.set_selection(Some(sel), centre);
+    }
+
+    /// Opens or closes a group header (stable: one group is open at a time) and puts the cursor on it. The header
+    /// stays where it is on screen while the rows around it move.
+    fn toggle_header(&mut self, h: u32) {
+        let Some(title) = self.hdrs.get(h as usize).map(|d| d.title.clone()) else { return };
+        let anchor = self.header_row(h).map(|gi| (gi, self.lay().set_y(gi)));
+        self.open_hdr = if self.open_hdr.as_deref() == Some(title.as_str()) { None } else { Some(title) };
+        self.cursor_hdr = Some(h);
+        self.apply_visible();
+        if let (Some((_, y0)), Some(gi)) = (anchor, self.header_row(h)) {
+            let shift = self.lay().set_y(gi) - y0;
+            self.scroll += shift;
+            self.target += shift;
+        }
+        self.clamp_scroll();
+        self.reveal(false);
     }
 
     fn move_sets(&mut self, delta: isize) {
         if self.groups.is_empty() {
             return;
         }
-        let cur = self.sel_pos().unwrap_or(0) as isize;
+        let cur = match self.cursor_hdr.and_then(|h| self.header_row(h)) {
+            Some(r) => r as isize,
+            None => self.sel_pos().unwrap_or(0) as isize,
+        };
         let g = (cur + delta).clamp(0, self.groups.len() as isize - 1) as usize;
-        if Some(g) != self.sel_pos() {
+        if g as isize == cur && (self.cursor_hdr.is_some() || self.sel_pos().is_some()) {
+            return;
+        }
+        if self.is_header(g) {
+            self.cursor_hdr = Some(self.groups[g].hdr);
+            self.reveal(true);
+        } else {
             self.select_group(g, true);
         }
     }
 
     fn move_diff(&mut self, delta: isize) {
+        if let Some(h) = self.cursor_hdr {
+            // On a header Right opens the group and Left closes it.
+            if (delta > 0) != self.header_open(h) {
+                self.toggle_header(h);
+            }
+            return;
+        }
         let (Some(p), Some((s, d))) = (self.sel_pos(), self.sel) else { return };
         let diffs = self.group_diffs(p);
         let k = diffs.iter().position(|x| *x == d).unwrap_or(0) as isize;
@@ -560,7 +746,10 @@ impl<'a> Menu<'a> {
             Key::End => self.move_sets(self.groups.len() as isize),
             Key::Left => self.move_diff(-1),
             Key::Right => self.move_diff(1),
-            Key::Enter => self.play(out),
+            Key::Enter => match self.cursor_hdr {
+                Some(h) => self.toggle_header(h),
+                None => self.play(out),
+            },
             Key::Escape if self.overlay => self.overlay = false,
             Key::Escape => {
                 if self.query.is_empty() {
@@ -630,6 +819,9 @@ impl<'a> Menu<'a> {
     }
 
     fn play(&mut self, out: &mut Vec<Action>) {
+        if self.sel_pos().is_none() {
+            return;
+        }
         if let Some(d) = self.selection() {
             out.push(Action::Play(PlayRequest { difficulty: d, options: self.options }));
         }
@@ -702,7 +894,7 @@ impl<'a> Menu<'a> {
             return;
         }
         // The group tabs.
-        for (i, mode) in GroupMode::ALL.iter().enumerate() {
+        for (i, mode) in GroupMode::TABS.iter().enumerate() {
             if g.tab(i).contains(x, y) {
                 self.set_group(*mode);
                 return;
@@ -739,7 +931,7 @@ impl<'a> Menu<'a> {
         }
         match row {
             Row::Set(gi) => {
-                if Some(gi) != lay.sp {
+                if self.is_header(gi) || Some(gi) != lay.sp {
                     self.select_group(gi, false);
                 }
             }
@@ -791,12 +983,11 @@ impl<'a> Menu<'a> {
         self.group
     }
 
-    /// Chooses a group tab. Groups without data here (Collections, Recently Played) do nothing.
+    /// Chooses a group. All headers start closed except the one holding the selection, as in stable.
     pub fn set_group(&mut self, g: GroupMode) {
-        if !g.available() {
-            return;
-        }
         self.group = g;
+        self.open_hdr = None;
+        self.cursor_hdr = None;
         if let Some(sort) = g.order() {
             self.sort = sort;
             self.reverse = false;
@@ -811,15 +1002,23 @@ impl<'a> Menu<'a> {
 
     /// A random set of the list (stable's Random button), with the difficulty nearest to the star rating chosen now.
     fn random(&mut self) {
-        if self.groups.is_empty() {
+        let n_sets = self.full.iter().filter(|g| g.set != u32::MAX).count();
+        if n_sets == 0 {
             return;
         }
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64);
-        let g = ((self.rng ^ t.wrapping_mul(0x9E37_79B9)) % self.groups.len() as u64) as usize;
-        self.select_group(g, true);
+        let k = ((self.rng ^ t.wrapping_mul(0x9E37_79B9)) % n_sets as u64) as usize;
+        let Some(grp) = self.full.iter().filter(|g| g.set != u32::MAX).nth(k).copied() else { return };
+        if self.group != GroupMode::None {
+            self.open_hdr = self.hdrs.get(grp.hdr as usize).map(|h| h.title.clone());
+            self.apply_visible();
+        }
+        if let Some(g) = Some(self.pos_of_set[grp.set as usize]).filter(|p| *p != u32::MAX) {
+            self.select_group(g as usize, true);
+        }
     }
 
     // ---- time ----
@@ -836,7 +1035,7 @@ impl<'a> Menu<'a> {
             self.overlay_t = to;
         }
         self.update_slides(dt);
-        let k = 1.0 - (-dt * 16.0).exp();
+        let k = 1.0 - (-dt * SCROLL_RATE).exp();
         self.scroll += (self.target - self.scroll) * k;
         if (self.target - self.scroll).abs() < 0.3 {
             self.scroll = self.target;
@@ -858,14 +1057,15 @@ impl<'a> Menu<'a> {
         let lay = self.lay();
         let hover = if self.overlay || self.dropdown.is_some() { None } else { self.mouse.and_then(|[x, y]| self.row_at_point(&lay, x, y)) };
         if let Some(r) = hover {
-            self.slide.entry(row_key(r)).or_insert(0.0);
+            self.slide.entry(row_key(r)).or_insert([0.0; 2]);
         }
         let hk = hover.map(row_key);
-        let k = 1.0 - (-dt * 14.0).exp();
+        let (kf, ks) = (1.0 - (-dt * SLIDE_FAST_RATE).exp(), 1.0 - (-dt * SLIDE_SLOW_RATE).exp());
         self.slide.retain(|key, v| {
             let to = if Some(*key) == hk { 1.0 } else { 0.0 };
-            *v += (to - *v) * k;
-            *v > 0.004 || to > 0.0
+            v[0] += (to - v[0]) * kf;
+            v[1] += (to - v[1]) * ks;
+            slide_value(*v) > 0.004 || to > 0.0
         });
     }
 

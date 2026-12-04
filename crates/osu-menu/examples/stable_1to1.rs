@@ -4,7 +4,7 @@
 //! `cargo run -p osu-menu --release --example stable_1to1 -- <out folder>` writes the PNGs.
 
 use osu_library::{DifficultyRef, Library, SetId};
-use osu_menu::{Event, Menu};
+use osu_menu::{Event, GroupMode, Key, Menu};
 use osu_render::{RenderConfig, Renderer, Scene};
 use std::path::{Path, PathBuf};
 
@@ -126,6 +126,23 @@ fn main() {
     let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([720.0, 1000.0]));
     save(&mut r, &s, &dirs, "07-beatmap-options.png");
     menu.handle(Event::Click { x: 1900.0, y: 600.0 });
+
+    // Group headers (the look is a guess: stable has no screenshot here).
+    assert!(menu.select(wave));
+    menu.set_group(GroupMode::Artist);
+    let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([1300.0, 240.0]));
+    save(&mut r, &s, &dirs, "08-group-artist.png");
+    menu.handle(Event::Key(Key::Up));
+    menu.handle(Event::Key(Key::Up));
+    let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([10.0, 10.0]));
+    save(&mut r, &s, &dirs, "09-group-cursor-on-header.png");
+    menu.handle(Event::Key(Key::Enter));
+    let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([10.0, 10.0]));
+    save(&mut r, &s, &dirs, "10-group-header-toggled.png");
+    menu.set_group(GroupMode::Difficulty);
+    let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([10.0, 10.0]));
+    save(&mut r, &s, &dirs, "11-group-difficulty.png");
+    menu.set_group(GroupMode::None);
 
     menu.set_overlay(true);
     let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([1300.0, 240.0]));

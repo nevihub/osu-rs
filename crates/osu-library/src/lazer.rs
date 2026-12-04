@@ -1,6 +1,6 @@
 //! Reads `reference/library/index.json` (shape: tools/lazer-oracle/README.md).
 
-use crate::{BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
+use crate::{BeatmapSet, Collection, Difficulty, LibraryError, SetFiles, Source};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,16 @@ use std::path::{Path, PathBuf};
 struct Index {
     schema: u32,
     files_root: PathBuf,
+    #[serde(default)]
+    collections: Vec<RawCollection>,
     sets: Vec<RawSet>,
+}
+
+#[derive(Deserialize)]
+struct RawCollection {
+    name: String,
+    #[serde(default)]
+    md5s: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -18,6 +27,8 @@ struct RawSet {
     title: String,
     artist: String,
     creator: String,
+    #[serde(default)]
+    date_added_ms: Option<i64>,
     files: HashMap<String, String>,
     difficulties: Vec<RawDiff>,
 }
@@ -32,9 +43,11 @@ struct RawDiff {
     length_ms: f64,
     bpm: f64,
     star_rating: Option<f64>,
+    #[serde(default)]
+    last_played_ms: Option<i64>,
 }
 
-pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>), LibraryError> {
+pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>, Vec<Collection>), LibraryError> {
     let bytes = std::fs::read(path).map_err(|e| LibraryError::io(path, e))?;
     let index: Index = serde_json::from_slice(&bytes)
         .map_err(|e| LibraryError::Json { path: path.to_path_buf(), source: e })?;
@@ -49,6 +62,7 @@ pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>), Libr
             artist: s.artist,
             creator: s.creator,
             online_id: s.online_id,
+            date_added_ms: s.date_added_ms,
             source: Source::Lazer,
             difficulties: s
                 .difficulties
@@ -61,13 +75,15 @@ pub(crate) fn load_index(path: &Path) -> Result<(PathBuf, Vec<BeatmapSet>), Libr
                     bpm: d.bpm,
                     star_rating: d.star_rating,
                     md5: Some(d.md5),
+                    last_played_ms: d.last_played_ms,
                     osu_ref: d.osu_sha256,
                 })
                 .collect(),
             files: SetFiles::Lazer(s.files),
         })
         .collect();
-    Ok((index.files_root, sets))
+    let collections = index.collections.into_iter().map(|c| Collection { name: c.name, md5s: c.md5s }).collect();
+    Ok((index.files_root, sets, collections))
 }
 
 /// Lazer stores a file with sha256 `h` at `<root>/<h[0]>/<h[0..2]>/<h>`.

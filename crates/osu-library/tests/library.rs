@@ -159,3 +159,40 @@ fn real_index() {
         assert!(!audio.is_empty());
     }
 }
+
+#[test]
+fn collections_dates_and_old_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let diff = |name: &str, md5: &str, played: serde_json::Value| {
+        let mut d = serde_json::json!({"difficulty_name":name,"md5":md5,"osu_sha256":fake_hash(1),"audio_file":"a.mp3","background_file":"","length_ms":1.0,"bpm":120,"star_rating":1.0});
+        if !played.is_null() {
+            d["last_played_ms"] = played;
+        }
+        d
+    };
+    let index = serde_json::json!({
+        "schema": 1, "files_root": tmp.path(),
+        "collections": [{"name":"Favs","md5s":["m1","m9"]},{"name":"Empty","md5s":[]}],
+        "sets": [{
+            "online_id": null, "title": "T", "artist": "A", "creator": "C", "date_added_ms": 1700000000123i64,
+            "files": {}, "difficulties": [diff("x","m1",serde_json::json!(1710000000000i64)), diff("y","m2",serde_json::Value::Null)]
+        }]
+    });
+    let p = tmp.path().join("index.json");
+    std::fs::write(&p, index.to_string()).unwrap();
+    let lib = Library::open(Some(&p), &tmp.path().join("songs")).unwrap();
+    assert_eq!(lib.collections().len(), 2);
+    assert_eq!(lib.collections()[0].name, "Favs");
+    assert_eq!(lib.collections()[0].md5s, ["m1", "m9"]);
+    let s = &lib.sets()[0];
+    assert_eq!(s.date_added_ms, Some(1_700_000_000_123));
+    assert_eq!(s.difficulties[0].last_played_ms, Some(1_710_000_000_000));
+    assert_eq!(s.difficulties[1].last_played_ms, None);
+
+    // An index written before these fields existed still loads.
+    let old = serde_json::json!({"schema":1,"files_root":tmp.path(),"sets":[{"online_id":1,"title":"T","artist":"A","creator":"C","files":{},"difficulties":[diff("x","m1",serde_json::Value::Null)]}]});
+    std::fs::write(&p, old.to_string()).unwrap();
+    let lib = Library::open(Some(&p), &tmp.path().join("songs")).unwrap();
+    assert!(lib.collections().is_empty());
+    assert_eq!(lib.sets()[0].date_added_ms, None);
+}

@@ -144,6 +144,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
         artist: String::new(),
         creator: String::new(),
         online_id: None,
+        date_added_ms: None,
         source: Source::Imported,
         difficulties: Vec::new(),
         files: SetFiles::Dir { dir: dir.to_path_buf(), names: Vec::new() },
@@ -169,6 +170,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             bpm: h.bpm,
             star_rating: None,
             md5: None,
+            last_played_ms: None,
             osu_ref: n.clone(),
         });
     }

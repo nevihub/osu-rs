@@ -51,6 +51,8 @@ pub struct Difficulty {
     pub star_rating: Option<f64>,
     /// Known for lazer sets only.
     pub md5: Option<String>,
+    /// Lazer's `BeatmapInfo.LastPlayed` as milliseconds since 1970; `None` when never played or unknown.
+    pub last_played_ms: Option<i64>,
     /// Lazer: sha256 of the .osu file. Imported: the .osu file name inside the set folder.
     pub(crate) osu_ref: String,
 }
@@ -61,6 +63,8 @@ pub struct BeatmapSet {
     pub artist: String,
     pub creator: String,
     pub online_id: Option<u64>,
+    /// Lazer's `BeatmapSetInfo.DateAdded` as milliseconds since 1970; `None` for imported sets and older indexes.
+    pub date_added_ms: Option<i64>,
     pub source: Source,
     pub difficulties: Vec<Difficulty>,
     pub(crate) files: SetFiles,
@@ -74,11 +78,19 @@ pub(crate) enum SetFiles {
     Dir { dir: PathBuf, names: Vec<String> },
 }
 
+/// A lazer collection: a name and the md5 of each difficulty in it (`Difficulty::md5`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collection {
+    pub name: String,
+    pub md5s: Vec<String>,
+}
+
 /// Both sources merged.
 pub struct Library {
     lazer_root: Option<PathBuf>,
     songs_dir: PathBuf,
     sets: Vec<BeatmapSet>,
+    collections: Vec<Collection>,
     /// Lowercased "title artist creator difficulty" text per difficulty, for `search`.
     haystacks: Vec<(DifficultyRef, String)>,
 }
@@ -93,16 +105,19 @@ impl Library {
     pub fn open(lazer_index: Option<&Path>, songs_dir: &Path) -> Result<Self, LibraryError> {
         let mut sets = Vec::new();
         let mut lazer_root = None;
+        let mut collections = Vec::new();
         if let Some(index) = lazer_index {
-            let (root, lazer_sets) = lazer::load_index(index)?;
+            let (root, lazer_sets, colls) = lazer::load_index(index)?;
             lazer_root = Some(root);
             sets = lazer_sets;
+            collections = colls;
         }
         sets.extend(import::scan_songs_dir(songs_dir)?);
         let mut lib = Library {
             lazer_root,
             songs_dir: songs_dir.to_path_buf(),
             sets,
+            collections,
             haystacks: Vec::new(),
         };
         lib.rebuild_search();
@@ -145,6 +160,11 @@ impl Library {
         };
         self.rebuild_search();
         Ok(SetId(id))
+    }
+
+    /// The collections of the lazer index (empty when there are none or the index is older).
+    pub fn collections(&self) -> &[Collection] {
+        &self.collections
     }
 
     pub fn sets(&self) -> &[BeatmapSet] {

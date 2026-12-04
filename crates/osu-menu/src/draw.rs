@@ -13,8 +13,9 @@
 //! | info block | Light 25 title, Regular 17, Bold 16, Regular 16, Regular 11 | same |
 
 use crate::geo::{Geo, Lay, Rect, Row};
+use crate::colour::star_colour;
 use crate::look;
-use crate::menu::{row_key, BmItem, Dropdown, Menu, BM_ITEMS};
+use crate::menu::{row_key, slide_value, BmItem, Dropdown, Menu, BM_ITEMS};
 use crate::model::{GroupMode, SortMode};
 use crate::options::Override;
 use crate::overlay::{self, ModKind, OvItem, Stepper};
@@ -63,8 +64,13 @@ fn sort_label(m: SortMode) -> &'static str {
         SortMode::Length => "By Length",
         SortMode::Bpm => "By BPM",
         SortMode::SetId => "Newest",
+        SortMode::LastPlayed => "Last Played",
     }
 }
+
+/// How far a hovered panel slides left at 1080p (measured from stable's video: 296 px to 192 px from the crop's left
+/// edge, 104 px).
+const HOVER_SLIDE: f32 = 104.0;
 
 /// A row to draw, with what it needs from the library and the picture slots.
 struct RowDraw {
@@ -77,6 +83,16 @@ struct RowDraw {
     artist: String,
     creator: String,
     diff: String,
+    stars: Option<f64>,
+    header: Option<HeaderDraw>,
+}
+
+/// What a group header row shows.
+struct HeaderDraw {
+    sets: u32,
+    open: bool,
+    focused: bool,
+    /// Star rating that tints a By Difficulty header.
     stars: Option<f64>,
 }
 
@@ -128,11 +144,28 @@ impl Menu<'_> {
                 Row::Set(gi) | Row::Diff(gi, _) => gi,
             };
             let grp = self.groups[gi];
+            if grp.set == u32::MAX {
+                let h = &self.hdrs[grp.hdr as usize];
+                rows.push(RowDraw {
+                    row,
+                    y,
+                    slide: self.slide.get(&row_key(row)).copied().map_or(0.0, slide_value),
+                    selected: false,
+                    thumb: None,
+                    title: h.title.clone(),
+                    artist: String::new(),
+                    creator: String::new(),
+                    diff: String::new(),
+                    stars: None,
+                    header: Some(HeaderDraw { sets: h.sets, open: self.header_open(grp.hdr), focused: self.cursor_hdr == Some(grp.hdr), stars: h.stars }),
+                });
+                continue;
+            }
             let set = &self.lib.sets()[grp.set as usize];
             let mut rd = RowDraw {
                 row,
                 y,
-                slide: self.slide.get(&row_key(row)).copied().unwrap_or(0.0),
+                slide: self.slide.get(&row_key(row)).copied().map_or(0.0, slide_value),
                 selected: false,
                 thumb: None,
                 title: set.title.clone(),
@@ -140,6 +173,7 @@ impl Menu<'_> {
                 creator: set.creator.clone(),
                 diff: String::new(),
                 stars: None,
+                header: None,
             };
             let first_file = match row {
                 Row::Set(_) => set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or(""),
@@ -226,10 +260,35 @@ impl Menu<'_> {
     }
 }
 
+/// A group header: the panel in the group's colour, its name and size, and a chevron. The look is a guess (there is no
+/// screenshot of stable's groups): a slate panel, brighter when open or under the keyboard cursor, star-coloured for
+/// By Difficulty.
+fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw, h: &HeaderDraw) {
+    let s = g.s;
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, true) - HOVER_SLIDE * s * rd.slide;
+    let base = h.stars.map_or(rgb8(74, 92, 130), |st| mix(star_colour(st), rgb8(40, 40, 60), 0.35));
+    let tint = if h.focused { mix(base, WHITE, 0.30) } else if h.open { mix(base, WHITE, 0.15) } else { base };
+    let inset = PANEL_INSET * PANEL_SCALE * g.k;
+    if p.pic("menu-button-background", x - inset, rd.y - inset, PANEL_SCALE, tint).is_none() {
+        p.rect(x, rd.y, g.w - x + 40.0 * s, g.panel_h, tint);
+    }
+    let tx = x + 70.0 * s;
+    let max_w = (g.w - tx - 30.0 * s).max(10.0);
+    p.st(tx, rd.y + 52.0 * s, 26, WHITE, Align::Left, Weight::Light, &rd.title, max_w);
+    let n = format!("{} {}", h.sets, if h.sets == 1 { "set" } else { "sets" });
+    p.st(tx, rd.y + 82.0 * s, 16, [1.0, 1.0, 1.0, 0.75], Align::Left, Weight::Regular, &n, max_w);
+    let angle = if h.open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+    p.scene.chevron([x + 34.0 * s, rd.y + g.panel_h / 2.0 - 2.0 * s], angle, 18.0 * s, 5.0 * s, WHITE, Blend::Alpha);
+}
+
 fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw) {
+    if let Some(h) = &rd.header {
+        draw_header(p, g, rd, h);
+        return;
+    }
     let s = g.s;
     let set = matches!(rd.row, Row::Set(_));
-    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - 97.0 * s * rd.slide;
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - HOVER_SLIDE * s * rd.slide;
     let (y, h) = (rd.y, g.panel_h);
     let (tint, a) = if set {
         (SET_TINT, 1.0)
@@ -403,7 +462,7 @@ fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options
     let hov = |r: Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
     // Tabs: each is drawn over the one before it; the chosen one last, in white.
     for pass in 0..2 {
-        for (i, m) in GroupMode::ALL.iter().enumerate() {
+        for (i, m) in GroupMode::TABS.iter().enumerate() {
             let on = *m == group;
             if (pass == 1) != on {
                 continue;
@@ -631,8 +690,8 @@ fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base:
             }
         };
         let col = if set { rgb8(255, 170, 50) } else { [1.0, 1.0, 1.0, 0.7] };
-        p.st(r.x, r.y + 22.0 * s, 17, alpha(GROUP_BLUE, t), Align::Left, Weight::Regular, &label, r.w);
-        p.st(r.x + r.w, r.y + 22.0 * s, 17, alpha(col, t), Align::Right, Weight::Regular, &value, r.w);
+        p.st(r.x, r.y + 25.0 * s, 15, alpha(GROUP_BLUE, t), Align::Left, Weight::Regular, &label, r.w);
+        p.st(r.x + r.w, r.y + 25.0 * s, 15, alpha(col, t), Align::Right, Weight::Regular, &value, r.w);
         // The slider: a thin bar with a round handle.
         let (bx, by) = (r.x, r.y + 56.0 * s);
         p.rect(bx, by - 2.0 * s, r.w, 4.0 * s, alpha([1.0, 1.0, 1.0, 0.35], t));
