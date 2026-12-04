@@ -9,7 +9,9 @@ use crate::hud::{HudData, HudInfo};
 use crate::input::HudStats;
 use crate::skin::Judgement;
 use osu_render::{Blend, Color, Scene, SpriteFont};
+use crate::textbuf::TextBuf;
 use std::cell::Cell;
+use std::fmt::Write;
 
 /// lazer: LegacyHealthDisplay's pieces.
 #[derive(Clone, Debug)]
@@ -98,22 +100,23 @@ impl Legacy {
         let Some(font) = &self.hud.score else { return 0.0 };
         // lazer: LegacyScoreCounter rolls the number over 1000 ms (Easing.Out) and ScoreCounter pads it to 6 digits.
         let shown = self.hud.anim.score.shown(t, score as i64, 1000.0);
-        let mut s = String::with_capacity(12);
+        let mut s = TextBuf::<24>::new();
         crate::hud_anim::format_score(shown, 6, &mut s);
         let k = 0.96;
-        scene.sprite_text(font, [w - 10.0, 0.0], [1.0, 0.0], k, WHITE, Blend::Alpha, &s);
-        font.measure(&s)[1] * k
+        scene.sprite_text(font, [w - 10.0, 0.0], [1.0, 0.0], k, WHITE, Blend::Alpha, s.as_str());
+        font.measure(s.as_str())[1] * k
     }
 
     /// lazer: LegacyAccuracyCounter: scale 0.6 * 0.96, top right with margins 17 and 9, below the score counter.
     /// Returns `(right edge x, top y, width, height)` of the text.
     fn accuracy_counter(&self, scene: &mut Scene, w: f32, score_bottom: f32, acc: f64) -> [f32; 4] {
         let Some(font) = &self.hud.score else { return [w - 17.0, score_bottom + 9.0, 0.0, 0.0] };
-        let s = format!("{:.2}%", (acc * 100.0).clamp(0.0, 100.0));
+        let mut s = TextBuf::<24>::new();
+        let _ = write!(s, "{:.2}%", (acc * 100.0).clamp(0.0, 100.0));
         let k = 0.6 * 0.96;
         let (right, top) = (w - 17.0, score_bottom + 9.0);
-        scene.sprite_text(font, [right, top], [1.0, 0.0], k, WHITE, Blend::Alpha, &s);
-        let m = font.measure(&s);
+        scene.sprite_text(font, [right, top], [1.0, 0.0], k, WHITE, Blend::Alpha, s.as_str());
+        let m = font.measure(s.as_str());
         [right, top, m[0] * k, m[1] * k]
     }
 
@@ -154,8 +157,10 @@ impl Legacy {
         if shown == 0 {
             return;
         }
-        let text = format!("{shown}x");
-        let m = font.measure(&text);
+        let mut text = TextBuf::<16>::new();
+        let _ = write!(text, "{shown}x");
+        let text = text.as_str();
+        let m = font.measure(text);
         let (k0, left, bottom) = (1.28f32, 10.0f32, h - 10.0);
         // The small bounce of the number (In then Out, 50 ms each) after the change.
         let bounce = if incremented && (160.0..260.0).contains(&e) {
@@ -169,17 +174,19 @@ impl Legacy {
         let pivot = [0.0, -m[1] + (0.625 * m[1] + 9.0)];
         let sc = |p: [f32; 2], s: f32| [pivot[0] + (p[0] - pivot[0]) * s, pivot[1] + (p[1] - pivot[1]) * s];
         let win = |p: [f32; 2]| [left + p[0] * k0, bottom + p[1] * k0];
-        scene.sprite_text(font, win(sc(local_centre, bounce)), [0.5, 0.5], k0 * bounce, WHITE, Blend::Alpha, &text);
+        scene.sprite_text(font, win(sc(local_centre, bounce)), [0.5, 0.5], k0 * bounce, WHITE, Blend::Alpha, text);
         if incremented && e < 300.0 {
             let p = (e / 300.0) as f32;
             let s = 1.56 + (1.0 - 1.56) * p;
             let alpha = 0.6 * (1.0 - p);
-            let text = format!("{combo}x");
-            let m2 = font.measure(&text);
+            let mut text2 = TextBuf::<16>::new();
+            let _ = write!(text2, "{combo}x");
+            let text = text2.as_str();
+            let m2 = font.measure(text);
             let pivot2 = [3.0, -m2[1] + (0.625 * m2[1] + 9.0)];
             let c0 = [m2[0] / 2.0, -m2[1] / 2.0];
             let c = [pivot2[0] + (c0[0] - pivot2[0]) * s, pivot2[1] + (c0[1] - pivot2[1]) * s];
-            scene.sprite_text(font, win(c), [0.5, 0.5], k0 * s, [1.0, 1.0, 1.0, alpha], Blend::Additive, &text);
+            scene.sprite_text(font, win(c), [0.5, 0.5], k0 * s, [1.0, 1.0, 1.0, alpha], Blend::Additive, text);
         }
     }
 

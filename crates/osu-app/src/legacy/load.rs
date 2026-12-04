@@ -6,8 +6,9 @@ use osu_render::{Color, Renderer, SpriteFont};
 use osu_skin::elements::{self, CircleKind, Judgement, JudgementKind};
 use osu_skin::{Colour, Font, Skin, SkinIndex, SkinOptions, SkinStack, Tex};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 /// Which skin the window draws with.
 pub enum Selection {
@@ -125,7 +126,26 @@ fn err(e: osu_skin::SkinError) -> String {
 pub struct Picked {
     pub user: Skin,
     pub fallback: Option<Skin>,
-    pub index: SkinIndex,
+    pub index: Arc<SkinIndex>,
+}
+
+/// `skins.json` is about 9 MB: it is parsed once per process and again only when the file changes (path and
+/// modification time are the key).
+fn cached_index(path: &Path) -> Result<Arc<SkinIndex>, String> {
+    type Slot = (PathBuf, Option<SystemTime>, Arc<SkinIndex>);
+    static CACHE: Mutex<Option<Slot>> = Mutex::new(None);
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, m, index)) = slot.as_ref()
+        && p == path
+        && *m == modified
+        && modified.is_some()
+    {
+        return Ok(Arc::clone(index));
+    }
+    let index = Arc::new(SkinIndex::load(path).map_err(err)?);
+    *slot = Some((path.to_path_buf(), modified, Arc::clone(&index)));
+    Ok(index)
 }
 
 /// Chooses and opens the skin. `choice` is `--skin`: `None` is the selected skin of lazer, `argon` the Argon look,
@@ -143,7 +163,7 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
             };
         }
     };
-    let index = SkinIndex::load(&path).map_err(err)?;
+    let index = cached_index(&path)?;
     let entry = match choice {
         Some(c) => {
             let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();

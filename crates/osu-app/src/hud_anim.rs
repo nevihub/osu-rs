@@ -69,8 +69,7 @@ impl Roll {
 
 /// The score as the counters write it: at least `digits` digits with leading zeros (lazer: `ScoreCounter.FormatCount`
 /// with `RequiredDisplayDigits`; 6 for the standardised score).
-pub fn format_score(score: i64, digits: usize, out: &mut String) {
-    use std::fmt::Write;
+pub fn format_score(score: i64, digits: usize, out: &mut impl crate::textbuf::Sink) {
     out.clear();
     let _ = write!(out, "{:0>width$}", score.max(0), width = digits);
 }

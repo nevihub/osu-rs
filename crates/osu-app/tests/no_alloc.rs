@@ -29,6 +29,7 @@ thread_local! {
 fn note() {
     if ARMED.try_with(Cell::get).unwrap_or(false) {
         HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
+        trace_here();
     }
 }
 
@@ -166,4 +167,210 @@ fn judging_and_starting_sounds_never_allocate() {
     assert!(st.total_shots() > 200 && st.loops_started > 5, "the replay made too few sounds to prove anything");
     assert_eq!(st.dropped, 0);
     assert_eq!(heap, 0, "the frame path touched the heap");
+}
+
+/// What the window owner does on every `CursorMoved` and `RedrawRequested` before the screens see the event: the
+/// pointer and options-panel check, the settings check and the frame record of the stats overlay. None of it may
+/// copy the settings or touch the heap while nothing changed.
+#[test]
+fn window_events_do_not_allocate_while_settings_are_unchanged() {
+    use osu_app::{hub, settings};
+    use std::time::Instant;
+    // The settings go to a throw-away file, never to the player's own.
+    let dir = tempfile::tempdir().unwrap();
+    // SAFETY: set before the settings are first read; no other test in this file reads the environment.
+    unsafe { std::env::set_var("OSU_RS_SETTINGS", dir.path().join("settings.json")) };
+    let _ = settings::current();
+    // What every event cost before: a full copy of the settings.
+    let (_, copy_calls) = count(|| std::hint::black_box(settings::current()));
+    println!("for comparison, settings::current() (the old per-event copy): {copy_calls} heap calls");
+    assert!(copy_calls > 0);
+    let mut watcher = settings::Watcher::new();
+    hub::with(|h| h.pointer = [0.0, 0.0]);
+    // Warm up (first use of the thread-local hub, the overlay's ring).
+    let mut t = Instant::now();
+    for _ in 0..10 {
+        hub::with(|h| h.overlay.record(t, Instant::now()));
+        t = Instant::now();
+    }
+    let (changed, calls) = count(|| {
+        let mut changed = 0;
+        for i in 0..10_000 {
+            // CursorMoved
+            let open = hub::with(|h| {
+                h.pointer = [i as f32, 3.0];
+                h.options.pointer_moved(h.pointer);
+                h.options.is_open()
+            });
+            std::hint::black_box(open);
+            changed += usize::from(watcher.poll().is_some());
+            // RedrawRequested
+            let now = Instant::now();
+            hub::with(|h| h.overlay.record(now, now));
+            changed += usize::from(watcher.poll().is_some());
+        }
+        changed
+    });
+    println!("20000 events: {calls} heap calls, {changed} settings copies");
+    assert_eq!(changed, 0);
+    assert_eq!(calls, 0, "an event with unchanged settings touched the heap");
+    // A change is seen once, then quiet again.
+    settings::update(|s| s.dim = (s.dim - 0.01).max(0.0));
+    assert!(watcher.poll().is_some());
+    assert!(watcher.poll().is_none());
+}
+
+// ---- the frame path of the play screen ---------------------------------------------------------------------------
+
+/// Where `compose` allocates, when `NO_ALLOC_TRACE` is set: the stack of each allocation, printed by the test.
+static TRACE_ON: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static TRACES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes the stack of an allocation made while tracing (the counter is paused so the capture itself is not counted).
+fn trace_here() {
+    // At most 150 stacks are captured (a capture is slow); the first allocations of a frame are the telling ones.
+    if TRACE_ON.load(Ordering::Relaxed) == 0 || TRACE_ON.fetch_add(1, Ordering::Relaxed) % 7 != 1 || TRACE_ON.load(Ordering::Relaxed) > 3000 {
+        return;
+    }
+    let was = ARMED.try_with(|a| a.replace(false)).unwrap_or(false);
+    if was {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let lines: Vec<&str> = bt.lines().filter(|l| l.contains("osu_app::") || l.contains("osu_render::")).take(4).collect();
+        let key = lines.iter().map(|l| l.trim().split_once(": ").map_or(*l, |x| x.1)).collect::<Vec<_>>().join(" <- ");
+        let _ = TRACES.try_with(|t| {
+            if let Ok(mut t) = t.try_borrow_mut()
+                && !t.contains(&key)
+            {
+                t.push(key);
+            }
+        });
+        let _ = ARMED.try_with(|a| a.set(true));
+    }
+}
+
+fn frame_inputs() -> Vec<(f64, osu_app::input::InputFrame)> {
+    let mut v = Vec::new();
+    for i in 0..400 {
+        let t = f64::from(i) * 150.0;
+        let a = f64::from(i) * 0.31;
+        v.push((
+            t,
+            osu_app::input::InputFrame {
+                cursor: [256.0 + 200.0 * a.cos() as f32, 192.0 + 150.0 * a.sin() as f32],
+                mouse_seen: i % 7 != 0,
+                z: i % 3 == 0,
+                x: i % 5 == 0,
+                mouse_left: false,
+                mouse_right: false,
+            },
+        ));
+    }
+    v
+}
+
+/// `frame::compose` (the playfield, the cursor and its trail, the HUD with its counters, the hit error bar and the
+/// practice read-outs) builds a scene without touching the heap once the scene has grown to the size of its busiest
+/// frame: for the Argon look and for the user's legacy skin.
+#[test]
+fn composing_a_play_frame_never_allocates() {
+    use osu_app::cursor::Trail;
+    use osu_app::frame::compose;
+    use osu_app::hud::{HudInfo, PracticeView};
+    use osu_app::input::{Judging, WatchMode};
+    use osu_app::playfield::{DrawCtx, Playfield};
+    use osu_app::skin::Assets;
+    use osu_render::{RenderConfig, Renderer, Scene};
+
+    let bytes = std::fs::read(root().join("reference/maps/long_hard.osu")).unwrap();
+    let map = load_playable(&bytes, &Mods::none()).unwrap();
+    // The fonts and the skin need a renderer; without a GPU the test still covers the built-in text.
+    let mut renderer = pollster::block_on(Renderer::new_offscreen(1280, 960, RenderConfig::default())).ok();
+    let assets = match renderer.as_mut() {
+        Some(r) => Assets::load(r),
+        None => Assets::default(),
+    };
+    let legacy = renderer.as_mut().and_then(|r| match osu_app::legacy::load(r, None) {
+        Ok(osu_app::legacy::Selection::Legacy(l)) => Some(l),
+        _ => None,
+    });
+    println!("renderer: {}, legacy skin: {}", renderer.is_some(), legacy.as_ref().map_or("none (Argon only)".to_string(), |l| l.name.clone()));
+    let tracing = std::env::var_os("NO_ALLOC_TRACE").is_some();
+    TRACE_ON.store(usize::from(tracing), Ordering::Relaxed);
+
+    let mut failures = Vec::new();
+    for use_legacy in [false, true] {
+        if use_legacy && legacy.is_none() {
+            continue;
+        }
+        TRACE_ON.store(usize::from(tracing), Ordering::Relaxed);
+        let mut pf = Playfield::new(map.clone());
+        if use_legacy && let Some(l) = &legacy {
+            pf.recolour(l);
+        }
+        let judge: Box<dyn Judging> = Box::new(WatchMode::new(&map));
+        let mut scene = Scene::new();
+        let mut trail = Trail::new();
+        let inputs = frame_inputs();
+        let end = pf.end_ms();
+        let practice = PracticeView {
+            loop_a: Some(20_000.0),
+            loop_b: Some(60_000.0),
+            attempts: 3,
+            notice: Some(("AR 9.5".into(), 400.0)),
+            pitch_kept: true,
+            show_ur: true,
+            fail_on: true,
+            mouse_buttons: true,
+            ..Default::default()
+        };
+        let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: if use_legacy { legacy.as_deref() } else { None } };
+        let run = |count_it: bool, pf: &mut Playfield, scene: &mut Scene, trail: &mut Trail| -> usize {
+            let mut heap = 0;
+            for (n, (t, input)) in inputs.iter().enumerate() {
+                let t = (*t * end / 60_000.0).min(end + 500.0);
+                // The trail is fed outside the count: it has its own test.
+                trail.push(t, input.cursor);
+                let info = HudInfo {
+                    time_ms: t,
+                    rate: 1.0,
+                    paused: n % 50 == 49,
+                    fps: 240.0,
+                    frame_ms: 4.2,
+                    window: [1280.0, 960.0],
+                    offset_ms: -3.0,
+                    offset_age_ms: Some(200.0),
+                    auto: false,
+                    debug: n % 9 == 0,
+                    practice: practice.clone(),
+                };
+                if count_it {
+                    let (_, calls) = count(|| compose(scene, pf, t, input, trail, &info, &ctx));
+                    heap += calls;
+                } else {
+                    compose(scene, pf, t, input, trail, &info, &ctx);
+                }
+            }
+            heap
+        };
+        // Two warm-up passes over the whole map (the scene and the playfield's caches grow to their largest).
+        run(false, &mut pf, &mut scene, &mut trail);
+        run(false, &mut pf, &mut scene, &mut trail);
+        let heap = run(true, &mut pf, &mut scene, &mut trail);
+        let look = if use_legacy { "legacy" } else { "Argon" };
+        println!("{look} look: 400 frames composed, {heap} heap calls");
+        if tracing {
+            TRACES.with(|t| {
+                for s in t.borrow_mut().drain(..) {
+                    println!("  alloc site ({look}): {s}");
+                }
+            });
+        }
+        if heap != 0 {
+            failures.push(format!("{look}: {heap}"));
+        }
+    }
+    assert!(failures.is_empty(), "composing a frame touched the heap: {failures:?}");
 }

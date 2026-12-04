@@ -1,27 +1,33 @@
-//! Loads the pictures the menu asks for (see `osu_menu::Want`): the file is read here, decoded and cut to the slot's
-//! shape on two worker threads, and uploaded into the slot by the window thread.
+//! Loads the pictures the menu asks for (see `osu_menu::Want`): the file is read, decoded and cut to the slot's
+//! shape on two worker threads (the window thread never touches the disk for these), and uploaded into the slot by the window thread.
 
 use osu_library::Library;
-use osu_menu::{Menu, Want};
+use osu_menu::{ImageKind, Menu, Want};
 use osu_render::Renderer;
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-
-struct Job {
-    want: Want,
-    bytes: Vec<u8>,
-}
+use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 
 struct Done {
     want: Want,
     pixels: Option<Vec<u8>>,
 }
 
+/// Requests nobody has started on. The workers take the newest first (the picture the player is looking at now);
+/// a new request for a slot, or a new background request, removes the older one it makes pointless.
+#[derive(Default)]
+struct Queue {
+    wants: VecDeque<Want>,
+    closed: bool,
+}
+
 pub struct MenuImages {
-    jobs: Option<Sender<Job>>,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
     done: Receiver<Done>,
     /// Requests sent and not answered yet.
     pub pending: usize,
+    /// Requests dropped before a worker began on them, because a later request took their slot.
+    pub dropped_stale: usize,
     /// The thumbnail and background slots are reserved on the renderer (once per renderer).
     pub slots_reserved: bool,
 }
@@ -46,42 +52,58 @@ pub fn prepare(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 }
 
 impl MenuImages {
-    pub fn new() -> Self {
-        let (jtx, jrx) = channel::<Job>();
+    /// Starts the two worker threads; they read the files from `lib` themselves, so the window thread never waits on
+    /// the disk.
+    pub fn new(lib: Arc<Library>) -> Self {
+        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let (dtx, drx) = channel::<Done>();
-        let jrx = Arc::new(Mutex::new(jrx));
         for _ in 0..2 {
-            let (jrx, dtx) = (Arc::clone(&jrx), dtx.clone());
+            let (queue, dtx, lib) = (Arc::clone(&queue), dtx.clone(), Arc::clone(&lib));
             std::thread::spawn(move || {
                 loop {
-                    let job = match jrx.lock() {
-                        Ok(g) => g.recv(),
-                        Err(_) => return,
+                    let want = {
+                        let (lock, cv) = &*queue;
+                        let Ok(mut q) = lock.lock() else { return };
+                        loop {
+                            if let Some(w) = q.wants.pop_back() {
+                                break w;
+                            }
+                            if q.closed {
+                                return;
+                            }
+                            q = match cv.wait(q) {
+                                Ok(q) => q,
+                                Err(_) => return,
+                            };
+                        }
                     };
-                    let Ok(job) = job else { return };
-                    let [w, h] = [job.want.slot.size[0] as u32, job.want.slot.size[1] as u32];
-                    let pixels = prepare(&job.bytes, w, h);
-                    if dtx.send(Done { want: job.want, pixels }).is_err() {
+                    let [w, h] = [want.slot.size[0] as u32, want.slot.size[1] as u32];
+                    let pixels = lib.read_file(want.set, &want.file).ok().and_then(|bytes| prepare(&bytes, w, h));
+                    if dtx.send(Done { want, pixels }).is_err() {
                         return;
                     }
                 }
             });
         }
-        MenuImages { jobs: Some(jtx), done: drx, pending: 0, slots_reserved: false }
+        MenuImages { queue, done: drx, pending: 0, dropped_stale: 0, slots_reserved: false }
     }
 
-    /// Sends the menu's new requests to the workers and uploads what they finished. Call once per frame.
-    pub fn pump(&mut self, menu: &mut Menu, lib: &Library, r: &mut Renderer) {
-        for want in menu.take_image_wants() {
-            match lib.read_file(want.set, &want.file) {
-                Ok(bytes) => {
-                    if let Some(tx) = &self.jobs
-                        && tx.send(Job { want, bytes }).is_ok()
-                    {
-                        self.pending += 1;
-                    }
+    /// Queues the menu's new requests for the workers and uploads what they finished. Call once per frame.
+    pub fn pump(&mut self, menu: &mut Menu, r: &mut Renderer) {
+        let wants = menu.take_image_wants();
+        if !wants.is_empty() {
+            let (lock, cv) = &*self.queue;
+            if let Ok(mut q) = lock.lock() {
+                for want in wants {
+                    let before = q.wants.len();
+                    q.wants.retain(|old| old.slot.id != want.slot.id && !(old.key.kind == ImageKind::Background && want.key.kind == ImageKind::Background));
+                    let dropped = before - q.wants.len();
+                    self.dropped_stale += dropped;
+                    self.pending = self.pending.saturating_sub(dropped);
+                    q.wants.push_back(want);
+                    self.pending += 1;
                 }
-                Err(_) => menu.image_failed(want.key, want.ticket),
+                cv.notify_all();
             }
         }
         while let Ok(d) = self.done.try_recv() {
@@ -99,15 +121,14 @@ impl MenuImages {
     }
 }
 
-impl Default for MenuImages {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Drop for MenuImages {
     fn drop(&mut self) {
-        // Closing the job channel ends the workers.
-        self.jobs.take();
+        // Closing the queue ends the workers.
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.closed = true;
+            q.wants.clear();
+        }
+        cv.notify_all();
     }
 }

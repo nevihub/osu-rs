@@ -6,6 +6,7 @@
 //! Not drawn: the key counter and the wedge behind the score counter.
 
 use crate::hud_anim::format_score;
+use crate::textbuf::{Sink, TextBuf};
 use crate::input::{HitErrorMark, HudStats, SectionStats, Summary};
 use crate::skin::{self, Assets, CounterFont, Judgement};
 use osu_core::HitWindows;
@@ -38,7 +39,7 @@ pub struct PracticeView {
     pub last: Option<SectionStats>,
     pub best: Option<SectionStats>,
     /// A short message and how long ago it was set (ms).
-    pub notice: Option<(String, f64)>,
+    pub notice: Option<(std::sync::Arc<str>, f64)>,
     pub pitch_kept: bool,
     /// The live unstable rate and mean error read-out.
     pub show_ur: bool,
@@ -107,12 +108,18 @@ fn counter_text(scene: &mut Scene, font: &CounterFont, pos: [f32; 2], scale: f32
 /// lazer: ArgonAccuracyCounter. Whole part, then the fraction at half size, then the percent sign, each
 /// behind its wireframe at 0.25 opacity. The whole part sits `LABEL_HEIGHT` lower under the label.
 fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
-    let text = format!("{:.2}", (acc * 100.0).clamp(0.0, 100.0));
-    let (whole, frac) = text.split_once('.').unwrap_or((&text, "00"));
-    let frac = format!(".{frac}");
+    use std::fmt::Write;
+    let mut text = TextBuf::<16>::new();
+    let _ = write!(text, "{:.2}", (acc * 100.0).clamp(0.0, 100.0));
+    let (whole, frac) = text.as_str().split_once('.').unwrap_or((text.as_str(), "00"));
+    let mut frac_text = TextBuf::<8>::new();
+    let _ = write!(frac_text, ".{frac}");
+    let frac = frac_text.as_str();
     let (right, top) = (window_w - 20.0, 20.0);
     let Some(font) = assets.counter.as_ref() else {
-        scene.text([right, top + 4.0], 32.0, WHITE, Align::Right, &format!("{text}%"));
+        let mut with_percent = TextBuf::<20>::new();
+        let _ = write!(with_percent, "{}%", text.as_str());
+        scene.text([right, top + 4.0], 32.0, WHITE, Align::Right, with_percent.as_str());
         return;
     };
     let w_whole = counter_width(font, "###");
@@ -125,7 +132,7 @@ fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
     counter_text(scene, font, [left, top + LABEL_HEIGHT], 1.0, "###", WHITE, Some(0.25));
     counter_text(scene, font, [left + off, top + LABEL_HEIGHT], 1.0, whole, WHITE, None);
     counter_text(scene, font, [left + w_whole, top], 0.5, ".##", WHITE, Some(0.25));
-    counter_text(scene, font, [left + w_whole, top], 0.5, &frac, WHITE, None);
+    counter_text(scene, font, [left + w_whole, top], 0.5, frac, WHITE, None);
     counter_text(scene, font, [left + w_whole + w_frac, top], 1.0, "#", WHITE, Some(0.25));
     counter_text(scene, font, [left + w_whole + w_frac, top], 1.0, "%", WHITE, None);
 }
@@ -133,9 +140,11 @@ fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
 /// lazer: ArgonComboCounter at scale 1.3, bottom left at (36, height - 66). The count is followed by an
 /// `x`; the wireframe has one cell per character. Not drawn: the pulse on a combo change.
 fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
+    use std::fmt::Write;
     const SCALE: f32 = 1.3;
-    let text = format!("{combo}x");
-    let wire: String = "#".repeat(text.len());
+    let mut text = TextBuf::<16>::new();
+    let _ = write!(text, "{combo}x");
+    let (wire, text) = (crate::textbuf::wire(text.len()), text.as_str());
     let left = 36.0;
     let height = (LABEL_HEIGHT + 30.0) * SCALE;
     let top = window_h - 66.0 - height;
@@ -143,10 +152,10 @@ fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
     match assets.counter.as_ref() {
         Some(font) => {
             let digits_top = top + LABEL_HEIGHT * SCALE;
-            counter_text(scene, font, [left, digits_top], SCALE, &wire, WHITE, Some(0.25));
-            counter_text(scene, font, [left, digits_top], SCALE, &text, WHITE, None);
+            counter_text(scene, font, [left, digits_top], SCALE, wire, WHITE, Some(0.25));
+            counter_text(scene, font, [left, digits_top], SCALE, text, WHITE, None);
         }
-        None => scene.text([left, top + LABEL_HEIGHT * SCALE], 36.0, WHITE, Align::Left, &text),
+        None => scene.text([left, top + LABEL_HEIGHT * SCALE], 36.0, WHITE, Align::Left, text),
     }
 }
 
@@ -154,17 +163,17 @@ fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
 /// (at least six), the number rolling over 250 ms. Not drawn: the wedge pieces behind it.
 fn score_counter(scene: &mut Scene, assets: &Assets, t: f64, score: u64) {
     let shown = assets.hud.score.shown(t, score as i64, 250.0);
-    let mut text = String::with_capacity(12);
+    let mut text = TextBuf::<24>::new();
     format_score(shown, 6, &mut text);
     let (right, top) = (250.0, 50.0);
     let Some(font) = assets.counter.as_ref() else {
-        scene.text([right, top], 32.0, WHITE, Align::Right, &text);
+        scene.text([right, top], 32.0, WHITE, Align::Right, text.as_str());
         return;
     };
-    let wire = "#".repeat(text.len());
-    let left = right - counter_width(font, &text);
-    counter_text(scene, font, [left, top], 1.0, &wire, WHITE, Some(0.25));
-    counter_text(scene, font, [left, top], 1.0, &text, WHITE, None);
+    let wire = crate::textbuf::wire(text.len());
+    let left = right - counter_width(font, text.as_str());
+    counter_text(scene, font, [left, top], 1.0, wire, WHITE, Some(0.25));
+    counter_text(scene, font, [left, top], 1.0, text.as_str(), WHITE, None);
 }
 
 /// lazer: ArgonHealthDisplay at (50, 20), 300 wide, bar height 30, path radius 10: a dark track, the white main bar
@@ -194,8 +203,7 @@ fn health_bar(scene: &mut Scene, assets: &Assets, t: f64, st: &HudStats) {
     }
 }
 
-fn clock_text(buf: &mut String, ms: f64) {
-    use std::fmt::Write;
+fn clock_text(buf: &mut impl std::fmt::Write, ms: f64) {
     let s = (ms.abs() / 1000.0).floor() as i64;
     let _ = write!(buf, "{}{}:{:02}", if ms < 0.0 { "-" } else { "" }, s / 60, s % 60);
 }
@@ -218,14 +226,14 @@ fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f6
         scene.pill([x0 + fw / 2.0, bar_top + bar_h / 2.0], [fw, bar_h], 0.0, 5.0, fill, 0.0, fill, 0.0, 0.0, Blend::Alpha);
     }
     loop_markers(scene, assets, x0, bar_w, bar_top, bar_h, first, last, pv);
-    let mut buf = String::with_capacity(8);
+    let mut buf = TextBuf::<24>::new();
     // Info row: 22 px tall, its bottom 10 px above the bar.
     let text_top = bar_top - 10.0 - 22.0 + 2.0;
     clock_text(&mut buf, time_ms - first);
-    skin::text(scene, assets, [x0, text_top], 18.0, 0.0, WHITE, Align::Left, &buf);
-    buf.clear();
+    skin::text(scene, assets, [x0, text_top], 18.0, 0.0, WHITE, Align::Left, buf.as_str());
+    Sink::clear(&mut buf);
     clock_text(&mut buf, last - time_ms);
-    skin::text(scene, assets, [x0 + bar_w, text_top], 18.0, 0.0, WHITE, Align::Right, &buf);
+    skin::text(scene, assets, [x0 + bar_w, text_top], 18.0, 0.0, WHITE, Align::Right, buf.as_str());
 }
 
 const LOOP_A: Color = [0.35, 1.0, 0.5, 1.0];
@@ -253,44 +261,55 @@ pub fn loop_markers(scene: &mut Scene, assets: &Assets, x0: f32, bar_w: f32, bar
 
 /// The attempt read-out, the live unstable rate, the rate and pitch line, the notice and the fail overlay: the same
 /// in both looks, in window pixels.
+/// Writes `v` with `f`, or `-` when there is none.
+fn write_opt<W: std::fmt::Write>(w: &mut W, v: Option<f64>, f: impl FnOnce(&mut W, f64) -> std::fmt::Result) -> std::fmt::Result {
+    match v {
+        Some(v) => f(w, v),
+        None => w.write_str("-"),
+    }
+}
+
 fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData) {
     use std::fmt::Write;
     let (w, hh) = (h.window[0], h.window[1]);
     let pv = &h.practice;
-    let mut buf = String::with_capacity(64);
+    let mut buf = TextBuf::<160>::new();
     if let (Some(a), Some(b)) = (pv.loop_a, pv.loop_b) {
         let right = w - 50.0;
         let mut y = 112.0;
         let _ = write!(buf, "LOOP {:.1}s - {:.1}s   attempt {}", a / 1000.0, b / 1000.0, pv.attempts);
-        skin::text(scene, assets, [right, y], 16.0, 0.0, WHITE, Align::Right, &buf);
+        skin::text(scene, assets, [right, y], 16.0, 0.0, WHITE, Align::Right, buf.as_str());
         for (label, st) in [("last", &pv.last), ("best", &pv.best)] {
             y += 22.0;
-            buf.clear();
+            Sink::clear(&mut buf);
             match st {
                 Some(s) => {
-                    let ur = s.unstable_rate.map_or("-".to_string(), |u| format!("{u:.1}"));
-                    let _ = write!(buf, "{label}  {:.2}%   {} miss   UR {ur}", s.accuracy * 100.0, s.misses);
+                    let _ = write!(buf, "{label}  {:.2}%   {} miss   UR ", s.accuracy * 100.0, s.misses);
+                    let _ = write_opt(&mut buf, s.unstable_rate, |b, u| write!(b, "{u:.1}"));
                 }
                 None => {
                     let _ = write!(buf, "{label}  -");
                 }
             }
-            skin::text(scene, assets, [right, y], 14.0, 0.0, BLUE0, Align::Right, &buf);
+            skin::text(scene, assets, [right, y], 14.0, 0.0, BLUE0, Align::Right, buf.as_str());
         }
     } else if pv.loop_a.is_some() || pv.loop_b.is_some() {
-        buf.clear();
+        Sink::clear(&mut buf);
         let _ = write!(buf, "loop point {} set: press {} for the other", if pv.loop_a.is_some() { "A" } else { "B" }, if pv.loop_a.is_some() { "O" } else { "I" });
-        skin::text(scene, assets, [w - 50.0, 112.0], 14.0, 0.0, BLUE0, Align::Right, &buf);
+        skin::text(scene, assets, [w - 50.0, 112.0], 14.0, 0.0, BLUE0, Align::Right, buf.as_str());
     }
     if pv.show_ur {
-        buf.clear();
-        let _ = write!(buf, "UR {}   mean {}", d.stats.unstable_rate.map_or("-".to_string(), |u| format!("{u:.1}")), d.stats.mean_error_ms.map_or("-".to_string(), |m| format!("{m:+.1} ms")));
-        skin::text(scene, assets, [w / 2.0, hh - 62.0], 15.0, 0.0, [1.0, 1.0, 1.0, 0.85], Align::Center, &buf);
+        Sink::clear(&mut buf);
+        let _ = buf.write_str("UR ");
+        let _ = write_opt(&mut buf, d.stats.unstable_rate, |b, u| write!(b, "{u:.1}"));
+        let _ = buf.write_str("   mean ");
+        let _ = write_opt(&mut buf, d.stats.mean_error_ms, |b, m| write!(b, "{m:+.1} ms"));
+        skin::text(scene, assets, [w / 2.0, hh - 62.0], 15.0, 0.0, [1.0, 1.0, 1.0, 0.85], Align::Center, buf.as_str());
     }
     if (h.rate - 1.0).abs() > 1e-9 {
-        buf.clear();
+        Sink::clear(&mut buf);
         let _ = write!(buf, "{:.2}x   pitch {}", h.rate, if pv.pitch_kept { "kept" } else { "follows speed" });
-        skin::text(scene, assets, [w / 2.0, 30.0], 14.0, 0.0, [0.8, 0.9, 1.0, 0.8], Align::Center, &buf);
+        skin::text(scene, assets, [w / 2.0, 30.0], 14.0, 0.0, [0.8, 0.9, 1.0, 0.8], Align::Center, buf.as_str());
     }
     if let Some((text, age)) = pv.notice.as_ref().filter(|n| n.1 < NOTICE_MS) {
         let a = (1.0 - (age / NOTICE_MS).powi(4)) as f32;
@@ -299,9 +318,9 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
     if let Some(at) = pv.failed {
         scene.rect([0.0, 0.0], [w, hh], [0.0, 0.0, 0.0, 0.55]);
         skin::text(scene, assets, [w / 2.0, hh / 2.0 - 50.0], 64.0, 4.0, [1.0, 0.35, 0.35, 1.0], Align::Center, "FAILED");
-        buf.clear();
+        Sink::clear(&mut buf);
         let _ = write!(buf, "health ran out at {:.1}s   press R to restart", at / 1000.0);
-        skin::text(scene, assets, [w / 2.0, hh / 2.0 + 30.0], 20.0, 0.0, WHITE, Align::Center, &buf);
+        skin::text(scene, assets, [w / 2.0, hh / 2.0 + 30.0], 20.0, 0.0, WHITE, Align::Center, buf.as_str());
     }
 }
 
@@ -388,12 +407,12 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         hit_error_meter(scene, w, hh, false, d, h.time_ms);
     }
 
-    let mut buf = String::with_capacity(48);
+    let mut buf = TextBuf::<96>::new();
     if h.debug {
         // Debug read-out and the key list, top left (F1).
         let dim = [0.8, 0.85, 1.0, 0.6];
         let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
-        scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
+        scene.text([14.0, 8.0], 13.0, dim, Align::Left, buf.as_str());
         let hits = if h.auto { "watching: the game plays itself" } else if h.practice.mouse_buttons { "Z X / mouse buttons hit" } else { "Z X hit (mouse buttons off)" };
         let lines: [&str; 10] = [
             hits,
@@ -416,9 +435,9 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
     practice_overlay(scene, assets, h, d);
     if let Some(age) = h.offset_age_ms.filter(|a| *a < OFFSET_TOAST_MS) {
         let a = (1.0 - (age / OFFSET_TOAST_MS).powi(4)) as f32;
-        buf.clear();
+        Sink::clear(&mut buf);
         let _ = write!(buf, "offset {:+.0} ms", h.offset_ms);
-        scene.text([w / 2.0, hh - 90.0], 22.0, [1.0, 1.0, 1.0, a], Align::Center, &buf);
+        scene.text([w / 2.0, hh - 90.0], 22.0, [1.0, 1.0, 1.0, a], Align::Center, buf.as_str());
     }
 }
 

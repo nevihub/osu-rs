@@ -1,0 +1,68 @@
+//! Windows quality of service for the process and the window thread: no power throttling (an efficiency core or a
+//! slowed timer for a game that has no window in front would add input and frame jitter), the window thread in the
+//! multimedia class "Games", and optionally the high priority class.
+
+/// What was done, for the start-up line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub power_throttling_off: bool,
+    pub high_priority: bool,
+}
+
+/// Turns power throttling off for the process (execution speed and timer resolution are then honoured as asked), and
+/// raises the priority class to HIGH when `OSU_RS_HIGH_PRIORITY=1`.
+// shortcut: the high priority class is opt-in; it was not shown to help, see the speed report. Decide with numbers.
+#[cfg(windows)]
+pub fn init_process() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation, HIGH_PRIORITY_CLASS,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        // Control bits set, state bits clear: throttling is switched off for both.
+        StateMask: 0,
+    };
+    // SAFETY: `state` is a valid PROCESS_POWER_THROTTLING_STATE and the size passed is its size.
+    let power_throttling_off = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            std::ptr::from_ref(&state).cast(),
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    }
+    .is_ok();
+    let high_priority = std::env::var_os("OSU_RS_HIGH_PRIORITY").is_some_and(|v| v == "1")
+        // SAFETY: plain call on the current process.
+        && unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) }.is_ok();
+    let _ = REPORT.set(Report { power_throttling_off, high_priority });
+}
+
+#[cfg(not(windows))]
+pub fn init_process() {}
+
+static REPORT: std::sync::OnceLock<Report> = std::sync::OnceLock::new();
+
+/// What [`init_process`] did.
+pub fn report() -> Report {
+    REPORT.get().cloned().unwrap_or_default()
+}
+
+/// Puts the calling thread (the window thread) in the multimedia class "Games". Returns whether it worked. The
+/// registration lasts as long as the thread.
+#[cfg(windows)]
+pub fn join_games_class() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    let mut task = 0u32;
+    // SAFETY: `task` outlives the call; the name is a static wide string.
+    unsafe { AvSetMmThreadCharacteristicsW(w!("Games"), &mut task) }.is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn join_games_class() -> bool {
+    false
+}

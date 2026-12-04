@@ -105,7 +105,7 @@ pub(crate) struct App {
     settings: AudioSettings,
     plan: Option<Arc<SoundPlan>>,
     section: SectionLoop,
-    notice: Option<(String, Instant)>,
+    notice: Option<(std::sync::Arc<str>, Instant)>,
     /// Music speed keeps the pitch (osu-audio's `SpeedMode::PreservePitch`) or changes it with the speed.
     pitch_kept: bool,
     show_ur: bool,
@@ -166,6 +166,8 @@ pub(crate) struct App {
     result: Option<crate::input::Summary>,
     creator: String,
     background_bytes: Option<Vec<u8>>,
+    /// The slot the background is uploaded into once the dim shows it.
+    background_slot: Option<osu_menu::Img>,
     background: Option<osu_menu::Img>,
     /// `--play-keys`: the next one to press.
     key_next: usize,
@@ -339,7 +341,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         settings,
         plan: plan_used,
         section,
-        notice: startup_notice.map(|t| (t, Instant::now())),
+        notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
         pitch_kept: true,
         show_ur: true,
         fail_at: None,
@@ -386,6 +388,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         result: None,
         creator: loaded.creator,
         background_bytes: loaded.background,
+        background_slot: None,
         background: None,
         key_next: 0,
         over: false,
@@ -546,7 +549,7 @@ impl App {
     }
 
     fn notify(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), Instant::now()));
+        self.notice = Some((std::sync::Arc::<str>::from(text.into()), Instant::now()));
     }
 
     fn set_rate(&mut self, rate: f64) {
@@ -761,7 +764,7 @@ impl App {
             attempts: self.section.attempts,
             last: self.section.last,
             best: self.section.best,
-            notice: self.notice.as_ref().map(|(t, at)| (t.clone(), at.elapsed().as_secs_f64() * 1000.0)),
+            notice: self.notice.as_ref().map(|(t, at)| (std::sync::Arc::clone(t), at.elapsed().as_secs_f64() * 1000.0)),
             pitch_kept: self.pitch_kept,
             show_ur: self.show_ur,
             failed: self.fail_at,
@@ -1090,6 +1093,13 @@ impl App {
                 w.set_cursor_visible(true);
             }
         }
+        if self.background_bytes.is_some()
+            && crate::settings::dim() < 0.999
+            && let Some(mut r) = self.renderer.take()
+        {
+            self.upload_background(&mut r);
+            self.renderer = Some(r);
+        }
         let practice = self.practice_view();
         let kind_now = self.menu_kind();
         let Some(r) = self.renderer.as_mut() else { return };
@@ -1224,6 +1234,18 @@ impl App {
 }
 
 impl App {
+    /// Decodes and uploads the map's picture when the background dim shows it (below 100 %) and it is not up yet.
+    fn upload_background(&mut self, r: &mut Renderer) {
+        if self.background_bytes.is_none() || crate::settings::dim() >= 0.999 {
+            return;
+        }
+        let Some(bytes) = self.background_bytes.take() else { return };
+        if let Some(px) = crate::menu_images::prepare(&bytes, 1280, 720) {
+            self.background = self.background_slot.filter(|s| r.update_image(s.id, &px, 1280, 720));
+            crate::hub::set_background(self.background);
+        }
+    }
+
     /// The play is over for this reason; whoever owns the window takes it from here.
     fn finish(&mut self, end: PlayEnd) {
         self.end = end;
@@ -1243,17 +1265,16 @@ impl App {
     /// Takes over the window and its renderer and starts the play. The pictures in `kit` are used if they are there
     /// and uploaded (into `kit`) if not. Fails when the skin cannot be drawn.
     pub(crate) fn attach(&mut self, window: Arc<Window>, mut r: Renderer, kit: &mut Kit) -> Result<(), String> {
-        self.assets = kit.assets.take().unwrap_or_else(|| Assets::load(&mut r));
+        let assets_started = Instant::now();
+        self.assets = kit.assets.take().unwrap_or_default();
         self.ui = Some(kit.ui.take().unwrap_or_else(|| UiAssets::load(&mut r)));
-        if let Some(bytes) = self.background_bytes.take()
-            && let Some(px) = crate::menu_images::prepare(&bytes, 1280, 720)
-        {
-            let slot = match kit.play_bg {
-                Some(s) => Some(s),
-                None => r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] }),
-            };
-            kit.play_bg = slot;
-            self.background = slot.filter(|s| r.update_image(s.id, &px, 1280, 720));
+        if self.background_bytes.is_some() {
+            if kit.play_bg.is_none() {
+                kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
+            }
+            self.background_slot = kit.play_bg;
+            // At 100 % dim (the player's usual) the picture is never drawn: it is decoded only if the dim is lowered.
+            self.upload_background(&mut r);
         }
         if kit.skin.is_none() {
             match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
@@ -1276,6 +1297,17 @@ impl App {
             }
         }
         self.legacy = kit.skin.as_mut().and_then(Option::take);
+        match &self.legacy {
+            Some(l) => {
+                let (mode, life) = l.trail_mode();
+                self.trail.set_mode(mode, life);
+            }
+            None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::ARGON_INTERVAL, avoid_near_cursor: false }, 300.0),
+        }
+        let argon_started = Instant::now();
+        self.assets.ensure(&mut r, self.legacy.is_none());
+        let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
+        println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
         if let Some(l) = &self.legacy {
             self.pf.recolour(l);
         }

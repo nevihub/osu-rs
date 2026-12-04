@@ -151,7 +151,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 last: section.last,
                 best: section.best,
                 // A difficulty given on the command line shows the notice the AR and CS keys show.
-                notice: args.mods.overrides.ar.or(args.mods.overrides.cs).map(|_| (practice::difficulty_text(&pf.map), 300.0)),
+                notice: args.mods.overrides.ar.or(args.mods.overrides.cs).map(|_| (practice::difficulty_text(&pf.map).into(), 300.0)),
                 pitch_kept: true,
                 show_ur: true,
                 failed: None,

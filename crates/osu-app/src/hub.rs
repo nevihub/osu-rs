@@ -20,6 +20,18 @@ pub struct Hub {
     pub gpu_on: bool,
 }
 
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Notes the moment the process began (the first call; `main` makes it) for the `startup:` lines.
+pub fn mark_start() {
+    START.get_or_init(std::time::Instant::now);
+}
+
+/// Milliseconds since [`mark_start`].
+pub fn since_start_ms() -> f64 {
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
 thread_local! {
     static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), background: None, gpu_on: false });
 }

@@ -26,6 +26,11 @@ pub enum MenuExit {
 
 /// A step of `--menu-script` is taken this often.
 const SCRIPT_STEP: Duration = Duration::from_millis(400);
+
+/// The time between menu script steps: `OSU_RS_MENU_SCRIPT_MS` (test only, for a fast scroll) or 0.4 s.
+fn script_step() -> Duration {
+    std::env::var("OSU_RS_MENU_SCRIPT_MS").ok().and_then(|v| v.parse().ok()).map_or(SCRIPT_STEP, Duration::from_millis)
+}
 /// The preview starts when the selection has rested this long. // shortcut: stable's own rest time was not measured; 150 ms
 /// is a guess that keeps fast scrolling quiet, change it with `--preview-delay` once measured.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
@@ -326,7 +331,6 @@ fn format_version(text: &str) -> u32 {
 }
 
 pub(crate) struct MenuApp<'r, 's, 'a> {
-    lib: &'r Library,
     pub(crate) shell: &'s mut Shell<'a>,
     args: &'r Args,
     window: Option<Arc<Window>>,
@@ -342,13 +346,18 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     preview: Preview,
     cursor: [f32; 2],
     images: MenuImages,
+    first_frame_noted: bool,
+    /// The frame-rate cap (the frame limit setting) and when the next frame is due.
+    fps_cap: Option<f64>,
+    next_frame: Instant,
+    /// Frames drawn, the time frame() took in total and at worst (ms), and the worst gap between two frames.
+    frame_stats: (u32, f64, f64, f64),
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     pub(crate) fn new(lib: &'r Arc<Library>, shell: &'s mut Shell<'a>, args: &'r Args, script: Option<Vec<String>>) -> Self {
         let now = Instant::now();
         MenuApp {
-            lib,
             shell,
             args,
             window: None,
@@ -362,7 +371,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             script_at: 0,
             preview: Preview::new(Arc::clone(lib), args),
             cursor: [0.0, 0.0],
-            images: MenuImages::new(),
+            images: MenuImages::new(Arc::clone(lib)),
+            first_frame_noted: false,
+            fps_cap: args.fps_cap.filter(|c| *c > 0.0),
+            next_frame: now,
+            frame_stats: (0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -390,7 +403,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let now = Instant::now();
         self.last = now;
         self.start = now;
-        self.script_next = now + SCRIPT_STEP;
+        self.script_next = now + script_step();
         self.preview.resume(self.args);
         if let Some(d) = self.shell.menu.selection() {
             self.preview.selected(d, true);
@@ -425,7 +438,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         let word = self.script[self.script_at].clone();
         self.script_at += 1;
-        self.script_next = Instant::now() + SCRIPT_STEP;
+        self.script_next = Instant::now() + script_step();
         let ev = match script_key(&word) {
             Some(k) => Event::Key(k),
             None => Event::Text(word),
@@ -434,6 +447,27 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     fn frame(&mut self) {
+        let t0 = Instant::now();
+        let gap = (t0 - self.last).as_secs_f64() * 1000.0;
+        // The next frame is one period after this one's due time (so the average rate holds), never in the past.
+        if let Some(cap) = self.fps_cap {
+            self.next_frame = (self.next_frame + Duration::from_secs_f64(1.0 / cap)).max(t0);
+        }
+        self.frame_inner();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let st = &mut self.frame_stats;
+        st.0 += 1;
+        st.1 += ms;
+        // The first frames pay for start-up (pipelines, first upload); they are not the scroll.
+        if st.0 > 120 {
+            st.2 = st.2.max(ms);
+        }
+        if st.0 > 120 {
+            st.3 = st.3.max(gap);
+        }
+    }
+
+    fn frame_inner(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
         self.last = now;
@@ -442,6 +476,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             && (self.script.is_empty() || script_done)
             && self.start.elapsed().as_secs_f64() >= limit
         {
+            let (n, sum, worst, gap) = self.frame_stats;
+            println!("menu: {n} frames, frame() average {:.3} ms, worst {worst:.2} ms, worst gap between frames {gap:.1} ms", sum / f64::from(n.max(1)));
             self.exit = Some(MenuExit::Quit);
             return;
         }
@@ -456,7 +492,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let (w, h) = r.size();
         self.scene.clear();
         self.shell.menu.build(&mut self.scene, w, h);
-        self.images.pump(&mut self.shell.menu, self.lib, r);
+        self.images.pump(&mut self.shell.menu, r);
         if let Some(n) = self.shell.notice.as_ref() {
             n.draw(&mut self.scene, w as f32, h as f32);
         }
@@ -472,6 +508,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Err(e) = rendered {
             eprintln!("render error: {e}");
             self.exit = Some(MenuExit::Quit);
+        }
+        if !self.first_frame_noted {
+            self.first_frame_noted = true;
+            let mb = crate::overlay::working_set_mb().unwrap_or(0.0);
+            println!("startup: first menu frame {:.0} ms after process start, working set {mb:.0} MB", crate::hub::since_start_ms());
         }
     }
 
@@ -513,7 +554,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
-    pub(crate) fn about_to_wait(&mut self) {
+    pub(crate) fn about_to_wait(&mut self, el: &winit::event_loop::ActiveEventLoop) {
+        // With a frame cap the loop sleeps until the next frame is due instead of drawing as fast as it can.
+        if self.fps_cap.is_some() && Instant::now() < self.next_frame {
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.next_frame));
+            return;
+        }
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -524,6 +570,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 impl MenuApp<'_, '_, '_> {
     /// The music preview's volumes. (Frame limit and the rest are the window owner's.)
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
+        self.fps_cap = s.fps_cap().filter(|c| *c > 0.0);
         if !self.args.mute {
             self.preview.set_volumes(s.master, s.music);
         }

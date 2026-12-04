@@ -124,6 +124,7 @@ impl<'a> Shell<'a> {
 /// Runs the menu and the plays it starts, in one window, until the player quits.
 pub fn run(args: Args) -> Result<(), String> {
     let lib = std::sync::Arc::new(loader::open_library(&args)?);
+    println!("startup: library open at {:.0} ms", crate::hub::since_start_ms());
     let mut shell = Shell::new(&lib, args.mods);
     crate::game::run_menu(&lib, &mut shell, &args)
 }

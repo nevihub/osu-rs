@@ -79,6 +79,14 @@ fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
     })
 }
 
+/// Reads the skin's pictures on a helper thread, so that it overlaps with the window and GPU start-up (the first
+/// caller of [`skin_pictures`] would otherwise do it on the window thread).
+pub fn warm_up() {
+    std::thread::Builder::new().name("skin-pictures".into()).spawn(|| {
+        skin_pictures();
+    }).ok();
+}
+
 /// Gives the song menu the user's skin pictures (`star`, `star2`, `cursor`, `cursormiddle`, the mod icons); what the
 /// skin lacks stays the stable art. Once per process; the pictures are registered with the renderer lazily.
 pub fn install_menu_pictures() {
@@ -176,7 +184,6 @@ pub struct UiAssets {
     pub star: Option<Img>,
     /// Skin pictures by name; `size` is the size to draw at (pixels over the picture's `@2x` scale).
     pub tex: HashMap<&'static str, Img>,
-    aller: Option<Aller>,
     /// Window pixels per stable base pixel while a screen that draws in stable's font is being built; 0 otherwise.
     unit: Cell<f32>,
 }
@@ -246,7 +253,7 @@ impl UiAssets {
                 tex.insert(*name, Img { id, size: [t.display_width(), t.display_height()] });
             }
         }
-        UiAssets { fonts, star, tex, aller: aller(), unit: Cell::new(0.0) }
+        UiAssets { fonts, star, tex, unit: Cell::new(0.0) }
     }
 
     /// The menu's fonts and pictures. `None` without the fonts.
@@ -262,14 +269,21 @@ impl UiAssets {
     /// Starts (`Some(window px per base px)`) or ends (`None`) drawing in stable's Aller. Stable lays out in 1366 x 768
     /// base pixels, so on the 1920 x 1080 design the unit is `view scale x 1080 / 768`. Without the fonts nothing changes.
     pub fn stable_look(&self, unit: Option<f32>) {
-        self.unit.set(if self.aller.is_some() { unit.unwrap_or(0.0) } else { 0.0 });
+        // Aller is registered the first time a screen asks for stable's look (pause, fail, results), not at start-up.
+        self.unit.set(match unit {
+            Some(u) if aller().is_some() => u,
+            _ => 0.0,
+        });
     }
 
     /// The Aller font for weight `w` while [`stable_look`](Self::stable_look) is on.
     fn aller_font(&self, w: W) -> Option<(osu_render::FontId, f32)> {
-        let a = self.aller?;
         let unit = self.unit.get();
-        (unit > 0.0).then_some((
+        if unit <= 0.0 {
+            return None;
+        }
+        let a = aller()?;
+        Some((
             match w {
                 W::Light => a.light,
                 W::Regular => a.regular,

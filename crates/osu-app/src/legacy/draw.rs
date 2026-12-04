@@ -595,6 +595,19 @@ impl Legacy {
         }
     }
 
+    /// How this skin's cursor trail lays parts down, and how long they live. lazer: LegacyCursorTrail
+    /// (`InterpolateMovements`, `IntervalMultiplier`, `AvoidDrawingNearCursor`, `FadeDuration`).
+    pub fn trail_mode(&self) -> (crate::cursor::TrailMode, f64) {
+        use crate::cursor::TrailMode;
+        match self.cursor.as_ref().and_then(|c| c.trail.as_ref().map(|t| (t, c.trail_disjoint))) {
+            Some((_, true)) | None => (TrailMode::Disjoint, 150.0),
+            Some((tr, false)) => {
+                let scale = self.cursor_size;
+                (TrailMode::Spaced { interval: tr.size[0] * scale / 2.5 * (1.0 / scale.max(1.0)), avoid_near_cursor: true }, 500.0)
+            }
+        }
+    }
+
     /// lazer: LegacyCursorTrail. A stamp of the `cursortrail` picture for each trail point of the last 150 ms (separate
     /// stamps, normal blending) or 500 ms (smooth trail, additive).
     /// `points` are `(age in ms, position in window space)`.

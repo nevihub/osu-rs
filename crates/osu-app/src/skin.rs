@@ -73,6 +73,10 @@ pub struct Assets {
     pub torus_bold: Option<BitmapFont>,
     /// Where the score roll and the health bar are in their animations.
     pub hud: crate::hud_anim::HudState,
+    /// Which parts [`ensure`](Self::ensure) has read: the font (every play), the Argon pictures (plays without a
+    /// legacy skin only).
+    text_loaded: bool,
+    argon_loaded: bool,
 }
 
 /// The glyphs of lazer's `argon-counter` bitmap font: digits, `.`, `%`, `x` and the wireframe cell (`#`).
@@ -243,13 +247,25 @@ fn load_counter_font(r: &mut Renderer, dir: &std::path::Path) -> Option<CounterF
 
 impl Assets {
     pub fn load(r: &mut Renderer) -> Self {
-        let Some(dir) = asset_dir() else { return Self::default() };
-        Self {
-            approach: load_sprite(r, &dir, "Textures.Gameplay.osu.approachcircle.png", false),
-            repeat_edge: load_sprite(r, &dir, "Textures.Gameplay.osu.repeat-edge-piece.png", false),
-            counter: load_counter_font(r, &dir),
-            torus_bold: BitmapFont::load(r, &dir, "Fonts.Torus.Torus-Bold", BitmapFont::CHARSET),
-            hud: Default::default(),
+        let mut a = Self::default();
+        a.ensure(r, true);
+        a
+    }
+
+    /// Reads what a play needs and has not read yet: Torus Bold always (the practice read-outs use it), and the
+    /// approach circle, reverse arrow piece and counter glyphs only when the play draws the Argon look
+    /// (`argon`; a legacy skin has its own pictures).
+    pub fn ensure(&mut self, r: &mut Renderer, argon: bool) {
+        let Some(dir) = asset_dir() else { return };
+        if !self.text_loaded {
+            self.torus_bold = BitmapFont::load(r, &dir, "Fonts.Torus.Torus-Bold", BitmapFont::CHARSET);
+            self.text_loaded = true;
+        }
+        if argon && !self.argon_loaded {
+            self.approach = load_sprite(r, &dir, "Textures.Gameplay.osu.approachcircle.png", false);
+            self.repeat_edge = load_sprite(r, &dir, "Textures.Gameplay.osu.repeat-edge-piece.png", false);
+            self.counter = load_counter_font(r, &dir);
+            self.argon_loaded = true;
         }
     }
 }
@@ -338,7 +354,9 @@ pub fn hit_circle(scene: &mut Scene, assets: &Assets, p: &CirclePiece) {
         };
         if na > 0.0 {
             let col = layer(WHITE, na);
-            text_centered(scene, assets, [c[0], c[1] - 2.0 * k], 52.0 * k, 0.0, col, &p.number.to_string());
+            let mut number = crate::textbuf::TextBuf::<12>::new();
+            let _ = std::fmt::Write::write_fmt(&mut number, format_args!("{}", p.number));
+            text_centered(scene, assets, [c[0], c[1] - 2.0 * k], 52.0 * k, 0.0, col, number.as_str());
         }
     }
     // Flash: a glow of the accent colour around a 64 px circle.

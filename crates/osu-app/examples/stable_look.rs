@@ -9,7 +9,7 @@ use osu_render::{RenderConfig, Renderer, Scene};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-fn settle(r: &mut Renderer, menu: &mut Menu, lib: &Library, images: &mut MenuImages, w: u32, h: u32, mouse: Option<[f32; 2]>) -> Scene {
+fn settle(r: &mut Renderer, menu: &mut Menu, _lib: &Library, images: &mut MenuImages, w: u32, h: u32, mouse: Option<[f32; 2]>) -> Scene {
     r.resize(w, h);
     let mut scene = Scene::new();
     if let Some([x, y]) = mouse {
@@ -20,7 +20,7 @@ fn settle(r: &mut Renderer, menu: &mut Menu, lib: &Library, images: &mut MenuIma
         menu.update(0.05);
         scene.clear();
         menu.build(&mut scene, w, h);
-        images.pump(menu, lib, r);
+        images.pump(menu, r);
         if i > 40 && images.pending == 0 {
             break;
         }
@@ -68,7 +68,7 @@ fn main() {
     }
     let dir = root.join("proof/stable-look");
     std::fs::create_dir_all(&dir).unwrap();
-    let lib = Library::open(Some(&index), &std::env::temp_dir().join("osu-rs-stable-look-songs")).expect("library");
+    let lib = std::sync::Arc::new(Library::open(Some(&index), &std::env::temp_dir().join("osu-rs-stable-look-songs")).expect("library"));
     let mut menu = Menu::new(&lib);
     let mut r = pollster::block_on(Renderer::new_offscreen(1920, 1080, RenderConfig::default())).expect("gpu");
     let ui = UiAssets::load(&mut r);
@@ -76,7 +76,7 @@ fn main() {
         menu.set_ui(u);
     }
     menu_images::reserve_slots(&mut r, &mut menu);
-    let mut images = MenuImages::new();
+    let mut images = MenuImages::new(std::sync::Arc::clone(&lib));
 
     pick(&lib, &mut menu, 40, 0);
     let s = settle(&mut r, &mut menu, &lib, &mut images, 1920, 1080, Some([1300.0, 240.0]));

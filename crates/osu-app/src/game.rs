@@ -42,6 +42,8 @@ struct Game<'r, 's, 'a> {
     failed: Option<String>,
     /// The settings the window and the screens have been given (the panel changes the live copy in [`settings`]).
     applied: Settings,
+    /// Tells `sync_settings` cheaply whether `settings` changed at all (it runs on every event).
+    watcher: settings::Watcher,
     /// The command line as typed; each play starts from it with the settings under it.
     base_args: Args,
     mods: ModifiersState,
@@ -79,6 +81,7 @@ fn fullscreen_of(mode: DisplayMode, window: &Window) -> Option<Fullscreen> {
 
 /// Plays the one map the command line named, in a window of its own.
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
+    crate::ui_assets::warm_up();
     let mut el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
     let mut game: Game = Game {
@@ -93,6 +96,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         started: false,
         failed: None,
         applied: settings::current(),
+        watcher: settings::Watcher::new(),
         base_args: args,
         mods: ModifiersState::empty(),
         ui_script: ui_script(),
@@ -104,6 +108,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
 
 /// Shows the song menu and the plays it starts, until the player quits.
 pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<(), String> {
+    crate::ui_assets::warm_up();
     let mut el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
@@ -121,6 +126,7 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         started: false,
         failed: None,
         applied: settings::current(),
+        watcher: settings::Watcher::new(),
         base_args: args.clone(),
         mods: ModifiersState::empty(),
         ui_script: ui_script(),
@@ -230,7 +236,7 @@ impl Game<'_, '_, '_> {
 
     /// Gives what the panel changed to the window and the screens.
     fn sync_settings(&mut self) {
-        let now = settings::current();
+        let Some(now) = self.watcher.poll() else { return };
         if now == self.applied {
             return;
         }
@@ -375,6 +381,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if self.started {
             return;
         }
+        let games = crate::qos::join_games_class();
+        let q = crate::qos::report();
+        println!("qos: power throttling off {}, high priority class {}, window thread in MMCSS Games {games}", q.power_throttling_off, q.high_priority);
         let size = if self.first_play.is_some() { PhysicalSize::new(1280, 960) } else { PhysicalSize::new(1280, 720) };
         let mut set = settings::current();
         // Test runs (and --windowed) stay in a window so they never take over the screen.
@@ -382,6 +391,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if a.windowed || a.menu_script.is_some() || !a.play_keys.is_empty() || a.exit_after.is_some() {
             set.display = DisplayMode::Windowed;
         }
+        println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         let attrs = Window::default_attributes().with_title("osu-rs").with_inner_size(size);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -395,12 +405,15 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             Ok(r) => r,
             Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),
         };
+        println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
         println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
         if set.display != DisplayMode::Windowed {
             window.set_fullscreen(fullscreen_of(set.display, &window));
         }
         self.started = true;
+        let ui_started = Instant::now();
         self.kit.ui = Some(UiAssets::load(&mut r));
+        println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
         self.window = Some(Arc::clone(&window));
         if let Some((args, loaded)) = self.first_play.take() {
             match app::new_play(self.proxy.clone(), args, loaded, false) {
@@ -443,7 +456,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             p.about_to_wait(el);
         } else if let Some(m) = self.menu.as_mut() {
             el.set_control_flow(ControlFlow::Poll);
-            m.about_to_wait();
+            m.about_to_wait(el);
         }
         self.settle(el);
     }

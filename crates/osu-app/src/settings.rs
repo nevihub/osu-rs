@@ -365,6 +365,37 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// Tells a reader whether the live settings changed since it last looked, without locking or copying them: one
+/// atomic load per call while nothing changed.
+#[derive(Debug)]
+pub struct Watcher {
+    seen: u64,
+}
+
+impl Watcher {
+    /// Starts out up to date: the settings as they are now count as seen.
+    pub fn new() -> Self {
+        Watcher { seen: generation() }
+    }
+
+    /// `Some(copy)` once after each change, `None` while nothing changed (no allocation, no lock).
+    pub fn poll(&mut self) -> Option<Settings> {
+        let g = generation();
+        if g == self.seen {
+            return None;
+        }
+        // Read before copying: a change made in between is seen on the next call.
+        self.seen = g;
+        Some(current())
+    }
+}
+
+impl Default for Watcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Changes the settings (the panel calls this) and writes the file.
 pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut g = cell().lock().expect("settings lock");
