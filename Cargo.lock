@@ -1527,6 +1527,7 @@ name = "osu-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "osu-stretch",
  "rtrb",
  "symphonia",
  "thiserror 2.0.21",

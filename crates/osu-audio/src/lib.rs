@@ -52,7 +52,7 @@ pub struct AudioConfig {
     /// Whether `symphonia` trims encoder delay / padding frames when decoding
     /// (e.g., LAME Xing/Info gapless metadata in MP3 files). Defaults to `true`.
     pub gapless: bool,
-    /// Speed-change processing mode. Defaults to [`SpeedMode::Resample`].
+    /// Speed-change processing mode. Defaults to [`SpeedMode::PreservePitch`].
     pub speed_mode: SpeedMode,
 }
 
@@ -62,7 +62,7 @@ impl Default for AudioConfig {
             buffer_frames: None,
             music_offset_ms: 0.0,
             gapless: true,
-            speed_mode: SpeedMode::Resample,
+            speed_mode: SpeedMode::default(),
         }
     }
 }
@@ -147,11 +147,6 @@ impl AudioEngine {
     /// Creates an [`AudioEngine`] connected to the system's default output device
     /// (WASAPI shared mode on Windows).
     pub fn new(cfg: AudioConfig) -> Result<Self, AudioError> {
-        // Validate speed mode up front so unimplemented modes fail loudly.
-        if matches!(cfg.speed_mode, SpeedMode::PreservePitch) {
-            todo!("pitch-preserving time stretcher (e.g. WSOLA/phase vocoder) is not yet implemented");
-        }
-
         let time = TimeSource::real();
         let clock_shared = Arc::new(ClockShared::new(time));
         let volumes = Arc::new([
@@ -210,10 +205,6 @@ impl AudioEngine {
     /// Creates a device-free [`AudioEngine`] paired with a [`FakeAudioDevice`]
     /// for deterministic testing and benchmarking with no sound card.
     pub fn new_fake(cfg: AudioConfig, device_cfg: FakeDeviceConfig) -> (Self, FakeAudioDevice) {
-        if matches!(cfg.speed_mode, SpeedMode::PreservePitch) {
-            todo!("pitch-preserving time stretcher (e.g. WSOLA/phase vocoder) is not yet implemented");
-        }
-
         let (time, time_ns) = TimeSource::fake();
         let clock_shared = Arc::new(ClockShared::new(time));
         let stats_shared = Arc::new(StatsShared::new(device_cfg.buffer_frames));
@@ -916,15 +907,350 @@ mod tests {
         assert!((clock.now_ms() - 30.0).abs() < 1e-6);
     }
 
-    #[test]
-    #[should_panic(expected = "not yet implemented")]
-    fn preserve_pitch_fails_loudly() {
-        let _ = AudioEngine::new_fake(
+    // ---- PreservePitch (WSOLA stretcher) tests --------------------------------
+    //
+    // Measured with the fake device (see the report in the commit notes): against
+    // `rate * real time` the clock stays within 1.2 ms for 128..441-frame buffers at
+    // rates 0.75..3.0, within 3.6 ms for a 2048-frame buffer; against the ramp music
+    // really coming out it stays within 0.7 ms at 1.5 (2.8 ms at 3.0). The wobble is
+    // the splice search (+/- 4 ms) seen through the clock's smoothing. Bounds below
+    // leave about 2x room over what was measured.
+
+    /// Tolerated |clock - rate * real time| at 480-frame buffers (measured max 1.2 ms).
+    const CLOCK_BOUND_MS: f64 = 2.5;
+    /// Tolerated |clock - music really heard| at rates up to 2.0 (measured max 1.3 ms).
+    const HEARD_BOUND_MS: f64 = 2.5;
+
+    fn fake_cfg(delay_ms: u64) -> FakeDeviceConfig {
+        FakeDeviceConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: 480, // 10 ms
+            output_delay: Duration::from_millis(delay_ms),
+        }
+    }
+
+    fn sine_wav(music_rate: u32, hz: f64, seconds: u32) -> Vec<u8> {
+        let frames: Vec<(f32, f32)> = (0..music_rate * seconds)
+            .map(|i| {
+                let v = (std::f64::consts::TAU * hz * f64::from(i) / f64::from(music_rate)).sin()
+                    as f32
+                    * 0.5;
+                (v, v)
+            })
+            .collect();
+        make_wav_f32_stereo(music_rate, &frames)
+    }
+
+    /// Several non-harmonic tones plus a click train, so splices cannot all line up.
+    fn rich_wav(music_rate: u32, seconds: u32) -> Vec<u8> {
+        let frames: Vec<(f32, f32)> = (0..music_rate * seconds)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(music_rate);
+                let tau = std::f64::consts::TAU;
+                let mut v = 0.2 * (tau * 220.0 * t).sin()
+                    + 0.15 * (tau * 331.7 * t).sin()
+                    + 0.1 * (tau * 1234.5 * t).sin();
+                if i % (music_rate / 4) < 40 {
+                    v += 0.3;
+                }
+                (v as f32, (v * 0.8) as f32)
+            })
+            .collect();
+        make_wav_f32_stereo(music_rate, &frames)
+    }
+
+    /// Ramp music: sample value = music frame / 4e6 (44.1 kHz), so any output
+    /// frame tells the music position it came from.
+    fn ramp_wav(seconds: u32) -> Vec<u8> {
+        let frames: Vec<(f32, f32)> = (0..44_100 * seconds)
+            .map(|i| {
+                let v = i as f32 / 4.0e6;
+                (v, v)
+            })
+            .collect();
+        make_wav_f32_stereo(44_100, &frames)
+    }
+
+    fn ramp_ms(v: f32) -> f64 {
+        f64::from(v) * 4.0e6 / 44.1
+    }
+
+    /// Frequency of a signal from its rising zero crossings (left channel of interleaved stereo).
+    fn measure_hz(buf: &[f32], sample_rate: u32) -> f64 {
+        let l: Vec<f32> = buf.chunks_exact(2).map(|f| f[0]).collect();
+        let mut crossings = Vec::new();
+        for i in 1..l.len() {
+            if l[i - 1] < 0.0 && l[i] >= 0.0 {
+                crossings.push(i as f64 - 1.0 + f64::from(-l[i - 1] / (l[i] - l[i - 1])));
+            }
+        }
+        let n = crossings.len();
+        assert!(n > 10, "too few crossings: {n}");
+        (n - 1) as f64 * f64::from(sample_rate) / (crossings[n - 1] - crossings[0])
+    }
+
+    fn pitch_case(rate: f64, mode: SpeedMode, expect_hz: f64) {
+        let (engine, mut dev) = AudioEngine::new_fake(
             AudioConfig {
-                speed_mode: SpeedMode::PreservePitch,
+                speed_mode: mode,
                 ..AudioConfig::default()
             },
-            FakeDeviceConfig::default(),
+            fake_cfg(15),
         );
+        engine.load_music(sine_wav(44_100, 1000.0, 20)).unwrap();
+        let clock = engine.clock();
+        engine.set_rate(rate);
+        engine.seek(0.0);
+        engine.play();
+        let mut heard = Vec::new();
+        for cb in 0..1000 {
+            let b = dev.step();
+            if cb >= 100 {
+                heard.extend_from_slice(&b);
+            }
+        }
+        let hz = measure_hz(&heard, 48_000);
+        assert!(
+            (hz / expect_hz - 1.0).abs() < 0.01,
+            "{mode:?} rate {rate}: sine came out at {hz} Hz instead of {expect_hz} Hz"
+        );
+        let want = 10_000.0 * rate; // 10 s of real time
+        assert!(
+            (clock.now_ms() - want).abs() < CLOCK_BOUND_MS,
+            "{mode:?} rate {rate}: clock {} vs {want}",
+            clock.now_ms()
+        );
+    }
+
+    #[test]
+    fn preserve_pitch_keeps_sine_frequency_at_0_75() {
+        pitch_case(0.75, SpeedMode::PreservePitch, 1000.0);
+    }
+
+    #[test]
+    fn preserve_pitch_keeps_sine_frequency_at_1_5() {
+        pitch_case(1.5, SpeedMode::PreservePitch, 1000.0);
+    }
+
+    #[test]
+    fn resample_mode_still_shifts_pitch() {
+        pitch_case(1.5, SpeedMode::Resample, 1500.0);
+    }
+
+    #[test]
+    fn preserve_pitch_is_the_default() {
+        assert_eq!(AudioConfig::default().speed_mode, SpeedMode::PreservePitch);
+    }
+
+    #[test]
+    fn ten_simulated_minutes_at_rate_1_5_track_rate_times_real_time() {
+        // 11.025 kHz music (also exercises 11.025 -> 48 kHz conversion), 15.2 minutes long.
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(15));
+        engine.load_music(rich_wav(11_025, 912)).unwrap();
+        let clock = engine.clock();
+        engine.set_rate(1.5);
+        engine.seek(0.0);
+        engine.play();
+        let mut buf = vec![0.0f32; 960];
+        let (mut max_err, mut prev) = (0.0f64, f64::NEG_INFINITY);
+        for cb in 0..60_000u64 {
+            let t0 = dev.time_ns();
+            dev.pull_into(&mut buf);
+            for sub in 1..=5u64 {
+                let t = t0 + 2_000_000 * sub;
+                dev.set_time_ns(t);
+                let now = clock.now_ms();
+                assert!(now >= prev, "clock went backwards at cb {cb}: {prev} -> {now}");
+                prev = now;
+                if cb >= 20 {
+                    max_err = max_err.max((now - 1.5 * (t as f64 / 1e6)).abs());
+                }
+            }
+        }
+        eprintln!("10 min @1.5: max |clock - rate*t| = {max_err:.3} ms");
+        assert!(
+            max_err < CLOCK_BOUND_MS,
+            "clock strayed {max_err} ms from rate * real time"
+        );
+        assert!((clock.now_ms() - 900_000.0).abs() < CLOCK_BOUND_MS);
+    }
+
+    #[test]
+    fn clock_matches_the_music_really_heard_for_any_buffer_size() {
+        for bf in [128u32, 441, 1056] {
+            for rate in [0.75, 1.5, 2.0] {
+                let delay_ms = 20u64;
+                let (engine, mut dev) = AudioEngine::new_fake(
+                    AudioConfig::default(),
+                    FakeDeviceConfig {
+                        buffer_frames: bf,
+                        ..fake_cfg(delay_ms)
+                    },
+                );
+                engine.load_music(ramp_wav(60)).unwrap();
+                let clock = engine.clock();
+                engine.set_rate(rate);
+                engine.seek(0.0);
+                engine.play();
+                let mut out_l: Vec<f32> = Vec::new();
+                let mut buf = vec![0.0f32; bf as usize * 2];
+                let step_ns = u64::from(bf) * 1_000_000_000 / 48_000;
+                let mut max = 0.0f64;
+                for cb in 0..400u64 {
+                    let t0 = dev.time_ns();
+                    dev.pull_into(&mut buf);
+                    out_l.extend(buf.chunks_exact(2).map(|f| f[0]));
+                    for sub in 1..=5u64 {
+                        let t = t0 + step_ns * sub / 5;
+                        dev.set_time_ns(t);
+                        // The output frame at the speakers at `t` was written `delay` earlier;
+                        // its ramp value is the music position being heard.
+                        let heard_ns = t as i64 - (delay_ms * 1_000_000) as i64;
+                        if cb < 30 || heard_ns < 0 {
+                            continue;
+                        }
+                        let o = (heard_ns as f64 * 48_000.0 / 1e9).floor() as usize;
+                        max = max.max((clock.now_ms() - ramp_ms(out_l[o])).abs());
+                    }
+                }
+                assert!(
+                    max < HEARD_BOUND_MS,
+                    "buffer {bf} rate {rate}: clock {max} ms away from the heard music"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rate_changes_while_playing_never_move_the_clock_backwards_or_click() {
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(15));
+        engine.load_music(sine_wav(44_100, 440.0, 60)).unwrap();
+        let clock = engine.clock();
+        engine.seek(1_000.0);
+        engine.play();
+
+        let rates = [1.0, 1.5, 0.75, 2.0, 1.0, 3.0, 0.5, 1.0, 1.25, 0.25, 1.0];
+        let mut buf = vec![0.0f32; 960];
+        let mut prev = clock.now_ms();
+        let mut prev_sample = 0.0f32;
+        let mut max_jump = 0.0f32;
+        let mut max_clock_jump = 0.0f64;
+        for (i, &rate) in rates.iter().enumerate() {
+            let before = clock.now_ms();
+            engine.set_rate(rate);
+            let after = clock.now_ms();
+            // set_rate takes no time in the fake device: the clock must not jump.
+            assert!((after - before).abs() < 1e-6, "set_rate({rate}) jumped the clock");
+            for cb in 0..60u64 {
+                let t0 = dev.time_ns();
+                dev.pull_into(&mut buf);
+                if i > 0 || cb > 5 {
+                    for f in buf.chunks_exact(2) {
+                        max_jump = max_jump.max((f[0] - prev_sample).abs());
+                        prev_sample = f[0];
+                    }
+                } else {
+                    prev_sample = buf[buf.len() - 2];
+                }
+                for sub in 1..=10u64 {
+                    dev.set_time_ns(t0 + 1_000_000 * sub);
+                    let now = clock.now_ms();
+                    assert!(now >= prev, "clock went backwards at rate {rate}: {prev} -> {now}");
+                    max_clock_jump = max_clock_jump.max(now - prev);
+                    prev = now;
+                }
+            }
+        }
+        // A 440 Hz sine at amplitude 0.5 moves at most 0.029 per frame; a click would be far larger.
+        assert!(max_jump < 0.1, "audible discontinuity: {max_jump}");
+        // Fastest legal step in 1 ms of real time: 3.0 ms (plus PLL steering slack).
+        assert!(max_clock_jump < 3.0 * 1.2, "clock jumped {max_clock_jump} ms in 1 ms");
+    }
+
+    #[test]
+    fn preserve_pitch_seek_lands_exactly_and_plays_from_there() {
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(0));
+        engine.load_music(ramp_wav(60)).unwrap();
+        let clock = engine.clock();
+        engine.set_rate(1.5);
+        engine.seek(0.0);
+        engine.play();
+        for _ in 0..100 {
+            dev.step();
+        }
+        assert!(clock.now_ms() > 1_000.0);
+
+        engine.seek(20_000.5);
+        assert!((clock.now_ms() - 20_000.5).abs() < 1e-9);
+        let first = dev.step();
+        // No stale audio from before the seek: the first frame is the music at the seek position.
+        assert!(
+            (ramp_ms(first[0]) - 20_000.5).abs() < 0.1,
+            "first frame after seek is from {} ms",
+            ramp_ms(first[0])
+        );
+        assert!((clock.now_ms() - (20_000.5 + 15.0)).abs() < 2.5, "{}", clock.now_ms());
+
+        engine.seek(100.0);
+        assert!((clock.now_ms() - 100.0).abs() < 1e-9);
+        dev.step();
+        let heard = dev.step();
+        assert!(ramp_ms(heard[0]) > 100.0 && ramp_ms(heard[0]) < 140.0);
+    }
+
+    #[test]
+    fn preserve_pitch_rate_1_equals_resample_mode_sample_for_sample() {
+        let run = |mode: SpeedMode| -> Vec<f32> {
+            let (engine, mut dev) = AudioEngine::new_fake(
+                AudioConfig {
+                    speed_mode: mode,
+                    ..AudioConfig::default()
+                },
+                fake_cfg(12),
+            );
+            engine.load_music(rich_wav(44_100, 10)).unwrap();
+            engine.seek(500.0);
+            engine.play();
+            let mut all = Vec::new();
+            for cb in 0..400 {
+                if cb == 150 {
+                    engine.seek(3_000.25);
+                }
+                all.extend_from_slice(&dev.step());
+            }
+            all
+        };
+        let a = run(SpeedMode::Resample);
+        let b = run(SpeedMode::PreservePitch);
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().any(|&s| s.abs() > 0.1), "test music must be audible");
+        let first_diff = a.iter().zip(&b).position(|(x, y)| x.to_bits() != y.to_bits());
+        assert_eq!(first_diff, None, "outputs differ at sample {first_diff:?}");
+    }
+
+    #[test]
+    fn preserve_pitch_negative_lead_in_and_past_the_end() {
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(20));
+        let frames = vec![(0.5f32, 0.5f32); 48_000]; // 1 s of constant 0.5
+        engine.load_music(make_wav_f32_stereo(48_000, &frames)).unwrap();
+        let clock = engine.clock();
+        engine.set_rate(1.5);
+        engine.seek(-1_000.0);
+        engine.play();
+        // Music time 0 is heard after 1000/1.5 = 666.7 ms; it leaves the callback 20 ms earlier.
+        let mut first_nonzero = None;
+        let mut last = Vec::new();
+        for cb in 0..200u32 {
+            last = dev.step();
+            if first_nonzero.is_none() && last.iter().any(|&s| s.abs() > 1e-4) {
+                first_nonzero = Some(cb);
+            }
+        }
+        let cb = first_nonzero.expect("music never started");
+        assert!((63..=65).contains(&cb), "music started in callback {cb}");
+        // 2000 ms real time = 3000 ms of music; the music (1000 ms) ended long ago.
+        assert!((clock.now_ms() - (-1_000.0 + 3_000.0)).abs() < CLOCK_BOUND_MS);
+        assert!(last.iter().all(|&s| s == 0.0), "audio past the end must be silent");
     }
 }

@@ -19,6 +19,8 @@ use crate::resample::{MusicBuffer, SpeedMode, SpeedProcessor, make_speed_process
 
 pub(crate) const MAX_SAMPLES: usize = 256;
 pub(crate) const MAX_VOICES: usize = 64;
+/// Music is rendered into the scratch buffer in chunks of this many frames.
+const MUSIC_CHUNK_FRAMES: usize = 1024;
 pub(crate) const CMD_QUEUE_CAPACITY: usize = 256;
 pub(crate) const GARBAGE_QUEUE_CAPACITY: usize = 128;
 
@@ -119,6 +121,8 @@ pub(crate) struct Mixer {
     use_steady_latency: bool,
     steady_latency: SteadyLatency,
     speed_processor: Box<dyn SpeedProcessor>,
+    /// Preallocated interleaved stereo music chunk (`MUSIC_CHUNK_FRAMES` frames).
+    music_scratch: Vec<f32>,
 
     music: Option<Arc<MusicBuffer>>,
     samples: Box<[Option<Arc<SampleBuffer>>]>,
@@ -167,7 +171,8 @@ impl Mixer {
             music_offset_ms,
             use_steady_latency,
             steady_latency: SteadyLatency::new(),
-            speed_processor: make_speed_processor(speed_mode),
+            speed_processor: make_speed_processor(speed_mode, device_rate.max(1)),
+            music_scratch: vec![0.0; MUSIC_CHUNK_FRAMES * 2],
             music: None,
             samples: samples_vec.into_boxed_slice(),
             voices: Vec::with_capacity(MAX_VOICES),
@@ -184,10 +189,22 @@ impl Mixer {
         }
     }
 
+    /// Raw music position (ms) of the next frame to be written. With music loaded
+    /// it comes from the speed processor (the stretcher's heard position); without
+    /// music it is pure arithmetic so the clock still runs.
     #[inline]
-    fn current_written_raw_ms(&self) -> f64 {
-        self.segment_start_ms
-            + (self.segment_frames as f64 / f64::from(self.device_rate)) * 1000.0 * self.rate
+    fn written_raw_ms(&self) -> f64 {
+        if self.music.is_some() {
+            self.speed_processor.written_raw_ms(
+                self.segment_start_ms,
+                self.segment_frames,
+                self.device_rate,
+                self.rate,
+            )
+        } else {
+            self.segment_start_ms
+                + (self.segment_frames as f64 / f64::from(self.device_rate)) * 1000.0 * self.rate
+        }
     }
 
     #[inline]
@@ -352,15 +369,27 @@ impl Mixer {
 
         // 1. Drain control commands and update playback timeline + PLL clock.
         if let Some(tr) = self.drain_commands(now_ns) {
+            let was_playing = self.playing;
             self.applied_epoch = tr.epoch;
             self.seek_epoch = tr.seek_epoch;
             self.playing = tr.playing;
             self.rate = tr.rate;
-            if tr.reset_processor {
-                self.speed_processor.reset();
-            }
 
-            if self.playing {
+            // A pure speed change while playing keeps the stretcher's stream (no
+            // click, no clock jump); everything else starts a new stream.
+            let continuing = was_playing
+                && tr.playing
+                && !tr.reset_processor
+                && self.music.is_some()
+                && self.speed_processor.keeps_stream_on_rate_change();
+
+            if continuing {
+                let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
+                self.pll_anchor_ms = tr.map_ms + elapsed_ms * self.rate;
+                self.pll_anchor_ns = now_ns;
+                self.pll_effective_rate = self.rate;
+                self.pll_initialized = true;
+            } else if self.playing {
                 let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
                 let audible_now_ms = tr.map_ms + elapsed_ms * self.rate;
                 // Frame 0 written right now will reach the speakers `latency_ms` later.
@@ -372,6 +401,7 @@ impl Mixer {
                 self.pll_anchor_ns = now_ns;
                 self.pll_effective_rate = self.rate;
                 self.pll_initialized = true;
+                self.speed_processor.restart(self.segment_start_ms);
             } else {
                 self.segment_start_ms = tr.map_ms - self.music_offset_ms;
                 self.segment_frames = 0;
@@ -379,9 +409,10 @@ impl Mixer {
                 self.pll_anchor_ns = now_ns;
                 self.pll_effective_rate = 0.0;
                 self.pll_initialized = false;
+                self.speed_processor.restart(self.segment_start_ms);
             }
         } else if self.playing {
-            let written_raw_ms = self.current_written_raw_ms();
+            let written_raw_ms = self.written_raw_ms();
             let audio_ms = written_raw_ms - latency_ms * self.rate + self.music_offset_ms;
 
             if !self.pll_initialized {
@@ -434,54 +465,61 @@ impl Mixer {
         let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed));
         let sfx_gain = master * f32::from_bits(self.volumes[2].load(Ordering::Relaxed));
 
-        let ms_per_device_frame = (1000.0 / f64::from(self.device_rate)) * self.rate;
         let base_segment_frames = self.segment_frames;
+        let render_music = self.playing && self.music.is_some();
 
-        for (k, frame) in out.chunks_exact_mut(channels).enumerate() {
-            let (mut l, mut r) = (0.0f32, 0.0f32);
-
-            if self.playing
-                && let Some(music) = self.music.as_deref()
-            {
-                let raw_ms = self.segment_start_ms
-                    + (base_segment_frames + k as u64) as f64 * ms_per_device_frame;
-                let (ml, mr) = self.speed_processor.sample_frame(
+        let mut done = 0usize;
+        while done < frame_count {
+            let n = (frame_count - done).min(MUSIC_CHUNK_FRAMES);
+            if render_music && let Some(music) = self.music.as_deref() {
+                self.speed_processor.render(
                     music,
-                    raw_ms,
                     self.device_rate,
                     self.rate,
+                    self.segment_start_ms,
+                    base_segment_frames + done as u64,
+                    &mut self.music_scratch[..n * 2],
                 );
-                l += ml * music_gain;
-                r += mr * music_gain;
             }
 
-            if !self.voices.is_empty() {
-                for v in &mut self.voices {
-                    if let Some(sample) = &self.samples[v.id.0 as usize] {
-                        let i = v.pos * 2;
-                        if i + 1 < sample.samples.len() {
-                            let g = v.volume * sfx_gain;
-                            l += sample.samples[i] * g;
-                            r += sample.samples[i + 1] * g;
+            for k in 0..n {
+                let frame = &mut out[(done + k) * channels..(done + k + 1) * channels];
+                let (mut l, mut r) = (0.0f32, 0.0f32);
+
+                if render_music {
+                    l += self.music_scratch[k * 2] * music_gain;
+                    r += self.music_scratch[k * 2 + 1] * music_gain;
+                }
+
+                if !self.voices.is_empty() {
+                    for v in &mut self.voices {
+                        if let Some(sample) = &self.samples[v.id.0 as usize] {
+                            let i = v.pos * 2;
+                            if i + 1 < sample.samples.len() {
+                                let g = v.volume * sfx_gain;
+                                l += sample.samples[i] * g;
+                                r += sample.samples[i + 1] * g;
+                            }
+                            v.pos += 1;
                         }
-                        v.pos += 1;
+                    }
+                }
+
+                l = l.clamp(-1.0, 1.0);
+                r = r.clamp(-1.0, 1.0);
+
+                match channels {
+                    1 => frame[0] = T::from_sample((l + r) * 0.5),
+                    _ => {
+                        frame[0] = T::from_sample(l);
+                        frame[1] = T::from_sample(r);
+                        for s in &mut frame[2..] {
+                            *s = T::from_sample(0.0);
+                        }
                     }
                 }
             }
-
-            l = l.clamp(-1.0, 1.0);
-            r = r.clamp(-1.0, 1.0);
-
-            match channels {
-                1 => frame[0] = T::from_sample((l + r) * 0.5),
-                _ => {
-                    frame[0] = T::from_sample(l);
-                    frame[1] = T::from_sample(r);
-                    for s in &mut frame[2..] {
-                        *s = T::from_sample(0.0);
-                    }
-                }
-            }
+            done += n;
         }
 
         if self.playing {

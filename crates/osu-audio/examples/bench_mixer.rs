@@ -2,11 +2,11 @@
 //! using the device-free fake backend.
 //!
 //! Usage:
-//!   cargo run -p osu-audio --release --example bench_mixer
+//!   cargo run -p osu-audio --example bench_mixer [-- --resample]
 
 use std::time::{Duration, Instant};
 
-use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
+use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig, SpeedMode};
 
 fn make_wav_f32_stereo(sample_rate: u32, frames: &[(f32, f32)]) -> Vec<u8> {
     let channels: u16 = 2;
@@ -40,8 +40,17 @@ fn make_wav_f32_stereo(sample_rate: u32, frames: &[(f32, f32)]) -> Vec<u8> {
 fn main() {
     let device_rate = 48_000u32;
     let buffer_frames = 480u32; // 10 ms WASAPI period
+    // `--resample` measures the old resampling mode for comparison.
+    let speed_mode = if std::env::args().any(|a| a == "--resample") {
+        SpeedMode::Resample
+    } else {
+        SpeedMode::PreservePitch
+    };
     let (engine, mut dev) = AudioEngine::new_fake(
-        AudioConfig::default(),
+        AudioConfig {
+            speed_mode,
+            ..AudioConfig::default()
+        },
         FakeDeviceConfig {
             sample_rate: device_rate,
             channels: 2,
@@ -101,7 +110,7 @@ fn main() {
     let budget_us = f64::from(buffer_frames) / f64::from(device_rate) * 1e6;
 
     println!(
-        "Mixer benchmark ({iterations} callbacks, {buffer_frames} frames @ {device_rate} Hz stereo, 44.1k->48k @ 1.5x + 4 voices):"
+        "Mixer benchmark [{speed_mode:?}] ({iterations} callbacks, {buffer_frames} frames @ {device_rate} Hz stereo, 44.1k->48k @ 1.5x + 4 voices):"
     );
     println!("  avg callback time: {:.3} us ({:.4}% of {:.0} us budget)", avg_us, avg_us / budget_us * 100.0, budget_us);
     println!("  max callback time: {:.3} us", max_ns as f64 / 1000.0);

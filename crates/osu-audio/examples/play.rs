@@ -3,7 +3,10 @@
 //! `Clock::now_ms()` step statistics.
 //!
 //! Usage:
-//!   cargo run -p osu-audio --example play -- <audio file> [--rate 1.5] [--buffer-frames N]
+//!   cargo run -p osu-audio --example play -- <audio file> [--rate 1.5] [--keep-pitch | --resample] [--buffer-frames N]
+//!
+//! `--keep-pitch` (the default) stretches time and keeps the pitch; `--resample` changes
+//! pitch with speed.
 
 use std::env;
 use std::fs;
@@ -11,18 +14,19 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use osu_audio::{AudioConfig, AudioEngine};
+use osu_audio::{AudioConfig, AudioEngine, SpeedMode};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("Usage: play <audio file> [--rate 1.5] [--buffer-frames N]");
+        eprintln!("Usage: play <audio file> [--rate 1.5] [--keep-pitch | --resample] [--buffer-frames N]");
         std::process::exit(2);
     }
 
     let mut file_path: Option<PathBuf> = None;
     let mut rate: f64 = 1.0;
     let mut buffer_frames: Option<u32> = None;
+    let mut speed_mode = SpeedMode::PreservePitch;
 
     let mut i = 0;
     while i < args.len() {
@@ -34,6 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--rate requires a value")?
                     .parse::<f64>()?;
             }
+            "--keep-pitch" => speed_mode = SpeedMode::PreservePitch,
+            "--resample" => speed_mode = SpeedMode::Resample,
             "--buffer-frames" => {
                 i += 1;
                 buffer_frames = Some(
@@ -57,6 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cfg = AudioConfig {
         buffer_frames,
+        speed_mode,
         ..AudioConfig::default()
     };
     let engine = AudioEngine::new(cfg)?;
@@ -78,6 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.play();
     let wall_start = Instant::now();
 
+    println!("speed mode: {speed_mode:?}, rate {rate}");
     println!();
     println!(
         "{:>9} | {:>10} | {:>11} | {:>9} | {:>9}",

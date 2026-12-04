@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 cpal = { version = "0.18", features = ["realtime"] }
+osu-stretch = { version = "0.1.0", path = "../osu-stretch" }
 rtrb = "0.4"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "id3v1", "id3v2", "opt-simd"] }
 thiserror = "2"
