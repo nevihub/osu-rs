@@ -210,11 +210,13 @@ impl Game<'_, '_, '_> {
                         true
                     }
                     PhysicalKey::Code(code) => hub::with(|h| {
+                        let ctrl = self.mods.control_key();
                         if !h.options.is_open() {
                             return false;
                         }
                         if pressed {
-                            h.options.key(code);
+                            let text = ke.text.as_ref().map(|t| t.as_str());
+                            h.options.key_event(code, text, ctrl);
                         }
                         true
                     }),

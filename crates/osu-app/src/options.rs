@@ -72,6 +72,8 @@ pub enum Field {
     KeyLeft,
     KeyRight,
     RawInput,
+    OpenFolder,
+    ClearCache,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +93,9 @@ type GroupDef = (&'static str, &'static [Def]);
 type SectionDef = (&'static str, usize, &'static [GroupDef]);
 
 const SECTIONS: &[SectionDef] = &[
+    // Stable's General holds sign-in, language and updates; the one thing osu-rs has of it is the "Open osu! folder"
+    // button, here for the program's own folder.
+    ("GENERAL", 0, &[("FOLDER", &[(Field::OpenFolder, Kind::Button, "Open osu-rs folder", "")])]),
     (
         "GRAPHICS",
         1,
@@ -125,7 +130,52 @@ const SECTIONS: &[SectionDef] = &[
             ("KEYBOARD", &[(Field::KeyLeft, Kind::Button, "Left key", ""), (Field::KeyRight, Kind::Button, "Right key", "")]),
         ],
     ),
+    ("MAINTENANCE", 8, &[("GENERAL", &[(Field::ClearCache, Kind::Button, "Clear cache", "")])]),
 ];
+
+/// The longest search text.
+const QUERY_MAX: usize = 40;
+
+/// Whether a row (label, in group, in section) matches the search words: every word is somewhere in the row's label,
+/// its sub-heading or its section name, ignoring case. No words match everything.
+fn matches(query: &str, label: &str, group: &str, section: &str) -> bool {
+    let hay = format!("{label} {group} {section}").to_lowercase();
+    query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
+}
+
+/// `%APPDATA%\osu-rs`, this program's own folder (never lazer's).
+fn app_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("osu-rs"))
+}
+
+fn is_cache_file(name: &str) -> bool {
+    (name.starts_with("lazer-index-") || name.starts_with("skin-index-")) && name.ends_with(".bin")
+}
+
+/// Deletes the index caches osu-rs made in `dir` (files named `lazer-index-*.bin` and `skin-index-*.bin`, nothing
+/// else). Returns how many went. A missing folder is an empty cache.
+fn clear_cache_in(dir: &std::path::Path) -> Result<usize, String> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("cannot read the cache folder: {e}")),
+    };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if is_cache_file(&name) && e.file_type().is_ok_and(|t| t.is_file()) {
+            std::fs::remove_file(e.path()).map_err(|er| format!("cannot delete {name}: {er}"))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn open_folder() -> Result<(), String> {
+    let dir = app_dir().ok_or("APPDATA is not set")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    std::process::Command::new("explorer").arg(&dir).spawn().map(|_| ()).map_err(|e| format!("cannot open Explorer: {e}"))
+}
 
 struct Item {
     field: Field,
@@ -193,21 +243,29 @@ fn choose(f: Field, i: usize, skins: &[String]) {
     }
 }
 
-fn layout(open: Option<Field>, set: &Settings, skins: &[String]) -> Layout {
+fn layout(open: Option<Field>, set: &Settings, skins: &[String], query: &str) -> Layout {
     let (mut items, mut groups, mut sections) = (Vec::new(), Vec::new(), Vec::new());
     let mut y = FIRST_GROUP_Y;
     for (name, icon, gdefs) in SECTIONS {
-        sections.push(Section { name, icon: *icon, head_y: y - BIG_ABOVE, });
-        for (gname, defs) in *gdefs {
+        let shown = |gname: &str, defs: &[Def]| defs.iter().any(|d| matches(query, d.2, gname, name));
+        if !gdefs.iter().any(|(g, d)| shown(g, d)) {
+            continue;
+        }
+        sections.push(Section { name, icon: *icon, head_y: y - BIG_ABOVE });
+        for (gname, all) in *gdefs {
+            let defs: Vec<Def> = all.iter().filter(|d| matches(query, d.2, gname, name)).copied().collect();
+            if defs.is_empty() {
+                continue;
+            }
             let gy = y;
             let mut iy = gy + GROUP_HEAD;
-            for (field, kind, label, note) in *defs {
-                let h = if *kind == Kind::Button { BTN_ROW_H } else { ROW_H };
-                items.push(Item { field: *field, kind: *kind, label, note, y: iy, h, entry: 0 });
+            for (field, kind, label, note) in defs {
+                let h = if kind == Kind::Button { BTN_ROW_H } else { ROW_H };
+                items.push(Item { field, kind, label, note, y: iy, h, entry: 0 });
                 iy += h;
-                if *kind == Kind::Dropdown && open == Some(*field) {
-                    for k in 0..choices(*field, set, skins).0.len() {
-                        items.push(Item { field: *field, kind: Kind::Entry, label: "", note: "", y: iy, h: OPT_H, entry: k });
+                if kind == Kind::Dropdown && open == Some(field) {
+                    for k in 0..choices(field, set, skins).0.len() {
+                        items.push(Item { field, kind: Kind::Entry, label: "", note: "", y: iy, h: OPT_H, entry: k });
                         iy += OPT_H;
                     }
                 }
@@ -310,6 +368,8 @@ pub struct Options {
     skins: Vec<String>,
     /// A note under the title (an error, a refused key).
     message: Option<String>,
+    /// The search text.
+    query: String,
 }
 
 impl Default for Options {
@@ -329,6 +389,7 @@ impl Default for Options {
             dropdown: None,
             skins: Vec::new(),
             message: None,
+            query: String::new(),
         }
     }
 }
@@ -384,7 +445,7 @@ impl Options {
     }
 
     fn lay(&self) -> Layout {
-        layout(self.dropdown, &settings::current(), &self.skins)
+        layout(self.dropdown, &settings::current(), &self.skins, &self.query)
     }
 
     /// The panel's left edge in pixels (it slides in from the left).
@@ -578,7 +639,20 @@ impl Options {
                 }
                 Kind::Button => {
                     if (BTN_L..BTN_R).contains(&dx) && (it.y + 14.0..it.y + 54.0).contains(&dy) {
-                        self.capture = Some(it.field);
+                        match it.field {
+                            Field::OpenFolder => {
+                                if let Err(e) = open_folder() {
+                                    self.message = Some(e);
+                                }
+                            }
+                            Field::ClearCache => {
+                                self.message = Some(match osu_library::default_cache_dir().ok_or("no cache folder".to_string()).and_then(|d| clear_cache_in(&d)) {
+                                    Ok(n) => format!("Cache cleared ({n} files); it is rebuilt at the next start."),
+                                    Err(e) => e,
+                                });
+                            }
+                            f => self.capture = Some(f),
+                        }
                     }
                 }
             }
@@ -635,15 +709,53 @@ impl Options {
             KeyCode::Escape => {
                 if self.dropdown.is_some() {
                     self.dropdown = None;
+                } else if !self.query.is_empty() {
+                    // LEAD: stable clears the search text first and closes on the next Escape.
+                    self.set_query(String::new());
                 } else {
                     self.set_open(false);
                 }
+            }
+            KeyCode::Backspace => {
+                let mut q = self.query.clone();
+                q.pop();
+                self.set_query(q);
             }
             KeyCode::PageDown => self.wheel(-8.0),
             KeyCode::PageUp => self.wheel(8.0),
             KeyCode::ArrowDown => self.wheel(-2.0),
             KeyCode::ArrowUp => self.wheel(2.0),
             _ => {}
+        }
+        true
+    }
+
+    /// Replaces the search text; the list starts again from the top.
+    fn set_query(&mut self, q: String) {
+        self.query = q;
+        self.dropdown = None;
+        self.target = 0.0;
+        self.scroll = 0.0;
+    }
+
+    /// The search text.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// A key went down while the panel is open, with the text it makes (if any). Returns true: the panel takes every
+    /// key, so the screens behind never see it. A key row waiting for a key gets the key, not the text.
+    pub fn key_event(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool) -> bool {
+        let capturing = self.capture.is_some();
+        self.key(code);
+        if !capturing && !ctrl && self.open {
+            for c in text.unwrap_or("").chars().filter(|c| !c.is_control()) {
+                if self.query.chars().count() < QUERY_MAX && !(c == ' ' && (self.query.is_empty() || self.query.ends_with(' '))) {
+                    let mut q = self.query.clone();
+                    q.push(c);
+                    self.set_query(q);
+                }
+            }
         }
         true
     }
@@ -724,17 +836,18 @@ impl Options {
         if band > 0.0 {
             scene.rect([left + STRIP_W * k, 0.0], [(PANEL_R - STRIP_W) * k, 90.0 * k], [0.0, 0.0, 0.0, band]);
         }
-        // Search: it sticks to the top. shortcut: typing does not filter the rows, a search is not built yet.
+        // Search: it sticks to the top.
         let sy = (244.5 - sc).max(43.0);
         self.icon(scene, 273.5, sy + 3.5, 27, WHITE, '\u{f002}');
-        self.tx(scene, 300.0, sy, 25, W::Light, WHITE, Align::Left, "Type to search!");
+        let typed = if self.query.is_empty() { "Type to search!" } else { self.query.as_str() };
+        self.tx(scene, 300.0, sy, 25, W::Light, WHITE, Align::Left, typed);
 
         // The strip: icons, the lit one white, with the pink marker; icons of sections this client has no settings for
         // are drawn dimmer.
         for (i, ch) in ICONS.iter().enumerate() {
             let cy = Self::icon_y(i);
             let lit = lay.sections.get(active).is_some_and(|s| s.icon == i);
-            let has = lay.sections.iter().any(|s| s.icon == i);
+            let has = SECTIONS.iter().any(|s| s.1 == i);
             let c = if lit { WHITE } else if has { [0.647, 0.647, 0.647, 1.0] } else { [0.647, 0.647, 0.647, 0.4] };
             self.icon(scene, 44.0, cy + 0.5, 23, c, *ch);
             if lit {
@@ -828,8 +941,12 @@ impl Options {
                 scene.pill([left + (BTN_L + BTN_R) / 2.0 * k, (top + bh / 2.0) * k], [(BTN_R - BTN_L) * k, bh * k], 0.0, 2.0 * k, c, 1.0 * k, [0.0, 0.0, 0.0, 0.25], 0.0, 0.0, Blend::Alpha);
                 // A lighter lower half stands in for stable's vertical gradient (shortcut: two flat bands).
                 scene.rect([left + (BTN_L + 1.0) * k, (top + bh / 2.0) * k], [(BTN_R - BTN_L - 2.0) * k, (bh / 2.0 - 1.0) * k], [1.0, 1.0, 1.0, if waiting { 0.0 } else { 0.07 }]);
-                let key = if it.field == Field::KeyLeft { &set.key_left.label } else { &set.key_right.label };
-                let text = if waiting { format!("{}: press a key", it.label) } else { format!("{}: {}", it.label, key) };
+                let text = match it.field {
+                    Field::KeyLeft | Field::KeyRight if waiting => format!("{}: press a key", it.label),
+                    Field::KeyLeft => format!("{}: {}", it.label, set.key_left.label),
+                    Field::KeyRight => format!("{}: {}", it.label, set.key_right.label),
+                    _ => it.label.to_string(),
+                };
                 self.tx(scene, (BTN_L + BTN_R) / 2.0, top + bh / 2.0, 17, W::Regular, WHITE, Align::Center, &text);
             }
         }
@@ -876,18 +993,18 @@ mod tests {
 
     #[test]
     fn rows_do_not_overlap_and_every_field_has_a_row() {
-        let lay = layout(None, &Settings::default(), &[]);
+        let lay = layout(None, &Settings::default(), &[], "");
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::OpenFolder, Field::ClearCache] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }
 
     #[test]
     fn first_group_and_heading_sit_where_stable_puts_them() {
-        let lay = layout(None, &Settings::default(), &[]);
+        let lay = layout(None, &Settings::default(), &[], "");
         // Stable at scroll 0: the first group's line starts at 405 and the big heading is 64.5 above it.
         assert_eq!(lay.groups[0].y, 405.0);
         assert!((lay.sections[0].head_y - (405.0 - 64.5)).abs() < 1e-3);
@@ -896,10 +1013,103 @@ mod tests {
     #[test]
     fn open_dropdown_adds_entries() {
         let skins = vec!["a".to_string(), "b".to_string()];
-        let closed = layout(None, &Settings::default(), &skins);
-        let open = layout(Some(Field::Skin), &Settings::default(), &skins);
+        let closed = layout(None, &Settings::default(), &skins, "");
+        let open = layout(Some(Field::Skin), &Settings::default(), &skins, "");
         assert_eq!(open.items.len(), closed.items.len() + 3);
         assert!(open.end > closed.end);
+    }
+
+    fn shown(q: &str) -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>) {
+        let lay = layout(None, &Settings::default(), &[], q);
+        (lay.items.iter().map(|i| i.label).collect(), lay.groups.iter().map(|g| g.name).collect(), lay.sections.iter().map(|s| s.name).collect())
+    }
+
+    #[test]
+    fn search_filters_rows_and_hides_empty_headings() {
+        // A label word, any case.
+        let (rows, groups, secs) = shown("OFFS");
+        assert_eq!(rows, ["Universal offset:"]);
+        assert_eq!(groups, ["OFFSET ADJUSTMENT"]);
+        assert_eq!(secs, ["AUDIO"]);
+        // A sub-heading name shows all its rows.
+        let (rows, groups, _) = shown("volume");
+        assert_eq!(rows, ["Master:", "Music:", "Effect:"]);
+        assert_eq!(groups, ["VOLUME"]);
+        // A section name shows all its groups.
+        let (rows, groups, secs) = shown("input");
+        assert_eq!(rows, ["Raw input", "Left key", "Right key"]);
+        assert_eq!(groups, ["MOUSE", "KEYBOARD"]);
+        assert_eq!(secs, ["INPUT"]);
+        // Several words must all match.
+        assert_eq!(shown("raw input").0, ["Raw input"]);
+        assert_eq!(shown("  raw   zzz ").0, Vec::<&str>::new());
+        // Nothing typed (or only spaces): everything.
+        assert_eq!(shown("").0.len(), shown("   ").0.len());
+        let (rows, _, secs) = shown("zzz");
+        assert!(rows.is_empty() && secs.is_empty());
+        // The first group of what is left sits where stable puts the first group.
+        assert_eq!(layout(None, &Settings::default(), &[], "skin").groups[0].y, 405.0);
+    }
+
+    #[test]
+    fn typing_edits_the_search_and_escape_clears_before_closing() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.key_event(KeyCode::KeyS, Some("s"), false);
+        o.key_event(KeyCode::KeyK, Some("K"), false);
+        o.key_event(KeyCode::Space, Some(" "), false);
+        assert_eq!(o.query(), "sK ");
+        o.key_event(KeyCode::KeyA, Some("a"), true); // Ctrl+A is not text
+        assert_eq!(o.query(), "sK ");
+        o.key_event(KeyCode::Backspace, Some("\u{8}"), false);
+        assert_eq!(o.query(), "sK");
+        o.key_event(KeyCode::Escape, None, false);
+        assert_eq!(o.query(), "");
+        assert!(o.is_open(), "the first Escape only clears the text");
+        o.key_event(KeyCode::Escape, None, false);
+        assert!(!o.is_open());
+    }
+
+    #[test]
+    fn escape_closes_a_dropdown_before_clearing_the_text() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.key_event(KeyCode::KeyF, Some("f"), false);
+        o.dropdown = Some(Field::FrameLimit);
+        o.key_event(KeyCode::Escape, None, false);
+        assert!(o.dropdown.is_none());
+        assert_eq!(o.query(), "f");
+        o.key_event(KeyCode::Escape, None, false);
+        assert_eq!(o.query(), "");
+        assert!(o.is_open());
+    }
+
+    #[test]
+    fn a_key_row_waiting_for_a_key_does_not_take_text() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.capture = Some(Field::KeyLeft);
+        o.key_event(KeyCode::KeyC, Some("c"), false);
+        assert_eq!(o.query(), "");
+        assert!(o.capture.is_none());
+    }
+
+    #[test]
+    fn clear_cache_deletes_only_osu_rs_index_files() {
+        let d = std::env::temp_dir().join(format!("osu-rs-clear-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        for f in ["lazer-index-00ff.bin", "skin-index-00ff.bin", "other.bin", "lazer-index-1.txt", "notes.txt"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        std::fs::write(d.join("sub").join("lazer-index-2.bin"), b"x").unwrap();
+        assert_eq!(clear_cache_in(&d), Ok(2));
+        let mut left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["lazer-index-1.txt", "notes.txt", "other.bin", "sub"]);
+        assert!(d.join("sub").join("lazer-index-2.bin").exists());
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(clear_cache_in(&d), Ok(0));
     }
 
     #[test]
@@ -912,7 +1122,7 @@ mod tests {
     #[test]
     fn slider_value_snaps_to_its_step() {
         let o = Options { scale: 1.0, ..Options::default() };
-        let lay = layout(None, &Settings::default(), &[]);
+        let lay = layout(None, &Settings::default(), &[], "");
         let it = &lay.items[o.item_of(&lay, Field::Offset).unwrap()];
         let (l, rr) = o.track(it);
         let s = Settings::default();

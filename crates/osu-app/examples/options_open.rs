@@ -28,6 +28,13 @@ fn main() {
     if let Some(s) = arg("scroll").and_then(|s| s.parse::<f32>().ok()) {
         o.set_scroll(s);
     }
+    if let Some(q) = arg("query") {
+        // Typed as the window would give it: one key down per character.
+        for c in q.chars() {
+            let code = if c == ' ' { winit::keyboard::KeyCode::Space } else { winit::keyboard::KeyCode::KeyA };
+            o.key_event(code, Some(&c.to_string()), false);
+        }
+    }
     let mut scene = Scene::new();
     if let Some(path) = png {
         match arg("bg").and_then(|p| image::open(p).ok()) {
