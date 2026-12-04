@@ -13,6 +13,7 @@
 //! - Meshes stay cached until a byte budget is passed (`RenderConfig::mesh_budget_mib`), so a seek back is free.
 //! - Colours are blended in gamma space (non-sRGB framebuffer), as lazer does.
 
+mod bmfont;
 mod builder;
 mod config;
 mod font;
@@ -22,6 +23,7 @@ mod scene;
 mod slider;
 mod text;
 
+pub use bmfont::{BmFont, BmMetrics};
 pub use config::{FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};

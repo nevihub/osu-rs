@@ -520,6 +520,38 @@ impl Renderer {
         if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
             return None;
         }
+        let id = self.place_image(width, height)?;
+        self.write_image(id, rgba);
+        Some(id)
+    }
+
+    /// Keeps room for a `width` x `height` picture on an image page, left transparent, to be filled (and filled
+    /// again) with [`Renderer::update_image`]. Room is never given back: a caller that shows many pictures over time
+    /// reserves a fixed number of slots and reuses them.
+    pub fn reserve_image(&mut self, width: u32, height: u32) -> Option<SpriteId> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let id = self.place_image(width, height)?;
+        let blank = vec![0u8; width as usize * height as usize * 4];
+        self.write_image(id, &blank);
+        Some(id)
+    }
+
+    /// Replaces the picture of an image slot (from `add_image` or `reserve_image`) with one of the same size.
+    /// Returns false for a slot that is not an image, or a different size.
+    pub fn update_image(&mut self, sprite: SpriteId, rgba: &[u8], width: u32, height: u32) -> bool {
+        match self.builder.sprite_size(sprite.index) {
+            Some([w, h]) if sprite.index >= IMAGE_BASE && (w, h) == (width, height) && rgba.len() == (w as usize) * (h as usize) * 4 => {
+                self.write_image(sprite, rgba);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Finds room for the picture with its border and records where it is.
+    fn place_image(&mut self, width: u32, height: u32) -> Option<SpriteId> {
         let page_size = self.builder.page_size as u32;
         let (pw, ph) = (width + 2, height + 2);
         if pw > page_size || ph > page_size {
@@ -534,8 +566,16 @@ impl Renderer {
             }
         };
         let (x, y) = shelf_place(&mut self.image_pages[index], page_size, pw, ph)?;
-        // The picture with its border: edge pixels repeated once on every side.
-        let (w, h) = (width as usize, height as usize);
+        self.builder.images.push(ImageRect { page: index as u32 + 1, x: x + 1, y: y + 1, w: width, h: height });
+        Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
+    }
+
+    /// Writes a picture (with its replicated border pixel) into the place `place_image` gave `id`.
+    fn write_image(&mut self, id: SpriteId, rgba: &[u8]) {
+        let r = self.builder.images[(id.index - IMAGE_BASE) as usize];
+        let (x, y) = (r.x - 1, r.y - 1);
+        let (w, h) = (r.w as usize, r.h as usize);
+        let (pw, ph) = (r.w + 2, r.h + 2);
         let buf = &mut self.image_scratch;
         buf.clear();
         buf.reserve(pw as usize * ph as usize * 4);
@@ -548,7 +588,7 @@ impl Renderer {
         }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.image_pages[index].texture,
+                texture: &self.image_pages[(r.page - 1) as usize].texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
@@ -557,8 +597,6 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: Some(ph) },
             wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
         );
-        self.builder.images.push(ImageRect { page: index as u32 + 1, x: x + 1, y: y + 1, w: width, h: height });
-        Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
     }
 
     fn new_image_page(&mut self, size: u32) {

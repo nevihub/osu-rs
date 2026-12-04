@@ -1,6 +1,8 @@
 //! The menu in a window: turns window events into menu events, draws the menu, plays the music preview.
 
 use crate::args::Args;
+use crate::menu_images::{self, MenuImages};
+use crate::ui_assets::UiAssets;
 use crate::shell::{Launch, Next, Shell};
 use crate::sounds::AudioSettings;
 use osu_audio::{AudioConfig, AudioEngine, SpeedMode};
@@ -80,6 +82,7 @@ pub fn map_key(code: KeyCode) -> Option<Key> {
         KeyCode::F8 => Key::F(8),
         KeyCode::F9 => Key::F(9),
         KeyCode::F10 => Key::F(10),
+        KeyCode::F11 => Key::F(11),
         _ => return None,
     })
 }
@@ -166,6 +169,7 @@ struct MenuApp<'r, 's, 'a> {
     script_at: usize,
     preview: Preview,
     cursor: [f32; 2],
+    images: MenuImages,
 }
 
 impl MenuApp<'_, '_, '_> {
@@ -229,6 +233,7 @@ impl MenuApp<'_, '_, '_> {
         let (w, h) = r.size();
         self.scene.clear();
         self.shell.menu.build(&mut self.scene, w, h);
+        self.images.pump(&mut self.shell.menu, self.lib, r);
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
             el.exit();
@@ -252,8 +257,15 @@ impl ApplicationHandler for MenuApp<'_, '_, '_> {
         };
         let cfg = RenderConfig { present: PresentPreference::LowestLatency, background: [0.055, 0.055, 0.075, 1.0], ..Default::default() };
         match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
-            Ok(r) => {
+            Ok(mut r) => {
                 println!("menu: adapter {}, present mode {:?}", r.adapter_name(), r.present_mode());
+                // Fonts and pictures belong to this renderer: give the menu new ones.
+                self.shell.menu.clear_ui();
+                let ui = UiAssets::load(&mut r);
+                if let Some(u) = ui.menu_ui() {
+                    self.shell.menu.set_ui(u);
+                }
+                menu_images::reserve_slots(&mut r, &mut self.shell.menu);
                 self.renderer = Some(r);
             }
             Err(e) => {
@@ -340,6 +352,7 @@ pub fn run(el: &mut EventLoop<()>, lib: &Library, shell: &mut Shell, args: &Args
         script_at: 0,
         preview: Preview::new(args),
         cursor: [0.0, 0.0],
+        images: MenuImages::new(),
     };
     el.run_app_on_demand(&mut app).map_err(|e| e.to_string())?;
     if let Some(e) = app.failed.take() {

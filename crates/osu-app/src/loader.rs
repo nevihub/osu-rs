@@ -15,6 +15,9 @@ pub struct Loaded {
     pub audio: Option<Vec<u8>>,
     /// Reads a file of the map's own folder by name (for the map's own hit sounds); `None` for `--osu`.
     pub set_files: Option<SetFiles>,
+    /// The map's creator and its background picture file (for the results screen).
+    pub creator: String,
+    pub background: Option<Vec<u8>>,
 }
 
 /// See [`Loaded::set_files`].
@@ -70,7 +73,7 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         if with_audio {
             return Err("--osu has no audio; use it with --png or --png-dir".into());
         }
-        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None }));
+        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None, creator: String::new(), background: None }));
     }
     let mut lib = open_library(args)?;
     let (r, _) = choose(&mut lib, args)?;
@@ -93,6 +96,8 @@ pub fn load_difficulty(lib: Rc<Library>, r: DifficultyRef, args: &Args, with_aud
         None
     };
     println!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
+    let creator = set.creator.clone();
+    let background = if d.background_file.is_empty() { None } else { lib.read_file(set_id, &d.background_file).ok() };
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
-    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files) })
+    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), creator, background })
 }

@@ -419,50 +419,7 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         let _ = write!(buf, "offset {:+.0} ms", h.offset_ms);
         scene.text([w / 2.0, hh - 90.0], 22.0, [1.0, 1.0, 1.0, a], Align::Center, &buf);
     }
-    if let Some(s) = &d.summary {
-        result_panel(scene, assets, w, hh, s);
-    }
 }
 
 /// How long the offset read-out stays on screen after a change.
 const OFFSET_TOAST_MS: f64 = 1800.0;
-
-/// The result screen: a panel with the numbers of `Summary`. Not a lazer layout (lazer's result screen is a
-/// whole screen); it only has to show the numbers.
-fn result_panel(scene: &mut Scene, assets: &Assets, w: f32, h: f32, s: &Summary) {
-    let (pw, ph) = (560.0, 470.0);
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    let (left, right, top) = (cx - pw / 2.0 + 30.0, cx + pw / 2.0 - 30.0, cy - ph / 2.0);
-    scene.pill([cx, cy], [pw, ph], 0.0, 14.0, [0.04, 0.04, 0.06, 0.88], 2.0, [0.4, 0.45, 0.6, 0.6], 0.0, 0.0, Blend::Alpha);
-    skin::text(scene, assets, [cx, top + 18.0], 30.0, 2.0, WHITE, Align::Center, "RESULTS");
-    let row = |scene: &mut Scene, y: f32, label: &str, value: &str, col: Color| {
-        skin::text(scene, assets, [left, y], 20.0, 0.0, BLUE0, Align::Left, label);
-        skin::text(scene, assets, [right, y], 20.0, 0.0, col, Align::Right, value);
-    };
-    let mut y = top + 70.0;
-    row(scene, y, "Score", &s.total_score.to_string(), WHITE);
-    y += 30.0;
-    row(scene, y, "Accuracy", &format!("{:.2}%", s.accuracy * 100.0), WHITE);
-    y += 30.0;
-    row(scene, y, "Max combo", &format!("{}x", s.max_combo), WHITE);
-    y += 30.0;
-    for (label, n, kind) in [("Great", s.great, Judgement::Great), ("Ok", s.ok, Judgement::Ok), ("Meh", s.meh, Judgement::Meh), ("Miss", s.miss, Judgement::Miss)] {
-        row(scene, y, label, &n.to_string(), kind.color());
-        y += 26.0;
-    }
-    y += 6.0;
-    row(scene, y, "Slider ticks and repeats", &format!("{} hit, {} missed", s.tick_hit, s.tick_miss), WHITE);
-    y += 26.0;
-    row(scene, y, "Slider ends", &format!("{} hit, {} missed", s.tail_hit, s.tail_miss), WHITE);
-    y += 34.0;
-    let mean = s.mean_error_ms.map_or("-".to_string(), |m| format!("{m:+.1} ms"));
-    let ur = s.unstable_rate.map_or("-".to_string(), |u| format!("{u:.1}"));
-    row(scene, y, "Mean hit error", &mean, WHITE);
-    y += 26.0;
-    row(scene, y, "Unstable rate", &ur, WHITE);
-    y += 34.0;
-    match s.would_fail_ms {
-        Some(t) => row(scene, y, "Failed", &format!("lazer would have failed at {:.1} s", t / 1000.0), Judgement::Miss.color()),
-        None => row(scene, y, "Failed", "lazer would not have failed", WHITE),
-    }
-}

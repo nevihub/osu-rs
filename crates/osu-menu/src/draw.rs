@@ -1,497 +1,560 @@
-//! Drawing the menu into a `Scene`, and the hit regions of the clickable chips.
+//! Drawing the menu into a `Scene`, laid out like osu! stable's song select (1920 x 1080 design, scaled by `Geo::s`).
 
-use crate::colour::{star_colour, star_text_colour};
-use crate::geo::{Lay, Rect, Row};
+use crate::geo::{Geo, Lay, Rect, Row};
 use crate::menu::Menu;
 use crate::model::SortMode;
 use crate::options::Override;
-use crate::text::Fonts;
-use osu_library::DifficultyRef;
+use crate::overlay::{self, OvItem, Stepper};
+use crate::ui::{alpha, mix, Img, Painter, Ui, Weight};
+use osu_library::SetId;
 use osu_render::{rgb8, Align, Blend, Color, Scene};
 
-const BACKDROP: Color = [0.055, 0.055, 0.075, 1.0];
-const PANEL: Color = [0.095, 0.095, 0.125, 0.96];
-const ROW: Color = [0.15, 0.15, 0.195, 0.96];
-const ROW_HOVER: Color = [0.20, 0.20, 0.26, 0.97];
-const ROW_OPEN: Color = [0.30, 0.19, 0.29, 0.98];
-const DIFF_ROW: Color = [0.115, 0.115, 0.155, 0.96];
-const DIFF_HOVER: Color = [0.17, 0.17, 0.22, 0.97];
-const DIFF_SEL: Color = [0.33, 0.22, 0.32, 0.98];
-const ACCENT: Color = rgb8(0xff, 0x66, 0xaa);
-const TEXT: Color = [0.96, 0.96, 0.98, 1.0];
-const TEXT_DIM: Color = [0.68, 0.69, 0.76, 1.0];
-const TEXT_FAINT: Color = [0.50, 0.51, 0.58, 1.0];
-const CHIP: Color = [0.17, 0.17, 0.22, 1.0];
-const CHIP_ON: Color = [0.95, 0.42, 0.67, 1.0];
-const BAR_BG: Color = [0.2, 0.2, 0.26, 1.0];
-const BAR_FILL: Color = [0.42, 0.72, 0.98, 1.0];
-
-fn alpha(c: Color, a: f32) -> Color {
-    [c[0], c[1], c[2], c[3] * a]
-}
-
-/// What a clickable chip in the options strip does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChipKind {
-    SpeedDown,
-    SpeedLabel,
-    SpeedUp,
-    Easy,
-    HardRock,
-    Hidden,
-    Pick(Override),
-}
-
-pub(crate) struct Chip {
-    pub rect: Rect,
-    pub kind: ChipKind,
-    pub label: String,
-    pub on: bool,
-    pub focused: bool,
-}
-
-/// Text placed by its vertical centre, cut to `max_w` with an ellipsis.
-struct Painter<'s> {
-    scene: &'s mut Scene,
-    fonts: &'s mut Fonts,
-}
-
-impl Painter<'_> {
-    /// `cy` is the vertical centre of the capital letters; `x` is the left, centre or right edge by `align`.
-    #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, x: f32, cy: f32, size: f32, color: Color, align: Align, s: &str, max_w: f32) {
-        let px = Fonts::px(size);
-        let s = self.fonts.fit(s, px, max_w);
-        if s.is_empty() || color[3] <= 0.0 {
-            return;
-        }
-        self.scene.text([x, cy - px as f32 * 0.57], px as f32, color, align, &s);
-    }
-
-    fn width(&mut self, s: &str, size: f32) -> f32 {
-        let px = Fonts::px(size);
-        let s = self.fonts.clean(s);
-        self.fonts.width(&s, px)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn pill(&mut self, r: Rect, corner: f32, fill: Color, border: f32, border_color: Color, glow: f32, glow_alpha: f32) {
-        if fill[3] <= 0.0 && border <= 0.0 && glow <= 0.0 {
-            return;
-        }
-        self.scene.pill(r.center(), [r.w, r.h], 0.0, corner, fill, border, border_color, glow, glow_alpha, Blend::Alpha);
-    }
-}
+const BLUE_LINE: Color = rgb8(49, 94, 237);
+const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+const BLACK: Color = [0.0, 0.0, 0.0, 1.0];
+const SET_STOPS: [(f32, Color); 3] = [(0.0, rgb8(189, 59, 123)), (0.45, rgb8(226, 71, 144)), (1.0, rgb8(214, 66, 136))];
+const DIFF_STOPS: [(f32, Color); 3] = [(0.0, rgb8(3, 114, 176)), (0.45, rgb8(6, 145, 224)), (1.0, rgb8(1, 134, 210))];
+const SEL_STOPS: [(f32, Color); 3] = [(0.0, rgb8(181, 180, 183)), (0.4, rgb8(249, 244, 241)), (1.0, rgb8(221, 214, 211))];
+const TAB_RED: Color = rgb8(218, 21, 60);
+const GREEN: Color = rgb8(130, 230, 40);
+const LABEL_BLUE: Color = rgb8(92, 168, 232);
 
 fn fmt_len(ms: f64) -> String {
     if ms <= 0.0 {
-        return "-:--".into();
+        return "--:--".into();
     }
     let s = (ms / 1000.0).round() as u64;
-    format!("{}:{:02}", s / 60, s % 60)
+    format!("{:02}:{:02}", s / 60, s % 60)
 }
 
 fn fmt_bpm(b: f64) -> String {
     if b <= 0.0 {
-        "- bpm".into()
+        "-".into()
     } else if (b - b.round()).abs() < 0.05 {
-        format!("{:.0} bpm", b)
+        format!("{b:.0}")
     } else {
-        format!("{:.1} bpm", b)
+        format!("{b:.1}")
     }
 }
 
-fn fmt_stars(st: Option<f64>) -> String {
-    st.map_or("-".to_string(), |s| format!("{s:.2}"))
+fn tab_label(m: SortMode) -> &'static str {
+    match m {
+        SortMode::Title => "By Title",
+        SortMode::Artist => "By Artist",
+        SortMode::Creator => "By Mapper",
+        SortMode::Stars => "By Stars",
+        SortMode::Length => "By Length",
+        SortMode::Bpm => "By BPM",
+        SortMode::SetId => "Newest",
+    }
+}
+
+/// A row to draw, with what it needs from the library and the picture slots.
+struct RowDraw {
+    row: Row,
+    y: f32,
+    hovered: bool,
+    selected: bool,
+    thumb: Option<Img>,
+    title: String,
+    artist: String,
+    creator: String,
+    diff: String,
+    stars: Option<f64>,
 }
 
 impl Menu<'_> {
-    // ---- chips (also used for clicks) ----
-
-    fn sort_label(&self) -> String {
-        format!("Sort: {} {}", self.sort.label(), if self.reverse { "\u{25B2}" } else { "\u{25BC}" })
-    }
-
-    /// The clickable sort label at the right end of the search bar.
-    pub(crate) fn sort_chip(&self) -> Rect {
-        let g = &self.geo;
-        let w = (150.0 * g.s).min(g.search.w * 0.3);
-        Rect { x: g.search.x + g.search.w - w - 8.0 * g.s, y: g.search.y + 7.0 * g.s, w, h: g.search.h - 14.0 * g.s }
-    }
-
-    fn effective(&self, o: Override) -> String {
-        self.options.get(o).map_or("-".to_string(), |v| format!("{v:.1}"))
-    }
-
-    pub(crate) fn chips(&mut self) -> Vec<Chip> {
-        let g = self.geo;
-        let size = 14.0 * g.s;
-        let h = 28.0 * g.s;
-        let y = g.opts.y + 9.0 * g.s;
-        let mut x = g.opts.x + 14.0 * g.s;
-        let gap = 8.0 * g.s;
-        let mut out = Vec::new();
-        let speed = format!("Speed {:.2}x", self.options.speed);
-        let (o, focus) = (self.options, self.focus);
-        let mut items: Vec<(ChipKind, String, bool, bool, f32)> = vec![
-            (ChipKind::SpeedDown, "-".into(), false, false, 28.0 * g.s),
-            (ChipKind::SpeedLabel, speed, false, false, 0.0),
-            (ChipKind::SpeedUp, "+".into(), false, false, 28.0 * g.s),
-            (ChipKind::Easy, "EZ".into(), o.easy, false, 0.0),
-            (ChipKind::HardRock, "HR".into(), o.hard_rock, false, 0.0),
-            (ChipKind::Hidden, "HD".into(), o.hidden, false, 0.0),
-        ];
-        for ov in Override::ALL {
-            let label = format!("{} {}", ov.label(), self.effective(ov));
-            items.push((ChipKind::Pick(ov), label, o.get(ov).is_some(), ov == focus, 0.0));
-        }
-        let mut p = Painter { scene: &mut Scene::new(), fonts: &mut self.fonts };
-        for (kind, label, on, focused, fixed_w) in items {
-            let w = if fixed_w > 0.0 { fixed_w } else { p.width(&label, size) + 22.0 * g.s };
-            // A little room before the first chip of a group.
-            if matches!(kind, ChipKind::Easy | ChipKind::Pick(Override::Ar)) {
-                x += 10.0 * g.s;
-            }
-            out.push(Chip { rect: Rect { x, y, w, h }, kind, label, on, focused });
-            x += w + if matches!(kind, ChipKind::SpeedDown | ChipKind::SpeedLabel) { 2.0 * g.s } else { gap };
-        }
-        out
-    }
-
-    pub(crate) fn chip_at(&mut self, x: f32, y: f32) -> Option<ChipKind> {
-        if !self.geo.opts.contains(x, y) {
+    /// The row whose panel is under the window point, if any. A panel is only where it is drawn: its left edge bends
+    /// with its height.
+    pub(crate) fn row_at_point(&self, lay: &Lay, x: f32, y: f32) -> Option<Row> {
+        let g = &lay.geo;
+        if y < g.list.y || y >= g.bottom_bar_y {
             return None;
         }
-        self.chips().into_iter().find(|c| c.rect.contains(x, y)).map(|c| c.kind)
-    }
-
-    pub(crate) fn press_chip(&mut self, kind: ChipKind) {
-        match kind {
-            ChipKind::SpeedDown => self.options.step_speed(-1),
-            ChipKind::SpeedUp => self.options.step_speed(1),
-            ChipKind::SpeedLabel => {}
-            ChipKind::Easy => self.options.toggle_easy(),
-            ChipKind::HardRock => self.options.toggle_hard_rock(),
-            ChipKind::Hidden => self.options.toggle_hidden(),
-            ChipKind::Pick(o) => self.focus = o,
+        let cy = y - g.list.y - g.gap + self.scroll;
+        let row = lay.row_at(cy)?;
+        let ry = g.list.y + g.gap + lay.row_y(row) - self.scroll;
+        if cy - lay.row_y(row) > g.panel_h || x < g.panel_x(ry + g.panel_h / 2.0, matches!(row, Row::Set(_))) {
+            return None;
         }
+        Some(row)
     }
-
-    // ---- build ----
 
     /// Draws the menu for a window of `width` x `height` pixels. Adds to `scene` and leaves it in window space off.
     pub fn build(&mut self, scene: &mut Scene, width: u32, height: u32) {
         if (width as f32, height as f32) != (self.geo.w, self.geo.h) {
-            self.geo = crate::geo::Geo::new(width, height);
-            self.handle_resize();
+            self.handle_resize(width, height);
         }
         let start_len = scene.len();
         scene.set_window_space(true);
         let g = self.geo;
-        if self.draw_backdrop {
-            scene.rect([0.0, 0.0], [g.w, g.h], BACKDROP);
-        }
         let lay = self.lay();
-        let sel_d = self.selection();
+
+        // What the picture slots should hold, and the rows on screen.
+        if let Some((s, d)) = self.sel {
+            let set = &self.lib.sets()[s as usize];
+            if let Some(diff) = set.difficulties.get(d as usize) {
+                self.images.want_background(s as usize, SetId(s as usize), &diff.background_file);
+            }
+        }
         let mouse = self.mouse;
-        let hover_row = mouse.and_then(|[mx, my]| {
-            g.list.contains(mx, my).then(|| lay.row_at(my - g.list.y - g.gap + self.scroll)).flatten()
-        });
-        // Rows. Only those inside the list are made; those near an edge fade in or out.
-        let from = self.scroll - g.gap;
-        let to = self.scroll + g.list.h;
-        let mut rows_built = 0;
-        let rows: Vec<Row> = lay.rows_between(from, to).collect();
-        let sel_set = self.sel.map(|(s, _)| s);
-        for row in rows {
+        let hover_row = if self.overlay { None } else { mouse.and_then(|[mx, my]| self.row_at_point(&lay, mx, my)) };
+        let from = self.scroll - g.gap - g.set_h;
+        let to = self.scroll - g.gap + g.list.h;
+        let rows_iter: Vec<Row> = lay.rows_between(from, to).collect();
+        let sel_d = self.selection();
+        let mut rows = Vec::with_capacity(rows_iter.len());
+        for row in rows_iter {
             let y = g.list.y + g.gap + lay.row_y(row) - self.scroll;
-            let h = lay.row_h(row);
-            let margin = (y - g.list.y).min(g.list.y + g.list.h - (y + h));
-            if margin < 0.0 {
+            if y + g.panel_h < g.top_bar_h || y > g.bottom_bar_y {
                 continue;
             }
-            let a = (margin / g.gap).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
-            }
-            let rect = Rect { x: g.list.x, y, w: g.list.w - 14.0 * g.s, h: h - 6.0 * g.s };
-            let mut p = Painter { scene, fonts: &mut self.fonts };
-            let hovered = hover_row == Some(row);
-            match row {
-                Row::Set(gi) => {
-                    let grp = self.groups[gi];
-                    let set = &self.lib.sets()[grp.set as usize];
-                    let open = Some(grp.set) == sel_set;
-                    let stars: Vec<Option<f64>> = self.pool[grp.start as usize..grp.start as usize + grp.len as usize]
-                        .iter()
-                        .map(|d| self.model.diff(grp.set, *d).stars)
-                        .collect();
-                    draw_set_row(&mut p, &g, rect, a, open, hovered, &set.title, &set.artist, &set.creator, &stars);
-                }
-                Row::Diff(gi, k) => {
-                    let grp = self.groups[gi];
+            let gi = match row {
+                Row::Set(gi) | Row::Diff(gi, _) => gi,
+            };
+            let grp = self.groups[gi];
+            let set = &self.lib.sets()[grp.set as usize];
+            let mut rd = RowDraw {
+                row,
+                y,
+                hovered: hover_row == Some(row),
+                selected: false,
+                thumb: None,
+                title: set.title.clone(),
+                artist: set.artist.clone(),
+                creator: set.creator.clone(),
+                diff: String::new(),
+                stars: None,
+            };
+            let first_file = match row {
+                Row::Set(_) => set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or(""),
+                Row::Diff(_, k) => {
                     let di = self.pool[grp.start as usize + k];
-                    let set = &self.lib.sets()[grp.set as usize];
                     let d = &set.difficulties[di as usize];
-                    let selected = sel_d.is_some_and(|s| s.set.0 == grp.set as usize && s.index == di as usize);
-                    draw_diff_row(&mut p, &g, rect, a, selected, hovered, &d.name, d.star_rating, d.length_ms, d.bpm);
+                    rd.diff = d.name.clone();
+                    rd.stars = d.star_rating;
+                    rd.selected = sel_d.is_some_and(|s| s.set.0 == grp.set as usize && s.index == di as usize);
+                    if d.background_file.is_empty() {
+                        set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("")
+                    } else {
+                        d.background_file.as_str()
+                    }
                 }
+            };
+            rd.thumb = self.images.thumb(grp.set as usize, SetId(grp.set as usize), first_file);
+            rows.push(rd);
+        }
+        let rows_built = rows.len();
+        let bg = self.images.background();
+
+        // The left block's facts.
+        let info = sel_d.and_then(|d| self.lib.difficulty(d)).map(|(set, d)| {
+            let header = sel_d.and_then(|sd| self.details.get(&sd).copied());
+            (set.title.clone(), set.artist.clone(), set.creator.clone(), d.name.clone(), d.length_ms, d.bpm, d.star_rating, header)
+        });
+        let opts = self.options;
+        let base_vals: Vec<(Override, f32)> = Override::ALL.iter().map(|o| (*o, self.base_value(*o))).collect();
+        let (sort, reverse, query) = (self.sort, self.reverse, self.query.clone());
+        let counts = self.result_counts();
+        let total = self.model.sets.len();
+        let scanning = self.scanning();
+        let ignored = self.crit.ignored.clone();
+        let caret_on = (self.caret_t % 1.0) < 0.6;
+        let (scroll, max_scroll) = (self.scroll, lay.max_scroll());
+        let focus = self.focus;
+        let overlay_t = self.overlay_t;
+        let backdrop = self.draw_backdrop;
+        let empty = self.groups.is_empty();
+
+        let mut p = Painter { scene, fonts: &mut self.fonts, ui: self.ui.as_ref() };
+        // Behind everything: the map's picture, dimmed.
+        if backdrop {
+            p.rect(0.0, 0.0, g.w, g.h, rgb8(14, 16, 26));
+            if let Some((cur, prev, fade)) = bg {
+                let dim = 0.78;
+                if let Some(prev) = prev {
+                    p.cover(prev, 0.0, 0.0, g.w, g.h, [dim, dim, dim, 1.0]);
+                }
+                p.cover(cur, 0.0, 0.0, g.w, g.h, [dim, dim, dim, if prev.is_some() { fade } else { 1.0 }]);
             }
-            rows_built += 1;
         }
-        // Scroll bar.
-        let max = lay.max_scroll();
-        if max > 0.0 {
-            let track = Rect { x: g.list.x + g.list.w - 6.0 * g.s, y: g.list.y + g.gap, w: 4.0 * g.s, h: g.list.h - 2.0 * g.gap };
-            let thumb_h = (track.h * g.list.h / (lay.content_h() + 2.0 * g.gap)).max(24.0 * g.s);
-            let ty = track.y + (track.h - thumb_h) * (self.scroll / max).clamp(0.0, 1.0);
-            let mut p = Painter { scene, fonts: &mut self.fonts };
-            p.pill(track, 2.0 * g.s, [1.0, 1.0, 1.0, 0.06], 0.0, [0.0; 4], 0.0, 0.0);
-            p.pill(Rect { y: ty, h: thumb_h, ..track }, 2.0 * g.s, [1.0, 1.0, 1.0, 0.30], 0.0, [0.0; 4], 0.0, 0.0);
+        for rd in &rows {
+            draw_row(&mut p, &g, rd);
         }
-        if self.groups.is_empty() {
-            let msg = if self.scanning() > 0 { "Reading map files for the AR/CS/OD/HP filter..." } else { "No maps match" };
-            let mut p = Painter { scene, fonts: &mut self.fonts };
+        if empty {
+            let msg = if scanning > 0 { "Reading map files for the AR/CS/OD/HP filter..." } else { "No maps match" };
             let c = g.list.center();
-            p.text(c[0], c[1], 20.0 * g.s, TEXT_DIM, Align::Center, msg, g.list.w - 40.0 * g.s);
+            p.text(c[0], c[1], 34.0 * g.s, WHITE, Align::Center, Weight::Regular, msg, g.list.w);
         }
-        self.draw_search(scene);
-        self.draw_details(scene);
-        self.draw_options(scene);
+        draw_scroll(&mut p, &g, scroll, max_scroll);
+        draw_search(&mut p, &g, &query, caret_on, counts, total, scanning, &ignored);
+        draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse);
+        draw_bottom(&mut p, &g, &opts, mouse, focus);
+        if overlay_t > 0.001 {
+            draw_overlay(&mut p, &g, &opts, &base_vals, mouse, overlay_t);
+        }
         scene.set_window_space(false);
         self.stats.rows_built = rows_built;
         self.stats.shapes = scene.len() - start_len;
     }
 
-    fn handle_resize(&mut self) {
+    fn handle_resize(&mut self, width: u32, height: u32) {
         // `handle(Event::Resized)` does the same; this keeps `build` correct if the app only passes sizes to it.
-        let _ = self.handle(crate::menu::Event::Resized { width: self.geo.w as u32, height: self.geo.h as u32 });
-    }
-
-    fn draw_search(&mut self, scene: &mut Scene) {
-        let g = self.geo;
-        let r = g.search;
-        let counts = self.result_counts();
-        let total = self.model.sets.len();
-        let mut right = format!("{} of {} sets", counts.0, total);
-        if self.scanning() > 0 {
-            right = format!("reading maps, {} left", self.scanning());
-        } else if !self.crit.ignored.is_empty() {
-            right = format!("no data for: {}", self.crit.ignored.join(", "));
-        }
-        let sort_label = self.sort_label();
-        let sort = self.sort_chip();
-        let caret_on = (self.caret_t % 1.0) < 0.6;
-        let query = self.query.clone();
-        let mut p = Painter { scene, fonts: &mut self.fonts };
-        p.pill(r, 10.0 * g.s, PANEL, 0.0, [0.0; 4], 0.0, 0.0);
-        p.pill(sort, 8.0 * g.s, CHIP, 0.0, [0.0; 4], 0.0, 0.0);
-        p.text(sort.x + sort.w / 2.0, sort.y + sort.h / 2.0, 14.0 * g.s, TEXT, Align::Center, &sort_label, sort.w - 12.0 * g.s);
-        let right_w = (p.width(&right, 13.0 * g.s)).min(r.w * 0.34);
-        let right_x = sort.x - 14.0 * g.s;
-        p.text(right_x, r.y + r.h / 2.0, 13.0 * g.s, TEXT_FAINT, Align::Right, &right, right_w);
-        let qx = r.x + 16.0 * g.s;
-        let qw = (right_x - right_w - 24.0 * g.s - qx).max(10.0);
-        let size = 18.0 * g.s;
-        if query.is_empty() {
-            // The caret sits at the start of the box; the hint text starts after it with a small gap.
-            let caret_w = 2.0 * g.s;
-            let gap = caret_w + 6.0 * g.s;
-            p.text(qx + gap, r.y + r.h / 2.0, size, TEXT_FAINT, Align::Left, "Type to search   (stars>5  bpm<200  artist=...)", qw - gap);
-            if caret_on {
-                p.scene.rect([qx, r.y + r.h / 2.0 - 10.0 * g.s], [caret_w, 20.0 * g.s], [1.0, 1.0, 1.0, 0.8]);
-            }
-        } else {
-            // Show the tail of a long query so the caret stays visible.
-            let px = Fonts::px(size);
-            let clean = p.fonts.clean(&query);
-            let mut start = 0;
-            while p.fonts.width(&clean[start..], px) > qw - 4.0 * g.s {
-                start += clean[start..].chars().next().map_or(1, char::len_utf8);
-                if start >= clean.len() {
-                    break;
-                }
-            }
-            let shown = clean[start..].to_string();
-            let w = p.fonts.width(&shown, px);
-            p.text(qx, r.y + r.h / 2.0, size, TEXT, Align::Left, &shown, qw);
-            if caret_on {
-                p.scene.rect([qx + w + 1.0 * g.s, r.y + r.h / 2.0 - 10.0 * g.s], [2.0 * g.s, 20.0 * g.s], [ACCENT[0], ACCENT[1], ACCENT[2], 1.0]);
-            }
-        }
-    }
-
-    fn draw_details(&mut self, scene: &mut Scene) {
-        let g = self.geo;
-        let r = g.left;
-        let sel = self.selection();
-        let header = sel.and_then(|d| self.details.get(&d).copied());
-        let base = sel.and_then(|d| self.lib.difficulty(d));
-        let opts = self.options;
-        let mut p = Painter { scene, fonts: &mut self.fonts };
-        p.pill(r, 12.0 * g.s, PANEL, 0.0, [0.0; 4], 0.0, 0.0);
-        let Some((set, d)) = base else {
-            p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0 * g.s, TEXT_DIM, Align::Center, "No map selected", r.w - 20.0 * g.s);
-            return;
-        };
-        let (x, w) = (r.x + 20.0 * g.s, r.w - 40.0 * g.s);
-        let mut y = r.y + 34.0 * g.s;
-        p.text(x, y, 24.0 * g.s, TEXT, Align::Left, &set.title, w);
-        y += 30.0 * g.s;
-        p.text(x, y, 17.0 * g.s, TEXT_DIM, Align::Left, &set.artist, w);
-        y += 26.0 * g.s;
-        p.text(x, y, 14.0 * g.s, TEXT_FAINT, Align::Left, &format!("mapped by {}", set.creator), w);
-        y += 34.0 * g.s;
-        // Difficulty name with its star badge.
-        let badge_w = 74.0 * g.s;
-        p.text(x, y, 18.0 * g.s, TEXT, Align::Left, &d.name, w - badge_w - 10.0 * g.s);
-        let stars = d.star_rating;
-        star_badge(&mut p, &g, Rect { x: x + w - badge_w, y: y - 13.0 * g.s, w: badge_w, h: 26.0 * g.s }, stars, 1.0, 15.0);
-        y += 26.0 * g.s;
-        p.scene.rect([x, y], [w, 1.0_f32.max(g.s)], [1.0, 1.0, 1.0, 0.08]);
-        y += 24.0 * g.s;
-        // Facts in two columns.
-        let col = w / 2.0;
-        let fact = |p: &mut Painter, cx: f32, cy: f32, label: &str, value: &str| {
-            p.text(cx, cy, 12.0 * g.s, TEXT_FAINT, Align::Left, label, col - 10.0 * g.s);
-            p.text(cx, cy + 20.0 * g.s, 18.0 * g.s, TEXT, Align::Left, value, col - 10.0 * g.s);
-        };
-        fact(&mut p, x, y, "LENGTH", &fmt_len(d.length_ms));
-        fact(&mut p, x + col, y, "BPM", fmt_bpm(d.bpm).trim_end_matches(" bpm"));
-        y += 52.0 * g.s;
-        let (c, s, sp) = match header {
-            Some(Some(h)) => (h.circles.to_string(), h.sliders.to_string(), h.spinners.to_string()),
-            Some(None) => ("?".into(), "?".into(), "?".into()),
-            None => ("...".into(), "...".into(), "...".into()),
-        };
-        let third = w / 3.0;
-        for (i, (label, v)) in [("CIRCLES", c), ("SLIDERS", s), ("SPINNERS", sp)].iter().enumerate() {
-            let cx = x + third * i as f32;
-            p.text(cx, y, 12.0 * g.s, TEXT_FAINT, Align::Left, label, third - 6.0 * g.s);
-            p.text(cx, y + 20.0 * g.s, 18.0 * g.s, TEXT, Align::Left, v, third - 6.0 * g.s);
-        }
-        y += 56.0 * g.s;
-        // Difficulty bars; an override shows next to the map's own value.
-        let vals = match header {
-            Some(Some(h)) => [Some(h.cs), Some(h.ar), Some(h.od), Some(h.hp)],
-            _ => [None; 4],
-        };
-        let rows = [("CS", Override::Cs), ("AR", Override::Ar), ("OD", Override::Od), ("HP", Override::Hp)];
-        for (i, (label, ov)) in rows.iter().enumerate() {
-            let yy = y + i as f32 * 30.0 * g.s;
-            p.text(x, yy, 13.0 * g.s, TEXT_DIM, Align::Left, label, 40.0 * g.s);
-            let bar = Rect { x: x + 44.0 * g.s, y: yy - 4.0 * g.s, w: w - 44.0 * g.s - 92.0 * g.s, h: 8.0 * g.s };
-            p.pill(bar, 4.0 * g.s, BAR_BG, 0.0, [0.0; 4], 0.0, 0.0);
-            let over = opts.get(*ov);
-            if let Some(v) = vals[i] {
-                let fw = bar.w * (v / 10.0).clamp(0.0, 1.0);
-                if fw > 0.5 {
-                    p.pill(Rect { w: fw, ..bar }, 4.0 * g.s, if over.is_some() { alpha(BAR_FILL, 0.45) } else { BAR_FILL }, 0.0, [0.0; 4], 0.0, 0.0);
-                }
-            }
-            if let Some(o) = over {
-                let fw = bar.w * (o / 10.0).clamp(0.0, 1.0);
-                if fw > 0.5 {
-                    p.pill(Rect { w: fw, h: bar.h * 0.5, y: bar.y + bar.h * 0.25, ..bar }, 2.0 * g.s, ACCENT, 0.0, [0.0; 4], 0.0, 0.0);
-                }
-            }
-            let text = match (vals[i], over) {
-                (Some(v), Some(o)) => format!("{v:.1} > {o:.1}"),
-                (Some(v), None) => format!("{v:.1}"),
-                (None, Some(o)) => format!("? > {o:.1}"),
-                (None, None) => "...".to_string(),
-            };
-            p.text(x + w, yy, 13.0 * g.s, if over.is_some() { ACCENT } else { TEXT }, Align::Right, &text, 90.0 * g.s);
-        }
-    }
-
-    fn draw_options(&mut self, scene: &mut Scene) {
-        let g = self.geo;
-        let chips = self.chips();
-        let mouse = self.mouse;
-        let mut p = Painter { scene, fonts: &mut self.fonts };
-        p.pill(g.opts, 12.0 * g.s, PANEL, 0.0, [0.0; 4], 0.0, 0.0);
-        for c in &chips {
-            let hovered = mouse.is_some_and(|[mx, my]| c.rect.contains(mx, my)) && c.kind != ChipKind::SpeedLabel;
-            let fill = if c.on { CHIP_ON } else if hovered { [0.24, 0.24, 0.31, 1.0] } else { CHIP };
-            let (border, bc) = if c.focused { (2.0 * g.s, ACCENT) } else { (0.0, [0.0; 4]) };
-            let text_col = if c.on { [0.1, 0.05, 0.08, 1.0] } else { TEXT };
-            if c.kind == ChipKind::SpeedLabel {
-                p.text(c.rect.x + c.rect.w / 2.0, c.rect.y + c.rect.h / 2.0, 14.0 * g.s, text_col, Align::Center, &c.label, c.rect.w);
-                continue;
-            }
-            p.pill(c.rect, 7.0 * g.s, fill, border, bc, 0.0, 0.0);
-            p.text(c.rect.x + c.rect.w / 2.0, c.rect.y + c.rect.h / 2.0, 14.0 * g.s, text_col, Align::Center, &c.label, c.rect.w - 6.0 * g.s);
-        }
-        let hint = "F1/F2 speed   F3 EZ   F4 HR   F5 HD   F6 pick AR/CS/OD/HP   F7/F8 value   F9 clear   Tab sort   F10 reverse   Enter play   Esc clear/quit";
-        p.text(g.opts.x + 16.0 * g.s, g.opts.y + g.opts.h - 16.0 * g.s, 12.0 * g.s, TEXT_FAINT, Align::Left, hint, g.opts.w - 32.0 * g.s);
+        let _ = self.handle(crate::menu::Event::Resized { width, height });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_set_row(p: &mut Painter, g: &crate::geo::Geo, r: Rect, a: f32, open: bool, hovered: bool, title: &str, artist: &str, creator: &str, stars: &[Option<f64>]) {
-    let fill = if open { ROW_OPEN } else if hovered { ROW_HOVER } else { ROW };
-    if open {
-        p.pill(r, 12.0 * g.s, alpha(fill, a), 2.0 * g.s, alpha(ACCENT, a), 10.0 * g.s, 0.22 * a);
+fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw) {
+    let s = g.s;
+    let set = matches!(rd.row, Row::Set(_));
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - if rd.hovered { 30.0 * s } else { 0.0 };
+    let (y, h) = (rd.y, g.panel_h);
+    let w = g.w - x + 40.0 * s;
+    let stops: &[(f32, Color)] = if set { &SET_STOPS } else if rd.selected { &SEL_STOPS } else { &DIFF_STOPS };
+    p.vgrad(x, y, w, h, stops);
+    if rd.hovered {
+        p.rect(x, y, w, h, [1.0, 1.0, 1.0, 0.10]);
+    }
+    let thumb_w = 160.0 * s;
+    match rd.thumb {
+        Some(img) => p.cover(img, x, y, thumb_w, h, WHITE),
+        None => p.rect(x, y, thumb_w, h, [1.0, 1.0, 1.0, 0.14]),
+    }
+    let tx = x + 181.0 * s;
+    let max_w = (g.w - tx - 30.0 * s).max(10.0);
+    let (title_col, sub_col) = if set {
+        (WHITE, WHITE)
+    } else if rd.selected {
+        (BLACK, BLACK)
     } else {
-        p.pill(r, 12.0 * g.s, alpha(fill, a), 0.0, [0.0; 4], 0.0, 0.0);
-    }
-    // The spread of difficulties: one small bar per difficulty, star coloured, at the right end.
-    let bar_w = 7.0 * g.s;
-    let gap = 3.0 * g.s;
-    let shown = stars.len().min(14);
-    let spread_w = shown as f32 * (bar_w + gap);
-    for (i, st) in stars.iter().take(shown).enumerate() {
-        let col = st.map_or([0.5, 0.5, 0.5, 1.0], star_colour);
-        let x = r.x + r.w - 16.0 * g.s - spread_w + i as f32 * (bar_w + gap);
-        let hh = 24.0 * g.s;
-        // Dark star colours would vanish on the panel: a light outline keeps them visible.
-        p.pill(Rect { x, y: r.y + (r.h - hh) / 2.0, w: bar_w, h: hh }, 3.0 * g.s, alpha(col, a), 1.0, [0.8, 0.8, 0.9, 0.35 * a], 0.0, 0.0);
-    }
-    let text_w = r.w - 34.0 * g.s - spread_w - 14.0 * g.s;
-    p.text(r.x + 18.0 * g.s, r.y + r.h * 0.34, 18.0 * g.s, alpha(TEXT, a), Align::Left, title, text_w);
-    p.text(r.x + 18.0 * g.s, r.y + r.h * 0.72, 13.0 * g.s, alpha(TEXT_DIM, a), Align::Left, &format!("{artist}   /   {creator}"), text_w);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_diff_row(p: &mut Painter, g: &crate::geo::Geo, r: Rect, a: f32, selected: bool, hovered: bool, name: &str, stars: Option<f64>, len: f64, bpm: f64) {
-    let r = Rect { x: r.x + 26.0 * g.s, w: r.w - 26.0 * g.s, ..r };
-    let fill = if selected { DIFF_SEL } else if hovered { DIFF_HOVER } else { DIFF_ROW };
-    if selected {
-        p.pill(r, 10.0 * g.s, alpha(fill, a), 2.0 * g.s, alpha(ACCENT, a), 8.0 * g.s, 0.2 * a);
-    } else {
-        p.pill(r, 10.0 * g.s, alpha(fill, a), 0.0, [0.0; 4], 0.0, 0.0);
-    }
-    let cy = r.y + r.h / 2.0;
-    let col = stars.map_or([0.5, 0.5, 0.5, 1.0], star_colour);
-    p.scene.disc([r.x + 18.0 * g.s, cy], 7.0 * g.s, alpha([0.85, 0.85, 0.92, 1.0], a), alpha([0.85, 0.85, 0.92, 1.0], a), Blend::Alpha);
-    p.scene.disc([r.x + 18.0 * g.s, cy], 5.5 * g.s, alpha(col, a), alpha(col, a), Blend::Alpha);
-    let badge_w = 64.0 * g.s;
-    let bpm_w = 78.0 * g.s;
-    let len_w = 48.0 * g.s;
-    let badge = Rect { x: r.x + r.w - 14.0 * g.s - badge_w, y: cy - 11.0 * g.s, w: badge_w, h: 22.0 * g.s };
-    star_badge(p, g, badge, stars, a, 13.0);
-    let len_x = badge.x - 12.0 * g.s;
-    p.text(len_x, cy, 13.0 * g.s, alpha(TEXT_DIM, a), Align::Right, &fmt_len(len), len_w);
-    let bpm_x = len_x - len_w - 10.0 * g.s;
-    p.text(bpm_x, cy, 13.0 * g.s, alpha(TEXT_DIM, a), Align::Right, &fmt_bpm(bpm), bpm_w);
-    let name_w = (bpm_x - bpm_w - (r.x + 38.0 * g.s) - 10.0 * g.s).max(0.0);
-    p.text(r.x + 38.0 * g.s, cy, 15.0 * g.s, alpha(TEXT, a), Align::Left, name, name_w);
-}
-
-/// lazer's star badge: a pill in the star colour with the rating in its text colour.
-fn star_badge(p: &mut Painter, g: &crate::geo::Geo, r: Rect, stars: Option<f64>, a: f32, text_size: f32) {
-    let (fill, text) = match stars {
-        Some(s) => (star_colour(s), star_text_colour(s)),
-        None => ([0.35, 0.35, 0.4, 1.0], [0.9, 0.9, 0.9, 1.0]),
+        ([1.0, 1.0, 1.0, 0.30], [1.0, 1.0, 1.0, 0.30])
     };
-    // Very dark badges (9+ stars) get a thin light border so the pill stays visible on the dark panel.
-    let border = if fill[0] + fill[1] + fill[2] < 0.6 { 1.5 * g.s } else { 0.0 };
-    p.pill(r, r.h / 2.0, alpha(fill, a), border, alpha([0.85, 0.85, 0.95, 1.0], a), 0.0, 0.0);
-    let label = format!("{} *", fmt_stars(stars));
-    p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, text_size * g.s, alpha(text, a), Align::Center, &label, r.w - 6.0 * g.s);
+    p.text(tx, y + 23.0 * s, 31.0 * s, title_col, Align::Left, Weight::Regular, &rd.title, max_w);
+    if set {
+        p.text(tx, y + 49.0 * s, 24.0 * s, sub_col, Align::Left, Weight::Regular, &format!("{} // {}", rd.artist, rd.creator), max_w);
+        return;
+    }
+    p.text(tx, y + 49.0 * s, 24.0 * s, sub_col, Align::Left, Weight::Regular, &format!("{} // {}", rd.artist, rd.creator), max_w);
+    let name_col = if rd.selected { BLACK } else { WHITE };
+    p.text(tx, y + 75.0 * s, 24.0 * s, name_col, Align::Left, Weight::Bold, &rd.diff, max_w);
+    draw_stars(p, g, tx + 13.0 * s, y + 102.0 * s, rd.stars.unwrap_or(0.0), if rd.selected { BLACK } else { WHITE });
 }
 
-// `DifficultyRef` and `SortMode` appear in the signatures above through `Menu`; keep the imports honest.
-#[allow(dead_code)]
-fn _types(_: DifficultyRef, _: SortMode, _: Lay) {}
+/// Ten star slots: whole stars full size, the next one by its fraction, the rest small and faint.
+fn draw_stars(p: &mut Painter, g: &Geo, x0: f32, cy: f32, stars: f64, col: Color) {
+    let s = g.s;
+    for i in 0..10 {
+        let cx = x0 + 38.0 * s * i as f32;
+        let v = (stars - i as f64).clamp(0.0, 1.0) as f32;
+        let (size, a) = if v >= 1.0 { (26.0, 1.0) } else if v > 0.0 { (11.0 + 15.0 * v, 1.0) } else { (11.0, 0.40) };
+        let c = alpha(col, a);
+        match p.ui.and_then(|u| u.star) {
+            Some(img) => p.scene.sprite(img.id, [0.0, 0.0, img.size[0], img.size[1]], [cx, cy], [size * s, size * s * img.size[1] / img.size[0]], 0.0, c, Blend::Alpha),
+            None => p.scene.disc([cx, cy], size * s * 0.4, c, c, Blend::Alpha),
+        }
+    }
+}
+
+fn draw_scroll(p: &mut Painter, g: &Geo, scroll: f32, max: f32) {
+    if max <= 0.0 {
+        return;
+    }
+    let s = g.s;
+    let track = g.list.h - 60.0 * s;
+    let th = 45.0 * s;
+    let y = g.list.y + 30.0 * s + (track - th) * (scroll / max).clamp(0.0, 1.0);
+    p.rect(g.w - 6.0 * s, y, 6.0 * s, th, [1.0, 1.0, 1.0, 0.9]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (usize, usize), total: usize, scanning: usize, ignored: &[String]) {
+    let s = g.s;
+    let x = g.w - (1920.0 - 1430.0) * s;
+    let cy = 137.0 * s;
+    p.text(x - 112.0 * s, cy, 28.0 * s, GREEN, Align::Left, Weight::Bold, "Search:", 140.0 * s);
+    let max_w = g.w - x - 24.0 * s;
+    if query.is_empty() {
+        p.text(x, cy, 28.0 * s, WHITE, Align::Left, Weight::Semi, "Type to search!", max_w);
+    } else {
+        let size = 28.0 * s;
+        // Show the tail of a long query so the caret stays visible.
+        let clean = p.clean(query);
+        let mut start = 0;
+        while p.width(&clean[start..], size, Weight::Semi) > max_w * 0.7 && start < clean.len() {
+            start += clean[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        let shown = clean[start..].to_string();
+        let w = p.width(&shown, size, Weight::Semi);
+        p.text(x, cy, size, WHITE, Align::Left, Weight::Semi, &shown, max_w);
+        if caret_on {
+            p.rect(x + w + 2.0 * s, cy - 14.0 * s, 2.0 * s, 28.0 * s, WHITE);
+        }
+        let note = if scanning > 0 {
+            format!("reading maps, {scanning} left")
+        } else if !ignored.is_empty() {
+            format!("no data for: {}", ignored.join(", "))
+        } else {
+            format!("{} of {} sets", counts.0, total)
+        };
+        p.text(g.w - 24.0 * s, cy + 30.0 * s, 20.0 * s, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, &note, 600.0 * s);
+    }
+}
+
+type Info = (String, String, String, String, f64, f64, Option<f64>, Option<Option<crate::header::Header>>);
+
+fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options::PlayOptions, sort: SortMode, reverse: bool) {
+    let s = g.s;
+    let line = 3.5 * s;
+    // The black bar and the left block with its curved corner.
+    p.rect(0.0, 0.0, g.w, 110.0 * s, BLACK);
+    p.rect(0.0, 0.0, 510.0 * s, 205.0 * s, BLACK);
+    let (cx, cy, rx, ry) = (700.0 * s, 205.0 * s, 190.0 * s, 93.0 * s);
+    let steps = (93.0 * s).max(8.0) as usize;
+    for i in 0..steps {
+        let y0 = 110.0 * s + (cy - 110.0 * s) * i as f32 / steps as f32;
+        let ym = y0 + 0.5;
+        let k = ((cy - ym) / ry).clamp(0.0, 1.0);
+        let xe = cx - rx * (1.0 - k * k).sqrt();
+        p.rect(0.0, y0, xe, (cy - 110.0 * s) / steps as f32 + 0.6, BLACK);
+    }
+    p.rect(0.0, 205.0 * s - line, 510.0 * s, line, BLUE_LINE);
+    p.rect(700.0 * s, 110.0 * s, g.w - 700.0 * s, line, BLUE_LINE);
+    let segs = 40;
+    let pt = |i: usize| {
+        let th = std::f32::consts::FRAC_PI_2 * i as f32 / segs as f32;
+        [cx - rx * th.sin(), cy - ry * th.cos() + line / 2.0]
+    };
+    for i in 0..segs {
+        let (a, b) = (pt(i), pt(i + 1));
+        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
+        p.scene.pill(mid, [len + 1.5 * s, line], ang, line / 2.0, BLUE_LINE, 0.0, [0.0; 4], 0.0, 0.0, Blend::Alpha);
+    }
+
+    // Facts about the selected difficulty.
+    let x = 6.0 * s;
+    match info {
+        Some((title, artist, creator, diff, len, bpm, stars, header)) => {
+            let name = format!("{artist} - {title} [{diff}]");
+            p.text(x + 38.0 * s, 15.0 * s, 38.0 * s, WHITE, Align::Left, Weight::Light, &name, 1500.0 * s - 38.0 * s);
+            p.text(x + 50.0 * s, 41.0 * s, 24.0 * s, WHITE, Align::Left, Weight::Regular, &format!("Mapped by {creator}"), 600.0 * s);
+            let (c, sl, sp) = match header {
+                Some(Some(h)) => (h.circles.to_string(), h.sliders.to_string(), h.spinners.to_string()),
+                Some(None) => ("?".into(), "?".into(), "?".into()),
+                None => ("...".into(), "...".into(), "...".into()),
+            };
+            let objects = match header {
+                Some(Some(h)) => (h.circles + h.sliders + h.spinners).to_string(),
+                Some(None) => "?".into(),
+                None => "...".into(),
+            };
+            p.text(x, 67.0 * s, 24.0 * s, WHITE, Align::Left, Weight::Bold, &format!("Length: {} BPM: {} Objects: {}", fmt_len(*len), fmt_bpm(*bpm), objects), 640.0 * s);
+            p.text(x, 94.0 * s, 24.0 * s, WHITE, Align::Left, Weight::Regular, &format!("Circles: {c} Sliders: {sl} Spinners: {sp}"), 640.0 * s);
+            let ov = |o: Override, v: Option<f32>| match opts.get(o) {
+                Some(x) => format!("{x:.1}"),
+                None => v.map_or("-".into(), |v| format!("{v:.1}")),
+            };
+            let hv = |f: fn(&crate::header::Header) -> f32| match header {
+                Some(Some(h)) => Some(f(h)),
+                _ => None,
+            };
+            let small = format!(
+                "CS:{} AR:{} OD:{} HP:{} Star Rating: {}",
+                ov(Override::Cs, hv(|h| h.cs)),
+                ov(Override::Ar, hv(|h| h.ar)),
+                ov(Override::Od, hv(|h| h.od)),
+                ov(Override::Hp, hv(|h| h.hp)),
+                stars.map_or("-".to_string(), |v| format!("{v:.2}"))
+            );
+            p.text(x, 117.0 * s, 17.0 * s, WHITE, Align::Left, Weight::Regular, &small, 560.0 * s);
+            let w = p.width(&small, 17.0 * s, Weight::Regular);
+            if let Some(img) = p.ui.and_then(|u| u.star) {
+                p.scene.sprite(img.id, [0.0, 0.0, img.size[0], img.size[1]], [x + w + 9.0 * s, 117.0 * s], [15.0 * s, 15.0 * s * img.size[1] / img.size[0]], 0.0, WHITE, Blend::Alpha);
+            }
+        }
+        None => p.text(x + 10.0 * s, 30.0 * s, 30.0 * s, WHITE, Align::Left, Weight::Light, "No map selected", 600.0 * s),
+    }
+    // Sort: the label, the box with the current mode, and the tabs.
+    let rx = |v: f32| g.w - (1920.0 - v) * s;
+    p.text(rx(1546.0), 60.0 * s, 44.0 * s, LABEL_BLUE, Align::Left, Weight::Light, "Sort", 90.0 * s);
+    let bx = Rect { x: rx(1630.0), y: 40.0 * s, w: 268.0 * s, h: 30.0 * s };
+    p.rect(bx.x, bx.y, bx.w, bx.h, WHITE);
+    p.rect(bx.x + 1.5 * s, bx.y + 1.5 * s, bx.w - 3.0 * s, bx.h - 3.0 * s, BLACK);
+    p.text(bx.x + 8.0 * s, bx.y + bx.h / 2.0, 26.0 * s, WHITE, Align::Left, Weight::Regular, &format!("{}{}", tab_label(sort), if reverse { " (reversed)" } else { "" }), bx.w - 50.0 * s);
+    p.scene.chevron([bx.x + bx.w - 22.0 * s, bx.y + bx.h / 2.0 - 2.0 * s], std::f32::consts::FRAC_PI_2, 11.0 * s, 2.5 * s, WHITE, Blend::Alpha);
+    for (i, m) in SortMode::ALL.iter().enumerate() {
+        let r = g.tab(i);
+        let on = *m == sort;
+        p.rect(r.x, r.y, r.w - 1.0 * s, r.h, if on { WHITE } else { TAB_RED });
+        p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 20.0 * s, if on { BLACK } else { WHITE }, Align::Center, Weight::Semi, tab_label(*m), r.w - 8.0 * s);
+    }
+}
+
+fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mouse: Option<[f32; 2]>, focus: Override) {
+    let s = g.s;
+    let y0 = g.bottom_bar_y;
+    p.rect(0.0, y0, g.w, g.h - y0, BLACK);
+    p.rect(0.0, y0 - 2.0 * s, g.w, 4.0 * s, BLUE_LINE);
+    let hov = |r: Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
+    // Four buttons, each with a coloured line on top.
+    let defs: [(Rect, Color, bool); 4] = [
+        (g.mode_btn(), rgb8(150, 65, 255), false),
+        (g.mods_btn(), rgb8(226, 76, 183), true),
+        (g.random_btn(), rgb8(151, 227, 2), true),
+        (g.options_btn(), rgb8(2, 163, 255), false),
+    ];
+    for (r, col, live) in defs {
+        let a = if live { 1.0 } else { 0.55 };
+        let lift = if live && hov(r) { 0.08 } else { 0.0 };
+        // A dimmed button is mixed with the black bar by hand: see-through strips would show their seams.
+        let dim = |c: Color| mix(BLACK, c, a);
+        p.vgrad(r.x, r.y, r.w, r.h, &[(0.0, dim([0.26 + lift, 0.26 + lift, 0.27 + lift, 1.0])), (1.0, dim([0.13 + lift, 0.13 + lift, 0.14 + lift, 1.0]))]);
+        p.rect(r.x, r.y, 1.0_f32.max(s), r.h, dim([0.3, 0.3, 0.3, 1.0]));
+        p.rect(r.x + r.w - 1.0_f32.max(s), r.y, 1.0_f32.max(s), r.h, dim([0.3, 0.3, 0.3, 1.0]));
+        p.rect(r.x, r.y, r.w, 4.0 * s, dim(col));
+    }
+    let c = |r: Rect| r.x + r.w / 2.0;
+    let m = g.mode_btn();
+    let ring = [0.95, 0.95, 0.95, 0.55];
+    p.scene.ring([c(m), y0 + 45.0 * s], 21.0 * s, 3.5 * s, ring, ring, 0.0, Blend::Alpha);
+    p.text(c(m), y0 + 45.0 * s, 24.0 * s, ring, Align::Center, Weight::Bold, "1", 30.0 * s);
+    p.text(c(m), g.h - 30.0 * s, 26.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Center, Weight::Regular, "Mode", m.w);
+    let mods = g.mods_btn();
+    p.text(c(mods), y0 + 60.0 * s, 26.0 * s, WHITE, Align::Center, Weight::Regular, "Mods", mods.w);
+    p.text(mods.x + mods.w - 10.0 * s, g.h - 12.0 * s, 17.0 * s, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, "F1", 40.0 * s);
+    let rnd = g.random_btn();
+    p.text(c(rnd), y0 + 60.0 * s, 26.0 * s, WHITE, Align::Center, Weight::Regular, "Random", rnd.w);
+    let op = g.options_btn();
+    p.text(c(op), y0 + 48.0 * s, 26.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Center, Weight::Regular, "Beatmap", op.w);
+    p.text(c(op), y0 + 77.0 * s, 26.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Center, Weight::Regular, "Options", op.w);
+    // Back: a pink slanted button at the left.
+    let b = g.back_btn();
+    let col = if hov(b) { rgb8(255, 96, 178) } else { rgb8(238, 51, 153) };
+    let rows = (b.h / (2.0 * s).max(1.0)).ceil() as usize;
+    for i in 0..rows {
+        let t = i as f32 / rows as f32;
+        let yy = b.y + b.h * t;
+        let right = b.x + b.w - 12.0 * s * t;
+        let left = b.x + 28.0 * s * (1.0 - t * 0.0).min(1.0) * (if t < 0.0 { 1.0 } else { 0.0 });
+        p.rect(left, yy, right - left, b.h / rows as f32 + 0.6, mix(col, rgb8(200, 30, 120), t * 0.6));
+    }
+    p.scene.disc([b.x + 30.0 * s, b.y + b.h / 2.0], 15.0 * s, WHITE, WHITE, Blend::Alpha);
+    p.scene.chevron([b.x + 29.0 * s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * s, 3.0 * s, col, Blend::Alpha);
+    p.text(b.x + 56.0 * s, b.y + b.h / 2.0, 30.0 * s, WHITE, Align::Left, Weight::Regular, "back", 70.0 * s);
+    // The practice options in force, where stable shows the player.
+    let mut parts = vec![format!("{:.2}x", opts.speed)];
+    if opts.easy {
+        parts.push("EZ".into());
+    }
+    if opts.hard_rock {
+        parts.push("HR".into());
+    }
+    if opts.hidden {
+        parts.push("HD".into());
+    }
+    for o in Override::ALL {
+        if let Some(v) = opts.get(o) {
+            parts.push(format!("{} {:.1}", o.label(), v));
+        }
+    }
+    let ux = 998.0 * s;
+    p.text(ux, g.h - 94.0 * s, 28.0 * s, WHITE, Align::Left, Weight::Semi, "Practice", 500.0 * s);
+    p.text(ux, g.h - 68.0 * s, 22.0 * s, WHITE, Align::Left, Weight::Regular, &parts.join("   "), 640.0 * s);
+    p.text(ux, g.h - 40.0 * s, 17.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Left, Weight::Regular, &format!("F1 options   Tab sort   Enter play   picking {}", focus.label()), 640.0 * s);
+    // The cookie.
+    let (cc, cr) = g.cookie();
+    let halo = [1.0, 1.0, 1.0, 0.16];
+    p.scene.ring(cc, cr + 20.0 * s, 14.0 * s, halo, halo, 0.0, Blend::Alpha);
+    p.scene.disc(cc, cr, rgb8(255, 140, 192), rgb8(233, 88, 156), Blend::Alpha);
+    p.scene.ring(cc, cr - 4.0 * s, 9.0 * s, WHITE, WHITE, 0.0, Blend::Alpha);
+    p.text(cc[0] - 6.0 * s, cc[1], 150.0 * s, WHITE, Align::Center, Weight::Bold, "osu!", 700.0 * s);
+}
+
+fn icon_name(item: OvItem) -> &'static str {
+    match item {
+        OvItem::Easy => "easy",
+        OvItem::HardRock => "hardrock",
+        OvItem::Hidden => "hidden",
+        OvItem::Half => "halftime",
+        _ => "doubletime",
+    }
+}
+
+fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base: &[(Override, f32)], mouse: Option<[f32; 2]>, t: f32) {
+    let s = g.s;
+    let lay = overlay::layout(g);
+    p.rect(0.0, 0.0, g.w, g.h, [0.0, 0.0, 0.0, 0.78 * t]);
+    let white = alpha(WHITE, t);
+    p.text(12.0 * s, lay.header_y[0], 40.0 * s, white, Align::Left, Weight::Light, "Practice options for the next play: speed, Easy, Hard Rock, Hidden and", g.w - 24.0 * s);
+    p.text(12.0 * s, lay.header_y[1], 40.0 * s, white, Align::Left, Weight::Light, "fixed AR, CS, OD and HP. Nothing here changes a score kept anywhere.", g.w - 24.0 * s);
+    p.text(g.w / 2.0, lay.multiplier_y, 56.0 * s, white, Align::Center, Weight::Light, &format!("Speed: {:.2}x", o.speed), g.w);
+    let green = alpha(rgb8(60, 205, 30), t);
+    let orange = alpha(rgb8(255, 90, 20), t);
+    p.text(lay.cat_x, lay.cat_y[0], 48.0 * s, green, Align::Left, Weight::Light, "Difficulty Reduction", 430.0 * s);
+    p.text(lay.cat_x, lay.cat_y[1], 48.0 * s, orange, Align::Left, Weight::Light, "Difficulty Increase", 430.0 * s);
+    p.text(lay.cat_x, lay.cat_y[2], 48.0 * s, white, Align::Left, Weight::Light, "Practice", 430.0 * s);
+    let hov = |r: &Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
+    for (item, r) in &lay.items {
+        let on = match item {
+            OvItem::Easy => o.easy,
+            OvItem::HardRock => o.hard_rock,
+            OvItem::Hidden => o.hidden,
+            OvItem::Half => (o.speed - 0.75).abs() < 1e-9,
+            OvItem::Double => (o.speed - 1.5).abs() < 1e-9,
+            _ => false,
+        };
+        match item {
+            OvItem::Easy | OvItem::HardRock | OvItem::Hidden | OvItem::Half | OvItem::Double => {
+                let k = if on { 1.12 } else if hov(r) { 1.05 } else { 1.0 };
+                let a = t * if on { 1.0 } else { 0.8 };
+                let (c, sz) = (r.center(), r.w * k);
+                let ring = alpha(WHITE, a);
+                if on {
+                    p.scene.pill(c, [sz + 8.0 * s, sz + 8.0 * s], 0.0, 12.0 * s, [0.0; 4], 3.0 * s, ring, 10.0 * s, 0.35 * a, Blend::Alpha);
+                }
+                match p.ui.and_then(|u: &Ui| u.icon(icon_name(*item))) {
+                    Some(img) => p.scene.image(img.id, c, [sz, sz], 0.0, [1.0, 1.0, 1.0, a], Blend::Alpha),
+                    None => {
+                        let (col, label) = match item {
+                            OvItem::Easy => (rgb8(96, 172, 44), "Easy"),
+                            OvItem::HardRock => (rgb8(150, 14, 44), "Hard Rock"),
+                            OvItem::Hidden => (rgb8(222, 160, 18), "Hidden"),
+                            OvItem::Half => (rgb8(96, 96, 108), "Half 0.75x"),
+                            _ => (rgb8(110, 64, 200), "Double 1.5x"),
+                        };
+                        p.scene.pill(c, [sz, sz], 0.0, 9.0 * s, alpha(col, a), 0.0, [0.0; 4], 0.0, 0.0, Blend::Alpha);
+                        p.text(c[0], c[1] + sz * 0.26, 17.0 * s, alpha(WHITE, a), Align::Center, Weight::Semi, label, sz - 6.0 * s);
+                    }
+                }
+            }
+            OvItem::Minus(_) | OvItem::Plus(_) => {
+                let fill = if hov(r) { rgb8(120, 120, 136) } else { rgb8(70, 70, 82) };
+                p.pill(r.x, r.y, r.w, r.h, 6.0 * s, alpha(fill, t));
+                p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 34.0 * s, white, Align::Center, Weight::Bold, if matches!(item, OvItem::Minus(_)) { "-" } else { "+" }, r.w);
+            }
+            OvItem::Reset => bar(p, g, r, "1. Reset All Mods", rgb8(229, 52, 0), hov(r), t),
+            OvItem::Close => bar(p, g, r, "2. Close", rgb8(150, 150, 150), hov(r), t),
+        }
+    }
+    for (st, r) in &lay.cells {
+        let (label, value, set) = match st {
+            Stepper::Speed => ("SPEED".to_string(), format!("{:.2}x", o.speed), (o.speed - 1.0).abs() > 1e-9),
+            Stepper::Diff(ov) => {
+                let b = base.iter().find(|(k, _)| k == ov).map_or(5.0, |(_, v)| *v);
+                match o.get(*ov) {
+                    Some(v) => (ov.label().to_string(), format!("{v:.1}"), true),
+                    None => (ov.label().to_string(), format!("{b:.1}"), false),
+                }
+            }
+        };
+        p.text(r.x, r.y + 14.0 * s, 22.0 * s, alpha(LABEL_BLUE, t), Align::Left, Weight::Semi, &label, 120.0 * s);
+        p.text(r.x, r.y + 58.0 * s, 44.0 * s, if set { alpha(rgb8(255, 170, 50), t) } else { alpha([1.0, 1.0, 1.0, 0.6], t) }, Align::Left, Weight::Light, &value, 125.0 * s);
+    }
+}
+
+fn bar(p: &mut Painter, g: &Geo, r: &Rect, label: &str, col: Color, hover: bool, t: f32) {
+    let c = if hover { mix(col, WHITE, 0.15) } else { col };
+    p.rect(r.x, r.y, r.w, r.h, alpha(c, t));
+    p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 60.0 * g.s, alpha(WHITE, t), Align::Center, Weight::Regular, label, r.w);
+}

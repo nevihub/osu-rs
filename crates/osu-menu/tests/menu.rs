@@ -255,18 +255,17 @@ fn clicks_select_and_play() {
     let mut m = Menu::new(&lib);
     let mut scene = Scene::new();
     m.build(&mut scene, 1280, 720);
-    // geometry: list column starts right of the details panel; rows start under the search bar
-    let (x, y0) = (700.0, 20.0 + 46.0 + 4.0 + 14.0);
-    let set_h = 62.0;
-    // Alpha is open (2 diffs of 44 each); Bravo is the third row
-    let y = y0 + set_h + 2.0 * 44.0 + 10.0;
+    // Alpha is open (2 difficulties, no row of its own); Bravo is the closed set below them.
+    let [x, y] = m.list_hit_point(1, None).unwrap();
     let acts = m.handle(Event::Click { x, y });
     assert_eq!(sel_title(&m, &lib), "Bravo");
     assert!(matches!(acts.as_slice(), [Action::SelectionChanged(_)]));
-    // click the open set's only difficulty row: first click selects (already selected) so it plays
+    // A click left of a panel's bent edge hits nothing.
+    assert!(m.handle(Event::Click { x: 5.0, y }).is_empty());
+    // click the open set's only difficulty row: it is already selected, so the click plays
     m.build(&mut scene, 1280, 720);
-    let y = y0 + 2.0 * set_h + 10.0 + 0.0;
-    let acts = m.handle(Event::Click { x, y: y + 4.0 });
+    let [x, y] = m.list_hit_point(1, Some(0)).unwrap();
+    let acts = m.handle(Event::Click { x, y });
     assert!(matches!(acts.as_slice(), [Action::Play(_)]), "{acts:?}");
 }
 

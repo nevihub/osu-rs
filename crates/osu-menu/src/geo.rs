@@ -22,43 +22,87 @@ impl Rect {
     }
 }
 
-/// Window layout for one size. `s` is the scale from the 1280x720 design.
+/// Window layout for one size. Everything is designed for 1920 x 1080 (osu! stable's song select) and `s` scales it:
+/// `s` is the window height over 1080 (also limited by the width so a narrow window does not push the list off).
 #[derive(Clone, Copy, Debug)]
 pub struct Geo {
     pub w: f32,
     pub h: f32,
     pub s: f32,
-    pub left: Rect,
-    pub search: Rect,
+    /// The list column: from the top bar down to the bottom bar, from the left edge of the widest panel to the right
+    /// edge of the window.
     pub list: Rect,
-    pub opts: Rect,
+    /// Height of a row slot (a panel and the gap under it), for sets and for difficulties.
     pub set_h: f32,
     pub diff_h: f32,
-    /// Space above the first row and below the last one, also the width of the fade at the list edges.
+    /// Height of a panel inside its slot.
+    pub panel_h: f32,
+    /// Space above the first row and below the last one: the distance from the top of the list to the focus line, so
+    /// the first and the last row can both reach the focus line.
     pub gap: f32,
+    /// Window y of the line the selected row is scrolled to.
+    pub focus_y: f32,
+    pub top_bar_h: f32,
+    pub bottom_bar_y: f32,
 }
 
 impl Geo {
     pub fn new(width: u32, height: u32) -> Geo {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
-        let s = (w / 1280.0).min(h / 720.0).max(0.4);
-        let pad = 20.0 * s;
-        let opts_h = 64.0 * s;
-        let opts = Rect { x: pad, y: h - pad - opts_h, w: w - 2.0 * pad, h: opts_h };
-        let left_w = (440.0 * s).min(w * 0.4);
-        let col_top = pad;
-        let col_bottom = opts.y - 12.0 * s;
-        let left = Rect { x: pad, y: col_top, w: left_w, h: col_bottom - col_top };
-        let rx = pad * 2.0 + left_w;
-        let rw = (w - rx - pad).max(1.0);
-        let bar_h = 46.0 * s;
-        let search = Rect { x: rx, y: col_top, w: rw, h: bar_h };
-        let list = Rect { x: rx, y: col_top + bar_h + 4.0 * s, w: rw, h: (col_bottom - col_top - bar_h - 4.0 * s).max(1.0) };
-        Geo { w, h, s, left, search, list, opts, set_h: 62.0 * s, diff_h: 44.0 * s, gap: 14.0 * s }
+        let s = (h / 1080.0).min(w / 1700.0).max(0.3);
+        let top_bar_h = 112.0 * s;
+        let bottom_bar_y = h - 125.0 * s;
+        let x0 = (w - 900.0 * s).max(0.0);
+        let list = Rect { x: x0, y: top_bar_h, w: w - x0, h: (bottom_bar_y - top_bar_h).max(1.0) };
+        let focus_y = top_bar_h + (505.0 - 112.0) * s;
+        Geo { w, h, s, list, set_h: 130.0 * s, diff_h: 130.0 * s, panel_h: 120.0 * s, gap: focus_y - top_bar_h, focus_y, top_bar_h, bottom_bar_y }
+    }
+
+    /// The i-th sort tab under the Sort box, at the top right.
+    pub fn tab(&self, i: usize) -> Rect {
+        let s = self.s;
+        let right = self.w - 24.0 * s;
+        let w = 122.0 * s;
+        let n = crate::model::SortMode::ALL.len() as f32;
+        Rect { x: right - w * n + w * i as f32, y: 80.0 * s, w, h: 28.0 * s }
+    }
+
+    /// The buttons of the bottom bar.
+    pub fn mode_btn(&self) -> Rect {
+        self.bottom_btn(316.0, 122.0)
+    }
+    pub fn mods_btn(&self) -> Rect {
+        self.bottom_btn(445.0, 103.0)
+    }
+    pub fn random_btn(&self) -> Rect {
+        self.bottom_btn(553.0, 103.0)
+    }
+    pub fn options_btn(&self) -> Rect {
+        self.bottom_btn(661.0, 104.0)
+    }
+    fn bottom_btn(&self, x: f32, w: f32) -> Rect {
+        Rect { x: x * self.s, y: self.bottom_bar_y, w: w * self.s, h: self.h - self.bottom_bar_y }
+    }
+    pub fn back_btn(&self) -> Rect {
+        Rect { x: 0.0, y: self.h - 83.0 * self.s, w: 132.0 * self.s, h: 63.0 * self.s }
+    }
+    /// The osu! cookie at the bottom right: its centre and radius.
+    pub fn cookie(&self) -> ([f32; 2], f32) {
+        ([self.w - 90.0 * self.s, self.h - 70.0 * self.s], 175.0 * self.s)
+    }
+
+    /// Left edge of a panel whose middle is at window y `cy`: the panels bend away from the focus line, as stable's do.
+    /// `set` rows (closed sets) sit further right than difficulty rows.
+    pub fn panel_x(&self, cy: f32, set: bool) -> f32 {
+        let s = self.s;
+        let d = (cy - self.focus_y) / s;
+        let bend = if d >= 0.0 { 0.00033 * d * d } else { 0.0006 * d * d };
+        self.w - (860.0 - bend - if set { 110.0 } else { 0.0 }) * s
     }
 }
 
-/// One row of the list: a set (by position in the filtered list) or a difficulty of the selected set.
+/// One row of the list: a closed set (by position in the filtered list) or a difficulty of the open set. The open set
+/// has no row of its own: its difficulties stand in its place, as in stable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Set(usize),
@@ -79,14 +123,16 @@ impl Lay {
         self.sm as f32 * self.geo.diff_h
     }
 
+    /// Top of set `g`'s row. For the open set this is where its difficulties start.
     pub fn set_y(&self, g: usize) -> f32 {
         let after = self.sp.is_some_and(|p| p < g);
-        g as f32 * self.geo.set_h + if after { self.open_h() } else { 0.0 }
+        let before = if after { g - 1 } else { g };
+        before as f32 * self.geo.set_h + if after { self.open_h() } else { 0.0 }
     }
 
     pub fn diff_y(&self, k: usize) -> f32 {
         let p = self.sp.unwrap_or(0);
-        (p + 1) as f32 * self.geo.set_h + k as f32 * self.geo.diff_h
+        p as f32 * self.geo.set_h + k as f32 * self.geo.diff_h
     }
 
     pub fn row_y(&self, r: Row) -> f32 {
@@ -104,7 +150,11 @@ impl Lay {
     }
 
     pub fn content_h(&self) -> f32 {
-        self.n as f32 * self.geo.set_h + self.open_h()
+        if self.sp.is_some() {
+            (self.n.saturating_sub(1)) as f32 * self.geo.set_h + self.open_h()
+        } else {
+            self.n as f32 * self.geo.set_h
+        }
     }
 
     /// Distance the list can scroll.
@@ -119,7 +169,7 @@ impl Lay {
         }
         let g = &self.geo;
         let Some(p) = self.sp else { return Some(Row::Set(((cy / g.set_h) as usize).min(self.n - 1))) };
-        let open_top = (p + 1) as f32 * g.set_h;
+        let open_top = p as f32 * g.set_h;
         if cy < open_top {
             Some(Row::Set((cy / g.set_h) as usize))
         } else if cy < open_top + self.open_h() {
@@ -130,12 +180,17 @@ impl Lay {
     }
 
     pub fn next_row(&self, r: Row) -> Option<Row> {
-        let after_set = |g: usize| (g + 1 < self.n).then_some(Row::Set(g + 1));
+        let after_set = |g: usize| {
+            if self.sp == Some(g + 1) && self.sm > 0 {
+                Some(Row::Diff(g + 1, 0))
+            } else {
+                (g + 1 < self.n).then_some(Row::Set(g + 1))
+            }
+        };
         match r {
-            Row::Set(g) if self.sp == Some(g) && self.sm > 0 => Some(Row::Diff(g, 0)),
             Row::Set(g) => after_set(g),
             Row::Diff(g, k) if k + 1 < self.sm => Some(Row::Diff(g, k + 1)),
-            Row::Diff(g, _) => after_set(g),
+            Row::Diff(g, _) => (g + 1 < self.n).then_some(Row::Set(g + 1)),
         }
     }
 
@@ -184,10 +239,10 @@ mod tests {
             r = l.next_row(row);
             count += 1;
         }
-        assert_eq!(count, 105);
+        assert_eq!(count, 104);
         assert_eq!(l.row_at(l.content_h()), None);
         assert_eq!(l.row_at(-1.0), None);
-        let total: f32 = 100.0 * l.geo.set_h + 5.0 * l.geo.diff_h;
+        let total: f32 = 99.0 * l.geo.set_h + 5.0 * l.geo.diff_h;
         assert!((l.content_h() - total).abs() < 1e-3);
     }
 
@@ -212,9 +267,28 @@ mod tests {
     fn layout_fits_common_sizes() {
         for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (960, 540)] {
             let g = Geo::new(w, h);
-            assert!(g.left.x + g.left.w < g.search.x, "{w}x{h}");
-            assert!(g.search.x + g.search.w <= g.w && g.list.y + g.list.h <= g.opts.y, "{w}x{h}");
-            assert!(g.list.h > 2.0 * g.set_h, "{w}x{h}");
+            assert!(g.list.x + g.list.w <= g.w + 0.01 && g.list.y + g.list.h <= g.bottom_bar_y + 0.01, "{w}x{h}");
+            assert!(g.list.h > 5.0 * g.set_h, "{w}x{h}");
+            assert!(g.panel_x(g.focus_y, false) >= g.w * 0.4, "{w}x{h}: the list stays on the right");
         }
+    }
+
+    #[test]
+    fn open_set_has_no_header_row() {
+        let l = lay(5, Some(2), 3);
+        // Set(0), Set(1), Diff(2, 0..3), Set(3), Set(4)
+        let mut r = Some(Row::Set(0));
+        let mut rows = Vec::new();
+        while let Some(x) = r {
+            rows.push(x);
+            r = l.next_row(x);
+        }
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[2], Row::Diff(2, 0));
+        assert_eq!(rows[5], Row::Set(3));
+        assert_eq!(l.set_y(3), 2.0 * l.geo.set_h + 3.0 * l.geo.diff_h);
+        // the first row of a list whose first set is open is its first difficulty
+        let l = lay(2, Some(0), 2);
+        assert_eq!(l.row_at(1.0), Some(Row::Diff(0, 0)));
     }
 }

@@ -1,0 +1,349 @@
+//! The pause, fail and results screens, laid out like osu! stable's (1920 x 1080 design, scaled and centred).
+//!
+//! Buttons are drawn here as stable's chamfered coloured bars; the skin's own pause pictures are not used because the
+//! user's skin has a very different (neon) pause design. Rank letters, judgement icons and mod icons come from the skin.
+
+use crate::input::Summary;
+use crate::ui_assets::{UiAssets, W};
+use osu_menu::Img;
+use osu_render::{rgb8, Align, Blend, Color, Scene};
+
+const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+
+/// The 1920 x 1080 design fitted into the window, centred.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub w: f32,
+    pub h: f32,
+    pub s: f32,
+    pub ox: f32,
+    pub oy: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+impl View {
+    pub fn new(w: f32, h: f32) -> View {
+        let s = (w / 1920.0).min(h / 1080.0).max(0.2);
+        View { w, h, s, ox: (w - 1920.0 * s) / 2.0, oy: (h - 1080.0 * s) / 2.0 }
+    }
+    fn x(&self, v: f32) -> f32 {
+        self.ox + v * self.s
+    }
+    fn y(&self, v: f32) -> f32 {
+        self.oy + v * self.s
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Continue,
+    Retry,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseKind {
+    Pause,
+    Fail,
+}
+
+impl PauseKind {
+    pub fn choices(self) -> &'static [Choice] {
+        match self {
+            PauseKind::Pause => &[Choice::Continue, Choice::Retry, Choice::Back],
+            PauseKind::Fail => &[Choice::Retry, Choice::Back],
+        }
+    }
+}
+
+/// Where button `i` of the screen is (before the hover growth). The fail screen has no Continue and keeps Retry and
+/// Back where the pause screen has them.
+pub fn button_rect(v: &View, kind: PauseKind, i: usize) -> Rect {
+    let slot = match kind {
+        PauseKind::Pause => i,
+        PauseKind::Fail => i + 1,
+    };
+    Rect { x: v.x(695.0), y: v.y(253.0 + 247.0 * slot as f32), w: 530.0 * v.s, h: 124.0 * v.s }
+}
+
+pub fn hit_choice(v: &View, kind: PauseKind, x: f32, y: f32) -> Option<usize> {
+    (0..kind.choices().len()).find(|i| button_rect(v, kind, *i).contains(x, y))
+}
+
+fn colours(c: Choice) -> [Color; 3] {
+    match c {
+        Choice::Continue => [rgb8(170, 209, 12), rgb8(152, 187, 11), rgb8(122, 155, 0)],
+        Choice::Retry => [rgb8(255, 150, 0), rgb8(221, 130, 0), rgb8(197, 109, 0)],
+        Choice::Back => [rgb8(245, 26, 62), rgb8(212, 22, 54), rgb8(189, 4, 34)],
+    }
+}
+
+fn label(c: Choice) -> &'static str {
+    match c {
+        Choice::Continue => "Continue",
+        Choice::Retry => "Retry",
+        Choice::Back => "Back to Menu",
+    }
+}
+
+fn lerp(a: Color, b: Color, t: f32) -> Color {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+
+/// A bar with its top-left and bottom-right corners cut, filled top to bottom through `stops` (top, middle, bottom).
+fn chamfered(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32) {
+    let rows = (r.h / 2.0).ceil().max(1.0) as usize;
+    let step = r.h / rows as f32;
+    for i in 0..rows {
+        let t = (i as f32 + 0.5) / rows as f32;
+        let c = if t < 0.5 { lerp(stops[0], stops[1], t * 2.0) } else { lerp(stops[1], stops[2], (t - 0.5) * 2.0) };
+        let c = lerp(c, WHITE, lift);
+        let ty = i as f32 * step;
+        let left = (cut - ty).max(0.0);
+        let right = (cut - (r.h - ty - step)).max(0.0);
+        scene.rect([r.x + left, r.y + ty], [r.w - left - right, step + 0.5], c);
+    }
+}
+
+/// The pause screen (Continue, Retry, Back to Menu) or the fail screen (Retry, Back to Menu) over the frozen play.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) {
+    scene.set_window_space(true);
+    scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 }]);
+    if let Some(t) = fail_text {
+        ui.text(scene, v.x(27.0), v.y(40.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, t);
+        ui.text(scene, v.x(27.0), v.y(77.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, "Press R to retry");
+    }
+    for (i, c) in kind.choices().iter().enumerate() {
+        let mut r = button_rect(v, kind, i);
+        let hot = hover == Some(i);
+        if hot {
+            // The hovered button grows around its middle.
+            let k = 1.1;
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            r = Rect { x: cx - r.w * k / 2.0, y: cy - r.h * k / 2.0, w: r.w * k, h: r.h * k };
+        }
+        chamfered(scene, r, 24.0 * v.s, colours(*c), if hot { 0.10 } else { 0.0 });
+        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0, 74.0 * v.s * if hot { 1.1 } else { 1.0 }, WHITE, Align::Center, W::Light, label(*c));
+    }
+    scene.set_window_space(false);
+}
+
+/// lazer: ScoreProcessor.RankFromScore and OsuScoreProcessor (a miss caps S at A), with ModHidden's silver ranks.
+pub fn rank_of(accuracy: f64, misses: u32, hidden: bool) -> &'static str {
+    let r = if accuracy >= 1.0 {
+        "X"
+    } else if accuracy >= 0.95 {
+        if misses > 0 {
+            "A"
+        } else {
+            "S"
+        }
+    } else if accuracy >= 0.9 {
+        "A"
+    } else if accuracy >= 0.8 {
+        "B"
+    } else if accuracy >= 0.7 {
+        "C"
+    } else {
+        "D"
+    };
+    match (r, hidden) {
+        ("X", true) => "XH",
+        ("S", true) => "SH",
+        _ => r,
+    }
+}
+
+fn rank_colour(rank: &str) -> Color {
+    match rank {
+        "X" | "XH" => rgb8(255, 224, 120),
+        "S" | "SH" => rgb8(255, 190, 40),
+        "A" => rgb8(130, 220, 20),
+        "B" => rgb8(60, 160, 255),
+        "C" => rgb8(190, 100, 255),
+        _ => rgb8(255, 70, 70),
+    }
+}
+
+/// Everything the results screen shows.
+pub struct ResultView<'a> {
+    /// "Artist - Title [Difficulty]"
+    pub title: &'a str,
+    pub creator: &'a str,
+    /// What was played: speed and mods.
+    pub played: &'a str,
+    pub summary: &'a Summary,
+    pub rank: &'static str,
+    /// Names of the mods in force, for their icons: `easy`, `hardrock`, `hidden`.
+    pub mods: Vec<&'static str>,
+    /// Section loop: attempts so far and the best accuracy.
+    pub attempts: Option<(u32, Option<f64>)>,
+    pub background: Option<Img>,
+}
+
+pub fn back_rect(v: &View) -> Rect {
+    Rect { x: 0.0, y: v.y(997.0), w: 132.0 * v.s, h: 63.0 * v.s }
+}
+
+/// The pink back button of stable's bottom-left corner.
+pub fn draw_back(scene: &mut Scene, ui: &UiAssets, b: Rect, v: &View, hover: bool) {
+    let col = if hover { rgb8(255, 96, 178) } else { rgb8(238, 51, 153) };
+    let rows = (b.h / 2.0).ceil().max(1.0) as usize;
+    for i in 0..rows {
+        let t = i as f32 / rows as f32;
+        let right = b.x + b.w - 12.0 * v.s * t;
+        scene.rect([b.x, b.y + b.h * t], [right - b.x, b.h / rows as f32 + 0.5], lerp(col, rgb8(200, 30, 120), t * 0.6));
+    }
+    scene.disc([b.x + 30.0 * v.s, b.y + b.h / 2.0], 15.0 * v.s, WHITE, WHITE, Blend::Alpha);
+    scene.chevron([b.x + 29.0 * v.s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * v.s, 3.0 * v.s, col, Blend::Alpha);
+    ui.text(scene, b.x + 56.0 * v.s, b.y + b.h / 2.0, 30.0 * v.s, WHITE, Align::Left, W::Regular, "back");
+}
+
+fn draw_img(scene: &mut Scene, img: Img, center: [f32; 2], height: f32, color: Color) {
+    let w = height * img.size[0] / img.size[1];
+    scene.image(img.id, center, [w, height], 0.0, color, Blend::Alpha);
+}
+
+/// A number with a dark shadow, like the outlined digits of stable's results.
+#[allow(clippy::too_many_arguments)]
+fn shadowed(scene: &mut Scene, ui: &UiAssets, x: f32, cy: f32, size: f32, color: Color, align: Align, w: W, s: &str, off: f32) {
+    ui.text(scene, x + off, cy + off, size, [0.0, 0.0, 0.0, 0.55], align, w, s);
+    ui.text(scene, x, cy, size, color, align, w, s);
+}
+
+/// The results screen: the map's picture dimmed, the score box, the 300/100/50 grid, combo and accuracy, the rank letter,
+/// and our practice numbers where stable has its replay button.
+pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
+    scene.set_window_space(true);
+    let s = v.s;
+    let sm = r.summary;
+    // Background.
+    scene.rect([0.0, 0.0], [v.w, v.h], rgb8(16, 22, 36));
+    if let Some(img) = r.background {
+        let (iw, ih) = (img.size[0], img.size[1]);
+        let k = (v.w / iw).max(v.h / ih);
+        scene.image(img.id, [v.w / 2.0, v.h / 2.0], [iw * k, ih * k], 0.0, [0.6, 0.6, 0.6, 1.0], Blend::Alpha);
+    }
+    // The top band with the map's names.
+    scene.rect([0.0, 0.0], [v.w, v.y(135.0)], [0.09, 0.05, 0.055, 0.82]);
+    ui.text(scene, v.x(8.0), v.y(25.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
+    ui.text(scene, v.x(8.0), v.y(63.0), 30.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
+    ui.text(scene, v.x(8.0), v.y(94.0), 30.0 * s, WHITE, Align::Left, W::Light, r.played);
+    match ui.tex.get("ranking-title") {
+        Some(img) => draw_img(scene, *img, [v.x(1620.0), v.y(66.0)], 128.0 * s, WHITE),
+        None => ui.text(scene, v.x(1870.0), v.y(70.0), 150.0 * s, WHITE, Align::Right, W::Light, "Ranking"),
+    }
+    // Score box.
+    scene.rect([v.x(14.0), v.y(158.0)], [846.0 * s, 98.0 * s], rgb8(227, 204, 164));
+    ui.text(scene, v.x(26.0), v.y(208.0), 84.0 * s, [1.0, 1.0, 1.0, 0.4], Align::Left, W::Light, "Score");
+    shadowed(scene, ui, v.x(250.0), v.y(207.0), 96.0 * s, WHITE, Align::Left, W::Bold, &format!("{:08}", sm.total_score), 3.0 * s);
+    // The blue panel with the counts.
+    let (px, py, pw, ph) = (v.x(14.0), v.y(278.0), 846.0 * s, 562.0 * s);
+    for i in 0..28 {
+        let t = i as f32 / 28.0;
+        scene.rect([px, py + ph * t], [pw, ph / 28.0 + 0.6], lerp(rgb8(62, 125, 211), rgb8(55, 110, 187), t));
+    }
+    ui.text(scene, v.x(24.0), v.y(325.0), 90.0 * s, [0.12, 0.25, 0.6, 0.45], Align::Left, W::Light, "Results");
+    let judge = |scene: &mut Scene, name: &str, fallback: &str, col: Color, cx: f32, cy: f32| match ui.tex.get(name) {
+        Some(img) => draw_img(scene, *img, [v.x(cx), v.y(cy)], 100.0 * s, WHITE),
+        None => ui.text(scene, v.x(cx), v.y(cy), 46.0 * s, col, Align::Center, W::Semi, fallback),
+    };
+    let count = |scene: &mut Scene, n: u32, cx: f32, cy: f32| shadowed(scene, ui, v.x(cx), v.y(cy), 104.0 * s, WHITE, Align::Left, W::Regular, &format!("{n}x"), 2.5 * s);
+    let rows = [360.0, 495.0, 630.0];
+    judge(scene, "hit300", "300", rgb8(120, 215, 255), 90.0, rows[0]);
+    count(scene, sm.great, 180.0, rows[0]);
+    judge(scene, "hit100", "100", rgb8(170, 225, 70), 90.0, rows[1]);
+    count(scene, sm.ok, 180.0, rows[1]);
+    judge(scene, "hit50", "50", rgb8(255, 205, 60), 90.0, rows[2]);
+    count(scene, sm.meh, 180.0, rows[2]);
+    // Right column: where stable has geki, katu and miss, we have the slider parts and the misses.
+    ui.text(scene, v.x(540.0), v.y(rows[0]), 30.0 * s, [0.85, 0.95, 1.0, 1.0], Align::Center, W::Semi, "ticks");
+    count(scene, sm.tick_hit, 630.0, rows[0]);
+    ui.text(scene, v.x(540.0), v.y(rows[1]), 30.0 * s, [0.85, 0.95, 1.0, 1.0], Align::Center, W::Semi, "ends");
+    count(scene, sm.tail_hit, 630.0, rows[1]);
+    judge(scene, "hit0", "X", rgb8(255, 70, 80), 540.0, rows[2]);
+    count(scene, sm.miss, 630.0, rows[2]);
+    // Combo and accuracy.
+    ui.text(scene, v.x(18.0), v.y(715.0), 84.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
+    shadowed(scene, ui, v.x(34.0), v.y(785.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
+    ui.text(scene, v.x(418.0), v.y(715.0), 84.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Accuracy");
+    shadowed(scene, ui, v.x(440.0), v.y(785.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
+    // "Full combo" where stable says Perfect.
+    if sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0 {
+        match ui.tex.get("ranking-perfect") {
+            Some(img) => scene.image(img.id, [v.x(570.0), v.y(965.0)], [520.0 * s, 520.0 * s * img.size[1] / img.size[0]], 0.0, WHITE, Blend::Alpha),
+            None => shadowed(scene, ui, v.x(570.0), v.y(965.0), 150.0 * s, rgb8(255, 175, 30), Align::Center, W::Regular, "Perfect", 3.0 * s),
+        }
+    }
+    // The rank letter.
+    let key = format!("ranking-{}", r.rank);
+    match ui.tex.get(key.as_str()) {
+        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(430.0)], 560.0 * s, WHITE),
+        None => ui.text(scene, v.x(1650.0), v.y(430.0), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
+    }
+    for (i, m) in r.mods.iter().enumerate() {
+        let name = format!("selection-mod-{}", m.replace("hr", "hardrock"));
+        if let Some(img) = ui.tex.get(name.as_str()) {
+            draw_img(scene, *img, [v.x(1840.0 - 100.0 * i as f32), v.y(590.0)], 90.0 * s, WHITE);
+        }
+    }
+    // Our numbers, where stable has the replay button.
+    let box_ = Rect { x: v.x(1365.0), y: v.y(748.0), w: 535.0 * s, h: 205.0 * s };
+    scene.rect([box_.x, box_.y], [box_.w, box_.h], [0.12, 0.25, 0.5, 0.72]);
+    scene.rect([box_.x, box_.y], [box_.w, 3.0 * s], rgb8(49, 94, 237));
+    let line = |scene: &mut Scene, i: usize, name: &str, value: &str, col: Color| {
+        let cy = box_.y + (34.0 + 40.0 * i as f32) * s;
+        ui.text(scene, box_.x + 22.0 * s, cy, 28.0 * s, [0.75, 0.88, 1.0, 1.0], Align::Left, W::Regular, name);
+        ui.text(scene, box_.x + box_.w - 22.0 * s, cy, 30.0 * s, col, Align::Right, W::Semi, value);
+    };
+    line(scene, 0, "Unstable rate", &sm.unstable_rate.map_or("-".into(), |u| format!("{u:.1}")), WHITE);
+    line(scene, 1, "Mean hit error", &sm.mean_error_ms.map_or("-".into(), |m| format!("{m:+.1} ms")), WHITE);
+    match r.attempts {
+        Some((n, best)) => line(scene, 2, "Section attempts", &format!("{n}{}", best.map_or(String::new(), |b| format!("  best {:.2}%", b * 100.0))), WHITE),
+        None => line(scene, 2, "Section attempts", "-", [1.0, 1.0, 1.0, 0.5]),
+    }
+    match sm.would_fail_ms {
+        Some(t) => line(scene, 3, "lazer would fail", &format!("at {:.1} s", t / 1000.0), rgb8(255, 110, 110)),
+        None => line(scene, 3, "lazer would fail", "no", [1.0, 1.0, 1.0, 0.7]),
+    }
+    draw_back(scene, ui, back_rect(v), v, hover_back);
+    scene.set_window_space(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_follow_lazer() {
+        assert_eq!(rank_of(1.0, 0, false), "X");
+        assert_eq!(rank_of(1.0, 0, true), "XH");
+        assert_eq!(rank_of(0.96, 0, false), "S");
+        assert_eq!(rank_of(0.96, 1, false), "A");
+        assert_eq!(rank_of(0.96, 0, true), "SH");
+        assert_eq!(rank_of(0.85, 0, false), "B");
+        assert_eq!(rank_of(0.5, 3, false), "D");
+    }
+
+    #[test]
+    fn buttons_hit_where_drawn() {
+        let v = View::new(1920.0, 1080.0);
+        assert_eq!(hit_choice(&v, PauseKind::Pause, 900.0, 300.0), Some(0));
+        assert_eq!(hit_choice(&v, PauseKind::Fail, 900.0, 560.0), Some(0));
+        assert_eq!(hit_choice(&v, PauseKind::Fail, 900.0, 300.0), None);
+    }
+}

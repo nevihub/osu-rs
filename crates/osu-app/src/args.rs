@@ -70,6 +70,9 @@ pub struct Args {
     /// `--menu-script a,b,c`: test-only. Steps the menu takes by itself, one every 0.4 s: key names (`enter`, `esc`,
     /// `up`, `down`, `left`, `right`, `pgup`, `pgdn`, `home`, `end`, `tab`, `backspace`, `f1` to `f10`) or text to type.
     pub menu_script: Option<Vec<String>>,
+    /// `--play-keys 5:esc,6:down,6.5:enter`: test-only. Keys pressed by themselves during a play: seconds since the
+    /// play window opened, then a key name (`esc`, `enter`, `up`, `down`, `r`).
+    pub play_keys: Vec<(f64, String)>,
 }
 
 impl Args {
@@ -133,6 +136,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         no_mouse_buttons: false,
         loop_cycles: 0,
         menu_script: None,
+        play_keys: Vec::new(),
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -202,6 +206,14 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--menu-script" => {
                 let v = value(&mut it, "--menu-script")?;
                 a.menu_script = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+            }
+            "--play-keys" => {
+                let v = value(&mut it, "--play-keys")?;
+                for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let (t, k) = item.split_once(':').ok_or_else(|| format!("--play-keys: {item:?} is not seconds:key"))?;
+                    let t: f64 = t.parse().map_err(|_| format!("--play-keys: bad time in {item:?}"))?;
+                    a.play_keys.push((t, k.to_ascii_lowercase()));
+                }
             }
             "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
             "-h" | "--help" => return Err(String::new()),

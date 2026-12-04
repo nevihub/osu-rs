@@ -2,6 +2,9 @@
 
 use crate::filter::{self, Criteria};
 use crate::geo::{Geo, Lay, Row};
+use crate::images::{ImageKey, Images, Want};
+use crate::overlay::{self, OvItem, Stepper};
+use crate::ui::{Img, Ui};
 use crate::header::{parse_header, Header};
 use crate::model::{Group, HeaderCache, Model, SortMode};
 use crate::options::{Override, PlayOptions};
@@ -32,8 +35,8 @@ pub enum Key {
     /// Next sort mode.
     Tab,
     /// Function keys, for the practice options:
-    /// F1/F2 speed down/up, F3 Easy, F4 Hard Rock, F5 Hidden, F6 pick AR/CS/OD/HP, F7/F8 value down/up,
-    /// F9 clear the picked value, F10 reverse the sort.
+    /// F1 opens or closes the options overlay, F2/F11 speed up/down, F3 Easy, F4 Hard Rock, F5 Hidden,
+    /// F6 pick AR/CS/OD/HP, F7/F8 value down/up, F9 clear the picked value, F10 reverse the sort.
     F(u8),
 }
 
@@ -111,6 +114,12 @@ pub struct Menu<'a> {
     pub(crate) stats: Stats,
     /// Draw a dark backdrop over the whole window first. Turn it off to show something behind the menu.
     pub draw_backdrop: bool,
+    pub(crate) ui: Option<Ui>,
+    pub(crate) images: Images,
+    /// The options overlay is open, and how far it has faded in (0..1).
+    pub(crate) overlay: bool,
+    pub(crate) overlay_t: f32,
+    rng: u64,
 }
 
 pub(crate) fn dref(set: u32, di: u16) -> DifficultyRef {
@@ -154,6 +163,11 @@ impl<'a> Menu<'a> {
             sel_age: 0.0,
             stats: Stats::default(),
             draw_backdrop: true,
+            ui: None,
+            images: Images::default(),
+            overlay: false,
+            overlay_t: 0.0,
+            rng: 0x9E37_79B9_7F4A_7C15,
         };
         m.refilter(true);
         m.reported = m.sel;
@@ -186,6 +200,62 @@ impl<'a> Menu<'a> {
         self.reveal(true);
         self.scroll = self.target;
         true
+    }
+
+    /// Gives the menu its fonts and pictures. Without them it draws with the bundled font and no pictures.
+    pub fn set_ui(&mut self, ui: Ui) {
+        self.ui = Some(ui);
+    }
+
+    /// Slots for the panel pictures (all the same size). Replaces any earlier ones.
+    pub fn set_thumb_slots(&mut self, slots: Vec<Img>) {
+        self.images.set_thumb_slots(slots);
+    }
+
+    /// Two slots for the picture behind the menu (the same size).
+    pub fn set_background_slots(&mut self, slots: Vec<Img>) {
+        self.images.set_bg_slots(slots);
+    }
+
+    /// Forgets the fonts, pictures and slots (the renderer they belong to is gone).
+    pub fn clear_ui(&mut self) {
+        self.ui = None;
+        self.images.clear();
+    }
+
+    /// Pictures the last frames asked for. The app loads them and answers with `accept_image` or `image_failed`.
+    pub fn take_image_wants(&mut self) -> Vec<Want> {
+        self.images.take_wants()
+    }
+
+    /// True when the picture is still wanted and its pixels should be uploaded into the slot now.
+    pub fn accept_image(&mut self, key: ImageKey, ticket: u64) -> bool {
+        self.images.accept(key, ticket)
+    }
+
+    pub fn image_failed(&mut self, key: ImageKey, ticket: u64) {
+        self.images.failed(key, ticket);
+    }
+
+    pub fn overlay_open(&self) -> bool {
+        self.overlay
+    }
+
+    pub fn set_overlay(&mut self, open: bool) {
+        self.overlay = open;
+    }
+
+    /// A window point on the list row of the set at list position `set` (or on its difficulty `diff` when it is the
+    /// open set), as the screen draws it now. For tests and the proof tool.
+    pub fn list_hit_point(&self, set: usize, diff: Option<usize>) -> Option<[f32; 2]> {
+        let lay = self.lay();
+        let row = match diff {
+            Some(k) => Row::Diff(set, k),
+            None => Row::Set(set),
+        };
+        let cy = lay.row_y(row) + lay.row_h(row) / 2.0;
+        let y = lay.geo.list.y + lay.geo.gap + cy - self.scroll;
+        Some([self.geo.panel_x(y, diff.is_none()) + 200.0 * self.geo.s, y])
     }
 
     pub fn options(&self) -> &PlayOptions {
@@ -335,26 +405,20 @@ impl<'a> Menu<'a> {
         self.scroll = self.scroll.clamp(0.0, max);
     }
 
-    /// Chooses the scroll target so the open set and the chosen difficulty are in view. With `centre` the set also
-    /// moves to the upper part of the list.
-    fn reveal(&mut self, centre: bool) {
+    /// Chooses the scroll target that puts the selected row (the chosen difficulty, or the set) on the focus line, as
+    /// stable does. `_centre` is kept from the earlier layout, where a new set was placed higher than a new difficulty.
+    fn reveal(&mut self, _centre: bool) {
         let lay = self.lay();
         let Some(p) = lay.sp else {
             self.clamp_scroll();
             return;
         };
-        let view = lay.geo.list.h - 2.0 * lay.geo.gap;
-        let top = lay.set_y(p);
-        let bottom = top + lay.geo.set_h + lay.sm as f32 * lay.geo.diff_h;
-        let mut t = if centre { top - view * 0.3 } else { self.target };
-        t = t.max(bottom - view).min(top);
-        if let Some((_, d)) = self.sel
-            && let Some(k) = self.group_diffs(p).iter().position(|x| *x == d)
-        {
-            let dtop = lay.diff_y(k);
-            t = t.max(dtop + lay.geo.diff_h - view).min(dtop);
-        }
-        self.target = t.clamp(0.0, lay.max_scroll());
+        let row = match self.sel.and_then(|(_, d)| self.group_diffs(p).iter().position(|x| *x == d)) {
+            Some(k) => Row::Diff(p, k),
+            None => Row::Set(p),
+        };
+        let centre_y = lay.row_y(row) + lay.row_h(row) / 2.0;
+        self.target = centre_y.clamp(0.0, lay.max_scroll());
     }
 
     /// Changes the selection and keeps the rows on screen where they were: the rows below the old and new open sets
@@ -416,6 +480,13 @@ impl<'a> Menu<'a> {
     pub fn handle(&mut self, ev: Event) -> Vec<Action> {
         let mut out = Vec::new();
         match ev {
+            Event::Text(t) if self.overlay => {
+                match t.as_str() {
+                    "1" => self.press_overlay(OvItem::Reset),
+                    "2" => self.press_overlay(OvItem::Close),
+                    _ => {}
+                }
+            }
             Event::Text(t) => {
                 let before = self.query.len();
                 self.query.extend(t.chars().filter(|c| !c.is_control()));
@@ -459,6 +530,7 @@ impl<'a> Menu<'a> {
             Key::Left => self.move_diff(-1),
             Key::Right => self.move_diff(1),
             Key::Enter => self.play(out),
+            Key::Escape if self.overlay => self.overlay = false,
             Key::Escape => {
                 if self.query.is_empty() {
                     out.push(Action::Quit);
@@ -488,7 +560,7 @@ impl<'a> Menu<'a> {
 
     fn function_key(&mut self, n: u8) {
         match n {
-            1 => self.options.step_speed(-1),
+            1 => self.overlay = !self.overlay,
             2 => self.options.step_speed(1),
             3 => self.options.toggle_easy(),
             4 => self.options.toggle_hard_rock(),
@@ -497,6 +569,7 @@ impl<'a> Menu<'a> {
             7 => self.step_focus(-1),
             8 => self.step_focus(1),
             9 => self.options.set(self.focus, None),
+            11 => self.options.step_speed(-1),
             10 => {
                 self.reverse = !self.reverse;
                 self.refilter(true);
@@ -506,7 +579,7 @@ impl<'a> Menu<'a> {
     }
 
     /// The map's own value of an override, when its `.osu` has been read; else 5.
-    fn base_value(&self, o: Override) -> f32 {
+    pub(crate) fn base_value(&self, o: Override) -> f32 {
         let h = self.selection().and_then(|d| match self.details.get(&d) {
             Some(Some(h)) => Some([h.ar, h.cs, h.od, h.hp]),
             _ => self.headers.get(&d).copied(),
@@ -532,39 +605,108 @@ impl<'a> Menu<'a> {
     }
 
     fn click(&mut self, x: f32, y: f32, out: &mut Vec<Action>) {
-        if let Some(chip) = self.chip_at(x, y) {
-            self.press_chip(chip);
-            return;
-        }
-        if self.geo.search.contains(x, y) {
-            if self.sort_chip().contains(x, y) {
-                self.sort = self.sort.next();
-                self.refilter(true);
+        let g = self.geo;
+        if self.overlay {
+            if let Some(item) = overlay::hit(&g, x, y) {
+                self.press_overlay(item);
             }
             return;
         }
-        if !self.geo.list.contains(x, y) {
+        // The tabs sort.
+        for (i, mode) in SortMode::ALL.iter().enumerate() {
+            if g.tab(i).contains(x, y) {
+                if self.sort == *mode {
+                    self.reverse = !self.reverse;
+                } else {
+                    self.sort = *mode;
+                }
+                self.refilter(true);
+                return;
+            }
+        }
+        if g.mods_btn().contains(x, y) {
+            self.overlay = true;
+            return;
+        }
+        if g.random_btn().contains(x, y) {
+            self.random();
+            return;
+        }
+        let (cc, cr) = g.cookie();
+        if (x - cc[0]).powi(2) + (y - cc[1]).powi(2) <= cr * cr {
+            self.play(out);
+            return;
+        }
+        if g.back_btn().contains(x, y) {
+            out.push(Action::Quit);
+            return;
+        }
+        if y < g.list.y || y >= g.bottom_bar_y {
             return;
         }
         let lay = self.lay();
         let cy = y - lay.geo.list.y - lay.geo.gap + self.scroll;
-        match lay.row_at(cy) {
-            Some(Row::Set(g)) => {
-                if Some(g) != lay.sp {
-                    self.select_group(g, false);
+        let Some(row) = lay.row_at(cy) else { return };
+        // A panel is only where it is drawn: its left edge bends with the row's height.
+        let ry = lay.geo.list.y + lay.geo.gap + lay.row_y(row) - self.scroll;
+        let mid = ry + lay.geo.panel_h / 2.0;
+        if x < g.panel_x(mid, matches!(row, Row::Set(_))) || cy - lay.row_y(row) > g.panel_h {
+            return;
+        }
+        match row {
+            Row::Set(gi) => {
+                if Some(gi) != lay.sp {
+                    self.select_group(gi, false);
                 }
             }
-            Some(Row::Diff(g, k)) => {
-                let d = self.group_diffs(g)[k];
-                let set = self.groups[g].set;
+            Row::Diff(gi, k) => {
+                let d = self.group_diffs(gi)[k];
+                let set = self.groups[gi].set;
                 if self.sel == Some((set, d)) {
                     self.play(out);
                 } else {
                     self.set_selection(Some((set, d)), false);
                 }
             }
-            None => {}
         }
+    }
+
+    fn press_overlay(&mut self, item: OvItem) {
+        let o = &mut self.options;
+        match item {
+            OvItem::Easy => o.toggle_easy(),
+            OvItem::HardRock => o.toggle_hard_rock(),
+            OvItem::Hidden => o.toggle_hidden(),
+            OvItem::Half => set_speed(o, 0.75),
+            OvItem::Double => set_speed(o, 1.5),
+            OvItem::Minus(st) => self.step_stepper(st, -1),
+            OvItem::Plus(st) => self.step_stepper(st, 1),
+            OvItem::Reset => self.options = PlayOptions::default(),
+            OvItem::Close => self.overlay = false,
+        }
+    }
+
+    fn step_stepper(&mut self, st: Stepper, dir: i32) {
+        match st {
+            Stepper::Speed => self.options.step_speed(dir),
+            Stepper::Diff(o) => {
+                let base = self.base_value(o);
+                self.options.step_override(o, dir, base);
+            }
+        }
+    }
+
+    /// A random set of the list (stable's Random button), with the difficulty nearest to the star rating chosen now.
+    fn random(&mut self) {
+        if self.groups.is_empty() {
+            return;
+        }
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64);
+        let g = ((self.rng ^ t.wrapping_mul(0x9E37_79B9)) % self.groups.len() as u64) as usize;
+        self.select_group(g, true);
     }
 
     // ---- time ----
@@ -574,6 +716,12 @@ impl<'a> Menu<'a> {
     pub fn update(&mut self, dt: f32) -> Vec<Action> {
         let dt = dt.clamp(0.0, 0.25);
         self.caret_t += dt;
+        self.images.begin_frame(dt);
+        let to = if self.overlay { 1.0 } else { 0.0 };
+        self.overlay_t += (to - self.overlay_t) * (1.0 - (-dt * 18.0).exp());
+        if (to - self.overlay_t).abs() < 0.01 {
+            self.overlay_t = to;
+        }
         let k = 1.0 - (-dt * 16.0).exp();
         self.scroll += (self.target - self.scroll) * k;
         if (self.target - self.scroll).abs() < 0.3 {
@@ -646,4 +794,10 @@ impl<'a> Menu<'a> {
             self.sel_age = 0.0;
         }
     }
+}
+
+/// Sets the speed to `to`, or back to 1 when it already is `to` (the Half and Double icons of stable).
+fn set_speed(o: &mut PlayOptions, to: f64) {
+    let target = if (o.speed - to).abs() < 1e-9 { 1.0 } else { to };
+    o.step_speed(((target - o.speed) / crate::options::SPEED_STEP).round() as i32);
 }
