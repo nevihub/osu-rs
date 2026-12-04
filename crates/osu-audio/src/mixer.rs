@@ -1,0 +1,500 @@
+//! Real-time safe audio mixer executed inside the audio output callback.
+//!
+//! Real-time invariants upheld in [`Mixer::render`]:
+//! - Zero heap allocations and zero deallocations (old `Arc` buffers are sent
+//!   back to the control thread over a preallocated lock-free `rtrb` ring).
+//! - Zero mutexes or locks.
+//! - Zero blocking system calls.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use cpal::{FromSample, SizedSample};
+use rtrb::{Consumer, Producer};
+
+use crate::SampleId;
+use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
+use crate::resample::{MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
+
+pub(crate) const MAX_SAMPLES: usize = 256;
+pub(crate) const MAX_VOICES: usize = 64;
+pub(crate) const CMD_QUEUE_CAPACITY: usize = 256;
+pub(crate) const GARBAGE_QUEUE_CAPACITY: usize = 128;
+
+/// PLL rate-steering time constant in milliseconds.
+/// Long enough that ±0.5 ms OS callback jitter is invisible, fast enough that
+/// any clock crystal skew is eliminated within ~0.2 s.
+const PLL_TAU_MS: f64 = 100.0;
+
+/// Maximum fractional rate adjustment for gentle jitter/skew correction.
+const PLL_MAX_CORR_FRAC: f64 = 0.05;
+
+/// Larger correction cap when recovering from a medium glitch (> 20 ms).
+const PLL_LARGE_CORR_FRAC: f64 = 0.20;
+
+/// Forward snap threshold (ms) for extreme stalls (e.g. OS sleep/wake).
+/// Never snaps backwards.
+const SNAP_FORWARD_THRESHOLD_MS: f64 = 100.0;
+
+/// Pre-resampled interleaved stereo `f32` hit-sound buffer at the device rate.
+pub(crate) struct SampleBuffer {
+    pub samples: Vec<f32>,
+    pub frames: usize,
+}
+
+/// Commands pushed from the control thread to the audio callback via `rtrb`.
+pub(crate) enum Cmd {
+    SetMusic {
+        music: Arc<MusicBuffer>,
+        epoch: u64,
+        seek_epoch: u64,
+        at_time_ns: u64,
+    },
+    Play {
+        epoch: u64,
+        at_time_ns: u64,
+        map_ms: f64,
+    },
+    Pause {
+        epoch: u64,
+        map_ms: f64,
+    },
+    Seek {
+        epoch: u64,
+        seek_epoch: u64,
+        at_time_ns: u64,
+        map_ms: f64,
+    },
+    SetRate {
+        epoch: u64,
+        at_time_ns: u64,
+        map_ms: f64,
+        rate: f64,
+    },
+    RegisterSample {
+        id: SampleId,
+        sample: Arc<SampleBuffer>,
+    },
+    PlaySample {
+        id: SampleId,
+        volume: f32,
+    },
+}
+
+/// Replaced buffers returned from the audio thread so deallocation stays off-thread.
+#[allow(dead_code)]
+pub(crate) enum Garbage {
+    Music(Arc<MusicBuffer>),
+    Sample(Arc<SampleBuffer>),
+}
+
+struct Voice {
+    id: SampleId,
+    pos: usize,
+    volume: f32,
+}
+
+/// Transport transition collected while draining the command queue in one callback.
+struct PendingTransport {
+    epoch: u64,
+    seek_epoch: u64,
+    at_time_ns: u64,
+    map_ms: f64,
+    playing: bool,
+    rate: f64,
+    reset_processor: bool,
+}
+
+pub(crate) struct Mixer {
+    commands: Consumer<Cmd>,
+    garbage: Producer<Garbage>,
+    clock: Arc<ClockShared>,
+    stats: Arc<StatsShared>,
+    /// `[master, music, effects]` stored as `f32::to_bits()`.
+    volumes: Arc<[AtomicU32; 3]>,
+    device_rate: u32,
+    channels: usize,
+    music_offset_ms: f64,
+    use_steady_latency: bool,
+    steady_latency: SteadyLatency,
+    speed_processor: Box<dyn SpeedProcessor>,
+
+    music: Option<Arc<MusicBuffer>>,
+    samples: Box<[Option<Arc<SampleBuffer>>]>,
+    voices: Vec<Voice>,
+
+    playing: bool,
+    rate: f64,
+    /// Raw music position (ms) at `segment_frames == 0` (excluding `music_offset_ms`).
+    segment_start_ms: f64,
+    /// Exact count of device output frames rendered in the current continuous segment.
+    segment_frames: u64,
+    applied_epoch: u64,
+    seek_epoch: u64,
+
+    pll_initialized: bool,
+    pll_anchor_ms: f64,
+    pll_anchor_ns: u64,
+    pll_effective_rate: f64,
+}
+
+impl Mixer {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        commands: Consumer<Cmd>,
+        garbage: Producer<Garbage>,
+        clock: Arc<ClockShared>,
+        stats: Arc<StatsShared>,
+        volumes: Arc<[AtomicU32; 3]>,
+        device_rate: u32,
+        channels: usize,
+        music_offset_ms: f64,
+        speed_mode: SpeedMode,
+        use_steady_latency: bool,
+    ) -> Self {
+        let mut samples_vec = Vec::with_capacity(MAX_SAMPLES);
+        samples_vec.resize_with(MAX_SAMPLES, || None);
+
+        Self {
+            commands,
+            garbage,
+            clock,
+            stats,
+            volumes,
+            device_rate: device_rate.max(1),
+            channels: channels.max(1),
+            music_offset_ms,
+            use_steady_latency,
+            steady_latency: SteadyLatency::new(),
+            speed_processor: make_speed_processor(speed_mode),
+            music: None,
+            samples: samples_vec.into_boxed_slice(),
+            voices: Vec::with_capacity(MAX_VOICES),
+            playing: false,
+            rate: 1.0,
+            segment_start_ms: 0.0,
+            segment_frames: 0,
+            applied_epoch: 0,
+            seek_epoch: 0,
+            pll_initialized: false,
+            pll_anchor_ms: 0.0,
+            pll_anchor_ns: 0,
+            pll_effective_rate: 0.0,
+        }
+    }
+
+    #[inline]
+    fn current_written_raw_ms(&self) -> f64 {
+        self.segment_start_ms
+            + (self.segment_frames as f64 / f64::from(self.device_rate)) * 1000.0 * self.rate
+    }
+
+    #[inline]
+    fn send_garbage(&mut self, item: Garbage) {
+        // If the ring were ever full, drop here only as a last resort; the control
+        // thread drains the garbage ring on every load call so it stays near empty.
+        let _ = self.garbage.push(item);
+    }
+
+    fn start_voice(&mut self, id: SampleId, volume: f32) {
+        let idx = id.0 as usize;
+        if idx >= self.samples.len() || self.samples[idx].is_none() {
+            return;
+        }
+        if self.voices.len() == self.voices.capacity() {
+            // Steal the oldest voice without allocating.
+            if let Some((oldest_idx, _)) = self
+                .voices
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, v)| v.pos)
+            {
+                self.voices[oldest_idx] = Voice { id, pos: 0, volume };
+            }
+        } else {
+            self.voices.push(Voice { id, pos: 0, volume });
+        }
+    }
+
+    fn drain_commands(&mut self, callback_now_ns: u64) -> Option<PendingTransport> {
+        let mut transport: Option<PendingTransport> = None;
+
+        while let Ok(cmd) = self.commands.pop() {
+            match cmd {
+                Cmd::SetMusic {
+                    music,
+                    epoch,
+                    seek_epoch,
+                    at_time_ns,
+                } => {
+                    if let Some(old) = self.music.replace(music) {
+                        self.send_garbage(Garbage::Music(old));
+                    }
+                    let rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch,
+                        at_time_ns,
+                        map_ms: 0.0,
+                        playing: false,
+                        rate,
+                        reset_processor: true,
+                    });
+                }
+                Cmd::Play {
+                    epoch,
+                    at_time_ns,
+                    map_ms,
+                } => {
+                    let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
+                    let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    let prev_reset = transport.as_ref().is_some_and(|t| t.reset_processor);
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch: prev_seek,
+                        at_time_ns,
+                        map_ms,
+                        playing: true,
+                        rate: prev_rate,
+                        reset_processor: prev_reset,
+                    });
+                }
+                Cmd::Pause { epoch, map_ms } => {
+                    let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
+                    let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch: prev_seek,
+                        at_time_ns: callback_now_ns,
+                        map_ms,
+                        playing: false,
+                        rate: prev_rate,
+                        reset_processor: false,
+                    });
+                }
+                Cmd::Seek {
+                    epoch,
+                    seek_epoch,
+                    at_time_ns,
+                    map_ms,
+                } => {
+                    let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
+                    let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch,
+                        at_time_ns,
+                        map_ms,
+                        playing: prev_playing,
+                        rate: prev_rate,
+                        reset_processor: true,
+                    });
+                }
+                Cmd::SetRate {
+                    epoch,
+                    at_time_ns,
+                    map_ms,
+                    rate,
+                } => {
+                    let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
+                    let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
+                    let prev_reset = transport.as_ref().is_some_and(|t| t.reset_processor);
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch: prev_seek,
+                        at_time_ns,
+                        map_ms,
+                        playing: prev_playing,
+                        rate,
+                        reset_processor: prev_reset,
+                    });
+                }
+                Cmd::RegisterSample { id, sample } => {
+                    let idx = id.0 as usize;
+                    if idx < self.samples.len() {
+                        if let Some(old) = self.samples[idx].replace(sample) {
+                            self.send_garbage(Garbage::Sample(old));
+                        }
+                    } else {
+                        self.send_garbage(Garbage::Sample(sample));
+                    }
+                }
+                Cmd::PlaySample { id, volume } => {
+                    self.start_voice(id, volume);
+                }
+            }
+        }
+
+        transport
+    }
+
+    /// Renders `out.len() / channels` frames into `out` and updates the shared clock.
+    pub fn render<T: SizedSample + FromSample<f32>>(
+        &mut self,
+        out: &mut [T],
+        reported_delay: Duration,
+    ) {
+        let now_ns = self.clock.time.now_ns();
+        let channels = self.channels;
+        let frame_count = out.len() / channels;
+
+        let latency = if self.use_steady_latency {
+            self.steady_latency
+                .of(reported_delay, frame_count, self.device_rate)
+        } else {
+            reported_delay
+        };
+        let latency_ms = latency.as_secs_f64() * 1000.0;
+
+        self.stats
+            .record_callback(now_ns, frame_count as u32, latency_ms);
+
+        // 1. Drain control commands and update playback timeline + PLL clock.
+        if let Some(tr) = self.drain_commands(now_ns) {
+            self.applied_epoch = tr.epoch;
+            self.seek_epoch = tr.seek_epoch;
+            self.playing = tr.playing;
+            self.rate = tr.rate;
+            if tr.reset_processor {
+                self.speed_processor.reset();
+            }
+
+            if self.playing {
+                let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
+                let audible_now_ms = tr.map_ms + elapsed_ms * self.rate;
+                // Frame 0 written right now will reach the speakers `latency_ms` later.
+                let written_raw_ms =
+                    audible_now_ms + latency_ms * self.rate - self.music_offset_ms;
+                self.segment_start_ms = written_raw_ms;
+                self.segment_frames = 0;
+                self.pll_anchor_ms = audible_now_ms;
+                self.pll_anchor_ns = now_ns;
+                self.pll_effective_rate = self.rate;
+                self.pll_initialized = true;
+            } else {
+                self.segment_start_ms = tr.map_ms - self.music_offset_ms;
+                self.segment_frames = 0;
+                self.pll_anchor_ms = tr.map_ms;
+                self.pll_anchor_ns = now_ns;
+                self.pll_effective_rate = 0.0;
+                self.pll_initialized = false;
+            }
+        } else if self.playing {
+            let written_raw_ms = self.current_written_raw_ms();
+            let audio_ms = written_raw_ms - latency_ms * self.rate + self.music_offset_ms;
+
+            if !self.pll_initialized {
+                self.pll_anchor_ms = audio_ms;
+                self.pll_anchor_ns = now_ns;
+                self.pll_effective_rate = self.rate;
+                self.pll_initialized = true;
+            } else {
+                let dt_ms = (now_ns as i128 - self.pll_anchor_ns as i128) as f64 / 1_000_000.0;
+                let predicted_ms = self.pll_anchor_ms + dt_ms * self.pll_effective_rate;
+                let err = audio_ms - predicted_ms;
+
+                self.pll_anchor_ns = now_ns;
+                if err > SNAP_FORWARD_THRESHOLD_MS {
+                    // Severe forward catch-up (e.g., after OS suspend). Still monotonic.
+                    self.pll_anchor_ms = audio_ms;
+                    self.pll_effective_rate = self.rate;
+                } else {
+                    // Anchor exactly at `predicted_ms` for 0-discontinuity handoff,
+                    // and gently steer `effective_rate` to absorb `err`.
+                    self.pll_anchor_ms = predicted_ms;
+                    let max_frac = if err.abs() > 20.0 {
+                        PLL_LARGE_CORR_FRAC
+                    } else {
+                        PLL_MAX_CORR_FRAC
+                    };
+                    let max_corr = max_frac * self.rate;
+                    let corr = (err / PLL_TAU_MS).clamp(-max_corr, max_corr);
+                    self.pll_effective_rate = (self.rate + corr).max(0.01 * self.rate);
+                }
+            }
+        }
+
+        // 2. Publish lock-free clock snapshot for all `Clock::now_ms()` readers.
+        self.clock.audio_slot.write(ClockSnapshot {
+            epoch: self.applied_epoch,
+            seek_epoch: self.seek_epoch,
+            anchor_map_ms: self.pll_anchor_ms,
+            anchor_time_ns: self.pll_anchor_ns,
+            effective_rate: if self.playing {
+                self.pll_effective_rate
+            } else {
+                0.0
+            },
+            playing: self.playing,
+        });
+
+        // 3. Mix music and active hit-sound voices.
+        let master = f32::from_bits(self.volumes[0].load(Ordering::Relaxed));
+        let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed));
+        let sfx_gain = master * f32::from_bits(self.volumes[2].load(Ordering::Relaxed));
+
+        let ms_per_device_frame = (1000.0 / f64::from(self.device_rate)) * self.rate;
+        let base_segment_frames = self.segment_frames;
+
+        for (k, frame) in out.chunks_exact_mut(channels).enumerate() {
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+
+            if self.playing
+                && let Some(music) = self.music.as_deref()
+            {
+                let raw_ms = self.segment_start_ms
+                    + (base_segment_frames + k as u64) as f64 * ms_per_device_frame;
+                let (ml, mr) = self.speed_processor.sample_frame(
+                    music,
+                    raw_ms,
+                    self.device_rate,
+                    self.rate,
+                );
+                l += ml * music_gain;
+                r += mr * music_gain;
+            }
+
+            if !self.voices.is_empty() {
+                for v in &mut self.voices {
+                    if let Some(sample) = &self.samples[v.id.0 as usize] {
+                        let i = v.pos * 2;
+                        if i + 1 < sample.samples.len() {
+                            let g = v.volume * sfx_gain;
+                            l += sample.samples[i] * g;
+                            r += sample.samples[i + 1] * g;
+                        }
+                        v.pos += 1;
+                    }
+                }
+            }
+
+            l = l.clamp(-1.0, 1.0);
+            r = r.clamp(-1.0, 1.0);
+
+            match channels {
+                1 => frame[0] = T::from_sample((l + r) * 0.5),
+                _ => {
+                    frame[0] = T::from_sample(l);
+                    frame[1] = T::from_sample(r);
+                    for s in &mut frame[2..] {
+                        *s = T::from_sample(0.0);
+                    }
+                }
+            }
+        }
+
+        if self.playing {
+            self.segment_frames += frame_count as u64;
+        }
+
+        if !self.voices.is_empty() {
+            let samples = &self.samples;
+            self.voices.retain(|v| {
+                samples[v.id.0 as usize]
+                    .as_ref()
+                    .is_some_and(|s| v.pos < s.frames)
+            });
+        }
+    }
+}

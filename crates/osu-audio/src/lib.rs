@@ -1,1 +1,930 @@
-//! Sound output and the game clock. See AGENTS.md.
+//! Low-latency sound output and audio-driven game clock for `osu-rs`.
+//!
+//! In a rhythm game the sound card is the master clock: the audio callback
+//! renders music and hit sounds lock-free, tracks exact sample progress, and
+//! publishes interpolation anchors via a wait-free seqlock so [`Clock::now_ms`]
+//! is smooth at 1000+ Hz, strictly monotonic while playing (except on `seek`),
+//! and accounts for device output delay.
+
+mod backend;
+mod clock;
+mod decode;
+mod mixer;
+mod resample;
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rtrb::{Consumer, Producer, RingBuffer};
+use thiserror::Error;
+
+pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
+pub use crate::clock::Clock;
+pub use crate::resample::SpeedMode;
+
+use crate::backend::{OpenedDeviceInfo, OutputBackend, open_real_device};
+use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
+use crate::decode::{decode_audio_bytes, resample_stereo_offline};
+use crate::mixer::{
+    CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SampleBuffer,
+};
+use crate::resample::MusicBuffer;
+
+/// Minimum allowed playback rate.
+pub const MIN_RATE: f64 = 0.25;
+/// Maximum allowed playback rate.
+pub const MAX_RATE: f64 = 3.0;
+
+/// Configuration for [`AudioEngine`].
+#[derive(Clone, Debug)]
+pub struct AudioConfig {
+    /// Requested output buffer size in frames.
+    ///
+    /// `None` requests the smallest shared-mode buffer the device reports.
+    pub buffer_frames: Option<u32>,
+    /// Global music timing offset in milliseconds.
+    ///
+    /// Positive values advance the reported clock relative to the audio stream
+    /// (`clock_ms = raw_audible_ms + music_offset_ms`), matching osu!lazer's
+    /// `FramedBeatmapClock` offset convention
+    /// (`// lazer: osu.Game/Beatmaps/FramedBeatmapClock.cs FramedBeatmapClock.Seek`).
+    pub music_offset_ms: f64,
+    /// Whether `symphonia` trims encoder delay / padding frames when decoding
+    /// (e.g., LAME Xing/Info gapless metadata in MP3 files). Defaults to `true`.
+    pub gapless: bool,
+    /// Speed-change processing mode. Defaults to [`SpeedMode::Resample`].
+    pub speed_mode: SpeedMode,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            buffer_frames: None,
+            music_offset_ms: 0.0,
+            gapless: true,
+            speed_mode: SpeedMode::Resample,
+        }
+    }
+}
+
+/// Errors returned by [`AudioEngine`].
+#[derive(Debug, Error)]
+pub enum AudioError {
+    #[error("no audio output device available")]
+    NoOutputDevice,
+    #[error("audio device error: {0}")]
+    Device(String),
+    #[error("audio decode error: {0}")]
+    Decode(String),
+    #[error("sample bank full (maximum {MAX_SAMPLES} samples)")]
+    SampleBankFull,
+    #[error("audio command queue is full")]
+    CommandQueueFull,
+}
+
+/// Metadata returned when loading music into memory.
+#[derive(Clone, Copy, Debug)]
+pub struct MusicInfo {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: usize,
+    pub duration_ms: f64,
+    /// Leading encoder delay reported by the container/demuxer, if any (frames).
+    pub encoder_delay_frames: Option<u32>,
+}
+
+/// Opaque identifier for a loaded short hit-sound sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SampleId(pub(crate) u32);
+
+/// Runtime audio stream statistics.
+#[derive(Clone, Debug)]
+pub struct AudioStats {
+    pub device_name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub buffer_frames: u32,
+    pub output_delay_ms: f64,
+    pub callback_count: u64,
+    pub max_callback_gap_ms: f64,
+}
+
+struct ControlState {
+    cmd_tx: Producer<Cmd>,
+    garbage_rx: Consumer<Garbage>,
+    epoch: u64,
+    seek_epoch: u64,
+    playing: bool,
+    rate: f64,
+    next_sample_id: u32,
+}
+
+impl ControlState {
+    fn drain_garbage(&mut self) {
+        while self.garbage_rx.pop().is_ok() {}
+    }
+
+    fn push_cmd(&mut self, cmd: Cmd) -> Result<(), AudioError> {
+        self.cmd_tx.push(cmd).map_err(|_| AudioError::CommandQueueFull)
+    }
+}
+
+/// Main audio engine owning the output stream and exposing lock-free playback control.
+pub struct AudioEngine {
+    _backend: OutputBackend,
+    device_name: String,
+    sample_rate: u32,
+    channels: u16,
+    gapless: bool,
+    clock_shared: Arc<ClockShared>,
+    stats_shared: Arc<StatsShared>,
+    volumes: Arc<[AtomicU32; 3]>,
+    playing_flag: AtomicBool,
+    control: Mutex<ControlState>,
+}
+
+impl AudioEngine {
+    /// Creates an [`AudioEngine`] connected to the system's default output device
+    /// (WASAPI shared mode on Windows).
+    pub fn new(cfg: AudioConfig) -> Result<Self, AudioError> {
+        // Validate speed mode up front so unimplemented modes fail loudly.
+        if matches!(cfg.speed_mode, SpeedMode::PreservePitch) {
+            todo!("pitch-preserving time stretcher (e.g. WSOLA/phase vocoder) is not yet implemented");
+        }
+
+        let time = TimeSource::real();
+        let clock_shared = Arc::new(ClockShared::new(time));
+        let volumes = Arc::new([
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(1.0f32.to_bits()),
+        ]);
+
+        // Pre-allocate stats; buffer_frames is updated once the device opens.
+        let stats_shared = Arc::new(StatsShared::new(cfg.buffer_frames.unwrap_or(0)));
+
+        // Store the producer/consumer pairs created inside the open retry closure.
+        let control_channels: Mutex<Option<(Producer<Cmd>, Consumer<Garbage>)>> = Mutex::new(None);
+
+        let (backend, info) = open_real_device(&cfg, |dev_rate, dev_channels| {
+            let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAPACITY);
+            let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
+            *control_channels.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((cmd_tx, garbage_rx));
+
+            Mixer::new(
+                cmd_rx,
+                garbage_tx,
+                Arc::clone(&clock_shared),
+                Arc::clone(&stats_shared),
+                Arc::clone(&volumes),
+                dev_rate,
+                dev_channels,
+                cfg.music_offset_ms,
+                cfg.speed_mode,
+                cfg!(windows),
+            )
+        })?;
+
+        stats_shared
+            .buffer_frames
+            .store(u64::from(info.buffer_frames), Ordering::Relaxed);
+
+        let (cmd_tx, garbage_rx) = control_channels
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .expect("open_real_device always constructs a mixer on Ok");
+
+        Ok(Self::from_parts(
+            backend,
+            info,
+            cfg.gapless,
+            clock_shared,
+            stats_shared,
+            volumes,
+            cmd_tx,
+            garbage_rx,
+        ))
+    }
+
+    /// Creates a device-free [`AudioEngine`] paired with a [`FakeAudioDevice`]
+    /// for deterministic testing and benchmarking with no sound card.
+    pub fn new_fake(cfg: AudioConfig, device_cfg: FakeDeviceConfig) -> (Self, FakeAudioDevice) {
+        if matches!(cfg.speed_mode, SpeedMode::PreservePitch) {
+            todo!("pitch-preserving time stretcher (e.g. WSOLA/phase vocoder) is not yet implemented");
+        }
+
+        let (time, time_ns) = TimeSource::fake();
+        let clock_shared = Arc::new(ClockShared::new(time));
+        let stats_shared = Arc::new(StatsShared::new(device_cfg.buffer_frames));
+        let volumes = Arc::new([
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(1.0f32.to_bits()),
+            AtomicU32::new(1.0f32.to_bits()),
+        ]);
+
+        let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAPACITY);
+        let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
+
+        let mixer = Mixer::new(
+            cmd_rx,
+            garbage_tx,
+            Arc::clone(&clock_shared),
+            Arc::clone(&stats_shared),
+            Arc::clone(&volumes),
+            device_cfg.sample_rate,
+            usize::from(device_cfg.channels),
+            cfg.music_offset_ms,
+            cfg.speed_mode,
+            false,
+        );
+
+        let fake_device = FakeAudioDevice::new(mixer, time_ns, &device_cfg);
+        let info = OpenedDeviceInfo {
+            device_name: "FakeAudioDevice".to_string(),
+            sample_rate: device_cfg.sample_rate,
+            channels: device_cfg.channels,
+            buffer_frames: device_cfg.buffer_frames,
+        };
+
+        let engine = Self::from_parts(
+            OutputBackend::Fake,
+            info,
+            cfg.gapless,
+            clock_shared,
+            stats_shared,
+            volumes,
+            cmd_tx,
+            garbage_rx,
+        );
+
+        (engine, fake_device)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parts(
+        backend: OutputBackend,
+        info: OpenedDeviceInfo,
+        gapless: bool,
+        clock_shared: Arc<ClockShared>,
+        stats_shared: Arc<StatsShared>,
+        volumes: Arc<[AtomicU32; 3]>,
+        cmd_tx: Producer<Cmd>,
+        garbage_rx: Consumer<Garbage>,
+    ) -> Self {
+        Self {
+            _backend: backend,
+            device_name: info.device_name,
+            sample_rate: info.sample_rate,
+            channels: info.channels,
+            gapless,
+            clock_shared,
+            stats_shared,
+            volumes,
+            playing_flag: AtomicBool::new(false),
+            control: Mutex::new(ControlState {
+                cmd_tx,
+                garbage_rx,
+                epoch: 0,
+                seek_epoch: 0,
+                playing: false,
+                rate: 1.0,
+                next_sample_id: 0,
+            }),
+        }
+    }
+
+    /// Decodes an MP3, OGG Vorbis, or WAV track fully into memory and installs it
+    /// as the active music buffer (paused at `0.0` ms).
+    pub fn load_music(&self, bytes: Vec<u8>) -> Result<MusicInfo, AudioError> {
+        let decoded = decode_audio_bytes(bytes, self.gapless)?;
+        let info = MusicInfo {
+            sample_rate: decoded.sample_rate,
+            channels: decoded.source_channels,
+            frames: decoded.frames,
+            duration_ms: decoded.duration_ms,
+            encoder_delay_frames: decoded.encoder_delay_frames,
+        };
+
+        let music = Arc::new(MusicBuffer {
+            samples: decoded.samples,
+            sample_rate: decoded.sample_rate,
+            frames: decoded.frames,
+        });
+
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+
+        let now_ns = self.clock_shared.time.now_ns();
+        let epoch = ctrl.epoch.wrapping_add(1);
+        let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
+        ctrl.epoch = epoch;
+        ctrl.seek_epoch = seek_epoch;
+        ctrl.playing = false;
+        self.playing_flag.store(false, Ordering::Release);
+
+        self.clock_shared.reset_floor_for_seek(seek_epoch);
+        self.clock_shared
+            .ctrl_slot
+            .write(ClockSnapshot::paused_at(0.0, now_ns, epoch, seek_epoch));
+
+        ctrl.push_cmd(Cmd::SetMusic {
+            music,
+            epoch,
+            seek_epoch,
+            at_time_ns: now_ns,
+        })?;
+
+        Ok(info)
+    }
+
+    /// Starts or resumes playback from the current clock position.
+    pub fn play(&self) {
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+        if ctrl.playing {
+            return;
+        }
+
+        let now_ns = self.clock_shared.time.now_ns();
+        let pos_ms = self.clock_shared.active_snapshot().eval_at(now_ns);
+
+        let epoch = ctrl.epoch.wrapping_add(1);
+        let seek_epoch = ctrl.seek_epoch;
+        let rate = ctrl.rate;
+        ctrl.epoch = epoch;
+        ctrl.playing = true;
+        self.playing_flag.store(true, Ordering::Release);
+
+        self.clock_shared.ctrl_slot.write(ClockSnapshot {
+            epoch,
+            seek_epoch,
+            anchor_map_ms: pos_ms,
+            anchor_time_ns: now_ns,
+            effective_rate: rate,
+            playing: true,
+        });
+
+        let _ = ctrl.push_cmd(Cmd::Play {
+            epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+        });
+    }
+
+    /// Pauses playback and holds the clock at the current position.
+    pub fn pause(&self) {
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+        if !ctrl.playing {
+            return;
+        }
+
+        let pos_ms = self.clock().now_ms();
+        let now_ns = self.clock_shared.time.now_ns();
+
+        let epoch = ctrl.epoch.wrapping_add(1);
+        let seek_epoch = ctrl.seek_epoch;
+        ctrl.epoch = epoch;
+        ctrl.playing = false;
+        self.playing_flag.store(false, Ordering::Release);
+
+        self.clock_shared.ctrl_slot.write(ClockSnapshot::paused_at(
+            pos_ms,
+            now_ns,
+            epoch,
+            seek_epoch,
+        ));
+
+        let _ = ctrl.push_cmd(Cmd::Pause {
+            epoch,
+            map_ms: pos_ms,
+        });
+    }
+
+    /// Returns `true` if music playback is currently running.
+    pub fn is_playing(&self) -> bool {
+        self.playing_flag.load(Ordering::Acquire)
+    }
+
+    /// Seeks to `map_ms` milliseconds. Negative values produce a silent lead-in
+    /// until `0.0` ms.
+    pub fn seek(&self, map_ms: f64) {
+        assert!(map_ms.is_finite(), "seek position must be finite");
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+
+        let now_ns = self.clock_shared.time.now_ns();
+        let epoch = ctrl.epoch.wrapping_add(1);
+        let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
+        let playing = ctrl.playing;
+        let rate = ctrl.rate;
+        ctrl.epoch = epoch;
+        ctrl.seek_epoch = seek_epoch;
+
+        self.clock_shared.reset_floor_for_seek(seek_epoch);
+        self.clock_shared.ctrl_slot.write(ClockSnapshot {
+            epoch,
+            seek_epoch,
+            anchor_map_ms: map_ms,
+            anchor_time_ns: now_ns,
+            effective_rate: if playing { rate } else { 0.0 },
+            playing,
+        });
+
+        let _ = ctrl.push_cmd(Cmd::Seek {
+            epoch,
+            seek_epoch,
+            at_time_ns: now_ns,
+            map_ms,
+        });
+    }
+
+    /// Sets playback speed (`0.25..=3.0`, clamped to range).
+    pub fn set_rate(&self, rate: f64) {
+        assert!(rate.is_finite(), "playback rate must be finite");
+        let rate = rate.clamp(MIN_RATE, MAX_RATE);
+
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+
+        let pos_ms = self.clock().now_ms();
+        let now_ns = self.clock_shared.time.now_ns();
+        let epoch = ctrl.epoch.wrapping_add(1);
+        let seek_epoch = ctrl.seek_epoch;
+        let playing = ctrl.playing;
+        ctrl.epoch = epoch;
+        ctrl.rate = rate;
+
+        self.clock_shared.ctrl_slot.write(ClockSnapshot {
+            epoch,
+            seek_epoch,
+            anchor_map_ms: pos_ms,
+            anchor_time_ns: now_ns,
+            effective_rate: if playing { rate } else { 0.0 },
+            playing,
+        });
+
+        let _ = ctrl.push_cmd(Cmd::SetRate {
+            epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+            rate,
+        });
+    }
+
+    /// Returns a cheap, lock-free [`Clock`] handle (`Send + Sync + Clone`).
+    pub fn clock(&self) -> Clock {
+        Clock::new(Arc::clone(&self.clock_shared))
+    }
+
+    /// Decodes a short hit-sound sample into memory, resampled to the device rate.
+    pub fn load_sample(&self, bytes: Vec<u8>) -> Result<SampleId, AudioError> {
+        let decoded = decode_audio_bytes(bytes, self.gapless)?;
+        let resampled =
+            resample_stereo_offline(&decoded.samples, decoded.sample_rate, self.sample_rate);
+        let frames = resampled.len() / 2;
+        let sample = Arc::new(SampleBuffer {
+            samples: resampled,
+            frames,
+        });
+
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+
+        if (ctrl.next_sample_id as usize) >= MAX_SAMPLES {
+            return Err(AudioError::SampleBankFull);
+        }
+        let id = SampleId(ctrl.next_sample_id);
+        ctrl.next_sample_id += 1;
+
+        ctrl.push_cmd(Cmd::RegisterSample { id, sample })?;
+        Ok(id)
+    }
+
+    /// Triggers a previously loaded hit-sound sample at `volume` (`0.0..=1.0+`).
+    pub fn play_sample(&self, id: SampleId, volume: f32) {
+        let vol = if volume.is_finite() {
+            volume.max(0.0)
+        } else {
+            0.0
+        };
+        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctrl.drain_garbage();
+        let _ = ctrl.push_cmd(Cmd::PlaySample { id, volume: vol });
+    }
+
+    /// Sets linear gain multipliers (`>= 0.0`) for master, music, and effects buses.
+    pub fn set_volumes(&self, master: f32, music: f32, effects: f32) {
+        let clamp_vol = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        self.volumes[0].store(clamp_vol(master).to_bits(), Ordering::Relaxed);
+        self.volumes[1].store(clamp_vol(music).to_bits(), Ordering::Relaxed);
+        self.volumes[2].store(clamp_vol(effects).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Returns a snapshot of current device and callback telemetry.
+    pub fn stats(&self) -> AudioStats {
+        AudioStats {
+            device_name: self.device_name.clone(),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            buffer_frames: self.stats_shared.buffer_frames.load(Ordering::Relaxed) as u32,
+            output_delay_ms: f64::from_bits(
+                self.stats_shared
+                    .output_delay_ms_bits
+                    .load(Ordering::Relaxed),
+            ),
+            callback_count: self.stats_shared.callback_count.load(Ordering::Relaxed),
+            max_callback_gap_ms: self
+                .stats_shared
+                .max_callback_gap_ns
+                .load(Ordering::Relaxed) as f64
+                / 1_000_000.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Builds a valid uncompressed stereo 32-bit float PCM WAV file in memory.
+    fn make_wav_f32_stereo(sample_rate: u32, frames: &[(f32, f32)]) -> Vec<u8> {
+        let channels: u16 = 2;
+        let bits_per_sample: u16 = 32;
+        let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8);
+        let block_align = channels * (bits_per_sample / 8);
+        let data_size = (frames.len() * usize::from(block_align)) as u32;
+        let riff_size = 36 + data_size;
+
+        let mut out = Vec::with_capacity(44 + data_size as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+
+        // fmt chunk (IEEE float = format tag 3)
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&3u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits_per_sample.to_le_bytes());
+
+        // data chunk
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_size.to_le_bytes());
+        for &(l, r) in frames {
+            out.extend_from_slice(&l.to_le_bytes());
+            out.extend_from_slice(&r.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn clock_is_monotonic_while_playing_even_with_callback_jitter() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_frames: 480, // 10 ms
+                output_delay: Duration::from_millis(12),
+            },
+        );
+        let clock = engine.clock();
+
+        engine.play();
+        assert!(engine.is_playing());
+
+        let mut prev = clock.now_ms();
+        // Simulate 200 callbacks (~2 s) with alternating +/- 1.5 ms arrival jitter
+        // and high-frequency reads (10 reads per callback = 1000 Hz).
+        let mut buf = vec![0.0f32; 480 * 2];
+        for cb in 0..200u64 {
+            let jitter_us: i64 = match cb % 4 {
+                0 => 0,
+                1 => 1500,
+                2 => -1200,
+                _ => 800,
+            };
+            let target_ns = (cb as i64 * 10_000 + jitter_us).max(0) as u64 * 1_000;
+            if target_ns > dev.time_ns() {
+                let start = dev.time_ns();
+                let span = target_ns - start;
+                for sub in 1..=10u64 {
+                    dev.set_time_ns(start + span * sub / 10);
+                    let t = clock.now_ms();
+                    assert!(
+                        t >= prev,
+                        "clock went backwards at cb {cb} sub {sub}: {prev} -> {t}"
+                    );
+                    prev = t;
+                }
+            }
+            dev.pull_into(&mut buf);
+            let t = clock.now_ms();
+            assert!(
+                t >= prev,
+                "clock went backwards across callback {cb}: {prev} -> {t}"
+            );
+            prev = t;
+        }
+        assert!(prev > 1900.0 && prev < 2100.0, "unexpected final time {prev}");
+    }
+
+    #[test]
+    fn seek_lands_exactly_paused_and_playing() {
+        let (engine, mut dev) =
+            AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let clock = engine.clock();
+
+        // Seek while paused.
+        engine.seek(12_345.678);
+        assert!((clock.now_ms() - 12_345.678).abs() < 1e-9);
+        dev.step();
+        assert!((clock.now_ms() - 12_345.678).abs() < 1e-9);
+
+        // Seek backward while playing.
+        engine.play();
+        for _ in 0..10 {
+            dev.step();
+        }
+        assert!(clock.now_ms() > 12_400.0);
+
+        engine.seek(5_000.0);
+        assert!((clock.now_ms() - 5_000.0).abs() < 1e-9);
+        // Pull callback at same instant, then verify exact landing.
+        let mut buf = vec![0.0f32; 480 * 2];
+        dev.pull_into(&mut buf);
+        assert!((clock.now_ms() - 5_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn negative_lead_in_reaches_zero_at_exact_real_time() {
+        let sample_rate = 48_000u32;
+        let output_delay = Duration::from_millis(20);
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate,
+                channels: 2,
+                buffer_frames: 480, // 10 ms
+                output_delay,
+            },
+        );
+        // Load a 1-second music buffer filled with 0.5 so we can also detect when sample 0 starts.
+        let music_frames = vec![(0.5f32, 0.5f32); sample_rate as usize];
+        let wav = make_wav_f32_stereo(sample_rate, &music_frames);
+        let info = engine.load_music(wav).expect("valid wav");
+        assert_eq!(info.frames, sample_rate as usize);
+
+        let clock = engine.clock();
+        engine.seek(-2_000.0);
+        assert!((clock.now_ms() - (-2_000.0)).abs() < 1e-9);
+        engine.play();
+
+        // Advance 200 callbacks = 2000 ms real time.
+        // Because output_delay is 20 ms, sample 0 should be written at callback 198 (t = 1980 ms)
+        // so that it reaches the speakers at t = 2000 ms!
+        let mut first_nonzero_cb = None;
+        for cb in 0..200u32 {
+            let buf = dev.step();
+            if first_nonzero_cb.is_none() && buf.iter().any(|&s| s.abs() > 1e-4) {
+                first_nonzero_cb = Some(cb);
+            }
+        }
+
+        assert_eq!(
+            first_nonzero_cb,
+            Some(198),
+            "sample 0 must enter the 20 ms pipeline at t=1980 ms to be heard at t=2000 ms"
+        );
+        assert!(
+            clock.now_ms().abs() < 1e-6,
+            "clock must reach 0.0 ms at exactly 2000 ms real time, got {}",
+            clock.now_ms()
+        );
+    }
+
+    #[test]
+    fn rates_1_5_and_0_75_advance_at_exact_speed() {
+        let (engine, mut dev) =
+            AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let clock = engine.clock();
+
+        // 1.5x for 1000 ms real time -> 1500 ms music time.
+        engine.set_rate(1.5);
+        engine.seek(0.0);
+        engine.play();
+        for _ in 0..100 {
+            dev.step();
+        }
+        assert!(
+            (clock.now_ms() - 1_500.0).abs() < 1e-6,
+            "expected 1500.0 ms at 1.5x, got {}",
+            clock.now_ms()
+        );
+
+        // Switch to 0.75x for 1000 ms real time -> +750 ms -> 2250 ms.
+        engine.set_rate(0.75);
+        for _ in 0..100 {
+            dev.step();
+        }
+        assert!(
+            (clock.now_ms() - 2_250.0).abs() < 1e-6,
+            "expected 2250.0 ms after 1s at 0.75x, got {}",
+            clock.now_ms()
+        );
+    }
+
+    #[test]
+    fn ten_simulated_minutes_zero_drift() {
+        let sample_rate = 48_000u32;
+        let buffer_frames = 480u32; // 10 ms per callback
+        let output_delay = Duration::from_millis(15);
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate,
+                channels: 2,
+                buffer_frames,
+                output_delay,
+            },
+        );
+        let clock = engine.clock();
+
+        engine.seek(0.0);
+        engine.play();
+
+        let callbacks = 60_000u64; // 60,000 * 10 ms = 600,000 ms = 10 minutes
+        let mut buf = vec![0.0f32; buffer_frames as usize * 2];
+        for _ in 0..callbacks {
+            dev.step_into(&mut buf);
+        }
+
+        let expected_samples_ms =
+            (callbacks * u64::from(buffer_frames)) as f64 / f64::from(sample_rate) * 1000.0;
+        let actual_ms = clock.now_ms();
+        assert!(
+            (actual_ms - expected_samples_ms).abs() < 1e-6,
+            "drift after 10 minutes: expected {expected_samples_ms} ms, got {actual_ms} ms"
+        );
+        assert_eq!(engine.stats().callback_count, callbacks);
+    }
+
+    #[test]
+    fn samples_mix_at_requested_volume() {
+        let sample_rate = 48_000u32;
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate,
+                channels: 2,
+                buffer_frames: 64,
+                output_delay: Duration::ZERO,
+            },
+        );
+
+        let hit_a = make_wav_f32_stereo(sample_rate, &[(0.8, 0.4); 32]);
+        let hit_b = make_wav_f32_stereo(sample_rate, &[(0.5, -0.2); 32]);
+        let id_a = engine.load_sample(hit_a).expect("load hit_a");
+        let id_b = engine.load_sample(hit_b).expect("load hit_b");
+
+        engine.set_volumes(0.5, 1.0, 0.8); // effective sfx bus gain = 0.4
+        engine.play_sample(id_a, 0.5); // total gain = 0.2 -> (0.16, 0.08)
+        engine.play_sample(id_b, 0.25); // total gain = 0.1 -> (0.05, -0.02)
+
+        let buf = dev.step();
+        let expected_l = 0.8 * 0.2 + 0.5 * 0.1; // 0.21
+        let expected_r = 0.4 * 0.2 + (-0.2) * 0.1; // 0.06
+
+        for i in 0..32 {
+            assert!(
+                (buf[i * 2] - expected_l).abs() < 1e-5,
+                "frame {i} L: expected {expected_l}, got {}",
+                buf[i * 2]
+            );
+            assert!(
+                (buf[i * 2 + 1] - expected_r).abs() < 1e-5,
+                "frame {i} R: expected {expected_r}, got {}",
+                buf[i * 2 + 1]
+            );
+        }
+        // Remaining 32 frames must be silent once the samples finish.
+        for i in 32..64 {
+            assert_eq!(buf[i * 2], 0.0);
+            assert_eq!(buf[i * 2 + 1], 0.0);
+        }
+    }
+
+    #[test]
+    fn pause_holds_clock_and_resumes_smoothly() {
+        let (engine, mut dev) =
+            AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let clock = engine.clock();
+
+        engine.seek(1_000.0);
+        engine.play();
+        for _ in 0..50 {
+            dev.step();
+        }
+        assert!((clock.now_ms() - 1_500.0).abs() < 1e-6);
+
+        engine.pause();
+        assert!(!engine.is_playing());
+        let paused_at = clock.now_ms();
+        assert!((paused_at - 1_500.0).abs() < 1e-6);
+
+        // Advance 2 seconds while paused: clock must not move.
+        for _ in 0..200 {
+            dev.step();
+            assert!((clock.now_ms() - paused_at).abs() < 1e-9);
+        }
+
+        // Resume for 0.5 seconds: advances smoothly from 1500 to 2000.
+        engine.play();
+        assert!(engine.is_playing());
+        for _ in 0..50 {
+            dev.step();
+        }
+        assert!(
+            (clock.now_ms() - 2_000.0).abs() < 1e-6,
+            "expected 2000.0 ms after resume, got {}",
+            clock.now_ms()
+        );
+    }
+
+    #[test]
+    fn clock_keeps_advancing_after_music_ends() {
+        let sample_rate = 48_000u32;
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate,
+                channels: 2,
+                buffer_frames: 480,
+                output_delay: Duration::ZERO,
+            },
+        );
+        let wav = make_wav_f32_stereo(sample_rate, &[(0.25, 0.25); 4800]); // 100 ms
+        let info = engine.load_music(wav).unwrap();
+        assert!((info.duration_ms - 100.0).abs() < 1e-6);
+
+        let clock = engine.clock();
+        engine.play();
+        // Run 500 ms (400 ms past end of music).
+        let mut last_buf = Vec::new();
+        for _ in 0..50 {
+            last_buf = dev.step();
+        }
+        assert!((clock.now_ms() - 500.0).abs() < 1e-6);
+        assert!(last_buf.iter().all(|&s| s == 0.0), "audio past end must be silent");
+    }
+
+    #[test]
+    fn music_offset_shifts_clock_and_seek() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig {
+                music_offset_ms: 25.0,
+                ..AudioConfig::default()
+            },
+            FakeDeviceConfig {
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_frames: 480,
+                output_delay: Duration::ZERO,
+            },
+        );
+        let wav = make_wav_f32_stereo(48_000, &[(0.5, 0.5); 48_000]);
+        engine.load_music(wav).unwrap();
+
+        let clock = engine.clock();
+        engine.seek(0.0);
+        engine.play();
+
+        // With +25 ms offset, raw music starts at -25 ms when map clock is 0 ms:
+        // callbacks 0 (0..10 ms) and 1 (10..20 ms) are silent; callback 2 (20..30 ms) starts audio at frame 240.
+        let b0 = dev.step();
+        let b1 = dev.step();
+        let b2 = dev.step();
+        assert!(b0.iter().all(|&s| s == 0.0));
+        assert!(b1.iter().all(|&s| s == 0.0));
+        assert!(b2.iter().any(|&s| s > 0.1));
+        assert!((clock.now_ms() - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    #[should_panic(expected = "not yet implemented")]
+    fn preserve_pitch_fails_loudly() {
+        let _ = AudioEngine::new_fake(
+            AudioConfig {
+                speed_mode: SpeedMode::PreservePitch,
+                ..AudioConfig::default()
+            },
+            FakeDeviceConfig::default(),
+        );
+    }
+}
