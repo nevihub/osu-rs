@@ -154,6 +154,16 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
         return Ok(None);
     }
+    // A folder path: a skin outside lazer's store (stable's Skins folder), with lazer's settings still read from the
+    // index when there is one.
+    if let Some(dir) = choice.map(Path::new).filter(|p| p.is_dir()) {
+        let index = cached_index(&crate::paths::skin_index().map_err(|e| format!("--skin {}: {e} (lazer's settings come from the index)", dir.display()))?)?;
+        let fallback = match classic_dir() {
+            Some(d) => Some(Skin::from_folder(&d, SkinOptions { is_classic_default: true, ..SkinOptions::default() }).map_err(err)?),
+            None => None,
+        };
+        return Ok(Some(Picked { user: Skin::from_folder(dir, SkinOptions::default()).map_err(err)?, fallback, index }));
+    }
     let path = match crate::paths::skin_index() {
         Ok(p) => p,
         Err(e) => {
