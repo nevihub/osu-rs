@@ -1,3 +1,6 @@
 [build]
 # Build output goes to the V: scratch drive, shared by every crate and agent.
 target-dir = "V:/cargo-target/osu-rs"
+# Build for this PC's processor (Zen 3: AVX2, FMA, BMI2). Rust does not fuse float maths on its own, so results stay
+# identical; the golden tests are re-run with this on. A copy of the exe only runs on processors with these features.
+rustflags = ["-C", "target-cpu=native"]
