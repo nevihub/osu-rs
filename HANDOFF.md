@@ -4,7 +4,7 @@ Updated 2026-12-04 (late). Rules: `AGENTS.md`. Versions: `reference/upstream.loc
 
 ## Decisions (user)
 - Personal practice client, osu!standard only, like McOsu. Follow lazer's rules.
-- Fable orchestrates. Helpers run on Sonnet 5.5 (never Fable). Gemini 4 Neon only for audits and a little speed-critical building.
+- The top-model session orchestrates. Helpers run on Sonnet 5.5 (never Fable). Gemini 4 Neon only for audits and a little speed-critical building.
 - The look should copy lazer. The user's lazer uses a legacy-format skin (selected id is in `reference/library/skins.json`), so the Argon port is the fall-back look and the user's skin is the target.
 
 ## Done and re-checked by the orchestrator (committed locally)
@@ -18,7 +18,7 @@ Updated 2026-12-04 (late). Rules: `AGENTS.md`. Versions: `reference/upstream.loc
 | Drawing + Argon look and HUD | `crates/osu-render`, `crates/osu-app` | 32 tests; pictures in `crates/osu-app/proof/after` looked at |
 | Map finder | `crates/osu-library` | 3 tests incl. real 14226-difficulty index |
 
-The app is still watch mode only (plays itself). Start: `play.cmd <song words>`.
+Start: `play.cmd <song words>` (`--auto` to watch, `--mute` for silent test runs).
 
 ## Also done since (committed locally)
 - Play mode (mouse, Z/X), lazer hit sounds per note (16/16 samples files), user's skin drawn, score and health (40/40 judge files, exact), section loop, AR/CS/OD/HP overrides, Hidden, --fail. Sound delay ~9 ms (WASAPI).
@@ -34,8 +34,7 @@ The app is still watch mode only (plays itself). Start: `play.cmd <song words>`.
 4. Measure lazer on this PC for a fair comparison.
 
 ## Known open points
-- Live frame time on a busy part of a map is still unmeasured (the old 2,400 fps number was on an empty screen).
-- "Clock went backwards" was printed once in a real run outside a seek; the play-mode worker is asked to find out why.
+- Live busy-section runs: ~0.2-0.45 ms average frame, worst 3-8 ms (rough, others building). Not yet re-measured on a quiet PC.
 - MP3 start-gap offset versus lazer is unmeasured (possible ~12 ms on some files).
 - osu-stretch: detector constants tuned on one song; sustained sound still wanders a few ms.
 - osu-core: HR+EZ together and overrides with HR/EZ return an error.
