@@ -1,26 +1,67 @@
-//! Output backends: real WASAPI/cpal device and device-free fake test driver.
+//! Output backends: direct WASAPI on Windows, `cpal` fallback, and device-free fake driver.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, StreamConfig};
+use cpal::{
+    BufferSize, ErrorKind, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, StreamConfig,
+};
 
 use crate::mixer::Mixer;
-use crate::{AudioConfig, AudioError};
+use crate::{AudioConfig, AudioError, BackendPreference, OutputPath, StreamError};
+
+/// Shared stream-health slot.
+///
+/// Checking [`StreamErrorSlot::get`] is lock-free while the stream is healthy
+/// (single `AtomicBool` load). The mutex is only touched once if/when a stream
+/// terminates due to device loss or a fatal backend error.
+pub(crate) struct StreamErrorSlot {
+    has_error: AtomicBool,
+    error: Mutex<Option<StreamError>>,
+}
+
+impl StreamErrorSlot {
+    pub fn new() -> Self {
+        Self {
+            has_error: AtomicBool::new(false),
+            error: Mutex::new(None),
+        }
+    }
+
+    pub fn set(&self, err: StreamError) {
+        let mut slot = self.error.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(err);
+            self.has_error.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn get(&self) -> Option<StreamError> {
+        if !self.has_error.load(Ordering::Acquire) {
+            return None;
+        }
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 
 /// Metadata about an opened output stream.
 pub(crate) struct OpenedDeviceInfo {
     pub device_name: String,
+    pub output_path: OutputPath,
+    pub fallback_reason: Option<String>,
     pub sample_rate: u32,
     pub channels: u16,
+    pub period_frames: u32,
     pub buffer_frames: u32,
 }
 
-/// Active output stream handle (real sound card or fake test driver).
+/// Active output stream handle (direct WASAPI, `cpal`, or fake test driver).
 pub(crate) enum OutputBackend {
-    Real(#[allow(dead_code)] cpal::Stream),
+    #[cfg(target_os = "windows")]
+    Wasapi(#[allow(dead_code)] crate::wasapi::WasapiStream),
+    Cpal(#[allow(dead_code)] cpal::Stream),
     Fake,
 }
 
@@ -38,6 +79,7 @@ fn build_typed_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
     mut mixer: Mixer,
+    error_slot: Arc<StreamErrorSlot>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample + FromSample<f32>,
@@ -49,19 +91,115 @@ where
             let reported = ts.playback.duration_since(ts.callback);
             mixer.render(out, reported);
         },
-        move |err| {
-            // Non-fatal notices (e.g., RealtimeDenied, Xrun) are ignored; fatal
-            // stream errors are logged without panicking the audio thread.
-            eprintln!("osu-audio stream error: {err}");
+        move |err| match err.kind() {
+            // Non-fatal notices are ignored without disturbing the stream.
+            ErrorKind::RealtimeDenied | ErrorKind::Xrun => {}
+            ErrorKind::DeviceNotAvailable => {
+                error_slot.set(StreamError::DeviceLost);
+            }
+            ErrorKind::StreamInvalidated | ErrorKind::DeviceChanged => {
+                error_slot.set(StreamError::DefaultDeviceChanged);
+            }
+            _ => {
+                error_slot.set(StreamError::Other(err.to_string()));
+            }
         },
         None,
     )
 }
 
-/// Opens the default real output device (WASAPI shared mode on Windows) using
-/// the configured buffer size or the smallest buffer the device accepts.
+/// Opens the default output device according to `cfg` (on Windows: direct WASAPI
+/// `IAudioClient3` low-latency shared -> plain `IAudioClient` shared -> `cpal`,
+/// or opt-in WASAPI exclusive mode with no silent fallback).
 pub(crate) fn open_real_device<F>(
     cfg: &AudioConfig,
+    error_slot: Arc<StreamErrorSlot>,
+    make_mixer: F,
+) -> Result<(OutputBackend, OpenedDeviceInfo), AudioError>
+where
+    F: Fn(u32, usize) -> Mixer + Send + Sync + 'static,
+{
+    if cfg.exclusive {
+        if cfg.backend != BackendPreference::Auto {
+            return Err(AudioError::ExclusiveMode(
+                "exclusive mode cannot be combined with a non-Auto backend preference".into(),
+            ));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let (stream, info) = crate::wasapi::open_wasapi(
+                cfg,
+                crate::wasapi::WasapiRequest::Exclusive,
+                error_slot,
+                make_mixer,
+            )?;
+            return Ok((OutputBackend::Wasapi(stream), info));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            return Err(AudioError::ExclusiveMode(
+                "WASAPI exclusive mode is only supported on Windows".into(),
+            ));
+        }
+    }
+
+    match cfg.backend {
+        BackendPreference::Auto => {
+            #[cfg(target_os = "windows")]
+            {
+                let make_mixer = Arc::new(make_mixer);
+                let make_for_wasapi = Arc::clone(&make_mixer);
+                match crate::wasapi::open_wasapi(
+                    cfg,
+                    crate::wasapi::WasapiRequest::AutoShared,
+                    Arc::clone(&error_slot),
+                    move |rate, ch| make_for_wasapi(rate, ch),
+                ) {
+                    Ok((stream, info)) => Ok((OutputBackend::Wasapi(stream), info)),
+                    Err(AudioError::NoOutputDevice) => Err(AudioError::NoOutputDevice),
+                    Err(wasapi_err) => {
+                        let fallback_reason = format!("direct WASAPI failed ({wasapi_err})");
+                        open_cpal_device(
+                            cfg,
+                            error_slot,
+                            Some(fallback_reason),
+                            move |rate, ch| make_mixer(rate, ch),
+                        )
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                open_cpal_device(cfg, error_slot, None, make_mixer)
+            }
+        }
+        BackendPreference::WasapiShared => {
+            #[cfg(target_os = "windows")]
+            {
+                let (stream, info) = crate::wasapi::open_wasapi(
+                    cfg,
+                    crate::wasapi::WasapiRequest::PlainShared,
+                    error_slot,
+                    make_mixer,
+                )?;
+                Ok((OutputBackend::Wasapi(stream), info))
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Err(AudioError::Device(
+                    "direct WASAPI backend is only supported on Windows".into(),
+                ))
+            }
+        }
+        BackendPreference::Cpal => open_cpal_device(cfg, error_slot, None, make_mixer),
+    }
+}
+
+/// Opens the default output device through `cpal`.
+fn open_cpal_device<F>(
+    cfg: &AudioConfig,
+    error_slot: Arc<StreamErrorSlot>,
+    fallback_reason: Option<String>,
     make_mixer: F,
 ) -> Result<(OutputBackend, OpenedDeviceInfo), AudioError>
 where
@@ -117,10 +255,18 @@ where
         let mixer = make_mixer(sample_rate, usize::from(channels));
 
         let res = match sample_format {
-            SampleFormat::F32 => build_typed_stream::<f32>(&device, config, mixer),
-            SampleFormat::I16 => build_typed_stream::<i16>(&device, config, mixer),
-            SampleFormat::I32 => build_typed_stream::<i32>(&device, config, mixer),
-            SampleFormat::U16 => build_typed_stream::<u16>(&device, config, mixer),
+            SampleFormat::F32 => {
+                build_typed_stream::<f32>(&device, config, mixer, Arc::clone(&error_slot))
+            }
+            SampleFormat::I16 => {
+                build_typed_stream::<i16>(&device, config, mixer, Arc::clone(&error_slot))
+            }
+            SampleFormat::I32 => {
+                build_typed_stream::<i32>(&device, config, mixer, Arc::clone(&error_slot))
+            }
+            SampleFormat::U16 => {
+                build_typed_stream::<u16>(&device, config, mixer, Arc::clone(&error_slot))
+            }
             other => {
                 return Err(AudioError::Device(format!(
                     "unsupported device sample format: {other}"
@@ -149,7 +295,9 @@ where
         ))
     })?;
 
-    let actual_buffer_frames = stream.buffer_size().unwrap_or(match chosen_buf {
+    // cpal's WASAPI `Stream::buffer_size()` reports the engine period in frames;
+    // cpal does not expose the underlying `IAudioClient::GetBufferSize()` separately.
+    let period_frames = stream.buffer_size().unwrap_or(match chosen_buf {
         BufferSize::Fixed(n) => n,
         BufferSize::Default => match supported_buf {
             cpal::SupportedBufferSize::Range { min, .. } => min,
@@ -162,12 +310,15 @@ where
         .map_err(|e| AudioError::Device(format!("failed to start output stream: {e}")))?;
 
     Ok((
-        OutputBackend::Real(stream),
+        OutputBackend::Cpal(stream),
         OpenedDeviceInfo {
             device_name,
+            output_path: OutputPath::Cpal,
+            fallback_reason,
             sample_rate,
             channels,
-            buffer_frames: actual_buffer_frames,
+            period_frames,
+            buffer_frames: period_frames,
         },
     ))
 }

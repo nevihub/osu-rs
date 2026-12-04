@@ -274,6 +274,7 @@ const _: () = {
 /// Shared lock-free telemetry written by the audio callback and read by `AudioEngine::stats()`.
 pub(crate) struct StatsShared {
     pub buffer_frames: AtomicU64,
+    pub period_frames: AtomicU64,
     pub output_delay_ms_bits: AtomicU64,
     pub callback_count: AtomicU64,
     pub max_callback_gap_ns: AtomicU64,
@@ -281,9 +282,10 @@ pub(crate) struct StatsShared {
 }
 
 impl StatsShared {
-    pub fn new(initial_buffer_frames: u32) -> Self {
+    pub fn new(initial_buffer_frames: u32, initial_period_frames: u32) -> Self {
         Self {
             buffer_frames: AtomicU64::new(u64::from(initial_buffer_frames)),
+            period_frames: AtomicU64::new(u64::from(initial_period_frames)),
             output_delay_ms_bits: AtomicU64::new(0.0f64.to_bits()),
             callback_count: AtomicU64::new(0),
             max_callback_gap_ns: AtomicU64::new(0),
@@ -294,8 +296,11 @@ impl StatsShared {
     #[inline]
     pub fn record_callback(&self, now_ns: u64, frames: u32, delay_ms: f64) {
         self.callback_count.fetch_add(1, Ordering::Relaxed);
-        self.buffer_frames
-            .store(u64::from(frames), Ordering::Relaxed);
+        // Only fill period_frames dynamically if the backend could not report it at open time.
+        if self.period_frames.load(Ordering::Relaxed) == 0 && frames > 0 {
+            self.period_frames
+                .store(u64::from(frames), Ordering::Relaxed);
+        }
         self.output_delay_ms_bits
             .store(delay_ms.to_bits(), Ordering::Relaxed);
 

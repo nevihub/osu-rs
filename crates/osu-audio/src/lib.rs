@@ -11,7 +11,10 @@ mod clock;
 mod decode;
 mod mixer;
 mod resample;
+#[cfg(target_os = "windows")]
+mod wasapi;
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +25,7 @@ pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
 pub use crate::clock::Clock;
 pub use crate::resample::SpeedMode;
 
-use crate::backend::{OpenedDeviceInfo, OutputBackend, open_real_device};
+use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
 use crate::decode::{decode_audio_bytes, resample_stereo_offline};
 use crate::mixer::{
@@ -35,12 +38,53 @@ pub const MIN_RATE: f64 = 0.25;
 /// Maximum allowed playback rate.
 pub const MAX_RATE: f64 = 3.0;
 
+/// Active output backend path reported by [`AudioStats`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputPath {
+    /// Direct WASAPI low-latency shared mode (`IAudioClient3::InitializeSharedAudioStream`).
+    WasapiSharedLowLatency,
+    /// Direct WASAPI event-driven shared mode (`IAudioClient::Initialize`).
+    WasapiShared,
+    /// Direct WASAPI exclusive event-driven mode (`AUDCLNT_SHAREMODE_EXCLUSIVE`).
+    WasapiExclusive,
+    /// Fallback `cpal` output stream.
+    Cpal,
+    /// Device-free fake audio driver for tests and benchmarks.
+    Fake,
+}
+
+impl fmt::Display for OutputPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WasapiSharedLowLatency => f.write_str("WASAPI IAudioClient3 shared (low-latency)"),
+            Self::WasapiShared => f.write_str("WASAPI IAudioClient shared"),
+            Self::WasapiExclusive => f.write_str("WASAPI exclusive"),
+            Self::Cpal => f.write_str("cpal"),
+            Self::Fake => f.write_str("fake"),
+        }
+    }
+}
+
+/// Requested output backend selection policy on [`AudioConfig`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackendPreference {
+    /// Default: on Windows try `IAudioClient3` low-latency shared -> plain
+    /// `IAudioClient` shared -> `cpal` (or WASAPI exclusive when `exclusive` is `true`).
+    /// On non-Windows platforms uses `cpal`.
+    #[default]
+    Auto,
+    /// Force plain WASAPI `IAudioClient` event-driven shared mode (skips `IAudioClient3`).
+    WasapiShared,
+    /// Force the `cpal` output path.
+    Cpal,
+}
+
 /// Configuration for [`AudioEngine`].
 #[derive(Clone, Debug)]
 pub struct AudioConfig {
-    /// Requested output buffer size in frames.
+    /// Requested output period / buffer size in frames.
     ///
-    /// `None` requests the smallest shared-mode buffer the device reports.
+    /// `None` requests the smallest period/buffer the device allows.
     pub buffer_frames: Option<u32>,
     /// Global music timing offset in milliseconds.
     ///
@@ -54,6 +98,14 @@ pub struct AudioConfig {
     pub gapless: bool,
     /// Speed-change processing mode. Defaults to [`SpeedMode::PreservePitch`].
     pub speed_mode: SpeedMode,
+    /// Opt-in WASAPI exclusive event-driven mode (off by default, because it
+    /// silences every other application on the output device).
+    ///
+    /// When `true`, opening fails with [`AudioError::ExclusiveMode`] naming the
+    /// reason rather than silently falling back to shared mode.
+    pub exclusive: bool,
+    /// Output backend selection override. Defaults to [`BackendPreference::Auto`].
+    pub backend: BackendPreference,
 }
 
 impl Default for AudioConfig {
@@ -63,6 +115,8 @@ impl Default for AudioConfig {
             music_offset_ms: 0.0,
             gapless: true,
             speed_mode: SpeedMode::default(),
+            exclusive: false,
+            backend: BackendPreference::Auto,
         }
     }
 }
@@ -72,6 +126,8 @@ impl Default for AudioConfig {
 pub enum AudioError {
     #[error("no audio output device available")]
     NoOutputDevice,
+    #[error("exclusive audio mode failed: {0}")]
+    ExclusiveMode(String),
     #[error("audio device error: {0}")]
     Device(String),
     #[error("audio decode error: {0}")]
@@ -80,6 +136,19 @@ pub enum AudioError {
     SampleBankFull,
     #[error("audio command queue is full")]
     CommandQueueFull,
+}
+
+/// Fatal runtime stream error reported after an active output stream stops unexpectedly.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum StreamError {
+    #[error("audio device was disconnected or invalidated")]
+    DeviceLost,
+    #[error("default audio output device changed")]
+    DefaultDeviceChanged,
+    #[error("audio device stalled (no render event for {timeout_ms} ms)")]
+    DeviceStalled { timeout_ms: u64 },
+    #[error("audio stream error: {0}")]
+    Other(String),
 }
 
 /// Metadata returned when loading music into memory.
@@ -101,12 +170,25 @@ pub struct SampleId(pub(crate) u32);
 #[derive(Clone, Debug)]
 pub struct AudioStats {
     pub device_name: String,
+    /// Active output backend path (`IAudioClient3` shared, `IAudioClient` shared,
+    /// exclusive, `cpal`, or fake).
+    pub output_path: OutputPath,
+    /// Reason a fallback backend was selected, or `None` when the preferred path opened.
+    pub fallback_reason: Option<String>,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Engine/device callback period in frames.
+    pub period_frames: u32,
+    /// Engine/device callback period in milliseconds (`period_frames / sample_rate * 1000`).
+    pub period_ms: f64,
+    /// Endpoint buffer capacity in frames.
     pub buffer_frames: u32,
+    /// Output delay in milliseconds currently used by the clock.
     pub output_delay_ms: f64,
     pub callback_count: u64,
     pub max_callback_gap_ms: f64,
+    /// Fatal stream error if the output device was lost or stopped unexpectedly.
+    pub stream_error: Option<StreamError>,
 }
 
 struct ControlState {
@@ -133,11 +215,14 @@ impl ControlState {
 pub struct AudioEngine {
     _backend: OutputBackend,
     device_name: String,
+    output_path: OutputPath,
+    fallback_reason: Option<String>,
     sample_rate: u32,
     channels: u16,
     gapless: bool,
     clock_shared: Arc<ClockShared>,
     stats_shared: Arc<StatsShared>,
+    error_slot: Arc<StreamErrorSlot>,
     volumes: Arc<[AtomicU32; 3]>,
     playing_flag: AtomicBool,
     control: Mutex<ControlState>,
@@ -145,7 +230,8 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     /// Creates an [`AudioEngine`] connected to the system's default output device
-    /// (WASAPI shared mode on Windows).
+    /// (direct WASAPI `IAudioClient3` low-latency shared mode by default on Windows,
+    /// with automatic fallback to plain `IAudioClient` shared and then `cpal`).
     pub fn new(cfg: AudioConfig) -> Result<Self, AudioError> {
         let time = TimeSource::real();
         let clock_shared = Arc::new(ClockShared::new(time));
@@ -155,28 +241,37 @@ impl AudioEngine {
             AtomicU32::new(1.0f32.to_bits()),
         ]);
 
-        // Pre-allocate stats; buffer_frames is updated once the device opens.
-        let stats_shared = Arc::new(StatsShared::new(cfg.buffer_frames.unwrap_or(0)));
+        // Pre-allocate stats; exact buffer/period frames are written once the device opens.
+        let stats_shared = Arc::new(StatsShared::new(cfg.buffer_frames.unwrap_or(0), 0));
+        let error_slot = Arc::new(StreamErrorSlot::new());
 
-        // Store the producer/consumer pairs created inside the open retry closure.
-        let control_channels: Mutex<Option<(Producer<Cmd>, Consumer<Garbage>)>> = Mutex::new(None);
+        // Store the producer/consumer pairs created inside the open closure.
+        type ControlChannels = (Producer<Cmd>, Consumer<Garbage>);
+        let control_channels: Arc<Mutex<Option<ControlChannels>>> = Arc::new(Mutex::new(None));
 
-        let (backend, info) = open_real_device(&cfg, |dev_rate, dev_channels| {
+        let clock_for_mixer = Arc::clone(&clock_shared);
+        let stats_for_mixer = Arc::clone(&stats_shared);
+        let volumes_for_mixer = Arc::clone(&volumes);
+        let channels_for_mixer = Arc::clone(&control_channels);
+        let music_offset_ms = cfg.music_offset_ms;
+        let speed_mode = cfg.speed_mode;
+
+        let (backend, info) = open_real_device(&cfg, Arc::clone(&error_slot), move |dev_rate, dev_channels| {
             let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAPACITY);
             let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
-            *control_channels.lock().unwrap_or_else(|e| e.into_inner()) =
+            *channels_for_mixer.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((cmd_tx, garbage_rx));
 
             Mixer::new(
                 cmd_rx,
                 garbage_tx,
-                Arc::clone(&clock_shared),
-                Arc::clone(&stats_shared),
-                Arc::clone(&volumes),
+                Arc::clone(&clock_for_mixer),
+                Arc::clone(&stats_for_mixer),
+                Arc::clone(&volumes_for_mixer),
                 dev_rate,
                 dev_channels,
-                cfg.music_offset_ms,
-                cfg.speed_mode,
+                music_offset_ms,
+                speed_mode,
                 cfg!(windows),
             )
         })?;
@@ -184,10 +279,14 @@ impl AudioEngine {
         stats_shared
             .buffer_frames
             .store(u64::from(info.buffer_frames), Ordering::Relaxed);
+        stats_shared
+            .period_frames
+            .store(u64::from(info.period_frames), Ordering::Relaxed);
 
         let (cmd_tx, garbage_rx) = control_channels
-            .into_inner()
+            .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .take()
             .expect("open_real_device always constructs a mixer on Ok");
 
         Ok(Self::from_parts(
@@ -196,6 +295,7 @@ impl AudioEngine {
             cfg.gapless,
             clock_shared,
             stats_shared,
+            error_slot,
             volumes,
             cmd_tx,
             garbage_rx,
@@ -207,7 +307,11 @@ impl AudioEngine {
     pub fn new_fake(cfg: AudioConfig, device_cfg: FakeDeviceConfig) -> (Self, FakeAudioDevice) {
         let (time, time_ns) = TimeSource::fake();
         let clock_shared = Arc::new(ClockShared::new(time));
-        let stats_shared = Arc::new(StatsShared::new(device_cfg.buffer_frames));
+        let stats_shared = Arc::new(StatsShared::new(
+            device_cfg.buffer_frames,
+            device_cfg.buffer_frames,
+        ));
+        let error_slot = Arc::new(StreamErrorSlot::new());
         let volumes = Arc::new([
             AtomicU32::new(1.0f32.to_bits()),
             AtomicU32::new(1.0f32.to_bits()),
@@ -233,8 +337,11 @@ impl AudioEngine {
         let fake_device = FakeAudioDevice::new(mixer, time_ns, &device_cfg);
         let info = OpenedDeviceInfo {
             device_name: "FakeAudioDevice".to_string(),
+            output_path: OutputPath::Fake,
+            fallback_reason: None,
             sample_rate: device_cfg.sample_rate,
             channels: device_cfg.channels,
+            period_frames: device_cfg.buffer_frames,
             buffer_frames: device_cfg.buffer_frames,
         };
 
@@ -244,6 +351,7 @@ impl AudioEngine {
             cfg.gapless,
             clock_shared,
             stats_shared,
+            error_slot,
             volumes,
             cmd_tx,
             garbage_rx,
@@ -259,6 +367,7 @@ impl AudioEngine {
         gapless: bool,
         clock_shared: Arc<ClockShared>,
         stats_shared: Arc<StatsShared>,
+        error_slot: Arc<StreamErrorSlot>,
         volumes: Arc<[AtomicU32; 3]>,
         cmd_tx: Producer<Cmd>,
         garbage_rx: Consumer<Garbage>,
@@ -266,11 +375,14 @@ impl AudioEngine {
         Self {
             _backend: backend,
             device_name: info.device_name,
+            output_path: info.output_path,
+            fallback_reason: info.fallback_reason,
             sample_rate: info.sample_rate,
             channels: info.channels,
             gapless,
             clock_shared,
             stats_shared,
+            error_slot,
             volumes,
             playing_flag: AtomicBool::new(false),
             control: Mutex::new(ControlState {
@@ -513,12 +625,27 @@ impl AudioEngine {
         self.volumes[2].store(clamp_vol(effects).to_bits(), Ordering::Relaxed);
     }
 
+    /// Returns the fatal runtime stream error if the output stream has stopped
+    /// unexpectedly (e.g. device unplugged or default device changed), or `None`
+    /// while the stream is healthy.
+    ///
+    /// Lock-free on the healthy fast path.
+    pub fn stream_error(&self) -> Option<StreamError> {
+        self.error_slot.get()
+    }
+
     /// Returns a snapshot of current device and callback telemetry.
     pub fn stats(&self) -> AudioStats {
+        let period_frames = self.stats_shared.period_frames.load(Ordering::Relaxed) as u32;
+        let period_ms = f64::from(period_frames) / f64::from(self.sample_rate.max(1)) * 1000.0;
         AudioStats {
             device_name: self.device_name.clone(),
+            output_path: self.output_path,
+            fallback_reason: self.fallback_reason.clone(),
             sample_rate: self.sample_rate,
             channels: self.channels,
+            period_frames,
+            period_ms,
             buffer_frames: self.stats_shared.buffer_frames.load(Ordering::Relaxed) as u32,
             output_delay_ms: f64::from_bits(
                 self.stats_shared
@@ -531,6 +658,7 @@ impl AudioEngine {
                 .max_callback_gap_ns
                 .load(Ordering::Relaxed) as f64
                 / 1_000_000.0,
+            stream_error: self.error_slot.get(),
         }
     }
 }
@@ -1464,5 +1592,49 @@ mod tests {
                 assert!(worst < 0.05, "rate 1.0 must be exact, got {worst} ms");
             }
         }
+    }
+
+    #[test]
+    fn config_defaults_and_exclusive_validation() {
+        let def = AudioConfig::default();
+        assert!(!def.exclusive, "exclusive mode must be off by default");
+        assert_eq!(def.backend, BackendPreference::Auto);
+
+        // Requesting exclusive + a non-Auto backend must fail loudly rather than falling back.
+        let bad = AudioEngine::new(AudioConfig {
+            exclusive: true,
+            backend: BackendPreference::Cpal,
+            ..AudioConfig::default()
+        });
+        assert!(matches!(bad, Err(AudioError::ExclusiveMode(_))));
+    }
+
+    #[test]
+    fn stats_report_output_path_period_and_stream_error_slot() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig {
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_frames: 128,
+                output_delay: Duration::from_micros(2667),
+            },
+        );
+        dev.step();
+        let st = engine.stats();
+        assert_eq!(st.output_path, OutputPath::Fake);
+        assert_eq!(st.fallback_reason, None);
+        assert_eq!(st.period_frames, 128);
+        assert!((st.period_ms - (128.0 / 48.0)).abs() < 1e-6);
+        assert_eq!(st.buffer_frames, 128);
+        assert!(engine.stream_error().is_none());
+        assert!(st.stream_error.is_none());
+
+        // Verify StreamErrorSlot latches the first fatal error cleanly.
+        let slot = StreamErrorSlot::new();
+        assert!(slot.get().is_none());
+        slot.set(StreamError::DeviceLost);
+        slot.set(StreamError::DefaultDeviceChanged);
+        assert_eq!(slot.get(), Some(StreamError::DeviceLost));
     }
 }

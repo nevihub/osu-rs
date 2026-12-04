@@ -14,12 +14,14 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use osu_audio::{AudioConfig, AudioEngine, SpeedMode};
+use osu_audio::{AudioConfig, AudioEngine, BackendPreference, SpeedMode};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("Usage: play <audio file> [--rate 1.5] [--keep-pitch | --resample] [--buffer-frames N]");
+        eprintln!(
+            "Usage: play <audio file> [--rate 1.5] [--keep-pitch | --resample] [--buffer-frames N] [--exclusive | --plain-shared | --cpal]"
+        );
         std::process::exit(2);
     }
 
@@ -27,6 +29,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rate: f64 = 1.0;
     let mut buffer_frames: Option<u32> = None;
     let mut speed_mode = SpeedMode::PreservePitch;
+    let mut exclusive = false;
+    let mut backend = BackendPreference::Auto;
 
     let mut i = 0;
     while i < args.len() {
@@ -40,6 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--keep-pitch" => speed_mode = SpeedMode::PreservePitch,
             "--resample" => speed_mode = SpeedMode::Resample,
+            "--exclusive" => exclusive = true,
+            "--plain-shared" => backend = BackendPreference::WasapiShared,
+            "--cpal" => backend = BackendPreference::Cpal,
             "--buffer-frames" => {
                 i += 1;
                 buffer_frames = Some(
@@ -64,6 +71,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = AudioConfig {
         buffer_frames,
         speed_mode,
+        exclusive,
+        backend,
         ..AudioConfig::default()
     };
     let engine = AudioEngine::new(cfg)?;
@@ -148,12 +157,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("AudioStats:");
     println!("  device_name:         {}", stats.device_name);
+    println!("  output_path:         {}", stats.output_path);
+    println!("  fallback_reason:     {:?}", stats.fallback_reason);
     println!("  sample_rate:         {} Hz", stats.sample_rate);
     println!("  channels:            {}", stats.channels);
-    println!("  buffer_frames:       {} frames ({:.2} ms)", stats.buffer_frames, f64::from(stats.buffer_frames) / f64::from(stats.sample_rate) * 1000.0);
+    println!(
+        "  period_frames:       {} frames ({:.3} ms)",
+        stats.period_frames, stats.period_ms
+    );
+    println!(
+        "  buffer_frames:       {} frames ({:.3} ms)",
+        stats.buffer_frames,
+        f64::from(stats.buffer_frames) / f64::from(stats.sample_rate) * 1000.0
+    );
     println!("  output_delay_ms:     {:.3} ms", stats.output_delay_ms);
     println!("  callback_count:      {}", stats.callback_count);
     println!("  max_callback_gap_ms: {:.3} ms", stats.max_callback_gap_ms);
+    println!("  stream_error:        {:?}", stats.stream_error);
     println!();
     println!("Tight-loop Clock::now_ms() (1s across live callbacks):");
     println!("  reads:               {}", tight_reads);
