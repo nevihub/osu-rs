@@ -21,6 +21,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
@@ -28,6 +29,22 @@ use winit::window::{Window, WindowId};
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 const SEEK_MS: f64 = 5000.0;
+/// When the play was started from the menu, the result panel stays this long after it shows, then the menu returns.
+const RESULT_HOLD_MS: f64 = 6000.0;
+
+/// How a play ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayEnd {
+    /// The window was closed.
+    Closed,
+    /// Esc was pressed.
+    Esc,
+    /// The map and its result panel are over (only when started from the menu).
+    Finished,
+    /// `--exit-after` ran out.
+    ExitAfter,
+}
+
 const RATE_STEP: f64 = 0.05;
 const MIN_RATE: f64 = 0.25;
 const MAX_RATE: f64 = 3.0;
@@ -107,9 +124,19 @@ struct App {
     done: bool,
     /// Why the window had to close at start (a skin that cannot be drawn).
     failed: Option<String>,
+    /// Started from the menu: the map's end and Esc go back to it.
+    from_menu: bool,
+    end: PlayEnd,
 }
 
+/// Plays one map in a window of its own, as `main` does for song words.
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
+    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
+    run_on(&mut el, args, loaded, false).map(|_| ())
+}
+
+/// Plays one map on an existing event loop. With `from_menu` the end of the map also ends the play (see [`PlayEnd`]).
+pub fn run_on(event_loop: &mut EventLoop<()>, args: Args, loaded: Loaded, from_menu: bool) -> Result<PlayEnd, String> {
     let audio_bytes = Arc::new(loaded.audio.ok_or("no audio loaded")?);
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
     let settings = {
@@ -239,15 +266,16 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
         done: false,
         failed: None,
+        from_menu,
+        end: PlayEnd::Closed,
     };
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    event_loop.run_app_on_demand(&mut app).map_err(|e| e.to_string())?;
     if let Some(e) = app.failed.take() {
         return Err(e);
     }
     app.report();
-    Ok(())
+    Ok(app.end)
 }
 
 /// Prints where the sound goes: the output path, the callback period and the delay the clock allows for.
@@ -501,7 +529,10 @@ impl App {
         }
         let live = self.fail_at.is_none();
         match code {
-            KeyCode::Escape => el.exit(),
+            KeyCode::Escape => {
+                self.end = PlayEnd::Esc;
+                el.exit();
+            }
             KeyCode::Space if !repeat => self.toggle_pause(),
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
             KeyCode::ArrowRight if live => self.seek_by(SEEK_MS),
@@ -553,6 +584,7 @@ impl App {
             && self.start.elapsed().as_secs_f64() >= limit
         {
             self.done = true;
+            self.end = PlayEnd::ExitAfter;
             el.exit();
             return;
         }
@@ -628,6 +660,11 @@ impl App {
             self.result_shown = true;
             s.print(&self.title);
         }
+        if self.from_menu && self.result_shown && !self.paused && t >= self.pf.end_ms() + RESULT_DELAY_MS + RESULT_HOLD_MS {
+            self.end = PlayEnd::Finished;
+            el.exit();
+            return;
+        }
         let practice = self.practice_view();
         let Some(r) = self.renderer.as_mut() else { return };
         let (w, h) = r.size();
@@ -698,7 +735,15 @@ impl App {
             s.pitch_switches,
             self.fail_at.map_or("no".to_string(), |t| format!("at {:.1} s", t / 1000.0))
         );
-        println!("exit reason: {}", if self.done { "--exit-after" } else { "window closed or Esc" });
+        println!(
+            "exit reason: {}",
+            match self.end {
+                PlayEnd::ExitAfter => "--exit-after",
+                PlayEnd::Finished => "map finished, back to the menu",
+                PlayEnd::Esc if self.from_menu => "Esc, back to the menu",
+                _ => "window closed or Esc",
+            }
+        );
     }
 }
 

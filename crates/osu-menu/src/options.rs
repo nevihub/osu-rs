@@ -1,0 +1,177 @@
+//! The practice options chosen in the menu and handed to the game with the play action.
+
+/// Which difficulty value an override key changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Override {
+    Ar,
+    Cs,
+    Od,
+    Hp,
+}
+
+impl Override {
+    pub const ALL: [Override; 4] = [Override::Ar, Override::Cs, Override::Od, Override::Hp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Override::Ar => "AR",
+            Override::Cs => "CS",
+            Override::Od => "OD",
+            Override::Hp => "HP",
+        }
+    }
+
+    pub(crate) fn next(self) -> Override {
+        match self {
+            Override::Ar => Override::Cs,
+            Override::Cs => Override::Od,
+            Override::Od => Override::Hp,
+            Override::Hp => Override::Ar,
+        }
+    }
+}
+
+pub const SPEED_MIN: f64 = 0.5;
+pub const SPEED_MAX: f64 = 2.0;
+pub const SPEED_STEP: f64 = 0.05;
+
+/// Plain data; the game decides what each field means for its rules.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayOptions {
+    /// Playback rate, 0.5 to 2.0 in steps of 0.05.
+    pub speed: f64,
+    pub easy: bool,
+    pub hard_rock: bool,
+    pub hidden: bool,
+    /// Difficulty values that replace the map's own, 0 to 10.
+    pub ar: Option<f32>,
+    pub cs: Option<f32>,
+    pub od: Option<f32>,
+    pub hp: Option<f32>,
+}
+
+impl Default for PlayOptions {
+    fn default() -> Self {
+        Self { speed: 1.0, easy: false, hard_rock: false, hidden: false, ar: None, cs: None, od: None, hp: None }
+    }
+}
+
+impl PlayOptions {
+    pub fn get(&self, o: Override) -> Option<f32> {
+        match o {
+            Override::Ar => self.ar,
+            Override::Cs => self.cs,
+            Override::Od => self.od,
+            Override::Hp => self.hp,
+        }
+    }
+
+    /// Sets or clears an override. Setting one turns Easy and Hard Rock off: osu-core refuses overrides together
+    /// with them (lazer: ModEasy and ModHardRock exclude ModDifficultyAdjust).
+    pub fn set(&mut self, o: Override, v: Option<f32>) {
+        let v = v.map(|v| ((v.clamp(0.0, 10.0)) * 10.0).round() / 10.0);
+        if v.is_some() {
+            self.easy = false;
+            self.hard_rock = false;
+        }
+        match o {
+            Override::Ar => self.ar = v,
+            Override::Cs => self.cs = v,
+            Override::Od => self.od = v,
+            Override::Hp => self.hp = v,
+        }
+    }
+
+    /// Moves the speed by `steps` times 0.05, staying in 0.5 to 2.0.
+    pub fn step_speed(&mut self, steps: i32) {
+        let k = ((self.speed / SPEED_STEP).round() as i32 + steps)
+            .clamp((SPEED_MIN / SPEED_STEP).round() as i32, (SPEED_MAX / SPEED_STEP).round() as i32);
+        self.speed = (k as f64 * SPEED_STEP * 100.0).round() / 100.0;
+    }
+
+    /// lazer: Easy and Hard Rock exclude each other (STRONG: lazer ModEasy.IncompatibleMods lists ModHardRock and ModDifficultyAdjust; the app decides what to do with overrides next to EZ or HR).
+    pub fn toggle_easy(&mut self) {
+        self.easy = !self.easy;
+        if self.easy {
+            self.hard_rock = false;
+            self.clear_overrides();
+        }
+    }
+
+    pub fn toggle_hard_rock(&mut self) {
+        self.hard_rock = !self.hard_rock;
+        if self.hard_rock {
+            self.easy = false;
+            self.clear_overrides();
+        }
+    }
+
+    fn clear_overrides(&mut self) {
+        (self.ar, self.cs, self.od, self.hp) = (None, None, None, None);
+    }
+
+    pub fn toggle_hidden(&mut self) {
+        self.hidden = !self.hidden;
+    }
+
+    /// Changes override `o` by `steps` times 0.1; an unset override starts from `base`.
+    pub fn step_override(&mut self, o: Override, steps: i32, base: f32) {
+        let cur = self.get(o).unwrap_or(base);
+        self.set(o, Some(cur + steps as f32 * 0.1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_clamps_and_stays_on_grid() {
+        let mut o = PlayOptions::default();
+        for _ in 0..40 {
+            o.step_speed(1);
+        }
+        assert_eq!(o.speed, 2.0);
+        for _ in 0..100 {
+            o.step_speed(-1);
+        }
+        assert_eq!(o.speed, 0.5);
+        o.step_speed(5);
+        assert_eq!(o.speed, 0.75);
+    }
+
+    #[test]
+    fn easy_and_hard_rock_exclude_each_other() {
+        let mut o = PlayOptions::default();
+        o.toggle_easy();
+        o.toggle_hard_rock();
+        assert!(o.hard_rock && !o.easy);
+        o.toggle_easy();
+        assert!(o.easy && !o.hard_rock);
+        o.toggle_hidden();
+        assert!(o.hidden);
+    }
+
+    #[test]
+    fn overrides_and_easy_or_hard_rock_exclude_each_other() {
+        let mut o = PlayOptions::default();
+        o.toggle_hard_rock();
+        o.set(Override::Ar, Some(9.0));
+        assert!(!o.hard_rock && o.ar == Some(9.0));
+        o.toggle_easy();
+        assert!(o.easy && o.ar.is_none());
+        o.set(Override::Hp, None);
+        assert!(o.easy);
+    }
+
+    #[test]
+    fn overrides_start_from_base_and_clamp() {
+        let mut o = PlayOptions::default();
+        o.step_override(Override::Ar, 3, 8.0);
+        assert_eq!(o.ar, Some(8.3));
+        o.step_override(Override::Ar, 100, 8.0);
+        assert_eq!(o.ar, Some(10.0));
+        o.step_override(Override::Cs, -100, 4.0);
+        assert_eq!(o.cs, Some(0.0));
+    }
+}

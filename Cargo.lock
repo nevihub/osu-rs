@@ -1520,10 +1520,12 @@ dependencies = [
  "osu-core",
  "osu-judge",
  "osu-library",
+ "osu-menu",
  "osu-render",
  "osu-skin",
  "pollster",
  "serde_json",
+ "tempfile",
  "winit",
 ]
 

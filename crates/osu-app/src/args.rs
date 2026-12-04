@@ -10,10 +10,11 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
-               [--sound-report --replay <frames.json>]
+               [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Args {
     pub words: Vec<String>,
     /// 1-based number of the match to play.
@@ -66,6 +67,9 @@ pub struct Args {
     pub no_mouse_buttons: bool,
     /// Pictures: play the section loop through this many attempts before the picture (needs `--loop` and `--replay`).
     pub loop_cycles: u32,
+    /// `--menu-script a,b,c`: test-only. Steps the menu takes by itself, one every 0.4 s: key names (`enter`, `esc`,
+    /// `up`, `down`, `left`, `right`, `pgup`, `pgdn`, `home`, `end`, `tab`, `backspace`, `f1` to `f10`) or text to type.
+    pub menu_script: Option<Vec<String>>,
 }
 
 impl Args {
@@ -128,6 +132,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         fail: false,
         no_mouse_buttons: false,
         loop_cycles: 0,
+        menu_script: None,
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -194,6 +199,10 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             }
             "--fail" => a.fail = true,
             "--no-mouse-buttons" => a.no_mouse_buttons = true,
+            "--menu-script" => {
+                let v = value(&mut it, "--menu-script")?;
+                a.menu_script = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
+            }
             "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
@@ -218,7 +227,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     if a.sound_report && a.replay.is_none() {
         return Err("--sound-report needs --replay <frames.json>".into());
     }
-    if a.words.is_empty() && a.osz.is_none() && a.osu.is_none() {
+    // No words and no file: the song menu opens (windowed play only).
+    if a.words.is_empty() && a.osz.is_none() && a.osu.is_none() && (a.offscreen() || a.sound_report || a.list_only) {
         return Err("give search words or --osz".into());
     }
     Ok(a)

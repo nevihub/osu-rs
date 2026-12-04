@@ -4,6 +4,7 @@ use crate::args::Args;
 use osu_core::{load_playable, PlayableBeatmap};
 use osu_library::{DifficultyRef, Library, SetId};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 pub struct Loaded {
     pub map: PlayableBeatmap,
@@ -29,7 +30,7 @@ fn songs_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("songs"))
 }
 
-fn open_library(args: &Args) -> Result<Library, String> {
+pub fn open_library(args: &Args) -> Result<Library, String> {
     let index = args.index.clone().unwrap_or_else(default_index);
     Library::open(Some(&index), &songs_dir()).map_err(|e| format!("cannot open library ({}): {e}", index.display()))
 }
@@ -72,10 +73,16 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None }));
     }
     let mut lib = open_library(args)?;
-    let (r, set_id) = choose(&mut lib, args)?;
+    let (r, _) = choose(&mut lib, args)?;
     if args.list_only {
         return Ok(None);
     }
+    load_difficulty(Rc::new(lib), r, args, with_audio).map(Some)
+}
+
+/// Loads one difficulty of an open library with the mods in `args`.
+pub fn load_difficulty(lib: Rc<Library>, r: DifficultyRef, args: &Args, with_audio: bool) -> Result<Loaded, String> {
+    let set_id = r.set;
     let bytes = lib.read_osu(r).map_err(|e| e.to_string())?;
     let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
     let (set, d) = lib.difficulty(r).ok_or("bad library id")?;
@@ -87,5 +94,5 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
     };
     println!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
-    Ok(Some(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files) }))
+    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files) })
 }
