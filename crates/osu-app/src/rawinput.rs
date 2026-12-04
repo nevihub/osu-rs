@@ -1,0 +1,460 @@
+//! Windows Raw Input on a thread of its own: each Z, X and mouse button press or release, and each cursor move, is
+//! stamped with `QueryPerformanceCounter` the moment Windows reports it, and handed to the game thread through a
+//! lock-free queue. The game thread's frame loop, its sleeping and its stalls cannot delay the stamp.
+//!
+//! winit 0.30 stamps nothing (`WindowEvent::KeyboardInput` and `MouseInput` carry no time), so the app used to
+//! take the time when its event thread got to the event.
+//!
+//! Which keys: Z and X by scan code (the physical key, like winit's `KeyCode::KeyZ`), the left and right mouse
+//! buttons. Everything else, typing in the menu included, still comes through winit.
+//!
+//! Cursor: each raw mouse report makes the thread sample the cursor with `GetCursorPos` and turn it into window
+//! (client) pixels; a button event is always preceded by a move event with the position at that instant. Raw input
+//! itself only gives relative motion, and lazer judges with absolute positions, so the cursor the user sees is the
+//! one that counts. The alternative, winit's `CursorMoved` with a time taken at the top of the handler, is stamped
+//! when the event thread gets to it, which is what this module exists to avoid.
+//!
+//! All `unsafe` code of the app's input is in this file.
+
+use crate::timed::Button;
+use std::time::Instant;
+
+/// What the input thread saw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawKind {
+    Button { button: Button, down: bool },
+    /// The cursor, in window pixels (client coordinates).
+    Move { client: [i32; 2] },
+}
+
+/// One stamped event: `qpc` is the `QueryPerformanceCounter` value when it arrived.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RawEvent {
+    pub qpc: i64,
+    pub kind: RawKind,
+}
+
+/// Capacity of the queue between the input thread and the game thread. 16384 events cover a 300 ms stall of an
+/// 8 kHz mouse twice over.
+pub const QUEUE_CAPACITY: usize = 16384;
+
+/// Moves are dropped when fewer than this many slots are free, so a flood of them never crowds out a button.
+const KEEP_FREE_FOR_BUTTONS: usize = 1024;
+
+pub use imp::{qpc_now, QpcBase, RawInput};
+
+#[cfg(windows)]
+mod imp {
+    use super::{RawEvent, RawKind, KEEP_FREE_FOR_BUTTONS, QUEUE_CAPACITY};
+    use crate::timed::Button;
+    use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+    use windows::core::w;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+    use windows::Win32::UI::Input::{
+        GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT,
+        RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+        PostThreadMessageW, RegisterClassW, UnregisterClassW, HWND_MESSAGE, MSG, RI_KEY_BREAK, RI_KEY_E0, RI_MOUSE_LEFT_BUTTON_DOWN,
+        RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_QUIT,
+        WNDCLASSW,
+    };
+
+    /// Set-1 scan codes of the Z and X keys (the physical keys; their place on the keyboard does not depend on the layout).
+    const SCAN_Z: u16 = 0x2C;
+    const SCAN_X: u16 = 0x2D;
+
+    /// `QueryPerformanceCounter` now.
+    pub fn qpc_now() -> i64 {
+        let mut c = 0i64;
+        // SAFETY: `c` is a valid, writable i64 for the whole call.
+        let _ = unsafe { QueryPerformanceCounter(&mut c) };
+        c
+    }
+
+    fn qpc_frequency() -> i64 {
+        let mut f = 0i64;
+        // SAFETY: `f` is a valid, writable i64 for the whole call.
+        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1)
+    }
+
+    /// Maps `QueryPerformanceCounter` values to `std::time::Instant`s (which Windows builds on the same counter),
+    /// so a stamp from the input thread can be read against the audio clock, whose time base is an `Instant`.
+    #[derive(Clone, Copy, Debug)]
+    pub struct QpcBase {
+        qpc0: i64,
+        inst0: Instant,
+        freq: i64,
+    }
+
+    impl Default for QpcBase {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl QpcBase {
+        /// Pairs the counter with an `Instant` read around it, keeping the tightest of a few tries.
+        pub fn new() -> Self {
+            let freq = qpc_frequency();
+            let mut best: Option<(Duration, i64, Instant)> = None;
+            for _ in 0..16 {
+                let a = Instant::now();
+                let q = qpc_now();
+                let b = Instant::now();
+                let w = b - a;
+                if best.is_none_or(|(bw, _, _)| w < bw) {
+                    best = Some((w, q, a + w / 2));
+                }
+            }
+            let (_, qpc0, inst0) = best.expect("16 tries");
+            Self { qpc0, inst0, freq }
+        }
+
+        /// The counter value at the `Instant` it pairs with, for tests.
+        pub fn counter_frequency(&self) -> i64 {
+            self.freq
+        }
+
+        /// The instant the counter had value `qpc`.
+        pub fn instant_of(&self, qpc: i64) -> Instant {
+            let ticks = qpc as i128 - self.qpc0 as i128;
+            let ns = ticks * 1_000_000_000 / self.freq as i128;
+            if ns >= 0 { self.inst0 + Duration::from_nanos(ns as u64) } else { self.inst0 - Duration::from_nanos((-ns) as u64) }
+        }
+
+        /// Milliseconds from counter value `from` to `to`.
+        pub fn ms_between(&self, from: i64, to: i64) -> f64 {
+            (to as i128 - from as i128) as f64 * 1000.0 / self.freq as f64
+        }
+    }
+
+    struct Shared {
+        /// The game window; events are kept only while it is the foreground window.
+        hwnd: AtomicIsize,
+        dropped: AtomicU64,
+    }
+
+    /// The input thread and the queue it feeds. Dropping it stops the thread.
+    pub struct RawInput {
+        queue: rtrb::Consumer<RawEvent>,
+        shared: Arc<Shared>,
+        thread: Option<JoinHandle<()>>,
+        thread_id: u32,
+        base: QpcBase,
+    }
+
+    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: forwards the arguments Windows gave to this window procedure, unchanged.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    impl RawInput {
+        /// Starts the thread and registers for raw keyboard and mouse input. `wake` is called from the input
+        /// thread after each button event, to rouse a game thread that is waiting. Fails (with the reason) if
+        /// Windows refuses the window or the registration.
+        pub fn start(wake: impl Fn() + Send + 'static) -> Result<RawInput, String> {
+            let (producer, queue) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
+            let shared = Arc::new(Shared { hwnd: AtomicIsize::new(0), dropped: AtomicU64::new(0) });
+            let (tx, rx) = mpsc::channel::<Result<u32, String>>();
+            let thread_shared = Arc::clone(&shared);
+            let thread = std::thread::Builder::new()
+                .name("osu-rs raw input".into())
+                .spawn(move || run_thread(producer, thread_shared, wake, tx))
+                .map_err(|e| format!("cannot start the input thread: {e}"))?;
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(thread_id)) => Ok(RawInput { queue, shared, thread: Some(thread), thread_id, base: QpcBase::new() }),
+                Ok(Err(e)) => {
+                    let _ = thread.join();
+                    Err(e)
+                }
+                Err(e) => Err(format!("the input thread did not report back: {e}")),
+            }
+        }
+
+        /// Tells the thread which window is the game's (a `HWND` as an integer). Events are kept only while it is the
+        /// foreground window, and the cursor is turned into its client pixels.
+        pub fn set_window(&self, hwnd: isize) {
+            self.shared.hwnd.store(hwnd, Ordering::Release);
+        }
+
+        /// The next event in the order Windows reported them.
+        pub fn pop(&mut self) -> Option<RawEvent> {
+            self.queue.pop().ok()
+        }
+
+        /// True when no event is waiting.
+        pub fn is_empty(&self) -> bool {
+            self.queue.is_empty()
+        }
+
+        /// Events dropped because the queue was full (moves first).
+        pub fn dropped(&self) -> u64 {
+            self.shared.dropped.load(Ordering::Relaxed)
+        }
+
+        pub fn base(&self) -> &QpcBase {
+            &self.base
+        }
+    }
+
+    impl Drop for RawInput {
+        fn drop(&mut self) {
+            // SAFETY: posts WM_QUIT to a thread id this value started; a thread that is gone makes the call fail, which is ignored.
+            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn run_thread(
+        mut out: rtrb::Producer<RawEvent>,
+        shared: Arc<Shared>,
+        wake: impl Fn(),
+        ready: mpsc::Sender<Result<u32, String>>,
+    ) {
+        // SAFETY: sets the priority of the calling thread through its own pseudo handle.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        // SAFETY: null asks for the module of the running executable.
+        let hmodule = match unsafe { GetModuleHandleW(None) } {
+            Ok(h) => h,
+            Err(e) => return drop(ready.send(Err(format!("GetModuleHandle: {e}")))),
+        };
+        let hinstance = HINSTANCE(hmodule.0);
+        let class = w!("osu-rs-raw-input");
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinstance, lpszClassName: class, ..Default::default() };
+        // SAFETY: `wc` is fully initialised and its class name is a static, NUL-terminated string.
+        if unsafe { RegisterClassW(&wc) } == 0 {
+            return drop(ready.send(Err(format!("RegisterClass: {}", windows::core::Error::from_thread()))));
+        }
+        // SAFETY: a message-only window (parent HWND_MESSAGE) of the class registered above, made and used on this thread only.
+        let hwnd = match unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("osu-rs raw input"), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hinstance), None)
+        } {
+            Ok(h) => h,
+            Err(e) => {
+                // SAFETY: unregisters the class registered above; no window of it exists.
+                let _ = unsafe { UnregisterClassW(class, Some(hinstance)) };
+                return drop(ready.send(Err(format!("CreateWindow: {e}"))));
+            }
+        };
+        let devices = [
+            // Generic desktop: keyboard (usage 6) and mouse (usage 2). INPUTSINK delivers to a window that is never in the foreground.
+            RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd },
+            RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd },
+        ];
+        // SAFETY: `devices` is a valid slice of initialised structs and the size passed is the size of one of them.
+        if let Err(e) = unsafe { RegisterRawInputDevices(&devices, std::mem::size_of::<RAWINPUTDEVICE>() as u32) } {
+            // SAFETY: destroys the window made above, on the thread that made it; then unregisters its class.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+                let _ = UnregisterClassW(class, Some(hinstance));
+            }
+            return drop(ready.send(Err(format!("RegisterRawInputDevices: {e}"))));
+        }
+        // SAFETY: reads the id of the calling thread.
+        let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+
+        let mut msg = MSG::default();
+        loop {
+            // SAFETY: `msg` is a valid MSG; the null window filter takes this thread's messages (the message-only window's and thread messages).
+            let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            // The stamp: the first thing after the message came out of the queue.
+            let qpc = qpc_now();
+            if r.0 <= 0 {
+                break;
+            }
+            if msg.message == WM_INPUT {
+                handle(msg.lParam, qpc, &shared, &mut out, &wake);
+            }
+            // SAFETY: `msg` came from GetMessageW just now. WM_INPUT must go through DefWindowProc for the system's clean-up.
+            unsafe { DispatchMessageW(&msg) };
+        }
+        // SAFETY: destroys the window made above, on the thread that made it; then unregisters its class.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            let _ = UnregisterClassW(class, Some(hinstance));
+        }
+    }
+
+    fn push(out: &mut rtrb::Producer<RawEvent>, shared: &Shared, ev: RawEvent) {
+        let is_move = matches!(ev.kind, RawKind::Move { .. });
+        if is_move && out.slots() < KEEP_FREE_FOR_BUTTONS {
+            shared.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if out.push(ev).is_err() {
+            shared.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The cursor in the game window's client pixels, if the game window is the foreground window.
+    fn cursor_client(shared: &Shared) -> Option<[i32; 2]> {
+        let hwnd = HWND(shared.hwnd.load(Ordering::Acquire) as *mut _);
+        if hwnd.0.is_null() {
+            return None;
+        }
+        // SAFETY: no arguments; returns the foreground window's handle (possibly null).
+        if unsafe { GetForegroundWindow() } != hwnd {
+            return None;
+        }
+        let mut p = POINT::default();
+        // SAFETY: `p` is a valid, writable POINT.
+        unsafe { GetCursorPos(&mut p).ok()? };
+        // SAFETY: `hwnd` is the game window's handle (a stale one makes the call fail, which is checked); `p` is a valid POINT.
+        if !unsafe { ScreenToClient(hwnd, &mut p) }.as_bool() {
+            return None;
+        }
+        Some([p.x, p.y])
+    }
+
+    fn handle(lparam: LPARAM, qpc: i64, shared: &Shared, out: &mut rtrb::Producer<RawEvent>, wake: &impl Fn()) {
+        // 8-byte aligned room for one RAWINPUT (a keyboard or mouse report is 40 bytes on 64-bit Windows).
+        let mut buf = [0u64; 32];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        // SAFETY: `buf` is writable for `size` bytes and `size` tells so; the handle is the one this WM_INPUT carried.
+        let n = unsafe {
+            GetRawInputData(HRAWINPUT(lparam.0 as *mut _), RID_INPUT, Some(buf.as_mut_ptr().cast()), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32)
+        };
+        if n == u32::MAX || (n as usize) < std::mem::size_of::<RAWINPUTHEADER>() {
+            return;
+        }
+        // SAFETY: GetRawInputData filled `buf` (aligned to 8 bytes, like RAWINPUT) with a RAWINPUT of `n` bytes.
+        let ri: &RAWINPUT = unsafe { &*(buf.as_ptr().cast::<RAWINPUT>()) };
+        let mut woke = false;
+        if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
+            // SAFETY: the header says this report is a keyboard one, so the `keyboard` member is the one that was written.
+            let kb = unsafe { ri.data.keyboard };
+            let button = match kb.MakeCode {
+                SCAN_Z if u32::from(kb.Flags) & RI_KEY_E0 == 0 => Button::Z,
+                SCAN_X if u32::from(kb.Flags) & RI_KEY_E0 == 0 => Button::X,
+                _ => return,
+            };
+            if cursor_client(shared).is_none() {
+                return;
+            }
+            let down = u32::from(kb.Flags) & RI_KEY_BREAK == 0;
+            push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down } });
+            woke = true;
+        } else if ri.header.dwType == RIM_TYPEMOUSE.0 {
+            // SAFETY: the header says this report is a mouse one, so the `mouse` member is the one that was written.
+            let m = unsafe { ri.data.mouse };
+            // SAFETY: both union members are plain integers of the same size, so reading the flag pair is always valid.
+            let flags = u32::from(unsafe { m.Anonymous.Anonymous.usButtonFlags });
+            let moved = m.lLastX != 0 || m.lLastY != 0;
+            let buttons = [
+                (RI_MOUSE_LEFT_BUTTON_DOWN, Button::MouseLeft, true),
+                (RI_MOUSE_LEFT_BUTTON_UP, Button::MouseLeft, false),
+                (RI_MOUSE_RIGHT_BUTTON_DOWN, Button::MouseRight, true),
+                (RI_MOUSE_RIGHT_BUTTON_UP, Button::MouseRight, false),
+            ];
+            let any_button = buttons.iter().any(|(f, _, _)| flags & f != 0);
+            if !moved && !any_button {
+                return;
+            }
+            let Some(client) = cursor_client(shared) else { return };
+            // The position first: a report's movement happens before its click.
+            push(out, shared, RawEvent { qpc, kind: RawKind::Move { client } });
+            for (f, button, down) in buttons {
+                if flags & f != 0 {
+                    push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down } });
+                    woke = true;
+                }
+            }
+        }
+        if woke {
+            wake();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::RawEvent;
+    use std::time::Instant;
+
+    pub fn qpc_now() -> i64 {
+        0
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct QpcBase;
+
+    impl QpcBase {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn instant_of(&self, _qpc: i64) -> Instant {
+            Instant::now()
+        }
+        pub fn ms_between(&self, _from: i64, _to: i64) -> f64 {
+            0.0
+        }
+    }
+
+    pub struct RawInput;
+
+    impl RawInput {
+        pub fn start(_wake: impl Fn() + Send + 'static) -> Result<RawInput, String> {
+            Err("raw input is Windows only".into())
+        }
+        pub fn set_window(&self, _hwnd: isize) {}
+        pub fn pop(&mut self) -> Option<RawEvent> {
+            None
+        }
+        pub fn dropped(&self) -> u64 {
+            0
+        }
+        pub fn is_empty(&self) -> bool {
+            true
+        }
+        pub fn base(&self) -> &QpcBase {
+            &QpcBase
+        }
+    }
+}
+
+/// The window handle of `window` as an integer, for [`RawInput::set_window`].
+pub fn window_id(window: &winit::window::Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Keeps `Instant` in this module's namespace for the non-Windows stub.
+#[allow(dead_code)]
+type _Unused = Instant;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qpc_stamps_map_to_instants_within_microseconds() {
+        let base = QpcBase::new();
+        for _ in 0..50 {
+            let a = Instant::now();
+            let q = qpc_now();
+            let b = Instant::now();
+            let i = base.instant_of(q);
+            assert!(i >= a - std::time::Duration::from_micros(50) && i <= b + std::time::Duration::from_micros(50), "{i:?} not in {a:?}..{b:?}");
+        }
+        // A stamp 5 ms back maps 5 ms back.
+        let q = qpc_now();
+        let back = q - base.counter_frequency() / 200;
+        let d = base.instant_of(q).duration_since(base.instant_of(back)).as_secs_f64() * 1000.0;
+        assert!((d - 5.0).abs() < 0.01, "{d}");
+    }
+}

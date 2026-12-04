@@ -21,6 +21,10 @@ pub const RESULT_DELAY_MS: f64 = 1000.0;
 /// Fills `scene` (cleared first) with everything visible at map time `t`.
 pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx) {
     scene.clear();
+    // 100 % background dim: black behind everything (the window's clear colour is the menu's).
+    scene.set_window_space(true);
+    scene.rect([0.0, 0.0], info.window, [0.0, 0.0, 0.0, 1.0]);
+    scene.set_window_space(false);
     pf.build_scene(scene, t, ctx);
     if ctx.legacy.is_none() {
         if input.mouse_seen {

@@ -7,24 +7,24 @@ use crate::hud::{HudInfo, PracticeView};
 use crate::input::{InputFrame, Judging};
 use crate::loader::Loaded;
 use crate::play::PlayMode;
+use crate::probe;
+use crate::rawinput::{self, QpcBase, RawInput, RawKind};
 use crate::playfield::{DrawCtx, Playfield};
 use crate::practice::{self, Knob, SectionLoop};
 use crate::skin::Assets;
 use crate::ui_assets::UiAssets;
 use crate::offscreen::{load_replay, Replay};
+use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
 use osu_audio::{AudioConfig, AudioEngine, Clock, SpeedMode};
 use osu_core::{Mods, PlayableBeatmap};
-use osu_render::{PresentPreference, RenderConfig, Renderer, Scene};
+use osu_render::{Renderer, Scene};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::Window;
 
 /// The user's lazer plays at 100 % background dim: the screen behind the playfield is black.
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -70,6 +70,10 @@ struct Stats {
     /// Clock steps back outside every seek, restart and loop jump (the number `backwards` already counts).
     /// Times the music engine was rebuilt to change the pitch mode.
     pitch_switches: u32,
+    /// Raw input thread: button events judged, and the time from their stamp to the judge (ms).
+    raw_buttons: u64,
+    raw_delay_sum_ms: f64,
+    raw_delay_max_ms: f64,
 }
 
 /// Which screen is up: the play itself, or one of the menus over it.
@@ -81,7 +85,7 @@ enum Screen {
     Results,
 }
 
-struct App {
+pub(crate) struct App {
     args: Args,
     pf: Playfield,
     audio: AudioEngine,
@@ -147,16 +151,39 @@ struct App {
     background: Option<osu_menu::Img>,
     /// `--play-keys`: the next one to press.
     key_next: usize,
+    /// The play is over (see `end`); the owner of the window takes it from here.
+    over: bool,
+    /// The raw input thread (`None`: Z, X, the mouse buttons and the cursor are stamped by winit's handler).
+    raw: Option<RawInput>,
+    qpc: QpcBase,
+    /// Gives input events and frames to the judge in time order.
+    feeder: Feeder,
+    /// Scratch for the events of one look at the input queue.
+    events: Vec<TimedInput>,
 }
+
+/// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due.
+const SPIN: Duration = Duration::from_micros(1500);
+
 
 /// Plays one map in a window of its own, as `main` does for song words.
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
-    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
-    run_on(&mut el, args, loaded, false).map(|_| ())
+    crate::game::run_play(args, loaded)
 }
 
-/// Plays one map on an existing event loop. With `from_menu` the end of the map also ends the play (see [`PlayEnd`]).
-pub fn run_on(event_loop: &mut EventLoop<()>, args: Args, loaded: Loaded, from_menu: bool) -> Result<PlayEnd, String> {
+/// What the plays of one run share, so a play does not upload its pictures again: the pictures of the game and the
+/// menus, the skin, and the slot the map's background is drawn from. Lives as long as the window and its renderer.
+#[derive(Default)]
+pub struct Kit {
+    pub(crate) assets: Option<Assets>,
+    pub(crate) ui: Option<UiAssets>,
+    /// The skin once chosen: `Some(None)` is the Argon look.
+    pub(crate) skin: Option<Option<crate::legacy::Legacy>>,
+    pub(crate) play_bg: Option<osu_menu::Img>,
+}
+
+/// Makes a play ready to attach to the window. With `from_menu` the end of the map also ends the play (see [`PlayEnd`]).
+pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool) -> Result<Box<App>, String> {
     let audio_bytes = Arc::new(loaded.audio.ok_or("no audio loaded")?);
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
     let settings = {
@@ -242,7 +269,24 @@ pub fn run_on(event_loop: &mut EventLoop<()>, args: Args, loaded: Loaded, from_m
     }
     let clock = audio.clock();
     let now = Instant::now();
-    let mut app = App {
+    // Raw input: stamps each press when Windows reports it (replays take no input).
+    let raw = if args.no_raw_input || replay.is_some() {
+        None
+    } else {
+        match RawInput::start(move || {
+            let _ = proxy.send_event(());
+        }) {
+            Ok(r) => {
+                println!("input: raw input thread (stamps Z, X, mouse buttons and the cursor when Windows reports them)");
+                Some(r)
+            }
+            Err(e) => {
+                println!("input: raw input unavailable ({e}); events are stamped when the window handles them");
+                None
+            }
+        }
+    };
+    let app = App {
         args,
         pf,
         audio,
@@ -297,14 +341,13 @@ pub fn run_on(event_loop: &mut EventLoop<()>, args: Args, loaded: Loaded, from_m
         background_bytes: loaded.background,
         background: None,
         key_next: 0,
+        over: false,
+        qpc: raw.as_ref().map_or_else(QpcBase::new, |r| *r.base()),
+        raw,
+        feeder: Feeder::new(),
+        events: Vec::with_capacity(1024),
     };
-    event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app_on_demand(&mut app).map_err(|e| e.to_string())?;
-    if let Some(e) = app.failed.take() {
-        return Err(e);
-    }
-    app.report();
-    Ok(app.end)
+    Ok(Box::new(app))
 }
 
 /// Prints where the sound goes: the output path, the callback period and the delay the clock allows for.
@@ -337,22 +380,81 @@ impl App {
         self.sound_buf.clear();
     }
 
-    /// A mouse move, key or button changed `self.input`: the judge hears it with the time it arrived.
-    fn input_event(&mut self) {
-        if !self.play || self.replay.is_some() {
+    /// Input events (oldest first) go to the judge, each at its own map time (see [`Feeder`]).
+    fn feed_events(&mut self, events: &[TimedInput]) {
+        if events.is_empty() || !self.play || self.replay.is_some() {
             return;
         }
-        let t = self.map_time();
-        self.judge.input(t, &self.input);
-        self.play_sounds();
-        if self.input.mouse_seen {
-            self.trail.push(t, self.input.cursor);
+        let (qpc, path, probing) = (self.qpc, self.input_path(), probe::enabled());
+        let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
+        let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
+        self.feeder.run(self.judge.as_mut(), &mut self.input, events, self.mouse_buttons, |judge, input, ev, t| {
+            if let InputKind::Button { button, down } = ev.kind {
+                let seen = rawinput::qpc_now();
+                if path == probe::Path::Raw {
+                    let d = qpc.ms_between(ev.stamp_qpc, seen);
+                    stats.raw_buttons += 1;
+                    stats.raw_delay_sum_ms += d;
+                    stats.raw_delay_max_ms = stats.raw_delay_max_ms.max(d);
+                }
+                if probing {
+                    probe::record(probe::Record { path, button, down, stamp_qpc: ev.stamp_qpc, seen_qpc: seen, map_ms: t });
+                }
+            }
+            if let Some(p) = sounds.as_mut() {
+                judge.take_sounds(sound_buf);
+                p.apply(audio, sound_buf);
+                sound_buf.clear();
+            }
+            if input.mouse_seen {
+                trail.push(t, input.cursor);
+            }
+        });
+    }
+
+    fn input_path(&self) -> probe::Path {
+        if self.raw.is_some() { probe::Path::Raw } else { probe::Path::Winit }
+    }
+
+    /// An event winit reported: stamped with the clock now (winit gives no time).
+    fn winit_event(&mut self, kind: InputKind) {
+        if matches!(kind, InputKind::Move { .. }) && self.screen != Screen::Play {
+            return;
         }
+        let ev = TimedInput { time_ms: self.map_time(), kind, stamp_qpc: rawinput::qpc_now() };
+        self.feed_events(&[ev]);
+    }
+
+    /// Takes every event the raw input thread has queued and judges it at its own time, in order.
+    fn drain_input(&mut self) {
+        let Some(raw) = self.raw.as_mut() else { return };
+        if raw.is_empty() {
+            return;
+        }
+        let mut events = std::mem::take(&mut self.events);
+        events.clear();
+        while let Some(e) = raw.pop() {
+            let time_ms = self.clock.now_ms_at(self.qpc.instant_of(e.qpc)) - self.offset;
+            let kind = match e.kind {
+                RawKind::Button { button, down } => InputKind::Button { button, down },
+                // The menus use winit's pointer; only the play judges the cursor from here.
+                RawKind::Move { .. } if self.screen != Screen::Play => continue,
+                RawKind::Move { client } => {
+                    let Some(r) = self.renderer.as_ref() else { continue };
+                    InputKind::Move { cursor: r.screen_to_playfield([client[0] as f32, client[1] as f32]) }
+                }
+            };
+            events.push(TimedInput { time_ms, kind, stamp_qpc: e.qpc });
+        }
+        self.feed_events(&events);
+        self.events = events;
     }
 
     fn restart(&mut self) {
+        self.drain_input();
         self.audio.seek(self.lead_in + self.offset);
         self.judge.reset();
+        self.feeder.reset();
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(self.lead_in);
         }
@@ -373,8 +475,10 @@ impl App {
     /// Jumps the play to map time `t`: the music, the judge (objects before `t` are not played), the sounds, the replay.
     fn seek_to(&mut self, t: f64) {
         let t = t.max(self.lead_in);
+        self.drain_input();
         self.audio.seek(t + self.offset);
         self.judge.seek(t);
+        self.feeder.reset();
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(t);
         }
@@ -512,7 +616,9 @@ impl App {
             pf.recolour(l);
         }
         let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, self.args.fail, self.section.range());
+        self.drain_input();
         self.judge = Box::new(play);
+        self.feeder.reset();
         self.judge.set_paused(self.paused);
         if self.args.auto {
             self.replay = Some(crate::autoplay::replay(&map));
@@ -543,23 +649,20 @@ impl App {
         }
     }
 
-    fn key(&mut self, el: &ActiveEventLoop, code: KeyCode, pressed: bool, repeat: bool) {
-        match code {
-            KeyCode::KeyZ if self.input.z != pressed => {
-                self.input.z = pressed;
-                self.input_event();
+    fn key(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
+        // With the raw input thread, Z and X come from it (stamped when Windows reported them), not from here.
+        if self.raw.is_none() {
+            match code {
+                KeyCode::KeyZ => self.winit_event(InputKind::Button { button: Button::Z, down: pressed }),
+                KeyCode::KeyX => self.winit_event(InputKind::Button { button: Button::X, down: pressed }),
+                _ => {}
             }
-            KeyCode::KeyX if self.input.x != pressed => {
-                self.input.x = pressed;
-                self.input_event();
-            }
-            _ => {}
         }
         if !pressed {
             return;
         }
         if self.screen != Screen::Play {
-            return self.menu_key(el, code);
+            return self.menu_key(code);
         }
         let live = self.fail_at.is_none();
         match code {
@@ -567,8 +670,7 @@ impl App {
                 self.open_pause();
             }
             KeyCode::Escape => {
-                self.end = PlayEnd::Esc;
-                el.exit();
+                self.finish(PlayEnd::Esc);
             }
             KeyCode::Space if !repeat => self.toggle_pause(),
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
@@ -620,7 +722,7 @@ impl App {
         }
     }
 
-    fn choose(&mut self, el: &ActiveEventLoop, c: crate::screens::Choice) {
+    fn choose(&mut self, c: crate::screens::Choice) {
         use crate::screens::Choice;
         match c {
             Choice::Continue => self.close_menu(),
@@ -629,8 +731,7 @@ impl App {
                 self.close_menu();
             }
             Choice::Back => {
-                self.end = PlayEnd::Esc;
-                el.exit();
+                self.finish(PlayEnd::Esc);
             }
         }
     }
@@ -644,13 +745,12 @@ impl App {
     }
 
     /// Keys while the pause, fail or results screen is up.
-    fn menu_key(&mut self, el: &ActiveEventLoop, code: KeyCode) {
+    fn menu_key(&mut self, code: KeyCode) {
         let Some(kind) = self.menu_kind() else {
             // Results: Esc or Enter go back, R plays again.
             match code {
                 KeyCode::Escape | KeyCode::Enter => {
-                    self.end = PlayEnd::Finished;
-                    el.exit();
+                    self.finish(PlayEnd::Finished);
                 }
                 KeyCode::KeyR => {
                     self.restart();
@@ -664,20 +764,20 @@ impl App {
         match code {
             KeyCode::ArrowUp => self.sel = (self.sel + n - 1) % n,
             KeyCode::ArrowDown => self.sel = (self.sel + 1) % n,
-            KeyCode::Enter => self.choose(el, kind.choices()[self.sel]),
-            KeyCode::KeyR => self.choose(el, crate::screens::Choice::Retry),
+            KeyCode::Enter => self.choose(kind.choices()[self.sel]),
+            KeyCode::KeyR => self.choose(crate::screens::Choice::Retry),
             KeyCode::Escape => {
                 if kind == crate::screens::PauseKind::Pause {
                     self.close_menu();
                 } else {
-                    self.choose(el, crate::screens::Choice::Back);
+                    self.choose(crate::screens::Choice::Back);
                 }
             }
             _ => {}
         }
     }
 
-    fn menu_click(&mut self, el: &ActiveEventLoop) {
+    fn menu_click(&mut self) {
         let Some(r) = self.renderer.as_ref() else { return };
         let (w, h) = r.size();
         let v = crate::screens::View::new(w as f32, h as f32);
@@ -685,20 +785,19 @@ impl App {
         match self.menu_kind() {
             Some(kind) => {
                 if let Some(i) = crate::screens::hit_choice(&v, kind, px, py) {
-                    self.choose(el, kind.choices()[i]);
+                    self.choose(kind.choices()[i]);
                 }
             }
             None => {
                 if crate::screens::back_rect(&v).contains(px, py) {
-                    self.end = PlayEnd::Finished;
-                    el.exit();
+                    self.finish(PlayEnd::Finished);
                 }
             }
         }
     }
 
     /// Presses the `--play-keys` that are due.
-    fn scripted_keys(&mut self, el: &ActiveEventLoop) {
+    fn scripted_keys(&mut self) {
         let elapsed = self.start.elapsed().as_secs_f64();
         while let Some((t, name)) = self.args.play_keys.get(self.key_next).cloned() {
             if elapsed < t {
@@ -718,39 +817,43 @@ impl App {
                 }
             };
             println!("play-keys: {name} at {elapsed:.1} s");
-            self.key(el, code, true, false);
+            self.key(code, true, false);
         }
     }
 
-    fn pace(&mut self) {
+    /// The frame-rate cap: when the frame just started was due, the one after it is due a period later.
+    fn schedule_next_frame(&mut self) {
         if let Some(cap) = self.args.fps_cap.filter(|c| *c > 0.0) {
             let period = Duration::from_secs_f64(1.0 / cap);
-            let target = self.next_frame;
-            let now = Instant::now();
-            if now < target {
-                let left = target - now;
+            if self.args.blocking_pace {
+                // The old pacing, for comparison: sleep, then spin, inside the handler.
+                let target = self.next_frame;
+                let left = target.saturating_duration_since(Instant::now());
                 if left > Duration::from_millis(2) {
                     std::thread::sleep(left - Duration::from_millis(1));
                 }
                 while Instant::now() < target {
                     std::hint::spin_loop();
                 }
+                self.next_frame = (target + period).max(Instant::now());
+                return;
             }
-            self.next_frame = (target + period).max(Instant::now());
+            self.next_frame = (self.next_frame + period).max(Instant::now());
         }
     }
 
-    fn frame(&mut self, el: &ActiveEventLoop) {
+    fn frame(&mut self) {
         if let Some(limit) = self.args.exit_after
             && self.start.elapsed().as_secs_f64() >= limit
         {
             self.done = true;
-            self.end = PlayEnd::ExitAfter;
-            el.exit();
+            self.finish(PlayEnd::ExitAfter);
             return;
         }
-        self.pace();
-        self.scripted_keys(el);
+        self.schedule_next_frame();
+        self.scripted_keys();
+        // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
+        self.drain_input();
         let now = Instant::now();
         let dt = now - self.last_frame;
         self.last_frame = now;
@@ -787,7 +890,7 @@ impl App {
                 self.play_sounds();
             }
         } else {
-            self.judge.frame(t, &self.input);
+            self.feeder.frame(self.judge.as_mut(), &self.input, t);
         }
         self.play_sounds();
         // `--fail`: the play stops where lazer's health runs out.
@@ -887,11 +990,11 @@ impl App {
         }
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
-            el.exit();
+            self.finish(PlayEnd::Closed);
         }
     }
 
-    fn report(&self) {
+    pub(crate) fn report(&self) {
         let s = &self.stats;
         let n = s.frames.saturating_sub(1).max(1) as f64;
         println!("--- run summary ---");
@@ -923,6 +1026,16 @@ impl App {
                 st.loops_refused
             );
         }
+        match &self.raw {
+            Some(r) => println!(
+                "input: raw input thread; {} button events judged at their own stamps, stamp to judge: average {:.3} ms, worst {:.3} ms; {} events dropped",
+                s.raw_buttons,
+                s.raw_delay_sum_ms / s.raw_buttons.max(1) as f64,
+                s.raw_delay_max_ms,
+                r.dropped()
+            ),
+            None => println!("input: stamped by winit when the window handled it (no raw input)"),
+        }
         print_audio_output(&self.audio, "audio output");
         let a = self.audio.stats();
         println!(
@@ -948,56 +1061,64 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes().with_title("osu-rs").with_inner_size(PhysicalSize::new(1280, 960));
-        let window = match el.create_window(attrs) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                eprintln!("cannot create window: {e}");
-                el.exit();
-                return;
-            }
-        };
-        let cfg = RenderConfig { present: PresentPreference::LowestLatency, background: BLACK, ..Default::default() };
-        let r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("cannot start renderer: {e}");
-                el.exit();
-                return;
-            }
-        };
-        println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
-        let mut r = r;
-        self.assets = Assets::load(&mut r);
-        let ui = UiAssets::load(&mut r);
+impl App {
+    /// The play is over for this reason; whoever owns the window takes it from here.
+    fn finish(&mut self, end: PlayEnd) {
+        self.end = end;
+        self.over = true;
+    }
+
+    /// How the play ended, once it has.
+    pub(crate) fn over(&self) -> Option<PlayEnd> {
+        self.over.then_some(self.end)
+    }
+
+    /// The error that stopped the play at its start, if there was one.
+    pub(crate) fn take_failure(&mut self) -> Option<String> {
+        self.failed.take()
+    }
+
+    /// Takes over the window and its renderer and starts the play. The pictures in `kit` are used if they are there
+    /// and uploaded (into `kit`) if not. Fails when the skin cannot be drawn.
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut r: Renderer, kit: &mut Kit) -> Result<(), String> {
+        self.assets = kit.assets.take().unwrap_or_else(|| Assets::load(&mut r));
+        self.ui = Some(kit.ui.take().unwrap_or_else(|| UiAssets::load(&mut r)));
         if let Some(bytes) = self.background_bytes.take()
             && let Some(px) = crate::menu_images::prepare(&bytes, 1280, 720)
         {
-            self.background = r.add_image(&px, 1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
+            let slot = match kit.play_bg {
+                Some(s) => Some(s),
+                None => r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] }),
+            };
+            kit.play_bg = slot;
+            self.background = slot.filter(|s| r.update_image(s.id, &px, 1280, 720));
         }
-        self.ui = Some(ui);
-        match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
-            Ok(crate::legacy::Selection::Legacy(l)) => {
-                println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
-                self.pf.recolour(&l);
-                self.legacy = Some(*l);
+        if kit.skin.is_none() {
+            match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
+                Ok(crate::legacy::Selection::Legacy(l)) => {
+                    println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+                    kit.skin = Some(Some(*l));
+                }
+                Ok(crate::legacy::Selection::Argon) => {
+                    println!("skin: Argon");
+                    kit.skin = Some(None);
+                }
+                Err(e) => {
+                    eprintln!("osu-app: {e}");
+                    return Err(e);
+                }
             }
-            Ok(crate::legacy::Selection::Argon) => println!("skin: Argon"),
-            Err(e) => {
-                eprintln!("osu-app: {e}");
-                self.failed = Some(e);
-                el.exit();
-                return;
-            }
+        }
+        self.legacy = kit.skin.as_mut().and_then(Option::take);
+        if let Some(l) = &self.legacy {
+            self.pf.recolour(l);
         }
         if self.play {
             // The system cursor is replaced by the game's own.
             window.set_cursor_visible(false);
+        }
+        if let (Some(raw), Some(id)) = (self.raw.as_ref(), rawinput::window_id(&window)) {
+            raw.set_window(id);
         }
         self.renderer = Some(r);
         self.window = Some(window);
@@ -1006,11 +1127,25 @@ impl ApplicationHandler for App {
         self.start = now;
         self.last_frame = now;
         self.next_frame = now;
+        Ok(())
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    /// Gives the window and renderer back (the play has ended) and puts what was uploaded into `kit`.
+    pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
+        kit.assets = Some(std::mem::take(&mut self.assets));
+        kit.ui = self.ui.take();
+        kit.skin = Some(self.legacy.take());
+        let (w, r) = (self.window.take()?, self.renderer.take()?);
+        w.set_cursor_visible(true);
+        Some((w, r))
+    }
+
+    pub(crate) fn window_event(&mut self, event: WindowEvent) {
+        // Anything the input thread stamped before this event is judged first, so a seek, pause or focus change
+        // below never gets in front of a press that came earlier.
+        self.drain_input();
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => self.finish(PlayEnd::Closed),
             WindowEvent::Resized(s) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(s.width, s.height);
@@ -1021,13 +1156,13 @@ impl ApplicationHandler for App {
                 if self.screen != Screen::Play {
                     return;
                 }
-                if let Some(r) = self.renderer.as_ref()
+                if self.raw.is_none()
+                    && let Some(r) = self.renderer.as_ref()
                     && self.play
                     && self.replay.is_none()
                 {
-                    self.input.cursor = r.screen_to_playfield([position.x as f32, position.y as f32]);
-                    self.input.mouse_seen = true;
-                    self.input_event();
+                    let cursor = r.screen_to_playfield([position.x as f32, position.y as f32]);
+                    self.winit_event(InputKind::Move { cursor });
                 }
             }
             WindowEvent::Focused(false) => {
@@ -1041,34 +1176,50 @@ impl ApplicationHandler for App {
                     self.notify("paused: the window lost the focus");
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.screen != Screen::Play => self.menu_click(el),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.screen != Screen::Play => self.menu_click(),
             WindowEvent::MouseInput { .. } if self.screen != Screen::Play => {}
-            WindowEvent::MouseInput { .. } if !self.mouse_buttons => {}
+            WindowEvent::MouseInput { .. } if !self.mouse_buttons || self.raw.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
-                let down = state == ElementState::Pressed;
-                let slot = match button {
-                    MouseButton::Left => &mut self.input.mouse_left,
-                    MouseButton::Right => &mut self.input.mouse_right,
+                let button = match button {
+                    MouseButton::Left => Button::MouseLeft,
+                    MouseButton::Right => Button::MouseRight,
                     _ => return,
                 };
-                if *slot != down {
-                    *slot = down;
-                    self.input_event();
-                }
+                self.winit_event(InputKind::Button { button, down: state == ElementState::Pressed });
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    self.key(el, code, event.state == ElementState::Pressed, event.repeat);
+                    self.key(code, event.state == ElementState::Pressed, event.repeat);
                 }
             }
-            WindowEvent::RedrawRequested => self.frame(el),
+            WindowEvent::RedrawRequested => self.frame(),
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(w) = &self.window {
-            w.request_redraw();
+    /// The input thread has something: it is judged now, not at the next frame.
+    pub(crate) fn user_event(&mut self) {
+        self.drain_input();
+    }
+
+    /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate cap it
+    /// waits in the event loop (`WaitUntil`, which any event cuts short) until just before the frame is due, spins the
+    /// last 1.5 ms (taking in input the whole time) and then asks for the redraw.
+    pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.drain_input();
+        let Some(w) = self.window.clone() else { return };
+        if self.args.fps_cap.is_some_and(|c| c > 0.0) && !self.args.blocking_pace {
+            let now = Instant::now();
+            if self.next_frame > now + SPIN {
+                el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - SPIN));
+                return;
+            }
+            while Instant::now() < self.next_frame {
+                self.drain_input();
+                std::hint::spin_loop();
+            }
         }
+        el.set_control_flow(ControlFlow::Poll);
+        w.request_redraw();
     }
 }

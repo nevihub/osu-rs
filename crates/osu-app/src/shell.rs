@@ -1,17 +1,13 @@
 //! The screens of the game and how they follow each other: the song menu, then a play, then the menu again.
 //!
-//! This module is the state machine and has no window. `menu_screen` shows the menu in a window and `app::run_on`
-//! plays a map; `run` below chains them.
+//! This module is the state machine and has no window. `game` keeps one window for the menu and the plays.
 
-use crate::app::{self, PlayEnd};
+use crate::app::PlayEnd;
 use crate::args::Args;
 use crate::loader;
-use crate::menu_screen::{self, MenuExit};
 use osu_core::Mods;
 use osu_library::{DifficultyRef, Library};
 use osu_menu::{Action, Event, Menu, PlayOptions, PlayRequest};
-use std::rc::Rc;
-use winit::event_loop::EventLoop;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -106,32 +102,9 @@ impl<'a> Shell<'a> {
     }
 }
 
-/// Runs the menu and the plays it starts until the player quits.
+/// Runs the menu and the plays it starts, in one window, until the player quits.
 pub fn run(args: Args) -> Result<(), String> {
-    let lib = Rc::new(loader::open_library(&args)?);
-    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
+    let lib = std::sync::Arc::new(loader::open_library(&args)?);
     let mut shell = Shell::new(&lib, args.mods);
-    let mut script = args.menu_script.clone();
-    loop {
-        match menu_screen::run(&mut el, &lib, &mut shell, &args, script.take())? {
-            MenuExit::Quit => return Ok(()),
-            MenuExit::Play(launch) => {
-                let mut a = args.clone();
-                a.mods = launch.mods;
-                a.rate = Some(launch.rate);
-                let loaded = match loader::load_difficulty(Rc::clone(&lib), launch.difficulty, &a, true) {
-                    Ok(l) => l,
-                    Err(e) => {
-                        eprintln!("osu-app: {e}");
-                        shell.screen = Screen::Menu;
-                        continue;
-                    }
-                };
-                let end = app::run_on(&mut el, a, loaded, true)?;
-                if !shell.play_ended(end) {
-                    return Ok(());
-                }
-            }
-        }
-    }
+    crate::game::run_menu(&lib, &mut shell, &args)
 }

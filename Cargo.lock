@@ -1524,8 +1524,10 @@ dependencies = [
  "osu-render",
  "osu-skin",
  "pollster",
+ "rtrb",
  "serde_json",
  "tempfile",
+ "windows",
  "winit",
 ]
 

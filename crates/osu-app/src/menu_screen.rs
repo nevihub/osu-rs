@@ -1,23 +1,21 @@
 //! The menu in a window: turns window events into menu events, draws the menu, plays the music preview.
 
+use crate::app::Kit;
 use crate::args::Args;
 use crate::menu_images::{self, MenuImages};
-use crate::ui_assets::UiAssets;
 use crate::shell::{Launch, Next, Shell};
 use crate::sounds::AudioSettings;
-use osu_audio::{AudioConfig, AudioEngine, SpeedMode};
+use osu_audio::{AudioConfig, AudioEngine, DecodedMusic, SpeedMode};
 use osu_library::{DifficultyRef, Library};
 use osu_menu::{Event, Key};
-use osu_render::{PresentPreference, RenderConfig, Renderer, Scene};
+use osu_render::{Renderer, Scene};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
-use winit::window::{Window, WindowId};
+use winit::window::Window;
 
 /// How the menu screen ended.
 #[derive(Debug)]
@@ -28,8 +26,11 @@ pub enum MenuExit {
 
 /// A step of `--menu-script` is taken this often.
 const SCRIPT_STEP: Duration = Duration::from_millis(400);
-/// The preview starts when the selection has rested this long.
-const PREVIEW_DELAY: Duration = Duration::from_millis(350);
+/// The preview starts when the selection has rested this long. // shortcut: stable's own rest time was not measured; 150 ms
+/// is a guess that keeps fast scrolling quiet, change it with `--preview-delay` once measured.
+pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
+/// How much of the song is decoded for the preview, from the preview point. It plays on a loop.
+pub const PREVIEW_MS: f64 = 30_000.0;
 
 /// The key a script word stands for, or `None` for text to type.
 pub fn script_key(word: &str) -> Option<Key> {
@@ -87,62 +88,223 @@ pub fn map_key(code: KeyCode) -> Option<Key> {
     })
 }
 
-/// The music preview of the selected set. `engine` is `None` when muted or when no sound device opens.
+/// A decode for the worker thread.
+struct Job {
+    id: u64,
+    lib: Arc<Library>,
+    d: DifficultyRef,
+    max_ms: f64,
+}
+
+struct Done {
+    id: u64,
+    music: Result<DecodedMusic, String>,
+    read_ms: f64,
+    decode_ms: f64,
+}
+
+/// Reads the song and the preview point of difficulty `d` and decodes the preview stretch. Runs on the worker.
+fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(DecodedMusic, f64), String> {
+    let started = Instant::now();
+    let (_, diff) = job.lib.difficulty(job.d).ok_or("bad library id")?;
+    let bytes = job.lib.read_file(job.d.set, &diff.audio_file).map_err(|e| e.to_string())?;
+    // lazer: the preview starts at `PreviewTime` of the map, or 40 % into the song when it has none.
+    let preview = job.lib.read_osu(job.d).ok().and_then(|b| preview_time(&b));
+    let start_ms = preview.unwrap_or(if diff.length_ms > 0.0 { diff.length_ms * 0.4 } else { 0.0 });
+    let read_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let music = AudioEngine::decode_music_segment(bytes, true, start_ms, job.max_ms, cancel).map_err(|e| e.to_string())?;
+    Ok((music, read_ms))
+}
+
+/// What was asked for last, to say how long it took.
+struct Asked {
+    id: u64,
+    set: usize,
+    changed_at: Instant,
+    rest_ms: f64,
+}
+
+/// The music preview of the selected set. `engine` is `None` when no sound device opens (a muted run still opens
+/// one, at volume 0, so the sound path can be measured).
+///
+/// The file is read on the window thread (a few ms), then a worker thread seeks into it and decodes
+/// [`PREVIEW_MS`] from the preview point; a newer selection cancels an older decode. The window thread installs the
+/// result and starts it.
 struct Preview {
     engine: Option<AudioEngine>,
     settings: AudioSettings,
     want: Option<(DifficultyRef, Instant)>,
     playing_set: Option<usize>,
+    jobs: Option<Sender<Job>>,
+    done: Receiver<Done>,
+    latest: Arc<AtomicU64>,
+    next_id: u64,
+    asked: Option<Asked>,
+    /// The segment's length in ms while it plays (for the loop).
+    segment_ms: f64,
+    delay: Duration,
+    lib: Arc<Library>,
+}
+
+fn open_engine(settings: &AudioSettings, args: &Args) -> Option<AudioEngine> {
+    match AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() }) {
+        Ok(e) => {
+            e.set_volumes(settings.master, settings.music, 1.0);
+            Some(e)
+        }
+        Err(e) => {
+            eprintln!("music preview off: {e}");
+            None
+        }
+    }
 }
 
 impl Preview {
-    fn new(args: &Args) -> Self {
-        let settings = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
-        let engine = if args.mute {
-            None
-        } else {
-            match AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() }) {
-                Ok(e) => {
-                    e.set_volumes(settings.master, settings.music, 1.0);
-                    Some(e)
+    fn new(lib: Arc<Library>, args: &Args) -> Self {
+        let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
+        let settings = if args.mute { s.muted() } else { s };
+        let engine = open_engine(&settings, args);
+        let (jtx, jrx) = channel::<Job>();
+        let (dtx, drx) = channel::<Done>();
+        let latest = Arc::new(AtomicU64::new(0));
+        let worker_latest = Arc::clone(&latest);
+        std::thread::Builder::new()
+            .name("osu-rs preview decode".into())
+            .spawn(move || {
+                while let Ok(mut job) = jrx.recv() {
+                    // Only the newest request is worth decoding.
+                    while let Ok(newer) = jrx.try_recv() {
+                        job = newer;
+                    }
+                    if worker_latest.load(Ordering::Acquire) != job.id {
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let cancel = || worker_latest.load(Ordering::Acquire) != job.id;
+                    let result = prepare_preview(&job, &cancel);
+                    if cancel() {
+                        continue;
+                    }
+                    let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let (music, read_ms) = match result {
+                        Ok((m, r)) => (Ok(m), r),
+                        Err(e) => (Err(e), 0.0),
+                    };
+                    if dtx.send(Done { id: job.id, music, read_ms, decode_ms: total_ms - read_ms }).is_err() {
+                        return;
+                    }
                 }
-                Err(e) => {
-                    eprintln!("music preview off: {e}");
-                    None
-                }
-            }
-        };
-        Preview { engine, settings, want: None, playing_set: None }
+            })
+            .ok();
+        Preview {
+            engine,
+            settings,
+            want: None,
+            playing_set: None,
+            jobs: Some(jtx),
+            done: drx,
+            latest,
+            next_id: 0,
+            asked: None,
+            segment_ms: 0.0,
+            delay: args.preview_delay.unwrap_or(PREVIEW_DELAY),
+            lib,
+        }
+    }
+
+    /// The menu is left (a play starts): the sound device is given up and any decode in flight is dropped.
+    fn suspend(&mut self) {
+        self.engine = None;
+        self.want = None;
+        self.playing_set = None;
+        self.asked = None;
+        self.next_id += 1;
+        self.latest.store(self.next_id, Ordering::Release);
+    }
+
+    /// The menu is back: the device is opened again.
+    fn resume(&mut self, args: &Args) {
+        if self.engine.is_none() {
+            self.engine = open_engine(&self.settings, args);
+        }
     }
 
     fn selected(&mut self, d: DifficultyRef, set_changed: bool) {
         if self.engine.is_some() && (set_changed || self.playing_set != Some(d.set.0)) {
             self.want = Some((d, Instant::now()));
+            // Whatever is being decoded for an earlier selection is stale.
+            self.next_id += 1;
+            self.latest.store(self.next_id, Ordering::Release);
+            self.asked = None;
         }
     }
 
-    /// Starts the wanted preview once the selection has rested.
-    // shortcut: the file is read and decoded on the window thread after the selection rests 350 ms, so a frame
-    // can take long once per set; load it on a worker thread if that stutters.
-    fn tick(&mut self, lib: &Library) {
+    /// Once per frame: hands the wanted preview to the worker when the selection has rested, installs a finished
+    /// one, and keeps the playing segment looping.
+    fn tick(&mut self) {
+        self.start_wanted();
+        self.install_finished();
+        if let Some(e) = self.engine.as_ref()
+            && self.segment_ms > 0.0
+            && e.clock().now_ms() >= self.segment_ms - 50.0
+        {
+            e.seek(0.0);
+        }
+    }
+
+    fn start_wanted(&mut self) {
         let Some((d, at)) = self.want else { return };
-        if at.elapsed() < PREVIEW_DELAY {
+        if at.elapsed() < self.delay || self.engine.is_none() {
             return;
         }
         self.want = None;
-        let Some(engine) = self.engine.as_ref() else { return };
-        let Some((_, diff)) = lib.difficulty(d) else { return };
-        let Ok(bytes) = lib.read_file(d.set, &diff.audio_file) else { return };
-        if engine.load_music(bytes).is_err() {
-            return;
+        // `selected` already made a new id the latest; the job carries it.
+        let id = self.next_id;
+        self.asked = Some(Asked { id, set: d.set.0, changed_at: at, rest_ms: at.elapsed().as_secs_f64() * 1000.0 });
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: PREVIEW_MS });
         }
-        // lazer: the preview starts at `PreviewTime` of the map, or 40 % into the song when it has none.
-        let preview = lib.read_osu(d).ok().and_then(|b| preview_time(&b));
-        let start = preview.unwrap_or(if diff.length_ms > 0.0 { diff.length_ms * 0.4 } else { 0.0 });
-        engine.set_volumes(self.settings.master, self.settings.music, 1.0);
-        engine.seek(start);
-        engine.play();
-        self.playing_set = Some(d.set.0);
+    }
+
+    fn install_finished(&mut self) {
+        while let Ok(done) = self.done.try_recv() {
+            let Some(asked) = self.asked.as_ref().filter(|a| a.id == done.id) else { continue };
+            let Some(engine) = self.engine.as_ref() else { continue };
+            let installed = Instant::now();
+            let music = match done.music {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("music preview: {e}");
+                    continue;
+                }
+            };
+            let (from_ms, len_ms) = (music.starts_at_ms(), music.duration_ms());
+            if engine.install_music(music).is_err() {
+                continue;
+            }
+            engine.set_volumes(self.settings.master, self.settings.music, 1.0);
+            engine.seek(0.0);
+            engine.play();
+            self.playing_set = Some(asked.set);
+            self.segment_ms = len_ms;
+            println!(
+                "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode {:.1} of {:.1} s of music from {:.1} s, install {:.1} ms)",
+                asked.changed_at.elapsed().as_secs_f64() * 1000.0,
+                asked.rest_ms,
+                done.read_ms,
+                done.decode_ms,
+                len_ms / 1000.0,
+                from_ms / 1000.0,
+                installed.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        // Closing the job channel ends the worker.
+        self.jobs.take();
     }
 }
 
@@ -153,17 +315,17 @@ pub fn preview_time(osu: &[u8]) -> Option<f64> {
     v.trim().parse::<f64>().ok().filter(|t| *t >= 0.0)
 }
 
-struct MenuApp<'r, 's, 'a> {
+pub(crate) struct MenuApp<'r, 's, 'a> {
     lib: &'r Library,
-    shell: &'s mut Shell<'a>,
+    pub(crate) shell: &'s mut Shell<'a>,
     args: &'r Args,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Scene,
     last: Instant,
     start: Instant,
-    exit: Option<MenuExit>,
-    failed: Option<String>,
+    /// Set when the menu is done: a play was chosen or the player quit. The window's owner takes it.
+    pub(crate) exit: Option<MenuExit>,
     script: Vec<String>,
     script_next: Instant,
     script_at: usize,
@@ -172,30 +334,79 @@ struct MenuApp<'r, 's, 'a> {
     images: MenuImages,
 }
 
-impl MenuApp<'_, '_, '_> {
-    fn dispatch(&mut self, el: &ActiveEventLoop, ev: Event) {
-        let next = self.shell.handle(ev);
-        self.after(el, next);
+impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
+    pub(crate) fn new(lib: &'r Arc<Library>, shell: &'s mut Shell<'a>, args: &'r Args, script: Option<Vec<String>>) -> Self {
+        let now = Instant::now();
+        MenuApp {
+            lib,
+            shell,
+            args,
+            window: None,
+            renderer: None,
+            scene: Scene::new(),
+            last: now,
+            start: now,
+            exit: None,
+            script: script.unwrap_or_default(),
+            script_next: now,
+            script_at: 0,
+            preview: Preview::new(Arc::clone(lib), args),
+            cursor: [0.0, 0.0],
+            images: MenuImages::new(),
+        }
     }
 
-    fn after(&mut self, el: &ActiveEventLoop, next: Next) {
+    /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
+    /// time (`kit.ui` is made by the owner of the window) and stay there while a play uses the window.
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut r: Renderer, kit: &Kit) {
+        if !self.images.slots_reserved {
+            self.shell.menu.clear_ui();
+            if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
+                self.shell.menu.set_ui(u);
+            }
+            menu_images::reserve_slots(&mut r, &mut self.shell.menu);
+            self.images.slots_reserved = true;
+        }
+        window.set_cursor_visible(true);
+        let (w, h) = r.size();
+        self.renderer = Some(r);
+        self.window = Some(window);
+        self.exit = None;
+        // The window may have been resized during a play.
+        self.dispatch(Event::Resized { width: w, height: h });
+        let now = Instant::now();
+        self.last = now;
+        self.start = now;
+        self.script_next = now + SCRIPT_STEP;
+        self.preview.resume(self.args);
+        if let Some(d) = self.shell.menu.selection() {
+            self.preview.selected(d, true);
+        }
+    }
+
+    /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
+    pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, Renderer)> {
+        self.preview.suspend();
+        Some((self.window.take()?, self.renderer.take()?))
+    }
+
+    fn dispatch(&mut self, ev: Event) {
+        let next = self.shell.handle(ev);
+        self.after(next);
+    }
+
+    fn after(&mut self, next: Next) {
         for c in std::mem::take(&mut self.shell.changes) {
             self.preview.selected(c.difficulty, c.set_changed);
         }
         match next {
             Next::Nothing => {}
-            Next::Play(l) => {
-                self.exit = Some(MenuExit::Play(l));
-                el.exit();
-            }
-            Next::Quit => {
-                self.exit = Some(MenuExit::Quit);
-                el.exit();
-            }
+            Next::Play(l) => self.exit = Some(MenuExit::Play(l)),
+            Next::Quit => self.exit = Some(MenuExit::Quit),
         }
     }
 
-    fn script_step(&mut self, el: &ActiveEventLoop) {
+    fn script_step(&mut self) {
         if self.script_at >= self.script.len() || Instant::now() < self.script_next {
             return;
         }
@@ -206,10 +417,10 @@ impl MenuApp<'_, '_, '_> {
             Some(k) => Event::Key(k),
             None => Event::Text(word),
         };
-        self.dispatch(el, ev);
+        self.dispatch(ev);
     }
 
-    fn frame(&mut self, el: &ActiveEventLoop) {
+    fn frame(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
         self.last = now;
@@ -219,16 +430,15 @@ impl MenuApp<'_, '_, '_> {
             && self.start.elapsed().as_secs_f64() >= limit
         {
             self.exit = Some(MenuExit::Quit);
-            el.exit();
             return;
         }
-        self.script_step(el);
+        self.script_step();
         if self.exit.is_some() {
             return;
         }
         let next = self.shell.update(dt);
-        self.after(el, next);
-        self.preview.tick(self.lib);
+        self.after(next);
+        self.preview.tick();
         let Some(r) = self.renderer.as_mut() else { return };
         let (w, h) = r.size();
         self.scene.clear();
@@ -236,128 +446,51 @@ impl MenuApp<'_, '_, '_> {
         self.images.pump(&mut self.shell.menu, self.lib, r);
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
-            el.exit();
-        }
-    }
-}
-
-impl ApplicationHandler for MenuApp<'_, '_, '_> {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes().with_title("osu-rs").with_inner_size(PhysicalSize::new(1280, 720));
-        let window = match el.create_window(attrs) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                self.failed = Some(format!("cannot create window: {e}"));
-                el.exit();
-                return;
-            }
-        };
-        let cfg = RenderConfig { present: PresentPreference::LowestLatency, background: [0.055, 0.055, 0.075, 1.0], ..Default::default() };
-        match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
-            Ok(mut r) => {
-                println!("menu: adapter {}, present mode {:?}", r.adapter_name(), r.present_mode());
-                // Fonts and pictures belong to this renderer: give the menu new ones.
-                self.shell.menu.clear_ui();
-                let ui = UiAssets::load(&mut r);
-                if let Some(u) = ui.menu_ui() {
-                    self.shell.menu.set_ui(u);
-                }
-                menu_images::reserve_slots(&mut r, &mut self.shell.menu);
-                self.renderer = Some(r);
-            }
-            Err(e) => {
-                self.failed = Some(format!("cannot start renderer: {e}"));
-                el.exit();
-                return;
-            }
-        }
-        self.window = Some(window);
-        let now = Instant::now();
-        self.last = now;
-        self.start = now;
-        self.script_next = now + SCRIPT_STEP;
-        if let Some(d) = self.shell.menu.selection() {
-            self.preview.selected(d, true);
+            self.exit = Some(MenuExit::Quit);
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    pub(crate) fn window_event(&mut self, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => {
-                self.exit = Some(MenuExit::Quit);
-                el.exit();
-            }
+            WindowEvent::CloseRequested => self.exit = Some(MenuExit::Quit),
             WindowEvent::Resized(s) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(s.width, s.height);
                 }
-                self.dispatch(el, Event::Resized { width: s.width, height: s.height });
+                self.dispatch(Event::Resized { width: s.width, height: s.height });
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x as f32, position.y as f32];
-                self.dispatch(el, Event::MouseMove { x: self.cursor[0], y: self.cursor[1] });
+                self.dispatch(Event::MouseMove { x: self.cursor[0], y: self.cursor[1] });
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                self.dispatch(el, Event::Click { x: self.cursor[0], y: self.cursor[1] });
+                self.dispatch(Event::Click { x: self.cursor[0], y: self.cursor[1] });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let n = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                self.dispatch(el, Event::Wheel(n));
+                self.dispatch(Event::Wheel(n));
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // Keys the menu navigates with go as keys; anything typed goes to the search box.
                 if let PhysicalKey::Code(code) = event.physical_key
                     && let Some(k) = map_key(code)
                 {
-                    self.dispatch(el, Event::Key(k));
+                    self.dispatch(Event::Key(k));
                 } else if let Some(t) = event.text.as_ref() {
-                    self.dispatch(el, Event::Text(t.to_string()));
+                    self.dispatch(Event::Text(t.to_string()));
                 }
             }
-            WindowEvent::RedrawRequested => self.frame(el),
+            WindowEvent::RedrawRequested => self.frame(),
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+    pub(crate) fn about_to_wait(&mut self) {
         if let Some(w) = &self.window {
             w.request_redraw();
         }
     }
-}
-
-/// Shows the menu until the player plays a map or quits. `script` is the test-only `--menu-script`.
-pub fn run(el: &mut EventLoop<()>, lib: &Library, shell: &mut Shell, args: &Args, script: Option<Vec<String>>) -> Result<MenuExit, String> {
-    el.set_control_flow(ControlFlow::Poll);
-    let now = Instant::now();
-    let mut app = MenuApp {
-        lib,
-        shell,
-        args,
-        window: None,
-        renderer: None,
-        scene: Scene::new(),
-        last: now,
-        start: now,
-        exit: None,
-        failed: None,
-        script: script.unwrap_or_default(),
-        script_next: now,
-        script_at: 0,
-        preview: Preview::new(args),
-        cursor: [0.0, 0.0],
-        images: MenuImages::new(),
-    };
-    el.run_app_on_demand(&mut app).map_err(|e| e.to_string())?;
-    if let Some(e) = app.failed.take() {
-        return Err(e);
-    }
-    // The preview's engine closes here, before a play opens its own.
-    Ok(app.exit.take().unwrap_or(MenuExit::Quit))
 }

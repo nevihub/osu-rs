@@ -22,6 +22,8 @@ pub struct MenuImages {
     done: Receiver<Done>,
     /// Requests sent and not answered yet.
     pub pending: usize,
+    /// The thumbnail and background slots are reserved on the renderer (once per renderer).
+    pub slots_reserved: bool,
 }
 
 /// The thumbnail and background slots of the menu, reserved on `r`.
@@ -65,7 +67,7 @@ impl MenuImages {
                 }
             });
         }
-        MenuImages { jobs: Some(jtx), done: drx, pending: 0 }
+        MenuImages { jobs: Some(jtx), done: drx, pending: 0, slots_reserved: false }
     }
 
     /// Sends the menu's new requests to the workers and uploads what they finished. Call once per frame.

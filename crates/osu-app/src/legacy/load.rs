@@ -116,13 +116,15 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
         return Ok(None);
     }
-    let path = SkinIndex::default_path();
-    if !path.exists() {
-        return match choice {
-            Some(c) => Err(format!("--skin {c:?}: there is no skin index at {} (it comes from the lazer database tool)", path.display())),
-            None => Ok(None),
-        };
-    }
+    let path = match crate::paths::skin_index() {
+        Ok(p) => p,
+        Err(e) => {
+            return match choice {
+                Some(c) => Err(format!("--skin {c:?}: {e} (the index comes from the lazer database tool)")),
+                None => Ok(None),
+            };
+        }
+    };
     let index = SkinIndex::load(&path).map_err(err)?;
     let entry = match choice {
         Some(c) => {

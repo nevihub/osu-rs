@@ -8,7 +8,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
-               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons]
+               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
                [--sound-report --replay <frames.json>] [--menu-script a,b,c]
 without search words the song menu opens
@@ -65,6 +65,14 @@ pub struct Args {
     pub fail: bool,
     /// `--no-mouse-buttons`: only Z and X hit.
     pub no_mouse_buttons: bool,
+    /// `--no-raw-input`: stamp Z, X, mouse buttons and the cursor when the window handles them (winit), not when
+    /// Windows reports them (the raw input thread). For comparing the two.
+    pub no_raw_input: bool,
+    /// `--blocking-pace`: test-only. The frame-rate cap sleeps and spins inside the redraw handler, as the app did
+    /// before; for measuring what the event loop wait gained.
+    pub blocking_pace: bool,
+    /// `--preview-delay MS`: how long the menu's selection rests before the music preview starts.
+    pub preview_delay: Option<std::time::Duration>,
     /// Pictures: play the section loop through this many attempts before the picture (needs `--loop` and `--replay`).
     pub loop_cycles: u32,
     /// `--menu-script a,b,c`: test-only. Steps the menu takes by itself, one every 0.4 s: key names (`enter`, `esc`,
@@ -134,6 +142,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         loop_points: None,
         fail: false,
         no_mouse_buttons: false,
+        no_raw_input: false,
+        preview_delay: None,
+        blocking_pace: false,
         loop_cycles: 0,
         menu_script: None,
         play_keys: Vec::new(),
@@ -203,6 +214,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             }
             "--fail" => a.fail = true,
             "--no-mouse-buttons" => a.no_mouse_buttons = true,
+            "--no-raw-input" => a.no_raw_input = true,
+            "--blocking-pace" => a.blocking_pace = true,
+            "--preview-delay" => a.preview_delay = Some(std::time::Duration::from_secs_f64(number(&mut it, "--preview-delay")?.max(0.0) / 1000.0)),
             "--menu-script" => {
                 let v = value(&mut it, "--menu-script")?;
                 a.menu_script = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());

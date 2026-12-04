@@ -23,10 +23,6 @@ pub struct Loaded {
 /// See [`Loaded::set_files`].
 pub type SetFiles = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
 
-fn default_index() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json")
-}
-
 fn songs_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(|a| PathBuf::from(a).join("osu-rs").join("songs"))
@@ -34,7 +30,10 @@ fn songs_dir() -> PathBuf {
 }
 
 pub fn open_library(args: &Args) -> Result<Library, String> {
-    let index = args.index.clone().unwrap_or_else(default_index);
+    let index = match &args.index {
+        Some(p) => p.clone(),
+        None => crate::paths::library_index()?,
+    };
     Library::open(Some(&index), &songs_dir()).map_err(|e| format!("cannot open library ({}): {e}", index.display()))
 }
 
@@ -84,7 +83,7 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
 }
 
 /// Loads one difficulty of an open library with the mods in `args`.
-pub fn load_difficulty(lib: Rc<Library>, r: DifficultyRef, args: &Args, with_audio: bool) -> Result<Loaded, String> {
+pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r: DifficultyRef, args: &Args, with_audio: bool) -> Result<Loaded, String> {
     let set_id = r.set;
     let bytes = lib.read_osu(r).map_err(|e| e.to_string())?;
     let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
