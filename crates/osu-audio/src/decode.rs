@@ -484,7 +484,12 @@ pub(crate) fn decode_sample_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decod
     if bytes.is_empty() || wav_without_audio(&bytes) {
         return Ok(silent_audio(44_100));
     }
-    decode_audio_bytes(bytes, gapless)
+    // symphonia turns down some WAVs that BASS plays (GSM, MS ADPCM, odd fmt chunk, cut-off data): decode those by hand.
+    match decode_audio_bytes(bytes.clone(), gapless) {
+        Ok(d) => Ok(d),
+        Err(e) if crate::riff_fallback::is_riff_wave(&bytes) => crate::riff_fallback::decode_riff_wave(&bytes).or(Err(e)),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -670,5 +675,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Measurement helper: `OSU_WAV_LIST` is a text file of paths; prints which ones `decode_sample_bytes` rejects.
+    #[test]
+    #[ignore = "measurement helper, needs OSU_WAV_LIST"]
+    fn scan_wav_list() {
+        let list = std::env::var("OSU_WAV_LIST").expect("OSU_WAV_LIST");
+        let (mut ok, mut bad) = (0, 0);
+        for path in std::fs::read_to_string(list).unwrap().lines() {
+            match decode_sample_bytes(std::fs::read(path).unwrap(), false) {
+                Ok(d) => {
+                    ok += 1;
+                    if decode_audio_bytes(std::fs::read(path).unwrap(), false).is_err() {
+                        let peak = d.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                        let rms = (d.samples.iter().map(|s| s * s).sum::<f32>() / d.samples.len().max(1) as f32).sqrt();
+                        eprintln!("FALLBACK {}: {} frames @{} Hz, peak {peak:.3}, rms {rms:.3}", &path[path.len() - 8..], d.frames, d.sample_rate);
+                    }
+                }
+                Err(e) => {
+                    bad += 1;
+                    eprintln!("REJECT {path}: {e}");
+                }
+            }
+        }
+        eprintln!("SCAN ok={ok} rejected={bad}");
     }
 }

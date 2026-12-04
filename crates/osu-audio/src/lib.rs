@@ -11,6 +11,7 @@ mod clock;
 mod decode;
 mod mixer;
 mod resample;
+mod riff_fallback;
 mod stream;
 mod voices;
 #[cfg(target_os = "windows")]
