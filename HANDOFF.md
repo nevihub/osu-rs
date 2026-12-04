@@ -1,6 +1,6 @@
 # Handoff — current state only
 
-Updated 2026-12-04 (evening). Rules: `AGENTS.md`. Versions: `reference/upstream.lock`.
+Updated 2026-12-04 (night). Rules: `AGENTS.md`. Versions: `reference/upstream.lock`.
 
 ## Decisions (user)
 - Personal practice client, osu!standard only, like McOsu. Lazer is the truth for every rule and for timing.
@@ -26,13 +26,15 @@ Updated 2026-12-04 (evening). Rules: `AGENTS.md`. Versions: `reference/upstream.
 - Stats overlay (Ctrl+F11), options panel (Ctrl+O, `%APPDATA%\osu-rs\settings.json`, seeded read-only from lazer), Alt+Plus/Minus per-map offset (`%APPDATA%\osu-rs\beatmap-offsets.json`), fullscreen default with Alt+Enter.
 - Rust Anything trial: works on Windows, found nothing new on DifficultyRange and PathApproximator (~80k cases). Use only for new pure static functions.
 
+- Speed (busy-PC numbers): first menu frame ~0.63 s; menu pick to first gameplay frame 66-103 ms (streaming song load, one sound engine per session); options open ~5 ms; built with `target-cpu=native` (golden tests unchanged).
+- `osu-rs.exe` in the repo root: no console on double-click (attaches to a terminal's), own icon, error box on failure. Skin WAVs in GSM/MS ADPCM/odd headers decode (892 skin WAVs: 0 rejected).
+
 Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--windowed`.
 
 ## Running / next, in order
-1. Helpers running: app wiring (skin cursor/stars/mod pictures in menu, Auto from mods, results hit-error graph and stable tooltip, stable font on pause/results); render+audio stats (GPU time, live VSync, `rect` spill, freeing skin pictures, voice count); new-style spinner and particle judgements for every library skin; song list groups, collections, recently played, measured list motion.
-2. Options panel look is guessed: screenshot stable's options (needs stable open) and copy it.
-3. `-C target-cpu=native`, then measure ours and lazer once on a quiet PC (frame times, memory, start-up, input-to-screen).
-4. Small: stable's offset step size (5 ms is a `shortcut:`), borderless vs exclusive fullscreen delay.
+1. Helper running: options panel restyled to match stable (`.assets/stable-options/options-*.jpg`, taken with stable's F12 because stable runs exclusive fullscreen and screen capture sees black).
+2. On a quiet PC with the screen on: three-way recording (ours / stable / lazer on a copy of its data): start-up, map load, frame times, sound sync, look. PresentMon for Vulkan-only on Auto (start-up ~294 ms vs ~620 ms) and borderless vs exclusive.
+3. Small: stable's offset step size (5 ms is a `shortcut:`), results curve scale (needs a stable played screenshot), oracle `preview_time_ms` in library-index, compare GSM/ADPCM skin sounds to BASS.
 
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.
