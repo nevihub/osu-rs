@@ -98,6 +98,20 @@ impl TextAtlas {
             return *g;
         }
         let (m, coverage) = self.font.rasterize(ch, px as f32);
+        self.insert(queue, key, m, &coverage)
+    }
+
+    /// A glyph of a registered font by glyph index, rasterised at `ppem` pixels.
+    pub fn glyph_indexed(&mut self, queue: &wgpu::Queue, font: u16, fd: &crate::registry::FontData, gi: u16, ppem: u16) -> Glyph {
+        let key = (1u64 << 63) | ((font as u64) << 40) | ((gi as u64) << 16) | ppem as u64;
+        if let Some(g) = self.cache.get(&key) {
+            return *g;
+        }
+        let (m, coverage) = fd.font.rasterize_indexed(gi, ppem as f32);
+        self.insert(queue, key, m, &coverage)
+    }
+
+    fn insert(&mut self, queue: &wgpu::Queue, key: u64, m: fontdue::Metrics, coverage: &[u8]) -> Glyph {
         let (w, h) = (m.width as u32, m.height as u32);
         let mut g = Glyph {
             uv: [0.0; 4],
@@ -117,7 +131,7 @@ impl TextAtlas {
                 return g;
             }
             self.scratch.clear();
-            for c in &coverage {
+            for c in coverage {
                 self.scratch.extend_from_slice(&[255, 255, 255, *c]);
             }
             queue.write_texture(

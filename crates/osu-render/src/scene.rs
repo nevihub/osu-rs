@@ -88,6 +88,7 @@ pub(crate) struct ShapeCmd {
 pub(crate) enum Cmd {
     Shape(ShapeCmd),
     Slider { id: SliderId, pts: u32, pts_len: u32, radius: f32, border: Color, body: Color, alpha: f32, border_frac: f32, start: f32, end: f32, grad: Option<Gradient> },
+    Stable { font: u16, base_px: u16, scale: f32, pos: [f32; 2], color: Color, align: Align, text: u32, len: u32 },
     Text { window: bool, middle: bool, pos: [f32; 2], size: f32, color: Color, align: Align, text: u32, len: u32 },
 }
 
@@ -98,6 +99,8 @@ pub struct Scene {
     pub(crate) text: String,
     pub(crate) points: Vec<[f32; 2]>,
     pub(crate) slider_count: u32,
+    /// Registered pictures the frame uses (renderers upload the ones they lack before building).
+    pub(crate) lazy_used: Vec<u32>,
     window: bool,
 }
 
@@ -116,6 +119,7 @@ impl Scene {
         self.text.clear();
         self.points.clear();
         self.slider_count = 0;
+        self.lazy_used.clear();
         self.window = false;
     }
 
@@ -346,5 +350,35 @@ impl Scene {
         let text = self.text.len() as u32;
         self.text.push_str(s);
         self.cmds.push(Cmd::Text { window: self.window, middle: true, pos: center, size, color, align: Align::Center, text, len: s.len() as u32 });
+    }
+
+    /// A registered picture (see [`register_image`](crate::register_image)); as [`Scene::sprite`] otherwise. `src` is
+    /// in picture pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lazy_sprite(&mut self, img: crate::LazyImage, src: [f32; 4], center: [f32; 2], size: [f32; 2], angle: f32, color: Color, blend: Blend) {
+        let mut s = self.shape(Kind::Textured, center, [size[0] / 2.0, size[1] / 2.0], blend);
+        s.color = color;
+        s.color2 = src;
+        s.aux = [0.0, 2.0 + img.0 as f32, 0.0];
+        s.rot = [angle.cos(), angle.sin()];
+        if self.lazy_used.last() != Some(&img.0) {
+            self.lazy_used.push(img.0);
+        }
+        self.push(s);
+    }
+
+    /// A whole registered picture drawn `size` big, centred on `center`.
+    pub fn lazy_image(&mut self, img: crate::LazyImage, center: [f32; 2], size: [f32; 2], color: Color) {
+        self.lazy_sprite(img, [0.0, 0.0, 1.0e9, 1.0e9], center, size, 0.0, color, Blend::Alpha);
+    }
+
+    /// Text laid out like osu! stable's (window space): glyphs of `font` at `base_px` pixels with the font's hinted
+    /// advances, the pen on whole base pixels, then everything scaled by `scale` (window pixels per base pixel).
+    /// `pos` is the left, centre or right end (by `align`) at the baseline, in window pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stable_text(&mut self, font: crate::FontId, base_px: u16, scale: f32, pos: [f32; 2], color: Color, align: Align, s: &str) {
+        let text = self.text.len() as u32;
+        self.text.push_str(s);
+        self.cmds.push(Cmd::Stable { font: font.0, base_px, scale, pos, color, align, text, len: s.len() as u32 });
     }
 }

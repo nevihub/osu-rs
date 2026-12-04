@@ -5,7 +5,9 @@ use crate::layout::Layout;
 use crate::scene::{Align, Cmd, Color, Gradient, Kind, Scene, ShapeCmd, SliderId};
 use crate::slider::{MeshArena, SliderInst};
 use crate::text::TextAtlas;
-use crate::RenderError;
+use crate::registry::{font_data, FontData};
+use crate::{FontId, RenderError};
+use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 
 /// Anti-aliasing margin around every quad, in screen pixels.
@@ -84,6 +86,8 @@ pub(crate) struct FrameBuilder {
     run_page: u32,
     /// Slider meshes are dropped (least recently used first) only when the arena passes this many bytes.
     pub mesh_budget: usize,
+    /// Atlas sprite index of every registered picture the renderer has uploaded (`u32::MAX`: not yet).
+    pub lazy: Vec<u32>,
     /// Glyphs of the line being laid out (reused).
     line_glyphs: Vec<crate::text::Glyph>,
 }
@@ -108,6 +112,7 @@ impl FrameBuilder {
             run_start: 0,
             run_page: 0,
             mesh_budget: 64 << 20,
+            lazy: Vec::new(),
             line_glyphs: Vec::new(),
         }
     }
@@ -264,6 +269,11 @@ impl FrameBuilder {
         match cmd {
             Cmd::Slider { .. } => unreachable!("sliders are handled by build"),
             Cmd::Shape(s) => self.shape(&s),
+            Cmd::Stable { font, base_px, scale, pos, color, align, text, len } => {
+                self.use_page(0);
+                let s = &scene.text[text as usize..(text + len) as usize];
+                self.stable_line(queue, FontId(font), base_px, scale, pos, color, align, s);
+            }
             Cmd::Text { window, middle, pos, size, color, align, text, len } => {
                 self.use_page(0);
                 let s = &scene.text[text as usize..(text + len) as usize];
@@ -287,7 +297,8 @@ impl FrameBuilder {
         let (color2, aux, pad) = if textured {
             // `color2` holds the source rectangle in picture pixels and `aux.x` the picture. A textured quad
             // has no anti-aliasing margin: it would stretch the picture.
-            let Some((page, uv)) = self.sprite_uv(s.aux[0] as u32, s.color2) else { return };
+            let index = if s.aux[1] >= 2.0 { self.lazy.get((s.aux[1] - 2.0) as usize).copied().unwrap_or(u32::MAX) } else { s.aux[0] as u32 };
+            let Some((page, uv)) = self.sprite_uv(index, s.color2) else { return };
             self.use_page(page);
             (uv, [0.0, 0.0, 0.0, add], 0.0)
         } else {
@@ -340,5 +351,51 @@ impl FrameBuilder {
             pen += g.advance;
         }
         self.line_glyphs = glyphs;
+    }
+
+    /// One line of stable-style text: glyphs at `base_px` on whole base pixels, drawn `scale` times bigger.
+    #[allow(clippy::too_many_arguments)]
+    fn stable_line(&mut self, queue: &wgpu::Queue, font: FontId, base_px: u16, scale: f32, pos: [f32; 2], color: Color, align: Align, s: &str) {
+        let Some(main) = font_data(font) else { return };
+        // (glyph, pen x in base pixels)
+        let mut glyphs: Vec<(crate::text::Glyph, f32)> = Vec::with_capacity(s.len());
+        let mut fallbacks: Vec<(FontId, Arc<FontData>)> = Vec::new();
+        let mut pen = 0.0f32;
+        for ch in s.chars() {
+            let Some((f, gi)) = main.resolve(font, ch) else { continue };
+            let fd = if f == font {
+                main.clone()
+            } else if let Some((_, d)) = fallbacks.iter().find(|(id, _)| *id == f) {
+                d.clone()
+            } else {
+                let Some(d) = font_data(f) else { continue };
+                fallbacks.push((f, d.clone()));
+                d
+            };
+            let g = self.atlas.glyph_indexed(queue, f.0, &fd, gi, base_px);
+            glyphs.push((g, pen));
+            pen += fd.advance(gi, base_px);
+        }
+        let x0 = match align {
+            Align::Left => pos[0],
+            Align::Center => pos[0] - pen * scale / 2.0,
+            Align::Right => pos[0] - pen * scale,
+        };
+        for (g, pen) in glyphs {
+            if g.size[0] > 0.0 {
+                let (w, h) = (g.size[0] * scale, g.size[1] * scale);
+                let left = x0 + (pen + g.offset[0]) * scale;
+                let top = pos[1] - (g.offset[1] + g.size[1]) * scale;
+                self.shapes.push(ShapeInst {
+                    pos: [left + w / 2.0, top + h / 2.0],
+                    half: [w / 2.0, h / 2.0],
+                    color,
+                    color2: g.uv,
+                    params: [Kind::Textured as u32 as f32, 0.0, 0.0, 0.0],
+                    aux: [0.0; 4],
+                    rot: [1.0, 0.0, 1.0, 0.0],
+                });
+            }
+        }
     }
 }

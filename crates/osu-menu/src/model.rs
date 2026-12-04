@@ -47,6 +47,46 @@ impl SortMode {
     }
 }
 
+/// stable's group tabs. Only some have data here: there are no collections or play history in the library, so
+/// those two are shown disabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GroupMode {
+    Collections,
+    RecentlyPlayed,
+    Artist,
+    Difficulty,
+    None,
+}
+
+impl GroupMode {
+    pub const ALL: [GroupMode; 5] = [GroupMode::Collections, GroupMode::RecentlyPlayed, GroupMode::Artist, GroupMode::Difficulty, GroupMode::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupMode::Collections => "Collections",
+            GroupMode::RecentlyPlayed => "Recently Played",
+            GroupMode::Artist => "By Artist",
+            GroupMode::Difficulty => "By Difficulty",
+            GroupMode::None => "No Grouping",
+        }
+    }
+
+    /// False for the groups the library has no data for.
+    pub fn available(self) -> bool {
+        !matches!(self, GroupMode::Collections | GroupMode::RecentlyPlayed)
+    }
+
+    /// The order a group puts the sets in (shortcut: no collapsible group headers yet; By Artist sorts by artist and
+    /// By Difficulty by stars).
+    pub fn order(self) -> Option<SortMode> {
+        match self {
+            GroupMode::Artist => Some(SortMode::Artist),
+            GroupMode::Difficulty => Some(SortMode::Stars),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct SetInfo {
     /// Lower case `title \n artist \n creator`.
     pub hay: String,

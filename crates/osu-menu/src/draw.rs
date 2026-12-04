@@ -1,23 +1,40 @@
-//! Drawing the menu into a `Scene`, laid out like osu! stable's song select (1920 x 1080 design, scaled by `Geo::s`).
+//! Drawing the menu into a `Scene`, laid out like osu! stable's song select.
+//!
+//! Everything is measured from screenshots of stable on the user's PC at 1920 x 1080 (`.assets/stable-ref`, local only)
+//! and scales with the window height. The table of numbers is the constants below (1080p window pixels, and base
+//! pixels for text: stable's 768 high space, see `look.rs`). Pictures are stable's default skin.
+//!
+//! | what | value | from |
+//! |---|---|---|
+//! | panel pitch / body height | 130.4 / 120 px | tops of six panels in 03 |
+//! | selected panel left, centre | x 1058, y ~505 | 03, 02-b |
+//! | panel picture scale | 0.97 of the base scale | body rows 15..190 of the @2x picture = 120 px |
+//! | text in a panel | Light 22 title, Regular 16 artist, Bold 16 difficulty | width fits with the hdmx advances |
+//! | info block | Light 25 title, Regular 17, Bold 16, Regular 16, Regular 11 | same |
 
 use crate::geo::{Geo, Lay, Rect, Row};
-use crate::menu::Menu;
-use crate::model::SortMode;
+use crate::look;
+use crate::menu::{row_key, BmItem, Dropdown, Menu, BM_ITEMS};
+use crate::model::{GroupMode, SortMode};
 use crate::options::Override;
-use crate::overlay::{self, OvItem, Stepper};
-use crate::ui::{alpha, mix, Img, Painter, Ui, Weight};
+use crate::overlay::{self, ModKind, OvItem, Stepper};
+use crate::ui::{alpha, mix, Img, Painter, Weight};
 use osu_library::SetId;
 use osu_render::{rgb8, Align, Blend, Color, Scene};
 
-const BLUE_LINE: Color = rgb8(49, 94, 237);
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
 const BLACK: Color = [0.0, 0.0, 0.0, 1.0];
-const SET_STOPS: [(f32, Color); 3] = [(0.0, rgb8(189, 59, 123)), (0.45, rgb8(226, 71, 144)), (1.0, rgb8(214, 66, 136))];
-const DIFF_STOPS: [(f32, Color); 3] = [(0.0, rgb8(3, 114, 176)), (0.45, rgb8(6, 145, 224)), (1.0, rgb8(1, 134, 210))];
-const SEL_STOPS: [(f32, Color); 3] = [(0.0, rgb8(181, 180, 183)), (0.4, rgb8(249, 244, 241)), (1.0, rgb8(221, 214, 211))];
+const SET_TINT: Color = rgb8(230, 78, 154);
+const DIFF_TINT: Color = rgb8(4, 150, 232);
+const SEL_TINT: Color = rgb8(244, 250, 252);
 const TAB_RED: Color = rgb8(218, 21, 60);
 const GREEN: Color = rgb8(130, 230, 40);
-const LABEL_BLUE: Color = rgb8(92, 168, 232);
+const GROUP_BLUE: Color = rgb8(134, 190, 238);
+const SORT_GREEN: Color = rgb8(172, 214, 134);
+/// Scale of the panel picture relative to the base scale: the body (176 of 206 rows at @2x) is 120 px at 1080p.
+const PANEL_SCALE: f32 = 120.0 / 88.0 / 1.40625;
+/// Where the body starts inside the picture, in base pixels.
+const PANEL_INSET: f32 = 7.5;
 
 fn fmt_len(ms: f64) -> String {
     if ms <= 0.0 {
@@ -37,7 +54,7 @@ fn fmt_bpm(b: f64) -> String {
     }
 }
 
-fn tab_label(m: SortMode) -> &'static str {
+fn sort_label(m: SortMode) -> &'static str {
     match m {
         SortMode::Title => "By Title",
         SortMode::Artist => "By Artist",
@@ -53,7 +70,7 @@ fn tab_label(m: SortMode) -> &'static str {
 struct RowDraw {
     row: Row,
     y: f32,
-    hovered: bool,
+    slide: f32,
     selected: bool,
     thumb: Option<Img>,
     title: String,
@@ -90,7 +107,6 @@ impl Menu<'_> {
         let g = self.geo;
         let lay = self.lay();
 
-        // What the picture slots should hold, and the rows on screen.
         if let Some((s, d)) = self.sel {
             let set = &self.lib.sets()[s as usize];
             if let Some(diff) = set.difficulties.get(d as usize) {
@@ -98,7 +114,6 @@ impl Menu<'_> {
             }
         }
         let mouse = self.mouse;
-        let hover_row = if self.overlay { None } else { mouse.and_then(|[mx, my]| self.row_at_point(&lay, mx, my)) };
         let from = self.scroll - g.gap - g.set_h;
         let to = self.scroll - g.gap + g.list.h;
         let rows_iter: Vec<Row> = lay.rows_between(from, to).collect();
@@ -117,7 +132,7 @@ impl Menu<'_> {
             let mut rd = RowDraw {
                 row,
                 y,
-                hovered: hover_row == Some(row),
+                slide: self.slide.get(&row_key(row)).copied().unwrap_or(0.0),
                 selected: false,
                 thumb: None,
                 title: set.title.clone(),
@@ -147,14 +162,13 @@ impl Menu<'_> {
         let rows_built = rows.len();
         let bg = self.images.background();
 
-        // The left block's facts.
         let info = sel_d.and_then(|d| self.lib.difficulty(d)).map(|(set, d)| {
             let header = sel_d.and_then(|sd| self.details.get(&sd).copied());
             (set.title.clone(), set.artist.clone(), set.creator.clone(), d.name.clone(), d.length_ms, d.bpm, d.star_rating, header)
         });
         let opts = self.options;
         let base_vals: Vec<(Override, f32)> = Override::ALL.iter().map(|o| (*o, self.base_value(*o))).collect();
-        let (sort, reverse, query) = (self.sort, self.reverse, self.query.clone());
+        let (sort, reverse, query, group) = (self.sort, self.reverse, self.query.clone(), self.group);
         let counts = self.result_counts();
         let total = self.model.sets.len();
         let scanning = self.scanning();
@@ -165,17 +179,16 @@ impl Menu<'_> {
         let overlay_t = self.overlay_t;
         let backdrop = self.draw_backdrop;
         let empty = self.groups.is_empty();
+        let (dropdown, bm_menu, draw_cursor) = (self.dropdown, self.bm_menu, self.draw_cursor);
 
-        let mut p = Painter { scene, fonts: &mut self.fonts, ui: self.ui.as_ref() };
-        // Behind everything: the map's picture, dimmed.
+        let mut p = Painter { scene, fonts: &mut self.fonts, sf: look::fonts(), k: g.k };
         if backdrop {
-            p.rect(0.0, 0.0, g.w, g.h, rgb8(14, 16, 26));
+            p.rect(0.0, 0.0, g.w, g.h, BLACK);
             if let Some((cur, prev, fade)) = bg {
-                let dim = 0.78;
                 if let Some(prev) = prev {
-                    p.cover(prev, 0.0, 0.0, g.w, g.h, [dim, dim, dim, 1.0]);
+                    p.cover(prev, 0.0, 0.0, g.w, g.h, WHITE);
                 }
-                p.cover(cur, 0.0, 0.0, g.w, g.h, [dim, dim, dim, if prev.is_some() { fade } else { 1.0 }]);
+                p.cover(cur, 0.0, 0.0, g.w, g.h, [1.0, 1.0, 1.0, if prev.is_some() { fade } else { 1.0 }]);
             }
         }
         for rd in &rows {
@@ -184,14 +197,24 @@ impl Menu<'_> {
         if empty {
             let msg = if scanning > 0 { "Reading map files for the AR/CS/OD/HP filter..." } else { "No maps match" };
             let c = g.list.center();
-            p.text(c[0], c[1], 34.0 * g.s, WHITE, Align::Center, Weight::Regular, msg, g.list.w);
+            p.st(c[0], c[1], 28, WHITE, Align::Center, Weight::Light, msg, g.list.w);
         }
         draw_scroll(&mut p, &g, scroll, max_scroll);
         draw_search(&mut p, &g, &query, caret_on, counts, total, scanning, &ignored);
-        draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse);
+        draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse, group, mouse);
+        draw_ranking(&mut p, &g);
         draw_bottom(&mut p, &g, &opts, mouse, focus);
+        draw_dropdowns(&mut p, &g, dropdown, sort, group, mouse);
+        if bm_menu {
+            draw_bm_menu(&mut p, &g, mouse);
+        }
         if overlay_t > 0.001 {
             draw_overlay(&mut p, &g, &opts, &base_vals, mouse, overlay_t);
+        }
+        if draw_cursor && let Some([mx, my]) = mouse {
+            // Stable draws its cursor at the picture's pixel size, whatever the window size.
+            p.pic_centered("cursor", mx, my, 1.0 / g.k, WHITE);
+            p.pic_centered("cursormiddle", mx, my, 1.0 / g.k, WHITE);
         }
         scene.set_window_space(false);
         self.stats.rows_built = rows_built;
@@ -199,7 +222,6 @@ impl Menu<'_> {
     }
 
     fn handle_resize(&mut self, width: u32, height: u32) {
-        // `handle(Event::Resized)` does the same; this keeps `build` correct if the app only passes sizes to it.
         let _ = self.handle(crate::menu::Event::Resized { width, height });
     }
 }
@@ -207,20 +229,26 @@ impl Menu<'_> {
 fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw) {
     let s = g.s;
     let set = matches!(rd.row, Row::Set(_));
-    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - if rd.hovered { 30.0 * s } else { 0.0 };
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - 97.0 * s * rd.slide;
     let (y, h) = (rd.y, g.panel_h);
-    let w = g.w - x + 40.0 * s;
-    let stops: &[(f32, Color)] = if set { &SET_STOPS } else if rd.selected { &SEL_STOPS } else { &DIFF_STOPS };
-    p.vgrad(x, y, w, h, stops);
-    if rd.hovered {
-        p.rect(x, y, w, h, [1.0, 1.0, 1.0, 0.10]);
+    let (tint, a) = if set {
+        (SET_TINT, 1.0)
+    } else if rd.selected {
+        (SEL_TINT, 0.93)
+    } else {
+        (DIFF_TINT, 1.0)
+    };
+    let inset = PANEL_INSET * PANEL_SCALE * g.k;
+    let drawn = p.pic("menu-button-background", x - inset, y - inset, PANEL_SCALE, alpha(tint, a)).is_some();
+    if !drawn {
+        p.rect(x, y, g.w - x + 40.0 * s, h, alpha(tint, a));
     }
     let thumb_w = 160.0 * s;
     match rd.thumb {
         Some(img) => p.cover(img, x, y, thumb_w, h, WHITE),
         None => p.rect(x, y, thumb_w, h, [1.0, 1.0, 1.0, 0.14]),
     }
-    let tx = x + 181.0 * s;
+    let tx = x + 182.0 * s;
     let max_w = (g.w - tx - 30.0 * s).max(10.0);
     let (title_col, sub_col) = if set {
         (WHITE, WHITE)
@@ -229,28 +257,33 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw) {
     } else {
         ([1.0, 1.0, 1.0, 0.30], [1.0, 1.0, 1.0, 0.30])
     };
-    p.text(tx, y + 23.0 * s, 31.0 * s, title_col, Align::Left, Weight::Regular, &rd.title, max_w);
+    p.st(tx, y + 33.0 * s, 22, title_col, Align::Left, Weight::Light, &rd.title, max_w);
+    let sub = format!("{} // {}", rd.artist, rd.creator);
     if set {
-        p.text(tx, y + 49.0 * s, 24.0 * s, sub_col, Align::Left, Weight::Regular, &format!("{} // {}", rd.artist, rd.creator), max_w);
+        p.st(tx, y + 58.0 * s, 16, sub_col, Align::Left, Weight::Regular, &sub, max_w);
         return;
     }
-    p.text(tx, y + 49.0 * s, 24.0 * s, sub_col, Align::Left, Weight::Regular, &format!("{} // {}", rd.artist, rd.creator), max_w);
+    p.st(tx, y + 62.0 * s, 16, sub_col, Align::Left, Weight::Regular, &sub, max_w);
     let name_col = if rd.selected { BLACK } else { WHITE };
-    p.text(tx, y + 75.0 * s, 24.0 * s, name_col, Align::Left, Weight::Bold, &rd.diff, max_w);
-    draw_stars(p, g, tx + 13.0 * s, y + 102.0 * s, rd.stars.unwrap_or(0.0), if rd.selected { BLACK } else { WHITE });
+    p.st(tx, y + 87.0 * s, 16, name_col, Align::Left, Weight::Bold, &rd.diff, max_w);
+    draw_stars(p, g, tx + 12.0 * s, y + 99.0 * s, rd.stars.unwrap_or(0.0), if rd.selected { BLACK } else { WHITE });
 }
 
 /// Ten star slots: whole stars full size, the next one by its fraction, the rest small and faint.
 fn draw_stars(p: &mut Painter, g: &Geo, x0: f32, cy: f32, stars: f64, col: Color) {
     let s = g.s;
     for i in 0..10 {
-        let cx = x0 + 38.0 * s * i as f32;
+        let cx = x0 + 38.1 * s * i as f32;
         let v = (stars - i as f64).clamp(0.0, 1.0) as f32;
-        let (size, a) = if v >= 1.0 { (26.0, 1.0) } else if v > 0.0 { (11.0 + 15.0 * v, 1.0) } else { (11.0, 0.40) };
+        // 24 px for a full star, 11 px for an empty slot (measured).
+        let (size, a) = if v >= 1.0 { (24.0, 1.0) } else if v > 0.0 { (11.0 + 13.0 * v, 1.0) } else { (11.0, 0.40) };
         let c = alpha(col, a);
-        match p.ui.and_then(|u| u.star) {
-            Some(img) => p.scene.sprite(img.id, [0.0, 0.0, img.size[0], img.size[1]], [cx, cy], [size * s, size * s * img.size[1] / img.size[0]], 0.0, c, Blend::Alpha),
-            None => p.scene.disc([cx, cy], size * s * 0.4, c, c, Blend::Alpha),
+        if let Some(pic) = look::pic("star") {
+            let w = size * s;
+            let h = w * pic.size[1] / pic.size[0];
+            p.scene.lazy_image(pic.img, [cx, cy], [w, h], c);
+        } else {
+            p.scene.disc([cx, cy], size * s * 0.4, c, c, Blend::Alpha);
         }
     }
 }
@@ -263,31 +296,29 @@ fn draw_scroll(p: &mut Painter, g: &Geo, scroll: f32, max: f32) {
     let track = g.list.h - 60.0 * s;
     let th = 45.0 * s;
     let y = g.list.y + 30.0 * s + (track - th) * (scroll / max).clamp(0.0, 1.0);
-    p.rect(g.w - 6.0 * s, y, 6.0 * s, th, [1.0, 1.0, 1.0, 0.9]);
+    p.rect(g.w - 8.0 * s, y, 8.0 * s, th, [1.0, 1.0, 1.0, 0.9]);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (usize, usize), total: usize, scanning: usize, ignored: &[String]) {
     let s = g.s;
-    let x = g.w - (1920.0 - 1430.0) * s;
-    let cy = 137.0 * s;
-    p.text(x - 112.0 * s, cy, 28.0 * s, GREEN, Align::Left, Weight::Bold, "Search:", 140.0 * s);
+    let x = g.rx(1525.0);
+    let base = 146.0 * s;
+    p.st(g.rx(1430.0), base, 17, GREEN, Align::Left, Weight::Bold, "Search:", 140.0 * s);
     let max_w = g.w - x - 24.0 * s;
     if query.is_empty() {
-        p.text(x, cy, 28.0 * s, WHITE, Align::Left, Weight::Semi, "Type to search!", max_w);
+        p.st(x, base, 17, WHITE, Align::Left, Weight::Bold, "Type to search!", max_w);
     } else {
-        let size = 28.0 * s;
-        // Show the tail of a long query so the caret stays visible.
         let clean = p.clean(query);
         let mut start = 0;
-        while p.width(&clean[start..], size, Weight::Semi) > max_w * 0.7 && start < clean.len() {
+        while p.width(&clean[start..], 17, Weight::Bold) > max_w * 0.7 && start < clean.len() {
             start += clean[start..].chars().next().map_or(1, char::len_utf8);
         }
         let shown = clean[start..].to_string();
-        let w = p.width(&shown, size, Weight::Semi);
-        p.text(x, cy, size, WHITE, Align::Left, Weight::Semi, &shown, max_w);
+        let w = p.width(&shown, 17, Weight::Bold);
+        p.st(x, base, 17, WHITE, Align::Left, Weight::Bold, &shown, max_w);
         if caret_on {
-            p.rect(x + w + 2.0 * s, cy - 14.0 * s, 2.0 * s, 28.0 * s, WHITE);
+            p.rect(x + w + 2.0 * s, base - 19.0 * s, 2.0 * s, 24.0 * s, WHITE);
         }
         let note = if scanning > 0 {
             format!("reading maps, {scanning} left")
@@ -296,49 +327,37 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (u
         } else {
             format!("{} of {} sets", counts.0, total)
         };
-        p.text(g.w - 24.0 * s, cy + 30.0 * s, 20.0 * s, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, &note, 600.0 * s);
+        p.st(g.w - 24.0 * s, base + 30.0 * s, 14, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, &note, 600.0 * s);
     }
 }
 
 type Info = (String, String, String, String, f64, f64, Option<f64>, Option<Option<crate::header::Header>>);
 
-fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options::PlayOptions, sort: SortMode, reverse: bool) {
+#[allow(clippy::too_many_arguments)]
+fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options::PlayOptions, sort: SortMode, reverse: bool, group: GroupMode, mouse: Option<[f32; 2]>) {
     let s = g.s;
-    let line = 3.5 * s;
-    // The black bar and the left block with its curved corner.
-    p.rect(0.0, 0.0, g.w, 110.0 * s, BLACK);
-    p.rect(0.0, 0.0, 510.0 * s, 205.0 * s, BLACK);
-    let (cx, cy, rx, ry) = (700.0 * s, 205.0 * s, 190.0 * s, 93.0 * s);
-    let steps = (93.0 * s).max(8.0) as usize;
-    for i in 0..steps {
-        let y0 = 110.0 * s + (cy - 110.0 * s) * i as f32 / steps as f32;
-        let ym = y0 + 0.5;
-        let k = ((cy - ym) / ry).clamp(0.0, 1.0);
-        let xe = cx - rx * (1.0 - k * k).sqrt();
-        p.rect(0.0, y0, xe, (cy - 110.0 * s) / steps as f32 + 0.6, BLACK);
+    // The black bar, the left block and the blue lines are one picture.
+    if p.pic("songselect-top", 0.0, 0.0, 1.0, WHITE).is_none() {
+        p.rect(0.0, 0.0, g.w, 110.0 * s, BLACK);
+        p.rect(0.0, 0.0, 510.0 * s, 205.0 * s, BLACK);
+        p.rect(0.0, 205.0 * s - 3.5 * s, 510.0 * s, 3.5 * s, rgb8(49, 94, 237));
+        p.rect(700.0 * s, 110.0 * s, g.w - 700.0 * s, 3.5 * s, rgb8(49, 94, 237));
     }
-    p.rect(0.0, 205.0 * s - line, 510.0 * s, line, BLUE_LINE);
-    p.rect(700.0 * s, 110.0 * s, g.w - 700.0 * s, line, BLUE_LINE);
-    let segs = 40;
-    let pt = |i: usize| {
-        let th = std::f32::consts::FRAC_PI_2 * i as f32 / segs as f32;
-        [cx - rx * th.sin(), cy - ry * th.cos() + line / 2.0]
-    };
-    for i in 0..segs {
-        let (a, b) = (pt(i), pt(i + 1));
-        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-        let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
-        p.scene.pill(mid, [len + 1.5 * s, line], ang, line / 2.0, BLUE_LINE, 0.0, [0.0; 4], 0.0, 0.0, Blend::Alpha);
+    // The picture is 1366 base pixels wide: on a window wider than that, black fills to the right.
+    let pw = look::pic("songselect-top").map_or(0.0, |q| q.size[0] * g.k);
+    if pw < g.w {
+        p.rect(pw, 0.0, g.w - pw, 110.0 * s, BLACK);
+        p.rect(pw, 110.0 * s, g.w - pw, 3.5 * s, rgb8(49, 94, 237));
     }
+    // The status picture: stable shows a question mark for a map without an online status.
+    p.pic("selection-question", 16.0 * s, 10.0 * s, 1.0, WHITE);
 
-    // Facts about the selected difficulty.
     let x = 6.0 * s;
     match info {
         Some((title, artist, creator, diff, len, bpm, stars, header)) => {
             let name = format!("{artist} - {title} [{diff}]");
-            p.text(x + 38.0 * s, 15.0 * s, 38.0 * s, WHITE, Align::Left, Weight::Light, &name, 1500.0 * s - 38.0 * s);
-            p.text(x + 50.0 * s, 41.0 * s, 24.0 * s, WHITE, Align::Left, Weight::Regular, &format!("Mapped by {creator}"), 600.0 * s);
+            p.st(55.0 * s, 26.0 * s, 25, WHITE, Align::Left, Weight::Light, &name, g.w * 0.6 - 55.0 * s);
+            p.st(56.0 * s, 48.0 * s, 17, WHITE, Align::Left, Weight::Regular, &format!("Mapped by {creator}"), 600.0 * s);
             let (c, sl, sp) = match header {
                 Some(Some(h)) => (h.circles.to_string(), h.sliders.to_string(), h.spinners.to_string()),
                 Some(None) => ("?".into(), "?".into(), "?".into()),
@@ -349,11 +368,11 @@ fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options
                 Some(None) => "?".into(),
                 None => "...".into(),
             };
-            p.text(x, 67.0 * s, 24.0 * s, WHITE, Align::Left, Weight::Bold, &format!("Length: {} BPM: {} Objects: {}", fmt_len(*len), fmt_bpm(*bpm), objects), 640.0 * s);
-            p.text(x, 94.0 * s, 24.0 * s, WHITE, Align::Left, Weight::Regular, &format!("Circles: {c} Sliders: {sl} Spinners: {sp}"), 640.0 * s);
+            p.st(x, 75.0 * s, 16, WHITE, Align::Left, Weight::Bold, &format!("Length: {} BPM: {} Objects: {}", fmt_len(*len), fmt_bpm(*bpm), objects), 640.0 * s);
+            p.st(x, 102.0 * s, 16, WHITE, Align::Left, Weight::Regular, &format!("Circles: {c} Sliders: {sl} Spinners: {sp}"), 640.0 * s);
             let ov = |o: Override, v: Option<f32>| match opts.get(o) {
-                Some(x) => format!("{x:.1}"),
-                None => v.map_or("-".into(), |v| format!("{v:.1}")),
+                Some(x) => format!("{x:.1}").trim_end_matches(".0").to_string(),
+                None => v.map_or("-".into(), |v| format!("{v:.1}").trim_end_matches(".0").to_string()),
             };
             let hv = |f: fn(&crate::header::Header) -> f32| match header {
                 Some(Some(h)) => Some(f(h)),
@@ -365,196 +384,298 @@ fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options
                 ov(Override::Ar, hv(|h| h.ar)),
                 ov(Override::Od, hv(|h| h.od)),
                 ov(Override::Hp, hv(|h| h.hp)),
-                stars.map_or("-".to_string(), |v| format!("{v:.2}"))
+                stars.map_or("-".to_string(), |v| format!("{:.2}", (v * 100.0).floor() / 100.0).trim_end_matches('0').trim_end_matches('.').to_string())
             );
-            p.text(x, 117.0 * s, 17.0 * s, WHITE, Align::Left, Weight::Regular, &small, 560.0 * s);
-            let w = p.width(&small, 17.0 * s, Weight::Regular);
-            if let Some(img) = p.ui.and_then(|u| u.star) {
-                p.scene.sprite(img.id, [0.0, 0.0, img.size[0], img.size[1]], [x + w + 9.0 * s, 117.0 * s], [15.0 * s, 15.0 * s * img.size[1] / img.size[0]], 0.0, WHITE, Blend::Alpha);
-            }
+            p.st(5.0 * s, 121.0 * s, 11, WHITE, Align::Left, Weight::Regular, &small, 560.0 * s);
+            let w = p.width(&small, 11, Weight::Regular);
+            p.pic("star", 5.0 * s + w + 2.0 * s, 110.0 * s, 0.19, WHITE);
         }
-        None => p.text(x + 10.0 * s, 30.0 * s, 30.0 * s, WHITE, Align::Left, Weight::Light, "No map selected", 600.0 * s),
+        None => p.st(55.0 * s, 26.0 * s, 25, WHITE, Align::Left, Weight::Light, "No map selected", 600.0 * s),
     }
-    // Sort: the label, the box with the current mode, and the tabs.
-    let rx = |v: f32| g.w - (1920.0 - v) * s;
-    p.text(rx(1546.0), 60.0 * s, 44.0 * s, LABEL_BLUE, Align::Left, Weight::Light, "Sort", 90.0 * s);
-    let bx = Rect { x: rx(1630.0), y: 40.0 * s, w: 268.0 * s, h: 30.0 * s };
-    p.rect(bx.x, bx.y, bx.w, bx.h, WHITE);
-    p.rect(bx.x + 1.5 * s, bx.y + 1.5 * s, bx.w - 3.0 * s, bx.h - 3.0 * s, BLACK);
-    p.text(bx.x + 8.0 * s, bx.y + bx.h / 2.0, 26.0 * s, WHITE, Align::Left, Weight::Regular, &format!("{}{}", tab_label(sort), if reverse { " (reversed)" } else { "" }), bx.w - 50.0 * s);
-    p.scene.chevron([bx.x + bx.w - 22.0 * s, bx.y + bx.h / 2.0 - 2.0 * s], std::f32::consts::FRAC_PI_2, 11.0 * s, 2.5 * s, WHITE, Blend::Alpha);
-    for (i, m) in SortMode::ALL.iter().enumerate() {
-        let r = g.tab(i);
-        let on = *m == sort;
-        p.rect(r.x, r.y, r.w - 1.0 * s, r.h, if on { WHITE } else { TAB_RED });
-        p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 20.0 * s, if on { BLACK } else { WHITE }, Align::Center, Weight::Semi, tab_label(*m), r.w - 8.0 * s);
+
+    // Group and Sort: a label, the box with the current choice, and the group tabs.
+    p.st(g.rx(1127.0), 74.0 * s, 30, GROUP_BLUE, Align::Left, Weight::Light, "Group", 130.0 * s);
+    p.st(g.rx(1547.0), 74.0 * s, 30, SORT_GREEN, Align::Left, Weight::Light, "Sort", 90.0 * s);
+    let gl = group.label_for_box();
+    draw_box(p, g, g.group_box(), gl, GROUP_BLUE);
+    let sl = format!("{}{}", sort_label(sort), if reverse { " (reversed)" } else { "" });
+    draw_box(p, g, g.sort_box(), &sl, SORT_GREEN);
+    let hov = |r: Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
+    // Tabs: each is drawn over the one before it; the chosen one last, in white.
+    for pass in 0..2 {
+        for (i, m) in GroupMode::ALL.iter().enumerate() {
+            let on = *m == group;
+            if (pass == 1) != on {
+                continue;
+            }
+            let r = g.tab(i);
+            let tab_w = 143.0 * g.k;
+            let col = if on {
+                WHITE
+            } else if !m.available() {
+                rgb8(190, 30, 55)
+            } else if hov(r) {
+                rgb8(238, 60, 96)
+            } else {
+                TAB_RED
+            };
+            let (tx, ty) = (r.x, r.y - 1.0 * s);
+            if p.pic("selection-tab", tx, ty, 1.0, col).is_none() {
+                p.rect(r.x, r.y, r.w - 1.0 * s, r.h, col);
+            }
+            let _ = tab_w;
+            let tc = if on { BLACK } else if m.available() { WHITE } else { [1.0, 1.0, 1.0, 0.7] };
+            p.st(r.x + 90.0 * s, 100.0 * s, 13, tc, Align::Center, Weight::Bold, m.label(), 160.0 * s);
+        }
+    }
+}
+
+impl GroupMode {
+    fn label_for_box(self) -> &'static str {
+        self.label()
+    }
+}
+
+/// A drop-down box: black, with a thin coloured outline, the current choice and a chevron.
+fn draw_box(p: &mut Painter, g: &Geo, r: Rect, text: &str, edge: Color) {
+    let s = g.s;
+    p.pill(r.x, r.y, r.w, r.h, 5.0 * s, alpha(edge, 0.9));
+    p.pill(r.x + 1.0 * s, r.y + 1.0 * s, r.w - 2.0 * s, r.h - 2.0 * s, 4.0 * s, BLACK);
+    p.st(r.x + 7.0 * s, r.y + 23.5 * s, 18, WHITE, Align::Left, Weight::Regular, text, r.w - 50.0 * s);
+    p.scene.chevron([r.x + r.w - 24.0 * s, r.y + r.h / 2.0 - 2.0 * s], std::f32::consts::FRAC_PI_2, 13.0 * s, 4.0 * s, WHITE, Blend::Alpha);
+}
+
+fn draw_dropdowns(p: &mut Painter, g: &Geo, dd: Option<Dropdown>, sort: SortMode, group: GroupMode, mouse: Option<[f32; 2]>) {
+    let Some(dd) = dd else { return };
+    let s = g.s;
+    let (bx, labels): (Rect, Vec<(String, bool, bool)>) = match dd {
+        Dropdown::Group => (g.group_box(), GroupMode::ALL.iter().map(|m| (m.label().to_string(), m.available(), *m == group)).collect()),
+        Dropdown::Sort => (g.sort_box(), SortMode::ALL.iter().map(|m| (sort_label(*m).to_string(), true, *m == sort && group == GroupMode::None)).collect()),
+    };
+    let n = labels.len();
+    let top = g.dd_item(bx, 0);
+    p.rect(top.x - 1.0 * s, top.y, top.w + 2.0 * s, n as f32 * top.h + 1.0 * s, rgb8(170, 190, 220));
+    for (i, (label, ok, cur)) in labels.iter().enumerate() {
+        let r = g.dd_item(bx, i);
+        let hot = *ok && mouse.is_some_and(|[x, y]| r.contains(x, y));
+        let bg = if hot { rgb8(30, 60, 110) } else if *cur { rgb8(22, 30, 46) } else { BLACK };
+        p.rect(r.x, r.y, r.w, r.h - 1.0 * s, bg);
+        p.st(r.x + 8.0 * s, r.y + 22.0 * s, 20, if *ok { WHITE } else { [1.0, 1.0, 1.0, 0.4] }, Align::Left, Weight::Regular, label, r.w - 16.0 * s);
+    }
+}
+
+fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>) {
+    let s = g.s;
+    let n = BM_ITEMS.len();
+    let first = g.bm_item(0, n);
+    p.rect(first.x - 1.0 * s, first.y - 1.0 * s, first.w + 2.0 * s, n as f32 * first.h + 2.0 * s, rgb8(170, 190, 220));
+    for (i, item) in BM_ITEMS.iter().enumerate() {
+        let r = g.bm_item(i, n);
+        let hot = mouse.is_some_and(|[x, y]| r.contains(x, y));
+        p.rect(r.x, r.y, r.w, r.h - 1.0 * s, if hot { rgb8(30, 60, 110) } else { BLACK });
+        let label = match item {
+            BmItem::ResetPractice => "Reset practice options",
+            BmItem::ClearSearch => "Clear search",
+            BmItem::OpenMods => "Mods (F1)",
+        };
+        p.st(r.x + 10.0 * s, r.y + 24.0 * s, 17, WHITE, Align::Left, Weight::Regular, label, r.w - 20.0 * s);
+    }
+}
+
+/// The "Global Ranking" box and the empty list under it: this client has no online scores, so it shows stable's own
+/// "No records set!" picture.
+fn draw_ranking(p: &mut Painter, g: &Geo) {
+    let s = g.s;
+    let r = g.ranking_box();
+    p.rect(r.x, r.y, r.w, r.h, rgb8(235, 240, 250));
+    p.rect(r.x + 1.0 * s, r.y + 1.0 * s, r.w - 2.0 * s, r.h - 2.0 * s, BLACK);
+    p.st(r.x + 7.0 * s, r.y + 24.0 * s, 19, WHITE, Align::Left, Weight::Light, "Global Ranking", r.w - 60.0 * s);
+    p.scene.chevron([r.x + r.w - 24.0 * s, r.y + r.h / 2.0 - 2.0 * s], std::f32::consts::FRAC_PI_2, 13.0 * s, 4.0 * s, WHITE, Blend::Alpha);
+    // The chat button next to it: stable draws a speech bubbles icon in a bordered box.
+    let c = Rect { x: 467.0 * s, y: 167.0 * s, w: 30.0 * s, h: 30.0 * s };
+    p.pill(c.x, c.y, c.w, c.h, 5.0 * s, rgb8(240, 220, 130));
+    p.pill(c.x + 2.0 * s, c.y + 2.0 * s, c.w - 4.0 * s, c.h - 4.0 * s, 4.0 * s, rgb8(14, 14, 24));
+    match p.sf.and_then(|f| f.icons) {
+        // FontAwesome "comments".
+        Some(ic) => p.scene.stable_text(ic, 17, p.k, [c.x + c.w / 2.0, c.y + 21.0 * s], WHITE, Align::Center, "\u{f086}"),
+        None => p.st(c.x + c.w / 2.0, c.y + 21.0 * s, 16, WHITE, Align::Center, Weight::Bold, "...", c.w),
+    }
+    // No online records.
+    if p.pic("selection-norecords", 14.0 * s, 226.0 * s, 1.0, WHITE).is_none() {
+        p.st(20.0 * s, 260.0 * s, 20, [0.4, 0.8, 1.0, 1.0], Align::Left, Weight::Light, "No records set!", 400.0 * s);
     }
 }
 
 fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mouse: Option<[f32; 2]>, focus: Override) {
     let s = g.s;
-    let y0 = g.bottom_bar_y;
-    p.rect(0.0, y0, g.w, g.h - y0, BLACK);
-    p.rect(0.0, y0 - 2.0 * s, g.w, 4.0 * s, BLUE_LINE);
-    let hov = |r: Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
-    // Four buttons, each with a coloured line on top.
-    let defs: [(Rect, Color, bool); 4] = [
-        (g.mode_btn(), rgb8(150, 65, 255), false),
-        (g.mods_btn(), rgb8(226, 76, 183), true),
-        (g.random_btn(), rgb8(151, 227, 2), true),
-        (g.options_btn(), rgb8(2, 163, 255), false),
-    ];
-    for (r, col, live) in defs {
-        let a = if live { 1.0 } else { 0.55 };
-        let lift = if live && hov(r) { 0.08 } else { 0.0 };
-        // A dimmed button is mixed with the black bar by hand: see-through strips would show their seams.
-        let dim = |c: Color| mix(BLACK, c, a);
-        p.vgrad(r.x, r.y, r.w, r.h, &[(0.0, dim([0.26 + lift, 0.26 + lift, 0.27 + lift, 1.0])), (1.0, dim([0.13 + lift, 0.13 + lift, 0.14 + lift, 1.0]))]);
-        p.rect(r.x, r.y, 1.0_f32.max(s), r.h, dim([0.3, 0.3, 0.3, 1.0]));
-        p.rect(r.x + r.w - 1.0_f32.max(s), r.y, 1.0_f32.max(s), r.h, dim([0.3, 0.3, 0.3, 1.0]));
-        p.rect(r.x, r.y, r.w, 4.0 * s, dim(col));
+    // The black bar with its blue line: one picture stretched over the width.
+    let bar_h = 101.0 * g.k;
+    if !p.pic_rect("songselect-bottom", 0.0, g.h - bar_h, g.w, bar_h, WHITE) {
+        p.rect(0.0, g.bottom_bar_y, g.w, g.h - g.bottom_bar_y, BLACK);
+        p.rect(0.0, g.bottom_bar_y - 2.0 * s, g.w, 4.0 * s, rgb8(49, 94, 237));
     }
-    let c = |r: Rect| r.x + r.w / 2.0;
+    let hov = |r: Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
+    let defs: [(Rect, &str, &str, bool); 4] = [
+        (g.mode_btn(), "selection-mode", "selection-mode-over", false),
+        (g.mods_btn(), "selection-mods", "selection-mods-over", true),
+        (g.random_btn(), "selection-random", "selection-random-over", true),
+        (g.options_btn(), "selection-options", "selection-options-over", true),
+    ];
+    for (r, name, over, live) in defs {
+        let pic = if live && hov(r) { over } else { name };
+        if p.pic(pic, r.x, r.y, 1.0, WHITE).is_none() {
+            p.rect(r.x, r.y, r.w, r.h, rgb8(40, 40, 44));
+        }
+    }
+    // The mode icon: osu!standard only.
     let m = g.mode_btn();
-    let ring = [0.95, 0.95, 0.95, 0.55];
-    p.scene.ring([c(m), y0 + 45.0 * s], 21.0 * s, 3.5 * s, ring, ring, 0.0, Blend::Alpha);
-    p.text(c(m), y0 + 45.0 * s, 24.0 * s, ring, Align::Center, Weight::Bold, "1", 30.0 * s);
-    p.text(c(m), g.h - 30.0 * s, 26.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Center, Weight::Regular, "Mode", m.w);
-    let mods = g.mods_btn();
-    p.text(c(mods), y0 + 60.0 * s, 26.0 * s, WHITE, Align::Center, Weight::Regular, "Mods", mods.w);
-    p.text(mods.x + mods.w - 10.0 * s, g.h - 12.0 * s, 17.0 * s, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, "F1", 40.0 * s);
-    let rnd = g.random_btn();
-    p.text(c(rnd), y0 + 60.0 * s, 26.0 * s, WHITE, Align::Center, Weight::Regular, "Random", rnd.w);
-    let op = g.options_btn();
-    p.text(c(op), y0 + 48.0 * s, 26.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Center, Weight::Regular, "Beatmap", op.w);
-    p.text(c(op), y0 + 77.0 * s, 26.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Center, Weight::Regular, "Options", op.w);
-    // Back: a pink slanted button at the left.
+    p.pic_centered("mode-osu-small", m.x + m.w / 2.0 + 2.0 * s, m.y + 48.0 * s, 1.0, WHITE);
+    // Back: stable's pink slanted button.
     let b = g.back_btn();
     let col = if hov(b) { rgb8(255, 96, 178) } else { rgb8(238, 51, 153) };
-    let rows = (b.h / (2.0 * s).max(1.0)).ceil() as usize;
-    for i in 0..rows {
-        let t = i as f32 / rows as f32;
-        let yy = b.y + b.h * t;
-        let right = b.x + b.w - 12.0 * s * t;
-        let left = b.x + 28.0 * s * (1.0 - t * 0.0).min(1.0) * (if t < 0.0 { 1.0 } else { 0.0 });
-        p.rect(left, yy, right - left, b.h / rows as f32 + 0.6, mix(col, rgb8(200, 30, 120), t * 0.6));
+    // The picture's opaque part is 313 x 88 of 320 x 116: scale so that part fills the button.
+    if !p.pic_rect("back-button-layer", b.x, b.y, b.w * 320.0 / 313.0, b.h * 116.0 / 88.0, col) {
+        p.rect(b.x, b.y, b.w - 12.0 * s, b.h, col);
     }
     p.scene.disc([b.x + 30.0 * s, b.y + b.h / 2.0], 15.0 * s, WHITE, WHITE, Blend::Alpha);
     p.scene.chevron([b.x + 29.0 * s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * s, 3.0 * s, col, Blend::Alpha);
-    p.text(b.x + 56.0 * s, b.y + b.h / 2.0, 30.0 * s, WHITE, Align::Left, Weight::Regular, "back", 70.0 * s);
-    // The practice options in force, where stable shows the player.
+    p.st(b.x + 53.0 * s, b.y + 44.0 * s, 21, WHITE, Align::Left, Weight::Light, "back", 70.0 * s);
+    // Where stable shows the player ("Guest / Click to sign in!") this client shows the practice options in force.
     let mut parts = vec![format!("{:.2}x", opts.speed)];
-    if opts.easy {
-        parts.push("EZ".into());
-    }
-    if opts.hard_rock {
-        parts.push("HR".into());
-    }
-    if opts.hidden {
-        parts.push("HD".into());
+    for (on, label) in [(opts.easy, "EZ"), (opts.hard_rock, "HR"), (opts.hidden, "HD"), (opts.auto, "Auto")] {
+        if on {
+            parts.push(label.into());
+        }
     }
     for o in Override::ALL {
         if let Some(v) = opts.get(o) {
             parts.push(format!("{} {:.1}", o.label(), v));
         }
     }
-    let ux = 998.0 * s;
-    p.text(ux, g.h - 94.0 * s, 28.0 * s, WHITE, Align::Left, Weight::Semi, "Practice", 500.0 * s);
-    p.text(ux, g.h - 68.0 * s, 22.0 * s, WHITE, Align::Left, Weight::Regular, &parts.join("   "), 640.0 * s);
-    p.text(ux, g.h - 40.0 * s, 17.0 * s, [1.0, 1.0, 1.0, 0.55], Align::Left, Weight::Regular, &format!("F1 options   Tab sort   Enter play   picking {}", focus.label()), 640.0 * s);
+    let ux = 999.0 * s;
+    p.st(ux, g.h - 85.0 * s, 19, WHITE, Align::Left, Weight::Light, "Practice", 500.0 * s);
+    p.st(ux, g.h - 62.0 * s, 14, WHITE, Align::Left, Weight::Regular, &parts.join("   "), 640.0 * s);
+    p.st(ux, g.h - 40.0 * s, 11, [1.0, 1.0, 1.0, 0.55], Align::Left, Weight::Regular, &format!("F1 mods   Tab sort   Enter play   picking {}", focus.label()), 640.0 * s);
+    // The bar at the bottom middle.
+    p.pill(1057.0 * s, g.h - 15.0 * s, 276.0 * s, 12.0 * s, 6.0 * s, rgb8(150, 150, 150));
+    p.pill(1058.0 * s, g.h - 14.0 * s, 274.0 * s, 10.0 * s, 5.0 * s, rgb8(52, 52, 52));
     // The cookie.
     let (cc, cr) = g.cookie();
-    let halo = [1.0, 1.0, 1.0, 0.16];
-    p.scene.ring(cc, cr + 20.0 * s, 14.0 * s, halo, halo, 0.0, Blend::Alpha);
-    p.scene.disc(cc, cr, rgb8(255, 140, 192), rgb8(233, 88, 156), Blend::Alpha);
-    p.scene.ring(cc, cr - 4.0 * s, 9.0 * s, WHITE, WHITE, 0.0, Blend::Alpha);
-    p.text(cc[0] - 6.0 * s, cc[1], 150.0 * s, WHITE, Align::Center, Weight::Bold, "osu!", 700.0 * s);
-}
-
-fn icon_name(item: OvItem) -> &'static str {
-    match item {
-        OvItem::Easy => "easy",
-        OvItem::HardRock => "hardrock",
-        OvItem::Hidden => "hidden",
-        OvItem::Half => "halftime",
-        _ => "doubletime",
+    if !p.pic_centered("menu-osu", cc[0], cc[1], 2.0 * cr / (540.0 * g.k), WHITE) {
+        p.scene.disc(cc, cr, rgb8(255, 140, 192), rgb8(233, 88, 156), Blend::Alpha);
     }
 }
 
 fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base: &[(Override, f32)], mouse: Option<[f32; 2]>, t: f32) {
     let s = g.s;
     let lay = overlay::layout(g);
-    p.rect(0.0, 0.0, g.w, g.h, [0.0, 0.0, 0.0, 0.78 * t]);
+    p.rect(0.0, 0.0, g.w, g.h, [0.0, 0.0, 0.0, 0.94 * t]);
     let white = alpha(WHITE, t);
-    p.text(12.0 * s, lay.header_y[0], 40.0 * s, white, Align::Left, Weight::Light, "Practice options for the next play: speed, Easy, Hard Rock, Hidden and", g.w - 24.0 * s);
-    p.text(12.0 * s, lay.header_y[1], 40.0 * s, white, Align::Left, Weight::Light, "fixed AR, CS, OD and HP. Nothing here changes a score kept anywhere.", g.w - 24.0 * s);
-    p.text(g.w / 2.0, lay.multiplier_y, 56.0 * s, white, Align::Center, Weight::Light, &format!("Speed: {:.2}x", o.speed), g.w);
+    p.st(lay.desc_x, lay.desc_baseline[0], 33, white, Align::Left, Weight::Light, "Mods provide different ways to enjoy gameplay. Some have an effect on the score you can", g.w);
+    p.st(lay.desc_x, lay.desc_baseline[1], 33, white, Align::Left, Weight::Light, "achieve during ranked play. Others are just for fun.", g.w);
+    let multi = if o.auto { 0.0 } else { score_multiplier(o) };
+    p.st(g.w / 2.0, lay.multiplier_baseline, 41, white, Align::Center, Weight::Light, &format!("Score Multiplier: {multi:.2}x"), g.w);
     let green = alpha(rgb8(60, 205, 30), t);
     let orange = alpha(rgb8(255, 90, 20), t);
-    p.text(lay.cat_x, lay.cat_y[0], 48.0 * s, green, Align::Left, Weight::Light, "Difficulty Reduction", 430.0 * s);
-    p.text(lay.cat_x, lay.cat_y[1], 48.0 * s, orange, Align::Left, Weight::Light, "Difficulty Increase", 430.0 * s);
-    p.text(lay.cat_x, lay.cat_y[2], 48.0 * s, white, Align::Left, Weight::Light, "Practice", 430.0 * s);
+    p.st(lay.cat_x, lay.cat_baseline[0], 33, green, Align::Left, Weight::Light, "Difficulty Reduction", 430.0 * s);
+    p.st(lay.cat_x, lay.cat_baseline[1], 33, orange, Align::Left, Weight::Light, "Difficulty Increase", 430.0 * s);
+    p.st(lay.cat_x, lay.cat_baseline[2], 33, white, Align::Left, Weight::Light, "Special", 430.0 * s);
+    p.st(lay.practice_label.0, lay.practice_label.1, 33, white, Align::Left, Weight::Light, "Practice", 430.0 * s);
     let hov = |r: &Rect| mouse.is_some_and(|[x, y]| r.contains(x, y));
+    let mut tip: Option<(String, [f32; 2])> = None;
     for (item, r) in &lay.items {
-        let on = match item {
-            OvItem::Easy => o.easy,
-            OvItem::HardRock => o.hard_rock,
-            OvItem::Hidden => o.hidden,
-            OvItem::Half => (o.speed - 0.75).abs() < 1e-9,
-            OvItem::Double => (o.speed - 1.5).abs() < 1e-9,
-            _ => false,
-        };
         match item {
-            OvItem::Easy | OvItem::HardRock | OvItem::Hidden | OvItem::Half | OvItem::Double => {
-                let k = if on { 1.12 } else if hov(r) { 1.05 } else { 1.0 };
-                let a = t * if on { 1.0 } else { 0.8 };
-                let (c, sz) = (r.center(), r.w * k);
-                let ring = alpha(WHITE, a);
+            OvItem::Mod(k) => {
+                let on = match k {
+                    ModKind::Easy => o.easy,
+                    ModKind::HardRock => o.hard_rock,
+                    ModKind::Hidden => o.hidden,
+                    ModKind::Half => (o.speed - 0.75).abs() < 1e-9,
+                    ModKind::Double => (o.speed - 1.5).abs() < 1e-9,
+                    ModKind::Auto => o.auto,
+                    _ => false,
+                };
+                let works = k.works();
+                let hot = hov(r);
+                let grow = if on { 1.12 } else if hot && works { 1.08 } else { 1.0 };
+                let a = t * if works { 1.0 } else { 0.35 } * if on || hot || !works { 1.0 } else { 0.92 };
+                // The pictures have a transparent rim: stable draws the opaque part at the full 90 x 87.
+                let (c, w, h) = (r.center(), r.w * grow * 1.075, r.h * grow * 1.075);
                 if on {
-                    p.scene.pill(c, [sz + 8.0 * s, sz + 8.0 * s], 0.0, 12.0 * s, [0.0; 4], 3.0 * s, ring, 10.0 * s, 0.35 * a, Blend::Alpha);
+                    p.scene.pill(c, [w + 6.0 * s, h + 6.0 * s], 0.0, 8.0 * s, [0.0; 4], 3.0 * s, alpha(WHITE, t), 12.0 * s, 0.5 * t, Blend::Alpha);
                 }
-                match p.ui.and_then(|u: &Ui| u.icon(icon_name(*item))) {
-                    Some(img) => p.scene.image(img.id, c, [sz, sz], 0.0, [1.0, 1.0, 1.0, a], Blend::Alpha),
-                    None => {
-                        let (col, label) = match item {
-                            OvItem::Easy => (rgb8(96, 172, 44), "Easy"),
-                            OvItem::HardRock => (rgb8(150, 14, 44), "Hard Rock"),
-                            OvItem::Hidden => (rgb8(222, 160, 18), "Hidden"),
-                            OvItem::Half => (rgb8(96, 96, 108), "Half 0.75x"),
-                            _ => (rgb8(110, 64, 200), "Double 1.5x"),
-                        };
-                        p.scene.pill(c, [sz, sz], 0.0, 9.0 * s, alpha(col, a), 0.0, [0.0; 4], 0.0, 0.0, Blend::Alpha);
-                        p.text(c[0], c[1] + sz * 0.26, 17.0 * s, alpha(WHITE, a), Align::Center, Weight::Semi, label, sz - 6.0 * s);
-                    }
+                if let Some(pic) = look::pic(k.picture()) {
+                    p.scene.lazy_image(pic.img, c, [w, h], [1.0, 1.0, 1.0, a]);
+                } else {
+                    p.pill(c[0] - w / 2.0, c[1] - h / 2.0, w, h, 6.0 * s, alpha(rgb8(70, 90, 130), a));
+                    p.st(c[0], c[1] + 6.0 * s, 14, alpha(WHITE, a), Align::Center, Weight::Bold, k.name(), r.w);
+                }
+                if hot {
+                    tip = Some((k.tip(), [r.x + r.w * 0.5, r.y + r.h * 0.85]));
                 }
             }
-            OvItem::Minus(_) | OvItem::Plus(_) => {
-                let fill = if hov(r) { rgb8(120, 120, 136) } else { rgb8(70, 70, 82) };
-                p.pill(r.x, r.y, r.w, r.h, 6.0 * s, alpha(fill, t));
-                p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 34.0 * s, white, Align::Center, Weight::Bold, if matches!(item, OvItem::Minus(_)) { "-" } else { "+" }, r.w);
-            }
-            OvItem::Reset => bar(p, g, r, "1. Reset All Mods", rgb8(229, 52, 0), hov(r), t),
-            OvItem::Close => bar(p, g, r, "2. Close", rgb8(150, 150, 150), hov(r), t),
+            OvItem::Slider(_) => {}
+            OvItem::Reset => bar(p, g, r, "1. Reset All Mods", rgb8(229, 52, 0), hov(r), t, lay.bar_baseline[0]),
+            OvItem::Close => bar(p, g, r, "2. Close", rgb8(150, 150, 150), hov(r), t, lay.bar_baseline[1]),
         }
     }
     for (st, r) in &lay.cells {
-        let (label, value, set) = match st {
-            Stepper::Speed => ("SPEED".to_string(), format!("{:.2}x", o.speed), (o.speed - 1.0).abs() > 1e-9),
+        let (label, value, frac, set) = match st {
+            Stepper::Speed => ("Speed".to_string(), format!("{:.2}x", o.speed), ((o.speed - crate::options::SPEED_MIN) / (crate::options::SPEED_MAX - crate::options::SPEED_MIN)) as f32, (o.speed - 1.0).abs() > 1e-9),
             Stepper::Diff(ov) => {
                 let b = base.iter().find(|(k, _)| k == ov).map_or(5.0, |(_, v)| *v);
                 match o.get(*ov) {
-                    Some(v) => (ov.label().to_string(), format!("{v:.1}"), true),
-                    None => (ov.label().to_string(), format!("{b:.1}"), false),
+                    Some(v) => (ov.label().to_string(), format!("{v:.1}"), v / 10.0, true),
+                    None => (ov.label().to_string(), format!("{b:.1}"), b / 10.0, false),
                 }
             }
         };
-        p.text(r.x, r.y + 14.0 * s, 22.0 * s, alpha(LABEL_BLUE, t), Align::Left, Weight::Semi, &label, 120.0 * s);
-        p.text(r.x, r.y + 58.0 * s, 44.0 * s, if set { alpha(rgb8(255, 170, 50), t) } else { alpha([1.0, 1.0, 1.0, 0.6], t) }, Align::Left, Weight::Light, &value, 125.0 * s);
+        let col = if set { rgb8(255, 170, 50) } else { [1.0, 1.0, 1.0, 0.7] };
+        p.st(r.x, r.y + 22.0 * s, 17, alpha(GROUP_BLUE, t), Align::Left, Weight::Regular, &label, r.w);
+        p.st(r.x + r.w, r.y + 22.0 * s, 17, alpha(col, t), Align::Right, Weight::Regular, &value, r.w);
+        // The slider: a thin bar with a round handle.
+        let (bx, by) = (r.x, r.y + 56.0 * s);
+        p.rect(bx, by - 2.0 * s, r.w, 4.0 * s, alpha([1.0, 1.0, 1.0, 0.35], t));
+        p.rect(bx, by - 2.0 * s, r.w * frac.clamp(0.0, 1.0), 4.0 * s, alpha(if set { rgb8(255, 170, 50) } else { [0.8, 0.8, 0.8, 1.0] }, t));
+        let hx = bx + r.w * frac.clamp(0.0, 1.0);
+        p.scene.disc([hx, by], 8.0 * s, alpha(WHITE, t), alpha(WHITE, t), Blend::Alpha);
+    }
+    if let Some((text, at)) = tip {
+        // Stable's tooltip: a small box with a thin outline just right of and below the pointer.
+        let at = mouse.map_or(at, |[x, y]| [x + 10.0 * s, y + 12.0 * s]);
+        let w = p.width(&text, 13, Weight::Regular) + 8.0 * s;
+        let x = at[0].min(g.w - w - 4.0 * s);
+        let y = at[1];
+        p.rect(x - 1.0 * s, y - 1.0 * s, w + 2.0 * s, 22.0 * s, alpha(rgb8(200, 200, 220), t));
+        p.rect(x, y, w, 20.0 * s, alpha(BLACK, t));
+        p.st(x + 4.0 * s, y + 15.0 * s, 13, white, Align::Left, Weight::Regular, &text, g.w);
     }
 }
 
-fn bar(p: &mut Painter, g: &Geo, r: &Rect, label: &str, col: Color, hover: bool, t: f32) {
+/// stable's score multiplier of the mods that work here (Easy 0.5, Half Time 0.3, Hard Rock 1.06, Hidden 1.06, Double
+/// Time 1.12).
+fn score_multiplier(o: &crate::options::PlayOptions) -> f64 {
+    let mut m = 1.0;
+    if o.easy {
+        m *= 0.5;
+    }
+    if o.hard_rock {
+        m *= 1.06;
+    }
+    if o.hidden {
+        m *= 1.06;
+    }
+    if o.speed < 1.0 {
+        m *= 0.3;
+    } else if o.speed > 1.0 {
+        m *= 1.12;
+    }
+    m
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bar(p: &mut Painter, _g: &Geo, r: &Rect, label: &str, col: Color, hover: bool, t: f32, baseline: f32) {
     let c = if hover { mix(col, WHITE, 0.15) } else { col };
     p.rect(r.x, r.y, r.w, r.h, alpha(c, t));
-    p.text(r.x + r.w / 2.0, r.y + r.h / 2.0, 60.0 * g.s, alpha(WHITE, t), Align::Center, Weight::Regular, label, r.w);
+    p.st(r.x + r.w / 2.0, baseline, 43, alpha(WHITE, t), Align::Center, Weight::Light, label, r.w);
 }

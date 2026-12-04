@@ -22,13 +22,16 @@ impl Rect {
     }
 }
 
-/// Window layout for one size. Everything is designed for 1920 x 1080 (osu! stable's song select) and `s` scales it:
-/// `s` is the window height over 1080 (also limited by the width so a narrow window does not push the list off).
+/// Window layout for one size. Everything is designed for 1920 x 1080 (osu! stable's song select, measured from
+/// screenshots of it) and `s` scales it: `s` is the window height over 1080 (also limited by the width so a narrow
+/// window does not push the list off). Text sizes use `k`, the window height over 768, as stable does.
 #[derive(Clone, Copy, Debug)]
 pub struct Geo {
     pub w: f32,
     pub h: f32,
     pub s: f32,
+    /// Window pixels per base pixel of stable's 768 high space.
+    pub k: f32,
     /// The list column: from the top bar down to the bottom bar, from the left edge of the widest panel to the right
     /// edge of the window.
     pub list: Rect,
@@ -46,25 +49,62 @@ pub struct Geo {
     pub bottom_bar_y: f32,
 }
 
+/// Measured from stable at 1920 x 1080 (see `look.rs` and the table in `draw.rs`).
+pub mod m {
+    pub const LIST_TOP: f32 = 115.0;
+    pub const LIST_BOTTOM: f32 = 955.0;
+    pub const FOCUS_Y: f32 = 505.0;
+    pub const PITCH: f32 = 130.4;
+    pub const PANEL_H: f32 = 120.0;
+    /// Left edge of the selected panel.
+    pub const PANEL_X: f32 = 1058.0;
+}
+
 impl Geo {
     pub fn new(width: u32, height: u32) -> Geo {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
         let s = (h / 1080.0).min(w / 1700.0).max(0.3);
-        let top_bar_h = 112.0 * s;
-        let bottom_bar_y = h - 125.0 * s;
+        let top_bar_h = m::LIST_TOP * s;
+        let bottom_bar_y = h - (1080.0 - m::LIST_BOTTOM) * s;
         let x0 = (w - 900.0 * s).max(0.0);
         let list = Rect { x: x0, y: top_bar_h, w: w - x0, h: (bottom_bar_y - top_bar_h).max(1.0) };
-        let focus_y = top_bar_h + (505.0 - 112.0) * s;
-        Geo { w, h, s, list, set_h: 130.0 * s, diff_h: 130.0 * s, panel_h: 120.0 * s, gap: focus_y - top_bar_h, focus_y, top_bar_h, bottom_bar_y }
+        let focus_y = top_bar_h + (m::FOCUS_Y - m::LIST_TOP) * s;
+        Geo { w, h, s, k: h / 768.0, list, set_h: m::PITCH * s, diff_h: m::PITCH * s, panel_h: m::PANEL_H * s, gap: focus_y - top_bar_h, focus_y, top_bar_h, bottom_bar_y }
     }
 
-    /// The i-th sort tab under the Sort box, at the top right.
+    /// x from the right edge: stable's right side items keep their distance from the window's right edge.
+    pub fn rx(&self, v: f32) -> f32 {
+        self.w - (1920.0 - v) * self.s
+    }
+
+    /// The i-th group tab under the Group and Sort boxes, at the top right.
     pub fn tab(&self, i: usize) -> Rect {
         let s = self.s;
-        let right = self.w - 24.0 * s;
-        let w = 122.0 * s;
-        let n = crate::model::SortMode::ALL.len() as f32;
-        Rect { x: right - w * n + w * i as f32, y: 80.0 * s, w, h: 28.0 * s }
+        Rect { x: self.rx(1038.0 + 166.5 * i as f32), y: 80.0 * s, w: 166.5 * s, h: 28.0 * s }
+    }
+
+    pub fn group_box(&self) -> Rect {
+        Rect { x: self.rx(1250.0), y: 40.0 * self.s, w: 270.0 * self.s, h: 32.0 * self.s }
+    }
+
+    pub fn sort_box(&self) -> Rect {
+        Rect { x: self.rx(1630.0), y: 40.0 * self.s, w: 268.0 * self.s, h: 32.0 * self.s }
+    }
+
+    /// The "Global Ranking" box at the left, below the info block.
+    pub fn ranking_box(&self) -> Rect {
+        Rect { x: 10.0 * self.s, y: 165.0 * self.s, w: 433.0 * self.s, h: 33.0 * self.s }
+    }
+
+    /// Row `i` of the drop-down list under `bx`.
+    pub fn dd_item(&self, bx: Rect, i: usize) -> Rect {
+        Rect { x: bx.x, y: bx.y + bx.h + i as f32 * 30.0 * self.s, w: bx.w, h: 30.0 * self.s }
+    }
+
+    /// Row `i` of `n` in the Beatmap Options pop-up, stacked upward from the bottom bar above the button.
+    pub fn bm_item(&self, i: usize, n: usize) -> Rect {
+        let b = self.options_btn();
+        Rect { x: b.x, y: self.bottom_bar_y - (n - i) as f32 * 34.0 * self.s, w: 230.0 * self.s, h: 34.0 * self.s }
     }
 
     /// The buttons of the bottom bar.
@@ -81,23 +121,33 @@ impl Geo {
         self.bottom_btn(661.0, 104.0)
     }
     fn bottom_btn(&self, x: f32, w: f32) -> Rect {
-        Rect { x: x * self.s, y: self.bottom_bar_y, w: w * self.s, h: self.h - self.bottom_bar_y }
+        let y = self.h - 127.0 * self.s;
+        Rect { x: x * self.s, y, w: w * self.s, h: self.h - y }
     }
     pub fn back_btn(&self) -> Rect {
         Rect { x: 0.0, y: self.h - 83.0 * self.s, w: 132.0 * self.s, h: 63.0 * self.s }
     }
     /// The osu! cookie at the bottom right: its centre and radius.
     pub fn cookie(&self) -> ([f32; 2], f32) {
-        ([self.w - 90.0 * self.s, self.h - 70.0 * self.s], 175.0 * self.s)
+        ([self.w - 88.0 * self.s, self.h - 67.0 * self.s], 172.0 * self.s)
     }
 
-    /// Left edge of a panel whose middle is at window y `cy`: the panels bend away from the focus line, as stable's do.
-    /// `set` rows (closed sets) sit further right than difficulty rows.
+    /// Left edge of a panel whose middle is at window y `cy`: panels bend away from the selected one, as stable's do
+    /// (measured: a straight slope of about 0.158 px per px of distance for difficulties, 0.13 to 0.16 for closed
+    /// sets, which also sit about 100 px further right).
     pub fn panel_x(&self, cy: f32, set: bool) -> f32 {
         let s = self.s;
         let d = (cy - self.focus_y) / s;
-        let bend = if d >= 0.0 { 0.00033 * d * d } else { 0.0006 * d * d };
-        self.w - (860.0 - bend - if set { 110.0 } else { 0.0 }) * s
+        let off = if set {
+            if d >= 0.0 { (120.0 + 0.134 * (d - 130.0)).max(0.0) } else { (132.0 + 0.16 * (-d - 131.0)).max(0.0) }
+        } else if d >= 0.0 {
+            (0.158 * d - 7.6).max(0.0)
+        } else if -d < 131.0 {
+            21.2 * (-d / 131.0)
+        } else {
+            0.158 * -d + 0.5
+        };
+        self.w - (1920.0 - m::PANEL_X - off) * s
     }
 }
 
@@ -119,6 +169,10 @@ pub struct Lay {
 }
 
 impl Lay {
+    pub fn open_h_pub(&self) -> f32 {
+        self.open_h()
+    }
+
     fn open_h(&self) -> f32 {
         self.sm as f32 * self.geo.diff_h
     }

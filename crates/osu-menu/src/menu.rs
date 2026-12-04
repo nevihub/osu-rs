@@ -3,10 +3,10 @@
 use crate::filter::{self, Criteria};
 use crate::geo::{Geo, Lay, Row};
 use crate::images::{ImageKey, Images, Want};
-use crate::overlay::{self, OvItem, Stepper};
+use crate::overlay::{self, ModKind, OvItem, Stepper};
 use crate::ui::{Img, Ui};
 use crate::header::{parse_header, Header};
-use crate::model::{Group, HeaderCache, Model, SortMode};
+use crate::model::{Group, GroupMode, HeaderCache, Model, SortMode};
 use crate::options::{Override, PlayOptions};
 use crate::text::Fonts;
 use osu_library::{DifficultyRef, Library, SetId};
@@ -92,6 +92,15 @@ pub struct Menu<'a> {
     pub(crate) crit: Criteria,
     pub(crate) sort: SortMode,
     pub(crate) reverse: bool,
+    pub(crate) group: GroupMode,
+    /// Which drop-down list is open under its box.
+    pub(crate) dropdown: Option<Dropdown>,
+    /// The Beatmap Options pop-up above the button.
+    pub(crate) bm_menu: bool,
+    /// How far each hovered row has slid left (0..1), by `row_key`.
+    pub(crate) slide: HashMap<u32, f32>,
+    /// Draw the skin's cursor at the mouse (the app hides the system cursor when it turns this on).
+    pub draw_cursor: bool,
     pub(crate) groups: Vec<Group>,
     pub(crate) pool: Vec<u16>,
     /// Position in `groups` of every set, `u32::MAX` when filtered out.
@@ -122,6 +131,20 @@ pub struct Menu<'a> {
     rng: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dropdown {
+    Group,
+    Sort,
+}
+
+/// Key of a list row in the slide map.
+pub(crate) fn row_key(r: Row) -> u32 {
+    match r {
+        Row::Set(g) => g as u32 * 64,
+        Row::Diff(g, k) => g as u32 * 64 + 1 + k.min(62) as u32,
+    }
+}
+
 pub(crate) fn dref(set: u32, di: u16) -> DifficultyRef {
     DifficultyRef { set: SetId(set as usize), index: di as usize }
 }
@@ -143,6 +166,11 @@ impl<'a> Menu<'a> {
             crit: Criteria::default(),
             sort: SortMode::Title,
             reverse: false,
+            group: GroupMode::None,
+            dropdown: None,
+            bm_menu: false,
+            slide: HashMap::new(),
+            draw_cursor: false,
             groups: Vec::new(),
             pool: Vec::new(),
             pos_of_set: vec![u32::MAX; n],
@@ -418,7 +446,10 @@ impl<'a> Menu<'a> {
             None => Row::Set(p),
         };
         let centre_y = lay.row_y(row) + lay.row_h(row) / 2.0;
-        self.target = centre_y.clamp(0.0, lay.max_scroll());
+        // Measured on stable: the selected panel rests 0.0513 of its distance to the open set's middle off the focus
+        // line, towards that middle (10 px lower for the first of four difficulties, 10 px higher for the last).
+        let set_mid = lay.diff_y(0) + lay.open_h_pub() / 2.0;
+        self.target = (centre_y - 0.0513 * (set_mid - centre_y)).clamp(0.0, lay.max_scroll());
     }
 
     /// Changes the selection and keeps the rows on screen where they were: the rows below the old and new open sets
@@ -482,8 +513,8 @@ impl<'a> Menu<'a> {
         match ev {
             Event::Text(t) if self.overlay => {
                 match t.as_str() {
-                    "1" => self.press_overlay(OvItem::Reset),
-                    "2" => self.press_overlay(OvItem::Close),
+                    "1" => self.press_overlay(OvItem::Reset, 0.0),
+                    "2" => self.press_overlay(OvItem::Close, 0.0),
                     _ => {}
                 }
             }
@@ -607,20 +638,73 @@ impl<'a> Menu<'a> {
     fn click(&mut self, x: f32, y: f32, out: &mut Vec<Action>) {
         let g = self.geo;
         if self.overlay {
-            if let Some(item) = overlay::hit(&g, x, y) {
-                self.press_overlay(item);
+            if let Some((item, frac)) = overlay::hit(&g, x, y) {
+                self.press_overlay(item, frac);
             }
             return;
         }
-        // The tabs sort.
-        for (i, mode) in SortMode::ALL.iter().enumerate() {
-            if g.tab(i).contains(x, y) {
-                if self.sort == *mode {
-                    self.reverse = !self.reverse;
-                } else {
-                    self.sort = *mode;
+        // An open drop-down list or pop-up takes the click first.
+        if let Some(dd) = self.dropdown.take() {
+            let n = if dd == Dropdown::Group { GroupMode::ALL.len() } else { SortMode::ALL.len() };
+            let bx = if dd == Dropdown::Group { g.group_box() } else { g.sort_box() };
+            for i in 0..n {
+                if g.dd_item(bx, i).contains(x, y) {
+                    match dd {
+                        Dropdown::Group => self.set_group(GroupMode::ALL[i]),
+                        Dropdown::Sort => {
+                            self.group = GroupMode::None;
+                            if self.sort == SortMode::ALL[i] {
+                                self.reverse = !self.reverse;
+                            } else {
+                                self.sort = SortMode::ALL[i];
+                            }
+                            self.refilter(true);
+                        }
+                    }
+                    return;
                 }
-                self.refilter(true);
+            }
+            if bx.contains(x, y) {
+                return;
+            }
+        }
+        if self.bm_menu {
+            self.bm_menu = false;
+            for (i, item) in BM_ITEMS.iter().enumerate() {
+                if g.bm_item(i, BM_ITEMS.len()).contains(x, y) {
+                    match item {
+                        BmItem::ResetPractice => self.options = PlayOptions::default(),
+                        BmItem::ClearSearch => {
+                            if !self.query.is_empty() {
+                                self.query.clear();
+                                self.query_changed();
+                            }
+                        }
+                        BmItem::OpenMods => self.overlay = true,
+                    }
+                    return;
+                }
+            }
+            if g.options_btn().contains(x, y) {
+                return;
+            }
+        }
+        if g.group_box().contains(x, y) {
+            self.dropdown = Some(Dropdown::Group);
+            return;
+        }
+        if g.sort_box().contains(x, y) {
+            self.dropdown = Some(Dropdown::Sort);
+            return;
+        }
+        if g.options_btn().contains(x, y) {
+            self.bm_menu = true;
+            return;
+        }
+        // The group tabs.
+        for (i, mode) in GroupMode::ALL.iter().enumerate() {
+            if g.tab(i).contains(x, y) {
+                self.set_group(*mode);
                 return;
             }
         }
@@ -671,29 +755,58 @@ impl<'a> Menu<'a> {
         }
     }
 
-    fn press_overlay(&mut self, item: OvItem) {
-        let o = &mut self.options;
+    fn press_overlay(&mut self, item: OvItem, frac: f32) {
         match item {
-            OvItem::Easy => o.toggle_easy(),
-            OvItem::HardRock => o.toggle_hard_rock(),
-            OvItem::Hidden => o.toggle_hidden(),
-            OvItem::Half => set_speed(o, 0.75),
-            OvItem::Double => set_speed(o, 1.5),
-            OvItem::Minus(st) => self.step_stepper(st, -1),
-            OvItem::Plus(st) => self.step_stepper(st, 1),
+            OvItem::Mod(k) => {
+                let o = &mut self.options;
+                match k {
+                    ModKind::Easy => o.toggle_easy(),
+                    ModKind::HardRock => o.toggle_hard_rock(),
+                    ModKind::Hidden => o.toggle_hidden(),
+                    ModKind::Half => set_speed(o, 0.75),
+                    ModKind::Double => set_speed(o, 1.5),
+                    ModKind::Auto => o.auto = !o.auto,
+                    _ => {}
+                }
+            }
+            OvItem::Slider(st) => self.set_slider(st, frac),
             OvItem::Reset => self.options = PlayOptions::default(),
             OvItem::Close => self.overlay = false,
         }
     }
 
-    fn step_stepper(&mut self, st: Stepper, dir: i32) {
+    /// Sets a practice value from a position along its slider (0..1).
+    fn set_slider(&mut self, st: Stepper, frac: f32) {
         match st {
-            Stepper::Speed => self.options.step_speed(dir),
-            Stepper::Diff(o) => {
-                let base = self.base_value(o);
-                self.options.step_override(o, dir, base);
+            Stepper::Speed => {
+                let v = crate::options::SPEED_MIN + (crate::options::SPEED_MAX - crate::options::SPEED_MIN) * frac as f64;
+                let steps = ((v - self.options.speed) / crate::options::SPEED_STEP).round() as i32;
+                self.options.step_speed(steps);
             }
+            Stepper::Diff(o) => self.options.set(o, Some(frac * 10.0)),
         }
+    }
+
+    pub fn group(&self) -> GroupMode {
+        self.group
+    }
+
+    /// Chooses a group tab. Groups without data here (Collections, Recently Played) do nothing.
+    pub fn set_group(&mut self, g: GroupMode) {
+        if !g.available() {
+            return;
+        }
+        self.group = g;
+        if let Some(sort) = g.order() {
+            self.sort = sort;
+            self.reverse = false;
+        }
+        self.refilter(true);
+    }
+
+    /// The system cursor should be hidden while this is true (the menu draws its own).
+    pub fn wants_system_cursor_hidden(&self) -> bool {
+        self.draw_cursor
     }
 
     /// A random set of the list (stable's Random button), with the difficulty nearest to the star rating chosen now.
@@ -722,6 +835,7 @@ impl<'a> Menu<'a> {
         if (to - self.overlay_t).abs() < 0.01 {
             self.overlay_t = to;
         }
+        self.update_slides(dt);
         let k = 1.0 - (-dt * 16.0).exp();
         self.scroll += (self.target - self.scroll) * k;
         if (self.target - self.scroll).abs() < 0.3 {
@@ -737,6 +851,22 @@ impl<'a> Menu<'a> {
         let mut out = Vec::new();
         self.sync(&mut out);
         out
+    }
+
+    /// Eases each row's slide towards 1 under the mouse and 0 elsewhere.
+    fn update_slides(&mut self, dt: f32) {
+        let lay = self.lay();
+        let hover = if self.overlay || self.dropdown.is_some() { None } else { self.mouse.and_then(|[x, y]| self.row_at_point(&lay, x, y)) };
+        if let Some(r) = hover {
+            self.slide.entry(row_key(r)).or_insert(0.0);
+        }
+        let hk = hover.map(row_key);
+        let k = 1.0 - (-dt * 14.0).exp();
+        self.slide.retain(|key, v| {
+            let to = if Some(*key) == hk { 1.0 } else { 0.0 };
+            *v += (to - *v) * k;
+            *v > 0.004 || to > 0.0
+        });
     }
 
     fn load_detail(&mut self, d: DifficultyRef) {
@@ -795,6 +925,16 @@ impl<'a> Menu<'a> {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum BmItem {
+    ResetPractice,
+    ClearSearch,
+    OpenMods,
+}
+
+/// What the Beatmap Options pop-up offers: only things this client can do.
+pub(crate) const BM_ITEMS: [BmItem; 3] = [BmItem::OpenMods, BmItem::ResetPractice, BmItem::ClearSearch];
 
 /// Sets the speed to `to`, or back to 1 when it already is `to` (the Half and Double icons of stable).
 fn set_speed(o: &mut PlayOptions, to: f64) {

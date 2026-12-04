@@ -1,0 +1,211 @@
+//! Process-wide registries for fonts and pictures that any `Renderer` loads on first use, so code that only builds a
+//! `Scene` (the menu) can bring its own fonts and pictures without holding a renderer.
+//!
+//! - [`register_image`] keeps RGBA pixels; [`Scene::lazy_sprite`](crate::Scene::lazy_sprite) draws them; each renderer
+//!   uploads a picture the first time a scene uses it.
+//! - [`register_font`] keeps a TrueType font for [`Scene::stable_text`](crate::Scene::stable_text), which lays text out
+//!   the way osu! stable does: glyphs at a small "base" pixel size with the font's own hinted advance widths (`hdmx`
+//!   table), then the whole line scaled up by the window scale.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// A picture registered with [`register_image`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LazyImage(pub(crate) u32);
+
+pub(crate) struct ImageData {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+}
+
+fn images() -> &'static Mutex<Vec<Arc<ImageData>>> {
+    static IMAGES: OnceLock<Mutex<Vec<Arc<ImageData>>>> = OnceLock::new();
+    IMAGES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Keeps a picture (`w * h * 4` bytes of straight RGBA). Returns `None` for a wrong size.
+pub fn register_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<LazyImage> {
+    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let mut g = images().lock().ok()?;
+    g.push(Arc::new(ImageData { rgba, w, h }));
+    Some(LazyImage(g.len() as u32 - 1))
+}
+
+pub(crate) fn image_data(i: u32) -> Option<Arc<ImageData>> {
+    images().lock().ok()?.get(i as usize).cloned()
+}
+
+/// A font registered with [`register_font`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontId(pub(crate) u16);
+
+pub(crate) struct FontData {
+    pub font: fontdue::Font,
+    /// ppem -> advance per glyph index (the `hdmx` table).
+    hdmx: HashMap<u8, Vec<u8>>,
+    /// Glyph indices of the old-style digits (`zero.alt`...), when asked for and present.
+    alt_digits: Option<[u16; 10]>,
+    fallback: AtomicU32,
+}
+
+fn fonts() -> &'static Mutex<Vec<Arc<FontData>>> {
+    static FONTS: OnceLock<Mutex<Vec<Arc<FontData>>>> = OnceLock::new();
+    FONTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn be16(b: &[u8], i: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
+}
+fn be32(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
+}
+
+fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    let n = be16(font, 4)? as usize;
+    for k in 0..n {
+        let e = 12 + 16 * k;
+        if font.get(e..e + 4)? == tag {
+            let (off, len) = (be32(font, e + 8)? as usize, be32(font, e + 12)? as usize);
+            return font.get(off..off + len);
+        }
+    }
+    None
+}
+
+fn parse_hdmx(bytes: &[u8]) -> HashMap<u8, Vec<u8>> {
+    let mut out = HashMap::new();
+    let (Some(hdmx), Some(maxp)) = (table(bytes, b"hdmx"), table(bytes, b"maxp")) else { return out };
+    let (Some(records), Some(size), Some(glyphs)) = (be16(hdmx, 2), be32(hdmx, 4), be16(maxp, 4)) else { return out };
+    for r in 0..records as usize {
+        let at = 8 + r * size as usize;
+        let Some(rec) = hdmx.get(at..at + 2 + glyphs as usize) else { break };
+        out.insert(rec[0], rec[2..].to_vec());
+    }
+    out
+}
+
+/// Glyph index of the first custom glyph name in `post` (format 2) that equals `name`.
+fn glyph_by_name(post: &[u8], name: &str) -> Option<u16> {
+    if be32(post, 0)? != 0x0002_0000 {
+        return None;
+    }
+    let n = be16(post, 32)? as usize;
+    let mut names = Vec::new();
+    let mut p = 34 + 2 * n;
+    while p < post.len() {
+        let l = post[p] as usize;
+        names.push(post.get(p + 1..p + 1 + l)?);
+        p += 1 + l;
+    }
+    for g in 0..n {
+        let idx = be16(post, 34 + 2 * g)? as usize;
+        if idx >= 258 && names.get(idx - 258).is_some_and(|s| *s == name.as_bytes()) {
+            return Some(g as u16);
+        }
+    }
+    None
+}
+
+/// Keeps a TrueType font. With `oldstyle_digits` the digits `0..9` are drawn with the font's `*.alt` glyphs (Aller's
+/// old-style figures, which is what stable shows).
+pub fn register_font(bytes: &[u8], oldstyle_digits: bool) -> Option<FontId> {
+    let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
+    let alt_digits = if oldstyle_digits {
+        let post = table(bytes, b"post");
+        let names = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+        let mut a = [0u16; 10];
+        let mut ok = post.is_some();
+        for (i, n) in names.iter().enumerate() {
+            match post.and_then(|p| glyph_by_name(p, &format!("{n}.alt"))) {
+                Some(g) => a[i] = g,
+                None => ok = false,
+            }
+        }
+        ok.then_some(a)
+    } else {
+        None
+    };
+    let data = FontData { font, hdmx: parse_hdmx(bytes), alt_digits, fallback: AtomicU32::new(0) };
+    let mut g = fonts().lock().ok()?;
+    if g.len() >= u16::MAX as usize {
+        return None;
+    }
+    g.push(Arc::new(data));
+    Some(FontId(g.len() as u16 - 1))
+}
+
+/// Characters `font` lacks are taken from `fallback`.
+pub fn set_font_fallback(font: FontId, fallback: FontId) {
+    if let Some(d) = font_data(font) {
+        d.fallback.store(fallback.0 as u32 + 1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn font_data(f: FontId) -> Option<Arc<FontData>> {
+    fonts().lock().ok()?.get(f.0 as usize).cloned()
+}
+
+impl FontData {
+    /// The font that draws `ch` (this one or a fallback) and its glyph index there; `None` when nobody has it.
+    pub fn resolve(&self, me: FontId, ch: char) -> Option<(FontId, u16)> {
+        if ch == ' ' || ch == '\u{a0}' {
+            return Some((me, self.font.lookup_glyph_index(' ')));
+        }
+        if let Some(alt) = &self.alt_digits
+            && ch.is_ascii_digit()
+        {
+            return Some((me, alt[(ch as u8 - b'0') as usize]));
+        }
+        let g = self.font.lookup_glyph_index(ch);
+        if g != 0 {
+            return Some((me, g));
+        }
+        let fb = match self.fallback.load(Ordering::Relaxed) {
+            0 => return None,
+            v => FontId(v as u16 - 1),
+        };
+        font_data(fb)?.resolve(fb, ch)
+    }
+
+    /// Advance in whole base pixels at `ppem`: the font's hinted width when its `hdmx` has the size, else the rounded
+    /// scaled advance.
+    pub fn advance(&self, gi: u16, ppem: u16) -> f32 {
+        if let Some(w) = self.hdmx.get(&(ppem.min(255) as u8)).and_then(|v| v.get(gi as usize)) {
+            return *w as f32;
+        }
+        self.font.metrics_indexed(gi, ppem as f32).advance_width.round()
+    }
+}
+
+/// Width in base pixels of `s` at `ppem` in `font`, as [`Scene::stable_text`](crate::Scene::stable_text) lays it out.
+/// Characters nobody has count as zero.
+pub fn text_width(font: FontId, ppem: u16, s: &str) -> f32 {
+    let Some(fd) = font_data(font) else { return 0.0 };
+    let mut w = 0.0;
+    for ch in s.chars() {
+        if let Some((f, gi)) = fd.resolve(font, ch)
+            && let Some(d) = if f == font { Some(fd.clone()) } else { font_data(f) }
+        {
+            w += d.advance(gi, ppem);
+        }
+    }
+    w
+}
+
+/// Whether `font` (or its fallback) can draw `ch`.
+pub fn font_has(font: FontId, ch: char) -> bool {
+    font_data(font).is_some_and(|d| d.resolve(font, ch).is_some())
+}
+
+/// Vertical metrics at `ppem` in base pixels: (ascent, cap height) from the font's horizontal line metrics and `H`.
+pub fn font_metrics(font: FontId, ppem: u16) -> Option<(f32, f32)> {
+    let d = font_data(font)?;
+    let lm = d.font.horizontal_line_metrics(ppem as f32)?;
+    let h = d.font.metrics('H', ppem as f32);
+    Some((lm.ascent, h.height as f32 + h.ymin as f32))
+}

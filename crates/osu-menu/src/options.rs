@@ -43,6 +43,8 @@ pub struct PlayOptions {
     pub easy: bool,
     pub hard_rock: bool,
     pub hidden: bool,
+    /// Auto (stable's Auto mod): watch the game play the map itself. The app decides how to start it.
+    pub auto: bool,
     /// Difficulty values that replace the map's own, 0 to 10.
     pub ar: Option<f32>,
     pub cs: Option<f32>,
@@ -52,7 +54,7 @@ pub struct PlayOptions {
 
 impl Default for PlayOptions {
     fn default() -> Self {
-        Self { speed: 1.0, easy: false, hard_rock: false, hidden: false, ar: None, cs: None, od: None, hp: None }
+        Self { speed: 1.0, easy: false, hard_rock: false, hidden: false, auto: false, ar: None, cs: None, od: None, hp: None }
     }
 }
 

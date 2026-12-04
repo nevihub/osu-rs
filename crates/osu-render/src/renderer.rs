@@ -525,6 +525,18 @@ impl Renderer {
         Some(id)
     }
 
+    fn upload_lazy(&mut self, h: u32) {
+        let slot = h as usize;
+        if self.builder.lazy.len() <= slot {
+            self.builder.lazy.resize(slot + 1, u32::MAX);
+        }
+        if let Some(d) = crate::registry::image_data(h)
+            && let Some(id) = self.add_image(&d.rgba, d.w, d.h)
+        {
+            self.builder.lazy[slot] = id.index;
+        }
+    }
+
     /// Keeps room for a `width` x `height` picture on an image page, left transparent, to be filled (and filled
     /// again) with [`Renderer::update_image`]. Room is never given back: a caller that shows many pictures over time
     /// reserves a fixed number of slots and reuses them.
@@ -693,6 +705,11 @@ impl Renderer {
     /// Draw one frame.
     pub fn render(&mut self, scene: &Scene) -> Result<FrameStats, RenderError> {
         let t0 = Instant::now();
+        for &h in &scene.lazy_used {
+            if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
+                self.upload_lazy(h);
+            }
+        }
         self.builder.build(scene, &self.queue)?;
 
         let mut surface_tex = None;
