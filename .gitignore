@@ -7,3 +7,4 @@
 /tools/lazer-oracle/obj
 *.osz
 *.png.tmp
+/reference/golden/*.json
