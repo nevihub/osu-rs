@@ -1,0 +1,125 @@
+// Slider body. Every pixel is shaded exactly once per slider: a depth pre-pass keeps the fragment
+// with the smallest distance from the path centre line, the colour pass only passes that fragment.
+// Each slider owns a slice of the depth range so a later slider always draws over an earlier one.
+
+struct Globals {
+    vp_off: vec4<f32>, // viewport.xy, playfield offset.xy
+    misc: vec4<f32>,   // playfield scale, ...
+};
+@group(0) @binding(0) var<uniform> g: Globals;
+
+const AA_PAD_PX: f32 = 1.5;
+const BORDER_START: f32 = 0.88;
+const BODY_ALPHA: f32 = 0.7;
+
+struct VIn {
+    @location(0) p: vec2<f32>,
+    @location(1) a: vec2<f32>,
+    @location(2) q: vec2<f32>,
+    @location(3) arc: f32,
+    @location(4) color: vec4<f32>,
+    @location(5) head: vec2<f32>,
+    @location(6) tail: vec2<f32>,
+    @location(7) arcs: vec2<f32>,
+    @location(8) misc: vec4<f32>, // radius, depth base, depth scale
+};
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) q: vec2<f32>,
+    @location(1) arc: f32,
+    @location(2) w: vec2<f32>,
+    @location(3) @interpolate(flat) color: vec4<f32>,
+    @location(4) @interpolate(flat) head: vec2<f32>,
+    @location(5) @interpolate(flat) tail: vec2<f32>,
+    @location(6) @interpolate(flat) arcs: vec2<f32>,
+    @location(7) @interpolate(flat) misc: vec4<f32>,
+};
+
+@vertex
+fn vs_main(i: VIn) -> VOut {
+    let scale = g.misc.x;
+    let rad = i.misc.x;
+    let rp = rad + AA_PAD_PX / scale;
+    // Cap discs carry an arc sentinel and are centred on the head or tail point of the instance.
+    var p = i.p;
+    if (i.arc > 2e30) {
+        p = i.head;
+    } else if (i.arc < -2e30) {
+        p = i.tail;
+    }
+    let w = p + i.a * rp;
+    let s = g.vp_off.zw + w * scale;
+    var o: VOut;
+    o.clip = vec4<f32>(s.x / g.vp_off.x * 2.0 - 1.0, 1.0 - s.y / g.vp_off.y * 2.0, 0.0, 1.0);
+    o.q = i.q * (rp / rad);
+    o.arc = i.arc;
+    o.w = w;
+    o.color = i.color;
+    o.head = i.head;
+    o.tail = i.tail;
+    o.arcs = i.arcs;
+    o.misc = i.misc;
+    return o;
+}
+
+fn dist_norm(i: VOut) -> f32 {
+    var d = length(i.q);
+    // Outside the visible arc range the body ends in a round cap around the head or tail point.
+    if (i.arc < i.arcs.x) {
+        d = length(i.w - i.tail) / i.misc.x;
+    } else if (i.arc > i.arcs.y) {
+        d = length(i.w - i.head) / i.misc.x;
+    }
+    return d;
+}
+
+fn coverage(d: f32, rad: f32) -> f32 {
+    return clamp((1.0 - d) * rad * g.misc.x + 0.5, 0.0, 1.0);
+}
+
+fn depth_of(d: f32, misc: vec4<f32>) -> f32 {
+    return misc.y + clamp(d, 0.0, 1.0) * misc.z;
+}
+
+struct DepthOut {
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_depth(i: VOut) -> DepthOut {
+    let d = dist_norm(i);
+    if (coverage(d, i.misc.x) <= 0.0) {
+        discard;
+    }
+    var o: DepthOut;
+    o.depth = depth_of(d, i.misc);
+    return o;
+}
+
+struct ColorOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_color(i: VOut) -> ColorOut {
+    let d = dist_norm(i);
+    let cov = coverage(d, i.misc.x);
+    if (cov <= 0.0) {
+        discard;
+    }
+    let c = i.color.rgb;
+    let t = smoothstep(0.0, 1.0, clamp(d / BORDER_START, 0.0, 1.0));
+    let light = c + (vec3<f32>(1.0) - c) * 0.18;
+    let dark = c * 0.5;
+    let body = mix(light, dark, t);
+    let inner = clamp((BORDER_START - d) * i.misc.x * g.misc.x + 0.5, 0.0, 1.0);
+    let rgb = mix(vec3<f32>(1.0), body, inner);
+    let a = i.color.a * cov * mix(1.0, BODY_ALPHA, inner);
+    var o: ColorOut;
+    o.color = vec4<f32>(rgb, a);
+    // Slightly nearer than the pre-pass value so the winning fragment passes LessEqual.
+    o.depth = depth_of(d, i.misc) - i.misc.z * 1e-3;
+    return o;
+}

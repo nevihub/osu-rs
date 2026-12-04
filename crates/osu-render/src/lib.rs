@@ -1,1 +1,23 @@
-//! Drawing. Takes a list of shapes and knows nothing about game rules. See AGENTS.md.
+//! Drawing. Takes a [`Scene`] (a list of shapes for one frame) and draws it. Knows nothing about game
+//! rules, beatmaps or time. See AGENTS.md.
+//!
+//! Design in short:
+//! - Everything except slider bodies is one instanced pipeline: a quad per shape, drawn by signed-distance
+//!   maths in the fragment shader (circles, rings, arrows, spinner, rects, glow) or sampled from one
+//!   RGBA atlas (text glyphs now, skin sprites later). Consecutive shapes become one draw call.
+//! - Slider bodies use a cached mesh per id and are shaded once per pixel: a depth pre-pass keeps the
+//!   fragment closest to the path centre line, then the colour pass only passes that fragment.
+//! - Colours are blended in gamma space (non-sRGB framebuffer), as lazer does.
+
+mod builder;
+mod config;
+mod layout;
+mod renderer;
+mod scene;
+mod slider;
+mod text;
+
+pub use config::{FrameStats, PresentPreference, RenderConfig, RenderError};
+pub use layout::{Layout, PLAYFIELD_SIZE};
+pub use renderer::Renderer;
+pub use scene::{rgb8, Align, Approach, Color, Judgement, Scene, SliderId};

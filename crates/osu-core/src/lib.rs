@@ -1,1 +1,37 @@
 //! Game rules for osu!standard, with no window, sound or GPU. See AGENTS.md.
+//!
+//! This phase turns an `.osu` file and a set of mods into the objects osu!lazer plays
+//! ([`load_playable`]). Every number follows lazer's source; the oracle files in
+//! `reference/golden` check it.
+
+mod approx;
+mod beatmap;
+mod difficulty;
+mod error;
+pub mod golden;
+mod legacy;
+mod mods;
+mod path;
+mod stacking;
+mod timing;
+mod vec2;
+
+pub use approx::{
+    b_spline_to_bezier, b_spline_to_piecewise_linear, bezier_to_piecewise_linear, catmull_to_piecewise_linear,
+    circular_arc_to_piecewise_linear, linear_to_piecewise_linear, CircularArcProperties,
+};
+pub use beatmap::{
+    load_playable, HitObject, HitObjectKind, Metadata, NestedKind, PlayableBeatmap, Slider, SliderNested, Spinner,
+    SpinnerTick, PLAYFIELD_SIZE, TAIL_LENIENCY,
+};
+pub use difficulty::{
+    calculate_scale_from_circle_size, difficulty_range, difficulty_range_int, difficulty_range_of, inverse_difficulty_range,
+    Difficulty, DifficultyRange, HitWindows, CLEAR_RPM_RANGE, COMPLETE_RPM_RANGE, OBJECT_RADIUS, PREEMPT_MIN, PREEMPT_RANGE,
+};
+pub use error::Error;
+pub use legacy::BreakPeriod;
+pub use mods::{DifficultyOverrides, Mods};
+pub use path::{approximate_segment, PathControlPoint, PathType, SliderPath};
+pub use stacking::STACK_DISTANCE;
+pub use timing::{ControlPoints, DifficultyPoint, EffectPoint, TimingPoint, DEFAULT_BEAT_LENGTH};
+pub use vec2::Vec2;
