@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/osu-core", "crates/osu-audio", "crates/osu-render", "crates/osu-app", "crates/osu-stretch", "crates/osu-library", "crates/osu-judge", "crates/osu-skin"]
+members = ["crates/osu-core", "crates/osu-audio", "crates/osu-render", "crates/osu-app", "crates/osu-stretch", "crates/osu-library", "crates/osu-judge", "crates/osu-skin", "crates/osu-menu"]
 
 [workspace.package]
 edition = "2024"
