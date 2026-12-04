@@ -14,6 +14,61 @@ use crate::result::{Judgement, ScoreState};
 /// lazer: FrameStabilityContainer.applyFrameStability `sixty_frame_time`.
 pub const SIXTY_FRAME_TIME: f64 = 1000.0 / 60.0;
 
+/// The step of the reference clock in the golden files (`step_ms`): the oracle's host moves the game clock by this
+/// much per update frame.
+pub const HOST_STEP_MS: f64 = 16.0;
+
+/// lazer: FramedBeatmapClock sets `DriftRecoveryHalfLife = 80` on its InterpolatingFramedClock.
+const DRIFT_RECOVERY_HALF_LIFE: f64 = 80.0;
+
+/// The gameplay clock that FrameStabilityContainer uses as its reference, as the headless oracle host drives it.
+///
+/// lazer: MasterGameplayClockContainer starts at `min(0, first object - 2000)`. Until it reaches the track's start
+/// (time 0) it is a DecouplingFramedClock running on the host's step. Two passes after it has reached 0 the track
+/// is the source of an InterpolatingFramedClock (FramedBeatmapClock.interpolatedTrack), which then moves by the
+/// host step and damps its error towards the source (osu.Framework InterpolatingFramedClock.ProcessFrame).
+/// The error at the hand-over is one step, so the clock runs slow for a while and then settles on the source.
+pub struct ReferenceClock {
+    time: f64,
+    started: bool,
+    non_negative_passes: u32,
+    /// The source (track) time once interpolating.
+    source: Option<f64>,
+}
+
+impl ReferenceClock {
+    pub fn new(first_object_time: f64) -> Self {
+        Self { time: (first_object_time - 2000.0).min(0.0), started: false, non_negative_passes: 0, source: None }
+    }
+
+    /// The time of the first update frame, then of each following one.
+    pub fn next_time(&mut self) -> f64 {
+        if !self.started {
+            self.started = true;
+        } else if let Some(source) = &mut self.source {
+            // lazer: InterpolatingFramedClock.ProcessFrame while interpolating.
+            *source += HOST_STEP_MS;
+            let current = self.time + HOST_STEP_MS;
+            // lazer: Interpolation.DampContinuously -> Damp(current, target, 0.5, elapsed / halfTime) -> Lerp.
+            let amount = 1.0 - 0.5_f64.powf(HOST_STEP_MS / DRIFT_RECOVERY_HALF_LIFE);
+            self.time = (current + (*source - current) * amount).max(self.time);
+        } else {
+            self.time += HOST_STEP_MS;
+        }
+
+        if self.source.is_none() && self.time >= 0.0 {
+            self.non_negative_passes += 1;
+
+            if self.non_negative_passes == 2 {
+                // The source is one step behind the clock at the hand-over.
+                self.source = Some(self.time - HOST_STEP_MS);
+            }
+        }
+
+        self.time
+    }
+}
+
 
 /// One replay frame: the cursor and the two buttons from `time` on. Times are map ms.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,6 +88,8 @@ pub struct ReplayOutcome {
     pub score: ScoreState,
     /// False when time ran far past the last object and some objects were still unjudged (a bug, never expected).
     pub finished: bool,
+    /// The time of every update pass, in order (what lazer's playfield saw as `Time.Current`).
+    pub passes: Vec<f64>,
 }
 
 /// lazer: FramedReplayInputHandler, with every frame already received.
@@ -117,57 +174,27 @@ fn interpolate(time: f64, start: &ReplayFrame, end: &ReplayFrame) -> Vec2 {
     v1 + t * (v2 - v1)
 }
 
-/// Plays `frames` through a fresh [`Judge`], stepping time as lazer's replay playback does.
+/// Plays `frames` through a fresh [`Judge`], generating the update passes the way lazer's replay playback does.
 ///
 /// lazer's game loop runs the playfield once per host frame, and `FrameStabilityContainer.UpdateSubTree` repeats
-/// that pass while the replay clock is behind the reference clock. So time visits the reference clock's value of
-/// every host frame (every [`SIXTY_FRAME_TIME`] from the time of the first replay frame plus `reference_phase`) and every replay
-/// frame time between two of them (the replay handler snaps to the next frame as soon as the proposed time reaches
-/// it, one frame per pass).
-///
-/// What lazer cannot give is the reference clock's phase: its headless host reads wall time somewhere, so the
-/// times of the passes between replay frames differ from one run to the next. Judgements raised by time passing
-/// (a slider tail judged ahead of its end, a missed circle, spinner rotation counted per pass) depend on them.
+/// that pass while the replay clock is behind the reference clock ([`ReferenceClock`]). So time visits the reference
+/// clock's value of every host frame and every replay frame time in between (the replay handler snaps to the next
+/// frame as soon as the proposed time reaches it, one frame per pass). The passes stop at the one that judges the
+/// last object.
 pub fn run_replay(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame]) -> ReplayOutcome {
     run_replay_observed(map, frames, &mut |_, _| {})
 }
 
 /// [`run_replay`] that calls `observer(input, judge)` after every pass, for debugging and drawing.
 pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    run_replay_phased(map, frames, 0.0, observer)
-}
-
-/// Plays `frames` with a pass at exactly each of `passes` (lazer's own `Time.Current` values, when a judge file
-/// records them), so no pass time has to be guessed.
-pub fn run_replay_at(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], passes: &[f64]) -> ReplayOutcome {
     let mut judge = Judge::new(Arc::clone(&map));
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
-    let mut cursor = FrameCursor::new(frames);
-
-    for &t in passes {
-        let time = cursor.set_frame_from_time(t);
-        let (pos, left, right) = cursor.input();
-        judge.update(time, pos, left, right, &mut out);
-    }
-
-    let finished = judge.all_judged();
-    ReplayOutcome { judgements: out, score: judge.score().clone(), finished }
-}
-
-/// [`run_replay_observed`] with the reference clock shifted by `reference_phase` ms (0 <= phase < 1000/60).
-pub fn run_replay_phased(
-    map: Arc<PlayableBeatmap>,
-    frames: &[ReplayFrame],
-    reference_phase: f64,
-    observer: &mut dyn FnMut(&ReplayFrame, &Judge),
-) -> ReplayOutcome {
-    let mut judge = Judge::new(Arc::clone(&map));
-    let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
+    let mut passes: Vec<f64> = Vec::new();
 
     let last_end = map.objects.iter().map(|o| o.end_time).fold(f64::NEG_INFINITY, f64::max);
 
     if map.objects.is_empty() {
-        return ReplayOutcome { judgements: out, score: judge.score().clone(), finished: true };
+        return ReplayOutcome { judgements: out, score: judge.score().clone(), finished: true, passes };
     }
 
     let dummy;
@@ -179,44 +206,42 @@ pub fn run_replay_phased(
     };
 
     let mut cursor = FrameCursor::new(frames);
+    let mut clock = ReferenceClock::new(map.objects[0].start_time);
+    // lazer: DrawableRuleset.GameplayStartTime.
+    let gameplay_start = map.objects[0].start_time - 2000.0;
 
-    // lazer: the first consumption jumps straight to the reference time. Nothing can happen before the first frame
-    // or before the first object appears, so start at the earlier of the two.
-    let first_alive = map.objects.iter().map(|o| o.start_time - o.time_preempt).fold(f64::INFINITY, f64::min);
-    let first = frames[0].time.min(first_alive);
-
-    let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>| {
+    let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>, passes: &mut Vec<f64>| {
         let (pos, left, right) = cursor.input();
         judge.update(time, pos, left, right, out);
+        passes.push(time);
         observer(&ReplayFrame { time, x: pos.x, y: pos.y, left, right }, judge);
     };
 
-    // The first pass.
-    let time = cursor.set_frame_from_time(first);
-    pass(time, &cursor, &mut judge, &mut out);
+    // lazer: applyFrameStability, first consumption: jump straight to the reference time.
+    let mut reference = clock.next_time();
+    let mut manual = cursor.set_frame_from_time(reference);
+    pass(manual, &cursor, &mut judge, &mut out, &mut passes);
 
-    let mut manual = time;
-    // The reference clock steps by one sixty-frame time per host frame. Its phase is not known (see above); by default
-    // it is the phase of the first replay frame, so that a replay recorded at 60 Hz gets a pass on every frame.
-    let anchor = frames[0].time + reference_phase;
-    let mut reference = anchor + ((time - anchor) / SIXTY_FRAME_TIME).ceil().max(0.0) * SIXTY_FRAME_TIME;
-    if reference <= time {
-        reference += SIXTY_FRAME_TIME;
-    }
-    let mut finished = false;
+    let mut finished = judge.all_judged();
 
-    'host: loop {
-        // One host frame: lazer: FrameStabilityContainer.UpdateSubTree.
+    'host: while !finished {
+        reference = clock.next_time();
+
+        // One host frame: lazer: FrameStabilityContainer.UpdateSubTree, looping while the replay clock is behind.
         loop {
-            // lazer: applyFrameStability: move at most one sixty-frame time per pass.
             let mut proposed = reference;
-            if (manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+
+            // lazer: applyFrameStability.
+            if manual < gameplay_start {
+                // (lazer also sets the manual clock to this time; it is overwritten below before anything reads it)
+                proposed = gameplay_start.min(proposed);
+            } else if (manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
                 proposed = if proposed > manual { proposed.min(manual + SIXTY_FRAME_TIME) } else { proposed.max(manual - SIXTY_FRAME_TIME) };
             }
 
             let time = cursor.set_frame_from_time(proposed);
-            pass(time, &cursor, &mut judge, &mut out);
             manual = time;
+            pass(time, &cursor, &mut judge, &mut out, &mut passes);
 
             if judge.all_judged() {
                 finished = true;
@@ -228,13 +253,31 @@ pub fn run_replay_phased(
             }
 
             // lazer: RequiresCatchUp while the replay clock is behind the reference clock.
-            if (time - reference).abs() <= 0.0 {
+            if time == reference {
                 break;
             }
         }
-
-        reference += SIXTY_FRAME_TIME;
     }
 
-    ReplayOutcome { judgements: out, score: judge.score().clone(), finished }
+    ReplayOutcome { judgements: out, score: judge.score().clone(), finished, passes }
+}
+
+/// Plays `frames` with a pass at exactly each of `passes` (lazer's own `Time.Current` values, as a judge file
+/// records them). The replay handler's snapping is still applied; the caller can compare `outcome.passes` with the
+/// input to see whether the replay clock agreed.
+pub fn run_replay_at(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], passes: &[f64]) -> ReplayOutcome {
+    let mut judge = Judge::new(Arc::clone(&map));
+    let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
+    let mut cursor = FrameCursor::new(frames);
+    let mut seen = Vec::with_capacity(passes.len());
+
+    for &t in passes {
+        let time = cursor.set_frame_from_time(t);
+        let (pos, left, right) = cursor.input();
+        judge.update(time, pos, left, right, &mut out);
+        seen.push(time);
+    }
+
+    let finished = judge.all_judged();
+    ReplayOutcome { judgements: out, score: judge.score().clone(), finished, passes: seen }
 }

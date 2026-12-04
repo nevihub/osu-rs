@@ -1,17 +1,14 @@
-//! Walks every `reference/golden/*.judge.json`, replays the matching frames through [`run_replay`] and compares the
-//! judgement list with what lazer's real player decided.
+//! Walks every `reference/golden/*.judge.json`.
 //!
-//! Compared exactly: the number of judgements and, per position, `index`, `nested`, `result`, `max_result`, and the
-//! final combo and max combo. `time` (an object's own time) is compared within 1e-6 ms, accuracy within 1e-9.
+//! `every_judge_file_matches_lazer` replays the matching frames with an update pass at each of the recorded `passes`
+//! and compares the judgement list with what lazer's real player decided. Compared exactly: the number of
+//! judgements and, per position, `index`, `nested`, `result`, `max_result`, and the final combo and max combo.
+//! `time` and `time_offset` are compared within 1e-6 ms, accuracy within 1e-9.
 //!
-//! `time_offset` is compared within 1e-6 ms where lazer's value is fixed by the replay frames. It is NOT fixed by
-//! the frames for a result that lazer raises because time passed (a slider tail judged early by its leniency, a
-//! circle missed by its window running out, spinner ticks): lazer's headless host clock decides on which pass
-//! those happen, and two runs of the oracle on the same input give different offsets (see `CLOCK_DEPENDENT`).
-//! For those the test checks that the offset is inside the range the rules allow, and says how many it did.
+//! `generated_passes_equal_recorded_passes` lets the crate produce the pass list itself (16 ms host steps with the
+//! gameplay clock's drift recovery, plus replay frame times) and compares it with the recorded one.
 //!
-//! `OSU_JUDGE_FILTER=<text>` runs only the files whose name contains the text. `OSU_JUDGE_DIR=<folder>` reads the
-//! judge files from another folder (frames and maps are still read from the repository).
+//! `OSU_JUDGE_FILTER=<text>` runs only the files whose name contains the text.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,7 +16,8 @@ use std::sync::Arc;
 
 use osu_core::{load_playable, Mods, PlayableBeatmap};
 use osu_judge::golden::{parse_frames, parse_judge, JudgeFile};
-use osu_judge::{run_replay_at, run_replay_phased, HitResult, Judgement, NestedKind};
+use osu_judge::Judgement;
+use osu_judge::{run_replay, run_replay_at};
 
 const TIME_TOLERANCE: f64 = 1e-6;
 const ACCURACY_TOLERANCE: f64 = 1e-9;
@@ -34,27 +32,9 @@ struct Verdict {
     first_mismatch: Option<String>,
     /// How many positions differ in a field that must match exactly.
     structural: usize,
-    /// How many `time_offset`s differ where lazer's value is fixed by the replay frames.
+    /// How many `time_offset`s differ by more than the tolerance.
     offset_strict: usize,
-    /// How many `time_offset`s are clock-dependent and were only range-checked.
-    offset_range_checked: usize,
     judgements: usize,
-}
-
-/// Whether a judgement's `time_offset` depends on lazer's host clock rather than on the replay frames.
-///
-/// Evidence (two runs of `lazer-oracle judge` on the same input, `linear` autoplay): only slider tails and spinner
-/// ticks differ between runs. A circle or slider head that is hit takes the time of the press, which is a replay
-/// frame time. A circle or head that is missed by running out of its window, and a slider tail or a spinner tick,
-/// take the time of whichever pass of lazer's loop sees the condition first.
-fn clock_dependent(lazer: &Judgement) -> bool {
-    match lazer.nested {
-        Some(NestedKind::Tail) | Some(NestedKind::SpinnerTick) => true,
-        // A circle or head judged Miss by time passing; a click that misses is also `Miss` but is a frame time.
-        // Both are only range-checked: the range is tight enough to tell them from a wrong result.
-        None | Some(NestedKind::Head) => lazer.result == HitResult::Miss && lazer.max_result == HitResult::Great,
-        Some(NestedKind::Tick) | Some(NestedKind::Repeat) => false,
-    }
 }
 
 fn describe(j: &Judgement) -> String {
@@ -69,8 +49,8 @@ fn describe(j: &Judgement) -> String {
     )
 }
 
-fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, strict_offsets: bool) -> Verdict {
-    let mut v = Verdict { first_mismatch: None, structural: 0, offset_strict: 0, offset_range_checked: 0, judgements: lazer.judgements.len() };
+fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome) -> Verdict {
+    let mut v = Verdict { first_mismatch: None, structural: 0, offset_strict: 0, judgements: lazer.judgements.len() };
     let first = |v: &mut Verdict, msg: String| {
         if v.first_mismatch.is_none() {
             v.first_mismatch = Some(msg);
@@ -93,22 +73,7 @@ fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, strict_offsets: b
 
         let diff = (l.time_offset - o.time_offset).abs();
 
-        if clock_dependent(l) && !strict_offsets {
-            v.offset_range_checked += 1;
-
-            // Tail: judged on the first pass at or after `end - 36`, before `end`. Anything else that depends on the clock
-            // is late by at most the gap between two passes, and is never early.
-            let ok = match l.nested {
-                Some(NestedKind::Tail) => (-36.0..=0.0).contains(&o.time_offset),
-                Some(NestedKind::SpinnerTick) => o.time_offset.is_finite() && (l.time_offset - o.time_offset).abs() < 400.0,
-                _ => o.time_offset >= l.time_offset - 1e-6 - 40.0 && o.time_offset <= l.time_offset + 40.0,
-            };
-
-            if !ok {
-                v.structural += 1;
-                first(&mut v, format!("position {pos}: time offset out of range: lazer {}; ours {}", describe(l), describe(o)));
-            }
-        } else if diff > TIME_TOLERANCE {
+        if diff > TIME_TOLERANCE {
             v.offset_strict += 1;
             first(&mut v, format!("position {pos}: time offset differs by {diff}: lazer {}; ours {}", describe(l), describe(o)));
         }
@@ -161,7 +126,15 @@ fn find_cases(dir: &Path) -> Vec<Case> {
     cases
 }
 
-fn run_case(root: &Path, case: &Case, strict_offsets: bool) -> Result<(Verdict, Vec<String>), String> {
+/// Everything one case needs, loaded from the repository.
+struct Loaded {
+    judge: JudgeFile,
+    frames: Vec<osu_judge::ReplayFrame>,
+    map: Arc<PlayableBeatmap>,
+    passes: Vec<f64>,
+}
+
+fn load_case(root: &Path, case: &Case) -> Result<Loaded, String> {
     let golden = root.join("reference/golden");
     let map_path = root.join("reference/maps").join(format!("{}.osu", case.map));
     let map_bytes = std::fs::read(&map_path).map_err(|e| format!("cannot read {}: {e}", map_path.display()))?;
@@ -179,18 +152,27 @@ fn run_case(root: &Path, case: &Case, strict_offsets: bool) -> Result<(Verdict, 
 
     let judge = parse_judge(&read_json(&case.judge_path)?).map_err(|e| format!("{}: {e}", case.judge_path.display()))?;
     let frames = parse_frames(&read_json(&frames_path)?).map_err(|e| format!("{}: {e}", frames_path.display()))?;
+    let passes = judge.passes.clone().ok_or_else(|| format!("{} records no `passes`; regenerate it with the current oracle", case.name))?;
 
     let mods = Mods::from_codes(&judge.mods).map_err(|e| format!("mods {:?}: {e:?}", judge.mods))?;
-    let map: Arc<PlayableBeatmap> = Arc::new(load_playable(&map_bytes, &mods).map_err(|e| format!("{}: {e:?}", map_path.display()))?);
+    let map = Arc::new(load_playable(&map_bytes, &mods).map_err(|e| format!("{}: {e:?}", map_path.display()))?);
 
-    let phase = std::env::var("OSU_JUDGE_PHASE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-    // When the judge file records lazer's pass times they drive the replay; otherwise the pass times are modelled.
-    let ours = match &judge.passes {
-        Some(passes) => run_replay_at(map, &frames.frames, passes),
-        None => run_replay_phased(map, &frames.frames, phase, &mut |_, _| {}),
-    };
-    let verdict = compare(&judge, &ours, strict_offsets);
+    Ok(Loaded { judge, frames: frames.frames, map, passes })
+}
 
+fn run_case(root: &Path, case: &Case) -> Result<(Verdict, Vec<String>), String> {
+    let l = load_case(root, case)?;
+    let ours = run_replay_at(Arc::clone(&l.map), &l.frames, &l.passes);
+    let mut verdict = compare(&l.judge, &ours);
+
+    // The replay handler must stop on the recorded times itself: a recorded pass it moves would be a pass lazer
+    // did not run there.
+    if let Some(pos) = l.passes.iter().zip(&ours.passes).position(|(a, b)| (a - b).abs() > TIME_TOLERANCE) {
+        verdict.structural += 1;
+        verdict.first_mismatch.get_or_insert(format!("recorded pass {pos} at {} is {} for the replay handler", l.passes[pos], ours.passes[pos]));
+    }
+
+    let judge = &l.judge;
     let mut context = Vec::new();
 
     if let Some(msg) = &verdict.first_mismatch {
@@ -214,12 +196,10 @@ fn run_case(root: &Path, case: &Case, strict_offsets: bool) -> Result<(Verdict, 
     Ok((verdict, context))
 }
 
-#[test]
-fn every_judge_file_matches_lazer() {
+fn cases() -> (PathBuf, Vec<Case>) {
     let root = repo_root();
     let dir = std::env::var("OSU_JUDGE_DIR").map(PathBuf::from).unwrap_or_else(|_| root.join("reference/golden"));
     let filter = std::env::var("OSU_JUDGE_FILTER").unwrap_or_default();
-    let strict_offsets = std::env::var("OSU_JUDGE_STRICT_OFFSETS").is_ok();
 
     let cases: Vec<Case> = find_cases(&dir).into_iter().filter(|c| c.name.contains(&filter)).collect();
 
@@ -230,24 +210,25 @@ fn every_judge_file_matches_lazer() {
         filter
     );
 
+    (root, cases)
+}
+
+#[test]
+fn every_judge_file_matches_lazer() {
+    let (root, cases) = cases();
     let mut failed = Vec::new();
     let mut report = String::new();
 
     for case in &cases {
-        match run_case(&root, case, strict_offsets) {
+        match run_case(&root, case) {
             Ok((v, context)) => match &v.first_mismatch {
                 None => {
-                    writeln!(
-                        report,
-                        "PASS {} ({} judgements; {} offsets range-checked as clock-dependent)",
-                        case.name, v.judgements, v.offset_range_checked
-                    )
-                    .unwrap();
+                    writeln!(report, "PASS {} ({} judgements, every time offset within {TIME_TOLERANCE} ms)", case.name, v.judgements).unwrap();
                 }
                 Some(msg) => {
                     writeln!(
                         report,
-                        "FAIL {}: first mismatch: {msg}\n    ({} judgements; {} structural, {} strict offset mismatches)",
+                        "FAIL {}: first mismatch: {msg}\n    ({} judgements; {} structural, {} offset mismatches)",
                         case.name, v.judgements, v.structural, v.offset_strict
                     )
                     .unwrap();
@@ -268,4 +249,54 @@ fn every_judge_file_matches_lazer() {
     println!("{} of {} judge files match", cases.len() - failed.len(), cases.len());
 
     assert!(failed.is_empty(), "{} judge files do not match lazer: {}", failed.len(), failed.join(", "));
+}
+
+/// The crate's own pass generator (16 ms host steps, drift recovery of the gameplay clock, replay frame times)
+/// must give exactly the pass list lazer recorded.
+#[test]
+fn generated_passes_equal_recorded_passes() {
+    let (root, cases) = cases();
+    let mut failed = Vec::new();
+
+    for case in &cases {
+        let l = match load_case(&root, case) {
+            Ok(l) => l,
+            Err(e) => {
+                println!("FAIL {}: {e}", case.name);
+                failed.push(case.name.clone());
+                continue;
+            }
+        };
+
+        let ours = run_replay(Arc::clone(&l.map), &l.frames);
+        let n = l.passes.len().min(ours.passes.len());
+        let worst = (0..n).map(|i| (l.passes[i] - ours.passes[i]).abs()).fold(0.0, f64::max);
+
+        let first_bad = (0..n).find(|&i| (l.passes[i] - ours.passes[i]).abs() > TIME_TOLERANCE);
+
+        if l.passes.len() == ours.passes.len() && first_bad.is_none() {
+            println!("PASS {}: {} passes equal, largest difference {worst:e} ms", case.name, n);
+        } else {
+            let at = first_bad.unwrap_or(n);
+            println!(
+                "FAIL {}: recorded {} passes, generated {}; first difference at pass {at}: recorded {:?}, generated {:?}",
+                case.name,
+                l.passes.len(),
+                ours.passes.len(),
+                l.passes.get(at),
+                ours.passes.get(at)
+            );
+            failed.push(case.name.clone());
+        }
+
+        // The generated play must also judge like lazer.
+        let verdict = compare(&l.judge, &ours);
+        if let Some(m) = verdict.first_mismatch {
+            println!("FAIL {}: generated play differs from lazer: {m}", case.name);
+            failed.push(case.name.clone());
+        }
+    }
+
+    println!("{} of {} cases generate lazer's passes and judgements", cases.len() - failed.len(), cases.len());
+    assert!(failed.is_empty(), "{} files: {}", failed.len(), failed.join(", "));
 }
