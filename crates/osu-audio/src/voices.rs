@@ -1,0 +1,467 @@
+//! Lock-free voice triggers and looping voices shared by the game thread and the
+//! audio callback.
+//!
+//! Nothing here allocates or locks after construction:
+//!
+//! * One-shot plays go through [`TriggerQueue`], a bounded lock-free queue
+//!   (Vyukov's array queue: one atomic per cell, a CAS on the head or tail).
+//! * Looping voices live in a fixed bank of [`LoopSlot`]s made only of atomics.
+//!   The game thread claims a slot and writes the parameters; the callback
+//!   notices the slot, starts playing it, and frees it again after the fade-out.
+
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+use crate::mixer::SampleBuffer;
+use crate::resample::catmull_rom;
+
+/// Number of looping voices that can run at once.
+pub const MAX_LOOPS: usize = 8;
+/// Capacity of the trigger queue (power of two).
+pub(crate) const TRIGGER_QUEUE_CAPACITY: usize = 512;
+
+/// Fade-in applied when a loop starts, so a sample that does not begin at zero does not click.
+const LOOP_FADE_IN_MS: f64 = 2.0;
+/// Fade-out applied when a loop is stopped.
+pub const LOOP_FADE_OUT_MS: f64 = 8.0;
+/// Playback frequency ratio limits for loops.
+pub const LOOP_MIN_RATIO: f32 = 0.25;
+pub const LOOP_MAX_RATIO: f32 = 4.0;
+
+/// Left and right gain for a balance in `-1.0..=1.0`: the far channel is turned
+/// down linearly, the near one stays at full level (BASS pan law, which lazer uses).
+#[inline]
+pub(crate) fn pan_gains(balance: f32) -> (f32, f32) {
+    let b = balance.clamp(-1.0, 1.0);
+    ((1.0 - b).min(1.0), (1.0 + b).min(1.0))
+}
+
+#[inline]
+pub(crate) fn clean_volume(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+#[inline]
+pub(crate) fn clean_balance(b: f32) -> f32 {
+    if b.is_finite() { b.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
+/// One request to play a sample once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Trigger {
+    pub sample: u32,
+    pub volume: f32,
+    pub balance: f32,
+}
+
+struct Cell {
+    seq: AtomicUsize,
+    data: UnsafeCell<Trigger>,
+}
+
+/// Bounded lock-free multi-producer queue of [`Trigger`]s. `push` never blocks and
+/// never allocates; it returns `false` when the queue is full.
+pub(crate) struct TriggerQueue {
+    cells: Box<[Cell]>,
+    mask: usize,
+    enqueue: AtomicUsize,
+    dequeue: AtomicUsize,
+}
+
+// SAFETY: a cell's data is only written by the thread that won the CAS on `enqueue`
+// for that position and only read by the thread that won the CAS on `dequeue`; the
+// per-cell sequence number (release/acquire) orders the two.
+unsafe impl Sync for TriggerQueue {}
+unsafe impl Send for TriggerQueue {}
+
+impl TriggerQueue {
+    pub fn new(capacity: usize) -> Self {
+        assert!(capacity.is_power_of_two() && capacity >= 2);
+        let cells = (0..capacity)
+            .map(|i| Cell {
+                seq: AtomicUsize::new(i),
+                data: UnsafeCell::new(Trigger {
+                    sample: 0,
+                    volume: 0.0,
+                    balance: 0.0,
+                }),
+            })
+            .collect();
+        Self {
+            cells,
+            mask: capacity - 1,
+            enqueue: AtomicUsize::new(0),
+            dequeue: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn push(&self, t: Trigger) -> bool {
+        let mut pos = self.enqueue.load(Ordering::Relaxed);
+        loop {
+            let cell = &self.cells[pos & self.mask];
+            let seq = cell.seq.load(Ordering::Acquire);
+            let dif = seq as isize - pos as isize;
+            if dif == 0 {
+                match self.enqueue.compare_exchange_weak(
+                    pos,
+                    pos.wrapping_add(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        // SAFETY: winning the CAS gives this thread the cell until `seq` is published.
+                        unsafe { *cell.data.get() = t };
+                        cell.seq.store(pos.wrapping_add(1), Ordering::Release);
+                        return true;
+                    }
+                    Err(p) => pos = p,
+                }
+            } else if dif < 0 {
+                return false;
+            } else {
+                pos = self.enqueue.load(Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn pop(&self) -> Option<Trigger> {
+        let mut pos = self.dequeue.load(Ordering::Relaxed);
+        loop {
+            let cell = &self.cells[pos & self.mask];
+            let seq = cell.seq.load(Ordering::Acquire);
+            let dif = seq as isize - pos.wrapping_add(1) as isize;
+            if dif == 0 {
+                match self.dequeue.compare_exchange_weak(
+                    pos,
+                    pos.wrapping_add(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        // SAFETY: winning the CAS gives this thread the cell's data.
+                        let t = unsafe { *cell.data.get() };
+                        cell.seq
+                            .store(pos.wrapping_add(self.mask).wrapping_add(1), Ordering::Release);
+                        return Some(t);
+                    }
+                    Err(p) => pos = p,
+                }
+            } else if dif < 0 {
+                return None;
+            } else {
+                pos = self.dequeue.load(Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+pub(crate) const SLOT_FREE: u32 = 0;
+pub(crate) const SLOT_CLAIMED: u32 = 1;
+pub(crate) const SLOT_ACTIVE: u32 = 2;
+pub(crate) const SLOT_STOPPING: u32 = 3;
+
+/// Shared parameters of one looping voice (all atomics).
+pub(crate) struct LoopSlot {
+    pub state: AtomicU32,
+    pub generation: AtomicU32,
+    pub sample: AtomicU32,
+    volume: AtomicU32,
+    balance: AtomicU32,
+    ratio: AtomicU32,
+}
+
+impl LoopSlot {
+    fn new() -> Self {
+        Self {
+            state: AtomicU32::new(SLOT_FREE),
+            generation: AtomicU32::new(0),
+            sample: AtomicU32::new(0),
+            volume: AtomicU32::new(0),
+            balance: AtomicU32::new(0),
+            ratio: AtomicU32::new(1.0f32.to_bits()),
+        }
+    }
+
+    pub fn set_volume(&self, v: f32) {
+        self.volume.store(clean_volume(v).to_bits(), Ordering::Relaxed);
+    }
+    pub fn set_balance(&self, b: f32) {
+        self.balance.store(clean_balance(b).to_bits(), Ordering::Relaxed);
+    }
+    pub fn set_ratio(&self, r: f32) {
+        let r = if r.is_finite() { r } else { 1.0 };
+        self.ratio
+            .store(r.clamp(LOOP_MIN_RATIO, LOOP_MAX_RATIO).to_bits(), Ordering::Relaxed);
+    }
+    fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
+    }
+    fn balance(&self) -> f32 {
+        f32::from_bits(self.balance.load(Ordering::Relaxed))
+    }
+    fn ratio(&self) -> f32 {
+        f32::from_bits(self.ratio.load(Ordering::Relaxed))
+    }
+}
+
+/// The fixed bank of looping voices.
+pub(crate) struct LoopBank {
+    pub slots: [LoopSlot; MAX_LOOPS],
+}
+
+impl LoopBank {
+    pub fn new() -> Self {
+        Self {
+            slots: std::array::from_fn(|_| LoopSlot::new()),
+        }
+    }
+
+    /// Claims a free slot and publishes the loop. Returns `(slot, generation)`.
+    pub fn start(&self, sample: u32, volume: f32, balance: f32, ratio: f32) -> Option<(u8, u32)> {
+        for (i, s) in self.slots.iter().enumerate() {
+            if s.state
+                .compare_exchange(SLOT_FREE, SLOT_CLAIMED, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                s.sample.store(sample, Ordering::Relaxed);
+                s.set_volume(volume);
+                s.set_balance(balance);
+                s.set_ratio(ratio);
+                let generation = s.generation.load(Ordering::Relaxed).wrapping_add(1);
+                s.generation.store(generation, Ordering::Relaxed);
+                s.state.store(SLOT_ACTIVE, Ordering::Release);
+                return Some((i as u8, generation));
+            }
+        }
+        None
+    }
+
+    /// The slot if `generation` is still the one that was started (handles go stale on stop).
+    pub fn live(&self, slot: u8, generation: u32) -> Option<&LoopSlot> {
+        let s = self.slots.get(usize::from(slot))?;
+        let st = s.state.load(Ordering::Acquire);
+        (st == SLOT_ACTIVE && s.generation.load(Ordering::Relaxed) == generation).then_some(s)
+    }
+
+    pub fn stop(&self, slot: u8, generation: u32) {
+        if let Some(s) = self.live(slot, generation) {
+            let _ = s.state.compare_exchange(
+                SLOT_ACTIVE,
+                SLOT_STOPPING,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+/// What one loop did to its slot in the callback (kept private to the mixer).
+pub(crate) struct LoopPlayer {
+    generation: u32,
+    running: bool,
+    stopping: bool,
+    pos: f64,
+    env: f32,
+    vol: f32,
+    bal: f32,
+    ratio: f32,
+    tgt_vol: f32,
+    tgt_bal: f32,
+    tgt_ratio: f32,
+}
+
+impl LoopPlayer {
+    pub fn new() -> Self {
+        Self {
+            generation: 0,
+            running: false,
+            stopping: false,
+            pos: 0.0,
+            env: 0.0,
+            vol: 0.0,
+            bal: 0.0,
+            ratio: 1.0,
+            tgt_vol: 0.0,
+            tgt_bal: 0.0,
+            tgt_ratio: 1.0,
+        }
+    }
+
+    /// Looks at the shared slot once per callback: starts, retargets or begins the fade-out.
+    pub fn sync(&mut self, slot: &LoopSlot) {
+        match slot.state.load(Ordering::Acquire) {
+            SLOT_ACTIVE => {
+                let generation = slot.generation.load(Ordering::Relaxed);
+                if !self.running || self.generation != generation {
+                    self.running = true;
+                    self.stopping = false;
+                    self.generation = generation;
+                    self.pos = 0.0;
+                    self.env = 0.0;
+                    self.vol = slot.volume();
+                    self.bal = slot.balance();
+                    self.ratio = slot.ratio();
+                }
+                self.tgt_vol = slot.volume();
+                self.tgt_bal = slot.balance();
+                self.tgt_ratio = slot.ratio();
+            }
+            SLOT_STOPPING => {
+                if self.running {
+                    self.stopping = true;
+                    self.tgt_vol = slot.volume();
+                    self.tgt_bal = slot.balance();
+                    self.tgt_ratio = slot.ratio();
+                } else {
+                    // Stopped before it ever sounded (or the stream was re-opened): just free it.
+                    slot.state.store(SLOT_FREE, Ordering::Release);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds `n` frames of this loop to the interleaved stereo `acc`. `sample` is `None`
+    /// when the slot's sample is missing or silent (the loop then only keeps time).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_add(
+        &mut self,
+        slot: &LoopSlot,
+        sample: Option<&SampleBuffer>,
+        acc: &mut [f32],
+        n: usize,
+        gain: f32,
+        device_rate: u32,
+    ) {
+        if !self.running {
+            return;
+        }
+        let fade_in = (f64::from(device_rate) * LOOP_FADE_IN_MS / 1000.0).max(1.0) as f32;
+        let fade_out = (f64::from(device_rate) * LOOP_FADE_OUT_MS / 1000.0).max(1.0) as f32;
+        let inv_n = 1.0 / n as f32;
+        let d_vol = (self.tgt_vol - self.vol) * inv_n;
+        let d_bal = (self.tgt_bal - self.bal) * inv_n;
+        let d_ratio = (self.tgt_ratio - self.ratio) * inv_n;
+
+        match sample.filter(|s| s.frames >= 2) {
+            Some(s) => {
+                let nfr = s.frames;
+                let nfr_f = nfr as f64;
+                let d = &s.samples;
+                for k in 0..n {
+                    self.vol += d_vol;
+                    self.bal += d_bal;
+                    self.ratio += d_ratio;
+                    if self.stopping {
+                        self.env = (self.env - 1.0 / fade_out).max(0.0);
+                    } else if self.env < 1.0 {
+                        self.env = (self.env + 1.0 / fade_in).min(1.0);
+                    }
+                    let idx = self.pos as usize;
+                    let frac = (self.pos - idx as f64) as f32;
+                    let i1 = idx.min(nfr - 1);
+                    let i0 = if i1 == 0 { nfr - 1 } else { i1 - 1 };
+                    let i2 = if i1 + 1 >= nfr { i1 + 1 - nfr } else { i1 + 1 };
+                    let i3 = if i2 + 1 >= nfr { i2 + 1 - nfr } else { i2 + 1 };
+                    let l = catmull_rom(d[i0 * 2], d[i1 * 2], d[i2 * 2], d[i3 * 2], frac);
+                    let r = catmull_rom(
+                        d[i0 * 2 + 1],
+                        d[i1 * 2 + 1],
+                        d[i2 * 2 + 1],
+                        d[i3 * 2 + 1],
+                        frac,
+                    );
+                    let (gl, gr) = pan_gains(self.bal);
+                    let g = self.vol * gain * self.env;
+                    acc[k * 2] += l * g * gl;
+                    acc[k * 2 + 1] += r * g * gr;
+                    self.pos += f64::from(self.ratio);
+                    while self.pos >= nfr_f {
+                        self.pos -= nfr_f;
+                    }
+                }
+            }
+            None => {
+                for _ in 0..n {
+                    if self.stopping {
+                        self.env = (self.env - 1.0 / fade_out).max(0.0);
+                    }
+                }
+                self.vol = self.tgt_vol;
+                self.bal = self.tgt_bal;
+                self.ratio = self.tgt_ratio;
+            }
+        }
+
+        if self.stopping && self.env <= 0.0 {
+            self.running = false;
+            self.stopping = false;
+            slot.state.store(SLOT_FREE, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pan_law_keeps_the_near_channel_and_cuts_the_far_one() {
+        assert_eq!(pan_gains(0.0), (1.0, 1.0));
+        assert_eq!(pan_gains(1.0), (0.0, 1.0));
+        assert_eq!(pan_gains(-1.0), (1.0, 0.0));
+        assert_eq!(pan_gains(0.5), (0.5, 1.0));
+        assert_eq!(pan_gains(7.0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn trigger_queue_is_fifo_and_bounded() {
+        let q = TriggerQueue::new(4);
+        for i in 0..4 {
+            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0 }));
+        }
+        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0 }));
+        for i in 0..4 {
+            assert_eq!(q.pop().unwrap().sample, i);
+        }
+        assert!(q.pop().is_none());
+        for round in 0..20u32 {
+            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0 }));
+            assert_eq!(q.pop().unwrap().sample, round);
+        }
+    }
+
+    #[test]
+    fn trigger_queue_survives_many_producers() {
+        use std::sync::Arc;
+        let q = Arc::new(TriggerQueue::new(1024));
+        let producers: Vec<_> = (0..4u32)
+            .map(|p| {
+                let q = Arc::clone(&q);
+                std::thread::spawn(move || {
+                    for i in 0..200u32 {
+                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0 }) {
+                            std::thread::yield_now();
+                        }
+                    }
+                })
+            })
+            .collect();
+        let mut seen = [0u32; 4];
+        let mut total = 0;
+        while total < 800 {
+            if let Some(t) = q.pop() {
+                let p = (t.sample / 1000) as usize;
+                // Each producer's own triggers arrive in order.
+                assert_eq!(t.sample % 1000, seen[p]);
+                seen[p] += 1;
+                total += 1;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        for p in producers {
+            p.join().unwrap();
+        }
+    }
+}

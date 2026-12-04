@@ -2,7 +2,11 @@
 //! using the device-free fake backend.
 //!
 //! Usage:
-//!   cargo run -p osu-audio --example bench_mixer [-- --resample]
+//!   cargo run --release -p osu-audio --example bench_mixer [-- --resample] [--busy]
+//!
+//! `--busy` measures the game's worst case instead: 128-frame callbacks, music at 1.5x,
+//! 16 one-shot voices sounding at once (`--voices N` to change) and 2 looping voices
+//! (retuned every callback).
 
 use std::time::{Duration, Instant};
 
@@ -38,8 +42,17 @@ fn make_wav_f32_stereo(sample_rate: u32, frames: &[(f32, f32)]) -> Vec<u8> {
 }
 
 fn main() {
+    let busy = std::env::args().any(|a| a == "--busy");
+    // `--voices N` (with --busy): voices sounding at once, default 16.
+    let args: Vec<String> = std::env::args().collect();
+    let voices: u64 = args
+        .iter()
+        .position(|a| a == "--voices")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
     let device_rate = 48_000u32;
-    let buffer_frames = 480u32; // 10 ms WASAPI period
+    let buffer_frames = if busy { 128u32 } else { 480u32 }; // 10 ms WASAPI period, or 2.7 ms for --busy
     // `--resample` measures the old resampling mode for comparison.
     let speed_mode = if std::env::args().any(|a| a == "--resample") {
         SpeedMode::Resample
@@ -78,6 +91,57 @@ fn main() {
 
     engine.set_rate(1.5);
     engine.play();
+
+    if busy {
+        // 1 s samples: 16 voices overlap for the whole run; 2 loops of 0.5 s.
+        let long_frames: Vec<(f32, f32)> = (0..48_000)
+            .map(|i| {
+                let v = (i as f32 * 0.05).sin() * 0.05;
+                (v, v)
+            })
+            .collect();
+        let long = engine
+            .load_sample(make_wav_f32_stereo(device_rate, &long_frames))
+            .unwrap();
+        let slide = engine
+            .load_sample(make_wav_f32_stereo(device_rate, &long_frames[..24_000]))
+            .unwrap();
+        let loops = [
+            engine.start_loop(slide, 0.5, -0.4, 1.0).unwrap(),
+            engine.start_loop(slide, 0.5, 0.4, 1.3).unwrap(),
+        ];
+        let mut out = vec![0.0f32; buffer_frames as usize * 2];
+        for _ in 0..200 {
+            dev.step_into(&mut out);
+        }
+        let iterations = 100_000u64;
+        let mut max_ns = 0u128;
+        let mut total_ns = 0u128;
+        for i in 0..iterations {
+            // Keep `voices` alive: each lasts 1 s = 375 callbacks, so start one every 375 / voices.
+            if i % (375 / voices) == 0 {
+                engine.play_sample_with(long, 0.5, ((i / 7 % 16) as f32 - 8.0) / 8.0);
+            }
+            for (j, h) in loops.iter().enumerate() {
+                engine.set_loop_ratio(*h, 1.0 + ((i % 200) as f32) / 400.0 + j as f32 * 0.1);
+            }
+            let c0 = Instant::now();
+            dev.step_into(&mut out);
+            let dt = c0.elapsed().as_nanos();
+            total_ns += dt;
+            max_ns = max_ns.max(dt);
+            std::hint::black_box(&out);
+        }
+        let avg_us = total_ns as f64 / iterations as f64 / 1000.0;
+        let budget_us = f64::from(buffer_frames) / f64::from(device_rate) * 1e6;
+        println!(
+            "Busy mixer ({iterations} callbacks of {buffer_frames} frames @ {device_rate} Hz: music 44.1k->48k at 1.5x, ~{voices} voices + 2 loops):"
+        );
+        println!("  avg callback time: {avg_us:.3} us ({:.3}% of {budget_us:.0} us budget)", avg_us / budget_us * 100.0);
+        println!("  max callback time: {:.3} us", max_ns as f64 / 1000.0);
+        println!("  stats: {:?}", engine.stats().callback_count);
+        return;
+    }
 
     let mut out = vec![0.0f32; buffer_frames as usize * 2];
     let iterations = 10_000u64;

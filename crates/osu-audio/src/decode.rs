@@ -213,3 +213,44 @@ pub(crate) fn resample_stereo_offline(
 
     out
 }
+
+/// A sample with no sound in it: what an empty or header-only skin file becomes.
+pub(crate) fn silent_audio(sample_rate: u32) -> DecodedAudio {
+    DecodedAudio {
+        samples: Vec::new(),
+        sample_rate,
+        source_channels: 1,
+        frames: 0,
+        duration_ms: 0.0,
+        encoder_delay_frames: None,
+    }
+}
+
+/// True for a RIFF/WAVE file that carries no audio data: shorter than a bare
+/// header, no `data` chunk, or a `data` chunk of 0 bytes.
+fn wav_without_audio(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return false;
+    }
+    let mut at = 12usize;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]])
+            as usize;
+        if &bytes[at..at + 4] == b"data" {
+            // A size of 0, or a size that lies about a file that ends at the header.
+            return size == 0 || at + 8 >= bytes.len();
+        }
+        at = at.saturating_add(8).saturating_add(size).saturating_add(size & 1);
+    }
+    true
+}
+
+/// Decodes a short sound (hit sound, skin sound). Like [`decode_audio_bytes`], but an
+/// empty file and a WAV with a header and no audio load as silence, not as an error
+/// (skins ship such placeholder files to mute a sound).
+pub(crate) fn decode_sample_bytes(bytes: Vec<u8>, gapless: bool) -> Result<DecodedAudio, AudioError> {
+    if bytes.is_empty() || wav_without_audio(&bytes) {
+        return Ok(silent_audio(44_100));
+    }
+    decode_audio_bytes(bytes, gapless)
+}

@@ -38,6 +38,18 @@ impl StreamErrorSlot {
         }
     }
 
+    /// True once a fatal error has been latched (one atomic load).
+    pub fn has_error(&self) -> bool {
+        self.has_error.load(Ordering::Acquire)
+    }
+
+    /// Clears the latched error and returns it (for a fresh stream).
+    pub fn take(&self) -> Option<StreamError> {
+        let mut slot = self.error.lock().unwrap_or_else(|e| e.into_inner());
+        self.has_error.store(false, Ordering::Release);
+        slot.take()
+    }
+
     pub fn get(&self) -> Option<StreamError> {
         if !self.has_error.load(Ordering::Acquire) {
             return None;
@@ -354,6 +366,8 @@ pub struct FakeAudioDevice {
     channels: usize,
     buffer_frames: u32,
     output_delay: Duration,
+    error_slot: Arc<StreamErrorSlot>,
+    dead: bool,
 }
 
 impl FakeAudioDevice {
@@ -361,8 +375,11 @@ impl FakeAudioDevice {
         mixer: Mixer,
         time_ns: Arc<AtomicU64>,
         cfg: &FakeDeviceConfig,
+        error_slot: Arc<StreamErrorSlot>,
     ) -> Self {
         Self {
+            error_slot,
+            dead: false,
             mixer,
             time_ns,
             sample_rate: cfg.sample_rate.max(1),
@@ -393,9 +410,26 @@ impl FakeAudioDevice {
         self.output_delay = delay;
     }
 
+    /// Simulates the device going away (unplugged, default device changed): the
+    /// stream error is latched exactly as a real stream would latch it, and from now
+    /// on this device renders nothing (every pull gives silence, no callback runs).
+    pub fn fail(&mut self, err: StreamError) {
+        self.dead = true;
+        self.error_slot.set(err);
+    }
+
+    /// Whether [`fail`](Self::fail) was called.
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
     /// Pulls one buffer of `out.len() / channels` frames at the current virtual time.
     /// Does not advance virtual time.
     pub fn pull_into(&mut self, out: &mut [f32]) {
+        if self.dead {
+            out.fill(0.0);
+            return;
+        }
         self.mixer.render(out, self.output_delay);
     }
 
@@ -403,7 +437,7 @@ impl FakeAudioDevice {
     /// Does not advance virtual time.
     pub fn pull_frames(&mut self, frames: u32) -> Vec<f32> {
         let mut buf = vec![0.0f32; frames as usize * self.channels];
-        self.mixer.render(&mut buf, self.output_delay);
+        self.pull_into(&mut buf);
         buf
     }
 
@@ -420,7 +454,7 @@ impl FakeAudioDevice {
     /// then advances virtual time by exact frame duration.
     pub fn step_into(&mut self, out: &mut [f32]) {
         let frames = (out.len() / self.channels) as u64;
-        self.mixer.render(out, self.output_delay);
+        self.pull_into(out);
         let dt_ns = (u128::from(frames) * 1_000_000_000) / u128::from(self.sample_rate);
         self.time_ns.fetch_add(dt_ns as u64, Ordering::AcqRel);
     }

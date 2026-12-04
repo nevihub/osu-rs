@@ -1,0 +1,584 @@
+//! Tests for hit-sound voices, looping voices, sample loading and conversion, and
+//! re-opening the device (all on the fake device).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::*;
+
+const TAU: f64 = std::f64::consts::TAU;
+
+#[derive(Clone, Copy, Debug)]
+enum Fmt {
+    U8,
+    I16,
+    I24,
+    I32,
+    F32,
+    F64,
+}
+
+/// A WAV file in memory. `frame(i)` gives the channel values of frame `i` (-1..1).
+fn wav(rate: u32, channels: u16, fmt: Fmt, frames: usize, frame: impl Fn(usize) -> Vec<f32>) -> Vec<u8> {
+    let bits: u16 = match fmt {
+        Fmt::U8 => 8,
+        Fmt::I16 => 16,
+        Fmt::I24 => 24,
+        Fmt::I32 | Fmt::F32 => 32,
+        Fmt::F64 => 64,
+    };
+    let tag: u16 = if matches!(fmt, Fmt::F32 | Fmt::F64) { 3 } else { 1 };
+    let align = channels * bits / 8;
+    let data_len = frames * usize::from(align);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&tag.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
+    out.extend_from_slice(&align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for i in 0..frames {
+        for v in frame(i) {
+            match fmt {
+                Fmt::U8 => out.push((v * 127.0 + 128.0).round() as u8),
+                Fmt::I16 => out.extend_from_slice(&((v * 32767.0).round() as i16).to_le_bytes()),
+                Fmt::I24 => {
+                    let n = (v * 8_388_607.0).round() as i32;
+                    out.extend_from_slice(&n.to_le_bytes()[..3]);
+                }
+                Fmt::I32 => {
+                    out.extend_from_slice(&((f64::from(v) * 2_147_483_647.0).round() as i32).to_le_bytes())
+                }
+                Fmt::F32 => out.extend_from_slice(&v.to_le_bytes()),
+                Fmt::F64 => out.extend_from_slice(&f64::from(v).to_le_bytes()),
+            }
+        }
+    }
+    out
+}
+
+fn const_wav(rate: u32, frames: usize, v: f32) -> Vec<u8> {
+    wav(rate, 2, Fmt::F32, frames, |_| vec![v, v])
+}
+
+fn sine_loop_wav(rate: u32, hz: f64, frames: usize, amp: f32) -> Vec<u8> {
+    wav(rate, 2, Fmt::F32, frames, |i| {
+        let v = (TAU * hz * i as f64 / f64::from(rate)).sin() as f32 * amp;
+        vec![v, v]
+    })
+}
+
+fn fake(rate: u32, buffer_frames: u32) -> (AudioEngine, FakeAudioDevice) {
+    AudioEngine::new_fake(
+        AudioConfig::default(),
+        FakeDeviceConfig {
+            sample_rate: rate,
+            channels: 2,
+            buffer_frames,
+            output_delay: Duration::from_millis(10),
+        },
+    )
+}
+
+/// Pulls `frames` frames (whole callbacks) and returns the interleaved stereo output.
+fn render(dev: &mut FakeAudioDevice, frames: usize) -> Vec<f32> {
+    let mut out = Vec::new();
+    while out.len() < frames * 2 {
+        out.extend(dev.step());
+    }
+    out
+}
+
+fn left(buf: &[f32]) -> Vec<f32> {
+    buf.chunks_exact(2).map(|f| f[0]).collect()
+}
+
+/// Frequency from rising zero crossings.
+fn measure_hz(l: &[f32], rate: u32) -> f64 {
+    let mut crossings = Vec::new();
+    for i in 1..l.len() {
+        if l[i - 1] < 0.0 && l[i] >= 0.0 {
+            crossings.push(i as f64 - 1.0 + f64::from(-l[i - 1] / (l[i] - l[i - 1])));
+        }
+    }
+    let n = crossings.len();
+    assert!(n > 10, "too few crossings: {n}");
+    (n - 1) as f64 * f64::from(rate) / (crossings[n - 1] - crossings[0])
+}
+
+fn max_step(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+fn ref_file(rel: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference").join(rel);
+    std::fs::read(&p).unwrap_or_else(|e| panic!("test file {} missing: {e}", p.display()))
+}
+
+// ---- per-play volume and balance ----------------------------------------------
+
+#[test]
+fn per_play_volume_and_balance_are_measured_left_and_right() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+    // (volume, balance, expected left, expected right)
+    let cases = [
+        (1.0, 0.0, 0.5, 0.5),
+        (0.5, 0.0, 0.25, 0.25),
+        (1.0, -1.0, 0.5, 0.0),
+        (1.0, 1.0, 0.0, 0.5),
+        (1.0, 0.5, 0.25, 0.5),
+        (0.4, -0.5, 0.2, 0.1),
+        (0.0, 0.0, 0.0, 0.0),
+    ];
+    for (vol, bal, el, er) in cases {
+        assert!(engine.play_sample_with(id, vol, bal));
+        let out = dev.step();
+        let (l, r) = (out[100], out[101]);
+        assert!((l - el).abs() < 1e-6 && (r - er).abs() < 1e-6, "vol {vol} bal {bal}: got {l}/{r}, want {el}/{er}");
+        // Let the voice finish.
+        render(&mut dev, 5_000);
+    }
+    // The old call is a centred play.
+    engine.play_sample(id, 0.8);
+    let out = dev.step();
+    assert!((out[10] - 0.4).abs() < 1e-6 && (out[11] - 0.4).abs() < 1e-6);
+    // Effects bus and master apply on top.
+    render(&mut dev, 5_000);
+    engine.set_volumes(0.5, 1.0, 0.5);
+    engine.play_sample_with(id, 1.0, 1.0);
+    let out = dev.step();
+    assert!(out[100].abs() < 1e-6 && (out[101] - 0.125).abs() < 1e-6);
+}
+
+#[test]
+fn trigger_is_mixed_from_the_first_frame_of_the_next_callback() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+    dev.step();
+    for _ in 0..5 {
+        engine.play_sample_with(id, 1.0, 0.0);
+        let out = dev.step();
+        assert!((out[0] - 0.5).abs() < 1e-6, "first frame of the next callback must carry the sound");
+        render(&mut dev, 5_000);
+    }
+    // A play issued while a voice is running starts at frame 0 as well (not at a later offset).
+    engine.play_sample_with(id, 1.0, 0.0);
+    dev.step();
+    engine.play_sample_with(id, 1.0, 0.0);
+    let out = dev.step();
+    assert!((out[0] - 1.0).abs() < 1e-6, "two voices at frame 0: {}", out[0]);
+}
+
+#[test]
+fn unknown_sample_ids_and_bad_numbers_are_harmless() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+    assert!(!engine.play_sample_with(SampleId(77), 1.0, 0.0));
+    assert!(engine.start_loop(SampleId(77), 1.0, 0.0, 1.0).is_none());
+    engine.play_sample_with(id, f32::NAN, f32::INFINITY);
+    let out = dev.step();
+    assert!(out.iter().all(|&s| s == 0.0));
+}
+
+// ---- voice replacement ----------------------------------------------------------
+
+/// Each sample is a long constant; each play has its own volume, so the output level
+/// tells exactly which voices are still sounding.
+#[test]
+fn when_voices_are_full_the_oldest_voice_of_the_same_sample_is_replaced() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let a = engine.load_sample(const_wav(48_000, 48_000, 0.0002)).unwrap();
+    let b = engine.load_sample(const_wav(48_000, 48_000, 0.0002)).unwrap();
+    let c = engine.load_sample(const_wav(48_000, 48_000, 0.0002)).unwrap();
+    let level = |dev: &mut FakeAudioDevice| dev.step()[0] / 0.0002;
+    let near = |x: f32, want: f32| (x - want).abs() < want * 1e-3 + 1e-3;
+
+    // B first (volume 1000), then 63 of A with volumes 1..=63: 64 voices, B the oldest.
+    engine.play_sample_with(b, 1000.0, 0.0);
+    for v in 1..=63 {
+        engine.play_sample_with(a, v as f32, 0.0);
+    }
+    let base = 1000.0 + (1..=63).sum::<i32>() as f32;
+    assert!(near(level(&mut dev), base), "64 voices should all sound");
+
+    // Another A (volume 500) takes the place of the oldest A (volume 1), not of B.
+    engine.play_sample_with(a, 500.0, 0.0);
+    assert!(near(level(&mut dev), base - 1.0 + 500.0), "oldest voice of the same sample must go");
+
+    // A sample with no voice (C) replaces the oldest voice of all: B.
+    engine.play_sample_with(c, 7.0, 0.0);
+    assert!(near(level(&mut dev), base - 1.0 + 500.0 - 1000.0 + 7.0), "oldest voice overall must go");
+}
+
+// ---- looping voices ---------------------------------------------------------------
+
+#[test]
+fn loop_has_no_step_at_the_loop_point_nor_at_block_edges() {
+    // 100 whole periods of 1 kHz in 4800 frames; blocks of 128 never line up with the loop.
+    let (engine, mut dev) = fake(48_000, 128);
+    let id = engine.load_sample(sine_loop_wav(48_000, 1000.0, 4_800, 0.5)).unwrap();
+    let own = 0.5 * 2.0 * (std::f32::consts::PI / 48.0).sin();
+    let h = engine.start_loop(id, 1.0, 0.0, 1.0).unwrap();
+    let out = left(&render(&mut dev, 48_000));
+    // After the 2 ms fade-in: the loop wrapped 9 times, every step at most the sine's own.
+    let body = &out[200..];
+    assert!(body.len() > 4_800 * 9);
+    let step = max_step(body);
+    eprintln!("LOOP ratio 1.0: largest step {step:.5}, the signal's own {own:.5}");
+    assert!(step <= own * 1.0001, "step {step} at loop point/block edge exceeds the signal's own {own}");
+    // And it is exactly periodic: the loop restarts on the very frame the sample ends.
+    for i in 300..4_000 {
+        assert!((out[i] - out[i + 4_800]).abs() < 1e-6, "gap at loop point, frame {i}");
+    }
+    engine.stop_loop(h);
+}
+
+#[test]
+fn loop_with_a_changing_frequency_ratio_has_no_clicks() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(sine_loop_wav(48_000, 1000.0, 4_800, 0.5)).unwrap();
+    let own = 0.5 * 2.0 * (std::f32::consts::PI / 48.0).sin();
+    let h = engine.start_loop(id, 0.8, 0.0, 1.0).unwrap();
+    let mut all = Vec::new();
+    // A spinner: the ratio climbs from 1.0 to 2.0 over 2 s in 10 ms updates.
+    for k in 0..200 {
+        engine.set_loop_ratio(h, 1.0 + k as f32 / 200.0);
+        all.extend(left(&dev.step()));
+    }
+    let step = max_step(&all[200..]);
+    eprintln!("LOOP ratio sweep 1..2: largest step {step:.5} (own {own:.5} * 2 * 0.8 = {:.5})", own * 1.6);
+    assert!(step <= own * 1.6 * 1.02, "click in a ratio sweep: {step}");
+}
+
+#[test]
+fn loop_frequency_ratio_sets_the_pitch() {
+    for (ratio, hz) in [(0.5f32, 500.0), (0.8, 800.0), (1.0, 1000.0), (1.37, 1370.0), (2.0, 2000.0), (3.0, 3000.0)] {
+        let (engine, mut dev) = fake(48_000, 480);
+        let id = engine.load_sample(sine_loop_wav(48_000, 1000.0, 4_800, 0.5)).unwrap();
+        engine.start_loop(id, 1.0, 0.0, ratio).unwrap();
+        let out = left(&render(&mut dev, 48_000));
+        let got = measure_hz(&out[2_400..], 48_000);
+        eprintln!("LOOP ratio {ratio}: {got:.2} Hz (want {hz})");
+        assert!((got / hz - 1.0).abs() < 0.003, "ratio {ratio}: {got} Hz, want {hz}");
+    }
+    // Set while running, and clamped.
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(sine_loop_wav(48_000, 1000.0, 4_800, 0.5)).unwrap();
+    let h = engine.start_loop(id, 1.0, 0.0, 1.0).unwrap();
+    render(&mut dev, 4_800);
+    engine.set_loop_ratio(h, 2.0);
+    render(&mut dev, 960); // one callback to ramp, one to settle
+    let got = measure_hz(&left(&render(&mut dev, 24_000)), 48_000);
+    assert!((got / 2000.0 - 1.0).abs() < 0.003, "{got}");
+    engine.set_loop_ratio(h, 100.0);
+    render(&mut dev, 960);
+    let got = measure_hz(&left(&render(&mut dev, 24_000)), 48_000);
+    assert!((got / (1000.0 * LOOP_MAX_RATIO as f64) - 1.0).abs() < 0.003, "clamped to the maximum: {got}");
+}
+
+#[test]
+fn loop_volume_balance_and_fade_on_stop() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+    let h = engine.start_loop(id, 0.5, -1.0, 1.0).unwrap();
+    render(&mut dev, 4_800);
+    let out = dev.step();
+    assert!((out[100] - 0.25).abs() < 1e-5 && out[101].abs() < 1e-6, "{} {}", out[100], out[101]);
+    engine.set_loop_volume(h, 1.0);
+    engine.set_loop_balance(h, 1.0);
+    dev.step(); // ramp
+    let out = dev.step();
+    assert!(out[100].abs() < 1e-6 && (out[101] - 0.5).abs() < 1e-5, "{} {}", out[100], out[101]);
+
+    // Stop: the level falls smoothly to zero in about 8 ms; no step is larger than the fade's slope.
+    engine.set_loop_balance(h, 0.0);
+    dev.step();
+    engine.stop_loop(h);
+    let out = left(&render(&mut dev, 960));
+    let slope = 0.5 / (0.008 * 48_000.0);
+    let step = max_step(&out);
+    eprintln!("FADE largest step {step:.5}, slope {slope:.5}, ends at {}", out[out.len() - 1]);
+    assert!(step <= slope * 1.05, "fade has a step of {step} (slope {slope})");
+    assert!(out[0] > 0.45, "fade must start from the playing level, got {}", out[0]);
+    let silent_from = out.iter().position(|&x| x == 0.0).expect("fade ends in silence");
+    assert!((380..=400).contains(&silent_from), "fade took {silent_from} frames, want ~384 (8 ms)");
+    assert!(out[silent_from..].iter().all(|&x| x == 0.0));
+    // The handle is stale now, and its slot is free again.
+    engine.set_loop_volume(h, 1.0);
+    let hs: Vec<_> = (0..MAX_LOOPS).map(|_| engine.start_loop(id, 1.0, 0.0, 1.0)).collect();
+    assert!(hs.iter().all(|h| h.is_some()), "all slots must be free after the fade");
+    assert!(engine.start_loop(id, 1.0, 0.0, 1.0).is_none(), "only {MAX_LOOPS} loops at once");
+    let out = dev.step();
+    assert!(out[100] > 0.0);
+    engine.set_loop_volume(h, 0.0); // stale: must not touch the loop that took its slot
+    dev.step();
+    let out = dev.step();
+    assert!(out[100] > 0.1, "a stale handle changed a new loop");
+}
+
+#[test]
+fn stopping_a_loop_before_the_callback_saw_it_and_silent_loops_work() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+    let h = engine.start_loop(id, 1.0, 0.0, 1.0).unwrap();
+    engine.stop_loop(h);
+    let out = dev.step();
+    assert!(out.iter().all(|&s| s == 0.0), "a loop stopped before it sounded must stay silent");
+    for _ in 0..3 {
+        let hs: Vec<_> = (0..MAX_LOOPS).map(|_| engine.start_loop(id, 0.1, 0.0, 1.0).unwrap()).collect();
+        dev.step();
+        for h in hs {
+            engine.stop_loop(h);
+        }
+        render(&mut dev, 960);
+    }
+    let silent = engine.load_sample(Vec::new()).unwrap();
+    let h = engine.start_loop(silent, 1.0, 0.0, 1.0).unwrap();
+    assert!(dev.step().iter().all(|&s| s == 0.0));
+    engine.stop_loop(h);
+    render(&mut dev, 960);
+    assert!(engine.start_loop(id, 1.0, 0.0, 1.0).is_some());
+}
+
+// ---- sample rate conversion and formats ------------------------------------------------
+
+/// A 0.5 s, 1 kHz tone at `file_rate` played on a `device_rate` device must come out as
+/// 1 kHz and last 0.5 s (to within a frame or two).
+fn rate_case(file_rate: u32, device_rate: u32) {
+    let (engine, mut dev) = fake(device_rate, 480);
+    let n = (file_rate / 2) as usize;
+    let id = engine.load_sample(sine_loop_wav(file_rate, 1000.0, n, 0.5)).unwrap();
+    engine.play_sample(id, 1.0);
+    let out = left(&render(&mut dev, device_rate as usize));
+    let hz = measure_hz(&out[..out.len() / 2 - 100], device_rate);
+    let last = out.iter().rposition(|&x| x.abs() > 1e-4).unwrap() + 1;
+    let want = (device_rate / 2) as usize;
+    eprintln!("RATE {file_rate} -> {device_rate}: {hz:.2} Hz, {last} frames (want {want})");
+    assert!((hz / 1000.0 - 1.0).abs() < 0.002, "{file_rate}->{device_rate}: pitch {hz}");
+    assert!(last.abs_diff(want) <= 40, "{file_rate}->{device_rate}: length {last}, want {want}");
+}
+
+#[test]
+fn samples_keep_pitch_and_length_on_any_device_rate() {
+    rate_case(44_100, 48_000);
+    rate_case(48_000, 44_100);
+    rate_case(22_050, 48_000);
+    rate_case(96_000, 48_000);
+    rate_case(11_025, 44_100);
+    rate_case(48_000, 48_000);
+}
+
+#[test]
+fn every_wav_format_loads_and_plays_at_the_right_level() {
+    // Mono 0.5 -> both channels; stereo L 0.5 / R -0.25.
+    for (fmt, tol) in [
+        (Fmt::U8, 0.01),
+        (Fmt::I16, 1e-4),
+        (Fmt::I24, 1e-6),
+        (Fmt::I32, 1e-6),
+        (Fmt::F32, 1e-7),
+        (Fmt::F64, 1e-7),
+    ] {
+        for rate in [44_100u32, 48_000] {
+            let (engine, mut dev) = fake(48_000, 480);
+            let mono = engine.load_sample(wav(rate, 1, fmt, 4_410, |_| vec![0.5])).unwrap();
+            let stereo = engine.load_sample(wav(rate, 2, fmt, 4_410, |_| vec![0.5, -0.25])).unwrap();
+            engine.play_sample(mono, 1.0);
+            let out = dev.step();
+            assert!((out[200] - 0.5).abs() < tol && (out[201] - 0.5).abs() < tol, "{fmt:?} mono {rate}: {} {}", out[200], out[201]);
+            render(&mut dev, 5_000);
+            engine.play_sample(stereo, 1.0);
+            let out = dev.step();
+            assert!((out[200] - 0.5).abs() < tol && (out[201] + 0.25).abs() < tol, "{fmt:?} stereo {rate}: {} {}", out[200], out[201]);
+        }
+    }
+}
+
+#[test]
+fn mp3_and_ogg_samples_load_and_make_sound() {
+    for rel in [
+        "upstream/osu/osu.Game.Tests/Resources/Samples/test-sample.mp3",
+        "upstream/osu/osu.Game.Tests/Resources/Samples/test-sample.ogg",
+        "upstream/osu/osu.Game.Tests/Resources/Samples/test-sample-cut.mp3",
+        "upstream/osu/Templates/Rulesets/ruleset-example/osu.Game.Rulesets.Pippidon/Resources/Samples/Gameplay/normal-hitnormal.mp3",
+    ] {
+        for device_rate in [44_100, 48_000] {
+            let (engine, mut dev) = fake(device_rate, 480);
+            let id = engine.load_sample(ref_file(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            engine.play_sample(id, 1.0);
+            let out = render(&mut dev, device_rate as usize);
+            let peak = out.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+            assert!(peak > 0.01, "{rel} @ {device_rate}: silent (peak {peak})");
+        }
+    }
+}
+
+#[test]
+fn empty_and_header_only_files_load_as_silence() {
+    let header_only = wav(44_100, 2, Fmt::I16, 0, |_| vec![]);
+    assert_eq!(header_only.len(), 44);
+    // Header claims audio but the file ends there.
+    let mut lying = header_only.clone();
+    lying[40..44].copy_from_slice(&1000u32.to_le_bytes());
+    let lazer_blank = ref_file("upstream/osu/osu.Game.Tests/Resources/Samples/blank.wav");
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("0 bytes", Vec::new()),
+        ("44-byte header, data 0", header_only),
+        ("44-byte header, data size lies", lying),
+        ("RIFF/WAVE only", b"RIFF\x04\x00\x00\x00WAVE".to_vec()),
+        ("lazer blank.wav", lazer_blank),
+    ];
+    for (name, bytes) in cases {
+        let (engine, mut dev) = fake(48_000, 480);
+        let id = engine.load_sample(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(engine.play_sample_with(id, 1.0, 0.0), "{name}");
+        assert!(dev.step().iter().all(|&s| s == 0.0), "{name} made sound");
+        let h = engine.start_loop(id, 1.0, 0.0, 1.0).expect(name);
+        dev.step();
+        engine.stop_loop(h);
+        render(&mut dev, 960);
+    }
+    // Garbage that is not audio is still an error.
+    let (engine, _dev) = fake(48_000, 480);
+    assert!(matches!(engine.load_sample(vec![0x13; 500]), Err(AudioError::Decode(_))));
+}
+
+// ---- device loss and re-open ------------------------------------------------------------
+
+fn ramp_music(seconds: u32) -> Vec<u8> {
+    wav(44_100, 2, Fmt::F32, 44_100 * seconds as usize, |i| {
+        let v = i as f32 / 4.0e6;
+        vec![v, v]
+    })
+}
+
+fn ramp_ms(v: f32) -> f64 {
+    f64::from(v) * 4.0e6 / 44.1
+}
+
+#[test]
+fn reopen_after_device_loss_keeps_music_position_speed_volumes_samples_and_loops() {
+    for (outage_ms, new_rate, new_bf) in [(0u64, 48_000u32, 480u32), (300, 44_100, 441), (2_000, 96_000, 256)] {
+        let (engine, mut dev) = fake(48_000, 480);
+        engine.load_music(ramp_music(60)).unwrap();
+        let sample = engine.load_sample(sine_loop_wav(22_050, 1000.0, 11_025, 0.5)).unwrap();
+        let slide = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+        engine.set_volumes(1.0, 0.5, 0.25);
+        engine.set_rate(1.25);
+        engine.seek(1_000.0);
+        engine.play();
+        let clock = engine.clock();
+        let h = engine.start_loop(slide, 1.0, 1.0, 1.0).unwrap();
+        for _ in 0..100 {
+            dev.step();
+        }
+        let before = clock.now_ms();
+        assert!((before - (1_000.0 + 1_250.0)).abs() < 3.0, "setup: {before}");
+
+        // The device goes away.
+        dev.fail(StreamError::DeviceLost);
+        assert_eq!(engine.stream_error(), Some(StreamError::DeviceLost));
+        assert!(dev.step().iter().all(|&s| s == 0.0));
+        dev.advance_time(Duration::from_millis(outage_ms));
+        let during = clock.now_ms();
+        assert!(during >= before, "clock went back during the outage");
+
+        // Re-open on another device (other rate, other period).
+        let mut dev2 = engine
+            .reopen_fake(FakeDeviceConfig {
+                sample_rate: new_rate,
+                channels: 2,
+                buffer_frames: new_bf,
+                output_delay: Duration::from_millis(10),
+            })
+            .unwrap();
+        assert_eq!(engine.stream_error(), None);
+        let st = engine.stats();
+        assert_eq!((st.sample_rate, st.reopen_count, st.period_frames), (new_rate, 1, new_bf));
+        let after = clock.now_ms();
+        assert!(after >= during && after - during < 0.01, "clock jumped: {during} -> {after}");
+        // The dead device's one silent step took 10 ms of real time, too.
+        let want = before + 1.25 * (10 + outage_ms) as f64;
+        assert!((after - want).abs() < 3.0, "outage {outage_ms} ms: clock {after}, want {want}");
+        assert!(engine.is_playing());
+
+        // It plays again: the music heard is the music at the clock, at the old speed and volume.
+        let mut heard = Vec::new();
+        let (mut max_err, mut prev) = (0.0f64, after);
+        let start_ns = dev2.time_ns();
+        for cb in 0..100 {
+            let t0 = dev2.time_ns();
+            heard.extend(left(&dev2.step()));
+            let step_ns = u64::from(new_bf) * 1_000_000_000 / u64::from(new_rate);
+            for sub in 1..=4u64 {
+                dev2.set_time_ns(t0 + step_ns * sub / 4);
+                let now = clock.now_ms();
+                assert!(now >= prev, "clock went backwards after re-open (cb {cb}): {prev} -> {now}");
+                prev = now;
+                let heard_ns = (t0 + step_ns * sub / 4) as i64 - 10_000_000 - start_ns as i64;
+                if cb >= 20 && heard_ns > 0 {
+                    let o = (heard_ns as f64 * f64::from(new_rate) / 1e9) as usize;
+                    // Music (volume 0.5) and the loop (0.25 * 0.5 right only) are both in the left/right;
+                    // use the left channel (music only: the loop is panned fully right).
+                    max_err = max_err.max((now - ramp_ms(heard[o] / 0.5)).abs());
+                }
+            }
+        }
+        eprintln!("REOPEN outage {outage_ms} ms -> {new_rate} Hz: clock {after:.2} (want {want:.2}), max |clock - heard| {max_err:.3} ms");
+        assert!(max_err < 2.5, "music at the wrong position after re-open: {max_err} ms");
+
+        // Loop restarted (right channel only, level 0.5 * effects 0.25), at the new rate.
+        let out = dev2.step();
+        assert!(out[1] > 0.1 && out[0] < 0.3, "loop did not come back: {} {}", out[0], out[1]);
+        // The sample was converted again: right pitch and length on the new device.
+        engine.stop_loop(h);
+        render(&mut dev2, 2_000);
+        engine.set_volumes(1.0, 0.0, 1.0);
+        engine.play_sample(sample, 1.0);
+        let out = left(&render(&mut dev2, new_rate as usize));
+        let hz = measure_hz(&out[..out.len() / 2 - 100], new_rate);
+        let last = out.iter().rposition(|&x| x.abs() > 1e-4).unwrap() + 1;
+        assert!((hz / 1000.0 - 1.0).abs() < 0.003, "sample pitch {hz} on {new_rate}");
+        assert!(last.abs_diff((new_rate / 2) as usize) <= 40, "sample length {last} on {new_rate}");
+        // The dead device stays dead.
+        assert!(dev.is_dead());
+    }
+}
+
+#[test]
+fn reopen_while_paused_keeps_the_position() {
+    let (engine, mut dev) = fake(48_000, 480);
+    engine.load_music(ramp_music(30)).unwrap();
+    engine.seek(5_000.0);
+    engine.play();
+    for _ in 0..50 {
+        dev.step();
+    }
+    engine.pause();
+    let clock = engine.clock();
+    let held = clock.now_ms();
+    dev.fail(StreamError::DefaultDeviceChanged);
+    dev.advance_time(Duration::from_millis(700));
+    let mut dev2 = engine.reopen_fake(FakeDeviceConfig::default()).unwrap();
+    assert!((clock.now_ms() - held).abs() < 1e-9 && !engine.is_playing());
+    assert!(dev2.step().iter().all(|&s| s == 0.0));
+    engine.play();
+    for _ in 0..10 {
+        dev2.step();
+    }
+    assert!(clock.now_ms() > held + 90.0 && clock.now_ms() < held + 110.0);
+}
+
+#[test]
+fn real_engine_calls_on_a_fake_engine_fail_loudly_and_recover_is_idle() {
+    let (engine, _dev) = fake(48_000, 480);
+    assert!(engine.reopen().is_err());
+    assert!(engine.recover().is_none());
+}

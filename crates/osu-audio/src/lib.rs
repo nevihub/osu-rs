@@ -11,12 +11,14 @@ mod clock;
 mod decode;
 mod mixer;
 mod resample;
+mod voices;
 #[cfg(target_os = "windows")]
 mod wasapi;
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
@@ -24,14 +26,26 @@ use thiserror::Error;
 pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
 pub use crate::clock::Clock;
 pub use crate::resample::SpeedMode;
+pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
+
+/// Number of one-shot hit-sound voices that can sound at once. When all are busy, a
+/// new [`AudioEngine::play_sample_with`] replaces the oldest voice of the same
+/// sample (or, if that sample has no voice, the oldest voice of any sample).
+pub const MAX_VOICES: usize = crate::mixer::MAX_VOICES;
 
 use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
-use crate::decode::{decode_audio_bytes, resample_stereo_offline};
+use crate::decode::{decode_audio_bytes, decode_sample_bytes, resample_stereo_offline};
 use crate::mixer::{
     CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SampleBuffer,
 };
 use crate::resample::MusicBuffer;
+use crate::voices::{
+    LoopBank, TRIGGER_QUEUE_CAPACITY, Trigger, TriggerQueue, clean_balance, clean_volume,
+};
+
+/// Smallest wait between two automatic re-open attempts of [`AudioEngine::recover`].
+const RECOVER_BACKOFF: Duration = Duration::from_millis(1000);
 
 /// Minimum allowed playback rate.
 pub const MIN_RATE: f64 = 0.25;
@@ -189,6 +203,85 @@ pub struct AudioStats {
     pub max_callback_gap_ms: f64,
     /// Fatal stream error if the output device was lost or stopped unexpectedly.
     pub stream_error: Option<StreamError>,
+    /// How many times the output was re-opened after a loss (see [`AudioEngine::reopen`]).
+    pub reopen_count: u64,
+}
+
+/// Handle to a looping sound started with [`AudioEngine::start_loop`]. Copy it
+/// freely; after [`AudioEngine::stop_loop`] it goes stale and every call with it
+/// does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopHandle {
+    slot: u8,
+    generation: u32,
+}
+
+/// A loaded sample as decoded (stereo, at the file's own rate), kept so it can be
+/// converted again when the device rate changes.
+struct SampleSource {
+    samples: Vec<f32>,
+    rate: u32,
+}
+
+impl SampleSource {
+    fn for_device(&self, device_rate: u32) -> Arc<SampleBuffer> {
+        let samples = resample_stereo_offline(&self.samples, self.rate, device_rate);
+        let frames = samples.len() / 2;
+        Arc::new(SampleBuffer { samples, frames })
+    }
+}
+
+/// Everything the engine shares with the sound callback (all of it survives a re-open).
+#[derive(Clone)]
+struct Shared {
+    clock: Arc<ClockShared>,
+    stats: Arc<StatsShared>,
+    error_slot: Arc<StreamErrorSlot>,
+    volumes: Arc<[AtomicU32; 3]>,
+    triggers: Arc<TriggerQueue>,
+    loops: Arc<LoopBank>,
+}
+
+impl Shared {
+    fn new(time: TimeSource, buffer_frames: u32, period_frames: u32) -> Self {
+        Self {
+            clock: Arc::new(ClockShared::new(time)),
+            stats: Arc::new(StatsShared::new(buffer_frames, period_frames)),
+            error_slot: Arc::new(StreamErrorSlot::new()),
+            volumes: Arc::new([
+                AtomicU32::new(1.0f32.to_bits()),
+                AtomicU32::new(1.0f32.to_bits()),
+                AtomicU32::new(1.0f32.to_bits()),
+            ]),
+            triggers: Arc::new(TriggerQueue::new(TRIGGER_QUEUE_CAPACITY)),
+            loops: Arc::new(LoopBank::new()),
+        }
+    }
+
+    fn mixer(
+        &self,
+        cmd_rx: Consumer<Cmd>,
+        garbage_tx: Producer<Garbage>,
+        rate: u32,
+        channels: usize,
+        cfg: &AudioConfig,
+        steady_latency: bool,
+    ) -> Mixer {
+        Mixer::new(
+            cmd_rx,
+            garbage_tx,
+            Arc::clone(&self.clock),
+            Arc::clone(&self.stats),
+            Arc::clone(&self.volumes),
+            Arc::clone(&self.triggers),
+            Arc::clone(&self.loops),
+            rate,
+            channels,
+            cfg.music_offset_ms,
+            cfg.speed_mode,
+            steady_latency,
+        )
+    }
 }
 
 struct ControlState {
@@ -199,6 +292,12 @@ struct ControlState {
     playing: bool,
     rate: f64,
     next_sample_id: u32,
+    backend: OutputBackend,
+    info: OpenedDeviceInfo,
+    music: Option<Arc<MusicBuffer>>,
+    sources: Vec<SampleSource>,
+    reopen_count: u64,
+    last_recover: Option<Instant>,
 }
 
 impl ControlState {
@@ -211,19 +310,61 @@ impl ControlState {
     }
 }
 
+type Streams = (
+    OutputBackend,
+    OpenedDeviceInfo,
+    Producer<Cmd>,
+    Consumer<Garbage>,
+);
+
+/// Opens the default output device with a new mixer wired to `sh`.
+fn open_stream(cfg: &AudioConfig, sh: &Shared) -> Result<Streams, AudioError> {
+    type ControlChannels = (Producer<Cmd>, Consumer<Garbage>);
+    let control_channels: Arc<Mutex<Option<ControlChannels>>> = Arc::new(Mutex::new(None));
+    let channels_for_mixer = Arc::clone(&control_channels);
+    let sh_for_mixer = sh.clone();
+    let cfg_for_mixer = cfg.clone();
+
+    let (backend, info) = open_real_device(
+        cfg,
+        Arc::clone(&sh.error_slot),
+        move |dev_rate, dev_channels| {
+            let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAPACITY);
+            let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
+            *channels_for_mixer.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((cmd_tx, garbage_rx));
+            sh_for_mixer.mixer(
+                cmd_rx,
+                garbage_tx,
+                dev_rate,
+                dev_channels,
+                &cfg_for_mixer,
+                cfg!(windows),
+            )
+        },
+    )?;
+
+    let (cmd_tx, garbage_rx) = control_channels
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .expect("open_real_device always constructs a mixer on Ok");
+    Ok((backend, info, cmd_tx, garbage_rx))
+}
+
 /// Main audio engine owning the output stream and exposing lock-free playback control.
+///
+/// Thread rules: every method takes `&self`. The sound triggers and loop controls
+/// ([`play_sample_with`](Self::play_sample_with), [`start_loop`](Self::start_loop) and
+/// friends) never allocate, never lock and never wait, and may be called from any
+/// thread. The transport and loading methods take a short internal lock.
 pub struct AudioEngine {
-    _backend: OutputBackend,
-    device_name: String,
-    output_path: OutputPath,
-    fallback_reason: Option<String>,
-    sample_rate: u32,
-    channels: u16,
-    gapless: bool,
-    clock_shared: Arc<ClockShared>,
-    stats_shared: Arc<StatsShared>,
-    error_slot: Arc<StreamErrorSlot>,
-    volumes: Arc<[AtomicU32; 3]>,
+    cfg: AudioConfig,
+    shared: Shared,
+    /// The fake driver's time source, when this engine was made by [`AudioEngine::new_fake`].
+    fake_time: Option<Arc<AtomicU64>>,
+    /// Samples loaded so far (for checking ids without taking the control lock).
+    sample_count: AtomicU32,
     playing_flag: AtomicBool,
     control: Mutex<ControlState>,
 }
@@ -233,108 +374,61 @@ impl AudioEngine {
     /// (direct WASAPI `IAudioClient3` low-latency shared mode by default on Windows,
     /// with automatic fallback to plain `IAudioClient` shared and then `cpal`).
     pub fn new(cfg: AudioConfig) -> Result<Self, AudioError> {
-        let time = TimeSource::real();
-        let clock_shared = Arc::new(ClockShared::new(time));
-        let volumes = Arc::new([
-            AtomicU32::new(1.0f32.to_bits()),
-            AtomicU32::new(1.0f32.to_bits()),
-            AtomicU32::new(1.0f32.to_bits()),
-        ]);
-
-        // Pre-allocate stats; exact buffer/period frames are written once the device opens.
-        let stats_shared = Arc::new(StatsShared::new(cfg.buffer_frames.unwrap_or(0), 0));
-        let error_slot = Arc::new(StreamErrorSlot::new());
-
-        // Store the producer/consumer pairs created inside the open closure.
-        type ControlChannels = (Producer<Cmd>, Consumer<Garbage>);
-        let control_channels: Arc<Mutex<Option<ControlChannels>>> = Arc::new(Mutex::new(None));
-
-        let clock_for_mixer = Arc::clone(&clock_shared);
-        let stats_for_mixer = Arc::clone(&stats_shared);
-        let volumes_for_mixer = Arc::clone(&volumes);
-        let channels_for_mixer = Arc::clone(&control_channels);
-        let music_offset_ms = cfg.music_offset_ms;
-        let speed_mode = cfg.speed_mode;
-
-        let (backend, info) = open_real_device(&cfg, Arc::clone(&error_slot), move |dev_rate, dev_channels| {
-            let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAPACITY);
-            let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
-            *channels_for_mixer.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((cmd_tx, garbage_rx));
-
-            Mixer::new(
-                cmd_rx,
-                garbage_tx,
-                Arc::clone(&clock_for_mixer),
-                Arc::clone(&stats_for_mixer),
-                Arc::clone(&volumes_for_mixer),
-                dev_rate,
-                dev_channels,
-                music_offset_ms,
-                speed_mode,
-                cfg!(windows),
-            )
-        })?;
-
-        stats_shared
+        // Exact buffer/period frames are written once the device opens.
+        let shared = Shared::new(TimeSource::real(), cfg.buffer_frames.unwrap_or(0), 0);
+        let (backend, info, cmd_tx, garbage_rx) = open_stream(&cfg, &shared)?;
+        shared
+            .stats
             .buffer_frames
             .store(u64::from(info.buffer_frames), Ordering::Relaxed);
-        stats_shared
+        shared
+            .stats
             .period_frames
             .store(u64::from(info.period_frames), Ordering::Relaxed);
-
-        let (cmd_tx, garbage_rx) = control_channels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .expect("open_real_device always constructs a mixer on Ok");
-
-        Ok(Self::from_parts(
-            backend,
-            info,
-            cfg.gapless,
-            clock_shared,
-            stats_shared,
-            error_slot,
-            volumes,
-            cmd_tx,
-            garbage_rx,
-        ))
+        Ok(Self::from_parts(cfg, shared, None, backend, info, cmd_tx, garbage_rx))
     }
 
     /// Creates a device-free [`AudioEngine`] paired with a [`FakeAudioDevice`]
     /// for deterministic testing and benchmarking with no sound card.
     pub fn new_fake(cfg: AudioConfig, device_cfg: FakeDeviceConfig) -> (Self, FakeAudioDevice) {
         let (time, time_ns) = TimeSource::fake();
-        let clock_shared = Arc::new(ClockShared::new(time));
-        let stats_shared = Arc::new(StatsShared::new(
-            device_cfg.buffer_frames,
-            device_cfg.buffer_frames,
-        ));
-        let error_slot = Arc::new(StreamErrorSlot::new());
-        let volumes = Arc::new([
-            AtomicU32::new(1.0f32.to_bits()),
-            AtomicU32::new(1.0f32.to_bits()),
-            AtomicU32::new(1.0f32.to_bits()),
-        ]);
+        let shared = Shared::new(time, device_cfg.buffer_frames, device_cfg.buffer_frames);
+        let (device, info, cmd_tx, garbage_rx) =
+            Self::fake_stream(&cfg, &shared, &time_ns, &device_cfg);
+        let engine = Self::from_parts(
+            cfg,
+            shared,
+            Some(time_ns),
+            OutputBackend::Fake,
+            info,
+            cmd_tx,
+            garbage_rx,
+        );
+        (engine, device)
+    }
 
+    fn fake_stream(
+        cfg: &AudioConfig,
+        sh: &Shared,
+        time_ns: &Arc<AtomicU64>,
+        device_cfg: &FakeDeviceConfig,
+    ) -> (FakeAudioDevice, OpenedDeviceInfo, Producer<Cmd>, Consumer<Garbage>) {
         let (cmd_tx, cmd_rx) = RingBuffer::new(CMD_QUEUE_CAPACITY);
         let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
-
-        let mixer = Mixer::new(
+        let mixer = sh.mixer(
             cmd_rx,
             garbage_tx,
-            Arc::clone(&clock_shared),
-            Arc::clone(&stats_shared),
-            Arc::clone(&volumes),
             device_cfg.sample_rate,
             usize::from(device_cfg.channels),
-            cfg.music_offset_ms,
-            cfg.speed_mode,
+            cfg,
             false,
         );
-
-        let fake_device = FakeAudioDevice::new(mixer, time_ns, &device_cfg);
+        let device = FakeAudioDevice::new(
+            mixer,
+            Arc::clone(time_ns),
+            device_cfg,
+            Arc::clone(&sh.error_slot),
+        );
         let info = OpenedDeviceInfo {
             device_name: "FakeAudioDevice".to_string(),
             output_path: OutputPath::Fake,
@@ -344,46 +438,23 @@ impl AudioEngine {
             period_frames: device_cfg.buffer_frames,
             buffer_frames: device_cfg.buffer_frames,
         };
-
-        let engine = Self::from_parts(
-            OutputBackend::Fake,
-            info,
-            cfg.gapless,
-            clock_shared,
-            stats_shared,
-            error_slot,
-            volumes,
-            cmd_tx,
-            garbage_rx,
-        );
-
-        (engine, fake_device)
+        (device, info, cmd_tx, garbage_rx)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn from_parts(
+        cfg: AudioConfig,
+        shared: Shared,
+        fake_time: Option<Arc<AtomicU64>>,
         backend: OutputBackend,
         info: OpenedDeviceInfo,
-        gapless: bool,
-        clock_shared: Arc<ClockShared>,
-        stats_shared: Arc<StatsShared>,
-        error_slot: Arc<StreamErrorSlot>,
-        volumes: Arc<[AtomicU32; 3]>,
         cmd_tx: Producer<Cmd>,
         garbage_rx: Consumer<Garbage>,
     ) -> Self {
         Self {
-            _backend: backend,
-            device_name: info.device_name,
-            output_path: info.output_path,
-            fallback_reason: info.fallback_reason,
-            sample_rate: info.sample_rate,
-            channels: info.channels,
-            gapless,
-            clock_shared,
-            stats_shared,
-            error_slot,
-            volumes,
+            cfg,
+            shared,
+            fake_time,
+            sample_count: AtomicU32::new(0),
             playing_flag: AtomicBool::new(false),
             control: Mutex::new(ControlState {
                 cmd_tx,
@@ -393,14 +464,24 @@ impl AudioEngine {
                 playing: false,
                 rate: 1.0,
                 next_sample_id: 0,
+                backend,
+                info,
+                music: None,
+                sources: Vec::new(),
+                reopen_count: 0,
+                last_recover: None,
             }),
         }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ControlState> {
+        self.control.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Decodes an MP3, OGG Vorbis, or WAV track fully into memory and installs it
     /// as the active music buffer (paused at `0.0` ms).
     pub fn load_music(&self, bytes: Vec<u8>) -> Result<MusicInfo, AudioError> {
-        let decoded = decode_audio_bytes(bytes, self.gapless)?;
+        let decoded = decode_audio_bytes(bytes, self.cfg.gapless)?;
         let info = MusicInfo {
             sample_rate: decoded.sample_rate,
             channels: decoded.source_channels,
@@ -415,10 +496,11 @@ impl AudioEngine {
             frames: decoded.frames,
         });
 
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctrl = self.lock();
         ctrl.drain_garbage();
+        ctrl.music = Some(Arc::clone(&music));
 
-        let now_ns = self.clock_shared.time.now_ns();
+        let now_ns = self.shared.clock.time.now_ns();
         let epoch = ctrl.epoch.wrapping_add(1);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
         ctrl.epoch = epoch;
@@ -426,8 +508,9 @@ impl AudioEngine {
         ctrl.playing = false;
         self.playing_flag.store(false, Ordering::Release);
 
-        self.clock_shared.reset_floor_for_seek(seek_epoch);
-        self.clock_shared
+        self.shared.clock.reset_floor_for_seek(seek_epoch);
+        self.shared
+            .clock
             .ctrl_slot
             .write(ClockSnapshot::paused_at(0.0, now_ns, epoch, seek_epoch));
 
@@ -443,14 +526,14 @@ impl AudioEngine {
 
     /// Starts or resumes playback from the current clock position.
     pub fn play(&self) {
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctrl = self.lock();
         ctrl.drain_garbage();
         if ctrl.playing {
             return;
         }
 
-        let now_ns = self.clock_shared.time.now_ns();
-        let pos_ms = self.clock_shared.active_snapshot().eval_at(now_ns);
+        let now_ns = self.shared.clock.time.now_ns();
+        let pos_ms = self.shared.clock.active_snapshot().eval_at(now_ns);
 
         let epoch = ctrl.epoch.wrapping_add(1);
         let seek_epoch = ctrl.seek_epoch;
@@ -459,7 +542,7 @@ impl AudioEngine {
         ctrl.playing = true;
         self.playing_flag.store(true, Ordering::Release);
 
-        self.clock_shared.ctrl_slot.write(ClockSnapshot {
+        self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
             anchor_map_ms: pos_ms,
@@ -477,14 +560,14 @@ impl AudioEngine {
 
     /// Pauses playback and holds the clock at the current position.
     pub fn pause(&self) {
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctrl = self.lock();
         ctrl.drain_garbage();
         if !ctrl.playing {
             return;
         }
 
         let pos_ms = self.clock().now_ms();
-        let now_ns = self.clock_shared.time.now_ns();
+        let now_ns = self.shared.clock.time.now_ns();
 
         let epoch = ctrl.epoch.wrapping_add(1);
         let seek_epoch = ctrl.seek_epoch;
@@ -492,7 +575,7 @@ impl AudioEngine {
         ctrl.playing = false;
         self.playing_flag.store(false, Ordering::Release);
 
-        self.clock_shared.ctrl_slot.write(ClockSnapshot::paused_at(
+        self.shared.clock.ctrl_slot.write(ClockSnapshot::paused_at(
             pos_ms,
             now_ns,
             epoch,
@@ -514,10 +597,10 @@ impl AudioEngine {
     /// until `0.0` ms.
     pub fn seek(&self, map_ms: f64) {
         assert!(map_ms.is_finite(), "seek position must be finite");
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctrl = self.lock();
         ctrl.drain_garbage();
 
-        let now_ns = self.clock_shared.time.now_ns();
+        let now_ns = self.shared.clock.time.now_ns();
         let epoch = ctrl.epoch.wrapping_add(1);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
         let playing = ctrl.playing;
@@ -525,8 +608,8 @@ impl AudioEngine {
         ctrl.epoch = epoch;
         ctrl.seek_epoch = seek_epoch;
 
-        self.clock_shared.reset_floor_for_seek(seek_epoch);
-        self.clock_shared.ctrl_slot.write(ClockSnapshot {
+        self.shared.clock.reset_floor_for_seek(seek_epoch);
+        self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
             anchor_map_ms: map_ms,
@@ -548,18 +631,18 @@ impl AudioEngine {
         assert!(rate.is_finite(), "playback rate must be finite");
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
 
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctrl = self.lock();
         ctrl.drain_garbage();
 
         let pos_ms = self.clock().now_ms();
-        let now_ns = self.clock_shared.time.now_ns();
+        let now_ns = self.shared.clock.time.now_ns();
         let epoch = ctrl.epoch.wrapping_add(1);
         let seek_epoch = ctrl.seek_epoch;
         let playing = ctrl.playing;
         ctrl.epoch = epoch;
         ctrl.rate = rate;
 
-        self.clock_shared.ctrl_slot.write(ClockSnapshot {
+        self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
             anchor_map_ms: pos_ms,
@@ -578,51 +661,125 @@ impl AudioEngine {
 
     /// Returns a cheap, lock-free [`Clock`] handle (`Send + Sync + Clone`).
     pub fn clock(&self) -> Clock {
-        Clock::new(Arc::clone(&self.clock_shared))
+        Clock::new(Arc::clone(&self.shared.clock))
     }
 
-    /// Decodes a short hit-sound sample into memory, resampled to the device rate.
+    /// Decodes a short sound (hit sound, skin sound) into memory and converts it to
+    /// the device rate (pitch and length are kept). WAV (8/16/24/32-bit PCM and float,
+    /// mono or stereo), MP3 and OGG Vorbis load. An empty file and a WAV that has a
+    /// header and no audio load as a silent sample: playing it does nothing. Any other
+    /// file that does not decode is an error.
     pub fn load_sample(&self, bytes: Vec<u8>) -> Result<SampleId, AudioError> {
-        let decoded = decode_audio_bytes(bytes, self.gapless)?;
-        let resampled =
-            resample_stereo_offline(&decoded.samples, decoded.sample_rate, self.sample_rate);
-        let frames = resampled.len() / 2;
-        let sample = Arc::new(SampleBuffer {
-            samples: resampled,
-            frames,
-        });
+        let decoded = decode_sample_bytes(bytes, self.cfg.gapless)?;
+        let source = SampleSource {
+            samples: decoded.samples,
+            rate: decoded.sample_rate,
+        };
 
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctrl = self.lock();
         ctrl.drain_garbage();
 
         if (ctrl.next_sample_id as usize) >= MAX_SAMPLES {
             return Err(AudioError::SampleBankFull);
         }
         let id = SampleId(ctrl.next_sample_id);
-        ctrl.next_sample_id += 1;
-
+        let sample = source.for_device(ctrl.info.sample_rate);
         ctrl.push_cmd(Cmd::RegisterSample { id, sample })?;
+        ctrl.next_sample_id += 1;
+        ctrl.sources.push(source);
+        self.sample_count.store(ctrl.next_sample_id, Ordering::Release);
         Ok(id)
     }
 
-    /// Triggers a previously loaded hit-sound sample at `volume` (`0.0..=1.0+`).
+    /// Triggers a previously loaded hit-sound sample at `volume` (`0.0..=1.0+`), centred.
+    /// Same as [`play_sample_with`](Self::play_sample_with) with balance 0.
     pub fn play_sample(&self, id: SampleId, volume: f32) {
-        let vol = if volume.is_finite() {
-            volume.max(0.0)
-        } else {
-            0.0
-        };
-        let mut ctrl = self.control.lock().unwrap_or_else(|e| e.into_inner());
-        ctrl.drain_garbage();
-        let _ = ctrl.push_cmd(Cmd::PlaySample { id, volume: vol });
+        self.play_sample_with(id, volume, 0.0);
+    }
+
+    /// Plays a sample once with its own `volume` (`0.0..=1.0`, higher is allowed and
+    /// can clip) and left-right `balance` (`-1.0` left, `0.0` centre, `1.0` right; the
+    /// far channel is turned down linearly, the near one stays at full level).
+    ///
+    /// Never allocates, locks or waits; callable from any thread. Returns `false` if
+    /// the trigger was dropped because the queue (512 triggers per callback) was full.
+    ///
+    /// Voices: at most [`MAX_VOICES`] sound at once. When all are busy, the new sound
+    /// replaces the oldest voice of the *same* sample; if that sample has no voice
+    /// running, the oldest voice of any sample is replaced.
+    ///
+    /// Latency: the sound starts with the first frame of the next callback (triggers
+    /// are taken at the top of a callback), so it waits for at most one device period
+    /// (plus the time the current callback needs to finish) before it is mixed, and
+    /// then the device's output delay before it is heard.
+    pub fn play_sample_with(&self, id: SampleId, volume: f32, balance: f32) -> bool {
+        if id.0 >= self.sample_count.load(Ordering::Acquire) {
+            return false;
+        }
+        self.shared.triggers.push(Trigger {
+            sample: id.0,
+            volume: clean_volume(volume),
+            balance: clean_balance(balance),
+        })
+    }
+
+    /// Starts a looping sound (slider slide, spinner spin) at `volume`, `balance`
+    /// and playback frequency `ratio` (1.0 is the file's own pitch; clamped to
+    /// [`LOOP_MIN_RATIO`]..=[`LOOP_MAX_RATIO`]; the sound is resampled, so its pitch
+    /// and speed change together). It begins at the sample's first frame with a 2 ms
+    /// fade-in at the next callback and loops without a gap until stopped.
+    ///
+    /// Returns `None` if all [`MAX_LOOPS`] loops are busy or `id` is not a loaded
+    /// sample. A silent sample returns a handle and plays nothing. Never allocates,
+    /// locks or waits.
+    pub fn start_loop(
+        &self,
+        id: SampleId,
+        volume: f32,
+        balance: f32,
+        ratio: f32,
+    ) -> Option<LoopHandle> {
+        if id.0 >= self.sample_count.load(Ordering::Acquire) {
+            return None;
+        }
+        let (slot, generation) = self.shared.loops.start(id.0, volume, balance, ratio)?;
+        Some(LoopHandle { slot, generation })
+    }
+
+    /// Stops a loop with a short fade-out ([`LOOP_FADE_OUT_MS`]) so there is no
+    /// click, then frees its slot. The handle is stale from now on.
+    pub fn stop_loop(&self, handle: LoopHandle) {
+        self.shared.loops.stop(handle.slot, handle.generation);
+    }
+
+    /// Sets a running loop's volume (`0.0..=1.0`). Changes ramp over one callback.
+    pub fn set_loop_volume(&self, handle: LoopHandle, volume: f32) {
+        if let Some(s) = self.shared.loops.live(handle.slot, handle.generation) {
+            s.set_volume(volume);
+        }
+    }
+
+    /// Sets a running loop's balance (`-1.0..=1.0`). Changes ramp over one callback.
+    pub fn set_loop_balance(&self, handle: LoopHandle, balance: f32) {
+        if let Some(s) = self.shared.loops.live(handle.slot, handle.generation) {
+            s.set_balance(balance);
+        }
+    }
+
+    /// Sets a running loop's playback frequency ratio (0.25 to 4.0; 2.0 plays an
+    /// octave up and twice as fast). Changes ramp over one callback.
+    pub fn set_loop_ratio(&self, handle: LoopHandle, ratio: f32) {
+        if let Some(s) = self.shared.loops.live(handle.slot, handle.generation) {
+            s.set_ratio(ratio);
+        }
     }
 
     /// Sets linear gain multipliers (`>= 0.0`) for master, music, and effects buses.
     pub fn set_volumes(&self, master: f32, music: f32, effects: f32) {
         let clamp_vol = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        self.volumes[0].store(clamp_vol(master).to_bits(), Ordering::Relaxed);
-        self.volumes[1].store(clamp_vol(music).to_bits(), Ordering::Relaxed);
-        self.volumes[2].store(clamp_vol(effects).to_bits(), Ordering::Relaxed);
+        self.shared.volumes[0].store(clamp_vol(master).to_bits(), Ordering::Relaxed);
+        self.shared.volumes[1].store(clamp_vol(music).to_bits(), Ordering::Relaxed);
+        self.shared.volumes[2].store(clamp_vol(effects).to_bits(), Ordering::Relaxed);
     }
 
     /// Returns the fatal runtime stream error if the output stream has stopped
@@ -631,37 +788,207 @@ impl AudioEngine {
     ///
     /// Lock-free on the healthy fast path.
     pub fn stream_error(&self) -> Option<StreamError> {
-        self.error_slot.get()
+        self.shared.error_slot.get()
+    }
+
+    /// Opens the current default output device again and carries on where the music
+    /// was: music, position, speed, play/pause state, volumes and loaded samples are
+    /// kept (samples are converted again if the new device's rate differs); running
+    /// loops start again from their beginning; one-shot sounds in flight are lost.
+    ///
+    /// The clock keeps running while the device is gone (at the playback rate, from
+    /// real time), so on re-open the music resumes where it would have been and the
+    /// clock never jumps backwards. Clears [`stream_error`](Self::stream_error) on
+    /// success; on failure the error stays set and the call can be repeated. Opens a
+    /// device, so call it from the game thread, not from a sound callback. Fake
+    /// engines use [`reopen_fake`](Self::reopen_fake) instead.
+    pub fn reopen(&self) -> Result<(), AudioError> {
+        if self.fake_time.is_some() {
+            return Err(AudioError::Device(
+                "this is a fake engine: use reopen_fake".into(),
+            ));
+        }
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        let pos_ms = self.clock().now_ms();
+        let was_playing = ctrl.playing;
+
+        // Stop the old stream first: only one mixer may read the trigger queue, and
+        // exclusive mode needs the device back before a new stream can open it.
+        drop(std::mem::replace(&mut ctrl.backend, OutputBackend::Fake));
+        let previous_error = self.shared.error_slot.take();
+        match open_stream(&self.cfg, &self.shared) {
+            Ok((backend, info, cmd_tx, garbage_rx)) => {
+                self.install(&mut ctrl, backend, info, cmd_tx, garbage_rx, pos_ms, was_playing)
+            }
+            Err(e) => {
+                self.shared.error_slot.set(previous_error.unwrap_or_else(|| {
+                    StreamError::Other(format!("re-open failed: {e}"))
+                }));
+                Err(e)
+            }
+        }
+    }
+
+    /// Call once per frame: does nothing (one atomic load) while the stream is
+    /// healthy; after a stream error it calls [`reopen`](Self::reopen), at most once
+    /// per second. Returns the result of an attempt that was made, or `None` when
+    /// nothing was tried. [`reopen`](Self::reopen) is there for a "retry" button; this
+    /// is for the main loop, so a pulled-out headset only costs the sound for a
+    /// moment. Not for fake engines (returns `None`; use `reopen_fake`).
+    pub fn recover(&self) -> Option<Result<(), AudioError>> {
+        if self.fake_time.is_some() || !self.shared.error_slot.has_error() {
+            return None;
+        }
+        {
+            let mut ctrl = self.lock();
+            if ctrl
+                .last_recover
+                .is_some_and(|t| t.elapsed() < RECOVER_BACKOFF)
+            {
+                return None;
+            }
+            ctrl.last_recover = Some(Instant::now());
+        }
+        Some(self.reopen())
+    }
+
+    /// [`reopen`](Self::reopen) for a fake engine: builds a new [`FakeAudioDevice`]
+    /// (with `device_cfg`, possibly another rate or channel count) on the same virtual
+    /// clock and carries everything over as `reopen` does. The old fake device is
+    /// dead from now on and should be dropped.
+    pub fn reopen_fake(&self, device_cfg: FakeDeviceConfig) -> Result<FakeAudioDevice, AudioError> {
+        let Some(time_ns) = self.fake_time.as_ref() else {
+            return Err(AudioError::Device("this is a real engine: use reopen".into()));
+        };
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        let pos_ms = self.clock().now_ms();
+        let was_playing = ctrl.playing;
+        self.shared.error_slot.take();
+        let (device, info, cmd_tx, garbage_rx) =
+            Self::fake_stream(&self.cfg, &self.shared, time_ns, &device_cfg);
+        self.install(&mut ctrl, OutputBackend::Fake, info, cmd_tx, garbage_rx, pos_ms, was_playing)?;
+        Ok(device)
+    }
+
+    /// Wires a freshly opened stream into the engine: samples converted for the new
+    /// rate, music and transport restored at `pos_ms`.
+    #[allow(clippy::too_many_arguments)]
+    fn install(
+        &self,
+        ctrl: &mut ControlState,
+        backend: OutputBackend,
+        info: OpenedDeviceInfo,
+        cmd_tx: Producer<Cmd>,
+        garbage_rx: Consumer<Garbage>,
+        pos_ms: f64,
+        was_playing: bool,
+    ) -> Result<(), AudioError> {
+        let stats = &self.shared.stats;
+        stats
+            .buffer_frames
+            .store(u64::from(info.buffer_frames), Ordering::Relaxed);
+        stats
+            .period_frames
+            .store(u64::from(info.period_frames), Ordering::Relaxed);
+        let device_rate = info.sample_rate;
+        ctrl.backend = backend;
+        ctrl.info = info;
+        ctrl.cmd_tx = cmd_tx;
+        ctrl.garbage_rx = garbage_rx;
+        ctrl.reopen_count += 1;
+
+        for i in 0..ctrl.sources.len() {
+            let sample = ctrl.sources[i].for_device(device_rate);
+            ctrl.push_cmd(Cmd::RegisterSample {
+                id: SampleId(i as u32),
+                sample,
+            })?;
+        }
+
+        // The music and the transport, at the position the clock had when we started.
+        // Same epoch for all of it: the callback applies the last one.
+        let now_ns = self.shared.clock.time.now_ns();
+        let epoch = ctrl.epoch.wrapping_add(1);
+        let seek_epoch = ctrl.seek_epoch;
+        let rate = ctrl.rate;
+        ctrl.epoch = epoch;
+        self.shared.clock.ctrl_slot.write(ClockSnapshot {
+            epoch,
+            seek_epoch,
+            anchor_map_ms: pos_ms,
+            anchor_time_ns: now_ns,
+            effective_rate: if was_playing { rate } else { 0.0 },
+            playing: was_playing,
+        });
+        if let Some(music) = ctrl.music.clone() {
+            ctrl.push_cmd(Cmd::SetMusic {
+                music,
+                epoch,
+                seek_epoch,
+                at_time_ns: now_ns,
+            })?;
+        }
+        ctrl.push_cmd(Cmd::Seek {
+            epoch,
+            seek_epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+        })?;
+        ctrl.push_cmd(Cmd::SetRate {
+            epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+            rate,
+        })?;
+        if was_playing {
+            ctrl.push_cmd(Cmd::Play {
+                epoch,
+                at_time_ns: now_ns,
+                map_ms: pos_ms,
+            })?;
+        }
+        Ok(())
     }
 
     /// Returns a snapshot of current device and callback telemetry.
     pub fn stats(&self) -> AudioStats {
-        let period_frames = self.stats_shared.period_frames.load(Ordering::Relaxed) as u32;
-        let period_ms = f64::from(period_frames) / f64::from(self.sample_rate.max(1)) * 1000.0;
+        let (device_name, output_path, fallback_reason, sample_rate, channels, reopen_count) = {
+            let ctrl = self.lock();
+            (
+                ctrl.info.device_name.clone(),
+                ctrl.info.output_path,
+                ctrl.info.fallback_reason.clone(),
+                ctrl.info.sample_rate,
+                ctrl.info.channels,
+                ctrl.reopen_count,
+            )
+        };
+        let st = &self.shared.stats;
+        let period_frames = st.period_frames.load(Ordering::Relaxed) as u32;
+        let period_ms = f64::from(period_frames) / f64::from(sample_rate.max(1)) * 1000.0;
         AudioStats {
-            device_name: self.device_name.clone(),
-            output_path: self.output_path,
-            fallback_reason: self.fallback_reason.clone(),
-            sample_rate: self.sample_rate,
-            channels: self.channels,
+            device_name,
+            output_path,
+            fallback_reason,
+            sample_rate,
+            channels,
             period_frames,
             period_ms,
-            buffer_frames: self.stats_shared.buffer_frames.load(Ordering::Relaxed) as u32,
-            output_delay_ms: f64::from_bits(
-                self.stats_shared
-                    .output_delay_ms_bits
-                    .load(Ordering::Relaxed),
-            ),
-            callback_count: self.stats_shared.callback_count.load(Ordering::Relaxed),
-            max_callback_gap_ms: self
-                .stats_shared
-                .max_callback_gap_ns
-                .load(Ordering::Relaxed) as f64
+            buffer_frames: st.buffer_frames.load(Ordering::Relaxed) as u32,
+            output_delay_ms: f64::from_bits(st.output_delay_ms_bits.load(Ordering::Relaxed)),
+            callback_count: st.callback_count.load(Ordering::Relaxed),
+            max_callback_gap_ms: st.max_callback_gap_ns.load(Ordering::Relaxed) as f64
                 / 1_000_000.0,
-            stream_error: self.error_slot.get(),
+            stream_error: self.shared.error_slot.get(),
+            reopen_count,
         }
     }
 }
+
+#[cfg(test)]
+mod voice_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1242,6 +1569,7 @@ mod tests {
                         max = max.max((clock.now_ms() - ramp_ms(out_l[o])).abs());
                     }
                 }
+                eprintln!("HEARD buffer {bf} rate {rate}: max |clock - heard| = {max:.3} ms");
                 assert!(
                     max < HEARD_BOUND_MS,
                     "buffer {bf} rate {rate}: clock {max} ms away from the heard music"
@@ -1543,18 +1871,17 @@ mod tests {
     /// Beats against the clock. Music is silence with 5-sample clicks; every output
     /// click group's energy centre is turned into map time through the clock reading at
     /// the moment it reaches the speakers (output delay included) and compared with the
-    /// click's true map time. Measured over 5 setups (buffers 128..1056, click periods
-    /// 226-250 ms, 265 clicks per rate): mean range / spread / worst (ms), clicks lost/doubled:
-    ///   0.5:  +0.01 / 0.01 / 0.03   0 / all (stretched twice over, echoes 5 ms apart)
-    ///   0.75: -1.4..-1.2 / 0.40 / 1.75   0 / 28
-    ///   1.0:  +0.01 / 0 / 0.01      0 / 0 (exact)
-    ///   1.25: -0.15..+0.97 / 0.83 / 2.5   0 / 0
-    ///   1.5:  -0.1..+0.2 / 2.06 / 3.0   0 / 15
-    ///   2.0:  -0.1..+0.2 / 4.5 / 7.6   79 lost (a click on the join of two windows gets
-    ///         zero weight from both) / 0
-    /// The 0.75 and 1.25 means come from the splice search: it lines the new window up with
-    /// the sound already in the cross-fade, so a click keeps the earlier hop's position
-    /// instead of the straight-line one (verified: with the search off the mean is +0.01).
+    /// click's true map time. The clock follows the stretcher's `straight_position`,
+    /// where sharp hits are passed through exactly. Measured over 5 setups (buffers
+    /// 128..1056, click periods 226-250 ms, 265 clicks per rate): mean range / spread /
+    /// worst (ms), clicks lost / doubled:
+    ///   0.5: -0.04..-0.03 / 0.00 / 0.04    0 / 0
+    ///   0.75: -0.01 / 0.00 / 0.02          0 / 0
+    ///   1.0: +0.01 / 0.00 / 0.01           0 / 0
+    ///   1.25: +0.03..+0.04 / 0.01 / 0.05   0 / 0
+    ///   1.5: +0.05 / 0.01 / 0.07           0 / 0
+    ///   2.0: +0.10..+0.11 / 0.02 / 0.13    0 / 0
+    /// Any lost or doubled click, or a click more than 0.5 ms off, fails the test.
     #[test]
     fn beats_line_up_with_the_clock() {
         let setups = [
@@ -1581,14 +1908,11 @@ mod tests {
             eprintln!(
                 "BEATS rate {rate}: mean {lo:+.2}..{hi:+.2} ms, spread {spread:.2}, worst {worst:.2},                  dropped {dropped}, doubled {doubled} of {total} clicks"
             );
-            // The stretcher's own bias for sharp sounds: within 1.5 ms at every rate.
-            assert!(lo > -1.5 && hi < 1.5, "rate {rate}: mean error {lo}..{hi} ms");
-            assert!(worst < 8.0, "rate {rate}: worst click {worst} ms off");
-            if rate <= 1.5 {
-                assert_eq!(dropped, 0, "rate {rate}: clicks lost");
-            }
+            assert_eq!(dropped, 0, "rate {rate}: clicks lost");
+            assert_eq!(doubled, 0, "rate {rate}: clicks doubled");
+            assert!(worst < 0.5, "rate {rate}: worst click {worst} ms off");
+            assert!(lo > -0.5 && hi < 0.5, "rate {rate}: mean error {lo}..{hi} ms");
             if rate == 1.0 {
-                assert_eq!(doubled, 0);
                 assert!(worst < 0.05, "rate 1.0 must be exact, got {worst} ms");
             }
         }

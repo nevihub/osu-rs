@@ -16,12 +16,17 @@ use rtrb::{Consumer, Producer};
 use crate::SampleId;
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
 use crate::resample::{MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
+use crate::voices::{
+    LoopBank, LoopPlayer, MAX_LOOPS, Trigger, TriggerQueue, clean_balance, clean_volume, pan_gains,
+};
 
 pub(crate) const MAX_SAMPLES: usize = 256;
+/// Number of one-shot voices. When all are busy a new play replaces the oldest
+/// voice of the same sample (or, if that sample has none, the oldest voice).
 pub(crate) const MAX_VOICES: usize = 64;
 /// Music is rendered into the scratch buffer in chunks of this many frames.
 const MUSIC_CHUNK_FRAMES: usize = 1024;
-pub(crate) const CMD_QUEUE_CAPACITY: usize = 256;
+pub(crate) const CMD_QUEUE_CAPACITY: usize = 1024;
 pub(crate) const GARBAGE_QUEUE_CAPACITY: usize = 128;
 
 /// PLL rate-steering time constant in milliseconds.
@@ -78,10 +83,6 @@ pub(crate) enum Cmd {
         id: SampleId,
         sample: Arc<SampleBuffer>,
     },
-    PlaySample {
-        id: SampleId,
-        volume: f32,
-    },
 }
 
 /// Replaced buffers returned from the audio thread so deallocation stays off-thread.
@@ -94,7 +95,11 @@ pub(crate) enum Garbage {
 struct Voice {
     id: SampleId,
     pos: usize,
-    volume: f32,
+    /// Left and right gain (volume and balance already applied).
+    gain_l: f32,
+    gain_r: f32,
+    /// Start order, to find the oldest voice.
+    seq: u64,
 }
 
 /// Transport transition collected while draining the command queue in one callback.
@@ -127,6 +132,10 @@ pub(crate) struct Mixer {
     music: Option<Arc<MusicBuffer>>,
     samples: Box<[Option<Arc<SampleBuffer>>]>,
     voices: Vec<Voice>,
+    voice_seq: u64,
+    triggers: Arc<TriggerQueue>,
+    loop_bank: Arc<LoopBank>,
+    loops: [LoopPlayer; MAX_LOOPS],
 
     playing: bool,
     rate: f64,
@@ -151,6 +160,8 @@ impl Mixer {
         clock: Arc<ClockShared>,
         stats: Arc<StatsShared>,
         volumes: Arc<[AtomicU32; 3]>,
+        triggers: Arc<TriggerQueue>,
+        loop_bank: Arc<LoopBank>,
         device_rate: u32,
         channels: usize,
         music_offset_ms: f64,
@@ -176,6 +187,10 @@ impl Mixer {
             music: None,
             samples: samples_vec.into_boxed_slice(),
             voices: Vec::with_capacity(MAX_VOICES),
+            voice_seq: 0,
+            triggers,
+            loop_bank,
+            loops: std::array::from_fn(|_| LoopPlayer::new()),
             playing: false,
             rate: 1.0,
             segment_start_ms: 0.0,
@@ -214,23 +229,40 @@ impl Mixer {
         let _ = self.garbage.push(item);
     }
 
-    fn start_voice(&mut self, id: SampleId, volume: f32) {
-        let idx = id.0 as usize;
-        if idx >= self.samples.len() || self.samples[idx].is_none() {
+    fn start_voice(&mut self, t: Trigger) {
+        let idx = t.sample as usize;
+        let Some(sample) = self.samples.get(idx).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        if sample.frames == 0 {
             return;
         }
-        if self.voices.len() == self.voices.capacity() {
-            // Steal the oldest voice without allocating.
-            if let Some((oldest_idx, _)) = self
-                .voices
+        let id = SampleId(t.sample);
+        let volume = clean_volume(t.volume);
+        let (pl, pr) = pan_gains(clean_balance(t.balance));
+        self.voice_seq += 1;
+        let voice = Voice {
+            id,
+            pos: 0,
+            gain_l: volume * pl,
+            gain_r: volume * pr,
+            seq: self.voice_seq,
+        };
+        if self.voices.len() < self.voices.capacity() {
+            self.voices.push(voice);
+            return;
+        }
+        // Full: replace the oldest voice of the same sample, else the oldest voice.
+        let oldest = |same: bool| {
+            self.voices
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, v)| v.pos)
-            {
-                self.voices[oldest_idx] = Voice { id, pos: 0, volume };
-            }
-        } else {
-            self.voices.push(Voice { id, pos: 0, volume });
+                .filter(|(_, v)| !same || v.id == id)
+                .min_by_key(|(_, v)| v.seq)
+                .map(|(i, _)| i)
+        };
+        if let Some(i) = oldest(true).or_else(|| oldest(false)) {
+            self.voices[i] = voice;
         }
     }
 
@@ -336,9 +368,6 @@ impl Mixer {
                     } else {
                         self.send_garbage(Garbage::Sample(sample));
                     }
-                }
-                Cmd::PlaySample { id, volume } => {
-                    self.start_voice(id, volume);
                 }
             }
         }
@@ -460,7 +489,16 @@ impl Mixer {
             playing: self.playing,
         });
 
-        // 3. Mix music and active hit-sound voices.
+        // 3. Start the sounds the game asked for since the last callback. They begin
+        // with the first frame of this block (this is the trigger-to-mix latency).
+        while let Some(t) = self.triggers.pop() {
+            self.start_voice(t);
+        }
+        for (player, slot) in self.loops.iter_mut().zip(self.loop_bank.slots.iter()) {
+            player.sync(slot);
+        }
+
+        // 4. Mix music, hit-sound voices and loops.
         let master = f32::from_bits(self.volumes[0].load(Ordering::Relaxed));
         let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed));
         let sfx_gain = master * f32::from_bits(self.volumes[2].load(Ordering::Relaxed));
@@ -471,6 +509,7 @@ impl Mixer {
         let mut done = 0usize;
         while done < frame_count {
             let n = (frame_count - done).min(MUSIC_CHUNK_FRAMES);
+            let bus = &mut self.music_scratch[..n * 2];
             if render_music && let Some(music) = self.music.as_deref() {
                 self.speed_processor.render(
                     music,
@@ -478,36 +517,40 @@ impl Mixer {
                     self.rate,
                     self.segment_start_ms,
                     base_segment_frames + done as u64,
-                    &mut self.music_scratch[..n * 2],
+                    bus,
                 );
+                for x in bus.iter_mut() {
+                    *x *= music_gain;
+                }
+            } else {
+                bus.fill(0.0);
             }
 
-            for k in 0..n {
-                let frame = &mut out[(done + k) * channels..(done + k + 1) * channels];
-                let (mut l, mut r) = (0.0f32, 0.0f32);
-
-                if render_music {
-                    l += self.music_scratch[k * 2] * music_gain;
-                    r += self.music_scratch[k * 2 + 1] * music_gain;
-                }
-
-                if !self.voices.is_empty() {
-                    for v in &mut self.voices {
-                        if let Some(sample) = &self.samples[v.id.0 as usize] {
-                            let i = v.pos * 2;
-                            if i + 1 < sample.samples.len() {
-                                let g = v.volume * sfx_gain;
-                                l += sample.samples[i] * g;
-                                r += sample.samples[i + 1] * g;
-                            }
-                            v.pos += 1;
-                        }
+            for v in &mut self.voices {
+                if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
+                    let left = sample.frames.saturating_sub(v.pos);
+                    let m = left.min(n);
+                    let src = &sample.samples[v.pos * 2..(v.pos + m) * 2];
+                    for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+                        o[0] += s[0] * v.gain_l * sfx_gain;
+                        o[1] += s[1] * v.gain_r * sfx_gain;
                     }
+                    v.pos += m;
                 }
+            }
 
-                l = l.clamp(-1.0, 1.0);
-                r = r.clamp(-1.0, 1.0);
+            for (player, slot) in self.loops.iter_mut().zip(self.loop_bank.slots.iter()) {
+                let sample = self
+                    .samples
+                    .get(slot.sample.load(Ordering::Relaxed) as usize)
+                    .and_then(|s| s.as_deref());
+                player.render_add(slot, sample, bus, n, sfx_gain, self.device_rate);
+            }
 
+            for (k, src) in bus.chunks_exact(2).enumerate() {
+                let frame = &mut out[(done + k) * channels..(done + k + 1) * channels];
+                let l = src[0].clamp(-1.0, 1.0);
+                let r = src[1].clamp(-1.0, 1.0);
                 match channels {
                     1 => frame[0] = T::from_sample((l + r) * 0.5),
                     _ => {
