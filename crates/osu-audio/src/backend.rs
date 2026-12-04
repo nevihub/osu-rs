@@ -1,5 +1,6 @@
 //! Output backends: direct WASAPI on Windows, `cpal` fallback, and device-free fake driver.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -77,6 +78,61 @@ pub(crate) enum OutputBackend {
     Fake,
 }
 
+/// Enables Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ) on the current thread
+/// so quiet decaying audio never stalls the real-time callback with subnormal traps.
+#[inline]
+pub(crate) fn enable_ftz_daz() {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        // MXCSR bit 15 = FTZ (0x8000), bit 6 = DAZ (0x0040).
+        const FTZ_DAZ_MASK: u32 = 0x8040;
+        let mut mxcsr: u32 = 0;
+        // SAFETY: `stmxcsr` and `ldmxcsr` are SSE2 instructions present on all x86_64
+        // (and SSE2 x86) targets; setting FTZ+DAZ only affects this thread's FP subnormal
+        // handling and accesses no memory outside the local `mxcsr` variable.
+        unsafe {
+            std::arch::asm!(
+                "stmxcsr [{0}]",
+                in(reg) &mut mxcsr,
+                options(nostack, preserves_flags),
+            );
+            mxcsr |= FTZ_DAZ_MASK;
+            std::arch::asm!(
+                "ldmxcsr [{0}]",
+                in(reg) &mxcsr,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // FPCR bit 24 = FZ (flush-to-zero).
+        const FZ_BIT: u64 = 1 << 24;
+        let mut fpcr: u64;
+        // SAFETY: Reading/writing this thread's AArch64 FPCR FZ bit only enables
+        // flush-to-zero for subnormals on the calling thread.
+        unsafe {
+            std::arch::asm!("mrs {0}, fpcr", out(reg) fpcr, options(nomem, nostack, preserves_flags));
+            fpcr |= FZ_BIT;
+            std::arch::asm!("msr fpcr, {0}", in(reg) fpcr, options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+/// Calls [`enable_ftz_daz`] at most once per OS thread (zero-alloc, lock-free).
+#[inline]
+pub(crate) fn enable_ftz_daz_once() {
+    thread_local! {
+        static ENABLED: Cell<bool> = const { Cell::new(false) };
+    }
+    ENABLED.with(|flag| {
+        if !flag.get() {
+            enable_ftz_daz();
+            flag.set(true);
+        }
+    });
+}
+
 fn select_host() -> cpal::Host {
     #[cfg(target_os = "windows")]
     {
@@ -99,6 +155,7 @@ where
     device.build_output_stream(
         config,
         move |out: &mut [T], info: &OutputCallbackInfo| {
+            enable_ftz_daz_once();
             let ts = info.timestamp();
             let reported = ts.playback.duration_since(ts.callback);
             mixer.render(out, reported);
@@ -469,5 +526,99 @@ impl FakeAudioDevice {
 
     pub fn buffer_frames(&self) -> u32 {
         self.buffer_frames
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mixer_mut(&mut self) -> &mut Mixer {
+        &mut self.mixer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[test]
+    fn ftz_daz_flushes_subnormals_and_prevents_decaying_signal_slowdown() {
+        // Run on a dedicated thread so MXCSR/FPCR changes never leak to other tests.
+        std::thread::spawn(|| {
+            // Pure decaying audio block (e.g. quiet fade/reverb tail crossing into subnormals)
+            // with no classification overhead inside the timed loop.
+            let time_decay_blocks = |start: f32, decay: f32, blocks: usize| -> (Duration, f32) {
+                let mut acc = 0.0f32;
+                let t0 = Instant::now();
+                for _ in 0..blocks {
+                    let mut x = black_box(start);
+                    let d = black_box(decay);
+                    for _ in 0..480 {
+                        x *= d;
+                        acc += x;
+                    }
+                }
+                (t0.elapsed(), black_box(acc))
+            };
+
+            let count_subnormals = || -> usize {
+                let mut x = black_box(1.0e-36f32);
+                let d = black_box(0.95f32);
+                let mut n = 0usize;
+                for _ in 0..480 {
+                    x *= d;
+                    if x.is_subnormal() {
+                        n += 1;
+                    }
+                }
+                n
+            };
+
+            // Warm up CPU frequency, then take best-of-3 to avoid scheduler jitter.
+            let best_of_3 = |start: f32, decay: f32| -> Duration {
+                (0..3)
+                    .map(|_| time_decay_blocks(start, decay, 4_000).0)
+                    .min()
+                    .unwrap()
+            };
+            let _ = time_decay_blocks(0.5, 0.9999, 1_000);
+            let min_pos = black_box(f32::MIN_POSITIVE);
+            let half = black_box(0.5f32);
+            assert!(
+                (min_pos * half).is_subnormal(),
+                "expected subnormal before enable_ftz_daz()"
+            );
+            let off_subnormals = count_subnormals();
+            assert!(off_subnormals > 0, "baseline block must hit subnormals");
+            let normal_dur = best_of_3(0.5, 0.9999);
+            let off_dur = best_of_3(1.0e-36, 0.95);
+
+            // Enable FTZ/DAZ on this thread (same call made on WASAPI and cpal threads).
+            enable_ftz_daz_once();
+
+            // FTZ: subnormal result flushes to zero.
+            assert_eq!(black_box(f32::MIN_POSITIVE) * black_box(0.5f32), 0.0);
+            // DAZ: subnormal input treated as zero.
+            let tiny = black_box(f32::from_bits(1));
+            assert_eq!(tiny + black_box(0.0f32), 0.0);
+
+            let on_subnormals = count_subnormals();
+            assert_eq!(on_subnormals, 0, "no subnormals may remain after FTZ/DAZ");
+            let on_dur = best_of_3(1.0e-36, 0.95);
+
+            eprintln!(
+                "FTZ/DAZ decaying 480-frame x4000: off={:.2} ms ({off_subnormals}/blk subnormals), on={:.2} ms ({on_subnormals}/blk subnormals), normal={:.2} ms (speedup {:.1}x)",
+                off_dur.as_secs_f64() * 1000.0,
+                on_dur.as_secs_f64() * 1000.0,
+                normal_dur.as_secs_f64() * 1000.0,
+                off_dur.as_secs_f64() / on_dur.as_secs_f64().max(1e-9),
+            );
+            // With FTZ/DAZ enabled, the decaying block must not suffer subnormal slowdown.
+            assert!(
+                on_dur < off_dur,
+                "expected FTZ/DAZ decaying block ({on_dur:?}) to be faster than subnormal baseline ({off_dur:?})"
+            );
+        })
+        .join()
+        .unwrap();
     }
 }

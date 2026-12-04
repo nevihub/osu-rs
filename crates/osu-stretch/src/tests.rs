@@ -586,3 +586,159 @@ fn process_does_not_allocate() {
     alloc_count::ARMED.with(|a| a.set(false));
     assert_eq!(alloc_count::COUNT.load(Ordering::SeqCst), 0, "process allocated");
 }
+
+#[test]
+fn sample_rates_8_44k_96k_192k_and_mid_hole_disable_work() {
+    for &sr in &[192_000u32, 96_000, 44_100, 8_000] {
+        // 1. Place a loud onset right before the end of hop 0's read (`win = 2 * hop`)
+        //    so at 192 kHz `open_hole` opens with fewer than `rout` frames filled, then
+        //    switch rate to 1.0 or transients off while the hole is open.
+        for disable_via_rate in [true, false] {
+            let mut st = Stretcher::new(sr, 2);
+            st.set_rate(1.5);
+            let win = 2 * st.hop_frames();
+            let n = sr as usize;
+            let mut mono = vec![0.0f32; n];
+            // Dense noise before a loud kick so `duck == true`.
+            let mut rng = 0x1234_5678u32;
+            for s in &mut mono {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                *s = ((rng >> 16) as f32 / 32768.0 - 1.0) * 0.02;
+            }
+            // Test both `win - 55` (hits the old hard-coded 48-frame wait at 192 kHz)
+            // and `win - (sr/1000 + 8)` (hits an open hole at every sample rate).
+            for onset in [win.saturating_sub(55), win.saturating_sub(sr as usize / 1000 + 8)] {
+                if onset <= st.ls + st.ll + st.pre {
+                    continue;
+                }
+                let mut m = mono.clone();
+                for j in 0..(sr as usize / 2000).max(4) {
+                    if onset + j < m.len() {
+                        m[onset + j] += 0.9;
+                    }
+                }
+                let input = to_stereo(&m);
+                let mut st = Stretcher::new(sr, 2);
+                st.set_rate(1.5);
+                let mut src = Src { data: &input, ch: 2, pos: 0 };
+                let mut out = vec![0.0f32; 2 * st.hop_frames()];
+                st.process(&mut |b| src.read(b), &mut out);
+                if disable_via_rate {
+                    st.set_rate(1.0);
+                } else {
+                    st.set_transients(false);
+                }
+                for _ in 0..8 {
+                    st.process(&mut |b| src.read(b), &mut out);
+                    assert!(out.iter().all(|v| v.is_finite()));
+                }
+            }
+        }
+
+        // 2. Tone + clicks at each sample rate: verify `judge_hole` fits the continuation
+        //    (doesn't always bail out due to hard-coded 48-frame wait).
+        let secs = 2.0;
+        let n = (secs * sr as f64) as usize;
+        let period = (sr as f64 * 0.05) as usize; // click every 50 ms
+        let mut mono = vec![0.0f32; n];
+        for (i, s) in mono.iter_mut().enumerate() {
+            *s = 0.15 * (2.0 * PI * 300.0 * i as f64 / sr as f64).sin() as f32;
+        }
+        let mut k = 1;
+        while k * period + 5 < n {
+            for j in 0..5 {
+                mono[k * period + j] += 0.7;
+            }
+            k += 1;
+        }
+        let input = to_stereo(&mono);
+        let mut st = Stretcher::new(sr, 2);
+        st.set_rate(1.5);
+        let mut src = Src { data: &input, ch: 2, pos: 0 };
+        let hop = st.hop_frames();
+        let mut out = vec![0.0f32; hop * 2];
+        let mut saw_non_duck = false;
+        for _ in 0..60 {
+            st.process(&mut |b| src.read(b), &mut out);
+            if st.segs.iter().any(|g| g.used && !g.duck) {
+                saw_non_duck = true;
+            }
+        }
+        assert!(
+            saw_non_duck,
+            "sr {sr}: steady tone + click never judged as non-ducking (judge_hole failed)"
+        );
+    }
+}
+
+#[test]
+fn output_follows_straight_position_after_rate_steps() {
+    let scale = 1e-7f64;
+    let secs = 12.0;
+    let n = (secs * SR as f64) as usize;
+    let input: Vec<f32> = (0..n)
+        .flat_map(|i| {
+            let v = (i as f64 * scale) as f32;
+            [v, v]
+        })
+        .collect();
+
+    let measure_fresh = |rate: f64| -> f64 {
+        let mut st = Stretcher::new(SR, 2);
+        st.set_rate(rate);
+        let mut src = Src { data: &input, ch: 2, pos: 0 };
+        let mut out = vec![0.0f32; 2];
+        let mut max_ms = 0.0f64;
+        for f in 0..(SR as usize / 2) {
+            st.process(&mut |b| src.read(b), &mut out);
+            if f >= st.hop_frames() * 2 {
+                let actual = f64::from(out[0]) / scale;
+                let err_ms = (actual - st.straight_position()).abs() / f64::from(SR) * 1000.0;
+                max_ms = max_ms.max(err_ms);
+            }
+        }
+        max_ms
+    };
+
+    let fresh_025 = measure_fresh(0.25);
+    let fresh_300 = measure_fresh(3.0);
+    let fresh_050 = measure_fresh(0.5);
+    let fresh_100 = measure_fresh(1.0);
+    let fresh_101 = measure_fresh(1.01);
+    eprintln!(
+        "FRESH bounds (ms): 0.25={fresh_025:.2}, 0.50={fresh_050:.2}, 1.00={fresh_100:.2}, 1.01={fresh_101:.2}, 3.00={fresh_300:.2}"
+    );
+
+    let mut st = Stretcher::new(SR, 2);
+    let mut src = Src { data: &input, ch: 2, pos: 0 };
+    let mut out = vec![0.0f32; 2];
+    let steps = [
+        (3.0, fresh_300),
+        (0.25, fresh_025),
+        (3.0, fresh_300),
+        (1.0, fresh_100),
+        (3.0, fresh_300),
+        (1.01, fresh_101),
+        (0.25, fresh_025),
+        (0.5, fresh_050),
+    ];
+    for &(rate, fresh_bound) in &steps {
+        st.set_rate(rate);
+        let mut max_ms = 0.0f64;
+        let settle = st.hop_frames() * 2;
+        for f in 0..(SR as usize / 4) {
+            st.process(&mut |b| src.read(b), &mut out);
+            if f >= settle {
+                let actual = f64::from(out[0]) / scale;
+                let err_ms = (actual - st.straight_position()).abs() / f64::from(SR) * 1000.0;
+                max_ms = max_ms.max(err_ms);
+            }
+        }
+        let limit = fresh_bound + 0.5;
+        eprintln!("STEP to rate {rate}: max |actual - straight| = {max_ms:.2} ms (limit {limit:.2} ms)");
+        assert!(
+            max_ms <= limit,
+            "after stepping to rate {rate}, output is {max_ms:.2} ms off straight_position (fresh bound {fresh_bound:.2} ms)"
+        );
+    }
+}

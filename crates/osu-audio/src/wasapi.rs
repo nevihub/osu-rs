@@ -1273,6 +1273,25 @@ fn run_wasapi_thread<F>(
     let device_name = read_device_name(&device);
     let device_id = read_device_id(&device).unwrap_or_default();
 
+    // Declare event handles BEFORE `init` (`IAudioClient`) so Rust's reverse drop order
+    // always releases `IAudioClient` (and `render_client` / `audio_clock`) BEFORE closing
+    // the event handle passed to `SetEventHandle`, on both normal exit and early returns.
+    let audio_event = match OwnedHandle::create(false) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = ready_tx.send(Err(AudioError::Device(e)));
+            return;
+        }
+    };
+
+    let device_lost_event = match OwnedHandle::create(true) {
+        Ok(h) => Arc::new(h),
+        Err(e) => {
+            let _ = ready_tx.send(Err(AudioError::Device(e)));
+            return;
+        }
+    };
+
     let init = match request {
         WasapiRequest::AutoShared => match try_open_shared_low_latency(&device, requested_frames) {
             Ok(c) => Ok(c),
@@ -1299,24 +1318,8 @@ fn run_wasapi_thread<F>(
         }
     };
 
-    let audio_event = match OwnedHandle::create(false) {
-        Ok(h) => h,
-        Err(e) => {
-            let _ = ready_tx.send(Err(AudioError::Device(e)));
-            return;
-        }
-    };
-
-    let device_lost_event = match OwnedHandle::create(true) {
-        Ok(h) => Arc::new(h),
-        Err(e) => {
-            let _ = ready_tx.send(Err(AudioError::Device(e)));
-            return;
-        }
-    };
-
     // SAFETY: `audio_client` is initialized with `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` and
-    // `audio_event` stays valid for the lifetime of the stream.
+    // `audio_event` is declared before `init`, so it stays open until after `audio_client` drops.
     if let Err(e) = unsafe { init.audio_client.SetEventHandle(audio_event.raw()) } {
         let _ = ready_tx.send(Err(AudioError::Device(format!(
             "SetEventHandle: {}",
@@ -1464,6 +1467,7 @@ fn run_wasapi_thread<F>(
     }
 
     // --- Real-time render loop: zero allocations, zero locks ---
+    crate::backend::enable_ftz_daz();
     let wait_handles = [stop_event.raw(), device_lost_event.raw(), audio_event.raw()];
     let channels = usize::from(init.channels);
     let mut exit_error: Option<StreamError> = None;

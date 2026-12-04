@@ -146,3 +146,39 @@ fn callback_and_game_thread_triggers_never_allocate() {
     assert_eq!(game_calls, 0, "play_sample_with / loop calls touched the heap");
     assert_eq!(t, 0, "seek / set_rate touched the heap");
 }
+
+#[test]
+fn many_music_replacements_never_deallocate_on_sound_thread() {
+    let (engine, mut dev) = AudioEngine::new_fake(
+        AudioConfig::default(),
+        FakeDeviceConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: 128,
+            output_delay: Duration::from_millis(5),
+        },
+    );
+    let tone = |i: usize| (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.2;
+    let music_wav = wav(44_100, 4_410, tone);
+
+    // Push more than GARBAGE_QUEUE_CAPACITY (128) replacements without stepping the device.
+    let mut rejected = 0usize;
+    for _ in 0..160 {
+        if engine.load_music(music_wav.clone()).is_err() {
+            rejected += 1;
+        }
+    }
+
+    let mut out = vec![0.0f32; 128 * 2];
+    let (_, cb_heap_calls) = count(|| dev.step_into(&mut out));
+    assert_eq!(
+        cb_heap_calls, 0,
+        "sound callback allocated/freed {cb_heap_calls} times when draining music replacements (rejected={rejected})"
+    );
+    assert!(rejected > 0, "expected control side to bound replacements past garbage capacity");
+
+    // Once the callback drained them, the control thread drains garbage and can load again.
+    engine
+        .load_music(music_wav)
+        .expect("load_music should succeed again after callback drained previous replacements");
+}

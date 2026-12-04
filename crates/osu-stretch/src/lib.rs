@@ -55,6 +55,8 @@ const RAMP_OUT_MS: f64 = 1.0;
 const LAG_MIN_MS: f64 = 0.5; // periodic continuation: shortest repeat length
 const LAG_MAX_MS: f64 = 12.0;
 const MATCH_MS: f64 = 4.0; // how much sound before the hole is matched
+const JUDGE_WAIT_MS: f64 = 1.0; // wait this long after onset before judging the hole
+const JUDGE_SKIP_MS: f64 = 0.5; // skip the sharp attack when fitting the continuation
 const MAX_SEGS: usize = 6;
 /// Continuation gain below which the sound before a hit is not trusted to go
 /// on through it: the hit then replaces the stretched sound for its ~5 ms
@@ -141,6 +143,8 @@ pub struct Stretcher {
     lag_min: usize,
     lag_max: usize,
     match_len: usize,
+    judge_wait: usize,
+    judge_skip: usize,
     ramp_in: Vec<f32>,
     ramp_out: Vec<f32>,
     det_live: bool,
@@ -187,6 +191,8 @@ impl Stretcher {
         let (ls, ll) = (fr(DET_SHORT_MS), fr(DET_LONG_MS));
         let (pre, rin, post, rout) = (fr(PRE_MS), fr(RAMP_IN_MS).min(fr(PRE_MS)), fr(POST_MS), fr(RAMP_OUT_MS));
         let (lag_min, lag_max, match_len) = (fr(LAG_MIN_MS), fr(LAG_MAX_MS), fr(MATCH_MS));
+        let judge_wait = fr(JUDGE_WAIT_MS).min(post);
+        let judge_skip = fr(JUDGE_SKIP_MS).min(judge_wait.saturating_sub(1));
         let hole_len = pre + post;
         let cap_frames = 4 * (win + 2 * seek) + 1024 + lag_max + match_len;
         let mut rise = vec![0.0f32; hop];
@@ -230,6 +236,8 @@ impl Stretcher {
             lag_min,
             lag_max,
             match_len,
+            judge_wait,
+            judge_skip,
             ramp_in: (0..rin).map(|k| (0.5 * (1.0 - (PI * (k as f64 + 0.5) / rin as f64).cos())) as f32).collect(),
             ramp_out: (0..rout).map(|k| (0.5 * (1.0 + (PI * (k as f64 + 0.5) / rout as f64).cos())) as f32).collect(),
             det_live: false,
@@ -418,7 +426,6 @@ impl Stretcher {
 
         // lazer: osu.Framework TrackBass.cs uses BASS_FX tempo (SoundTouch WSOLA); this
         // is the same family, written independently.
-        let nominal = self.pos.round().max(0.0) as usize; // pos may be negative at the very start
         if !self.started {
             // First window: start at 0, no splice.
             self.ensure(win, 0, read);
@@ -437,13 +444,29 @@ impl Stretcher {
             self.ref_pos = c + hop;
             self.last_start = c;
             // Window j is centred so that output block j sits at the right
-            // music time: start = (j + 1) * rate * hop - hop.
-            self.pos = 2.0 * self.rate * hop as f64 - hop as f64;
+            // music time: start = h_next + (rate - 1) * hop.
+            self.pos = self.h_next + (self.rate - 1.0) * hop as f64;
             self.started = true;
         } else {
-            let lo = nominal.saturating_sub(self.seek);
-            let hi = nominal + self.seek;
-            let keep = self.ref_pos.min(lo);
+            // Re-anchor the WSOLA read position to the straight line for the current
+            // rate so a rate step never leaves sustained sound permanently offset.
+            self.pos = self.h_next + (self.rate - 1.0) * hop as f64;
+            let nominal = self.pos.round().max(0.0) as usize;
+            let lo = nominal.saturating_sub(self.seek).max(self.base);
+            let hi = (nominal + self.seek).max(lo);
+            let nominal = nominal.clamp(lo, hi);
+            let next_h = if exact {
+                (self.ref_pos + hop) as f64
+            } else {
+                self.h_next + self.rate * hop as f64
+            };
+            let future_lo = (next_h + (MIN_RATE - 1.0) * hop as f64)
+                .floor()
+                .max(0.0) as usize;
+            let keep = self
+                .ref_pos
+                .min(lo)
+                .min(future_lo.saturating_sub(self.seek));
             let need = hi.max(self.ref_pos) + win;
             self.ensure(need, keep, read);
 
@@ -485,7 +508,7 @@ impl Stretcher {
             if exact {
                 self.pos = self.ref_pos as f64;
             } else {
-                self.pos += self.rate * hop as f64;
+                self.pos = self.h_next + (self.rate - 1.0) * hop as f64;
             }
         }
         self.add_overlays();
@@ -548,7 +571,7 @@ impl Stretcher {
                 }
             }
             let open = self.hole.as_ref().is_some_and(|h| h.seg == gi);
-            if start + len as i64 <= t1 && !open {
+            if start + avail as i64 <= t1 && !open {
                 self.segs[gi].used = false;
             }
         }
@@ -556,13 +579,19 @@ impl Stretcher {
 
     /// Weight of a hole's frame `k` of `len`: 0 outside, ramps at both ends, 1 inside.
     fn ramp(&self, k: usize, len: usize) -> f32 {
-        if k < self.rin {
-            self.ramp_in[k]
-        } else if k >= len - self.rout {
-            self.ramp_out[k - (len - self.rout)]
+        let r_in = if k < self.rin { self.ramp_in[k] } else { 1.0 };
+        let out_start = len.saturating_sub(self.rout);
+        let r_out = if k >= out_start {
+            let idx = (k - out_start) + self.rout.saturating_sub(len);
+            if idx < self.rout {
+                self.ramp_out[idx]
+            } else {
+                0.0
+            }
         } else {
             1.0
-        }
+        };
+        r_in.min(r_out)
     }
 
     /// Called with every batch of new input frames (absolute `from..to`).
@@ -573,9 +602,10 @@ impl Stretcher {
             self.pending = None;
             if let Some(h) = self.hole.take() {
                 // Keep what was filled; the rest of the hit stays in the sound.
+                // Preserve `g.len` so `ramp` matches the weights `fill_hole` applied.
                 let g = &mut self.segs[h.seg];
-                g.len = h.next - h.a;
-                g.used = g.len > 0;
+                g.avail = h.next - h.a;
+                g.used = g.avail > 0;
             }
             return;
         }
@@ -643,10 +673,10 @@ impl Stretcher {
         self.open_hole(p, arrived);
     }
 
-    /// Opens the hole for an onset at input frame `p`, once 24 frames of it have
-    /// arrived to judge it by (`arrived` is the end of the input held).
+    /// Opens the hole for an onset at input frame `p`, once `judge_wait` frames of it
+    /// have arrived to judge it by (`arrived` is the end of the input held).
     fn open_hole(&mut self, p: usize, arrived: usize) {
-        if arrived < p + 48 {
+        if arrived < p + self.judge_wait {
             self.pending = Some(p);
             return;
         }
@@ -764,13 +794,13 @@ impl Stretcher {
     /// hole held (beyond a margin they would land on each other's peaks).
     fn judge_hole(&mut self, a: usize, p: usize, b: usize, lag: usize, arrived: usize) -> (f32, bool) {
         let cnt = self.fill_ext(a, b, lag, arrived);
-        if a + cnt < p + 48 {
+        if a + cnt < p + self.judge_wait {
             return (0.0, false);
         }
         let inv = 1.0 / self.channels as f32;
         let (mut dp, mut ee) = (0.0f64, 0.0f64);
         // From 0.5 ms after the onset: the sharp attack itself would skew the fit.
-        for k in (p - a + 24)..cnt {
+        for k in (p - a + self.judge_skip)..cnt {
             let x = self.mono_at(a + k) * inv;
             dp += f64::from(x) * f64::from(self.ext[k]);
             ee += f64::from(self.ext[k]).powi(2);

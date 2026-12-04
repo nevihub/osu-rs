@@ -83,6 +83,17 @@ pub(crate) enum Cmd {
         id: SampleId,
         sample: Arc<SampleBuffer>,
     },
+    /// Atomically restores music and transport state after stream re-open so no
+    /// callback can observe an intermediate `playing=false, anchor=0` state.
+    Restore {
+        music: Option<Arc<MusicBuffer>>,
+        epoch: u64,
+        seek_epoch: u64,
+        at_time_ns: u64,
+        map_ms: f64,
+        rate: f64,
+        playing: bool,
+    },
 }
 
 /// Replaced buffers returned from the audio thread so deallocation stays off-thread.
@@ -224,9 +235,10 @@ impl Mixer {
 
     #[inline]
     fn send_garbage(&mut self, item: Garbage) {
-        // If the ring were ever full, drop here only as a last resort; the control
-        // thread drains the garbage ring on every load call so it stays near empty.
-        let _ = self.garbage.push(item);
+        // The control thread bounds in-flight replacements to `GARBAGE_QUEUE_CAPACITY`,
+        // so pushing here never overflows and never drops an `Arc` on the sound thread.
+        let res = self.garbage.push(item);
+        debug_assert!(res.is_ok(), "garbage ring overflowed on audio thread");
     }
 
     fn start_voice(&mut self, t: Trigger) {
@@ -368,6 +380,37 @@ impl Mixer {
                     } else {
                         self.send_garbage(Garbage::Sample(sample));
                     }
+                }
+                Cmd::Restore {
+                    music,
+                    epoch,
+                    seek_epoch,
+                    at_time_ns,
+                    map_ms,
+                    rate,
+                    playing,
+                } => {
+                    match music {
+                        Some(m) => {
+                            if let Some(old) = self.music.replace(m) {
+                                self.send_garbage(Garbage::Music(old));
+                            }
+                        }
+                        None => {
+                            if let Some(old) = self.music.take() {
+                                self.send_garbage(Garbage::Music(old));
+                            }
+                        }
+                    }
+                    transport = Some(PendingTransport {
+                        epoch,
+                        seek_epoch,
+                        at_time_ns,
+                        map_ms,
+                        playing,
+                        rate,
+                        reset_processor: true,
+                    });
                 }
             }
         }
@@ -577,5 +620,10 @@ impl Mixer {
                     .is_some_and(|s| v.pos < s.frames)
             });
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pop_one_cmd(&mut self) -> Option<Cmd> {
+        self.commands.pop().ok()
     }
 }

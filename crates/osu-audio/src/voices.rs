@@ -10,7 +10,7 @@
 //!   notices the slot, starts playing it, and frees it again after the fade-out.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::mixer::SampleBuffer;
 use crate::resample::catmull_rom;
@@ -155,15 +155,26 @@ impl TriggerQueue {
     }
 }
 
-pub(crate) const SLOT_FREE: u32 = 0;
-pub(crate) const SLOT_CLAIMED: u32 = 1;
-pub(crate) const SLOT_ACTIVE: u32 = 2;
-pub(crate) const SLOT_STOPPING: u32 = 3;
+const STATE_MASK: u64 = 0b11;
+pub(crate) const SLOT_FREE: u64 = 0;
+pub(crate) const SLOT_CLAIMED: u64 = 1;
+pub(crate) const SLOT_ACTIVE: u64 = 2;
+pub(crate) const SLOT_STOPPING: u64 = 3;
+
+#[inline]
+const fn pack_state(generation: u32, state: u64) -> u64 {
+    ((generation as u64) << 2) | (state & STATE_MASK)
+}
+
+#[inline]
+const fn unpack_state(packed: u64) -> (u32, u64) {
+    ((packed >> 2) as u32, packed & STATE_MASK)
+}
 
 /// Shared parameters of one looping voice (all atomics).
 pub(crate) struct LoopSlot {
-    pub state: AtomicU32,
-    pub generation: AtomicU32,
+    /// Packed `(generation << 2) | state` so checking generation and changing state is one atomic op.
+    pub state_gen: AtomicU64,
     pub sample: AtomicU32,
     volume: AtomicU32,
     balance: AtomicU32,
@@ -173,8 +184,7 @@ pub(crate) struct LoopSlot {
 impl LoopSlot {
     fn new() -> Self {
         Self {
-            state: AtomicU32::new(SLOT_FREE),
-            generation: AtomicU32::new(0),
+            state_gen: AtomicU64::new(pack_state(0, SLOT_FREE)),
             sample: AtomicU32::new(0),
             volume: AtomicU32::new(0),
             balance: AtomicU32::new(0),
@@ -219,18 +229,26 @@ impl LoopBank {
     /// Claims a free slot and publishes the loop. Returns `(slot, generation)`.
     pub fn start(&self, sample: u32, volume: f32, balance: f32, ratio: f32) -> Option<(u8, u32)> {
         for (i, s) in self.slots.iter().enumerate() {
-            if s.state
-                .compare_exchange(SLOT_FREE, SLOT_CLAIMED, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
+            let cur = s.state_gen.load(Ordering::Acquire);
+            let (generation, st) = unpack_state(cur);
+            if st == SLOT_FREE
+                && s.state_gen
+                    .compare_exchange(
+                        cur,
+                        pack_state(generation, SLOT_CLAIMED),
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
             {
                 s.sample.store(sample, Ordering::Relaxed);
                 s.set_volume(volume);
                 s.set_balance(balance);
                 s.set_ratio(ratio);
-                let generation = s.generation.load(Ordering::Relaxed).wrapping_add(1);
-                s.generation.store(generation, Ordering::Relaxed);
-                s.state.store(SLOT_ACTIVE, Ordering::Release);
-                return Some((i as u8, generation));
+                let next_gen = generation.wrapping_add(1);
+                s.state_gen
+                    .store(pack_state(next_gen, SLOT_ACTIVE), Ordering::Release);
+                return Some((i as u8, next_gen));
             }
         }
         None
@@ -239,15 +257,16 @@ impl LoopBank {
     /// The slot if `generation` is still the one that was started (handles go stale on stop).
     pub fn live(&self, slot: u8, generation: u32) -> Option<&LoopSlot> {
         let s = self.slots.get(usize::from(slot))?;
-        let st = s.state.load(Ordering::Acquire);
-        (st == SLOT_ACTIVE && s.generation.load(Ordering::Relaxed) == generation).then_some(s)
+        (s.state_gen.load(Ordering::Acquire) == pack_state(generation, SLOT_ACTIVE)).then_some(s)
     }
 
+    /// Atomically checks that `slot` is still active at `generation` and transitions it
+    /// to `SLOT_STOPPING` in one CAS so a stale handle can never stop a reused slot.
     pub fn stop(&self, slot: u8, generation: u32) {
-        if let Some(s) = self.live(slot, generation) {
-            let _ = s.state.compare_exchange(
-                SLOT_ACTIVE,
-                SLOT_STOPPING,
+        if let Some(s) = self.slots.get(usize::from(slot)) {
+            let _ = s.state_gen.compare_exchange(
+                pack_state(generation, SLOT_ACTIVE),
+                pack_state(generation, SLOT_STOPPING),
                 Ordering::AcqRel,
                 Ordering::Relaxed,
             );
@@ -289,9 +308,9 @@ impl LoopPlayer {
 
     /// Looks at the shared slot once per callback: starts, retargets or begins the fade-out.
     pub fn sync(&mut self, slot: &LoopSlot) {
-        match slot.state.load(Ordering::Acquire) {
+        let (generation, st) = unpack_state(slot.state_gen.load(Ordering::Acquire));
+        match st {
             SLOT_ACTIVE => {
-                let generation = slot.generation.load(Ordering::Relaxed);
                 if !self.running || self.generation != generation {
                     self.running = true;
                     self.stopping = false;
@@ -314,7 +333,8 @@ impl LoopPlayer {
                     self.tgt_ratio = slot.ratio();
                 } else {
                     // Stopped before it ever sounded (or the stream was re-opened): just free it.
-                    slot.state.store(SLOT_FREE, Ordering::Release);
+                    slot.state_gen
+                        .store(pack_state(generation, SLOT_FREE), Ordering::Release);
                 }
             }
             _ => {}
@@ -396,7 +416,8 @@ impl LoopPlayer {
         if self.stopping && self.env <= 0.0 {
             self.running = false;
             self.stopping = false;
-            slot.state.store(SLOT_FREE, Ordering::Release);
+            slot.state_gen
+                .store(pack_state(self.generation, SLOT_FREE), Ordering::Release);
         }
     }
 }
@@ -463,5 +484,73 @@ mod tests {
         for p in producers {
             p.join().unwrap();
         }
+    }
+
+    #[test]
+    fn stale_loop_handle_cannot_stop_a_reused_slot_under_concurrency() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let bank = Arc::new(LoopBank::new());
+        // Occupy slots 1..MAX_LOOPS so slot 0 is always the slot being recycled.
+        let _pin0 = bank.start(0, 1.0, 0.0, 1.0).unwrap();
+        let mut pins = Vec::new();
+        for _ in 1..MAX_LOOPS {
+            pins.push(bank.start(0, 1.0, 0.0, 1.0).unwrap());
+        }
+        // Free slot 0 to begin.
+        bank.stop(_pin0.0, _pin0.1);
+        bank.slots[0]
+            .state_gen
+            .store(pack_state(_pin0.1, SLOT_FREE), Ordering::Release);
+
+        let stale_gen = Arc::new(AtomicU32::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let b2 = Arc::clone(&bank);
+        let sg2 = Arc::clone(&stale_gen);
+        let d2 = Arc::clone(&done);
+        let stopper = std::thread::spawn(move || {
+            while !d2.load(Ordering::Relaxed) {
+                let g = sg2.load(Ordering::Acquire);
+                if g != 0 {
+                    b2.stop(0, g);
+                }
+            }
+        });
+
+        for iter in 0..80_000u32 {
+            let (slot, g1) = bank.start(1, 1.0, 0.0, 1.0).expect("slot 0 must be free");
+            assert_eq!(slot, 0);
+            stale_gen.store(g1, Ordering::Release);
+            // Give the stale stopper thread a chance to enter `stop(0, g1)`.
+            std::hint::spin_loop();
+            bank.stop(0, g1);
+            // Simulate audio callback completing fade and freeing slot 0.
+            bank.slots[0]
+                .state_gen
+                .store(pack_state(g1, SLOT_FREE), Ordering::Release);
+
+            // Immediately reuse slot 0 for a brand-new loop `g2`.
+            let (slot2, g2) = bank.start(2, 1.0, 0.0, 1.0).expect("slot 0 must be free");
+            assert_eq!(slot2, 0);
+            for _ in 0..8 {
+                std::hint::spin_loop();
+            }
+            if bank.live(0, g2).is_none() {
+                done.store(true, Ordering::Relaxed);
+                let _ = stopper.join();
+                panic!(
+                    "iter {iter}: stale handle (gen {g1}) stopped reused slot 0 (gen {g2})!"
+                );
+            }
+            bank.stop(0, g2);
+            bank.slots[0]
+                .state_gen
+                .store(pack_state(g2, SLOT_FREE), Ordering::Release);
+        }
+
+        done.store(true, Ordering::Relaxed);
+        stopper.join().unwrap();
     }
 }

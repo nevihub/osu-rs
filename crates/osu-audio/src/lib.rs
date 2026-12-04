@@ -287,6 +287,10 @@ impl Shared {
 struct ControlState {
     cmd_tx: Producer<Cmd>,
     garbage_rx: Consumer<Garbage>,
+    /// Upper bound on `Garbage` items either queued in `cmd_tx` (as pending replacements)
+    /// or waiting in `garbage_rx`, bounded to `GARBAGE_QUEUE_CAPACITY` so the sound
+    /// thread never drops an `Arc`.
+    in_flight_garbage: usize,
     epoch: u64,
     seek_epoch: u64,
     playing: bool,
@@ -300,9 +304,23 @@ struct ControlState {
     last_recover: Option<Instant>,
 }
 
+/// Increments an epoch while skipping `0` so a live control epoch never collides
+/// with a freshly constructed mixer's initial `applied_epoch == 0`.
+#[inline]
+fn next_epoch(epoch: u64) -> u64 {
+    let n = epoch.wrapping_add(1);
+    if n == 0 { 1 } else { n }
+}
+
 impl ControlState {
     fn drain_garbage(&mut self) {
-        while self.garbage_rx.pop().is_ok() {}
+        while self.garbage_rx.pop().is_ok() {
+            self.in_flight_garbage = self.in_flight_garbage.saturating_sub(1);
+        }
+    }
+
+    fn has_room(&self, garbage_needed: usize) -> bool {
+        !self.cmd_tx.is_full() && self.in_flight_garbage + garbage_needed <= GARBAGE_QUEUE_CAPACITY
     }
 
     fn push_cmd(&mut self, cmd: Cmd) -> Result<(), AudioError> {
@@ -459,6 +477,7 @@ impl AudioEngine {
             control: Mutex::new(ControlState {
                 cmd_tx,
                 garbage_rx,
+                in_flight_garbage: 0,
                 epoch: 0,
                 seek_epoch: 0,
                 playing: false,
@@ -498,11 +517,27 @@ impl AudioEngine {
 
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
-        ctrl.music = Some(Arc::clone(&music));
+        let garbage_needed = usize::from(ctrl.music.is_some());
+        if !ctrl.has_room(garbage_needed) {
+            self.shared
+                .stats
+                .dropped_commands
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
+        }
 
         let now_ns = self.shared.clock.time.now_ns();
-        let epoch = ctrl.epoch.wrapping_add(1);
+        let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
+        ctrl.push_cmd(Cmd::SetMusic {
+            music: Arc::clone(&music),
+            epoch,
+            seek_epoch,
+            at_time_ns: now_ns,
+        })?;
+
+        ctrl.in_flight_garbage += garbage_needed;
+        ctrl.music = Some(music);
         ctrl.epoch = epoch;
         ctrl.seek_epoch = seek_epoch;
         ctrl.playing = false;
@@ -514,34 +549,41 @@ impl AudioEngine {
             .ctrl_slot
             .write(ClockSnapshot::paused_at(0.0, now_ns, epoch, seek_epoch));
 
-        ctrl.push_cmd(Cmd::SetMusic {
-            music,
-            epoch,
-            seek_epoch,
-            at_time_ns: now_ns,
-        })?;
-
         Ok(info)
     }
 
     /// Starts or resumes playback from the current clock position.
-    pub fn play(&self) {
+    ///
+    /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if
+    /// the audio command queue is full.
+    pub fn try_play(&self) -> Result<(), AudioError> {
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
         if ctrl.playing {
-            return;
+            return Ok(());
+        }
+        if !ctrl.has_room(0) {
+            self.shared
+                .stats
+                .dropped_commands
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
         }
 
-        let now_ns = self.shared.clock.time.now_ns();
-        let pos_ms = self.shared.clock.active_snapshot().eval_at(now_ns);
-
-        let epoch = ctrl.epoch.wrapping_add(1);
+        let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
         let rate = ctrl.rate;
+
+        ctrl.push_cmd(Cmd::Play {
+            epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+        })?;
+
         ctrl.epoch = epoch;
         ctrl.playing = true;
         self.playing_flag.store(true, Ordering::Release);
-
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
@@ -550,42 +592,62 @@ impl AudioEngine {
             effective_rate: rate,
             playing: true,
         });
+        Ok(())
+    }
 
-        let _ = ctrl.push_cmd(Cmd::Play {
-            epoch,
-            at_time_ns: now_ns,
-            map_ms: pos_ms,
-        });
+    /// Starts or resumes playback from the current clock position.
+    ///
+    /// If the command queue is full, state is left unchanged and
+    /// [`dropped_commands`](Self::dropped_commands) is incremented.
+    pub fn play(&self) {
+        let _ = self.try_play();
     }
 
     /// Pauses playback and holds the clock at the current position.
-    pub fn pause(&self) {
+    ///
+    /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if
+    /// the audio command queue is full.
+    pub fn try_pause(&self) -> Result<(), AudioError> {
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
         if !ctrl.playing {
-            return;
+            return Ok(());
+        }
+        if !ctrl.has_room(0) {
+            self.shared
+                .stats
+                .dropped_commands
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
         }
 
-        let pos_ms = self.clock().now_ms();
-        let now_ns = self.shared.clock.time.now_ns();
-
-        let epoch = ctrl.epoch.wrapping_add(1);
+        let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
+
+        ctrl.push_cmd(Cmd::Pause {
+            epoch,
+            map_ms: pos_ms,
+        })?;
+
         ctrl.epoch = epoch;
         ctrl.playing = false;
         self.playing_flag.store(false, Ordering::Release);
-
         self.shared.clock.ctrl_slot.write(ClockSnapshot::paused_at(
             pos_ms,
             now_ns,
             epoch,
             seek_epoch,
         ));
+        Ok(())
+    }
 
-        let _ = ctrl.push_cmd(Cmd::Pause {
-            epoch,
-            map_ms: pos_ms,
-        });
+    /// Pauses playback and holds the clock at the current position.
+    ///
+    /// If the command queue is full, state is left unchanged and
+    /// [`dropped_commands`](Self::dropped_commands) is incremented.
+    pub fn pause(&self) {
+        let _ = self.try_pause();
     }
 
     /// Returns `true` if music playback is currently running.
@@ -595,19 +657,36 @@ impl AudioEngine {
 
     /// Seeks to `map_ms` milliseconds. Negative values produce a silent lead-in
     /// until `0.0` ms.
-    pub fn seek(&self, map_ms: f64) {
+    ///
+    /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if
+    /// the audio command queue is full.
+    pub fn try_seek(&self, map_ms: f64) -> Result<(), AudioError> {
         assert!(map_ms.is_finite(), "seek position must be finite");
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
+        if !ctrl.has_room(0) {
+            self.shared
+                .stats
+                .dropped_commands
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
+        }
 
         let now_ns = self.shared.clock.time.now_ns();
-        let epoch = ctrl.epoch.wrapping_add(1);
+        let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
         let playing = ctrl.playing;
         let rate = ctrl.rate;
+
+        ctrl.push_cmd(Cmd::Seek {
+            epoch,
+            seek_epoch,
+            at_time_ns: now_ns,
+            map_ms,
+        })?;
+
         ctrl.epoch = epoch;
         ctrl.seek_epoch = seek_epoch;
-
         self.shared.clock.reset_floor_for_seek(seek_epoch);
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
@@ -617,31 +696,50 @@ impl AudioEngine {
             effective_rate: if playing { rate } else { 0.0 },
             playing,
         });
+        Ok(())
+    }
 
-        let _ = ctrl.push_cmd(Cmd::Seek {
-            epoch,
-            seek_epoch,
-            at_time_ns: now_ns,
-            map_ms,
-        });
+    /// Seeks to `map_ms` milliseconds. Negative values produce a silent lead-in
+    /// until `0.0` ms.
+    ///
+    /// If the command queue is full, state is left unchanged and
+    /// [`dropped_commands`](Self::dropped_commands) is incremented.
+    pub fn seek(&self, map_ms: f64) {
+        let _ = self.try_seek(map_ms);
     }
 
     /// Sets playback speed (`0.25..=3.0`, clamped to range).
-    pub fn set_rate(&self, rate: f64) {
+    ///
+    /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if
+    /// the audio command queue is full.
+    pub fn try_set_rate(&self, rate: f64) -> Result<(), AudioError> {
         assert!(rate.is_finite(), "playback rate must be finite");
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
 
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
+        if !ctrl.has_room(0) {
+            self.shared
+                .stats
+                .dropped_commands
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
+        }
 
-        let pos_ms = self.clock().now_ms();
-        let now_ns = self.shared.clock.time.now_ns();
-        let epoch = ctrl.epoch.wrapping_add(1);
+        let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
         let playing = ctrl.playing;
+
+        ctrl.push_cmd(Cmd::SetRate {
+            epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+            rate,
+        })?;
+
         ctrl.epoch = epoch;
         ctrl.rate = rate;
-
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
@@ -650,13 +748,20 @@ impl AudioEngine {
             effective_rate: if playing { rate } else { 0.0 },
             playing,
         });
+        Ok(())
+    }
 
-        let _ = ctrl.push_cmd(Cmd::SetRate {
-            epoch,
-            at_time_ns: now_ns,
-            map_ms: pos_ms,
-            rate,
-        });
+    /// Sets playback speed (`0.25..=3.0`, clamped to range).
+    ///
+    /// If the command queue is full, state is left unchanged and
+    /// [`dropped_commands`](Self::dropped_commands) is incremented.
+    pub fn set_rate(&self, rate: f64) {
+        let _ = self.try_set_rate(rate);
+    }
+
+    /// Number of control commands rejected because the command or garbage ring was full.
+    pub fn dropped_commands(&self) -> u64 {
+        self.shared.stats.dropped_commands.load(Ordering::Relaxed)
     }
 
     /// Returns a cheap, lock-free [`Clock`] handle (`Send + Sync + Clone`).
@@ -681,6 +786,13 @@ impl AudioEngine {
 
         if (ctrl.next_sample_id as usize) >= MAX_SAMPLES {
             return Err(AudioError::SampleBankFull);
+        }
+        if !ctrl.has_room(0) {
+            self.shared
+                .stats
+                .dropped_commands
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AudioError::CommandQueueFull);
         }
         let id = SampleId(ctrl.next_sample_id);
         let sample = source.for_device(ctrl.info.sample_rate);
@@ -810,8 +922,7 @@ impl AudioEngine {
         }
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
-        let pos_ms = self.clock().now_ms();
-        let was_playing = ctrl.playing;
+        self.anchor_ctrl_for_reopen(&mut ctrl);
 
         // Stop the old stream first: only one mixer may read the trigger queue, and
         // exclusive mode needs the device back before a new stream can open it.
@@ -819,7 +930,7 @@ impl AudioEngine {
         let previous_error = self.shared.error_slot.take();
         match open_stream(&self.cfg, &self.shared) {
             Ok((backend, info, cmd_tx, garbage_rx)) => {
-                self.install(&mut ctrl, backend, info, cmd_tx, garbage_rx, pos_ms, was_playing)
+                self.install(&mut ctrl, backend, info, cmd_tx, garbage_rx)
             }
             Err(e) => {
                 self.shared.error_slot.set(previous_error.unwrap_or_else(|| {
@@ -858,23 +969,51 @@ impl AudioEngine {
     /// clock and carries everything over as `reopen` does. The old fake device is
     /// dead from now on and should be dropped.
     pub fn reopen_fake(&self, device_cfg: FakeDeviceConfig) -> Result<FakeAudioDevice, AudioError> {
+        self.reopen_fake_with(device_cfg, |_| {})
+    }
+
+    /// Shared implementation for `reopen_fake`; tests can pass a hook that runs while
+    /// the device is re-opening (after anchoring the clock and creating the new stream,
+    /// before `install` restores state) to simulate a slow `open_stream` and early callbacks.
+    fn reopen_fake_with(
+        &self,
+        device_cfg: FakeDeviceConfig,
+        during_open: impl FnOnce(&mut FakeAudioDevice),
+    ) -> Result<FakeAudioDevice, AudioError> {
         let Some(time_ns) = self.fake_time.as_ref() else {
             return Err(AudioError::Device("this is a real engine: use reopen".into()));
         };
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
-        let pos_ms = self.clock().now_ms();
-        let was_playing = ctrl.playing;
+        self.anchor_ctrl_for_reopen(&mut ctrl);
         self.shared.error_slot.take();
-        let (device, info, cmd_tx, garbage_rx) =
+        let (mut device, info, cmd_tx, garbage_rx) =
             Self::fake_stream(&self.cfg, &self.shared, time_ns, &device_cfg);
-        self.install(&mut ctrl, OutputBackend::Fake, info, cmd_tx, garbage_rx, pos_ms, was_playing)?;
+        during_open(&mut device);
+        self.install(&mut ctrl, OutputBackend::Fake, info, cmd_tx, garbage_rx)?;
         Ok(device)
     }
 
+    /// Anchors `ctrl_slot` at the live clock position with a fresh non-zero epoch so
+    /// the clock keeps advancing smoothly while the old stream shuts down and the new
+    /// device opens (even if the new mixer begins firing callbacks at `applied_epoch == 0`).
+    fn anchor_ctrl_for_reopen(&self, ctrl: &mut ControlState) {
+        let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let epoch = next_epoch(ctrl.epoch);
+        let was_playing = ctrl.playing;
+        ctrl.epoch = epoch;
+        self.shared.clock.ctrl_slot.write(ClockSnapshot {
+            epoch,
+            seek_epoch: ctrl.seek_epoch,
+            anchor_map_ms: pos_ms,
+            anchor_time_ns: now_ns,
+            effective_rate: if was_playing { ctrl.rate } else { 0.0 },
+            playing: was_playing,
+        });
+    }
+
     /// Wires a freshly opened stream into the engine: samples converted for the new
-    /// rate, music and transport restored at `pos_ms`.
-    #[allow(clippy::too_many_arguments)]
+    /// rate, and music + transport restored atomically at the live clock position.
     fn install(
         &self,
         ctrl: &mut ControlState,
@@ -882,8 +1021,6 @@ impl AudioEngine {
         info: OpenedDeviceInfo,
         cmd_tx: Producer<Cmd>,
         garbage_rx: Consumer<Garbage>,
-        pos_ms: f64,
-        was_playing: bool,
     ) -> Result<(), AudioError> {
         let stats = &self.shared.stats;
         stats
@@ -897,6 +1034,7 @@ impl AudioEngine {
         ctrl.info = info;
         ctrl.cmd_tx = cmd_tx;
         ctrl.garbage_rx = garbage_rx;
+        ctrl.in_flight_garbage = 0;
         ctrl.reopen_count += 1;
 
         for i in 0..ctrl.sources.len() {
@@ -907,12 +1045,25 @@ impl AudioEngine {
             })?;
         }
 
-        // The music and the transport, at the position the clock had when we started.
-        // Same epoch for all of it: the callback applies the last one.
-        let now_ns = self.shared.clock.time.now_ns();
-        let epoch = ctrl.epoch.wrapping_add(1);
+        // Sample the live clock AFTER device open and sample resampling so time elapsed
+        // during re-open is preserved, and push ONE atomic `Cmd::Restore` command so a
+        // callback can never publish an intermediate `playing=false, anchor=0` state.
+        let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
+        let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
         let rate = ctrl.rate;
+        let was_playing = ctrl.playing;
+
+        ctrl.push_cmd(Cmd::Restore {
+            music: ctrl.music.clone(),
+            epoch,
+            seek_epoch,
+            at_time_ns: now_ns,
+            map_ms: pos_ms,
+            rate,
+            playing: was_playing,
+        })?;
+
         ctrl.epoch = epoch;
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
@@ -922,33 +1073,6 @@ impl AudioEngine {
             effective_rate: if was_playing { rate } else { 0.0 },
             playing: was_playing,
         });
-        if let Some(music) = ctrl.music.clone() {
-            ctrl.push_cmd(Cmd::SetMusic {
-                music,
-                epoch,
-                seek_epoch,
-                at_time_ns: now_ns,
-            })?;
-        }
-        ctrl.push_cmd(Cmd::Seek {
-            epoch,
-            seek_epoch,
-            at_time_ns: now_ns,
-            map_ms: pos_ms,
-        })?;
-        ctrl.push_cmd(Cmd::SetRate {
-            epoch,
-            at_time_ns: now_ns,
-            map_ms: pos_ms,
-            rate,
-        })?;
-        if was_playing {
-            ctrl.push_cmd(Cmd::Play {
-                epoch,
-                at_time_ns: now_ns,
-                map_ms: pos_ms,
-            })?;
-        }
         Ok(())
     }
 
@@ -1960,5 +2084,167 @@ mod tests {
         slot.set(StreamError::DeviceLost);
         slot.set(StreamError::DefaultDeviceChanged);
         assert_eq!(slot.get(), Some(StreamError::DeviceLost));
+    }
+
+    #[test]
+    fn reopen_callback_between_commands_never_jumps_clock_backwards() {
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(10));
+        engine.load_music(ramp_wav(30)).unwrap();
+        engine.seek(5_000.0);
+        engine.play();
+        for _ in 0..50 {
+            dev.step();
+        }
+        let clock = engine.clock();
+        let before = clock.now_ms();
+        assert!(before > 5_400.0);
+
+        dev.fail(StreamError::DeviceLost);
+        let mut dev2 = engine.reopen_fake(fake_cfg(10)).unwrap();
+        // Even if a callback wakes up after only the first command from `install`,
+        // the clock must never jump backwards or return 0.
+        let (mut one_tx, one_rx) = RingBuffer::new(16);
+        let (g_tx, _g_rx) = RingBuffer::new(16);
+        let first_cmd = dev2.mixer_mut().pop_one_cmd().expect("install pushed at least one cmd");
+        one_tx.push(first_cmd).unwrap();
+        let mut probe_mixer = engine.shared.mixer(one_rx, g_tx, 48_000, 2, &engine.cfg, false);
+        let mut buf = vec![0.0f32; 480 * 2];
+        probe_mixer.render(&mut buf, Duration::from_millis(10));
+        let mid = clock.now_ms();
+        assert!(
+            mid >= before,
+            "callback after first install command jumped clock backwards: {before} -> {mid}"
+        );
+    }
+
+    #[test]
+    fn reopen_keeps_clock_advancing_during_slow_open_and_early_callbacks() {
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(10));
+        engine.load_music(ramp_wav(60)).unwrap();
+        engine.set_rate(1.5);
+        engine.seek(5_000.0);
+        engine.play();
+        for _ in 0..50 {
+            dev.step();
+        }
+        let clock = engine.clock();
+        let before = clock.now_ms();
+        assert!((before - 5_750.0).abs() < 3.0, "setup: {before}");
+
+        dev.fail(StreamError::DeviceLost);
+        let mut prev = before;
+        let mut during_samples = Vec::new();
+        // Simulate a 200 ms `open_stream` during which the new device already fires callbacks
+        // before `install` pushes `Cmd::Restore`.
+        let mut dev2 = engine
+            .reopen_fake_with(fake_cfg(10), |new_dev| {
+                for _ in 0..20 {
+                    // Each step advances 10 ms and fires an early callback at epoch 0.
+                    new_dev.step();
+                    let t = clock.now_ms();
+                    assert!(
+                        t >= prev,
+                        "clock went backwards during slow reopen: {prev} -> {t}"
+                    );
+                    prev = t;
+                    during_samples.push(t);
+                }
+            })
+            .unwrap();
+
+        // Clock must have advanced by ~200 ms * 1.5 = 300 ms during the slow open (not frozen!).
+        let after = clock.now_ms();
+        assert!(after >= prev, "clock jumped backwards right after install: {prev} -> {after}");
+        let expected = before + 200.0 * 1.5;
+        assert!(
+            (after - expected).abs() < 3.0,
+            "clock froze or drifted during 200 ms slow reopen: expected ~{expected}, got {after}"
+        );
+        // Subsequent callbacks after install must stay monotonic and advance cleanly.
+        for _ in 0..20 {
+            dev2.step();
+            let t = clock.now_ms();
+            assert!(t >= prev, "clock went backwards after reopen: {prev} -> {t}");
+            prev = t;
+        }
+        assert!((prev - (expected + 200.0 * 1.5)).abs() < 3.0);
+    }
+
+    #[test]
+    fn full_command_queue_does_not_desync_control_state_from_mixer() {
+        let (engine, mut dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(0));
+        let wav = make_wav_f32_stereo(48_000, &[(0.5, 0.5); 48_000]);
+        engine.load_music(wav.clone()).unwrap();
+        engine.seek(1_000.0);
+        engine.play();
+        for _ in 0..10 {
+            dev.step();
+        }
+        let clock = engine.clock();
+        let pos_before = clock.now_ms();
+        assert!((pos_before - 1_100.0).abs() < 1.0);
+        assert!(engine.is_playing());
+        assert_eq!(engine.dropped_commands(), 0);
+
+        // Fill the 1024-slot command queue without stepping the device.
+        for _ in 0..CMD_QUEUE_CAPACITY {
+            engine.try_set_rate(1.0).unwrap();
+        }
+
+        // Now every transport / load call sees a full queue and must NOT mutate control state.
+        let load_res = engine.load_music(wav);
+        assert!(matches!(load_res, Err(AudioError::CommandQueueFull)));
+        assert!(
+            engine.is_playing(),
+            "failed load_music must not flip is_playing() to false"
+        );
+        assert!(
+            (clock.now_ms() - pos_before).abs() < 1e-6,
+            "failed load_music must not reset clock: expected {pos_before}, got {}",
+            clock.now_ms()
+        );
+
+        assert!(matches!(engine.try_pause(), Err(AudioError::CommandQueueFull)));
+        engine.pause();
+        assert!(engine.is_playing(), "pause on full queue must not flip is_playing()");
+
+        assert!(matches!(engine.try_seek(99_000.0), Err(AudioError::CommandQueueFull)));
+        engine.seek(99_000.0);
+        assert!(
+            (clock.now_ms() - pos_before).abs() < 1e-6,
+            "seek on full queue must not move clock: got {}",
+            clock.now_ms()
+        );
+
+        assert!(matches!(engine.try_set_rate(2.0), Err(AudioError::CommandQueueFull)));
+        engine.set_rate(2.0);
+        dev.advance_time(Duration::from_millis(100));
+        // Rate must still be 1.0 (+100 ms), NOT 2.0 (+200 ms).
+        assert!(
+            (clock.now_ms() - (pos_before + 100.0)).abs() < 1.0,
+            "set_rate on full queue mutated rate: got {}",
+            clock.now_ms()
+        );
+        assert!(engine.dropped_commands() >= 7);
+
+        // Drain the queue and verify mixer & control epochs are still in sync.
+        dev.step();
+        let ctrl_epoch = engine.shared.clock.ctrl_slot.read().epoch;
+        let audio_epoch = engine.shared.clock.audio_slot.read().epoch;
+        assert_eq!(
+            ctrl_epoch, audio_epoch,
+            "control and audio epochs diverged after full queue: {ctrl_epoch} vs {audio_epoch}"
+        );
+
+        // Also check `play` / `try_play` when paused and the queue is full.
+        engine.pause();
+        dev.step();
+        assert!(!engine.is_playing());
+        for _ in 0..CMD_QUEUE_CAPACITY {
+            engine.try_set_rate(1.0).unwrap();
+        }
+        assert!(matches!(engine.try_play(), Err(AudioError::CommandQueueFull)));
+        engine.play();
+        assert!(!engine.is_playing(), "play on full queue must not flip is_playing()");
     }
 }

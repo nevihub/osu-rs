@@ -156,6 +156,10 @@ impl SeqlockSlot {
     }
 }
 
+/// Low bit of `floor_state` serializes floor updates against `reset_floor_for_seek`.
+const FLOOR_LOCK_BIT: u64 = 1;
+const FLOOR_EPOCH_MASK: u64 = !FLOOR_LOCK_BIT;
+
 /// Shared state between `AudioEngine`, `Mixer`, and all cloned `Clock` handles.
 pub(crate) struct ClockShared {
     pub time: TimeSource,
@@ -163,9 +167,9 @@ pub(crate) struct ClockShared {
     pub audio_slot: SeqlockSlot,
     /// Written solely by the control thread (serialized by control mutex).
     pub ctrl_slot: SeqlockSlot,
-    /// Monotonicity guard epoch (`u64::MAX` transiently during seek reset).
-    floor_epoch: AtomicU64,
-    /// Monotonic high-water mark as `f64::to_bits()`.
+    /// Packed `(seek_epoch << 1) | lock_bit` tying `floor_ms_bits` atomically to `seek_epoch`.
+    floor_state: AtomicU64,
+    /// Monotonic high-water mark as `f64::to_bits()`, touched only while `FLOOR_LOCK_BIT` is held.
     floor_ms_bits: AtomicU64,
 }
 
@@ -177,7 +181,7 @@ impl ClockShared {
             time,
             audio_slot: SeqlockSlot::new(init),
             ctrl_slot: SeqlockSlot::new(init),
-            floor_epoch: AtomicU64::new(0),
+            floor_state: AtomicU64::new(0),
             floor_ms_bits: AtomicU64::new(f64::NEG_INFINITY.to_bits()),
         }
     }
@@ -185,10 +189,29 @@ impl ClockShared {
     /// Resets the monotonicity floor for a new `seek_epoch` before publishing
     /// the new `ctrl_slot`.
     pub fn reset_floor_for_seek(&self, new_seek_epoch: u64) {
-        self.floor_epoch.store(u64::MAX, Ordering::Release);
-        self.floor_ms_bits
-            .store(f64::NEG_INFINITY.to_bits(), Ordering::Release);
-        self.floor_epoch.store(new_seek_epoch, Ordering::Release);
+        let target = new_seek_epoch << 1;
+        loop {
+            let st = self.floor_state.load(Ordering::Acquire);
+            if st & FLOOR_LOCK_BIT != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            if self
+                .floor_state
+                .compare_exchange_weak(
+                    st,
+                    st | FLOOR_LOCK_BIT,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                self.floor_ms_bits
+                    .store(f64::NEG_INFINITY.to_bits(), Ordering::Relaxed);
+                self.floor_state.store(target, Ordering::Release);
+                return;
+            }
+        }
     }
 
     #[inline]
@@ -199,6 +222,46 @@ impl ClockShared {
             audio
         } else {
             ctrl
+        }
+    }
+
+    /// Reads `(map_ms, now_ns)` consistently: snapshot is read before `now_ns` so
+    /// `dt` is never negative, and the monotonic floor is tied atomically to `seek_epoch`.
+    #[inline]
+    pub fn now_ms_and_time_ns(&self) -> (f64, u64) {
+        let snap = self.active_snapshot();
+        let now_ns = self.time.now_ns();
+        let raw_ms = snap.eval_at(now_ns);
+
+        if !snap.playing {
+            return (raw_ms, now_ns);
+        }
+
+        let unlocked = snap.seek_epoch << 1;
+        let locked = unlocked | FLOOR_LOCK_BIT;
+        loop {
+            let st = self.floor_state.load(Ordering::Acquire);
+            if (st & FLOOR_EPOCH_MASK) != unlocked {
+                // A concurrent seek moved the floor to another epoch; never clobber it.
+                return (raw_ms, now_ns);
+            }
+            if st == unlocked
+                && self
+                    .floor_state
+                    .compare_exchange_weak(unlocked, locked, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+            {
+                let cur = f64::from_bits(self.floor_ms_bits.load(Ordering::Relaxed));
+                let res = if raw_ms > cur {
+                    self.floor_ms_bits.store(raw_ms.to_bits(), Ordering::Relaxed);
+                    raw_ms
+                } else {
+                    cur
+                };
+                self.floor_state.store(unlocked, Ordering::Release);
+                return (res, now_ns);
+            }
+            std::hint::spin_loop();
         }
     }
 }
@@ -226,39 +289,7 @@ impl Clock {
     /// - Supports negative time (lead-in) and continues past the end of the track.
     #[inline]
     pub fn now_ms(&self) -> f64 {
-        let now_ns = self.shared.time.now_ns();
-        let snap = self.shared.active_snapshot();
-        let raw_ms = snap.eval_at(now_ns);
-
-        if !snap.playing {
-            return raw_ms;
-        }
-
-        // Enforce strict monotonicity within a seek epoch without locks.
-        if self.shared.floor_epoch.load(Ordering::Acquire) == snap.seek_epoch {
-            let mut cur_bits = self.shared.floor_ms_bits.load(Ordering::Relaxed);
-            loop {
-                let cur = f64::from_bits(cur_bits);
-                if raw_ms <= cur {
-                    return cur;
-                }
-                // Re-check epoch so a concurrent seek isn't clobbered.
-                if self.shared.floor_epoch.load(Ordering::Acquire) != snap.seek_epoch {
-                    return raw_ms;
-                }
-                match self.shared.floor_ms_bits.compare_exchange_weak(
-                    cur_bits,
-                    raw_ms.to_bits(),
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => return raw_ms,
-                    Err(actual) => cur_bits = actual,
-                }
-            }
-        }
-
-        raw_ms
+        self.shared.now_ms_and_time_ns().0
     }
 }
 
@@ -279,6 +310,7 @@ pub(crate) struct StatsShared {
     pub callback_count: AtomicU64,
     pub max_callback_gap_ns: AtomicU64,
     pub last_callback_ns: AtomicI64,
+    pub dropped_commands: AtomicU64,
 }
 
 impl StatsShared {
@@ -290,6 +322,7 @@ impl StatsShared {
             callback_count: AtomicU64::new(0),
             max_callback_gap_ns: AtomicU64::new(0),
             last_callback_ns: AtomicI64::new(-1),
+            dropped_commands: AtomicU64::new(0),
         }
     }
 
@@ -367,5 +400,108 @@ impl SteadyLatency {
             }
         }
         reported
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn clock_now_ms_never_sees_negative_dt_on_concurrent_update() {
+        let (time, time_ns) = TimeSource::fake();
+        let shared = Arc::new(ClockShared::new(time));
+        let clock = Clock::new(Arc::clone(&shared));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let r_clock = clock.clone();
+        let r_done = Arc::clone(&done);
+        let reader = std::thread::spawn(move || {
+            let mut min_seen = f64::INFINITY;
+            while !r_done.load(Ordering::Relaxed) {
+                let v = r_clock.now_ms();
+                if v > 0.0 && v < min_seen {
+                    min_seen = v;
+                }
+            }
+            min_seen
+        });
+
+        for i in 1..=80_000u64 {
+            let t = time_ns.fetch_add(1_000_000, Ordering::AcqRel) + 1_000_000;
+            shared.reset_floor_for_seek(i);
+            shared.ctrl_slot.write(ClockSnapshot {
+                epoch: i,
+                seek_epoch: i,
+                anchor_map_ms: 5_000.0,
+                anchor_time_ns: t,
+                effective_rate: 1.0,
+                playing: true,
+            });
+        }
+
+        done.store(true, Ordering::Relaxed);
+        let min_seen = reader.join().unwrap();
+        assert!(
+            min_seen >= 5_000.0,
+            "negative dt observed during concurrent snapshot update: min_seen = {min_seen}"
+        );
+    }
+
+    #[test]
+    fn clock_floor_is_never_poisoned_across_concurrent_seek() {
+        let (time, time_ns) = TimeSource::fake();
+        let shared = Arc::new(ClockShared::new(time));
+        let clock = Clock::new(Arc::clone(&shared));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let r_clock = clock.clone();
+        let r_done = Arc::clone(&done);
+        let reader = std::thread::spawn(move || {
+            while !r_done.load(Ordering::Relaxed) {
+                let _ = std::hint::black_box(r_clock.now_ms());
+            }
+        });
+
+        let mut epoch = 0u64;
+        for _ in 0..40_000u64 {
+            let t = time_ns.load(Ordering::Acquire);
+            // Jump high so the reader tries to write 10_000.0 into the floor.
+            epoch += 1;
+            shared.reset_floor_for_seek(epoch);
+            shared.ctrl_slot.write(ClockSnapshot {
+                epoch,
+                seek_epoch: epoch,
+                anchor_map_ms: 10_000.0,
+                anchor_time_ns: t,
+                effective_rate: 1.0,
+                playing: true,
+            });
+            // Brief spin so reader observes the high epoch before we seek down.
+            for _ in 0..8 {
+                std::hint::spin_loop();
+            }
+            // Seek backwards to 100.0 while time is frozen.
+            epoch += 1;
+            shared.reset_floor_for_seek(epoch);
+            shared.ctrl_slot.write(ClockSnapshot {
+                epoch,
+                seek_epoch: epoch,
+                anchor_map_ms: 100.0,
+                anchor_time_ns: t,
+                effective_rate: 1.0,
+                playing: true,
+            });
+            let got = clock.now_ms();
+            if got > 100.0 + 1e-6 {
+                done.store(true, Ordering::Relaxed);
+                let _ = reader.join();
+                panic!("monotonic floor poisoned across concurrent seek: expected 100.0, got {got}");
+            }
+        }
+
+        done.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
     }
 }
