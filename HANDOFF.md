@@ -37,7 +37,7 @@ Start: `play.cmd <song words>` (`--auto` to watch, `--mute` for silent test runs
 - Live busy-section runs: ~0.2-0.45 ms average frame, worst 3-8 ms (rough, others building). Not yet re-measured on a quiet PC.
 - MP3 start-gap offset versus lazer is unmeasured (possible ~12 ms on some files).
 - osu-stretch: detector constants tuned on one song; sustained sound still wanders a few ms.
-- osu-core: HR+EZ together and overrides with HR/EZ return an error.
+- osu-core: HR+EZ together is refused, as in lazer (user confirmed). Overrides combined with HR/EZ also return an error; check lazer before changing.
 - Argon look is ported from source and judged by eye (STRONG, not PROVEN): no lazer screenshots here.
 
 ## Local setup that is not in git
