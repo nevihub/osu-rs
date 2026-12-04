@@ -7,6 +7,25 @@
 //! and a short (20 ms) window, so no stretch of input is skipped at rates up
 //! to 2.0 and a click is never dropped.
 //!
+//! Sharp hits (drum hits, clicks) are handled apart from the steady sound, by
+//! transient/sustained separation (an idea from the time-scale literature: Duxbury,
+//! Davies and Sandler on phase handling at transients; Rubber Band describes resets
+//! at percussive onsets; SoundTouch has no transient handling). A streaming detector
+//! finds an onset in the incoming music. A short *hole* around it (about 5 ms) is
+//! replaced, in the input store, by a periodic continuation of the sound just before
+//! it, so the WSOLA path stretches sustained sound only and can neither drop,
+//! repeat nor double the hit. What was taken out (the hit itself) is kept as an
+//! *overlay* and added to the output 1:1, with its first sharp sample at exactly
+//! the output frame the straight line `input = rate * output` gives. At rate 1.0
+//! (exact pass-through) nothing of this runs.
+//!
+//! Two ways to add the hit back, chosen per hit from the sound around it. Where the
+//! sound before the hit keeps going through it (a tone, silence) and the sum cannot
+//! come out louder than the hole held, the hit is only what the continuation does
+//! not explain, added on top. Otherwise (a kick replacing a bass note, loud dense
+//! music) the stretched sound is faded out under the hit for its ~5 ms and the hit
+//! is the original sound whole, so the output never exceeds the louder of the two.
+//!
 //! Nothing allocates after [`Stretcher::new`]. [`Stretcher::process`] takes no
 //! lock and makes no system call.
 //!
@@ -23,6 +42,55 @@ const HALF_MS: f64 = 10.0; // output hop; the window is twice this
 const SEEK_MS: f64 = 4.0; // search for the best splice within +/- this far
 const COARSE_STEP: usize = 4;
 const PENALTY: f64 = 0.02;
+
+// Transient handling (milliseconds; converted to frames in `new`).
+const DET_SHORT_MS: f64 = 0.2; // energy window that must jump
+const DET_LONG_MS: f64 = 12.0; // background it is compared with
+const DET_RATIO: f64 = 8.0; // jump of the mean squared sample difference (about 9 dB)
+const DET_FLOOR: f64 = 2e-5; // ...and it must exceed this (about -47 dBFS)
+const PRE_MS: f64 = 0.6; // hole starts this long before the onset
+const RAMP_IN_MS: f64 = 0.5;
+const POST_MS: f64 = 4.5; // hole ends this long after the onset
+const RAMP_OUT_MS: f64 = 1.0;
+const LAG_MIN_MS: f64 = 0.5; // periodic continuation: shortest repeat length
+const LAG_MAX_MS: f64 = 12.0;
+const MATCH_MS: f64 = 4.0; // how much sound before the hole is matched
+const MAX_SEGS: usize = 6;
+/// Continuation gain below which the sound before a hit is not trusted to go
+/// on through it: the hit then replaces the stretched sound for its ~5 ms
+/// (cross-faded, so the output never exceeds the louder of the two).
+const GAIN_MIN: f32 = 0.95;
+const HEADROOM: f32 = 1.3;
+
+/// A taken-out hit, waiting to be added to the output.
+struct Seg {
+    used: bool,
+    /// Absolute input frame of the onset, and of the first frame of the hole.
+    p: usize,
+    a: usize,
+    len: usize,
+    /// Frames of `data` that are final.
+    avail: usize,
+    /// First output frame of the hole, once fixed.
+    out_start: Option<i64>,
+    /// The stretched sound is faded out under the hit, which then carries the
+    /// original sound whole (see `GAIN_MIN`).
+    duck: bool,
+    /// `len` frames, interleaved: original minus continuation.
+    data: Vec<f32>,
+}
+
+/// The hole being filled while its input arrives.
+struct Hole {
+    a: usize,
+    b: usize,
+    lag: usize,
+    /// Gain of the continuation: how much of the sound before the hole repeats.
+    gain: f32,
+    duck: bool,
+    next: usize,
+    seg: usize,
+}
 
 pub struct Stretcher {
     channels: usize,
@@ -61,6 +129,50 @@ pub struct Stretcher {
     ref_mono: Vec<f32>,
     cand_mono: Vec<f32>,
     energy: Vec<f64>,
+
+    // Transient handling.
+    transients: bool,
+    ls: usize,
+    ll: usize,
+    pre: usize,
+    rin: usize,
+    post: usize,
+    rout: usize,
+    lag_min: usize,
+    lag_max: usize,
+    match_len: usize,
+    ramp_in: Vec<f32>,
+    ramp_out: Vec<f32>,
+    det_live: bool,
+    det_start: usize,
+    d_ring: Vec<f32>,
+    sum_s: f64,
+    sum_l: f64,
+    prev: Vec<f32>,
+    quiet_until: usize,
+    hole: Option<Hole>,
+    /// An onset whose hole waits for a few more input frames before it is judged.
+    pending: Option<usize>,
+    segs: Vec<Seg>,
+    lag_mono: Vec<f32>,
+    lag_energy: Vec<f64>,
+    lag_dec: Vec<f32>,
+    lag_dec_energy: Vec<f64>,
+    ext: Vec<f32>,
+    /// Loudest frame (channel mean) of the sound matched before the last hole.
+    pk_pre: f32,
+
+    // Output bookkeeping.
+    out_t: u64,
+    /// Straight-line input position of the start of the next block.
+    h_next: f64,
+    blk_h: f64,
+    blk_rate: f64,
+    blk_old: f64,
+    blk_new: usize,
+    blk_first: bool,
+    runs: [(usize, usize, f64); 2],
+    nruns: usize,
 }
 
 impl Stretcher {
@@ -71,7 +183,12 @@ impl Stretcher {
         let hop = ((sample_rate as f64 * HALF_MS / 1000.0).round() as usize).max(16);
         let seek = ((sample_rate as f64 * SEEK_MS / 1000.0).round() as usize).max(8);
         let win = 2 * hop;
-        let cap_frames = 4 * (win + 2 * seek) + 1024;
+        let fr = |ms: f64| ((sample_rate as f64 * ms / 1000.0).round() as usize).max(1);
+        let (ls, ll) = (fr(DET_SHORT_MS), fr(DET_LONG_MS));
+        let (pre, rin, post, rout) = (fr(PRE_MS), fr(RAMP_IN_MS).min(fr(PRE_MS)), fr(POST_MS), fr(RAMP_OUT_MS));
+        let (lag_min, lag_max, match_len) = (fr(LAG_MIN_MS), fr(LAG_MAX_MS), fr(MATCH_MS));
+        let hole_len = pre + post;
+        let cap_frames = 4 * (win + 2 * seek) + 1024 + lag_max + match_len;
         let mut rise = vec![0.0f32; hop];
         let mut fall = vec![0.0f32; hop];
         for i in 0..hop {
@@ -103,6 +220,45 @@ impl Stretcher {
             ref_mono: vec![0.0; hop],
             cand_mono: vec![0.0; cand_len],
             energy: vec![0.0; cand_len + 1],
+            transients: true,
+            ls,
+            ll,
+            pre,
+            rin,
+            post,
+            rout,
+            lag_min,
+            lag_max,
+            match_len,
+            ramp_in: (0..rin).map(|k| (0.5 * (1.0 - (PI * (k as f64 + 0.5) / rin as f64).cos())) as f32).collect(),
+            ramp_out: (0..rout).map(|k| (0.5 * (1.0 + (PI * (k as f64 + 0.5) / rout as f64).cos())) as f32).collect(),
+            det_live: false,
+            det_start: 0,
+            d_ring: vec![0.0; ls + ll],
+            sum_s: 0.0,
+            sum_l: 0.0,
+            prev: vec![0.0; channels],
+            quiet_until: 0,
+            hole: None,
+            pending: None,
+            segs: (0..MAX_SEGS)
+                .map(|_| Seg { used: false, p: 0, a: 0, len: 0, avail: 0, out_start: None, duck: false, data: vec![0.0; hole_len * channels] })
+                .collect(),
+            lag_mono: vec![0.0; match_len + lag_max + 8],
+            lag_energy: vec![0.0; match_len + lag_max + 9],
+            lag_dec: vec![0.0; (match_len + lag_max) / 2 + 2],
+            lag_dec_energy: vec![0.0; (match_len + lag_max) / 2 + 3],
+            ext: vec![0.0; hole_len],
+            pk_pre: 0.0,
+            out_t: 0,
+            h_next: 0.0,
+            blk_h: 0.0,
+            blk_rate: 1.0,
+            blk_old: 0.0,
+            blk_new: 0,
+            blk_first: true,
+            runs: [(0, 0, 0.0); 2],
+            nruns: 0,
         }
     }
 
@@ -131,6 +287,72 @@ impl Stretcher {
         self.out_read = 0;
         self.out_len = 0;
         self.consumed_total = 0;
+        self.det_live = false;
+        self.hole = None;
+        self.pending = None;
+        for g in &mut self.segs {
+            g.used = false;
+        }
+        self.quiet_until = 0;
+        self.out_t = 0;
+        self.h_next = 0.0;
+        self.blk_h = 0.0;
+        self.blk_old = 0.0;
+        self.blk_new = 0;
+        self.blk_first = true;
+        self.nruns = 0;
+    }
+
+    /// Output hop in frames (10 ms). `process` makes sound in hops, and the
+    /// splice state of [`Stretcher::source_position`] changes at hop edges.
+    pub fn hop_frames(&self) -> usize {
+        self.hop
+    }
+
+    /// Switches transient handling (on by default). Off, sharp hits are
+    /// stretched like everything else (and can be lost or doubled).
+    pub fn set_transients(&mut self, on: bool) {
+        self.transients = on;
+    }
+
+    pub fn transients(&self) -> bool {
+        self.transients
+    }
+
+    /// The input position (frames since the last reset) whose sound the most
+    /// recently delivered output frame carries. Fractional during a splice:
+    /// inside a cross-fade it is the weighted mean of the two sources
+    /// `(1 - w) * (old + i) + w * (new + i)`, `w` being the fade weight of that
+    /// frame. Inside a taken-out hit (see the module doc) it is the exact input
+    /// frame of that hit, because the hit is passed through 1:1. 0.0 before the
+    /// first frame. This is the position of the frame itself;
+    /// [`Stretcher::source_position`] is the playhead, one frame later.
+    pub fn heard_position(&self) -> f64 {
+        if !self.started {
+            return 0.0;
+        }
+        let i = self.out_read.clamp(1, self.hop) - 1;
+        for &(lo, hi, at) in &self.runs[..self.nruns] {
+            if (lo..hi).contains(&i) {
+                return at + (i - lo) as f64;
+            }
+        }
+        let new = self.blk_new as f64;
+        let w = if self.blk_first { 1.0 } else { f64::from(self.rise[i]) };
+        self.blk_old + i as f64 + w * (new - self.blk_old)
+    }
+
+    /// Where the straight line `input = rate * output` (integrated over rate
+    /// changes, starting at 0 at the last reset) puts the most recently
+    /// delivered output frame. Sharp hits are passed through at exactly this
+    /// position, so this is the clock to line hits up with; the sustained
+    /// sound wanders around it by the splice search (a few ms).
+    pub fn straight_position(&self) -> f64 {
+        if !self.started {
+            return 0.0;
+        }
+        let i = self.out_read.clamp(1, self.hop) - 1;
+        self.blk_h + self.blk_rate * i as f64
     }
 
     /// Largest number of input frames the stretcher can hold read-ahead
@@ -206,6 +428,12 @@ impl Stretcher {
                 self.out_q[i] = self.buf[b * ch + i];
             }
             self.store_tail(c);
+            self.blk_first = true;
+            self.blk_old = c as f64;
+            self.blk_new = c;
+            self.blk_h = 0.0;
+            self.blk_rate = self.rate;
+            self.h_next = self.rate * hop as f64;
             self.ref_pos = c + hop;
             self.last_start = c;
             // Window j is centred so that output block j sits at the right
@@ -225,6 +453,18 @@ impl Stretcher {
                 self.best_start(lo, hi, nominal)
             };
             let b = self.index(c);
+            self.blk_first = false;
+            self.blk_old = self.ref_pos as f64;
+            self.blk_new = c;
+            if exact {
+                self.blk_h = self.ref_pos as f64;
+                self.blk_rate = 1.0;
+                self.h_next = (c + hop) as f64;
+            } else {
+                self.blk_h = self.h_next;
+                self.blk_rate = self.rate;
+                self.h_next += self.rate * hop as f64;
+            }
             if c == self.ref_pos {
                 // The continuation is contiguous: splice is the signal itself.
                 for i in 0..hop * ch {
@@ -248,8 +488,344 @@ impl Stretcher {
                 self.pos += self.rate * hop as f64;
             }
         }
+        self.add_overlays();
+        self.out_t += hop as u64;
         self.out_read = 0;
         self.out_len = hop;
+    }
+
+    /// `keep` lowered so that the sound a hole is still copied from stays stored.
+    fn keep_bound(&self, keep: usize) -> usize {
+        match &self.hole {
+            Some(h) => keep.min(h.next.saturating_sub(h.lag)),
+            None => keep,
+        }
+    }
+
+    /// Adds the taken-out hits that fall in the hop just made (output frames
+    /// `out_t .. out_t + hop`), fixing where each one goes the first time.
+    fn add_overlays(&mut self) {
+        let ch = self.channels;
+        let t0 = self.out_t as i64;
+        let t1 = t0 + self.hop as i64;
+        self.nruns = 0;
+        for gi in 0..self.segs.len() {
+            if !self.segs[gi].used {
+                continue;
+            }
+            let (p, a, len, avail) = {
+                let g = &self.segs[gi];
+                (g.p, g.a, g.len, g.avail)
+            };
+            let start = match self.segs[gi].out_start {
+                Some(st) => st,
+                None => {
+                    // The onset lands on the straight line; the rest goes 1:1 around it.
+                    let o = t0 as f64 + (p as f64 - self.blk_h) / self.blk_rate;
+                    let st = o.round() as i64 - (p - a) as i64;
+                    if st >= t1 {
+                        continue;
+                    }
+                    self.segs[gi].out_start = Some(st);
+                    st
+                }
+            };
+            let lo = start.max(t0);
+            let hi = (start + avail as i64).min(t1);
+            if hi > lo {
+                let g = &self.segs[gi];
+                for t in lo..hi {
+                    let k = (t - start) as usize;
+                    let o = (t - t0) as usize;
+                    let keep = if g.duck { 1.0 - self.ramp(k, len) } else { 1.0 };
+                    for c in 0..ch {
+                        self.out_q[o * ch + c] = keep * self.out_q[o * ch + c] + g.data[k * ch + c];
+                    }
+                }
+                if self.nruns < self.runs.len() {
+                    self.runs[self.nruns] = ((lo - t0) as usize, (hi - t0) as usize, (a as i64 + lo - start) as f64);
+                    self.nruns += 1;
+                }
+            }
+            let open = self.hole.as_ref().is_some_and(|h| h.seg == gi);
+            if start + len as i64 <= t1 && !open {
+                self.segs[gi].used = false;
+            }
+        }
+    }
+
+    /// Weight of a hole's frame `k` of `len`: 0 outside, ramps at both ends, 1 inside.
+    fn ramp(&self, k: usize, len: usize) -> f32 {
+        if k < self.rin {
+            self.ramp_in[k]
+        } else if k >= len - self.rout {
+            self.ramp_out[k - (len - self.rout)]
+        } else {
+            1.0
+        }
+    }
+
+    /// Called with every batch of new input frames (absolute `from..to`).
+    fn after_read(&mut self, from: usize, to: usize) {
+        let active = self.transients && (self.rate - 1.0).abs() >= 1e-9;
+        if !active {
+            self.det_live = false;
+            self.pending = None;
+            if let Some(h) = self.hole.take() {
+                // Keep what was filled; the rest of the hit stays in the sound.
+                let g = &mut self.segs[h.seg];
+                g.len = h.next - h.a;
+                g.used = g.len > 0;
+            }
+            return;
+        }
+        let ch = self.channels;
+        if !self.det_live {
+            self.det_live = true;
+            self.det_start = from;
+            self.sum_s = 0.0;
+            self.sum_l = 0.0;
+            self.d_ring.fill(0.0);
+            for k in 0..ch {
+                self.prev[k] = if from > self.base { self.buf[(from - self.base - 1) * ch + k] } else { 0.0 };
+            }
+            self.quiet_until = from;
+        }
+        if let Some(p) = self.pending.take() {
+            self.open_hole(p, to);
+        }
+        let size = self.ls + self.ll;
+        let (ls, ll) = (self.ls, self.ll);
+        for n in from..to {
+            let idx = n - self.base;
+            let mut d = 0.0f32;
+            for k in 0..ch {
+                let v = self.buf[idx * ch + k];
+                let df = v - self.prev[k];
+                d += df * df;
+                self.prev[k] = v;
+            }
+            d /= ch as f32;
+            let slot = n % size;
+            let d_l_out = f64::from(self.d_ring[slot]);
+            let d_s_out = if n >= ls { f64::from(self.d_ring[(n - ls) % size]) } else { 0.0 };
+            self.sum_s = (self.sum_s + f64::from(d) - d_s_out).max(0.0);
+            self.sum_l = (self.sum_l + d_s_out - d_l_out).max(0.0);
+            self.d_ring[slot] = d;
+            if n >= self.det_start + size
+                && n >= self.quiet_until
+                && self.hole.is_none()
+                && self.pending.is_none()
+                && self.sum_s / ls as f64 > DET_RATIO * (self.sum_l / ll as f64) + DET_FLOOR
+            {
+                self.begin_hole(n, to);
+            }
+        }
+        self.fill_hole(to);
+    }
+
+    /// An onset was detected with the newest frame `n`: find its first sharp
+    /// frame, pick the repeat length and open a hole.
+    fn begin_hole(&mut self, n: usize, arrived: usize) {
+        let size = self.ls + self.ll;
+        let mut peak = 0.0f32;
+        for i in 0..self.ls {
+            peak = peak.max(self.d_ring[(n - i) % size]);
+        }
+        let mut p = n;
+        for i in (0..self.ls).rev() {
+            if self.d_ring[(n - i) % size] >= 0.1 * peak {
+                p = n - i;
+                break;
+            }
+        }
+        self.quiet_until = n + self.ls;
+        self.open_hole(p, arrived);
+    }
+
+    /// Opens the hole for an onset at input frame `p`, once 24 frames of it have
+    /// arrived to judge it by (`arrived` is the end of the input held).
+    fn open_hole(&mut self, p: usize, arrived: usize) {
+        if arrived < p + 48 {
+            self.pending = Some(p);
+            return;
+        }
+        if p < self.pre {
+            return;
+        }
+        let a = p - self.pre;
+        if a < self.base + self.match_len + self.lag_min {
+            return;
+        }
+        let lag_max = self.lag_max.min(a - self.base - self.match_len);
+        let Some(si) = self.segs.iter().position(|g| !g.used) else { return };
+        let len = self.pre + self.post;
+        let (lag, gain_pre) = self.find_lag(a, lag_max);
+        let (gain_hole, roomy) = self.judge_hole(a, p, a + len, lag, arrived);
+        let judged = gain_pre.min(gain_hole);
+        let duck = judged < GAIN_MIN || !roomy;
+        let gain = if duck { 1.0 } else { judged };
+        let g = &mut self.segs[si];
+        g.used = true;
+        g.p = p;
+        g.a = a;
+        g.len = len;
+        g.avail = 0;
+        g.out_start = None;
+        g.duck = duck;
+        self.hole = Some(Hole { a, b: a + len, lag, gain, duck, next: a, seg: si });
+        self.quiet_until = a + len + self.pre;
+    }
+
+    /// Repeat length (frames) at which the sound just before `a` best matches itself.
+    fn find_lag(&mut self, a: usize, lag_max: usize) -> (usize, f32) {
+        let ch = self.channels;
+        let m = self.match_len;
+        let total = m + lag_max;
+        let s0 = a - total - self.base;
+        for i in 0..total {
+            let mut v = 0.0;
+            for k in 0..ch {
+                v += self.buf[(s0 + i) * ch + k];
+            }
+            self.lag_mono[i] = v;
+        }
+        self.lag_energy[0] = 0.0;
+        for i in 0..total {
+            let v = f64::from(self.lag_mono[i]);
+            self.lag_energy[i + 1] = self.lag_energy[i] + v * v;
+        }
+        let target = &self.lag_mono[lag_max..lag_max + m];
+        self.pk_pre = target.iter().fold(0.0f32, |a, v| a.max(v.abs())) / ch as f32;
+        // Coarse: both sounds halved in rate (sum of frame pairs, same end alignment
+        // for every even lag), then the best few lags are refined at full rate.
+        let half = total / 2;
+        let off = total - 2 * half; // keep the pairs aligned to the end of the window
+        for i in 0..half {
+            self.lag_dec[i] = self.lag_mono[off + 2 * i] + self.lag_mono[off + 2 * i + 1];
+        }
+        self.lag_dec_energy[0] = 0.0;
+        for i in 0..half {
+            let v = f64::from(self.lag_dec[i]);
+            self.lag_dec_energy[i + 1] = self.lag_dec_energy[i] + v * v;
+        }
+        let md = m / 2;
+        let tgt_dec = half - md;
+        let mut best_dec = (self.lag_min / 2).max(1);
+        let mut best_dec_score = f64::NEG_INFINITY;
+        for ld in (self.lag_min / 2).max(1)..=(lag_max / 2) {
+            let at = tgt_dec - ld;
+            let dp = f64::from(dot(&self.lag_dec[tgt_dec..tgt_dec + md], &self.lag_dec[at..at + md]));
+            let e = self.lag_dec_energy[at + md] - self.lag_dec_energy[at];
+            let score = dp / (e + 1e-12).sqrt();
+            if score > best_dec_score {
+                best_dec_score = score;
+                best_dec = ld;
+            }
+        }
+        let mut best = self.lag_min;
+        let mut best_gain = 0.0f64;
+        let mut best_score = f64::NEG_INFINITY;
+        let from = (2 * best_dec).saturating_sub(2).max(self.lag_min);
+        let to = (2 * best_dec + 2).min(lag_max);
+        for lag in from..=to {
+            let at = lag_max - lag;
+            let dp = f64::from(dot(target, &self.lag_mono[at..at + m]));
+            let e = self.lag_energy[at + m] - self.lag_energy[at];
+            let score = dp / (e + 1e-12).sqrt();
+            if score > best_score {
+                best_score = score;
+                best = lag;
+                best_gain = dp / (e + 1e-12);
+            }
+        }
+        // Least-squares gain of the repeat, kept in 0..=1: a tone repeats fully,
+        // noise hardly at all (then the hit carries the sound with it).
+        (best, best_gain.clamp(0.0, 1.0) as f32)
+    }
+
+    /// Unit-gain repeat of the sound before the hole over its arrived frames
+    /// (channel mean), into `ext`; returns how many frames.
+    fn fill_ext(&mut self, a: usize, b: usize, lag: usize, arrived: usize) -> usize {
+        let end = b.min(arrived);
+        let inv = 1.0 / self.channels as f32;
+        for n in a..end {
+            let k = n - a;
+            self.ext[k] = if k >= lag { self.ext[k - lag] } else { self.mono_at(n - lag) * inv };
+        }
+        end.saturating_sub(a)
+    }
+
+    /// Gain of the repeat judged on the hole itself: the sound just before a hit
+    /// often does not continue through it (a kick replacing a bass note), and
+    /// then repeating it would add sound that is not there. Least squares over
+    /// the arrived frames from the onset on; 1.0 if too few have arrived.
+    /// Also tells whether predicted sound plus hit stay within the loudness the
+    /// hole held (beyond a margin they would land on each other's peaks).
+    fn judge_hole(&mut self, a: usize, p: usize, b: usize, lag: usize, arrived: usize) -> (f32, bool) {
+        let cnt = self.fill_ext(a, b, lag, arrived);
+        if a + cnt < p + 48 {
+            return (0.0, false);
+        }
+        let inv = 1.0 / self.channels as f32;
+        let (mut dp, mut ee) = (0.0f64, 0.0f64);
+        // From 0.5 ms after the onset: the sharp attack itself would skew the fit.
+        for k in (p - a + 24)..cnt {
+            let x = self.mono_at(a + k) * inv;
+            dp += f64::from(x) * f64::from(self.ext[k]);
+            ee += f64::from(self.ext[k]).powi(2);
+        }
+        let gain = (dp / (ee + 1e-12)).clamp(0.0, 1.0) as f32;
+        let (mut pk_f, mut pk_r, mut pk_x) = (0.0f32, 0.0f32, 0.0f32);
+        for k in 0..cnt {
+            let x = self.mono_at(a + k) * inv;
+            pk_f = pk_f.max((gain * self.ext[k]).abs());
+            pk_r = pk_r.max((x - gain * self.ext[k]).abs());
+            pk_x = pk_x.max(x.abs());
+        }
+        (gain, self.pk_pre.max(pk_f) + pk_r <= (HEADROOM * pk_x).max(1.0))
+    }
+
+    fn mono_at(&self, abs: usize) -> f32 {
+        let ch = self.channels;
+        let i = abs - self.base;
+        (0..ch).map(|k| self.buf[i * ch + k]).sum()
+    }
+
+    /// Replaces the arrived frames of the open hole (up to absolute `avail_end`)
+    /// by the periodic continuation and stores the difference in its overlay.
+    fn fill_hole(&mut self, avail_end: usize) {
+        let Some(h) = &self.hole else { return };
+        let (a, b, lag, gain, duck, next, si) = (h.a, h.b, h.lag, h.gain, h.duck, h.next, h.seg);
+        let end = b.min(avail_end);
+        let ch = self.channels;
+        let len = b - a;
+        for n in next..end {
+            let k = n - a;
+            let hh = self.ramp(k, len);
+            let idx = n - self.base;
+            for c in 0..ch {
+                let orig = self.buf[idx * ch + c];
+                let fx = self.buf[(idx - lag) * ch + c];
+                if duck {
+                    // The hit is the whole original; the stretched sound gets a repeat.
+                    self.buf[idx * ch + c] = orig + hh * (gain * fx - orig);
+                    self.segs[si].data[k * ch + c] = hh * orig;
+                } else {
+                    let r = hh * (orig - gain * fx);
+                    self.buf[idx * ch + c] = orig - r;
+                    self.segs[si].data[k * ch + c] = r;
+                }
+            }
+        }
+        if end > next {
+            self.segs[si].avail = end - a;
+        }
+        if end >= b {
+            self.hole = None;
+        } else if let Some(h) = &mut self.hole {
+            h.next = end;
+        }
     }
 
     /// Faded-out second half of the window starting at absolute `c`.
@@ -274,6 +850,7 @@ impl Stretcher {
     fn ensure(&mut self, need_end: usize, keep: usize, read: &mut dyn FnMut(&mut [f32]) -> usize) {
         let ch = self.channels;
         while self.base + self.len < need_end {
+            let keep = self.keep_bound(keep);
             let drop = keep.min(self.base + self.len).saturating_sub(self.base);
             if drop > 0 {
                 if drop < self.len {
@@ -290,8 +867,11 @@ impl Stretcher {
             dst[got * ch..].fill(0.0);
             self.consumed_total += got as u64;
             self.len += want;
+            let end = self.base + self.len;
+            self.after_read(end - want, end);
         }
         // Compact even when nothing more was needed, to keep headroom.
+        let keep = self.keep_bound(keep);
         let drop = keep.min(self.base + self.len).saturating_sub(self.base);
         if drop > 0 {
             if drop < self.len {

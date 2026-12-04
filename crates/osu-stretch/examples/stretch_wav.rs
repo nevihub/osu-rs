@@ -70,8 +70,8 @@ pub fn write_wav(path: &str, w: &Wav) {
 
 fn main() {
     let a: Vec<String> = env::args().collect();
-    if a.len() != 4 {
-        eprintln!("usage: stretch_wav <in.wav> <rate 0.25..3.0> <out.wav>");
+    if a.len() < 4 {
+        eprintln!("usage: stretch_wav <in.wav> <rate 0.25..3.0> <out.wav> [--no-transients]");
         std::process::exit(2);
     }
     let rate: f64 = a[2].parse().expect("rate must be a number");
@@ -79,13 +79,13 @@ fn main() {
     let ch = w.channels;
     let mut st = Stretcher::new(w.rate, ch);
     st.set_rate(rate);
+    st.set_transients(!a.iter().any(|x| x == "--no-transients"));
     let total_in = w.samples.len() / ch;
-    let want_out = (total_in as f64 / rate) as usize;
-    let mut out = vec![0.0f32; want_out * ch];
+    // Run until the music position heard reaches the end of the input.
+    let mut out: Vec<f32> = Vec::with_capacity((total_in as f64 / rate) as usize * ch + 4096);
     let mut pos = 0usize;
-    let mut done = 0usize;
-    while done < want_out {
-        let b = 480.min(want_out - done);
+    let mut block = vec![0.0f32; 480 * ch];
+    while st.source_position() < total_in as f64 {
         st.process(
             &mut |buf| {
                 let n = (buf.len() / ch).min(total_in - pos);
@@ -93,10 +93,22 @@ fn main() {
                 pos += n;
                 n
             },
-            &mut out[done * ch..(done + b) * ch],
+            &mut block,
         );
-        done += b;
+        out.extend_from_slice(&block);
     }
+    let out_frames = out.len() / ch;
+    let expect = total_in as f64 / rate;
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let rms = |x: &[f32]| (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    let (pi, po) = (peak(&w.samples), peak(&out));
+    let db = |v: f64| 20.0 * v.max(1e-12).log10();
+    println!(
+        "rate {rate}: {total_in} frames in, {out_frames} out (expected {expect:.0}, {:+.3} %); peak in {pi:.4} out {po:.4} ({:+.2} dB); rms in {:.2} dBFS out {:.2} dBFS",
+        100.0 * (out_frames as f64 / expect - 1.0),
+        db(f64::from(po) / f64::from(pi)),
+        db(rms(&w.samples)),
+        db(rms(&out)),
+    );
     write_wav(&a[3], &Wav { rate: w.rate, channels: ch, samples: out });
-    println!("{} frames in, {} frames out at rate {rate}", total_in, want_out);
 }

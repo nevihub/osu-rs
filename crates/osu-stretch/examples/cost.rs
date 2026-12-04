@@ -1,20 +1,31 @@
 //! `cargo run -p osu-stretch --release --example cost`
 //! Time to make one 480-frame stereo block at 48 kHz, at several rates.
+//! Optional argument: a 48 kHz stereo WAV to use as the music (default: two tones and noise,
+//! which has no hits; real music exercises the transient handling too).
+#[path = "stretch_wav.rs"]
+#[allow(dead_code)]
+mod wav;
 use osu_stretch::Stretcher;
 use std::time::Instant;
 
 fn main() {
     let sr = 48_000usize;
-    let input: Vec<f32> = (0..sr * 20 * 2)
+    let mut input: Vec<f32> = (0..sr * 20 * 2)
         .map(|i| {
             let t = (i / 2) as f64 / sr as f64;
             (0.3 * (std::f64::consts::TAU * 220.0 * t).sin() + 0.2 * (std::f64::consts::TAU * 1370.0 * t).sin() + 0.1 * ((i * 2654435761usize) % 1000) as f64 / 1000.0) as f32
         })
         .collect();
+    if let Some(path) = std::env::args().nth(1) {
+        let w = wav::read_wav(&path);
+        assert!(w.channels == 2 && w.rate == 48_000, "need 48 kHz stereo");
+        input = w.samples;
+    }
+    let frames_in = input.len() / 2;
     for rate in [0.75, 1.0, 1.5, 2.0] {
         let mut st = Stretcher::new(sr as u32, 2);
         st.set_rate(rate);
-        let blocks = (10.0 * sr as f64 / 480.0 / rate) as usize;
+        let blocks = ((frames_in as f64 / rate / 480.0) as usize).saturating_sub(40).min((10.0 * sr as f64 / 480.0 / rate) as usize);
         let mut out = vec![0.0f32; 960];
         let mut pos = 0usize;
         let mut times = Vec::with_capacity(blocks);
@@ -22,7 +33,7 @@ fn main() {
             let t0 = Instant::now();
             st.process(
                 &mut |buf| {
-                    let n = (buf.len() / 2).min(sr * 20 - pos);
+                    let n = (buf.len() / 2).min(frames_in - pos);
                     buf[..n * 2].copy_from_slice(&input[pos * 2..(pos + n) * 2]);
                     pos += n;
                     n

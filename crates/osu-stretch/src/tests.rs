@@ -250,3 +250,339 @@ fn rate_is_clamped() {
     st.set_rate(f64::NAN);
     assert_eq!(st.rate(), MIN_RATE);
 }
+
+// ---- Sharp hits (transient handling) -----------------------------------------
+
+/// Silence with a 5-frame click (0.8, both channels) centred on frame `k * period`.
+fn click_input(secs: f64, period: usize) -> Vec<f32> {
+    let n = (secs * SR as f64) as usize;
+    let mut m = vec![0.0f32; n];
+    let mut k = 1;
+    while k * period + 3 < n {
+        for j in 0..5 {
+            m[k * period - 2 + j] = 0.8;
+        }
+        k += 1;
+    }
+    to_stereo(&m)
+}
+
+#[derive(Default, Debug)]
+struct ClickStats {
+    errors_ms: Vec<f64>,
+    dropped: usize,
+    doubled: usize,
+}
+
+impl ClickStats {
+    fn mean(&self) -> f64 {
+        self.errors_ms.iter().sum::<f64>() / self.errors_ms.len() as f64
+    }
+    fn worst(&self) -> f64 {
+        self.errors_ms.iter().fold(0.0f64, |a, &e| a.max(e.abs()))
+    }
+}
+
+/// Where each input click (centre `k * period`) comes out: its energy centroid
+/// against the straight line `output = input / rate`, whether any is missing,
+/// whether any has a second peak (>= 20 % of the main one, >= 2 ms away).
+fn click_stats(out_l: &[f32], rate: f64, period: usize, first_s: f64, last_s: f64) -> ClickStats {
+    let n = out_l.len();
+    let mut pre = vec![0.0f64; n + 1];
+    for i in 0..n {
+        pre[i + 1] = pre[i] + f64::from(out_l[i]).powi(2);
+    }
+    let w = 48usize; // 1 ms boxcar
+    let smv: Vec<f64> = (0..n).map(|i| pre[(i + w).min(n)] - pre[i]).collect();
+    let sm = |i: usize| smv[i];
+    let mut st = ClickStats::default();
+    let mut k = 1usize;
+    loop {
+        let exp = (k * period) as f64 + 0.5;
+        let exp_out = exp / rate;
+        k += 1;
+        if exp_out / (SR as f64) < first_s {
+            continue;
+        }
+        if exp_out / (SR as f64) > last_s {
+            break;
+        }
+        let c = exp_out as usize;
+        let (lo, hi) = (c - 1920, (c + 1920).min(n - w));
+        let (mut best, mut at) = (0.0, lo);
+        for i in lo..hi {
+            if sm(i) > best {
+                best = sm(i);
+                at = i;
+            }
+        }
+        if best < 0.05 {
+            st.dropped += 1;
+            continue;
+        }
+        let echo = (lo..hi).any(|j| {
+            sm(j) >= 0.2 * best
+                && j.abs_diff(at) >= 96
+                && (j.saturating_sub(96)..=(j + 96).min(n - w)).all(|q| sm(q) <= sm(j))
+        });
+        if echo {
+            st.doubled += 1;
+        }
+        let (mut num, mut den) = (0.0, 0.0);
+        for (j, &x) in out_l.iter().enumerate().take(c + 1920).skip(c - 1920) {
+            let v = f64::from(x).powi(2);
+            num += v * (j as f64 + 0.5);
+            den += v;
+        }
+        st.errors_ms.push((num / den - exp_out) / SR as f64 * 1000.0);
+    }
+    st
+}
+
+fn left(out: &[f32]) -> Vec<f32> {
+    out.chunks(2).map(|f| f[0]).collect()
+}
+
+#[test]
+fn clicks_come_out_once_and_on_time() {
+    // Several click spacings so the clicks fall on every part of a hop and a window.
+    let periods = [11_025usize, 10_465, 10_000, 9_871, 12_347];
+    for &rate in &[0.5, 0.75, 1.25, 1.5, 2.0] {
+        let mut all = ClickStats::default();
+        for &period in &periods {
+            let input = click_input(11.0, period);
+            let n_out = (9.0 / rate * SR as f64) as usize;
+            let mut st = Stretcher::new(SR, 2);
+            st.set_rate(rate);
+            let (out, _) = run(&mut st, &input, 2, n_out, 480);
+            let s = click_stats(&left(&out), rate, period, 1.5, 8.0 / rate);
+            all.dropped += s.dropped;
+            all.doubled += s.doubled;
+            all.errors_ms.extend(s.errors_ms);
+        }
+        eprintln!(
+            "CLICKS rate {rate}: {} clicks, mean {:+.3} ms, worst {:.3} ms, dropped {}, doubled {}",
+            all.errors_ms.len() + all.dropped,
+            all.mean(),
+            all.worst(),
+            all.dropped,
+            all.doubled
+        );
+        assert!(all.errors_ms.len() > 100, "too few clicks measured");
+        assert_eq!(all.dropped, 0, "rate {rate}: clicks lost");
+        assert_eq!(all.doubled, 0, "rate {rate}: clicks doubled");
+        assert!(all.mean().abs() <= 0.5, "rate {rate}: mean error {} ms", all.mean());
+        assert!(all.worst() <= 2.0, "rate {rate}: worst error {} ms", all.worst());
+    }
+}
+
+#[test]
+fn clicks_without_transient_handling_are_damaged() {
+    // The same test with the handling switched off must show the old faults,
+    // so the test above is known to be able to fail.
+    let input = click_input(11.0, 10_000);
+    let mut bad = 0;
+    for &rate in &[0.5, 2.0] {
+        let n_out = (9.0 / rate * SR as f64) as usize;
+        let mut st = Stretcher::new(SR, 2);
+        st.set_transients(false);
+        st.set_rate(rate);
+        let (out, _) = run(&mut st, &input, 2, n_out, 480);
+        let s = click_stats(&left(&out), rate, 10_000, 1.5, 8.0 / rate);
+        bad += s.dropped + s.doubled;
+    }
+    assert!(bad > 10, "expected the old faults without transient handling, got {bad}");
+}
+
+#[test]
+fn rate_one_with_clicks_is_still_bit_exact() {
+    let input = click_input(4.0, 9_871);
+    let mut st = Stretcher::new(SR, 2);
+    let (out, _) = run(&mut st, &input, 2, 100_000, 333);
+    assert_eq!(&out[..], &input[..200_000]);
+}
+
+/// Tone plus clicks against the same tone alone through the same stretcher.
+#[test]
+fn tone_stays_steady_around_clicks() {
+    for &(freq, rate) in &[(220.0, 0.5), (220.0, 0.75), (220.0, 1.25), (440.0, 1.5), (220.0, 2.0), (1000.0, 0.75), (1000.0, 1.5)] {
+        let tone = sine(freq, 8.0, 0.2);
+        let period = 10_465usize;
+        let mut mixed = tone.clone();
+        let mut k = 1;
+        while k * period + 3 < mixed.len() {
+            for j in 0..5 {
+                mixed[k * period - 2 + j] += 0.7;
+            }
+            k += 1;
+        }
+        let n_out = (6.0 / rate * SR as f64) as usize;
+        let mut a = Stretcher::new(SR, 2);
+        a.set_rate(rate);
+        let (control, _) = run(&mut a, &to_stereo(&tone), 2, n_out, 480);
+        let mut b = Stretcher::new(SR, 2);
+        b.set_rate(rate);
+        let (out, _) = run(&mut b, &to_stereo(&mixed), 2, n_out, 480);
+        let (control, out) = (left(&control), left(&out));
+        // Silence a +-0.7 ms zone around every click in both, then compare.
+        let mut zone = vec![false; out.len()];
+        let mut j = 1;
+        loop {
+            let c = ((j * period) as f64 / rate) as usize;
+            if c + 40 >= out.len() {
+                break;
+            }
+            for z in &mut zone[c - 34..c + 34] {
+                *z = true;
+            }
+            j += 1;
+        }
+        let (mut worst_db, mut worst_step) = (0.0f64, 0.0f32);
+        let tone_step = 0.2 * 2.0 * PI as f32 * freq as f32 / SR as f32;
+        let win = 240; // 5 ms
+        let first = 6000;
+        let mut i = first;
+        while i + win < out.len() - 6000 {
+            let (mut eo, mut ec) = (0.0f64, 0.0f64);
+            for q in i..i + win {
+                if !zone[q] {
+                    eo += f64::from(out[q]).powi(2);
+                    ec += f64::from(control[q]).powi(2);
+                }
+            }
+            if ec > 0.0 {
+                worst_db = worst_db.max((10.0 * (eo / ec).log10()).abs());
+            }
+            i += 48;
+        }
+        for q in first..out.len() - 6000 {
+            if !zone[q] && !zone[q + 1] {
+                worst_step = worst_step.max((out[q + 1] - out[q]).abs());
+            }
+        }
+        eprintln!("TONE {freq} Hz rate {rate}: worst level change {worst_db:.2} dB, worst step {:.4} (tone allows {:.4})", worst_step, tone_step);
+        assert!(worst_db < 1.0, "{freq} Hz rate {rate}: level moved {worst_db} dB");
+        assert!(worst_step < 1.5 * tone_step + 0.002, "{freq} Hz rate {rate}: a click at a join, step {worst_step}");
+    }
+}
+
+#[test]
+fn heard_position_follows_the_sound() {
+    let input = to_stereo(&sine(300.0, 6.0, 0.4));
+    for &rate in &[0.6, 1.0, 1.7] {
+        let mut st = Stretcher::new(SR, 2);
+        st.set_rate(rate);
+        assert_eq!(st.heard_position(), 0.0);
+        let mut src = Src { data: &input, ch: 2, pos: 0 };
+        let mut out = vec![0.0f32; 2 * 100];
+        let mut total = 0usize;
+        for _ in 0..400 {
+            st.process(&mut |b| src.read(b), &mut out);
+            total += 100;
+            let heard = st.heard_position();
+            let line = st.straight_position();
+            // Inside one block both stay near the straight line.
+            assert!((heard - total as f64 * rate).abs() < 0.015 * SR as f64, "rate {rate}: heard {heard} at {total}");
+            assert!((line - total as f64 * rate).abs() < 0.012 * SR as f64 * rate.max(1.0), "rate {rate}: line {line} at {total}");
+            assert!((heard + 1.0 - st.source_position()).abs() < 0.012 * SR as f64 * (1.0 + 1.0 / rate), "heard and playhead apart");
+        }
+    }
+    assert_eq!(Stretcher::new(SR, 2).hop_frames(), 480);
+}
+
+/// A loud tone under the clicks: the hit may not land on the tone's peaks and
+/// push the output past what the input held, and the tone may not drop out.
+#[test]
+fn loud_sound_under_clicks_does_not_overshoot_or_drop_out() {
+    for &rate in &[0.5, 0.75, 1.5, 2.0] {
+        let tone = sine(330.0, 8.0, 0.6);
+        let period = 10_465usize;
+        let mut mixed = tone.clone();
+        let mut k = 1;
+        while k * period + 3 < mixed.len() {
+            for j in 0..5 {
+                mixed[k * period - 2 + j] += 0.4;
+            }
+            k += 1;
+        }
+        let peak_in = mixed.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let n_out = (6.0 / rate * SR as f64) as usize;
+        let mut st = Stretcher::new(SR, 2);
+        st.set_rate(rate);
+        let (out, _) = run(&mut st, &to_stereo(&mixed), 2, n_out, 480);
+        let out = left(&out);
+        let peak = out[6000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= peak_in * 1.02, "rate {rate}: output peak {peak} above input peak {peak_in}");
+        // 5 ms windows of the output hold at least a third of the tone's power.
+        let want = 0.6f64 * 0.6 / 2.0;
+        let mut i = 6000;
+        let mut worst = f64::INFINITY;
+        while i + 240 < out.len() - 6000 {
+            let e: f64 = out[i..i + 240].iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / 240.0;
+            worst = worst.min(e / want);
+            i += 48;
+        }
+        eprintln!("LOUD rate {rate}: peak {peak:.3} (input {peak_in:.3}), weakest 5 ms window {worst:.2} of the tone power");
+        assert!(worst > 0.33, "rate {rate}: tone dropped to {worst}");
+    }
+}
+
+// ---- No allocation in `process` ----------------------------------------------
+
+mod alloc_count {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static COUNT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! { pub static ARMED: Cell<bool> = const { Cell::new(false) }; }
+
+    pub struct Counting;
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            if ARMED.with(Cell::get) {
+                COUNT.fetch_add(1, Ordering::SeqCst);
+            }
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            if ARMED.with(Cell::get) {
+                COUNT.fetch_add(1, Ordering::SeqCst);
+            }
+            unsafe { System.realloc(p, l, n) }
+        }
+    }
+}
+
+#[global_allocator]
+static COUNTING: alloc_count::Counting = alloc_count::Counting;
+
+#[test]
+fn process_does_not_allocate() {
+    use std::sync::atomic::Ordering;
+    let mut m = sine(200.0, 8.0, 0.2);
+    let mut k = 1;
+    while k * 10_465 + 3 < m.len() {
+        for j in 0..5 {
+            m[k * 10_465 - 2 + j] += 0.7;
+        }
+        k += 1;
+    }
+    let input = to_stereo(&m);
+    let mut st = Stretcher::new(SR, 2);
+    let mut src = Src { data: &input, ch: 2, pos: 0 };
+    let mut out = vec![0.0f32; 2 * 480];
+    alloc_count::COUNT.store(0, Ordering::SeqCst);
+    alloc_count::ARMED.with(|a| a.set(true));
+    for blk in 0..600 {
+        st.set_rate([0.5, 0.75, 1.0, 1.5, 2.0][blk / 120]);
+        st.process(&mut |b| src.read(b), &mut out);
+        let _ = (st.heard_position(), st.straight_position());
+    }
+    st.reset();
+    alloc_count::ARMED.with(|a| a.set(false));
+    assert_eq!(alloc_count::COUNT.load(Ordering::SeqCst), 0, "process allocated");
+}
