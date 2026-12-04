@@ -1,0 +1,108 @@
+//! Command line.
+
+use osu_core::Mods;
+use std::path::PathBuf;
+
+pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+DT] [--rate 0.75] [--index <path>] [--osz <file>] [--osu <file>]
+               [--list] [--fps-cap N] [--exit-after SECONDS] [--size WxH]
+               [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>]";
+
+#[derive(Debug)]
+pub struct Args {
+    pub words: Vec<String>,
+    /// 1-based number of the match to play.
+    pub pick: usize,
+    pub mods: Mods,
+    pub rate: Option<f64>,
+    pub index: Option<PathBuf>,
+    pub osz: Option<PathBuf>,
+    /// Load this .osu file directly (pictures only; no audio).
+    pub osu: Option<PathBuf>,
+    pub list_only: bool,
+    pub fps_cap: Option<f64>,
+    pub exit_after: Option<f64>,
+    pub size: (u32, u32),
+    pub png: Option<PathBuf>,
+    pub at: f64,
+    pub png_dir: Option<PathBuf>,
+    pub from: f64,
+    pub to: f64,
+    pub step: f64,
+}
+
+impl Args {
+    pub fn offscreen(&self) -> bool {
+        self.png.is_some() || self.png_dir.is_some()
+    }
+}
+
+fn value<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<String, String> {
+    it.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+fn number<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f64, String> {
+    let v = value(it, flag)?;
+    v.parse::<f64>().map_err(|_| format!("{flag}: {v:?} is not a number"))
+}
+
+pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Args, String> {
+    let mut a = Args {
+        words: Vec::new(),
+        pick: 1,
+        mods: Mods::none(),
+        rate: None,
+        index: None,
+        osz: None,
+        osu: None,
+        list_only: false,
+        fps_cap: None,
+        exit_after: None,
+        size: (1280, 720),
+        png: None,
+        at: 0.0,
+        png_dir: None,
+        from: 0.0,
+        to: 0.0,
+        step: 100.0,
+    };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--pick" => {
+                let n = number(&mut it, "--pick")?;
+                if n < 1.0 || n.fract() != 0.0 {
+                    return Err("--pick counts from 1".into());
+                }
+                a.pick = n as usize;
+            }
+            "--mods" => a.mods = Mods::from_codes(&value(&mut it, "--mods")?).map_err(|e| e.to_string())?,
+            "--rate" => a.rate = Some(number(&mut it, "--rate")?),
+            "--index" => a.index = Some(value(&mut it, "--index")?.into()),
+            "--osz" => a.osz = Some(value(&mut it, "--osz")?.into()),
+            "--osu" => a.osu = Some(value(&mut it, "--osu")?.into()),
+            "--list" => a.list_only = true,
+            "--fps-cap" => a.fps_cap = Some(number(&mut it, "--fps-cap")?),
+            "--exit-after" => a.exit_after = Some(number(&mut it, "--exit-after")?),
+            "--size" => {
+                let v = value(&mut it, "--size")?;
+                let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                a.size = (w.parse().map_err(|_| "--size WxH")?, h.parse().map_err(|_| "--size WxH")?);
+            }
+            "--png" => a.png = Some(value(&mut it, "--png")?.into()),
+            "--at" => a.at = number(&mut it, "--at")?,
+            "--png-dir" => a.png_dir = Some(value(&mut it, "--png-dir")?.into()),
+            "--from" => a.from = number(&mut it, "--from")?,
+            "--to" => a.to = number(&mut it, "--to")?,
+            "--step" => a.step = number(&mut it, "--step")?,
+            "-h" | "--help" => return Err(String::new()),
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            _ => a.words.push(arg),
+        }
+    }
+    if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
+        return Err("--png-dir needs --from <= --to and --step > 0".into());
+    }
+    if a.words.is_empty() && a.osz.is_none() && a.osu.is_none() {
+        return Err("give search words or --osz".into());
+    }
+    Ok(a)
+}

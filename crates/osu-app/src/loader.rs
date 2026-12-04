@@ -1,0 +1,83 @@
+//! Finds the chosen difficulty in the library and loads it.
+
+use crate::args::Args;
+use osu_core::{load_playable, PlayableBeatmap};
+use osu_library::{DifficultyRef, Library, SetId};
+use std::path::PathBuf;
+
+pub struct Loaded {
+    pub map: PlayableBeatmap,
+    /// "Artist - Title [Difficulty]"
+    pub title: String,
+    pub audio: Option<Vec<u8>>,
+}
+
+fn default_index() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json")
+}
+
+fn songs_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(|a| PathBuf::from(a).join("osu-rs").join("songs"))
+        .unwrap_or_else(|| PathBuf::from("songs"))
+}
+
+fn open_library(args: &Args) -> Result<Library, String> {
+    let index = args.index.clone().unwrap_or_else(default_index);
+    Library::open(Some(&index), &songs_dir()).map_err(|e| format!("cannot open library ({}): {e}", index.display()))
+}
+
+/// Lists the matches (printing them) and returns the chosen one.
+fn choose(lib: &mut Library, args: &Args) -> Result<(DifficultyRef, SetId), String> {
+    let query = args.words.join(" ");
+    let mut hits = lib.search(&query);
+    if let Some(osz) = &args.osz {
+        let set = lib.import_osz(osz).map_err(|e| format!("cannot import {}: {e}", osz.display()))?;
+        hits = (0..lib.sets()[set.0].difficulties.len()).map(|index| DifficultyRef { set, index }).collect();
+        if !args.words.is_empty() {
+            let words = lib.search(&query);
+            hits.retain(|h| words.contains(h));
+        }
+    }
+    if hits.is_empty() {
+        return Err(format!("no map matches {query:?}"));
+    }
+    for (n, r) in hits.iter().enumerate().take(30) {
+        let (set, d) = lib.difficulty(*r).ok_or("bad library id")?;
+        let stars = d.star_rating.map_or_else(|| "-".to_string(), |s| format!("{s:.2}*"));
+        println!("{:>3}. {} - {} [{}] {}", n + 1, set.artist, set.title, d.name, stars);
+    }
+    if hits.len() > 30 {
+        println!("... {} more", hits.len() - 30);
+    }
+    let r = *hits.get(args.pick - 1).ok_or_else(|| format!("--pick {} but only {} matches", args.pick, hits.len()))?;
+    Ok((r, r.set))
+}
+
+/// `None` when only listing was asked for.
+pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
+    if let Some(p) = &args.osu {
+        let bytes = std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
+        if with_audio {
+            return Err("--osu has no audio; use it with --png or --png-dir".into());
+        }
+        return Ok(Some(Loaded { map, title: "file".into(), audio: None }));
+    }
+    let mut lib = open_library(args)?;
+    let (r, set_id) = choose(&mut lib, args)?;
+    if args.list_only {
+        return Ok(None);
+    }
+    let bytes = lib.read_osu(r).map_err(|e| e.to_string())?;
+    let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
+    let (set, d) = lib.difficulty(r).ok_or("bad library id")?;
+    let title = format!("{} - {} [{}]", set.artist, set.title, d.name);
+    let audio = if with_audio {
+        Some(lib.read_file(set_id, &d.audio_file).map_err(|e| format!("cannot read audio {:?}: {e}", d.audio_file))?)
+    } else {
+        None
+    };
+    println!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
+    Ok(Some(Loaded { map, title, audio }))
+}
