@@ -17,7 +17,8 @@ use crate::ui_assets::UiAssets;
 use crate::offscreen::{load_replay, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
-use osu_audio::{AudioEngine, Clock, SpeedMode, STREAM_HEAD_MS};
+use crate::music_gate::{MusicGate, Poll};
+use osu_audio::{AudioEngine, Clock, SpeedMode};
 use osu_core::{Mods, PlayableBeatmap};
 use osu_render::{Renderer, Scene};
 use std::rc::Rc;
@@ -109,14 +110,8 @@ pub(crate) struct App {
     notice: Option<(std::sync::Arc<str>, Instant)>,
     /// Music speed keeps the pitch (osu-audio's `SpeedMode::PreservePitch`) or changes it with the speed.
     pitch_kept: bool,
-    /// The whole track is decoded (a streamed load fills it in behind the first seconds, see `music_ready_at`).
-    music_complete: bool,
-    /// Where in the track (audio time, ms) the streamed load started: only the seconds after it are decoded at first.
-    music_from_ms: f64,
-    /// A seek went to music that is not decoded yet: the clock waits (paused, exact) until it is.
-    loading: bool,
-    /// When the clock began to wait for the decode (for the line printed when it goes on).
-    loading_since: Option<Instant>,
+    /// The streamed music load and the clock's wait for it (a seek into a part not decoded yet).
+    gate: MusicGate,
     /// When the music load started, for the line printed when the rest is decoded.
     music_load_started: Instant,
     /// The menu pick (or process start) this play began from, for the first-frame line.
@@ -412,10 +407,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         section,
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
         pitch_kept: true,
-        music_complete: info.complete,
-        music_from_ms: audio_first.max(0.0),
-        loading: false,
-        loading_since: None,
+        gate: MusicGate::new(info.complete, audio_first.max(0.0)),
         music_load_started,
         pick_at: kit.pick_at.take(),
         first_frame_noted: false,
@@ -602,36 +594,16 @@ impl App {
             self.judge.set_paused(false);
         }
         self.play_sounds();
-        if !self.loading {
+        if !self.gate.waiting() {
             self.audio.play();
         }
     }
 
-    /// Whether the music at audio time `a` is decoded: all of it once the load is complete, before that only the first
-    /// seconds from where the load started (the worker fills in the rest far faster than it plays).
-    fn music_ready_at(&self, a: f64) -> bool {
-        self.music_complete || (a >= self.music_from_ms && a <= self.music_from_ms + STREAM_HEAD_MS - 250.0)
-    }
-
     /// Moves the music to audio time `a`. Music that is not decoded there yet would play as silence, so the clock
-    /// waits instead (paused at `a`, which keeps it exact) until the decode has caught up (see [`App::poll_music`]).
+    /// waits instead (see [`MusicGate`]) until the decode has caught up (see [`App::poll_music`]).
     fn audio_seek(&mut self, a: f64) {
-        self.audio.seek(a);
-        if self.music_ready_at(a) {
-            if self.loading {
-                self.loading = false;
-                self.loading_since = None;
-                if !self.paused {
-                    self.audio.play();
-                }
-            }
-        } else {
-            if !self.loading {
-                self.loading_since = Some(Instant::now());
-            }
-            self.loading = true;
-            self.audio.pause();
-            println!("music: audio time {a:.0} ms is not decoded yet; the clock waits there");
+        let may_play = !self.paused;
+        if self.gate.seek(&*self.audio, a, may_play) {
             self.notify("loading the music ...");
         }
     }
@@ -639,29 +611,18 @@ impl App {
     /// Once per frame while the streamed music load is not complete: notes the end of it, and lets a clock that waited
     /// for it go on.
     fn poll_music(&mut self) {
-        if self.music_complete {
-            return;
-        }
-        let Some(p) = self.audio.music_progress() else { return };
-        if !p.complete && p.error.is_none() {
-            return;
-        }
-        self.music_complete = true;
-        self.music_ms = p.duration_ms;
-        match &p.error {
-            Some(e) => {
-                eprintln!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
-                self.notify("the music could not be decoded to its end");
-            }
-            None => println!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, p.duration_ms / 1000.0),
-        }
-        if self.loading {
-            self.loading = false;
-            if let Some(at) = self.loading_since.take() {
-                println!("music: the clock waited {:.1} ms for the decode", at.elapsed().as_secs_f64() * 1000.0);
-            }
-            if !self.paused && self.fail_at.is_none() {
-                self.audio.play();
+        let may_play = !self.paused && self.fail_at.is_none();
+        match self.gate.poll(&*self.audio, may_play) {
+            Poll::Idle => {}
+            Poll::Finished { duration_ms, error } => {
+                self.music_ms = duration_ms;
+                match error {
+                    Some(e) => {
+                        eprintln!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
+                        self.notify("the music could not be decoded to its end");
+                    }
+                    None => println!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, duration_ms / 1000.0),
+                }
             }
         }
     }
@@ -739,7 +700,7 @@ impl App {
             return;
         }
         if self.paused {
-            if !self.loading {
+            if !self.gate.waiting() {
                 self.audio.play();
             }
         } else {
@@ -1423,7 +1384,7 @@ impl App {
         self.renderer = Some(r);
         self.window = Some(window);
         self.poll_prewarm();
-        if !self.loading {
+        if !self.gate.waiting() {
             self.audio.play();
         }
         let now = Instant::now();

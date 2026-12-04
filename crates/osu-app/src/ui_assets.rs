@@ -103,7 +103,7 @@ pub fn warm_up() {
 const FONT_NAMES: [&str; 4] = ["Torus-Light", "Torus-Regular", "Torus-SemiBold", "Torus-Bold"];
 
 /// A Torus font's decoded pictures, made once per process (a caller waits when another thread is making them).
-fn font_data(name: &'static str) -> Option<&'static BmFontData> {
+pub(crate) fn font_data(name: &'static str) -> Option<&'static BmFontData> {
     static CACHE: [OnceLock<Option<BmFontData>>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
     let i = FONT_NAMES.iter().position(|n| *n == name)?;
     CACHE[i]

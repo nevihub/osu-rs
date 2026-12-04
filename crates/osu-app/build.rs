@@ -1,0 +1,35 @@
+//! Embeds `assets/icon.ico` as the exe's icon: compiles a one-line .rc with the Windows SDK's `rc.exe` and links the
+//! .res into the binary. No icon (with a build warning) when rc.exe is not installed.
+use std::path::{Path, PathBuf};
+
+fn main() {
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let Some(rc) = find_rc() else {
+        println!("cargo:warning=rc.exe not found in the Windows Kits: the exe gets no icon");
+        return;
+    };
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    if !manifest.join("assets/icon.ico").is_file() {
+        println!("cargo:warning=assets/icon.ico is missing (`cargo run -p osu-app --example make_icon` makes it): the exe gets no icon");
+        return;
+    }
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let ico = manifest.join("assets/icon.ico").to_string_lossy().replace('\\', "/");
+    let rc_file = out.join("icon.rc");
+    let res = out.join("icon.res");
+    std::fs::write(&rc_file, format!("1 ICON \"{ico}\"\n")).unwrap();
+    let status = std::process::Command::new(&rc).arg("/nologo").arg("/fo").arg(&res).arg(&rc_file).status().expect("run rc.exe");
+    assert!(status.success(), "rc.exe failed");
+    println!("cargo:rustc-link-arg-bins={}", res.display());
+}
+
+fn find_rc() -> Option<PathBuf> {
+    let kits = Path::new(&std::env::var_os("ProgramFiles(x86)")?).join("Windows Kits/10/bin");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(&kits).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join("x64/rc.exe").is_file()).collect();
+    versions.sort();
+    versions.pop().map(|p| p.join("x64/rc.exe"))
+}

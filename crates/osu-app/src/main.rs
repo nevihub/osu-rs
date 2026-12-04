@@ -1,16 +1,23 @@
-use osu_app::{app, args, loader, offscreen, shell, sounds};
+// A GUI exe: a double-click opens no console window. `console::init` brings terminal output back.
+#![windows_subsystem = "windows"]
+
+use osu_app::{app, args, console, loader, offscreen, shell, sounds};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    console::init();
     osu_app::hub::mark_start();
     osu_app::qos::init_process();
     let args = match args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(msg) => {
+            let mut text = String::new();
             if !msg.is_empty() {
-                eprintln!("osu-app: {msg}");
+                text = format!("osu-app: {msg}\n");
             }
-            eprintln!("{}", args::USAGE);
+            text.push_str(args::USAGE);
+            eprintln!("{text}");
+            console::report_failure(&text);
             return ExitCode::from(2);
         }
     };
@@ -18,6 +25,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("osu-app: {msg}");
+            console::report_failure(&format!("osu-app: {msg}"));
             ExitCode::FAILURE
         }
     }

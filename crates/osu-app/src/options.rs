@@ -126,13 +126,9 @@ struct Fonts {
 }
 
 fn load_fonts(r: &mut Renderer) -> Option<Fonts> {
-    let dir = crate::skin::asset_dir()?;
-    let load = |r: &mut Renderer, name: &str| {
-        let bin = std::fs::read(dir.join(format!("Fonts.Torus.{name}.bin"))).ok()?;
-        let png = std::fs::read(dir.join(format!("Fonts.Torus.{name}_0.png"))).ok()?;
-        BmFont::load(r, &bin, &png)
-    };
-    Some(Fonts { light: load(r, "Torus-Light")?, regular: load(r, "Torus-Regular")?, semi: load(r, "Torus-SemiBold")?, bold: load(r, "Torus-Bold")? })
+    // The pictures were decoded on workers by `ui_assets::warm_up`; this only uploads them.
+    let up = |r: &mut Renderer, name: &'static str| BmFont::upload(r, crate::ui_assets::font_data(name)?);
+    Some(Fonts { light: up(r, "Torus-Light")?, regular: up(r, "Torus-Regular")?, semi: up(r, "Torus-SemiBold")?, bold: up(r, "Torus-Bold")? })
 }
 
 pub struct Options {

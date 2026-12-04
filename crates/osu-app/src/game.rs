@@ -414,7 +414,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             set.display = DisplayMode::Windowed;
         }
         println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
-        let attrs = Window::default_attributes().with_title("osu-rs").with_inner_size(size);
+        let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
