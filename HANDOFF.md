@@ -23,15 +23,17 @@ Start: `play.cmd <song words>` (`--auto` to watch, `--mute` for silent test runs
 ## Also done since (committed locally)
 - Play mode (mouse, Z/X), lazer hit sounds per note (16/16 samples files), user's skin drawn, score and health (40/40 judge files, exact), section loop, AR/CS/OD/HP overrides, Hidden, --fail. Sound delay ~9 ms (WASAPI).
 
-## Running now / paused
-- Neon, `crates/osu-audio` + `crates/osu-stretch`: fixing review findings 1-6, 10 and real-time 1-2 (clock on re-open/seek, stretch rate re-anchor and 192 kHz underflow, loop handle race, full command queue, denormals, garbage queue).
-- `crates/osu-menu`: built but NOT committed. 2 failing tests (`colour::ends_and_midpoints`, `filter::length_forms`: `length<2m` vs 119000 ms) and 10 clippy errors. Sonnet helper stopped at the usage limit; resume or fix, then wire into osu-app.
+## Latest (committed locally)
+- Song menu with lazer search rules; opens when `play.cmd` gets no song words.
+- Stable-style song select, mods overlay (F1), pause (Esc), fail and results, laid out after stable screenshots taken on this PC: `.assets/stable-ref/` (local only). F2/F11 speed. Test-only flags `--menu-script`, `--play-keys`.
+- Review fixes done: audio/stretch (9), judge (5, still 40/40), render speed (draw calls 121 -> 61, GPU ~2.4 -> ~1.45 ms).
 
 ## Next, in order
-1. Finish osu-menu, then osu-app opens the menu at start (Enter plays, Esc back to menu).
-2. osu-judge review findings: big frame stall (window drag) skips objects with no miss and never shows results (judge.rs ~596, step updates in <=50 ms); live rate not used for spinner rotation (judge.rs ~1114); score multiplier negative below 0.4x (result.rs ~350); notelock with two notes at the same time (judge.rs ~469); `alive` capacity 256 can allocate (judge.rs ~263).
-3. Speed from the review: input timing waits behind frame pacing (app.rs ~533, use WaitUntil + raw input thread); slider mesh eviction every 0.6 s (slider.rs ~271); texture fetch outside `kind == 5` (shapes.wgsl ~83); frame_latency 2 -> 1; `-C target-cpu=native` measured -5..-14%.
-4. Measure lazer on this PC for a fair comparison.
+1. Input timing: stamp key presses when they arrive, not when the frame handles them (App::pace sleeps in the redraw handler; use WaitUntil + raw input thread). Presses during a stall are lost today.
+2. Stable-look gaps: no Group dropdown, panels do not animate, stars drawn not skinned, system cursor in menus, geki/katu shown as text.
+3. `-C target-cpu=native` (measured -5..-14% on sound and judging), then re-measure everything once on a quiet PC.
+4. Measure lazer on this PC for a fair comparison (frame times, memory, start-up).
+5. Default library path is baked in at build time (CARGO_MANIFEST_DIR): make it relative to the exe or working folder.
 
 ## Known open points
 - Live busy-section runs: ~0.2-0.45 ms average frame, worst 3-8 ms (rough, others building). Not yet re-measured on a quiet PC.
