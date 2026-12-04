@@ -65,12 +65,15 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     hud::draw(scene, info, &data, ctx.assets, ctx.legacy);
     pf.errors = errors;
     if let Some(l) = ctx.legacy {
-        legacy_cursor(scene, l, pf, t, input, trail, info);
+        let (in_break, kiai) = (pf.in_break(t), pf.kiai_tracking(t, ctx));
+        legacy_cursor(scene, l, pf, t, input, trail, info, (in_break, kiai));
     }
 }
 
 /// The legacy cursor and its trail in window space, on top of everything.
-fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo) {
+/// `spew` is `(in a break, a kiai slider or spinner is tracked)`: when the skin's `star2` particles are thrown.
+#[allow(clippy::too_many_arguments)]
+fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, spew: (bool, bool)) {
     let layout = Layout::for_window(info.window[0], info.window[1]);
     let at = |p: [f32; 2]| layout.to_screen(p);
     scene.set_window_space(true);
@@ -86,6 +89,12 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
         l.cursor_trail(scene, pts);
         auto_cursor(pf, t)
     };
+    // lazer: LegacyCursorParticles: `star2` stars from the cursor in breaks and while a kiai slider or spinner is tracked.
+    if l.star.is_some() {
+        let mut stars = trail.stars();
+        stars.update(t, at(pos), input.z || input.mouse_left, input.x || input.mouse_right, spew.0, spew.1);
+        l.cursor_stars(scene, stars.alive(t));
+    }
     let map_scale = pf.map.objects.first().map_or(0.5, |o| o.scale);
     l.cursor(scene, at(pos), t, input.any_button(), map_scale);
     scene.set_window_space(false);

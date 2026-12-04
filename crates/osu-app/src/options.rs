@@ -72,6 +72,7 @@ pub enum Field {
     KeyLeft,
     KeyRight,
     RawInput,
+    HitLighting,
     OpenFolder,
     ClearCache,
 }
@@ -102,6 +103,7 @@ const SECTIONS: &[SectionDef] = &[
         &[
             ("RENDERER", &[(Field::FrameLimit, Kind::Dropdown, "Frame limiter:", "VSync: restart")]),
             ("LAYOUT", &[(Field::Display, Kind::Dropdown, "Display mode:", "")]),
+            ("DETAIL SETTINGS", &[(Field::HitLighting, Kind::Check, "Hit lighting", "next play")]),
         ],
     ),
     ("GAMEPLAY", 2, &[("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", "")])]),
@@ -621,11 +623,11 @@ impl Options {
                     }
                 }
                 Kind::Check => {
-                    if it.field == Field::Exclusive {
-                        settings::update(|s| s.exclusive_audio = !s.exclusive_audio);
-                    } else {
-                        settings::update(|s| s.raw_input = !s.raw_input);
-                    }
+                    match it.field {
+                        Field::Exclusive => settings::update(|s| s.exclusive_audio = !s.exclusive_audio),
+                        Field::HitLighting => settings::update(|s| s.hit_lighting = !s.hit_lighting),
+                        _ => settings::update(|s| s.raw_input = !s.raw_input),
+                    };
                 }
                 Kind::Dropdown => {
                     if dx >= self.box_left(it) && open_before != Some(it.field) {
@@ -887,7 +889,11 @@ impl Options {
                 if over {
                     scene.rect([left + STRIP_W * k, y * k], [(PANEL_R - STRIP_W) * k, it.h * k], [0.03, 0.03, 0.03, 0.97]);
                 }
-                let on = if it.field == Field::Exclusive { set.exclusive_audio } else { set.raw_input };
+                let on = match it.field {
+                    Field::Exclusive => set.exclusive_audio,
+                    Field::HitLighting => set.hit_lighting,
+                    _ => set.raw_input,
+                };
                 let fill = if on { PINK } else { [0.0; 4] };
                 scene.pill([left + X_CHECK * k, mid * k], [17.0 * k, 17.0 * k], 0.0, 8.5 * k, fill, 2.0 * k, PINK, 0.0, 0.0, Blend::Alpha);
                 self.tx(scene, X_CHECK_LABEL, mid - 3.0, 17, W::Regular, WHITE, Align::Left, it.label);
@@ -997,7 +1003,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::OpenFolder, Field::ClearCache] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::OpenFolder, Field::ClearCache] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }

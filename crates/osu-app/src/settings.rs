@@ -113,6 +113,8 @@ pub struct Settings {
     pub exclusive_audio: bool,
     pub raw_input: bool,
     pub display: DisplayMode,
+    /// The glow behind each hit judgement (lazer: `HitLighting`, default on; stable: Graphics > Detail settings).
+    pub hit_lighting: bool,
 }
 
 impl Default for Settings {
@@ -132,6 +134,7 @@ impl Default for Settings {
             raw_input: true,
             // Like the real osu!: the whole screen, no border.
             display: DisplayMode::Borderless,
+            hit_lighting: true,
         }
     }
 }
@@ -162,6 +165,7 @@ impl Settings {
             "exclusive_audio": self.exclusive_audio,
             "raw_input": self.raw_input,
             "display_mode": self.display.name(),
+            "hit_lighting": self.hit_lighting,
         })
     }
 
@@ -210,6 +214,9 @@ impl Settings {
         }
         if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
             s.raw_input = b;
+        }
+        if let Some(b) = v.get("hit_lighting").and_then(Value::as_bool) {
+            s.hit_lighting = b;
         }
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
@@ -262,7 +269,7 @@ fn lazer_skin_name() -> Option<String> {
 
 /// Our settings with the values lazer has for them. Reads only these keys: `VolumeUniversal`, `VolumeMusic`,
 /// `VolumeEffect`, `HitsoundVolume` (through [`AudioSettings`]), `FrameSync`, `WindowMode` (framework.ini),
-/// `AudioOffset`, `GameplayCursorSize`, `DimLevel` (game.ini) and the selected skin's name.
+/// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting` (game.ini) and the selected skin's name.
 pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     let (framework, game) = (read("framework.ini"), read("game.ini"));
@@ -277,6 +284,9 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     }
     if let Some(x) = num(&game, "DimLevel") {
         s.dim = clamp(x, 0.0, 1.0) as f32;
+    }
+    if let Some(v) = ini_value(&game, "HitLighting") {
+        s.hit_lighting = v.eq_ignore_ascii_case("true");
     }
     match ini_value(&framework, "FrameSync") {
         // lazer: `VSync`, `Limit2x`, `Limit4x`, `Limit8x` (multiples of the refresh rate), `Unlimited`.
@@ -308,7 +318,16 @@ pub fn file_path() -> Option<PathBuf> {
 pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
     if let Ok(text) = std::fs::read_to_string(path) {
         match serde_json::from_str::<Value>(&text) {
-            Ok(v) => return Settings::from_json(&v, &Settings::default()),
+            Ok(v) => {
+                let mut base = Settings::default();
+                if v.get("hit_lighting").is_none()
+                    && let Some(d) = lazer_dir.filter(|d| d.is_dir())
+                {
+                    // Written before the setting existed: lazer's value, read only.
+                    base.hit_lighting = seed_from_lazer(d, None).hit_lighting;
+                }
+                return Settings::from_json(&v, &base);
+            }
             Err(e) => eprintln!("settings: {} is not readable ({e}); starting from the defaults", path.display()),
         }
     }

@@ -76,6 +76,8 @@ pub struct Playfield {
     frame: u64,
     /// Scratch for the hit error bar (kept to avoid allocating every frame).
     pub errors: Vec<HitErrorMark>,
+    /// Opacity of the legacy kiai flash of this frame (`anim::kiai_flash`).
+    kiai: f32,
 }
 
 impl Playfield {
@@ -125,7 +127,7 @@ impl Playfield {
         let index = VisibleIndex::new(&map.objects);
         let slider_id_base = NEXT_SLIDER_ID.fetch_add(map.objects.len() as u64 + 1, Ordering::Relaxed);
         let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
-        Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new() }
+        Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0 }
     }
 
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
@@ -168,6 +170,43 @@ impl Playfield {
         self.map.objects.first().map_or(0.0, |o| o.start_time)
     }
 
+    /// Whether map time `t` is inside a break that has an effect.
+    /// lazer: BreakTracker (`BreakPeriod.HasEffect`: at least 650 ms; the period ends `BREAK_FADE_DURATION` = 140 ms
+    /// before the break does).
+    pub fn in_break(&self, t: f64) -> bool {
+        self.map.breaks.iter().any(|b| b.end_time - b.start_time >= 650.0 && t >= b.start_time && t < b.end_time - 140.0)
+    }
+
+    /// Whether a slider or spinner of a kiai section is being tracked at `t`: the condition of the legacy cursor's
+    /// kiai particles. Looks at the objects of the last `build_scene`.
+    /// lazer: LegacyCursorParticles.Update (`EffectPointAt(now).KiaiMode`, an alive object with `Kiai` that is a
+    /// tracked slider or a tracked spinner).
+    pub fn kiai_tracking(&self, t: f64, ctx: &DrawCtx) -> bool {
+        if !self.map.control_points.effect_point_at(t).kiai {
+            return false;
+        }
+        self.scratch.iter().any(|&i| {
+            let i = i as usize;
+            let o = &self.map.objects[i];
+            if !o.kiai || t < o.start_time || t >= o.end_time {
+                return false;
+            }
+            match &o.kind {
+                HitObjectKind::Slider(_) => match ctx.judge.follow_events(i) {
+                    // DrawableSlider.Tracking follows presses and releases of the follow circle.
+                    Some(events) => events.iter().take_while(|e| e.time() <= t).fold(false, |on, e| match e {
+                        FollowEvent::Press(_) => true,
+                        FollowEvent::Release(_) => false,
+                        _ => on,
+                    }),
+                    None => true,
+                },
+                HitObjectKind::Spinner(_) => ctx.judge.spinner(i).is_none_or(|l| l.tracking > 0.5),
+                HitObjectKind::Circle => false,
+            }
+        })
+    }
+
     /// Hit windows of the map (every object has the same ones), for the hit error bar.
     pub fn hit_windows(&self) -> Option<osu_core::HitWindows> {
         self.map.objects.iter().find_map(|o| o.hit_windows)
@@ -188,6 +227,7 @@ impl Playfield {
     /// Adds the shapes visible at `t` to `scene`.
     pub fn build_scene(&mut self, scene: &mut Scene, t: f64, ctx: &DrawCtx) {
         self.frame += 1;
+        self.kiai = if ctx.legacy.is_some() { anim::kiai_flash(t, &self.map.control_points) } else { 0.0 };
         let mut vis = std::mem::take(&mut self.scratch);
         self.index.at(t, &mut vis);
 
@@ -263,6 +303,13 @@ impl Playfield {
         }
     }
 
+    /// How far the slider body is eaten away: the slider's completion once its head is hit, 0 before (and for ever if
+    /// the head is missed: the body then stays whole until it fades).
+    /// lazer: DrawableSlider.UpdateAfterChildren `SliderBody.UpdateProgress(HeadCircle.IsHit ? completionProgress : 0)`.
+    fn body_completion(&self, i: usize, s: &Slider, t: f64, ctx: &DrawCtx) -> f64 {
+        if matches!(self.head_fate(i, t, ctx), Fate::Hit(_)) { s.completion_at_time(t) } else { 0.0 }
+    }
+
     /// What became of slider part `k` (tick, repeat or tail) at map time `t`.
     fn nested_fate(&self, i: usize, k: usize, planned: f64, t: f64, ctx: &DrawCtx) -> Fate {
         match ctx.judge.nested(i, k, planned) {
@@ -293,6 +340,7 @@ impl Playfield {
                 fade: 1.0,
                 since_hit: look.since_hit,
                 number: Some(it.number),
+                kiai: self.kiai,
             };
             l.circle(scene, &l.hit, &p);
             return;
@@ -333,13 +381,15 @@ impl Playfield {
     fn draw_slider_body(&mut self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
-        let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in)
+        // lazer: DrawableSlider.UpdateHitStateTransforms: `Body.FadeOut(40)` only when the head was hit.
+        let head_hit = matches!(self.head_fate(i, t, ctx), Fate::Hit(_));
+        let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in, head_hit)
             * anim::slider_out_alpha(t, o.end_time)
             * if self.map.mods.hidden { hidden::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in) } else { 1.0 };
         if alpha <= 0.0 {
             return;
         }
-        let completion = s.completion_at_time(t);
+        let completion = self.body_completion(i, s, t, ctx);
         let (a, b) = anim::snake_range(
             t,
             o.start_time,
@@ -424,7 +474,7 @@ impl Playfield {
         let scale = o.scale;
         let stack = o.stack_offset();
         let dim = anim::dim_at(t, o.start_time);
-        let completion = s.completion_at_time(t);
+        let completion = self.body_completion(i, s, t, ctx);
         let (snake_a, snake_b) = anim::snake_range(
             t,
             o.start_time,
@@ -509,7 +559,7 @@ impl Playfield {
         let scale = o.scale;
         let stack = o.stack_offset();
         let dim = anim::dim_at(t, o.start_time);
-        let completion = s.completion_at_time(t);
+        let completion = self.body_completion(i, s, t, ctx);
         let snake = anim::snake_range(t, o.start_time, o.time_preempt, s.span_count(), s.span_at(completion), s.progress_at(completion));
         let upto = s.nested.partition_point(|n| n.start_time <= t);
         let lo = s.nested.partition_point(|n| n.start_time < t - 300.0);
@@ -549,6 +599,7 @@ impl Playfield {
             fade: out,
             since_hit: look.since_hit,
             number: Some(it.number),
+            kiai: self.kiai,
         });
         if let Some(p) = &head {
             l.circle_back(scene, &l.head, p);
@@ -576,7 +627,9 @@ impl Playfield {
                     legacy::follow_state(events, t, o.end_time)
                 }
             };
-            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - o.start_time, s.velocity, it.colour, follow, out);
+            // lazer: the ball and follow circle animations (SkinnableTextureAnimation) play from the slider's
+            // `AnimationStartTime` = `StartTime - TimePreempt` (IAnimationTimeReference), not from its start time.
+            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - (o.start_time - o.time_preempt), s.velocity, it.colour, follow, out);
         }
     }
 
@@ -624,7 +677,7 @@ impl Playfield {
                 fade = 1.0 - anim::progress(t, m, dur) as f32;
             }
         }
-        let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, fade: fade * out, since_hit, number: None };
+        let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, fade: fade * out, since_hit, number: None, kiai: self.kiai };
         l.circle(scene, &l.tail, &p);
     }
 
@@ -750,15 +803,26 @@ impl Playfield {
     }
 
     fn draw_judgement_text(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
-        let Some(r) = ctx.judge.result(i) else { return };
-        if r.time_ms > t || r.skipped {
-            return;
-        }
         let o = &self.map.objects[i];
         if let Some(l) = ctx.legacy {
-            if let Some(set) = l.judgement_set(r.kind) {
-                l.judgement(scene, set, self.judgement_pos(i), o.scale, r.kind == Judgement::Miss, false, t - r.time_ms, i as u32);
+            // The popup shows what the judge counted. osu-rs has no Classic mod, so a slider's judgement is its head's
+            // (lazer's default slider behaviour), shown where the head was hit; stable's end-of-slider popup would show a
+            // result that is not the one scored.
+            let (kind, time, pos) = match ctx.judge.result(i) {
+                Some(r) if r.time_ms <= t && !r.skipped => (r.kind, r.time_ms, self.judgement_pos(i)),
+                _ => return,
+            };
+            // lazer: DrawableOsuJudgement.ApplyHitAnimations: the lighting is behind the judgement and only a hit lights.
+            if kind != Judgement::Miss {
+                l.lighting(scene, pos, o.scale, self.items[i].colour, t - time);
             }
+            if let Some(set) = l.judgement_set(kind) {
+                l.judgement(scene, set, pos, o.scale, kind == Judgement::Miss, false, t - time, i as u32);
+            }
+            return;
+        }
+        let Some(r) = ctx.judge.result(i) else { return };
+        if r.time_ms > t || r.skipped {
             return;
         }
         if let Some(j) = skin::judgement_text(self.judgement_pos(i), o.scale, r.kind, t - r.time_ms) {
@@ -766,6 +830,7 @@ impl Playfield {
             skin::text_centered(scene, ctx.assets, j.pos, 20.0 * j.scale, 5.0 * j.scale, j.color, r.kind.text());
         }
     }
+
 
     /// The small marks of missed ticks, repeats and tails. lazer: OsuArgonSkinTransformer maps `LargeTickMiss`
     /// and `IgnoreMiss` to ArgonJudgementPieceSliderTickMiss; hits of those parts show nothing, and the

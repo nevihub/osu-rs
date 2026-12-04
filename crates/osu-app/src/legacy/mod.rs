@@ -176,6 +176,9 @@ pub struct Legacy {
     pub lighting: Option<Img>,
     pub spinner: Option<SpinnerSet>,
     pub cursor: Option<CursorSet>,
+    /// `star2`, the cursor particle (`LegacyCursorParticles`), at the cursor's 1.6 shrink, and its tint.
+    pub star: Option<Img>,
+    pub star_colour: Color,
     pub hud: hud::HudSet,
     /// Cursor expand state: `(map time of the last change, scale then)`; the scale is eased from there.
     pub cursor_state: std::cell::Cell<(f64, f32, bool)>,

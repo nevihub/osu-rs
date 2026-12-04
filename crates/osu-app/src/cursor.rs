@@ -60,6 +60,230 @@ pub fn auto_cursor(pf: &Playfield, t: f64) -> [f32; 2] {
     lerp(from, to, smooth((t - (no.start_time - glide)) / glide.max(1.0)))
 }
 
+/// One cursor particle. lazer: ParticleSpewer.FallingParticle.
+#[derive(Clone, Copy)]
+struct Star {
+    start: f64,
+    pos: [f32; 2],
+    velocity: [f32; 2],
+    duration: f32,
+    start_angle: f32,
+    end_angle: f32,
+    end_scale: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spew {
+    None,
+    Left,
+    Right,
+    Omni,
+}
+
+/// lazer: ParticleSpewer. A ring of `per_second` particles (a particle lives at most 1 s).
+struct Spewer {
+    per_second: f64,
+    ring: Vec<Option<Star>>,
+    next: usize,
+    active: bool,
+    last_added: Option<f64>,
+}
+
+impl Spewer {
+    fn new(per_second: usize) -> Self {
+        Spewer { per_second: per_second as f64, ring: vec![None; per_second], next: 0, active: false, last_added: None }
+    }
+}
+
+/// The particles a legacy skin's cursor throws: `star2`, 20 per second while a break is on (thrown sideways by the
+/// pressed button) and 60 per second while a slider or spinner of a kiai section is tracked.
+///
+/// lazer: LegacyCursorParticles, LegacyCursorParticleSpewer, osu.Game ParticleSpewer. The distribution is lazer's;
+/// the random numbers are not, and the cursor velocity is sampled per frame, not per mouse event.
+// shortcut: `RNG` replaced by a xorshift with a fixed seed; the cursor velocity takes the frame's move (lazer: per
+// mouse event, over at least 15 ms); upgrade if the particles ever need to match a recording.
+pub struct Stars {
+    break_spewer: Spewer,
+    kiai_spewer: Spewer,
+    cursor: Option<[f32; 2]>,
+    total_diff: [f32; 2],
+    frame_length: f64,
+    velocity: [f32; 2],
+    last_t: f64,
+    rng: u32,
+}
+
+impl Default for Stars {
+    fn default() -> Self {
+        Stars {
+            break_spewer: Spewer::new(20),
+            kiai_spewer: Spewer::new(60),
+            cursor: None,
+            total_diff: [0.0; 2],
+            frame_length: 0.0,
+            velocity: [0.0; 2],
+            last_t: f64::NEG_INFINITY,
+            rng: 0x2545_F491,
+        }
+    }
+}
+
+impl Stars {
+    const MIN_DURATION: f32 = 300.0;
+    const MAX_DURATION: f32 = 1000.0;
+    const GRAVITY: f32 = 240.0;
+
+    /// Forget every particle; keeps the rings' memory so a restart allocates nothing.
+    pub fn clear(&mut self) {
+        for sp in [&mut self.break_spewer, &mut self.kiai_spewer] {
+            sp.ring.iter_mut().for_each(|p| *p = None);
+            sp.next = 0;
+            sp.active = false;
+            sp.last_added = None;
+        }
+        self.cursor = None;
+        self.total_diff = [0.0; 2];
+        self.frame_length = 0.0;
+        self.velocity = [0.0; 2];
+        self.last_t = f64::NEG_INFINITY;
+        self.rng = 0x2545_F491;
+    }
+
+    fn random(&mut self, lo: f32, hi: f32) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        lo + (self.rng >> 8) as f32 / (1u32 << 24) as f32 * (hi - lo)
+    }
+
+    /// One frame: the cursor is at `pos` (window pixels) at map time `t` with these buttons down; `in_break` is
+    /// `Player.IsBreakTime`, `kiai_tracking` that a slider or spinner of a kiai section is tracked now.
+    pub fn update(&mut self, t: f64, pos: [f32; 2], left: bool, right: bool, in_break: bool, kiai_tracking: bool) {
+        if t < self.last_t {
+            self.clear();
+        }
+        let dt = if self.last_t.is_finite() { (t - self.last_t).abs() } else { 0.0 };
+        self.last_t = t;
+        // lazer: handleInput: both buttons spew everywhere, one to its side (the break spewer only).
+        let direction = match (left, right) {
+            (true, true) => Spew::Omni,
+            (true, false) => Spew::Left,
+            (false, true) => Spew::Right,
+            _ => Spew::None,
+        };
+        for (kind, active) in [(0, in_break), (1, kiai_tracking)] {
+            let sp = if kind == 0 { &mut self.break_spewer } else { &mut self.kiai_spewer };
+            if sp.active != active {
+                // ParticleSpewer: a spewer that becomes active may spawn at once; the velocity calculation restarts.
+                sp.active = active;
+                if active {
+                    sp.last_added = None;
+                }
+                self.cursor = None;
+                self.total_diff = [0.0; 2];
+                self.frame_length = 0.0;
+            }
+        }
+        // lazer: LegacyCursorParticleSpewer.OnMouseMove.
+        if let Some(prev) = self.cursor {
+            self.total_diff[0] += pos[0] - prev[0];
+            self.total_diff[1] += pos[1] - prev[1];
+            self.frame_length += dt;
+            if self.frame_length > 15.0 {
+                let len = self.frame_length as f32;
+                self.velocity = [self.total_diff[0] / len, self.total_diff[1] / len];
+                self.total_diff = [0.0; 2];
+                self.frame_length = 0.0;
+            }
+        }
+        self.cursor = Some(pos);
+        for kind in 0..2 {
+            let (active, per_second, last) = {
+                let sp = if kind == 0 { &self.break_spewer } else { &self.kiai_spewer };
+                (sp.active, sp.per_second, sp.last_added)
+            };
+            if !active {
+                continue;
+            }
+            let between = 1000.0 / per_second;
+            let mut times = [0.0f64; 64];
+            let mut count = 0;
+            match last {
+                None => {
+                    times[0] = t;
+                    count = 1;
+                }
+                Some(l) if (t - l).abs() > f64::from(Self::MAX_DURATION) => {
+                    times[0] = t;
+                    count = 1;
+                }
+                Some(mut l) => {
+                    // lazer: `for (i = 0; i < timeElapsed / timeBetweenSpawns; i++)`.
+                    let n = ((t - l) / between).ceil().max(0.0) as usize;
+                    for _ in 0..n.min(64) {
+                        l += between;
+                        times[count] = l;
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let newest = times[count - 1];
+            let dir = if kind == 0 { direction } else { Spew::None };
+            for &st in &times[..count] {
+                let star = self.create(st, pos, dir);
+                let sp = if kind == 0 { &mut self.break_spewer } else { &mut self.kiai_spewer };
+                let i = sp.next;
+                sp.ring[i] = Some(star);
+                sp.next = (i + 1) % sp.ring.len();
+            }
+            let sp = if kind == 0 { &mut self.break_spewer } else { &mut self.kiai_spewer };
+            sp.last_added = Some(newest);
+        }
+    }
+
+    /// lazer: LegacyCursorParticleSpewer.CreateParticle and getVelocity.
+    fn create(&mut self, start: f64, pos: [f32; 2], direction: Spew) -> Star {
+        let duration = self.random(Self::MIN_DURATION, Self::MAX_DURATION);
+        let start_angle = self.random(-2.0, 2.0);
+        let end_angle = self.random(-2.0, 2.0);
+        let end_scale = self.random(0.0, 2.0);
+        let mut v = match direction {
+            Spew::Left => [self.random(-460.0, 0.0), self.random(-40.0, 40.0)],
+            Spew::Right => [self.random(0.0, 460.0), self.random(-40.0, 40.0)],
+            Spew::Omni => [self.random(-460.0, 460.0), self.random(-160.0, 160.0)],
+            Spew::None => [0.0, 0.0],
+        };
+        v[0] += self.velocity[0] * 40.0;
+        v[1] += self.velocity[1] * 40.0;
+        Star { start, pos, velocity: v, duration, start_angle, end_angle, end_scale }
+    }
+
+    /// The particles alive at `t` as `(position, scale, angle in radians, alpha)`.
+    /// lazer: FallingParticle.PositionAtTime / ScaleAtTime / AngleAtTime / AlphaAtTime.
+    pub fn alive(&self, t: f64) -> impl Iterator<Item = ([f32; 2], f32, f32, f32)> + '_ {
+        self.break_spewer.ring.iter().chain(self.kiai_spewer.ring.iter()).flatten().filter_map(move |p| {
+            let since = (t - p.start) as f32;
+            if since < 0.0 {
+                return None;
+            }
+            let progress = (since / p.duration).clamp(0.0, 1.0);
+            let alpha = 1.0 - progress;
+            if alpha <= 0.0 {
+                return None;
+            }
+            let gravity = Self::GRAVITY * p.duration / Self::MAX_DURATION * progress;
+            let k = since / Self::MAX_DURATION;
+            let pos = [p.pos[0] + p.velocity[0] * k, p.pos[1] + (p.velocity[1] + gravity) * k];
+            let scale = 1.0 + (p.end_scale - 1.0) * progress;
+            let angle = p.start_angle + (p.end_angle - p.start_angle) * progress;
+            Some((pos, scale, angle, alpha))
+        })
+    }
+}
+
 /// Most trail parts alive at once. lazer: CursorTrail.max_sprites.
 const MAX_PARTS: usize = 2048;
 
@@ -136,6 +360,8 @@ pub struct Trail {
     /// Disjoint mode: where the cursor is and when a part was last made.
     current: Option<[f32; 2]>,
     last_part_t: f64,
+    /// The legacy skin's cursor particles (`star2`), updated and drawn with the cursor.
+    stars: std::cell::RefCell<Stars>,
 }
 
 impl Default for Trail {
@@ -148,11 +374,17 @@ impl Default for Trail {
             resampler: Resampler::default(),
             current: None,
             last_part_t: f64::NEG_INFINITY,
+            stars: Default::default(),
         }
     }
 }
 
 impl Trail {
+    /// The cursor particles, for the legacy cursor to update and draw.
+    pub fn stars(&self) -> std::cell::RefMut<'_, Stars> {
+        self.stars.borrow_mut()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -174,6 +406,7 @@ impl Trail {
         self.resampler = Resampler::default();
         self.current = None;
         self.last_part_t = f64::NEG_INFINITY;
+        self.stars.borrow_mut().clear();
     }
 
     /// The cursor is at `pos` at map time `t` (a mouse event or a frame). A time that goes backwards (a seek)

@@ -16,8 +16,9 @@ pub fn lifetime(o: &HitObject) -> (f64, f64) {
         HitObjectKind::Slider(_) => (o.end_time + SLIDER_LINGER).max(o.start_time + CIRCLE_LIFETIME),
         HitObjectKind::Spinner(_) => o.end_time + SPINNER_FADE_OUT,
     };
-    // The judgement mark and its rings outlive the object by up to 1000 ms.
-    (appear, gone.max(o.end_time + 1000.0))
+    // The judgement mark and its rings outlive the object by up to 1000 ms, the legacy hit lighting (and a hit that
+    // came late) by up to 1700 ms.
+    (appear, gone.max(o.end_time + 1700.0))
 }
 
 /// Index over the objects of one map, sorted by start time.

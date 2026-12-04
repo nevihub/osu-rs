@@ -306,10 +306,12 @@ pub fn snake_range(
 }
 
 /// Slider body alpha. lazer: DrawableSlider.UpdateInitialTransforms (`Body.FadeInFromZero(TimeFadeIn)`),
-/// UpdateHitStateTransforms (`Body.FadeOut(40)` when the head was hit and snaking out is on).
-pub fn slider_body_alpha(t: f64, start: f64, end: f64, preempt: f64, fade_in: f64) -> f32 {
+/// UpdateHitStateTransforms (`Body.FadeOut(40)` when the head was hit and snaking out is on; with a missed head the
+/// body only takes part in the slider's own `FadeOut(240)`).
+pub fn slider_body_alpha(t: f64, start: f64, end: f64, preempt: f64, fade_in: f64, head_hit: bool) -> f32 {
     let appear = start - preempt;
-    (progress(t, appear, fade_in) * (1.0 - progress(t, end, 40.0))) as f32
+    let out = if head_hit { 1.0 - progress(t, end, 40.0) } else { 1.0 };
+    (progress(t, appear, fade_in) * out) as f32
 }
 
 /// Alpha of the whole slider after its end. lazer: DrawableSlider.UpdateHitStateTransforms `FadeOut(240)`.
@@ -434,9 +436,56 @@ pub fn spinner_alpha(t: f64, start: f64, end: f64, preempt: f64) -> f32 {
     (1.0 - progress(t, end, SPINNER_FADE_OUT)) as f32
 }
 
+/// Opacity of the legacy kiai flash on every circle piece at map time `t`: lazer flashes the circle sprite's additive
+/// copy on each beat of a kiai section.
+///
+/// lazer: LegacyKiaiFlashingDrawable.OnNewBeat (`FadeTo(0.3).Then().FadeOut(max(80, beatLength - 80), OutSine)`, only
+/// when the effect point is kiai) fired by BeatSyncedContainer.Update (beat length doubled until at least 50 ms, the
+/// transform starts at the last beat). The container fires one frame after the beat, so the kiai state is read 1 ms
+/// after the beat time. STRONG: from the source; no screenshot.
+// shortcut: the effect point is read at the beat, not at the frame that fires the event (differs by under one frame).
+pub fn kiai_flash(t: f64, cp: &osu_core::ControlPoints) -> f32 {
+    const OPACITY: f64 = 0.3;
+    let tp = cp.timing_point_at(t);
+    let mut beat = tp.beat_length;
+    if beat.is_nan() || beat <= 0.0 {
+        return 0.0;
+    }
+    while beat < 50.0 {
+        beat *= 2.0;
+    }
+    let since = (t - tp.time).rem_euclid(beat);
+    if !cp.effect_point_at(t - since + 1.0).kiai {
+        return 0.0;
+    }
+    let dur = (beat - 80.0).max(80.0);
+    if since >= dur {
+        return 0.0;
+    }
+    (OPACITY * (1.0 - (since / dur * std::f64::consts::FRAC_PI_2).sin())) as f32
+}
+
+/// The additive tint of the kiai flash for a combo colour (RGB 0..1).
+/// lazer: LegacyMainCirclePiece.LoadComplete `kiaiTintColour`: every channel gets `max(25, 300 - R - G - B)` added
+/// (in 0..255 units, channels truncated to bytes), capped at 255.
+pub fn kiai_tint(c: [f32; 3]) -> [f32; 3] {
+    let b = |v: f32| (v * 255.0) as i32;
+    let add = (300 - b(c[0]) - b(c[1]) - b(c[2])).max(25);
+    let f = |v: f32| ((b(v) + add).min(255)) as f32 / 255.0;
+    [f(c[0]), f(c[1]), f(c[2])]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kiai_tint_adds_to_dark_colours() {
+        // R+G+B = 300 -> add 25; black -> add 300 capped at 255.
+        let t = kiai_tint([100.0 / 255.0, 100.0 / 255.0, 100.0 / 255.0]);
+        assert!((t[0] - 125.0 / 255.0).abs() < 1e-6);
+        assert_eq!(kiai_tint([0.0, 0.0, 0.0]), [1.0, 1.0, 1.0]);
+    }
 
     // Object at start 1000 ms, preempt 600, fade-in 400 (AR 9): appears at 400.
     fn look(t: f64) -> Option<CircleLook> {

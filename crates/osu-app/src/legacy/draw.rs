@@ -7,6 +7,9 @@ use super::{CircleSet, Img, JudgeSet, Legacy};
 use crate::anim::{out_quad, progress, Approach, FollowEvent};
 use osu_render::{Blend, Color, Scene, SliderId};
 
+/// How long the hit lighting lasts: 200 ms in, 200 ms hold, 1000 ms out.
+pub const LIGHTING_LIFE: f64 = 1400.0;
+
 /// lazer: LegacyMainCirclePiece `legacy_fade_duration`.
 const HIT_FADE: f64 = 240.0;
 
@@ -27,6 +30,8 @@ pub struct PieceArgs {
     pub since_hit: Option<f64>,
     /// The combo number, `None` for pieces without one.
     pub number: Option<u32>,
+    /// Opacity of the additive kiai flash on the circle picture (`anim::kiai_flash`; 0 outside kiai).
+    pub kiai: f32,
 }
 
 /// Decimal digits of `n` in `buf`.
@@ -55,6 +60,14 @@ impl Legacy {
         let (alpha, k) = hit_look(p);
         let col = [p.accent[0] * p.dim, p.accent[1] * p.dim, p.accent[2] * p.dim, alpha * p.fade];
         set.circle.draw_k(scene, p.center, p.scale * k, 0.0, col, Blend::Alpha);
+        if p.kiai > 0.0 {
+            // lazer: LegacyKiaiFlashingDrawable: a second copy of the circle, additive, tinted by `kiaiTintColour`,
+            // inside the same container (`CircleSprite.Colour` = the combo colour), so its colour is combo colour times
+            // tint, and it shares the piece's hit transform and the object's dim.
+            let t = crate::anim::kiai_tint([p.accent[0], p.accent[1], p.accent[2]]);
+            let c = [p.accent[0] * t[0] * p.dim, p.accent[1] * t[1] * p.dim, p.accent[2] * t[2] * p.dim, alpha * p.fade * p.kiai];
+            set.circle.draw_k(scene, p.center, p.scale * k, 0.0, c, Blend::Additive);
+        }
     }
 
     /// The overlay layer of the piece: the overlay and the number, in the order `HitCircleOverlayAboveNumber`
@@ -231,6 +244,25 @@ impl Legacy {
         let temp = if e < 40.0 { 0.5 * out_quad(progress(e + 16.0, 0.0, 56.0)) } else { 0.5 * (1.0 - progress(e, 40.0, 300.0)) };
         let look = old_look(e, multi, false, false, seed, self.version, 1.05, true);
         img.draw_k(scene, pos, scale * look.k as f32, 0.0, [1.0, 1.0, 1.0, (alpha * temp) as f32], Blend::Additive);
+    }
+
+    /// lazer: DrawableOsuJudgement.ApplyHitAnimations with SkinnableLighting (`lighting.png`): additive, tinted by the
+    /// combo colour, `ScaleTo(0.8).ScaleTo(1.2, 600, Out)`, `FadeIn(200).Then().Delay(200).FadeOut(1000)`, at the
+    /// object's scale behind the judgement picture. `e` is the time since the result.
+    pub fn lighting(&self, scene: &mut Scene, pos: [f32; 2], scale: f32, accent: Color, e: f64) {
+        let Some(img) = self.lighting.as_ref().filter(|_| self.hit_lighting) else { return };
+        if !(0.0..LIGHTING_LIFE).contains(&e) {
+            return;
+        }
+        let alpha = if e < 200.0 {
+            e / 200.0
+        } else if e < 400.0 {
+            1.0
+        } else {
+            1.0 - (e - 400.0) / 1000.0
+        };
+        let k = 0.8 + 0.4 * out_quad(progress(e, 0.0, 600.0)) as f32;
+        img.draw_k(scene, pos, scale * k, 0.0, [accent[0], accent[1], accent[2], alpha as f32], Blend::Additive);
     }
 
     /// Whether any of the miss pictures is a deliberate nothing (an empty set draws nothing).
@@ -592,6 +624,16 @@ impl Legacy {
         c.cursor.draw_k(scene, origin(&c.cursor, k), k, angle, [1.0; 4], Blend::Alpha);
         if let Some(m) = &c.middle {
             m.draw_k(scene, origin(m, size), size, 0.0, [1.0; 4], Blend::Alpha);
+        }
+    }
+
+    /// lazer: LegacyCursorParticles: each `star2` particle, additive, tinted by `StarBreakAdditive`.
+    /// `stars` are `(position in window pixels, scale, angle, alpha)`.
+    pub fn cursor_stars(&self, scene: &mut Scene, stars: impl Iterator<Item = ([f32; 2], f32, f32, f32)>) {
+        let Some(img) = &self.star else { return };
+        let c = self.star_colour;
+        for (pos, scale, angle, alpha) in stars {
+            img.draw_k(scene, pos, scale, angle, [c[0], c[1], c[2], alpha], Blend::Additive);
         }
     }
 

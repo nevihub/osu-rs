@@ -316,12 +316,11 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
     let great = judge_set(up, stack, JudgementKind::Great, "hit300")?;
     let tick_miss = judge_set(up, stack, JudgementKind::LargeTickMiss, "slidertickmiss")?;
     let end_miss = judge_set(up, stack, JudgementKind::SliderEndMiss, "sliderendmiss")?;
-    let hit_lighting = index.setting_bool("HitLighting").unwrap_or(true);
-    let lighting = if hit_lighting {
-        let t = up.need("lighting", stack.texture("lighting").map_err(err)?)?;
-        Some(up.img(&t.value)?)
-    } else {
-        None
+    // Options > Graphics > Detail settings > Hit lighting (seeded from lazer's `HitLighting`).
+    let hit_lighting = crate::settings::current().hit_lighting;
+    let lighting = match stack.texture("lighting").map_err(err)? {
+        Some(t) => Some(up.img(&t.value)?),
+        None => None,
     };
 
     let spinner = match stack.spinner().map_err(err)? {
@@ -387,6 +386,18 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
         c
     });
 
+    // lazer: LegacyCursorParticles: `star2` (also at 1.6 x) tinted by `StarBreakAdditive`.
+    let star = match stack.texture("star2").map_err(err)? {
+        Some(t) => {
+            let mut i = up.img(&t.value)?;
+            let k = osu_skin::STABLE_MAGIC_SCALE_FACTOR;
+            i.size = [i.size[0] / k, i.size[1] / k];
+            Some(i)
+        }
+        None => None,
+    };
+    let star_colour = colour(stack.star_break_additive());
+
     let hud = load_hud(up, stack)?;
 
     let palette: Vec<Color> = stack.combo_colours().iter().map(|c| colour(*c)).collect();
@@ -424,6 +435,8 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
         lighting,
         spinner,
         cursor,
+        star,
+        star_colour,
         hud,
         cursor_state: std::cell::Cell::new((f64::NEG_INFINITY, 1.0, false)),
         spinner_clear: std::cell::Cell::new((usize::MAX, 0.0)),
