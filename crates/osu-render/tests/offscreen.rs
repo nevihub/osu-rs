@@ -1,6 +1,6 @@
 //! Renders small scenes offscreen and checks pixels. Needs a GPU adapter; without one the test fails.
 
-use osu_render::{rgb8, Approach, RenderConfig, Renderer, Scene, SliderId};
+use osu_render::{rgb8, Blend, RenderConfig, Renderer, Scene, SliderId};
 
 fn renderer(w: u32, h: u32) -> Renderer {
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
@@ -16,37 +16,34 @@ fn close(a: [u8; 4], b: [u8; 4], tol: i32) -> bool {
     (0..3).all(|i| (a[i] as i32 - b[i] as i32).abs() <= tol)
 }
 
+const WHITE: [f32; 4] = [1.0; 4];
+
 #[test]
-fn hit_circle_inside_border_outside() {
+fn disc_inside_border_outside() {
     let mut r = renderer(640, 480);
     let mut s = Scene::new();
     let color = rgb8(255, 0, 0);
-    s.hit_circle([256.0, 192.0], 40.0, color, 1.0, 0, None);
+    s.disc([256.0, 192.0], 40.0, color, color, Blend::Alpha);
+    s.ring([256.0, 192.0], 40.0, 3.0, WHITE, WHITE, 0.0, Blend::Alpha);
     r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
     let c = r.playfield_to_screen([256.0, 192.0]);
     let radius_px = 40.0 * r.layout().scale;
-    // Inside: mostly the fill colour (red), not white, not background.
     let inside = px(&img, [c[0] + radius_px * 0.4, c[1]]);
     assert!(inside[0] > 180 && inside[1] < 60 && inside[2] < 60, "inside should be red, got {inside:?}");
-    // Border: white ring just inside the edge.
     let border = px(&img, [c[0] + radius_px - 2.0, c[1]]);
     assert!(border[0] > 220 && border[1] > 220 && border[2] > 220, "border should be white, got {border:?}");
-    // Outside: background.
     let outside = px(&img, [c[0] + radius_px + 4.0, c[1]]);
     assert!(close(outside, [0, 0, 0, 255], 2), "outside should be background, got {outside:?}");
-    // Round: same colour at the same distance in a diagonal direction.
     let d = radius_px * 0.4 * std::f32::consts::FRAC_1_SQRT_2;
     let diag = px(&img, [c[0] + d, c[1] + d]);
     assert!(close(diag, inside, 12), "diagonal {diag:?} vs axis {inside:?}");
-    // Edge is anti-aliased: some pixel along the edge is neither border-white nor background.
     let mut mid = false;
     for k in 0..32 {
         let ang = k as f32 * 0.19;
         for i in 0..6 {
             let rr = radius_px - 3.0 + i as f32;
             let p = px(&img, [c[0] + rr * ang.cos(), c[1] + rr * ang.sin()]);
-            // Outer edge: a pixel between white border and the black background.
             mid |= rr > radius_px - 1.5 && p[0] > 20 && p[0] < 235 && p[1] > 20 && p[1] < 235;
         }
     }
@@ -54,18 +51,138 @@ fn hit_circle_inside_border_outside() {
 }
 
 #[test]
-fn approach_circle_is_a_ring() {
+fn disc_gradient_runs_top_to_bottom() {
     let mut r = renderer(640, 480);
     let mut s = Scene::new();
-    s.hit_circle([256.0, 192.0], 30.0, rgb8(0, 255, 0), 1.0, 3, Some(Approach { scale: 2.0, alpha: 1.0 }));
+    s.disc([256.0, 192.0], 50.0, [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], Blend::Alpha);
     r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
     let c = r.playfield_to_screen([256.0, 192.0]);
-    let rad = 30.0 * r.layout().scale;
-    let on_ring = px(&img, [c[0] + rad * 2.0 - 1.5, c[1]]);
-    assert!(on_ring[1] > 150, "approach ring should be lit, got {on_ring:?}");
-    let off_ring = px(&img, [c[0] + rad * 1.5, c[1]]);
-    assert!(close(off_ring, [0, 0, 0, 255], 2), "between circle and ring must be background, got {off_ring:?}");
+    let rad = 50.0 * r.layout().scale;
+    let top = px(&img, [c[0], c[1] - rad * 0.8]);
+    let bottom = px(&img, [c[0], c[1] + rad * 0.8]);
+    assert!(top[0] > top[2] + 80, "top should be red-ish, got {top:?}");
+    assert!(bottom[2] > bottom[0] + 80, "bottom should be blue-ish, got {bottom:?}");
+}
+
+#[test]
+fn ring_is_hollow() {
+    let mut r = renderer(640, 480);
+    let mut s = Scene::new();
+    s.ring([256.0, 192.0], 60.0, 5.0, [0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], 0.0, Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let c = r.playfield_to_screen([256.0, 192.0]);
+    let rad = 60.0 * r.layout().scale;
+    let on_ring = px(&img, [c[0] + rad - 2.0, c[1]]);
+    assert!(on_ring[1] > 150, "ring should be lit, got {on_ring:?}");
+    let inside = px(&img, [c[0] + rad * 0.5, c[1]]);
+    assert!(close(inside, [0, 0, 0, 255], 2), "inside of a hollow ring is background, got {inside:?}");
+    let outside = px(&img, [c[0] + rad + 4.0, c[1]]);
+    assert!(close(outside, [0, 0, 0, 255], 2), "outside is background, got {outside:?}");
+}
+
+#[test]
+fn additive_adds_and_alpha_replaces() {
+    let mut r = renderer(320, 240);
+    let mut s = Scene::new();
+    s.disc([256.0, 192.0], 60.0, [0.5, 0.0, 0.0, 1.0], [0.5, 0.0, 0.0, 1.0], Blend::Alpha);
+    s.disc([256.0, 192.0], 40.0, [0.0, 0.5, 0.0, 1.0], [0.0, 0.5, 0.0, 1.0], Blend::Additive);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let c = r.playfield_to_screen([256.0, 192.0]);
+    let p = px(&img, c);
+    assert!(close(p, [128, 128, 0, 255], 3), "additive green over red should be yellow-ish, got {p:?}");
+    // Half-alpha additive adds half the colour.
+    s.clear();
+    s.disc([256.0, 192.0], 60.0, [0.2, 0.2, 0.2, 1.0], [0.2, 0.2, 0.2, 1.0], Blend::Alpha);
+    s.disc([256.0, 192.0], 40.0, [1.0, 1.0, 1.0, 0.5], [1.0, 1.0, 1.0, 0.5], Blend::Additive);
+    r.render(&s).unwrap();
+    let p = px(&r.read_pixels().unwrap(), c);
+    assert!(close(p, [179, 179, 179, 255], 3), "0.2 + 0.5 = 0.7, got {p:?}");
+}
+
+#[test]
+fn glow_fades_with_distance() {
+    let mut r = renderer(640, 480);
+    let mut s = Scene::new();
+    s.glow([256.0, 192.0], 10.0, 40.0, WHITE, Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let c = r.playfield_to_screen([256.0, 192.0]);
+    let k = r.layout().scale;
+    let inside = px(&img, [c[0] + 5.0 * k, c[1]])[0];
+    let near = px(&img, [c[0] + 20.0 * k, c[1]])[0];
+    let far = px(&img, [c[0] + 45.0 * k, c[1]])[0];
+    let gone = px(&img, [c[0] + 60.0 * k, c[1]])[0];
+    assert!(inside > 240 && inside > near && near > far && far > 0 && gone < 4, "{inside} {near} {far} {gone}");
+}
+
+#[test]
+fn arc_covers_its_span_only() {
+    let mut r = renderer(640, 480);
+    let mut s = Scene::new();
+    // Centred on straight down (+y), 40 degrees each side.
+    let half = 40f32.to_radians();
+    s.arc([256.0, 192.0], 80.0, 8.0, std::f32::consts::FRAC_PI_2, half, WHITE, 0.0, Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let c = r.playfield_to_screen([256.0, 192.0]);
+    let rad = 76.0 * r.layout().scale;
+    let at = |deg: f32| {
+        let a = deg.to_radians();
+        px(&img, [c[0] + rad * a.cos(), c[1] + rad * a.sin()])[0]
+    };
+    assert!(at(90.0) > 240 && at(60.0) > 240 && at(125.0) > 240, "inside span");
+    assert!(at(0.0) < 5 && at(180.0) < 5 && at(270.0) < 5, "outside span");
+    // Round cap reaches a little past the end of the span.
+    let end = 130f32.to_radians();
+    let r_out = (80.0 - 4.0) * r.layout().scale;
+    let beyond = px(&img, [c[0] + r_out * (end + 0.02).cos(), c[1] + r_out * (end + 0.02).sin()])[0];
+    assert!(beyond > 150, "round cap, got {beyond}");
+}
+
+#[test]
+fn pill_border_fill_and_rotation() {
+    let mut r = renderer(640, 480);
+    let mut s = Scene::new();
+    // Hollow pill: border only.
+    s.pill([128.0, 100.0], [100.0, 30.0], 0.0, 15.0, [0.0; 4], 4.0, WHITE, 0.0, 0.0, Blend::Alpha);
+    // Filled pill rotated by 90 degrees: tall instead of wide.
+    s.pill([384.0, 192.0], [100.0, 30.0], std::f32::consts::FRAC_PI_2, 15.0, [1.0, 0.0, 0.0, 1.0], 0.0, WHITE, 0.0, 0.0, Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let k = r.layout().scale;
+    let c = r.playfield_to_screen([128.0, 100.0]);
+    assert!(px(&img, [c[0], c[1] - 13.0 * k])[0] > 200, "top border lit");
+    assert!(close(px(&img, c), [0, 0, 0, 255], 2), "hollow inside is background");
+    let t = r.playfield_to_screen([384.0, 192.0]);
+    assert!(px(&img, [t[0], t[1] + 40.0 * k])[0] > 200, "rotated pill is tall");
+    assert!(close(px(&img, [t[0] + 40.0 * k, t[1]]), [0, 0, 0, 255], 2), "rotated pill is narrow");
+}
+
+#[test]
+fn sprite_upload_and_tint() {
+    let mut r = renderer(320, 240);
+    // 4x4 picture: left half opaque, right half transparent. Colour is dropped (tint mask).
+    let mut rgba = Vec::new();
+    for _ in 0..4 {
+        for x in 0..4 {
+            rgba.extend_from_slice(&[10, 20, 30, if x < 2 { 255 } else { 0 }]);
+        }
+    }
+    let id = r.add_sprite(&rgba, 4, 4, false).expect("sprite fits");
+    assert_eq!(r.sprite_size(id), Some([4, 4]));
+    let mut s = Scene::new();
+    s.sprite(id, [0.0, 0.0, 4.0, 4.0], [256.0, 192.0], [80.0, 80.0], 0.0, [0.0, 1.0, 0.0, 1.0], Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let c = r.playfield_to_screen([256.0, 192.0]);
+    let k = r.layout().scale;
+    let left = px(&img, [c[0] - 20.0 * k, c[1]]);
+    let right = px(&img, [c[0] + 20.0 * k, c[1]]);
+    assert!(close(left, [0, 255, 0, 255], 4), "opaque half takes the tint, got {left:?}");
+    assert!(close(right, [0, 0, 0, 255], 2), "transparent half shows background, got {right:?}");
 }
 
 #[test]
@@ -75,7 +192,7 @@ fn slider_overlap_is_even_and_snaking_clips() {
     // A path that doubles back over itself: right, then back left on the same line, then down.
     let path = [[100.0, 190.0], [400.0, 190.0], [150.0, 190.0], [150.0, 300.0]];
     let mut s = Scene::new();
-    s.slider_body(SliderId(1), &path, 30.0, rgb8(255, 100, 0), 0.5, 0.0, 1.0);
+    s.slider_body(SliderId(1), &path, 30.0, rgb8(255, 100, 0), rgb8(130, 50, 0), 0.2, 0.5, 0.0, 1.0);
     r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
     // On the doubled-back stretch (drawn twice) vs on the single stretch: same colour at the centre line.
@@ -90,7 +207,7 @@ fn slider_overlap_is_even_and_snaking_clips() {
 
     // Snaking: only the first half visible.
     s.clear();
-    s.slider_body_cached(SliderId(1), 30.0, rgb8(255, 100, 0), 1.0, 0.0, 0.2);
+    s.slider_body_cached(SliderId(1), 30.0, rgb8(255, 100, 0), rgb8(130, 50, 0), 0.2, 1.0, 0.0, 0.2);
     r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
     let visible = px(&img, l.to_screen([150.0, 190.0]));
@@ -99,11 +216,43 @@ fn slider_overlap_is_even_and_snaking_clips() {
     assert!(close(hidden, [0, 0, 0, 255], 2), "end of slider hidden, got {hidden:?}");
 }
 
+/// Regression: wedge joins used to leave T-junction cracks, single unshaded pixels inside the body.
+#[test]
+fn slider_body_has_no_stray_pixels() {
+    let mut r = renderer(1280, 960);
+    let loop_path: Vec<[f32; 2]> = (0..=200)
+        .map(|i| {
+            let t = i as f32 / 200.0 * std::f32::consts::TAU * 1.15;
+            [150.0 + 90.0 * t.sin(), 240.0 + 60.0 * (2.0 * t).sin() * 0.7 + 12.0 * t.cos()]
+        })
+        .collect();
+    for (k, radius) in [27.0f32, 33.0, 12.0].into_iter().enumerate() {
+        let mut s = Scene::new();
+        s.slider_body(SliderId(50 + k as u64), &loop_path, radius, rgb8(255, 100, 0), rgb8(60, 60, 200), 0.2, 1.0, 0.0, 1.0);
+        r.render(&s).unwrap();
+        let img = r.read_pixels().unwrap();
+        let mut holes = 0;
+        for y in 2..img.height() - 2 {
+            for x in 2..img.width() - 2 {
+                let p = img.get_pixel(x, y).0;
+                if p[..3] != [0, 0, 0] {
+                    continue;
+                }
+                let around = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(dx, dy)| img.get_pixel((x as i32 + dx) as u32, (y as i32 + dy) as u32).0);
+                if around.iter().all(|n| n[2] > 100) {
+                    holes += 1;
+                }
+            }
+        }
+        assert_eq!(holes, 0, "radius {radius}: background pixels surrounded by slider body");
+    }
+}
+
 #[test]
 fn cached_unknown_slider_is_an_error() {
     let mut r = renderer(64, 64);
     let mut s = Scene::new();
-    s.slider_body_cached(SliderId(99), 30.0, rgb8(1, 2, 3), 1.0, 0.0, 1.0);
+    s.slider_body_cached(SliderId(99), 30.0, rgb8(1, 2, 3), rgb8(1, 2, 3), 0.2, 1.0, 0.0, 1.0);
     assert!(matches!(r.render(&s), Err(osu_render::RenderError::UnknownSlider(99))));
 }
 
@@ -111,6 +260,7 @@ fn cached_unknown_slider_is_an_error() {
 fn text_and_rect_draw_where_asked() {
     let mut r = renderer(320, 200);
     let mut s = Scene::new();
+    s.set_window_space(true);
     s.rect([10.0, 10.0], [50.0, 20.0], [0.0, 1.0, 0.0, 1.0]);
     s.text([100.0, 50.0], 48.0, [1.0, 1.0, 1.0, 1.0], osu_render::Align::Left, "88");
     r.render(&s).unwrap();

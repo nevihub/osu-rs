@@ -1,7 +1,7 @@
 use crate::builder::{Batch, FrameBuilder, ShapeInst};
 use crate::config::{FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::layout::Layout;
-use crate::scene::Scene;
+use crate::scene::{Scene, SpriteId};
 use crate::slider::{SliderInst, SliderVertex};
 use crate::text::TextAtlas;
 use bytemuck::{Pod, Zeroable};
@@ -273,16 +273,22 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("slider.wgsl").into()),
         });
 
-        let shape_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x2];
+        let shape_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
         let shape_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ShapeInst>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &shape_attrs,
         };
-        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        // Sliders output straight alpha; the shape shader outputs premultiplied alpha (which also lets one
+        // pipeline draw additive shapes, with output alpha 0).
         let color_target = [Some(wgpu::ColorTargetState {
             format,
-            blend,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let shape_target = [Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })];
         // The colour pass of a slider also uses the stencil buffer as a "shaded once" mark: it only passes
@@ -325,14 +331,14 @@ impl Renderer {
                 module: &shapes_mod,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &color_target,
+                targets: &shape_target,
             }),
             multiview_mask: None,
             cache: None,
         });
 
         let vert_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32];
-        let inst_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2, 8 => Float32x4];
+        let inst_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2, 8 => Float32x4, 9 => Float32x4];
         let slider_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SliderVertex>() as u64,
@@ -445,6 +451,18 @@ impl Renderer {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
+    }
+
+    /// Upload a picture (RGBA8) for `Scene::sprite`. With `keep_color` false only its alpha is used, as a
+    /// tint mask. Returns `None` if it does not fit in the sprite area of the atlas (about 2048 x 1024).
+    pub fn add_sprite(&mut self, rgba: &[u8], width: u32, height: u32, keep_color: bool) -> Option<SpriteId> {
+        let index = self.builder.atlas.add_sprite(&self.queue, rgba, width, height, keep_color)?;
+        Some(SpriteId { index })
+    }
+
+    /// Size in pixels of an uploaded picture.
+    pub fn sprite_size(&self, sprite: SpriteId) -> Option<[u32; 2]> {
+        self.builder.atlas.sprite_size(sprite.index)
     }
 
     pub fn playfield_to_screen(&self, p: [f32; 2]) -> [f32; 2] {

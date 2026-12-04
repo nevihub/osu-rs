@@ -1,6 +1,12 @@
 // Instanced shape shader: one quad per instance, the shape is drawn by maths in the fragment stage.
-// Kinds: 0 disc with border, 1 ring, 2 chevron arrow, 3 spinner, 4 solid rect, 5 textured (glyphs, skin
-// sprites later), 6 soft glow.
+//
+// All geometry (params, aux, local) is in "space units": osu pixels for playfield shapes, window pixels for
+// HUD shapes. `rot.z` is the number of screen pixels per space unit, so one pixel is 1 / unit units.
+// Kinds: 0 gradient disc, 1 gradient ring, 2 chevron, 4 solid rect, 5 textured sprite or glyph, 6 soft
+// glow, 7 ring arc with round caps, 8 rounded box with border and glow.
+//
+// Output is premultiplied alpha (blend state One, OneMinusSrcAlpha). Additive shapes output alpha 0, so
+// the framebuffer gets dst + colour * alpha, osu-framework's additive blending.
 
 struct Globals {
     vp_off: vec4<f32>, // viewport.xy, playfield offset.xy
@@ -17,7 +23,8 @@ struct VIn {
     @location(2) color: vec4<f32>,
     @location(3) color2: vec4<f32>,
     @location(4) params: vec4<f32>,
-    @location(5) rot: vec2<f32>,
+    @location(5) aux: vec4<f32>,
+    @location(6) rot: vec4<f32>,
 };
 
 struct VOut {
@@ -27,13 +34,16 @@ struct VOut {
     @location(2) @interpolate(flat) color: vec4<f32>,
     @location(3) @interpolate(flat) color2: vec4<f32>,
     @location(4) @interpolate(flat) params: vec4<f32>,
+    @location(5) @interpolate(flat) aux: vec4<f32>,
+    @location(6) @interpolate(flat) unit: f32,
 };
 
 @vertex
 fn vs_main(i: VIn) -> VOut {
     let corner = vec2<f32>(f32(i.vi & 1u) * 2.0 - 1.0, f32(i.vi >> 1u) * 2.0 - 1.0);
     let local = corner * i.half_size;
-    let s = i.pos + vec2<f32>(i.rot.x * local.x - i.rot.y * local.y, i.rot.y * local.x + i.rot.x * local.y);
+    let off = local * i.rot.z;
+    let s = i.pos + vec2<f32>(i.rot.x * off.x - i.rot.y * off.y, i.rot.y * off.x + i.rot.x * off.y);
     var o: VOut;
     o.clip = vec4<f32>(s.x / g.vp_off.x * 2.0 - 1.0, 1.0 - s.y / g.vp_off.y * 2.0, 0.0, 1.0);
     o.local = local;
@@ -42,6 +52,8 @@ fn vs_main(i: VIn) -> VOut {
     o.color = i.color;
     o.color2 = i.color2;
     o.params = i.params;
+    o.aux = i.aux;
+    o.unit = i.rot.z;
     return o;
 }
 
@@ -52,64 +64,110 @@ fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
+// Straight-alpha "a over b".
+fn over(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    let oa = a.a + b.a * (1.0 - a.a);
+    if (oa <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>((a.rgb * a.a + b.rgb * b.a * (1.0 - a.a)) / oa, oa);
+}
+
+fn finish(c: vec4<f32>, additive: bool) -> vec4<f32> {
+    return vec4<f32>(c.rgb * c.a, select(c.a, 0.0, additive));
+}
+
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // Sampled unconditionally: sampling inside non-uniform branches is invalid.
     let tex = textureSampleLevel(atlas, atlas_sampler, i.uv, 0.0);
     let kind = u32(i.params.x + 0.5);
+    let additive = i.aux.w > 0.5;
+    let px = 1.0 / i.unit;
     let r = length(i.local);
+    // Coverage of a signed distance (negative inside).
+    // 1 px wide linear edge, centred on the shape's edge.
 
     if (kind == 0u) {
         let rad = i.params.y;
-        let border = i.params.z;
-        let grad = i.params.w;
-        let outer = clamp(rad - r + 0.5, 0.0, 1.0);
-        let inner = clamp(rad - border - r + 0.5, 0.0, 1.0);
-        let fill = clamp(i.color.rgb * (1.0 + grad * (0.5 - r / rad)), vec3<f32>(0.0), vec3<f32>(1.0));
-        let rgb = mix(i.color2.rgb, fill, inner);
-        let a = mix(i.color2.a, i.color.a, inner) * outer;
-        return vec4<f32>(rgb, a);
+        let cov = clamp(0.5 - (r - rad) / px, 0.0, 1.0);
+        let t = clamp(0.5 + i.local.y / (2.0 * rad), 0.0, 1.0);
+        let c = mix(i.color, i.color2, t);
+        return finish(vec4<f32>(c.rgb, c.a * cov), additive);
     }
     if (kind == 1u) {
         let rad = i.params.y;
         let thick = i.params.z;
-        let outer = clamp(rad - r + 0.5, 0.0, 1.0);
-        let ring = outer * clamp(r - (rad - thick) + 0.5, 0.0, 1.0);
-        let fill = outer * i.params.w;
-        return vec4<f32>(i.color.rgb, max(ring, fill) * i.color.a);
+        let fill = i.params.w;
+        let outer = clamp(0.5 - (r - rad) / px, 0.0, 1.0);
+        let inside_inner = clamp(0.5 - (r - (rad - thick)) / px, 0.0, 1.0);
+        let cov = outer * max(1.0 - inside_inner, fill * inside_inner);
+        let t = clamp(0.5 + i.local.y / (2.0 * rad), 0.0, 1.0);
+        let c = mix(i.color, i.color2, t);
+        return finish(vec4<f32>(c.rgb, c.a * cov), additive);
     }
     if (kind == 2u) {
         let s = i.params.y;
-        let a = vec2<f32>(-0.35, -0.55) * s;
-        let b = vec2<f32>(0.35, 0.0) * s;
-        let c = vec2<f32>(-0.35, 0.55) * s;
-        let sd = min(seg_dist(i.local, a, b), seg_dist(i.local, c, b)) - 0.13 * s;
-        return vec4<f32>(i.color.rgb, clamp(0.5 - sd, 0.0, 1.0) * i.color.a);
-    }
-    if (kind == 3u) {
-        let rad = i.params.y;
-        let prog = i.params.z;
-        let outer = clamp(rad - r + 0.5, 0.0, 1.0);
-        let ring = outer * clamp(r - (rad - 4.0) + 0.5, 0.0, 1.0);
-        let fill = clamp(rad * prog - r + 0.5, 0.0, 1.0) * 0.45;
-        let ang = atan2(i.local.y, i.local.x);
-        let k = ang / 0.7853982;
-        let f = abs(fract(k + 0.5) - 0.5) * 0.7853982 * r;
-        let band = clamp(r - 0.78 * rad + 0.5, 0.0, 1.0) * clamp(0.93 * rad - r + 0.5, 0.0, 1.0);
-        let tick = clamp(2.5 - f, 0.0, 1.0) * band;
-        let marker = clamp(4.5 - abs(i.local.y), 0.0, 1.0) * step(0.0, i.local.x)
-            * clamp(r - 0.55 * rad + 0.5, 0.0, 1.0) * clamp(0.93 * rad - r + 0.5, 0.0, 1.0);
-        let line = max(ring, max(tick, marker));
-        let rgb = mix(i.color.rgb, vec3<f32>(1.0), line);
-        return vec4<f32>(rgb, max(fill, line) * i.color.a);
+        let a = vec2<f32>(-0.5, -1.0) * s;
+        let b = vec2<f32>(0.5, 0.0) * s;
+        let c = vec2<f32>(-0.5, 1.0) * s;
+        let sd = min(seg_dist(i.local, a, b), seg_dist(i.local, c, b)) - i.params.z * 0.5;
+        return finish(vec4<f32>(i.color.rgb, i.color.a * clamp(0.5 - sd / px, 0.0, 1.0)), additive);
     }
     if (kind == 4u) {
-        return i.color;
+        return finish(i.color, additive);
     }
     if (kind == 5u) {
-        return vec4<f32>(i.color.rgb * tex.rgb, i.color.a * tex.a);
+        return finish(vec4<f32>(i.color.rgb * tex.rgb, i.color.a * tex.a), additive);
     }
-    // kind 6: soft glow
-    let t = clamp(1.0 - r / i.params.y, 0.0, 1.0);
-    return vec4<f32>(i.color.rgb, i.color.a * t * t * (3.0 - 2.0 * t));
+    if (kind == 6u) {
+        let rad = i.params.y;
+        let reach = max(i.params.z, 1e-3);
+        let d = max(r - rad, 0.0);
+        let k = clamp(1.0 - d / reach, 0.0, 1.0);
+        return finish(vec4<f32>(i.color.rgb, i.color.a * k * k), additive);
+    }
+    if (kind == 7u) {
+        let rad = i.params.y;
+        let thick = i.params.z;
+        let half_ang = i.params.w;
+        let soft = i.aux.x;
+        let mid = rad - thick * 0.5;
+        let ang = abs(atan2(i.local.y, i.local.x));
+        var sd: f32;
+        if (ang <= half_ang) {
+            sd = abs(r - mid) - thick * 0.5;
+        } else {
+            // Round cap: distance to the cap centre point at the arc's end.
+            let cap = vec2<f32>(cos(half_ang), sin(half_ang)) * mid;
+            let p = vec2<f32>(i.local.x, abs(i.local.y));
+            sd = length(p - cap) - thick * 0.5;
+        }
+        var cov = clamp(0.5 - sd / px, 0.0, 1.0);
+        if (soft > 0.0) {
+            let k = clamp(1.0 - max(sd, 0.0) / soft, 0.0, 1.0);
+            cov = select(k * k, 1.0, sd <= 0.0);
+        }
+        return finish(vec4<f32>(i.color.rgb, i.color.a * cov), additive);
+    }
+    // kind 8: rounded box with fill, border and glow.
+    let hs = i.aux.yz;
+    let corner = i.params.y;
+    let border = i.params.z;
+    let glow = i.params.w;
+    let q = abs(i.local) - (hs - vec2<f32>(corner));
+    let sd = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - corner;
+    let cov = clamp(0.5 - sd / px, 0.0, 1.0);
+    let in_inner = clamp(0.5 - (sd + border) / px, 0.0, 1.0);
+    var res = vec4<f32>(0.0);
+    if (glow > 0.0) {
+        let k = clamp(1.0 - max(sd, 0.0) / glow, 0.0, 1.0);
+        res = vec4<f32>(i.color.rgb, i.color.a * i.aux.x * select(k * k, 1.0, sd <= 0.0));
+    }
+    let fillc = vec4<f32>(i.color2.rgb, i.color2.a * cov);
+    res = over(fillc, res);
+    if (border > 0.0) {
+        res = over(vec4<f32>(i.color.rgb, i.color.a * cov * (1.0 - in_inner)), res);
+    }
+    return finish(res, additive);
 }

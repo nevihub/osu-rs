@@ -3,8 +3,9 @@
 //!
 //! Design in short:
 //! - Everything except slider bodies is one instanced pipeline: a quad per shape, drawn by signed-distance
-//!   maths in the fragment shader (circles, rings, arrows, spinner, rects, glow) or sampled from one
-//!   RGBA atlas (text glyphs now, skin sprites later). Consecutive shapes become one draw call.
+//!   maths in the fragment shader (gradient discs and rings, arcs, rounded boxes, glows, chevrons, rects) or
+//!   sampled from one RGBA atlas (text glyphs and uploaded sprites). Shapes can blend normally or
+//!   additively. Consecutive shapes become one draw call.
 //! - Slider bodies use a cached mesh per id and are shaded once per pixel: a depth pre-pass keeps the
 //!   fragment closest to the path centre line, then the colour pass only passes that fragment.
 //! - Colours are blended in gamma space (non-sRGB framebuffer), as lazer does.
@@ -20,4 +21,4 @@ mod text;
 pub use config::{FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use layout::{Layout, PLAYFIELD_SIZE};
 pub use renderer::Renderer;
-pub use scene::{rgb8, Align, Approach, Color, Judgement, Scene, SliderId};
+pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};

@@ -7,6 +7,17 @@ use crate::slider::IdMap;
 
 const FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
 pub(crate) const ATLAS_SIZE: u32 = 2048;
+/// The top rows of the atlas hold uploaded sprites for good; glyphs are packed below and the glyph area is
+/// reset when it fills up.
+const SPRITE_ROWS: u32 = 1024;
+
+#[derive(Clone, Copy)]
+struct SpriteRect {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Glyph {
@@ -30,6 +41,10 @@ pub(crate) struct TextAtlas {
     /// Set when the atlas ran out of room; the renderer resets it at the start of the next frame.
     pub full: bool,
     scratch: Vec<u8>,
+    sprites: Vec<SpriteRect>,
+    sp_x: u32,
+    sp_y: u32,
+    sp_row_h: u32,
 }
 
 impl TextAtlas {
@@ -52,19 +67,23 @@ impl TextAtlas {
             cache: IdMap::default(),
             texture,
             view,
-            cur_x: 2, // top-left 2x2 stays white and opaque: a solid texel for untextured sprites
-            cur_y: 0,
+            cur_x: 0,
+            cur_y: SPRITE_ROWS,
             row_h: 0,
             full: false,
             scratch: Vec::new(),
+            sprites: Vec::new(),
+            sp_x: 2, // top-left 2x2 stays white and opaque: a solid texel for untextured shapes
+            sp_y: 0,
+            sp_row_h: 2,
         }
     }
 
     /// Forget all glyphs; the texture is overwritten as glyphs are packed again.
     pub fn reset(&mut self) {
         self.cache.clear();
-        self.cur_x = 2;
-        self.cur_y = 0;
+        self.cur_x = 0;
+        self.cur_y = SPRITE_ROWS;
         self.row_h = 0;
         self.full = false;
     }
@@ -124,6 +143,57 @@ impl TextAtlas {
         }
         self.cache.insert(key, g);
         g
+    }
+
+    /// Pack a picture (RGBA8, `w * h * 4` bytes) into the sprite area. With `keep_color` false the colour
+    /// channels are set to white so the picture is a tint mask: only its alpha shows. Returns its index, or
+    /// `None` if it does not fit.
+    pub fn add_sprite(&mut self, queue: &wgpu::Queue, rgba: &[u8], w: u32, h: u32, keep_color: bool) -> Option<u32> {
+        if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize || w > ATLAS_SIZE {
+            return None;
+        }
+        if self.sp_x + w + 1 > ATLAS_SIZE {
+            self.sp_x = 0;
+            self.sp_y += self.sp_row_h + 1;
+            self.sp_row_h = 0;
+        }
+        if self.sp_y + h + 1 > SPRITE_ROWS {
+            return None;
+        }
+        let data: std::borrow::Cow<[u8]> = if keep_color {
+            rgba.into()
+        } else {
+            rgba.chunks_exact(4).flat_map(|p| [255, 255, 255, p[3]]).collect::<Vec<u8>>().into()
+        };
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: self.sp_x, y: self.sp_y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.sprites.push(SpriteRect { x: self.sp_x, y: self.sp_y, w, h });
+        self.sp_x += w + 1;
+        self.sp_row_h = self.sp_row_h.max(h);
+        Some(self.sprites.len() as u32 - 1)
+    }
+
+    /// Atlas uv rectangle `[u0, v0, u1, v1]` of part `src = [x, y, w, h]` (picture pixels) of a sprite.
+    pub fn sprite_uv(&self, index: u32, src: [f32; 4]) -> Option<[f32; 4]> {
+        let r = self.sprites.get(index as usize)?;
+        let s = ATLAS_SIZE as f32;
+        let (x, y) = (r.x as f32 + src[0].clamp(0.0, r.w as f32), r.y as f32 + src[1].clamp(0.0, r.h as f32));
+        let (x1, y1) = ((x + src[2]).min((r.x + r.w) as f32), (y + src[3]).min((r.y + r.h) as f32));
+        Some([x / s, y / s, x1 / s, y1 / s])
+    }
+
+    /// Size in pixels of a sprite.
+    pub fn sprite_size(&self, index: u32) -> Option<[u32; 2]> {
+        self.sprites.get(index as usize).map(|r| [r.w, r.h])
     }
 
     /// Upload the solid white texel block. Call once after creation.

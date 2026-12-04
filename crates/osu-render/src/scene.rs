@@ -1,7 +1,13 @@
 //! The `Scene`: a plain, ordered list of shapes for one frame. No game rules live here.
 //!
-//! Gameplay shapes take osu! pixels (playfield 512 x 384, origin top-left). HUD shapes (`text`, `rect`)
-//! take window pixels. Shapes are drawn in the order they were pushed.
+//! Shapes are drawn in the order they were pushed. Every shape method works in the scene's current
+//! *space*: osu! playfield pixels (512 x 384, origin top-left; the renderer scales them to the window) by
+//! default, or window pixels after `set_window_space(true)`. All lengths of a shape (radius, thickness,
+//! glow reach) are in that space, so a shape keeps its look at any window size.
+//!
+//! Colours are straight RGBA, 0..1 per channel. Every shape takes a [`Blend`]: `Alpha` is normal
+//! blending, `Additive` adds colour times alpha to what is behind it (osu-framework's
+//! `BlendingParameters.Additive`).
 
 /// Straight (non-premultiplied) RGBA, each channel 0..1.
 pub type Color = [f32; 4];
@@ -16,6 +22,12 @@ pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SliderId(pub u64);
 
+/// A picture uploaded with `Renderer::add_sprite`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteId {
+    pub(crate) index: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
@@ -24,60 +36,48 @@ pub enum Align {
     Right,
 }
 
-/// Result mark shown at a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Blend {
+    #[default]
+    Alpha,
+    Additive,
+}
+
+/// Which shader branch draws a shape. Kept in step with `shapes.wgsl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Judgement {
-    Miss,
-    /// 50
-    Meh,
-    /// 100
-    Ok,
-    /// 300
-    Great,
+pub(crate) enum Kind {
+    Disc = 0,
+    Ring = 1,
+    Chevron = 2,
+    Rect = 4,
+    Textured = 5,
+    Glow = 6,
+    Arc = 7,
+    Box = 8,
 }
 
-impl Judgement {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Judgement::Miss => "X",
-            Judgement::Meh => "50",
-            Judgement::Ok => "100",
-            Judgement::Great => "300",
-        }
-    }
-
-    pub(crate) fn color(self) -> Color {
-        match self {
-            Judgement::Miss => rgb8(0xED, 0x11, 0x21),
-            Judgement::Meh => rgb8(0xFF, 0xCC, 0x22),
-            Judgement::Ok => rgb8(0xB3, 0xD9, 0x44),
-            Judgement::Great => rgb8(0x66, 0xCC, 0xFF),
-        }
-    }
-}
-
-/// Approach circle of a hit circle.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Approach {
-    /// Radius relative to the hit circle; 1.0 touches it.
-    pub scale: f32,
-    pub alpha: f32,
+/// One instanced shape in space units. See `shapes.wgsl` for what each field means per kind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShapeCmd {
+    pub kind: Kind,
+    pub window: bool,
+    pub additive: bool,
+    pub pos: [f32; 2],
+    /// Half size of the drawn quad in space units, before the anti-aliasing margin.
+    pub half: [f32; 2],
+    pub color: Color,
+    pub color2: Color,
+    pub params: [f32; 3],
+    pub aux: [f32; 3],
+    /// Unit vector the shape is rotated by.
+    pub rot: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cmd {
-    HitCircle { pos: [f32; 2], radius: f32, color: Color, alpha: f32, number: u32, approach: Option<Approach> },
-    Slider { id: SliderId, pts: u32, pts_len: u32, radius: f32, color: Color, alpha: f32, start: f32, end: f32 },
-    SliderBall { pos: [f32; 2], radius: f32, alpha: f32 },
-    FollowCircle { pos: [f32; 2], radius: f32, alpha: f32 },
-    Tick { pos: [f32; 2], radius: f32, alpha: f32 },
-    Arrow { pos: [f32; 2], angle: f32, radius: f32, alpha: f32 },
-    Spinner { pos: [f32; 2], rotation: f32, progress: f32, alpha: f32 },
-    Cursor { pos: [f32; 2], radius: f32 },
-    TrailPoint { pos: [f32; 2], radius: f32, alpha: f32 },
-    Judgement { pos: [f32; 2], kind: Judgement, alpha: f32 },
-    Text { pos: [f32; 2], size: f32, color: Color, align: Align, text: u32, len: u32 },
-    Rect { pos: [f32; 2], size: [f32; 2], color: Color },
+    Shape(ShapeCmd),
+    Slider { id: SliderId, pts: u32, pts_len: u32, radius: f32, border: Color, body: Color, alpha: f32, border_frac: f32, start: f32, end: f32 },
+    Text { window: bool, middle: bool, pos: [f32; 2], size: f32, color: Color, align: Align, text: u32, len: u32 },
 }
 
 /// One frame's shapes. Keep one around and `clear()` it each frame: it reuses its memory.
@@ -87,6 +87,11 @@ pub struct Scene {
     pub(crate) text: String,
     pub(crate) points: Vec<[f32; 2]>,
     pub(crate) slider_count: u32,
+    window: bool,
+}
+
+fn blend_flag(b: Blend) -> bool {
+    b == Blend::Additive
 }
 
 impl Scene {
@@ -94,12 +99,13 @@ impl Scene {
         Self::default()
     }
 
-    /// Remove all shapes, keeping the allocated memory.
+    /// Remove all shapes, keeping the allocated memory. The space returns to the playfield.
     pub fn clear(&mut self) {
         self.cmds.clear();
         self.text.clear();
         self.points.clear();
         self.slider_count = 0;
+        self.window = false;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -110,30 +116,43 @@ impl Scene {
         self.cmds.len()
     }
 
-    /// Hit circle, drawn as: circle, then its number, then its approach circle.
-    /// `number` 0 means no number; larger numbers draw all their digits.
-    pub fn hit_circle(
-        &mut self,
-        center: [f32; 2],
-        radius: f32,
-        color: Color,
-        alpha: f32,
-        number: u32,
-        approach: Option<Approach>,
-    ) {
-        self.cmds.push(Cmd::HitCircle { pos: center, radius, color, alpha, number, approach });
+    /// Choose the space of the shapes pushed from now on: window pixels (true) or playfield pixels.
+    pub fn set_window_space(&mut self, window: bool) {
+        self.window = window;
     }
 
-    /// Slider body from a polyline in playfield pixels. `start`/`end` are the visible fractions of the
-    /// path length (0..1) for snaking in and out. The mesh is built the first time `id` is seen; on later
-    /// frames prefer [`Scene::slider_body_cached`], which skips copying the points.
+    fn shape(&mut self, kind: Kind, pos: [f32; 2], half: [f32; 2], blend: Blend) -> ShapeCmd {
+        ShapeCmd {
+            kind,
+            window: self.window,
+            additive: blend_flag(blend),
+            pos,
+            half,
+            color: [0.0; 4],
+            color2: [0.0; 4],
+            params: [0.0; 3],
+            aux: [0.0; 3],
+            rot: [1.0, 0.0],
+        }
+    }
+
+    fn push(&mut self, s: ShapeCmd) {
+        self.cmds.push(Cmd::Shape(s));
+    }
+
+    /// Slider body from a polyline. `radius` is half the body width. The outer `border_frac` of the radius
+    /// is `border`, the rest `body`; `alpha` multiplies both. `start`/`end` are the visible fractions of
+    /// the path length (0..1) for snaking. The mesh is built the first time `id` is seen; later frames
+    /// should use [`Scene::slider_body_cached`], which skips copying the points.
     #[allow(clippy::too_many_arguments)]
     pub fn slider_body(
         &mut self,
         id: SliderId,
         points: &[[f32; 2]],
         radius: f32,
-        color: Color,
+        border: Color,
+        body: Color,
+        border_frac: f32,
         alpha: f32,
         start: f32,
         end: f32,
@@ -141,72 +160,145 @@ impl Scene {
         let pts = self.points.len() as u32;
         self.points.extend_from_slice(points);
         self.slider_count += 1;
-        self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, color, alpha, start, end });
+        self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body, alpha, border_frac, start, end });
     }
 
     /// Slider body whose id was drawn before. Rendering fails with `RenderError::UnknownSlider` if the
     /// renderer does not hold a mesh for `id` (never drawn with points, or evicted after long disuse).
-    pub fn slider_body_cached(&mut self, id: SliderId, radius: f32, color: Color, alpha: f32, start: f32, end: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_body_cached(
+        &mut self,
+        id: SliderId,
+        radius: f32,
+        border: Color,
+        body: Color,
+        border_frac: f32,
+        alpha: f32,
+        start: f32,
+        end: f32,
+    ) {
         self.slider_count += 1;
-        self.cmds.push(Cmd::Slider { id, pts: 0, pts_len: 0, radius, color, alpha, start, end });
+        self.cmds.push(Cmd::Slider { id, pts: 0, pts_len: 0, radius, border, body, alpha, border_frac, start, end });
     }
 
-    pub fn slider_ball(&mut self, center: [f32; 2], radius: f32, alpha: f32) {
-        self.cmds.push(Cmd::SliderBall { pos: center, radius, alpha });
+    /// Filled circle. The colour runs from `top` (top edge) to `bottom` (bottom edge) in a vertical
+    /// gradient; pass the same colour twice for a flat fill.
+    pub fn disc(&mut self, center: [f32; 2], radius: f32, top: Color, bottom: Color, blend: Blend) {
+        let mut s = self.shape(Kind::Disc, center, [radius, radius], blend);
+        s.color = top;
+        s.color2 = bottom;
+        s.params = [radius, 0.0, 0.0];
+        self.push(s);
     }
 
-    pub fn follow_circle(&mut self, center: [f32; 2], radius: f32, alpha: f32) {
-        self.cmds.push(Cmd::FollowCircle { pos: center, radius, alpha });
+    /// Circle outline of `thickness` inside `radius`, with the same vertical colour gradient as `disc`.
+    /// `fill` (0..1) also fills the inside with the gradient at that fraction of its alpha.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ring(&mut self, center: [f32; 2], radius: f32, thickness: f32, top: Color, bottom: Color, fill: f32, blend: Blend) {
+        let mut s = self.shape(Kind::Ring, center, [radius, radius], blend);
+        s.color = top;
+        s.color2 = bottom;
+        s.params = [radius, thickness, fill];
+        self.push(s);
     }
 
-    /// Small dot; `radius` is the dot's own radius in playfield pixels.
-    pub fn slider_tick(&mut self, center: [f32; 2], radius: f32, alpha: f32) {
-        self.cmds.push(Cmd::Tick { pos: center, radius, alpha });
+    /// Soft disc: full colour inside `radius` (may be 0), fading to nothing over `reach` further out with
+    /// squared falloff (osu-framework's glow and shadow edge effect).
+    pub fn glow(&mut self, center: [f32; 2], radius: f32, reach: f32, color: Color, blend: Blend) {
+        let r = radius + reach;
+        let mut s = self.shape(Kind::Glow, center, [r, r], blend);
+        s.color = color;
+        s.params = [radius, reach, 0.0];
+        self.push(s);
     }
 
-    /// Reverse arrow pointing along `angle` (radians, 0 = +x, y grows downward). `radius` is the arrow's
-    /// half-size in playfield pixels.
-    pub fn reverse_arrow(&mut self, center: [f32; 2], angle: f32, radius: f32, alpha: f32) {
-        self.cmds.push(Cmd::Arrow { pos: center, angle, radius, alpha });
+    /// Piece of a ring with round caps, like osu-framework's `CircularProgress` with rounded caps. The
+    /// piece is centred on direction `angle` (radians, 0 = +x, y grows downward) and spans `half_angle`
+    /// either side of it, measured along the outer edge. `thickness` goes inward from `radius`. `soft` > 0
+    /// blurs the outside edge over that many pixels (a glow); 0 is a sharp edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, center: [f32; 2], radius: f32, thickness: f32, angle: f32, half_angle: f32, color: Color, soft: f32, blend: Blend) {
+        let r = radius + soft;
+        let mut s = self.shape(Kind::Arc, center, [r, r], blend);
+        s.color = color;
+        s.params = [radius, thickness, half_angle];
+        s.aux = [soft, 0.0, 0.0];
+        s.rot = [angle.cos(), angle.sin()];
+        self.push(s);
     }
 
-    /// Spinner disc at `center` (normally the playfield centre). `progress` 0..1 fills it.
-    pub fn spinner(&mut self, center: [f32; 2], rotation: f32, progress: f32, alpha: f32) {
-        self.cmds.push(Cmd::Spinner { pos: center, rotation, progress, alpha });
+    /// Rounded rectangle (`size` full width and height, `corner` radius) rotated by `angle` radians.
+    /// `fill` fills it, `border` (colour `border_color`) is drawn inside its edge. `glow_reach` > 0 adds
+    /// a soft glow of `border_color` at `glow_alpha` around and under it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pill(
+        &mut self,
+        center: [f32; 2],
+        size: [f32; 2],
+        angle: f32,
+        corner: f32,
+        fill: Color,
+        border: f32,
+        border_color: Color,
+        glow_reach: f32,
+        glow_alpha: f32,
+        blend: Blend,
+    ) {
+        let half = [size[0] / 2.0 + glow_reach, size[1] / 2.0 + glow_reach];
+        let mut s = self.shape(Kind::Box, center, half, blend);
+        s.color = border_color;
+        s.color2 = fill;
+        s.params = [corner.min(size[0] / 2.0).min(size[1] / 2.0), border, glow_reach];
+        s.aux = [glow_alpha, size[0] / 2.0, size[1] / 2.0];
+        s.rot = [angle.cos(), angle.sin()];
+        self.push(s);
     }
 
-    /// Cursor at a playfield position; `radius` in playfield pixels (about 12 looks right).
-    pub fn cursor(&mut self, pos: [f32; 2], radius: f32) {
-        self.cmds.push(Cmd::Cursor { pos, radius });
+    /// Chevron `>` pointing along `angle`, `height` tall, drawn with a round stroke of `thickness`.
+    pub fn chevron(&mut self, center: [f32; 2], angle: f32, height: f32, thickness: f32, color: Color, blend: Blend) {
+        let h = height / 2.0 + thickness;
+        let mut s = self.shape(Kind::Chevron, center, [h, h], blend);
+        s.color = color;
+        s.params = [height / 2.0, thickness, 0.0];
+        s.rot = [angle.cos(), angle.sin()];
+        self.push(s);
     }
 
-    /// One fading trail dot. Push the oldest first.
-    pub fn cursor_trail_point(&mut self, pos: [f32; 2], radius: f32, alpha: f32) {
-        self.cmds.push(Cmd::TrailPoint { pos, radius, alpha });
+    /// Axis-aligned rectangle; `pos` is the top-left corner.
+    pub fn rect(&mut self, pos: [f32; 2], size: [f32; 2], color: Color) {
+        let half = [size[0] / 2.0, size[1] / 2.0];
+        let mut s = self.shape(Kind::Rect, [pos[0] + half[0], pos[1] + half[1]], half, Blend::Alpha);
+        s.color = color;
+        self.push(s);
     }
 
-    /// Trail from `(x, y, alpha)` entries, oldest first.
-    pub fn cursor_trail(&mut self, points: &[[f32; 3]], radius: f32) {
-        for p in points {
-            self.cursor_trail_point([p[0], p[1]], radius, p[2]);
-        }
+    /// Part of an uploaded picture, tinted by `color` (the picture's colour times `color`). `src` is the
+    /// source rectangle in picture pixels `[x, y, w, h]` (use `[0, 0, w, h]` for all of it); the part is
+    /// drawn `size` big, centred on `center` and rotated by `angle`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprite(&mut self, sprite: SpriteId, src: [f32; 4], center: [f32; 2], size: [f32; 2], angle: f32, color: Color, blend: Blend) {
+        let mut s = self.shape(Kind::Textured, center, [size[0] / 2.0, size[1] / 2.0], blend);
+        s.color = color;
+        // The renderer turns picture pixels into atlas uv; the index and source go in `color2` and `aux`.
+        s.color2 = src;
+        s.aux = [sprite.index as f32, 1.0, 0.0];
+        s.rot = [angle.cos(), angle.sin()];
+        self.push(s);
     }
 
-    /// Result mark centred on a playfield position.
-    pub fn judgement(&mut self, pos: [f32; 2], kind: Judgement, alpha: f32) {
-        self.cmds.push(Cmd::Judgement { pos, kind, alpha });
-    }
-
-    /// HUD text in window pixels. `pos` is the top of the line; x is the left, centre or right edge
-    /// depending on `align`. `size` is the font size in pixels.
+    /// Text with the bundled font. `pos` is the top of the line; x is the left, centre or right edge
+    /// depending on `align`. `size` is the font size in pixels of the current space.
     pub fn text(&mut self, pos: [f32; 2], size: f32, color: Color, align: Align, s: &str) {
         let text = self.text.len() as u32;
         self.text.push_str(s);
-        self.cmds.push(Cmd::Text { pos, size, color, align, text, len: s.len() as u32 });
+        self.cmds.push(Cmd::Text { window: self.window, middle: false, pos, size, color, align, text, len: s.len() as u32 });
     }
 
-    /// HUD rectangle in window pixels (hit error bar, progress bar). `pos` is the top-left corner.
-    pub fn rect(&mut self, pos: [f32; 2], size: [f32; 2], color: Color) {
-        self.cmds.push(Cmd::Rect { pos, size, color });
+    /// Text centred on `center` both ways: the line's digits (cap height of the font) are centred
+    /// vertically. For numbers on circles and similar marks.
+    pub fn text_centered(&mut self, center: [f32; 2], size: f32, color: Color, s: &str) {
+        let text = self.text.len() as u32;
+        self.text.push_str(s);
+        self.cmds.push(Cmd::Text { window: self.window, middle: true, pos: center, size, color, align: Align::Center, text, len: s.len() as u32 });
     }
 }

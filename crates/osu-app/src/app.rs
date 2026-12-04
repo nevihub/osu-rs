@@ -5,7 +5,8 @@ use crate::frame::compose;
 use crate::hud::HudInfo;
 use crate::input::{InputFrame, Judging, WatchMode};
 use crate::loader::Loaded;
-use crate::playfield::Playfield;
+use crate::playfield::{DrawCtx, Playfield};
+use crate::skin::Assets;
 use osu_audio::{AudioConfig, AudioEngine, Clock};
 use osu_render::{PresentPreference, RenderConfig, Renderer, Scene};
 use std::sync::Arc;
@@ -16,6 +17,9 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+/// The user's lazer plays at 100 % background dim: the screen behind the playfield is black.
+pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 const SEEK_MS: f64 = 5000.0;
 const RATE_STEP: f64 = 0.05;
@@ -36,11 +40,11 @@ struct Stats {
 
 struct App {
     args: Args,
-    title: String,
     pf: Playfield,
     audio: AudioEngine,
     clock: Clock,
     judge: Box<dyn Judging>,
+    assets: Assets,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Scene,
@@ -48,7 +52,6 @@ struct App {
     rate: f64,
     paused: bool,
     lead_in: f64,
-    duration_ms: f64,
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
@@ -59,22 +62,22 @@ struct App {
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
     let audio_bytes = loaded.audio.ok_or("no audio loaded")?;
     let audio = AudioEngine::new(AudioConfig::default()).map_err(|e| format!("audio: {e}"))?;
-    let info = audio.load_music(audio_bytes).map_err(|e| format!("audio: {e}"))?;
+    audio.load_music(audio_bytes).map_err(|e| format!("audio: {e}"))?;
+    let judge = WatchMode::new(&loaded.map);
     let pf = Playfield::new(loaded.map);
     let rate = args.rate.unwrap_or(args.mods.rate).clamp(MIN_RATE, MAX_RATE);
     let lead_in = pf.lead_in_ms();
-    let duration_ms = info.duration_ms.max(pf.end_ms());
     audio.set_rate(rate);
     audio.seek(lead_in);
     let clock = audio.clock();
     let now = Instant::now();
     let mut app = App {
         args,
-        title: loaded.title,
         pf,
         audio,
         clock,
-        judge: Box::new(WatchMode),
+        judge: Box::new(judge),
+        assets: Assets::default(),
         window: None,
         renderer: None,
         scene: Scene::new(),
@@ -82,7 +85,6 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
         rate,
         paused: false,
         lead_in,
-        duration_ms,
         start: now,
         last_frame: now,
         next_frame: now,
@@ -199,16 +201,15 @@ impl App {
         let (w, h) = r.size();
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {
-            title: &self.title,
             time_ms: t,
-            duration_ms: self.duration_ms,
             rate: self.rate,
             paused: self.paused,
             fps: if ms > 0.0 { 1000.0 / ms } else { 0.0 },
             frame_ms: ms,
             window: [w as f32, h as f32],
         };
-        compose(&mut self.scene, &mut self.pf, t, &self.input, &info);
+        let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref() };
+        compose(&mut self.scene, &mut self.pf, t, &self.input, &info, &ctx);
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
             el.exit();
@@ -251,7 +252,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        let cfg = RenderConfig { present: PresentPreference::LowestLatency, ..Default::default() };
+        let cfg = RenderConfig { present: PresentPreference::LowestLatency, background: BLACK, ..Default::default() };
         let r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
             Ok(r) => r,
             Err(e) => {
@@ -261,6 +262,8 @@ impl ApplicationHandler for App {
             }
         };
         println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
+        let mut r = r;
+        self.assets = Assets::load(&mut r);
         self.renderer = Some(r);
         self.window = Some(window);
         self.audio.play();

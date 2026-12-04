@@ -10,4 +10,5 @@ pub mod input;
 pub mod loader;
 pub mod offscreen;
 pub mod playfield;
+pub mod skin;
 pub mod visible;

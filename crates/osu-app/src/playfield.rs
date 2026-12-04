@@ -1,12 +1,17 @@
-//! Turns a playable beatmap and a time into the shapes on screen, the way lazer shows them in watch mode:
-//! every object is hit exactly on time. Appearance maths is in `anim`; which objects are alive in
-//! `visible`.
+//! Turns a playable beatmap and a time into the shapes on screen, the way lazer shows them. Appearance maths
+//! is in `anim`; the Argon drawing of each piece is in `skin`; which objects are alive in `visible`.
 //!
-//! JUDGING GOES HERE: the places that assume "hit exactly at `start_time`" are `draw_circle`, `draw_slider`
-//! and `draw_spinner`. When osu-judge lands, they take the hit time (or miss) of each object from the
-//! judge instead of `start_time`.
+//! Layer order follows lazer's OsuPlayfield: spinners (proxied behind everything), follow points, judgement
+//! rings, the hit objects (slider bodies, then circles and slider parts, later objects underneath), judgement
+//! texts, approach circles.
+//!
+//! JUDGING: results come from the `Judging` trait (`result(i)`). The hit time of a circle is the time of its
+//! result; the head of a slider and the spinner animations still assume an on-time hit (`start_time`), which
+//! is what watch mode does. When osu-judge lands, they take the hit time of each head from the judge.
 
-use crate::anim::{self, OBJECT_RADIUS};
+use crate::anim::{self, Approach};
+use crate::input::{HitErrorMark, Judging};
+use crate::skin::{self, Assets, CirclePiece, Judgement, SpinnerPiece, SLIDER_BORDER_FRACTION};
 use crate::visible::VisibleIndex;
 use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider, Spinner};
 use osu_render::{rgb8, Color, Scene, SliderId};
@@ -17,15 +22,32 @@ const DEFAULT_COMBO: [[u8; 3]; 6] = [[241, 116, 0], [0, 241, 53], [0, 82, 241], 
 /// Auto spinner angular speed limit in revolutions per ms (480 rpm).
 const MAX_SPIN_REV_PER_MS: f64 = 8.0 / 1000.0;
 
+/// lazer: FollowPointConnection.SPACING and PREEMPT.
+const FOLLOW_SPACING: i32 = 32;
+const FOLLOW_PREEMPT: f64 = 800.0;
+/// lazer: FollowPointConnection `duration` of the fade and the move.
+const FOLLOW_FADE: f64 = 400.0;
+/// lazer: OsuHitObject.PREEMPT_MIN.
+const PREEMPT_MIN: f64 = 450.0;
+
+/// What the painter needs besides the map: the loaded pictures and the judge.
+pub struct DrawCtx<'a> {
+    pub assets: &'a Assets,
+    pub judge: &'a dyn Judging,
+}
+
 struct Item {
     /// Stacked position of the object.
     pos: [f32; 2],
-    radius: f32,
+    /// Stacked end position (the slider's end; `pos` otherwise).
+    end_pos: [f32; 2],
     colour: Color,
     /// Number shown on the circle (1-based index in combo).
     number: u32,
     /// Slider path in playfield coordinates (stacked); empty for other objects.
     points: Vec<[f32; 2]>,
+    /// Length of the path up to each point (lazer: SliderPath cumulative length); empty for other objects.
+    cum: Vec<f64>,
     /// Largest `time_preempt` among the nested objects of a slider.
     nested_preempt: f64,
     /// Frame number this slider was last drawn in; the renderer keeps its mesh only while it is drawn.
@@ -38,10 +60,8 @@ pub struct Playfield {
     items: Vec<Item>,
     scratch: Vec<u32>,
     frame: u64,
-}
-
-fn dim(c: Color, k: f32) -> Color {
-    [c[0] * k, c[1] * k, c[2] * k, c[3]]
+    /// Scratch for the hit error bar (kept to avoid allocating every frame).
+    pub errors: Vec<HitErrorMark>,
 }
 
 impl Playfield {
@@ -56,18 +76,30 @@ impl Playfield {
             .iter()
             .map(|o| {
                 let sp = o.stacked_position();
-                let points = match &o.kind {
+                let ep = o.stacked_end_position();
+                let (points, cum): (Vec<[f32; 2]>, Vec<f64>) = match &o.kind {
                     HitObjectKind::Slider(s) => {
-                        s.path.calculated_path().iter().map(|p| [sp.x + p.x, sp.y + p.y]).collect()
+                        let pts: Vec<[f32; 2]> = s.path.calculated_path().iter().map(|p| [sp.x + p.x, sp.y + p.y]).collect();
+                        let mut cum = Vec::with_capacity(pts.len());
+                        let mut acc = 0.0f64;
+                        for (i, p) in pts.iter().enumerate() {
+                            if i > 0 {
+                                let q = pts[i - 1];
+                                acc += f64::from(p[0] - q[0]).hypot(f64::from(p[1] - q[1]));
+                            }
+                            cum.push(acc);
+                        }
+                        (pts, cum)
                     }
-                    _ => Vec::new(),
+                    _ => (Vec::new(), Vec::new()),
                 };
                 Item {
                     pos: [sp.x, sp.y],
-                    radius: o.radius() as f32,
+                    end_pos: [ep.x, ep.y],
                     colour: palette[o.combo_index_with_offsets.rem_euclid(palette.len() as i32) as usize],
                     number: (o.index_in_combo + 1).max(1) as u32,
                     points,
+                    cum,
                     nested_preempt: match &o.kind {
                         HitObjectKind::Slider(s) => s.nested.iter().map(|n| n.time_preempt).fold(0.0, f64::max),
                         _ => 0.0,
@@ -77,7 +109,7 @@ impl Playfield {
             })
             .collect();
         let index = VisibleIndex::new(&map.objects);
-        Self { map, index, items, scratch: Vec::new(), frame: 0 }
+        Self { map, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new() }
     }
 
     pub fn index(&self) -> &VisibleIndex {
@@ -95,7 +127,17 @@ impl Playfield {
         self.map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max)
     }
 
-    /// Stacked position and the item's circle radius, for the auto cursor.
+    /// Start of the first object, in ms. lazer: CalculatePlayableBounds.
+    pub fn first_hit_ms(&self) -> f64 {
+        self.map.objects.first().map_or(0.0, |o| o.start_time)
+    }
+
+    /// Hit windows of the map (every object has the same ones), for the hit error bar.
+    pub fn hit_windows(&self) -> Option<osu_core::HitWindows> {
+        self.map.objects.iter().find_map(|o| o.hit_windows)
+    }
+
+    /// Stacked position of the object, for the auto cursor.
     pub fn object_pos(&self, i: usize) -> [f32; 2] {
         self.items[i].pos
     }
@@ -107,55 +149,81 @@ impl Playfield {
         [base[0] + p.x, base[1] + p.y]
     }
 
-    /// Adds the shapes visible at `t` to `scene`. Order: slider bodies and spinners (later objects first),
-    /// then circles and slider parts (later objects first, so an earlier object is on top), then approach
-    /// circles.
-    pub fn build_scene(&mut self, scene: &mut Scene, t: f64) {
+    /// Adds the shapes visible at `t` to `scene`.
+    pub fn build_scene(&mut self, scene: &mut Scene, t: f64, ctx: &DrawCtx) {
         self.frame += 1;
         let mut vis = std::mem::take(&mut self.scratch);
         self.index.at(t, &mut vis);
+
         for &i in vis.iter().rev() {
-            let i = i as usize;
-            match &self.map.objects[i].kind {
-                HitObjectKind::Slider(_) => self.draw_slider_body(scene, i, t),
-                HitObjectKind::Spinner(_) => self.draw_spinner(scene, i, t),
-                HitObjectKind::Circle => {}
+            if let HitObjectKind::Spinner(_) = &self.map.objects[i as usize].kind {
+                self.draw_spinner(scene, i as usize, t);
+            }
+        }
+        self.draw_follow_points(scene, t);
+        for &i in vis.iter().rev() {
+            self.draw_rings(scene, i as usize, t, ctx);
+        }
+        for &i in vis.iter().rev() {
+            if let HitObjectKind::Slider(_) = &self.map.objects[i as usize].kind {
+                self.draw_slider_body(scene, i as usize, t);
             }
         }
         for &i in vis.iter().rev() {
             let i = i as usize;
             match &self.map.objects[i].kind {
-                HitObjectKind::Circle => self.draw_circle(scene, i, t),
-                HitObjectKind::Slider(_) => self.draw_slider_parts(scene, i, t),
+                HitObjectKind::Circle => self.draw_circle(scene, i, t, ctx),
+                HitObjectKind::Slider(_) => self.draw_slider_parts(scene, i, t, ctx),
                 HitObjectKind::Spinner(_) => {}
             }
         }
         for &i in vis.iter().rev() {
-            self.draw_approach(scene, i as usize, t);
+            self.draw_judgement_text(scene, i as usize, t, ctx);
+        }
+        for &i in vis.iter().rev() {
+            self.draw_approach(scene, i as usize, t, ctx);
         }
         self.scratch = vis;
     }
 
-    fn draw_circle(&self, scene: &mut Scene, i: usize, t: f64) {
-        let o = &self.map.objects[i];
-        let it = &self.items[i];
-        // judging: hit time is `o.start_time` in watch mode.
-        let Some(look) = anim::circle_look(t, o.start_time, o.time_preempt, o.time_fade_in) else { return };
-        scene.hit_circle(it.pos, it.radius, dim(it.colour, look.dim), look.alpha, it.number, None);
+    /// Hit time of a circle: its result time (judging), or its start time while it has none.
+    fn circle_hit_time(&self, i: usize, ctx: &DrawCtx, t: f64) -> f64 {
+        match ctx.judge.result(i) {
+            Some(r) if r.time_ms <= t && r.kind != Judgement::Miss => r.time_ms,
+            _ => self.map.objects[i].start_time,
+        }
     }
 
-    /// Approach circles go on top of everything, as lazer proxies them. The hit circle command carries the
-    /// approach ring, so this draws an invisible disc with it.
-    fn draw_approach(&self, scene: &mut Scene, i: usize, t: f64) {
+    fn draw_circle(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
+        let o = &self.map.objects[i];
+        let it = &self.items[i];
+        let hit = self.circle_hit_time(i, ctx, t);
+        let Some(look) = anim::circle_look_at(t, o.start_time, hit, o.time_preempt, o.time_fade_in) else { return };
+        let piece = CirclePiece {
+            center: it.pos,
+            scale: o.scale,
+            accent: it.colour,
+            dim: look.dim,
+            alpha: look.alpha,
+            number: it.number,
+            since_hit: look.since_hit,
+            outer_fill: true,
+        };
+        skin::hit_circle(scene, ctx.assets, &piece);
+    }
+
+    /// Approach circles go on top of everything, as lazer proxies them.
+    fn draw_approach(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         if matches!(o.kind, HitObjectKind::Spinner(_)) {
             return;
         }
         let it = &self.items[i];
-        if let Some(look) = anim::circle_look(t, o.start_time, o.time_preempt, o.time_fade_in)
+        let hit = if matches!(o.kind, HitObjectKind::Circle) { self.circle_hit_time(i, ctx, t) } else { o.start_time };
+        if let Some(look) = anim::circle_look_at(t, o.start_time, hit, o.time_preempt, o.time_fade_in)
             && let Some(ap) = look.approach
         {
-            scene.hit_circle(it.pos, it.radius, [0.0; 4], 0.0, 0, Some(ap));
+            skin::approach_circle(scene, ctx.assets, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
         }
     }
 
@@ -177,11 +245,13 @@ impl Playfield {
             s.progress_at(completion),
         );
         let it = &mut self.items[i];
+        let (border, body) = skin::slider_colors(it.colour, anim::dim_at(t, o.start_time));
+        let radius = skin::slider_radius(o.scale);
         let id = SliderId(i as u64 + 1);
         if it.last_drawn.wrapping_add(1) == self.frame {
-            scene.slider_body_cached(id, it.radius, it.colour, alpha, a as f32, b as f32);
+            scene.slider_body_cached(id, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
         } else {
-            scene.slider_body(id, &it.points, it.radius, it.colour, alpha, a as f32, b as f32);
+            scene.slider_body(id, &it.points, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
         }
         it.last_drawn = self.frame;
     }
@@ -194,10 +264,24 @@ impl Playfield {
             return;
         }
         let (rotation, progress) = spinner_state(o, sp, t);
-        scene.spinner(self.items[i].pos, rotation as f32, progress as f32, alpha);
+        let (disc, centre) = anim::spinner_scales(t, o.start_time, o.end_time, o.time_preempt);
+        // lazer: ArgonSpinnerDisc tracking interpolation (Interpolation.Damp, base 0.985 per ms), always on
+        // for the auto spinner once it has started.
+        let tracking = if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) };
+        let piece = SpinnerPiece {
+            center: self.items[i].pos,
+            disc_scale: disc,
+            centre_scale: centre,
+            rotation: rotation as f32,
+            ambient: (std::f64::consts::PI * anim::progress(t, o.end_time, 320.0)) as f32,
+            progress: progress as f32,
+            tracking: tracking as f32,
+            alpha,
+        };
+        skin::spinner(scene, &piece);
     }
 
-    fn draw_slider_parts(&self, scene: &mut Scene, i: usize, t: f64) {
+    fn draw_slider_parts(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
         let it = &self.items[i];
@@ -207,6 +291,7 @@ impl Playfield {
         }
         let scale = o.scale;
         let stack = o.stack_offset();
+        let dim = anim::dim_at(t, o.start_time);
         let completion = s.completion_at_time(t);
         let (snake_a, snake_b) = anim::snake_range(
             t,
@@ -233,45 +318,70 @@ impl Playfield {
                 NestedKind::Tick => {
                     if let Some((alpha, k)) = anim::tick_look(t, appear, n.start_time) {
                         let p = [n.position.x + stack.x, n.position.y + stack.y];
-                        let r = anim::TICK_SIZE / 2.0 * scale * k;
-                        scene.slider_tick(p, r, alpha * out);
+                        skin::slider_tick(scene, p, scale, k, it.colour, alpha * out);
                     }
                 }
                 NestedKind::Repeat => {
-                    self.draw_repeat(scene, i, s, n.span_index, n.start_time, appear, t, snake_a, snake_b, out);
+                    self.draw_repeat(scene, ctx, i, s, n.span_index, n.start_time, appear, t, (snake_a, snake_b), dim, out);
                 }
                 NestedKind::Head | NestedKind::Tail => {}
             }
         }
 
-        // Head circle.
+        // Head circle: no dark outer fill under a slider head.
         if let Some(look) = anim::circle_look(t, o.start_time, o.time_preempt, o.time_fade_in) {
-            scene.hit_circle(it.pos, it.radius, dim(it.colour, look.dim), look.alpha * out, it.number, None);
+            let piece = CirclePiece {
+                center: it.pos,
+                scale,
+                accent: it.colour,
+                dim: look.dim,
+                alpha: look.alpha * out,
+                number: it.number,
+                since_hit: look.since_hit,
+                outer_fill: false,
+            };
+            skin::hit_circle(scene, ctx.assets, &piece);
         }
 
         // Ball and follow circle.
         let ball = self.ball_pos(i, s, t);
         if let Some((fs, fa)) = anim::follow_look(t, o.start_time, o.end_time, last_tick) {
-            scene.follow_circle(ball, OBJECT_RADIUS * scale * fs, fa * out);
+            skin::follow_circle(scene, ball, scale, fs, it.colour, fa * out);
         }
         let ba = anim::ball_alpha(t, o.start_time, o.end_time) * out;
         if ba > 0.0 {
-            scene.slider_ball(ball, anim::BALL_DIAMETER / 2.0 * scale, ba);
+            let icon = anim::out_elastic_half(anim::progress(t, o.start_time, 200.0)) as f32;
+            skin::slider_ball(scene, ball, scale, it.colour, self.ball_angle(i, s, t, o), icon, ba);
         }
+    }
+
+    /// Direction the ball moves in. lazer: ArgonSliderBall rotates its icon towards the movement.
+    fn ball_angle(&self, i: usize, s: &Slider, t: f64, o: &HitObject) -> f32 {
+        let t = t.clamp(o.start_time, o.end_time);
+        let a = self.ball_pos(i, s, (t - 8.0).max(o.start_time));
+        let b = self.ball_pos(i, s, (t + 8.0).min(o.end_time));
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        if dx.abs() + dy.abs() < 1e-4 {
+            let c = self.ball_pos(i, s, (t - 40.0).max(o.start_time));
+            let d = self.ball_pos(i, s, (t + 40.0).min(o.end_time));
+            return (d[1] - c[1]).atan2(d[0] - c[0]);
+        }
+        dy.atan2(dx)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_repeat(
         &self,
         scene: &mut Scene,
+        ctx: &DrawCtx,
         i: usize,
         s: &Slider,
         repeat_index: i32,
         hit: f64,
         appear: f64,
         t: f64,
-        snake_a: f64,
-        snake_b: f64,
+        snake: (f64, f64),
+        dim: f32,
         out: f32,
     ) {
         let o = &self.map.objects[i];
@@ -280,32 +390,139 @@ impl Playfield {
             return;
         }
         let at_end = repeat_index % 2 == 0;
-        let (alpha, k) = if t < hit {
-            (anim::arrow_alpha(t, appear, repeat_index, o.time_preempt, s.span_duration), anim::arrow_pulse(t, appear))
-        } else if let Some(h) = anim::arrow_hit(t, hit, s.span_duration) {
-            h
+        let (alpha, pulse, whole) = if t < hit {
+            (anim::arrow_alpha(t, appear, repeat_index, o.time_preempt, s.span_duration), anim::arrow_pulse(t, appear), 1.0)
+        } else if let Some((a, k)) = anim::arrow_hit(t, hit, s.span_duration) {
+            (a, 1.0, k)
         } else {
             return;
         };
-        // lazer: DrawableSliderRepeat.UpdateSnakingPosition. Follows the snaked end of the body until hit,
-        // then stays where it was.
-        let frac = if t < hit { if at_end { snake_b } else { snake_a } } else if at_end { 1.0 } else { 0.0 };
+        // lazer: DrawableSliderRepeat.UpdateSnakingPosition. The arrow sits on the snaked end of the body
+        // until it is hit, then stays where it was (the whole path by then).
+        let (a, b) = if t < hit { snake } else { (0.0, 1.0) };
+        let frac = if at_end { b } else { a };
         let p = s.path.position_at(frac);
         let pos = [it.pos[0] + p.x, it.pos[1] + p.y];
-        // The arrow points along the path, away from the end it sits on. lazer looks for the next curve
-        // vertex that differs from the position; this looks a few pixels along the path instead.
-        let len = s.path.distance().max(1.0);
-        let d = (6.0 / len).min(0.5);
-        let q = s.path.position_at(if at_end { frac - d } else { frac + d });
-        let angle = (q.y - p.y).atan2(q.x - p.x);
-        scene.reverse_arrow(pos, angle, ARROW_HALF * o.scale * k, alpha * out);
+        let angle = self.arrow_angle(it, s, at_end, (a, b), pos);
+        skin::reverse_arrow(scene, ctx.assets, pos, o.scale, angle, pulse, whole, it.colour, dim, alpha * out);
+    }
+
+    /// lazer: DrawableSliderRepeat.UpdateSnakingPosition, aim rotation. The curve is the visible part of
+    /// the path (`range` as path fractions): its vertices are the interpolated ends and every path vertex in
+    /// between. From the arrow's own end, the first vertex that is not (almost) at the arrow's position is the
+    /// one it points at. The smoothing lazer applies to the rotation over a few frames is left out.
+    fn arrow_angle(&self, it: &Item, s: &Slider, at_end: bool, range: (f64, f64), pos: [f32; 2]) -> f32 {
+        let total = it.cum.last().copied().unwrap_or(0.0);
+        let d0 = range.0.clamp(0.0, 1.0) * total;
+        let d1 = range.1.clamp(0.0, 1.0) * total;
+        let far = |v: [f32; 2]| (v[0] - pos[0]).abs() > 1e-3 || (v[1] - pos[1]).abs() > 1e-3;
+        let first = it.cum.partition_point(|&c| c < d0);
+        let past = it.cum.partition_point(|&c| c <= d1);
+        let mut aim: Option<[f32; 2]> = None;
+        if at_end {
+            for k in (first..past).rev() {
+                if far(it.points[k]) {
+                    aim = Some(it.points[k]);
+                    break;
+                }
+            }
+            if aim.is_none() {
+                let q = s.path.position_at(range.0);
+                aim = Some([it.pos[0] + q.x, it.pos[1] + q.y]);
+            }
+        } else {
+            for k in first..past {
+                if far(it.points[k]) {
+                    aim = Some(it.points[k]);
+                    break;
+                }
+            }
+            if aim.is_none() {
+                let q = s.path.position_at(range.1);
+                aim = Some([it.pos[0] + q.x, it.pos[1] + q.y]);
+            }
+        }
+        match aim {
+            Some(q) => (q[1] - pos[1]).atan2(q[0] - pos[0]),
+            None => 0.0,
+        }
+    }
+
+    /// Where the judgement of an object is drawn. lazer: DrawableOsuJudgement.Apply (a slider: its tail).
+    fn judgement_pos(&self, i: usize) -> [f32; 2] {
+        self.items[i].end_pos
+    }
+
+    fn draw_rings(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
+        let Some(r) = ctx.judge.result(i) else { return };
+        if r.time_ms > t {
+            return;
+        }
+        skin::judgement_rings(scene, self.judgement_pos(i), self.map.objects[i].scale, r.kind, t - r.time_ms, i as u32);
+    }
+
+    fn draw_judgement_text(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
+        let Some(r) = ctx.judge.result(i) else { return };
+        if r.time_ms > t {
+            return;
+        }
+        let o = &self.map.objects[i];
+        if let Some(j) = skin::judgement_text(self.judgement_pos(i), o.scale, r.kind, t - r.time_ms) {
+            // lazer: ArgonJudgementPiece text: Torus Bold 20, 5 px between characters, additive.
+            skin::text_centered(scene, ctx.assets, j.pos, 20.0 * j.scale, 5.0 * j.scale, j.color, r.kind.text());
+        }
+    }
+
+    /// lazer: FollowPointRenderer and FollowPointConnection. One connection from each object to the next
+    /// (by start time) unless the next starts a new combo or either is a spinner; points every 32 px that
+    /// slide in over 400 ms and fade out again as the next object nears.
+    fn draw_follow_points(&self, scene: &mut Scene, t: f64) {
+        let objs = &self.map.objects;
+        if objs.len() < 2 {
+            return;
+        }
+        // A connection lives from at most 800 ms before the start object ends until 400 ms after the next
+        // object starts. `start_time` is sorted, so both ends are searched.
+        let lo = objs.partition_point(|o| o.start_time + FOLLOW_FADE < t).saturating_sub(1);
+        let hi = objs.partition_point(|o| o.start_time <= t + FOLLOW_PREEMPT);
+        for i in lo..hi.min(objs.len() - 1) {
+            let (a, b) = (&objs[i], &objs[i + 1]);
+            if b.new_combo || a.is_spinner() || b.is_spinner() {
+                continue;
+            }
+            let sp = self.items[i].end_pos;
+            let ep = self.items[i + 1].pos;
+            let (dx, dy) = (ep[0] - sp[0], ep[1] - sp[1]);
+            let distance = dx.hypot(dy) as i32;
+            if distance <= 0 {
+                continue;
+            }
+            let rotation = dy.atan2(dx);
+            let start_time = a.end_time;
+            let duration = b.start_time - start_time;
+            let preempt = FOLLOW_PREEMPT * (a.time_preempt / PREEMPT_MIN).min(1.0);
+            let mut d = (FOLLOW_SPACING as f32 * 1.5) as i32;
+            while d < distance - FOLLOW_SPACING {
+                let fraction = d as f32 / distance as f32;
+                let fade_out = start_time + f64::from(fraction) * duration;
+                let fade_in = fade_out - preempt;
+                d += FOLLOW_SPACING;
+                if t < fade_in || t >= fade_out + FOLLOW_FADE {
+                    continue;
+                }
+                let k_in = anim::progress(t, fade_in, FOLLOW_FADE);
+                let k_out = anim::progress(t, fade_out, FOLLOW_FADE);
+                let alpha = (k_in.min(1.0 - k_out)) as f32;
+                let m = anim::out_quad(k_in) as f32;
+                let from = fraction - 0.1;
+                let f = from + (fraction - from) * m;
+                let pos = [sp[0] + f * dx, sp[1] + f * dy];
+                let sc = b.scale * (1.5 + (1.0 - 1.5) * m);
+                skin::follow_point(scene, pos, rotation, sc, alpha);
+            }
+        }
     }
 }
-
-/// Half size of the reverse arrow chevron in playfield pixels at object scale 1.
-/// lazer: ArgonReverseArrow draws a 40 x 20 pill with a 16 px icon; the renderer's chevron is drawn at
-/// about 0.96 of this value across.
-const ARROW_HALF: f32 = 16.0;
 
 /// Auto spinner state at `t`: `(rotation in radians, progress 0..1)`.
 /// `// shortcut:` stand-in for the player's spinning (and for lazer's SpinnerRotationTracker): it spins

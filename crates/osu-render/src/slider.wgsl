@@ -9,8 +9,6 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 
 const AA_PAD_PX: f32 = 1.5;
-const BORDER_START: f32 = 0.88;
-const BODY_ALPHA: f32 = 0.7;
 
 struct VIn {
     @location(0) p: vec2<f32>,
@@ -21,7 +19,8 @@ struct VIn {
     @location(5) head: vec2<f32>,
     @location(6) tail: vec2<f32>,
     @location(7) arcs: vec2<f32>,
-    @location(8) misc: vec4<f32>, // radius, depth base, depth scale
+    @location(8) misc: vec4<f32>, // radius, depth base, depth scale, border fraction
+    @location(9) body: vec4<f32>,
 };
 
 struct VOut {
@@ -34,6 +33,7 @@ struct VOut {
     @location(5) @interpolate(flat) tail: vec2<f32>,
     @location(6) @interpolate(flat) arcs: vec2<f32>,
     @location(7) @interpolate(flat) misc: vec4<f32>,
+    @location(8) @interpolate(flat) body: vec4<f32>,
 };
 
 @vertex
@@ -60,6 +60,7 @@ fn vs_main(i: VIn) -> VOut {
     o.tail = i.tail;
     o.arcs = i.arcs;
     o.misc = i.misc;
+    o.body = i.body;
     return o;
 }
 
@@ -109,14 +110,13 @@ fn fs_color(i: VOut) -> ColorOut {
     if (cov <= 0.0) {
         discard;
     }
-    let c = i.color.rgb;
-    let t = smoothstep(0.0, 1.0, clamp(d / BORDER_START, 0.0, 1.0));
-    let light = c + (vec3<f32>(1.0) - c) * 0.18;
-    let dark = c * 0.5;
-    let body = mix(light, dark, t);
-    let inner = clamp((BORDER_START - d) * i.misc.x * g.misc.x + 0.5, 0.0, 1.0);
-    let rgb = mix(vec3<f32>(1.0), body, inner);
-    let a = i.color.a * cov * mix(1.0, BODY_ALPHA, inner);
+    // lazer: ArgonSliderBody / DrawableSliderPath.ColourAt: the outer `border fraction` of the radius is
+    // the border colour, the rest the body colour. One pixel of blend between the two.
+    let edge = (1.0 - d) * i.misc.x * g.misc.x; // screen pixels from the outer edge
+    let to_body = clamp((edge - i.misc.w * i.misc.x * g.misc.x) + 0.5, 0.0, 1.0);
+    let c = mix(i.color, i.body, to_body);
+    let rgb = c.rgb;
+    let a = c.a * cov;
     var o: ColorOut;
     o.color = vec4<f32>(rgb, a);
     // Slightly nearer than the pre-pass value so the winning fragment passes LessEqual.

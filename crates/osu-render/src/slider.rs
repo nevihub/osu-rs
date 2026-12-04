@@ -22,12 +22,15 @@ pub(crate) struct SliderVertex {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct SliderInst {
+    /// Border colour (straight RGBA, alpha already multiplied by the slider alpha).
     pub color: [f32; 4],
     pub head: [f32; 2],
     pub tail: [f32; 2],
     pub arcs: [f32; 2],
-    /// radius, depth base, depth scale, unused
+    /// radius, depth base, depth scale, border fraction of the radius
     pub misc: [f32; 4],
+    /// Body colour (same convention as `color`). Last, to match the attribute order in the pipeline.
+    pub body: [f32; 4],
 }
 
 /// Hasher for integer keys (ids are already well spread).
@@ -52,6 +55,8 @@ pub(crate) type IdMap<V> = HashMap<u64, V, BuildHasherDefault<IdHasher>>;
 
 /// Turns below this angle (radians) are filled with a wedge instead of a full disc.
 const WEDGE_MAX_ANGLE: f32 = 0.2;
+/// How far (in radii) a wedge's corners reach into the neighbouring segment quads.
+const WEDGE_OVERLAP: f32 = 0.15;
 /// Arc sentinels read by slider.wgsl.
 const CAP_HEAD_ARC: f32 = 3e30;
 const CAP_TAIL_ARC: f32 = -3e30;
@@ -74,12 +79,26 @@ fn disc(m: &mut MeshData, p: [f32; 2], arc: f32) {
     m.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
 }
 
-/// `n1` and `n2` are the outer-side offsets of the two segments at this joint.
-fn wedge(m: &mut MeshData, p: [f32; 2], arc: f32, n1: [f32; 2], n2: [f32; 2], cos: f32, sin: f32) {
+/// Fills the gap on the outer side of a gentle turn. `d1` and `d2` are the unit directions of the two
+/// segments, `side` is +1 or -1 so that `side * left normal` points to the outside of the turn.
+///
+/// The triangle is a little bigger than the gap: its two outer corners lie `WEDGE_OVERLAP` (in radii)
+/// inside the neighbouring segment quads. Corners that touch exactly would leave a T-junction (the wedge's
+/// short edge is half of a quad's long edge) and the rasteriser can drop single pixels along it. In the
+/// overlap the quads' own distance is always smaller, so the overlap changes nothing visible. `q` is the
+/// offset from the joint in a frame where its length is the offset in radii, so the wedge shades as a
+/// round join.
+fn wedge(m: &mut MeshData, p: [f32; 2], arc: f32, d1: [f32; 2], d2: [f32; 2], side: f32) {
+    let n1 = [-d1[1] * side, d1[0] * side];
+    let n2 = [-d2[1] * side, d2[0] * side];
+    let a1 = [n1[0] - d1[0] * WEDGE_OVERLAP, n1[1] - d1[1] * WEDGE_OVERLAP];
+    let a2 = [n2[0] + d2[0] * WEDGE_OVERLAP, n2[1] + d2[1] * WEDGE_OVERLAP];
+    // Frame: x along n1, y along d1 (n2 has a non-negative d1 component on the outer side).
+    let q = |a: [f32; 2]| [a[0] * n1[0] + a[1] * n1[1], a[0] * d1[0] + a[1] * d1[1]];
     let base = m.verts.len() as u32;
     m.verts.push(SliderVertex { p, a: [0.0, 0.0], q: [0.0, 0.0], arc });
-    m.verts.push(SliderVertex { p, a: n1, q: [1.0, 0.0], arc });
-    m.verts.push(SliderVertex { p, a: n2, q: [cos, sin], arc });
+    m.verts.push(SliderVertex { p, a: a1, q: q(a1), arc });
+    m.verts.push(SliderVertex { p, a: a2, q: q(a2), arc });
     m.indices.extend_from_slice(&[base, base + 1, base + 2]);
 }
 
@@ -136,10 +155,8 @@ pub(crate) fn build_mesh(points: &[[f32; 2]]) -> MeshData {
                 disc(&mut m, p, arc);
             } else if angle > 1e-5 {
                 // Left normal is (-dy, dx); the outer side of the turn is opposite to the turn direction.
-                let n1 = [-d1[1], d1[0]];
-                let n2 = [-d2[1], d2[0]];
                 let side = if cross > 0.0 { -1.0 } else { 1.0 };
-                wedge(&mut m, p, arc, [n1[0] * side, n1[1] * side], [n2[0] * side, n2[1] * side], dot, cross.abs());
+                wedge(&mut m, p, arc, d1, d2, side);
             }
         }
         if i + 1 < n {

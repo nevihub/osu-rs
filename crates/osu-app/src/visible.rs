@@ -1,6 +1,6 @@
 //! Which objects can be on screen at a time, without scanning the whole map.
 
-use crate::anim::{CIRCLE_HIT_FADE, SLIDER_LINGER, SPINNER_FADE_OUT};
+use crate::anim::{CIRCLE_LIFETIME, SLIDER_LINGER, SPINNER_FADE_OUT};
 use osu_core::{HitObject, HitObjectKind};
 
 /// Objects that stay for longer than this after their start time (long sliders, spinners) are kept in a
@@ -11,11 +11,13 @@ const LONG_LIMIT: f64 = 3000.0;
 pub fn lifetime(o: &HitObject) -> (f64, f64) {
     let appear = o.start_time - o.time_preempt;
     let gone = match &o.kind {
-        HitObjectKind::Circle => o.start_time + CIRCLE_HIT_FADE,
-        HitObjectKind::Slider(_) => o.end_time + SLIDER_LINGER,
+        HitObjectKind::Circle => o.start_time + CIRCLE_LIFETIME,
+        // The head circle's piece outlives a short slider's own fade.
+        HitObjectKind::Slider(_) => (o.end_time + SLIDER_LINGER).max(o.start_time + CIRCLE_LIFETIME),
         HitObjectKind::Spinner(_) => o.end_time + SPINNER_FADE_OUT,
     };
-    (appear, gone)
+    // The judgement mark and its rings outlive the object by up to 1000 ms.
+    (appear, gone.max(o.end_time + 1000.0))
 }
 
 /// Index over the objects of one map, sorted by start time.

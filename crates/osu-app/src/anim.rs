@@ -2,10 +2,8 @@
 //! Pure functions of time: no state, so a seek or a pause needs no special handling.
 //!
 //! Skin: lazer's default skin is Argon (`SkinManager.CurrentSkinInfo` starts as `ArgonSkin`), so where
-//! the Argon and the triangles skin differ, Argon wins. Where the renderer cannot draw what lazer draws,
-//! the note on the function says what was approximated.
+//! the Argon and the triangles skin differ, Argon wins. `skin` draws the shapes from these numbers.
 
-use osu_render::Approach;
 
 /// lazer: OsuHitObject.OBJECT_RADIUS.
 pub const OBJECT_RADIUS: f32 = 64.0;
@@ -13,8 +11,6 @@ pub const OBJECT_RADIUS: f32 = 64.0;
 pub const MISS_WINDOW: f64 = 400.0;
 /// lazer: DrawableSliderBall.FOLLOW_AREA.
 pub const FOLLOW_AREA: f32 = 2.4;
-/// How long a hit circle stays drawn after its hit time (the Argon fills fade in 150 ms).
-pub const CIRCLE_HIT_FADE: f64 = 150.0;
 /// lazer: DrawableSlider.UpdateHitStateTransforms `fade_out_time`.
 pub const SLIDER_FADE_OUT: f64 = 240.0;
 /// lazer: DrawableSpinner `fade_out_duration`.
@@ -66,46 +62,68 @@ pub fn out_elastic_half(x: f64) -> f64 {
     2f64.powf(-10.0 * x) * ((0.5 * x - elastic_const2) * elastic_const).sin() + 1.0 - offset_half * x
 }
 
+/// Approach circle at one moment: radius relative to the hit circle, and opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Approach {
+    pub scale: f32,
+    pub alpha: f32,
+}
+
+/// How long the Argon hit circle piece lives after its hit (its own fade-out).
+/// lazer: ArgonMainCirclePiece.updateStateTransforms `fade_out_time` (hit lighting is on by default,
+/// OsuConfigManager `HitLighting` = true, so the piece fades over 800 ms).
+pub const CIRCLE_LIFETIME: f64 = 800.0;
+
 /// What a hit circle (or a slider head) looks like at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CircleLook {
-    /// Alpha of the circle with its number.
+    /// Alpha of the whole piece: the fade-in before the hit, the 800 ms fade-out after it.
     pub alpha: f32,
-    /// Factor on the combo colour: lazer dims a fresh circle to 195/255 until 400 ms before its hit time.
+    /// Factor on the colour of the whole piece: lazer dims a fresh circle to 195/255 until 400 ms before
+    /// its hit time.
     pub dim: f32,
     /// Approach circle, while it is still approaching.
     pub approach: Option<Approach>,
+    /// Milliseconds since the hit, once hit. The piece animates its layers from this.
+    pub since_hit: Option<f64>,
 }
 
 /// lazer: DrawableHitCircle.UpdateInitialTransforms (circle `FadeInFromZero(TimeFadeIn)`, approach circle
 /// `FadeTo(0.9, min(TimeFadeIn * 2, TimePreempt))` and `ScaleTo(1, TimePreempt)` from scale 4),
-/// DrawableOsuHitObject.applyDim (dim), DrawableHitCircle.UpdateStartTimeStateTransforms and
-/// UpdateHitStateTransforms (approach circle gone at the hit time),
-/// ArgonMainCirclePiece.updateStateTransforms (Hit: fills `FadeOut(150, OutQuint)`, whole piece
-/// `FadeOut(640, OutQuad)`).
+/// DrawableOsuHitObject.applyDim (dim), DrawableHitCircle.UpdateHitStateTransforms (approach circle gone at
+/// the hit time) and ArgonMainCirclePiece.updateStateTransforms (whole piece `FadeOut(800, OutQuad)`;
+/// the layers animate from `since_hit`, see `skin::hit_circle`).
 ///
-/// Every object is hit exactly on time. Approximation: the renderer draws the Argon hit burst as a single
-/// fading disc, so the thin coloured border that lingers up to 640 ms in lazer is not drawn.
+/// Every object is hit exactly on time.
 pub fn circle_look(t: f64, start: f64, preempt: f64, fade_in: f64) -> Option<CircleLook> {
+    circle_look_at(t, start, start, preempt, fade_in)
+}
+
+/// Colour factor of a fresh circle: lazer dims it to 195/255 until 400 ms before its hit time, then ramps
+/// to white over 100 ms. lazer: DrawableOsuHitObject.applyDim.
+pub fn dim_at(t: f64, start: f64) -> f32 {
+    let k = progress(t, start - MISS_WINDOW, 100.0);
+    (195.0 / 255.0 + (1.0 - 195.0 / 255.0) * k) as f32
+}
+
+/// `circle_look` for a circle hit at `hit` (map time) instead of exactly on time.
+pub fn circle_look_at(t: f64, start: f64, hit: f64, preempt: f64, fade_in: f64) -> Option<CircleLook> {
     let appear = start - preempt;
-    if t < appear || t >= start + CIRCLE_HIT_FADE {
+    if t < appear || t >= hit + CIRCLE_LIFETIME {
         return None;
     }
-    let dim = {
-        let k = progress(t, start - MISS_WINDOW, 100.0);
-        (195.0 / 255.0 + (1.0 - 195.0 / 255.0) * k) as f32
-    };
-    if t < start {
+    let dim = dim_at(t, start);
+    if t < hit {
         let alpha = progress(t, appear, fade_in) as f32;
         let approach = Approach {
             scale: (4.0 - 3.0 * progress(t, appear, preempt)) as f32,
             alpha: (0.9 * progress(t, appear, (fade_in * 2.0).min(preempt))) as f32,
         };
-        Some(CircleLook { alpha, dim, approach: Some(approach) })
+        Some(CircleLook { alpha, dim, approach: Some(approach), since_hit: None })
     } else {
-        let e = t - start;
-        let alpha = (1.0 - out_quint(e / CIRCLE_HIT_FADE)) * (1.0 - out_quad((e / 640.0).min(1.0)));
-        Some(CircleLook { alpha: alpha as f32, dim: 1.0, approach: None })
+        let e = t - hit;
+        let alpha = 1.0 - out_quad(e / CIRCLE_LIFETIME);
+        Some(CircleLook { alpha: alpha as f32, dim: 1.0, approach: None, since_hit: Some(e) })
     }
 }
 
@@ -239,15 +257,27 @@ pub fn follow_look(t: f64, start: f64, end: f64, last_tick: Option<f64>) -> Opti
     Some((scale as f32, alpha as f32))
 }
 
-/// Spinner alpha stand-in. lazer: ArgonSpinnerDisc.updateStateTransforms scales the disc from 0 to 0.2 over
-/// `preempt / 4` (OutQuint, from `preempt / 2` after it appears) and to 1 over `preempt / 2` after the
-/// start time, and DrawableSpinner fades the whole thing out over 240 ms after the end. Approximation: the
-/// renderer's spinner has no scale parameter, so the disc size is shown as opacity.
-pub fn spinner_alpha(t: f64, start: f64, end: f64, preempt: f64) -> f32 {
+/// Spinner disc and centre scale. lazer: ArgonSpinnerDisc.updateStateTransforms: from `preempt / 2` after
+/// it appears the disc grows to 0.2 over `preempt / 4` (OutQuint) and the centre to 0.3; from the start time
+/// the disc grows to 1 and the centre to 0.8 over `preempt / 2`; after the end (hit) the disc grows to 1.2
+/// over 320 ms (Out). Returns `(disc scale, centre scale)`.
+pub fn spinner_scales(t: f64, start: f64, end: f64, preempt: f64) -> (f32, f32) {
     let appear = start - preempt;
-    let grow_a = 0.2 * out_quint(progress(t, appear + preempt / 2.0, preempt / 4.0));
-    let grow_b = 0.8 * out_quint(progress(t, start, preempt / 2.0));
-    ((grow_a + grow_b) * (1.0 - progress(t, end, SPINNER_FADE_OUT))) as f32
+    let a = out_quint(progress(t, appear + preempt / 2.0, preempt / 4.0));
+    let b = out_quint(progress(t, start, preempt / 2.0));
+    let hit = out_quad(progress(t, end, 320.0));
+    let disc = (0.2 * a + 0.8 * b) * (1.0 + 0.2 * hit);
+    let centre = 0.3 * a + 0.5 * b;
+    (disc as f32, centre as f32)
+}
+
+/// Whole spinner opacity. lazer: DrawableSpinner.UpdateHitStateTransforms `FadeOut(240)` after the end;
+/// before that fully opaque from the moment it appears (the disc starts at scale 0).
+pub fn spinner_alpha(t: f64, start: f64, end: f64, preempt: f64) -> f32 {
+    if t < start - preempt {
+        return 0.0;
+    }
+    (1.0 - progress(t, end, SPINNER_FADE_OUT)) as f32
 }
 
 #[cfg(test)]
@@ -295,12 +325,27 @@ mod tests {
     }
 
     #[test]
-    fn hit_burst_fades_out() {
+    fn hit_piece_fades_over_800_ms() {
         let l = look(1000.0).unwrap();
         assert_eq!(l.alpha, 1.0);
         assert!(l.approach.is_none());
-        assert!(look(1075.0).unwrap().alpha < 0.1);
-        assert!(look(1150.0).is_none());
+        assert_eq!(l.since_hit, Some(0.0));
+        let mid = look(1400.0).unwrap();
+        assert!((mid.alpha - 0.25).abs() < 1e-6, "OutQuad at 0.5 is 0.75, so alpha 0.25: {}", mid.alpha);
+        assert!(look(1799.0).unwrap().alpha < 0.01);
+        assert!(look(1800.0).is_none());
+    }
+
+    #[test]
+    fn spinner_grows_in_two_steps_and_pops_out() {
+        // preempt 600: appears at 400, starts growing at 700, 0.2 by 850, full by 1300.
+        assert_eq!(spinner_scales(699.0, 1000.0, 3000.0, 600.0), (0.0, 0.0));
+        let (d, c) = spinner_scales(900.0, 1000.0, 3000.0, 600.0);
+        assert!((d - 0.2).abs() < 1e-3 && (c - 0.3).abs() < 1e-3);
+        let (d, c) = spinner_scales(2000.0, 1000.0, 3000.0, 600.0);
+        assert!((d - 1.0).abs() < 1e-3 && (c - 0.8).abs() < 1e-3);
+        let (d, _) = spinner_scales(3320.0, 1000.0, 3000.0, 600.0);
+        assert!((d - 1.2).abs() < 1e-3);
     }
 
     #[test]

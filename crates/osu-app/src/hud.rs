@@ -1,12 +1,18 @@
-//! On-screen text and bars, in window pixels.
+//! The heads-up display in window pixels, laid out the way lazer's Argon skin lays out its main HUD
+//! (`ArgonSkin.GetDrawableComponent`, `MainHUDComponents`): accuracy counter top right, combo counter bottom
+//! left, song progress along the bottom, a hit error bar on each side. A small debug read-out sits in the
+//! top left corner.
+//!
+//! Not drawn: the health bar, the score counter and the key counter (not asked for yet).
 
-use osu_render::{Align, Scene};
+use crate::input::{HitErrorMark, HudStats};
+use crate::skin::{self, Assets, CounterFont, Judgement};
+use osu_core::HitWindows;
+use osu_render::{Align, Blend, Color, Scene};
 
-/// What the HUD shows besides the song.
-pub struct HudInfo<'a> {
-    pub title: &'a str,
+/// What the HUD shows besides the judge's numbers.
+pub struct HudInfo {
     pub time_ms: f64,
-    pub duration_ms: f64,
     pub rate: f64,
     pub paused: bool,
     pub fps: f32,
@@ -14,31 +20,215 @@ pub struct HudInfo<'a> {
     pub window: [f32; 2],
 }
 
-fn clock(ms: f64) -> (i64, i64, i64) {
-    let sign = if ms < 0.0 { -1 } else { 1 };
-    let s = (ms.abs() / 1000.0) as i64;
-    (sign, s / 60, s % 60)
+/// What the judge and the map give the HUD for one frame.
+pub struct HudData<'a> {
+    pub stats: HudStats,
+    pub errors: &'a [HitErrorMark],
+    pub windows: Option<HitWindows>,
+    /// lazer: CalculatePlayableBounds (first object start, last object end).
+    pub first_hit_ms: f64,
+    pub last_hit_ms: f64,
 }
 
-pub fn draw(scene: &mut Scene, h: &HudInfo) {
+const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+/// lazer: OsuColour.Blue0, the label colour of the counters.
+const BLUE0: Color = [153.0 / 255.0, 221.0 / 255.0, 1.0, 1.0];
+
+/// lazer: ArgonCounterSpriteText: glyph textures are 240 px drawn at 0.125 (30 px), `Spacing` -2.
+const GLYPH_SCALE: f32 = 0.125;
+const GLYPH_SPACING: f32 = -2.0;
+/// Height of the label line above a counter's digits (NumberContainer.Y with the label shown).
+const LABEL_HEIGHT: f32 = 12.0;
+
+fn glyph_size(font: &CounterFont, c: char) -> Option<[f32; 2]> {
+    font.glyph(c).map(|s| [s.size[0] * GLYPH_SCALE, s.size[1] * GLYPH_SCALE])
+}
+
+/// Width of `s` set in the counter font at scale 1.
+fn counter_width(font: &CounterFont, s: &str) -> f32 {
+    s.chars().filter_map(|c| glyph_size(font, c)).map(|g| g[0] + GLYPH_SPACING).sum()
+}
+
+/// Draws `s` in the counter font with its top-left corner at `pos`. With `wire` it draws the wireframe cell
+/// at that opacity for every character instead of the character itself (a dot stays a dot).
+fn counter_text(scene: &mut Scene, font: &CounterFont, pos: [f32; 2], scale: f32, s: &str, color: Color, wire: Option<f32>) {
+    let mut x = pos[0];
+    for c in s.chars() {
+        let Some(g) = glyph_size(font, c) else { continue };
+        let size = [g[0] * scale, g[1] * scale];
+        let center = [x + size[0] / 2.0, pos[1] + size[1] / 2.0];
+        if let Some(a) = wire {
+            let w = if c == '.' { font.glyph('.') } else { font.glyph('#') };
+            if let Some(w) = w {
+                let col = [color[0], color[1], color[2], color[3] * a];
+                scene.sprite(w.id, [0.0, 0.0, w.size[0], w.size[1]], center, size, 0.0, col, Blend::Alpha);
+            }
+        } else if let Some(sp) = font.glyph(c) {
+            scene.sprite(sp.id, [0.0, 0.0, sp.size[0], sp.size[1]], center, size, 0.0, color, Blend::Alpha);
+        }
+        x += (g[0] + GLYPH_SPACING) * scale;
+    }
+}
+
+/// lazer: ArgonAccuracyCounter. Whole part, then the fraction at half size, then the percent sign, each
+/// behind its wireframe at 0.25 opacity. The whole part sits `LABEL_HEIGHT` lower under the label.
+fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
+    let text = format!("{:.2}", (acc * 100.0).clamp(0.0, 100.0));
+    let (whole, frac) = text.split_once('.').unwrap_or((&text, "00"));
+    let frac = format!(".{frac}");
+    let (right, top) = (window_w - 20.0, 20.0);
+    let Some(font) = assets.counter.as_ref() else {
+        scene.text([right, top + 4.0], 32.0, WHITE, Align::Right, &format!("{text}%"));
+        return;
+    };
+    let w_whole = counter_width(font, "###");
+    let w_frac = counter_width(font, ".##") * 0.5;
+    let w_pct = counter_width(font, "#");
+    let left = right - (w_whole + w_frac + w_pct);
+    skin::text(scene, assets, [left + 2.5, top], 12.0, 0.0, BLUE0, Align::Left, "ACCURACY");
+    // The whole part is right-aligned in its box.
+    let off = w_whole - counter_width(font, whole);
+    counter_text(scene, font, [left, top + LABEL_HEIGHT], 1.0, "###", WHITE, Some(0.25));
+    counter_text(scene, font, [left + off, top + LABEL_HEIGHT], 1.0, whole, WHITE, None);
+    counter_text(scene, font, [left + w_whole, top], 0.5, ".##", WHITE, Some(0.25));
+    counter_text(scene, font, [left + w_whole, top], 0.5, &frac, WHITE, None);
+    counter_text(scene, font, [left + w_whole + w_frac, top], 1.0, "#", WHITE, Some(0.25));
+    counter_text(scene, font, [left + w_whole + w_frac, top], 1.0, "%", WHITE, None);
+}
+
+/// lazer: ArgonComboCounter at scale 1.3, bottom left at (36, height - 66). The count is followed by an
+/// `x`; the wireframe has one cell per character. Not drawn: the pulse on a combo change.
+fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
+    const SCALE: f32 = 1.3;
+    let text = format!("{combo}x");
+    let wire: String = "#".repeat(text.len());
+    let left = 36.0;
+    let height = (LABEL_HEIGHT + 30.0) * SCALE;
+    let top = window_h - 66.0 - height;
+    skin::text(scene, assets, [left + 2.5 * SCALE, top], 12.0 * SCALE, 0.0, BLUE0, Align::Left, "COMBO");
+    match assets.counter.as_ref() {
+        Some(font) => {
+            let digits_top = top + LABEL_HEIGHT * SCALE;
+            counter_text(scene, font, [left, digits_top], SCALE, &wire, WHITE, Some(0.25));
+            counter_text(scene, font, [left, digits_top], SCALE, &text, WHITE, None);
+        }
+        None => scene.text([left, top + LABEL_HEIGHT * SCALE], 36.0, WHITE, Align::Left, &text),
+    }
+}
+
+fn clock_text(buf: &mut String, ms: f64) {
     use std::fmt::Write;
-    let white = [1.0, 1.0, 1.0, 0.95];
-    let dim = [0.8, 0.85, 1.0, 0.8];
-    scene.text([14.0, 10.0], 18.0, white, Align::Left, h.title);
-    scene.text([14.0, 34.0], 16.0, [1.0, 0.85, 0.4, 1.0], Align::Left, if h.paused { "watch mode  (paused)" } else { "watch mode" });
+    let s = (ms.abs() / 1000.0).floor() as i64;
+    let _ = write!(buf, "{}{}:{:02}", if ms < 0.0 { "-" } else { "" }, s / 60, s % 60);
+}
 
-    let mut buf = String::with_capacity(48);
-    let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms", h.rate, h.fps, h.frame_ms);
-    scene.text([h.window[0] - 14.0, 10.0], 16.0, dim, Align::Right, &buf);
-
-    let (w, hh) = (h.window[0], h.window[1]);
-    let frac = if h.duration_ms > 0.0 { (h.time_ms / h.duration_ms).clamp(0.0, 1.0) } else { 0.0 } as f32;
-    scene.rect([0.0, hh - 6.0], [w, 6.0], [1.0, 1.0, 1.0, 0.18]);
-    scene.rect([0.0, hh - 6.0], [w * frac, 6.0], [0.45, 0.75, 1.0, 0.95]);
+/// lazer: ArgonSongProgress (+ ArgonSongProgressBar, SongProgressInfo): a 10 px rounded bar, 90 % of the
+/// window wide, 10 px above the bottom: grey track at 0.3 opacity, white-grey fill, the elapsed time at its
+/// left end and the time left at its right end, 10 px above it. Not drawn: the difficulty graph.
+fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f64, first: f64, last: f64) {
+    let bar_w = w * 0.9;
+    let x0 = (w - bar_w) / 2.0;
+    let (bar_h, bar_bottom) = (10.0, h - 10.0);
+    let bar_top = bar_bottom - bar_h;
+    let progress = if last > first { ((time_ms.min(last) - first) / (last - first)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let track = [0.2, 0.2, 0.2, 0.3];
+    scene.pill([w / 2.0, bar_top + bar_h / 2.0], [bar_w, bar_h], 0.0, 5.0, track, 0.0, track, 0.0, 0.0, Blend::Alpha);
+    if progress > 0.0 {
+        let fw = (bar_w * progress).max(bar_h);
+        let fill = [0.9, 0.9, 0.9, 1.0];
+        scene.pill([x0 + fw / 2.0, bar_top + bar_h / 2.0], [fw, bar_h], 0.0, 5.0, fill, 0.0, fill, 0.0, 0.0, Blend::Alpha);
+    }
+    let mut buf = String::with_capacity(8);
+    // Info row: 22 px tall, its bottom 10 px above the bar.
+    let text_top = bar_top - 10.0 - 22.0 + 2.0;
+    clock_text(&mut buf, time_ms - first);
+    skin::text(scene, assets, [x0, text_top], 18.0, 0.0, WHITE, Align::Left, &buf);
     buf.clear();
-    let (s0, m0, sec0) = clock(h.time_ms);
-    let (_, m1, sec1) = clock(h.duration_ms);
-    let _ = write!(buf, "{}{}:{:02} / {}:{:02}", if s0 < 0 { "-" } else { "" }, m0, sec0, m1, sec1);
-    scene.text([14.0, hh - 30.0], 15.0, dim, Align::Left, &buf);
-    scene.text([w - 14.0, hh - 30.0], 13.0, [0.8, 0.85, 1.0, 0.55], Align::Right, "Space pause  Left/Right seek  [ ] rate  R restart  Esc quit");
+    clock_text(&mut buf, last - time_ms);
+    skin::text(scene, assets, [x0 + bar_w, text_top], 18.0, 0.0, WHITE, Align::Right, &buf);
+}
+
+/// lazer: BarHitErrorMeter as the Argon skin places it: one on each side of the screen, vertically
+/// centred, 200 px tall. A 2 px colour axis (Meh, Ok and Great windows each way from the centre, early at the
+/// top), a centre marker, one 14 x 4 line per hit that grows in over 100 ms and fades over 5 s, and a
+/// chevron at the moving average of the errors. Not drawn: the early and late icons.
+fn hit_error_meter(scene: &mut Scene, w: f32, h: f32, left: bool, d: &HudData, time_ms: f64) {
+    let Some(win) = d.windows else { return };
+    let max = win.meh.max(1.0);
+    let cx = if left { 17.0 } else { w - 17.0 };
+    let cy = h / 2.0;
+    let layers = [(win.meh, Judgement::Meh), (win.ok, Judgement::Ok), (win.great, Judgement::Great)];
+    for (i, (len, kind)) in layers.iter().enumerate() {
+        let half = (*len / max) as f32 * 100.0;
+        let c = kind.color();
+        for up in [true, false] {
+            let edge = |from: f32, to: f32| if up { [cx - 1.0, cy - to] } else { [cx - 1.0, cy + from] };
+            if i == 0 {
+                // The widest bar fades out over its last 20 %.
+                let solid = half * 0.8;
+                scene.rect(edge(0.0, solid), [2.0, solid], c);
+                let steps = 8;
+                let seg = (half - solid) / steps as f32;
+                for s in 0..steps {
+                    let a = 1.0 - (s as f32 + 0.5) / steps as f32;
+                    let from = solid + seg * s as f32;
+                    scene.rect(edge(from, from + seg), [2.0, seg], [c[0], c[1], c[2], a]);
+                }
+            } else {
+                scene.rect(edge(0.0, half), [2.0, half], c);
+            }
+        }
+    }
+    // Centre marker: a circle of the Great colour with a darker one half its size in front.
+    let g = Judgement::Great.color();
+    scene.disc([cx, cy], 4.0, g, g, Blend::Alpha);
+    let dark = skin::darken(g, 0.3);
+    scene.disc([cx, cy], 2.0, dark, dark, Blend::Alpha);
+
+    // Judgement lines, oldest first so the newest ends up on top.
+    let pos = |err: f64| ((err / max + 1.0) / 2.0).clamp(0.0, 1.0) as f32;
+    let mut avg = 0.0f64;
+    for m in d.errors {
+        avg = avg * 0.9 + m.error_ms * 0.1;
+        let e = time_ms - m.time_ms;
+        if !(0.0..5100.0).contains(&e) {
+            continue;
+        }
+        let (alpha, width) = if e < 100.0 {
+            let k = crate::anim::out_quint(e / 100.0) as f32;
+            (0.6 * k, k)
+        } else {
+            let k = ((e - 100.0) / 5000.0) as f32;
+            (0.6 * (1.0 - k), 1.0 - k.powi(5))
+        };
+        let col = m.kind.color();
+        let y = cy - 100.0 + pos(m.error_ms) * 200.0;
+        let col = [col[0], col[1], col[2], alpha];
+        if width > 0.0 {
+            scene.pill([cx, y], [14.0 * width, 4.0], 0.0, 2.0, col, 0.0, col, 0.0, 0.0, Blend::Additive);
+        }
+    }
+    // Average chevron, 8 px, beside the axis, pointing at it.
+    let ay = cy - 100.0 + pos(avg) * 200.0;
+    let ax = if left { 6.0 } else { w - 6.0 };
+    scene.chevron([ax, ay], if left { 0.0 } else { std::f32::consts::PI }, 8.0, 2.0, WHITE, Blend::Alpha);
+}
+
+pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets) {
+    use std::fmt::Write;
+    scene.set_window_space(true);
+    let (w, hh) = (h.window[0], h.window[1]);
+
+    accuracy(scene, assets, w, d.stats.accuracy);
+    combo(scene, assets, hh, d.stats.combo);
+    song_progress(scene, assets, w, hh, h.time_ms, d.first_hit_ms, d.last_hit_ms);
+    hit_error_meter(scene, w, hh, true, d, h.time_ms);
+    hit_error_meter(scene, w, hh, false, d, h.time_ms);
+
+    // Debug read-out, top left.
+    let dim = [0.8, 0.85, 1.0, 0.6];
+    let mut buf = String::with_capacity(48);
+    let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
+    scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
+    scene.text([14.0, 26.0], 11.0, [0.8, 0.85, 1.0, 0.35], Align::Left, "Space pause  Left/Right seek  [ ] rate  R restart  Esc quit");
 }
