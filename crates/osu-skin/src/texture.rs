@@ -1,0 +1,98 @@
+//! Decoded skin images.
+
+use image::imageops::FilterType;
+use std::io::Cursor;
+
+/// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR. Cursor, cursormiddle, cursortrail and star2 textures are
+/// drawn at `1.6 x` (lazer multiplies their `ScaleAdjust` by it: `ScaleAdjust *= 1.6`, i.e. the display size
+/// becomes `pixels / (scale * 1.6)`).
+pub const STABLE_MAGIC_SCALE_FACTOR: f32 = 1.6;
+
+/// lazer: MaxDimensionLimitedTextureLoaderStore.max_supported_texture_size
+const MAX_TEXTURE_SIZE: u32 = 8192;
+
+/// One decoded image of a skin.
+///
+/// Pixels are **straight (not pre-multiplied) alpha**, 8 bits per channel, RGBA, row by row from the top.
+/// `scale` is lazer's `Texture.ScaleAdjust`: 2 when the file was an `@2x` file, else 1.
+/// What lazer calls the texture's `Width`/`Height` is `width`/`height` here (pixels); the size it draws
+/// with is [`Texture::display_width`] / [`Texture::display_height`] (pixels divided by `scale`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Texture {
+    /// The component name that was asked for (for example `hitcircle`).
+    pub name: String,
+    /// The skin file that was used, as the skin lists it (for example `hitcircle@2x.png`).
+    pub file: String,
+    pub width: u32,
+    pub height: u32,
+    /// 1.0 or 2.0 (`@2x` file). lazer: `Texture.ScaleAdjust`.
+    pub scale: f32,
+    /// `width * height * 4` bytes, straight alpha.
+    pub rgba: Vec<u8>,
+}
+
+impl Texture {
+    /// lazer: `Texture.DisplayWidth`.
+    pub fn display_width(&self) -> f32 {
+        self.width as f32 / self.scale
+    }
+    /// lazer: `Texture.DisplayHeight`.
+    pub fn display_height(&self) -> f32 {
+        self.height as f32 / self.scale
+    }
+    /// A 1x1 image. Skins use these to hide an element on purpose; lazer does not treat them specially
+    /// (they count as "found", so the classic skin is not consulted and the element draws as nothing).
+    pub fn is_placeholder(&self) -> bool {
+        self.width == 1 && self.height == 1
+    }
+
+    /// lazer: LegacySkinExtensions.WithMaximumSize. `max` is in display units (lazer's `OBJECT_DIMENSIONS` etc.).
+    /// Returns the texture unchanged when it already fits, else a centred crop (same `scale`).
+    pub fn with_max_size(&self, max: (f32, f32)) -> Texture {
+        if self.display_width() <= max.0 && self.display_height() <= max.1 {
+            return self.clone();
+        }
+        let (mx, my) = (max.0 * self.scale, max.1 * self.scale);
+        // Importantly, check per-axis for the minimum dimension to avoid inflating weird aspect ratios.
+        let new_w = (self.width as f32).min(mx);
+        let new_h = (self.height as f32).min(my);
+        let rx = self.width as f32 / 2.0 - new_w / 2.0;
+        let ry = self.height as f32 / 2.0 - new_h / 2.0;
+        // lazer: RectangleF -> RectangleI is the axis-aligned box: floor of the minimum, ceil of the maximum.
+        let x0 = rx.floor() as i64;
+        let y0 = ry.floor() as i64;
+        let x1 = (rx + new_w).ceil() as i64;
+        let y1 = (ry + new_h).ceil() as i64;
+        let (x0, y0) = (x0.max(0) as u32, y0.max(0) as u32);
+        let (x1, y1) = ((x1.max(0) as u32).min(self.width), (y1.max(0) as u32).min(self.height));
+        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in y0..y0 + h {
+            let s = ((y * self.width + x0) * 4) as usize;
+            rgba.extend_from_slice(&self.rgba[s..s + (w * 4) as usize]);
+        }
+        Texture { name: self.name.clone(), file: self.file.clone(), width: w, height: h, scale: self.scale, rgba }
+    }
+}
+
+/// Decodes PNG or JPEG bytes to straight-alpha RGBA8. `None` when the bytes are not a readable image
+/// (lazer: TextureLoaderStore.Get swallows the failure and reports no texture).
+///
+/// lazer: MaxDimensionLimitedTextureLoaderStore: an image wider or taller than 8192 is resized so that each
+/// side is at most 8192 (each axis clamped on its own, aspect ratio not kept).
+/// shortcut: lazer resizes with ImageSharp's default bicubic; this uses Catmull-Rom (the same kernel), the pixels
+/// of such huge images may differ in the last digit; upgrade when a skin with a >8192 px image matters.
+pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let img = reader.decode().ok()?;
+    let mut rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if w > MAX_TEXTURE_SIZE || h > MAX_TEXTURE_SIZE {
+        rgba = image::imageops::resize(&rgba, w.min(MAX_TEXTURE_SIZE), h.min(MAX_TEXTURE_SIZE), FilterType::CatmullRom);
+    }
+    let (w, h) = rgba.dimensions();
+    Some((w, h, rgba.into_raw()))
+}
