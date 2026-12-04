@@ -8,3 +8,4 @@
 *.osz
 *.png.tmp
 /reference/golden/*.json
+/.assets
