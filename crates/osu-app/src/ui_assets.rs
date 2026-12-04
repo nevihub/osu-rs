@@ -139,7 +139,7 @@ pub struct Aller {
     bold: osu_render::FontId,
 }
 
-fn font_dir() -> Option<PathBuf> {
+pub(crate) fn font_dir() -> Option<PathBuf> {
     let mut starts: Vec<PathBuf> = Vec::new();
     if let Some(v) = std::env::var_os("OSU_RS_ASSETS") {
         // Either the `.assets` folder itself or the folder above it.
@@ -165,6 +165,17 @@ fn font_dir() -> Option<PathBuf> {
         }
     }
     starts.into_iter().find(|p| p.join("Aller-Regular.ttf").is_file())
+}
+
+impl Aller {
+    /// The font of weight `w` (Semi draws as Bold, as on the pause screen).
+    pub(crate) fn font(&self, w: W) -> osu_render::FontId {
+        match w {
+            W::Light => self.light,
+            W::Regular => self.regular,
+            W::Semi | W::Bold => self.bold,
+        }
+    }
 }
 
 /// Registers the Aller fonts with the renderer, once per process (the registry is global).

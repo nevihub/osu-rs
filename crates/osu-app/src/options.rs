@@ -1,25 +1,60 @@
-//! The options panel (Ctrl+O): slides in from the left like stable's options, over the menu or a play.
+//! The options panel (Ctrl+O): osu! stable's options screen, as it looks at 1920 x 1080 in the user's own screenshots
+//! (`.assets/stable-options`): a black strip of section icons at the left with a pink marker beside the active one,
+//! a translucent dark panel (x 90 to 705) with the title, a search line that sticks to the top when scrolled, big
+//! light-blue section headings, bold sub-headings with a thin line down the left of each group, pink round check
+//! boxes, thin pink sliders with a hollow knob, dark drop-downs with a chevron, blue full-width buttons, and the
+//! pink `back` button at the bottom left. Text is Aller (the user's stable fonts); icons are FontAwesome.
 //!
-//! No stable screenshot of the options exists on this PC, so the look is a guess from memory of stable (a dark panel
-//! the full height of the window, a title, bold section headings with a rule under them, white labels, pink
-//! sliders and check boxes), drawn in Torus. It changes [`crate::settings`] live; the window owner applies the
-//! change (see `game`). A row says in grey what an option needs to take effect when it is not immediate.
+//! Only the settings this client has are shown, under the stable section and sub-heading they belong to. Every
+//! number below is in 1920 x 1080 design pixels read off the screenshots; stable lays text out in 1366 x 768 base
+//! pixels, so a font size is a base size and the scale to the window is `1080 / 768` times the view scale.
+//!
+//! The panel changes [`crate::settings`] live; the window owner applies the change (see `game`). A row says in grey
+//! what an option needs to take effect when it is not immediate.
 
 use crate::settings::{self, DisplayMode, FrameLimit, Settings};
-use crate::ui_assets::W;
-use osu_render::{rgb8, Align, BmFont, Blend, Color, Renderer, Scene};
+use crate::ui_assets::{self, Aller, W};
+use osu_render::{rgb8, Align, BmFont, Blend, Color, FontId, Renderer, Scene, SpriteId};
+use std::sync::OnceLock;
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
-/// The panel's width in the 1920 x 1080 design.
-const PANEL_W: f32 = 520.0;
-const PAD: f32 = 28.0;
+/// Window pixels per stable base pixel on the 1920 x 1080 design.
+const UNIT: f32 = 1080.0 / 768.0;
+const STRIP_W: f32 = 90.0;
+const PANEL_R: f32 = 705.0;
+const X_LINE: f32 = 124.0;
+const X_TEXT: f32 = 139.0;
+const X_CHECK: f32 = 153.0;
+const X_CHECK_LABEL: f32 = 175.0;
+const X_BOX_R: f32 = 687.0;
+const BTN_L: f32 = 140.0;
+const BTN_R: f32 = 680.0;
+const ROW_H: f32 = 52.5;
+const BTN_ROW_H: f32 = 67.5;
+const OPT_H: f32 = 32.0;
+/// A group's line top to its first row's top.
+const GROUP_HEAD: f32 = 41.25;
+const GROUP_GAP: f32 = 57.75;
+const SECTION_GAP: f32 = 104.75;
+const FIRST_GROUP_Y: f32 = 405.0;
+/// The section's big heading sits this far above its first group's line top.
+const BIG_ABOVE: f32 = 64.5;
 const SLIDE_S: f32 = 0.22;
+/// Scrolling per wheel notch, in design pixels (shortcut: stable's notch size is not in the screenshots).
+const NOTCH: f32 = 90.0;
 
-const PINK: Color = [1.0, 0.4, 0.667, 1.0];
-const TRACK: Color = [1.0, 1.0, 1.0, 0.22];
+const PINK: Color = [0.933, 0.463, 0.565, 1.0];
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
-const GREY: Color = [0.62, 0.66, 0.72, 1.0];
+const GREY: Color = [0.62, 0.62, 0.62, 1.0];
+const HEADING_BLUE: Color = [0.361, 0.843, 0.988, 1.0];
+const BUTTON: Color = [0.055, 0.475, 0.604, 1.0];
+const BUTTON_HOT: Color = [0.1, 0.6, 0.75, 1.0];
+const BACK_PINK: Color = [0.933, 0.2, 0.6, 1.0];
+
+/// The nine section icons of the strip (FontAwesome): General, Graphics, Gameplay, Audio, Skin, Input, Editor, Online,
+/// Maintenance.
+const ICONS: [char; 9] = ['\u{f013}', '\u{f108}', '\u{f10c}', '\u{f026}', '\u{f1fc}', '\u{f11b}', '\u{f040}', '\u{f0ac}', '\u{f0ad}'];
 
 /// What a row changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,57 +76,148 @@ pub enum Field {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    Title,
-    Header,
     Slider,
     Check,
-    Choice,
-    Skin,
-    Key,
+    Dropdown,
+    Button,
+    /// An entry of the open drop-down.
+    Entry,
 }
 
-/// left, right, top, bottom
-type Edges = (f32, f32, f32, f32);
+/// A row definition: field, kind, label (stable's wording where the setting is the same), grey note.
+type Def = (Field, Kind, &'static str, &'static str);
+type GroupDef = (&'static str, &'static [Def]);
+/// A section: name, strip icon index, groups.
+type SectionDef = (&'static str, usize, &'static [GroupDef]);
 
-struct Row {
-    field: Option<Field>,
+const SECTIONS: &[SectionDef] = &[
+    (
+        "GRAPHICS",
+        1,
+        &[
+            ("RENDERER", &[(Field::FrameLimit, Kind::Dropdown, "Frame limiter:", "VSync: restart")]),
+            ("LAYOUT", &[(Field::Display, Kind::Dropdown, "Display mode:", "")]),
+        ],
+    ),
+    ("GAMEPLAY", 2, &[("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", "")])]),
+    (
+        "AUDIO",
+        3,
+        &[
+            ("DEVICES", &[(Field::Exclusive, Kind::Check, "Exclusive audio output", "next play")]),
+            (
+                "VOLUME",
+                &[(Field::Master, Kind::Slider, "Master:", ""), (Field::Music, Kind::Slider, "Music:", ""), (Field::Effects, Kind::Slider, "Effect:", "next play")],
+            ),
+            ("OFFSET ADJUSTMENT", &[(Field::Offset, Kind::Slider, "Universal offset:", "")]),
+        ],
+    ),
+    (
+        "SKIN",
+        4,
+        &[("SKIN", &[(Field::Skin, Kind::Dropdown, "Current skin:", "next play"), (Field::CursorSize, Kind::Slider, "Cursor size:", "")])],
+    ),
+    (
+        "INPUT",
+        5,
+        &[
+            ("MOUSE", &[(Field::RawInput, Kind::Check, "Raw input", "next play")]),
+            ("KEYBOARD", &[(Field::KeyLeft, Kind::Button, "Left key", ""), (Field::KeyRight, Kind::Button, "Right key", "")]),
+        ],
+    ),
+];
+
+struct Item {
+    field: Field,
     kind: Kind,
     label: &'static str,
-    /// Top and height in design units, from the top of the scrolled content.
+    note: &'static str,
+    /// Top and height in design pixels from the top of the scrolled content.
     y: f32,
     h: f32,
-    /// What taking effect needs, shown in grey.
-    note: &'static str,
+    /// For an [`Kind::Entry`]: its index in the open drop-down.
+    entry: usize,
 }
 
-fn rows() -> Vec<Row> {
-    let mut v = Vec::new();
-    let mut y = 0.0;
-    let mut add = |field: Option<Field>, kind: Kind, label: &'static str, h: f32, note: &'static str| {
-        v.push(Row { field, kind, label, y, h, note });
-        y += h;
-    };
-    add(None, Kind::Title, "Options", 118.0, "");
-    add(None, Kind::Header, "Audio", 74.0, "");
-    add(Some(Field::Master), Kind::Slider, "Master volume", 78.0, "");
-    add(Some(Field::Music), Kind::Slider, "Music volume", 78.0, "");
-    add(Some(Field::Effects), Kind::Slider, "Effect volume", 78.0, "next play");
-    add(Some(Field::Offset), Kind::Slider, "Global offset", 78.0, "");
-    add(Some(Field::Exclusive), Kind::Check, "Exclusive audio output", 58.0, "next play");
-    add(None, Kind::Header, "Graphics", 74.0, "");
-    add(Some(Field::FrameLimit), Kind::Choice, "Frame limiter", 104.0, "VSync: restart");
-    add(Some(Field::Display), Kind::Choice, "Display mode", 104.0, "");
-    add(None, Kind::Header, "Gameplay", 74.0, "");
-    add(Some(Field::Dim), Kind::Slider, "Background dim", 78.0, "");
-    add(Some(Field::CursorSize), Kind::Slider, "Cursor size", 78.0, "");
-    add(None, Kind::Header, "Skin", 74.0, "");
-    add(Some(Field::Skin), Kind::Skin, "Skin", 92.0, "next play");
-    add(None, Kind::Header, "Input", 74.0, "");
-    add(Some(Field::KeyLeft), Kind::Key, "Left key", 62.0, "");
-    add(Some(Field::KeyRight), Kind::Key, "Right key", 62.0, "");
-    add(Some(Field::RawInput), Kind::Check, "Raw input (stamped when Windows reports it)", 58.0, "next play");
-    add(None, Kind::Header, "", 40.0, "");
-    v
+struct Group {
+    name: &'static str,
+    y: f32,
+    h: f32,
+}
+
+struct Section {
+    name: &'static str,
+    icon: usize,
+    /// The middle of the big heading's capitals.
+    head_y: f32,
+}
+
+struct Layout {
+    items: Vec<Item>,
+    groups: Vec<Group>,
+    sections: Vec<Section>,
+    /// The bottom of the last group.
+    end: f32,
+}
+
+/// The drop-down choices of `f` as text, and the current one.
+fn choices(f: Field, set: &Settings, skins: &[String]) -> (Vec<String>, usize) {
+    match f {
+        Field::FrameLimit => (FrameLimit::CHOICES.iter().map(|c| c.label()).collect(), FrameLimit::CHOICES.iter().position(|c| *c == set.frame_limit).unwrap_or(0)),
+        Field::Display => (DisplayMode::CHOICES.iter().map(|c| c.label().to_string()).collect(), DisplayMode::CHOICES.iter().position(|c| *c == set.display).unwrap_or(0)),
+        _ => {
+            let mut v = vec!["lazer's selected skin".to_string()];
+            v.extend(skins.iter().cloned());
+            let at = set.skin.as_ref().and_then(|n| skins.iter().position(|s| s == n)).map_or(0, |i| i + 1);
+            (v, at)
+        }
+    }
+}
+
+fn choose(f: Field, i: usize, skins: &[String]) {
+    match f {
+        Field::FrameLimit => {
+            if let Some(c) = FrameLimit::CHOICES.get(i) {
+                settings::update(|s| s.frame_limit = *c);
+            }
+        }
+        Field::Display => {
+            if let Some(c) = DisplayMode::CHOICES.get(i) {
+                settings::update(|s| s.display = *c);
+            }
+        }
+        _ => {
+            let name = if i == 0 { None } else { skins.get(i - 1).cloned() };
+            settings::update(|s| s.skin = name);
+        }
+    }
+}
+
+fn layout(open: Option<Field>, set: &Settings, skins: &[String]) -> Layout {
+    let (mut items, mut groups, mut sections) = (Vec::new(), Vec::new(), Vec::new());
+    let mut y = FIRST_GROUP_Y;
+    for (name, icon, gdefs) in SECTIONS {
+        sections.push(Section { name, icon: *icon, head_y: y - BIG_ABOVE, });
+        for (gname, defs) in *gdefs {
+            let gy = y;
+            let mut iy = gy + GROUP_HEAD;
+            for (field, kind, label, note) in *defs {
+                let h = if *kind == Kind::Button { BTN_ROW_H } else { ROW_H };
+                items.push(Item { field: *field, kind: *kind, label, note, y: iy, h, entry: 0 });
+                iy += h;
+                if *kind == Kind::Dropdown && open == Some(*field) {
+                    for k in 0..choices(*field, set, skins).0.len() {
+                        items.push(Item { field: *field, kind: Kind::Entry, label: "", note: "", y: iy, h: OPT_H, entry: k });
+                        iy += OPT_H;
+                    }
+                }
+            }
+            groups.push(Group { name: gname, y: gy, h: iy - gy });
+            y = iy + GROUP_GAP;
+        }
+        y += SECTION_GAP - GROUP_GAP;
+    }
+    Layout { items, groups, sections, end: y - SECTION_GAP }
 }
 
 /// Slider range, step and the text of its value.
@@ -125,19 +251,53 @@ struct Fonts {
     bold: BmFont,
 }
 
-fn load_fonts(r: &mut Renderer) -> Option<Fonts> {
+fn load_torus(r: &mut Renderer) -> Option<Fonts> {
     // The pictures were decoded on workers by `ui_assets::warm_up`; this only uploads them.
-    let up = |r: &mut Renderer, name: &'static str| BmFont::upload(r, crate::ui_assets::font_data(name)?);
+    let up = |r: &mut Renderer, name: &'static str| BmFont::upload(r, ui_assets::font_data(name)?);
     Some(Fonts { light: up(r, "Torus-Light")?, regular: up(r, "Torus-Regular")?, semi: up(r, "Torus-SemiBold")?, bold: up(r, "Torus-Bold")? })
+}
+
+/// FontAwesome from the user's stable fonts, registered once per process.
+fn icon_font() -> Option<FontId> {
+    static F: OnceLock<Option<FontId>> = OnceLock::new();
+    *F.get_or_init(|| {
+        let dir = ui_assets::font_dir()?;
+        osu_render::register_font(&std::fs::read(dir.join("FontAwesome.ttf")).ok()?, false)
+    })
+}
+
+/// What the panel draws with. Aller when the user's stable fonts are there, else the Torus fonts.
+struct Fx {
+    aller: Option<Aller>,
+    icons: Option<FontId>,
+    torus: Option<Fonts>,
+    /// Stable's `back-button-layer` picture and its size in design pixels.
+    back: Option<(SpriteId, [f32; 2])>,
+}
+
+fn load_fx(r: &mut Renderer) -> Fx {
+    let aller = ui_assets::aller();
+    let torus = if aller.is_none() { load_torus(r) } else { None };
+    // shortcut: the back button picture is stable art read from `.assets/stable-skin`; without it a drawn shape stands in.
+    let back = (|| {
+        let dir = ui_assets::font_dir()?.parent()?.join("stable-skin");
+        let im = image::open(dir.join("back-button-layer@2x.png")).ok()?.to_rgba8();
+        let (w, h) = im.dimensions();
+        let id = r.add_image(im.as_raw(), w, h)?;
+        Some((id, [w as f32, h as f32]))
+    })();
+    Fx { aller, icons: icon_font(), torus, back }
 }
 
 pub struct Options {
     open: bool,
     /// 0 (hidden) to 1 (in), eased on show.
     slide: f32,
+    /// Scroll in design pixels, eased towards `target`.
     scroll: f32,
-    fonts: Option<Fonts>,
-    fonts_tried: bool,
+    target: f32,
+    fx: Option<Fx>,
+    fx_tried: bool,
     /// The design scale and the window size of the last paint (events are placed by it).
     scale: f32,
     size: (f32, f32),
@@ -145,6 +305,8 @@ pub struct Options {
     drag: Option<Field>,
     /// A key row waiting for a key.
     capture: Option<Field>,
+    /// The drop-down that is open.
+    dropdown: Option<Field>,
     skins: Vec<String>,
     /// A note under the title (an error, a refused key).
     message: Option<String>,
@@ -156,13 +318,15 @@ impl Default for Options {
             open: false,
             slide: 0.0,
             scroll: 0.0,
-            fonts: None,
-            fonts_tried: false,
+            target: 0.0,
+            fx: None,
+            fx_tried: false,
             scale: 1.0,
             size: (1280.0, 720.0),
             last: None,
             drag: None,
             capture: None,
+            dropdown: None,
             skins: Vec::new(),
             message: None,
         }
@@ -171,6 +335,15 @@ impl Default for Options {
 
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn with_alpha(c: Color, a: f32) -> Color {
+    [c[0], c[1], c[2], c[3] * a]
 }
 
 impl Options {
@@ -191,6 +364,7 @@ impl Options {
         self.open = open;
         self.drag = None;
         self.capture = None;
+        self.dropdown = None;
         self.message = None;
         self.last = Some(Instant::now());
         if open && self.skins.is_empty() {
@@ -198,78 +372,144 @@ impl Options {
         }
     }
 
-    fn panel_w(&self) -> f32 {
-        PANEL_W * self.scale
+    /// Ends the slide-in at once. For proofs.
+    pub fn finish_slide(&mut self) {
+        self.slide = 1.0;
+    }
+
+    /// Puts the scroll at `design_px` at once (clamped at the next paint). For proofs and tests.
+    pub fn set_scroll(&mut self, design_px: f32) {
+        self.scroll = design_px;
+        self.target = design_px;
+    }
+
+    fn lay(&self) -> Layout {
+        layout(self.dropdown, &settings::current(), &self.skins)
     }
 
     /// The panel's left edge in pixels (it slides in from the left).
     fn left(&self) -> f32 {
-        -(1.0 - ease(self.slide)) * self.panel_w()
+        -(1.0 - ease(self.slide)) * PANEL_R * self.scale
     }
 
     pub fn in_panel(&self, p: [f32; 2]) -> bool {
-        p[0] < self.left() + self.panel_w()
+        p[0] < self.left() + PANEL_R * self.scale
     }
 
-    fn content_h(&self) -> f32 {
-        rows().last().map_or(0.0, |r| r.y + r.h) * self.scale
+    fn max_scroll(&self, lay: &Layout) -> f32 {
+        // The last group can come up to a quarter of the way up the window, as in stable.
+        (lay.end + 250.0 - self.size.1 / self.scale).max(0.0)
     }
 
-    fn max_scroll(&self) -> f32 {
-        (self.content_h() - self.size.1).max(0.0)
+    /// Window pixels to design pixels: x from the panel's left edge, y in the scrolled content.
+    fn to_design(&self, p: [f32; 2]) -> [f32; 2] {
+        [(p[0] - self.left()) / self.scale, p[1] / self.scale + self.scroll]
     }
 
-    /// The row's top in window pixels.
-    fn row_top(&self, r: &Row) -> f32 {
-        r.y * self.scale - self.scroll
+    // ---- text ---------------------------------------------------------------------------------------------------
+
+    /// Width in design pixels of `s` at stable base size `base`.
+    fn width(&self, base: u16, w: W, s: &str) -> f32 {
+        match &self.fx {
+            Some(Fx { aller: Some(a), .. }) => osu_render::text_width(a.font(w), base, s) * UNIT,
+            Some(Fx { torus: Some(f), .. }) => {
+                let f = match w {
+                    W::Light => &f.light,
+                    W::Regular => &f.regular,
+                    W::Semi => &f.semi,
+                    W::Bold => &f.bold,
+                };
+                f.width(s, base as f32 * UNIT)
+            }
+            _ => s.chars().count() as f32 * base as f32 * UNIT * 0.5,
+        }
     }
 
-    fn track_rect(&self, r: &Row) -> (f32, f32, f32) {
-        // left, right, y of the middle
-        let s = self.scale;
-        let l = self.left() + PAD * s;
-        (l, self.left() + self.panel_w() - PAD * s, self.row_top(r) + 56.0 * s)
+    /// Text at design x and screen y (the middle of the capitals), stable base size `base`.
+    #[allow(clippy::too_many_arguments)]
+    fn tx(&self, scene: &mut Scene, x: f32, cy: f32, base: u16, w: W, color: Color, align: Align, s: &str) {
+        let k = self.scale;
+        let (px, py) = (self.left() + x * k, cy * k);
+        match &self.fx {
+            Some(Fx { aller: Some(a), .. }) => {
+                let unit = UNIT * k;
+                scene.stable_text(a.font(w), base, unit, [px, py + 0.365 * base as f32 * unit], color, align, s);
+            }
+            Some(Fx { torus: Some(f), .. }) => {
+                let f = match w {
+                    W::Light => &f.light,
+                    W::Regular => &f.regular,
+                    W::Semi => &f.semi,
+                    W::Bold => &f.bold,
+                };
+                let clean: String = s.chars().map(|c| if c == ' ' || f.has(c) { c } else { '?' }).collect();
+                f.draw_mid(scene, [px, py], base as f32 * UNIT * k, color, align, &clean);
+            }
+            _ => scene.text([px, py - base as f32 * UNIT * k * 0.57], base as f32 * UNIT * k, color, align, s),
+        }
     }
 
-    /// The pills of a choice row: (field value index, left, right, top, bottom).
-    fn pills(&self, r: &Row, n: usize) -> Vec<(f32, f32, f32, f32)> {
-        let s = self.scale;
-        let l = self.left() + PAD * s;
-        let w = (self.panel_w() - 2.0 * PAD * s) / n as f32;
-        let top = self.row_top(r) + 44.0 * s;
-        (0..n).map(|i| (l + w * i as f32, l + w * (i + 1) as f32, top, top + 44.0 * s)).collect()
+    /// A FontAwesome glyph centred on design x and screen y, `base` stable pixels big.
+    fn icon(&self, scene: &mut Scene, x: f32, cy: f32, base: u16, color: Color, ch: char) {
+        let Some(Fx { icons: Some(f), .. }) = &self.fx else { return };
+        let k = self.scale;
+        let unit = UNIT * k;
+        let mut b = [0u8; 4];
+        // FontAwesome's glyphs centre about 0.36 em above the baseline.
+        scene.stable_text(*f, base, unit, [self.left() + x * k, cy * k + 0.36 * base as f32 * unit], color, Align::Center, ch.encode_utf8(&mut b));
     }
 
-    fn skin_arrows(&self, r: &Row) -> (Edges, Edges) {
-        let s = self.scale;
-        let top = self.row_top(r) + 38.0 * s;
-        let l = self.left() + PAD * s;
-        let rr = self.left() + self.panel_w() - PAD * s;
-        ((l, l + 46.0 * s, top, top + 46.0 * s), (rr - 46.0 * s, rr, top, top + 46.0 * s))
+    // ---- geometry -----------------------------------------------------------------------------------------------
+
+    /// A slider's track, left and right in design x.
+    fn track(&self, it: &Item) -> (f32, f32) {
+        (X_TEXT + self.width(17, W::Regular, it.label) + 16.0, 684.0)
     }
 
-    fn slider_value_at(&self, f: Field, r: &Row, x: f32, s: &Settings) -> f64 {
-        let (lo, hi, step, _, _) = slider(f, s);
-        let (l, rr, _) = self.track_rect(r);
-        let t = f64::from(((x - l) / (rr - l)).clamp(0.0, 1.0));
+    /// A drop-down's box left edge in design x.
+    fn box_left(&self, it: &Item) -> f32 {
+        X_TEXT + self.width(17, W::Regular, it.label) + 18.0
+    }
+
+    fn slider_value_at(&self, it: &Item, dx: f32, s: &Settings) -> f64 {
+        let (lo, hi, step, _, _) = slider(it.field, s);
+        let (l, r) = self.track(it);
+        let t = f64::from(((dx - l) / (r - l)).clamp(0.0, 1.0));
         let v = lo + (hi - lo) * t;
         ((v / step).round() * step).clamp(lo, hi)
     }
 
-    fn row_of(&self, field: Field) -> Option<Row> {
-        rows().into_iter().find(|r| r.field == Some(field))
+    fn item_of(&self, lay: &Layout, field: Field) -> Option<usize> {
+        lay.items.iter().position(|i| i.field == field && i.kind != Kind::Entry)
+    }
+
+    /// The icon strip's icon centres in screen design y.
+    fn icon_y(i: usize) -> f32 {
+        176.0 + 90.1 * i as f32
+    }
+
+    /// The section whose icon is lit: the last one whose heading has come up past the middle of the window.
+    fn active_section(&self, lay: &Layout) -> usize {
+        let mut a = 0;
+        for (i, s) in lay.sections.iter().enumerate() {
+            if s.head_y - self.scroll < 540.0 {
+                a = i;
+            }
+        }
+        a
     }
 
     // ---- events -------------------------------------------------------------------------------------------------
 
     /// The pointer moved (window pixels). A drag follows it.
     pub fn pointer_moved(&mut self, p: [f32; 2]) {
-        if let Some(f) = self.drag
-            && let Some(r) = self.row_of(f)
-        {
-            let s = settings::current();
-            let v = self.slider_value_at(f, &r, p[0], &s);
-            set_slider(f, v);
+        if let Some(f) = self.drag {
+            let lay = self.lay();
+            if let Some(i) = self.item_of(&lay, f) {
+                let s = settings::current();
+                let v = self.slider_value_at(&lay.items[i], self.to_design(p)[0], &s);
+                set_slider(f, v);
+            }
         }
     }
 
@@ -284,55 +524,63 @@ impl Options {
         }
         self.capture = None;
         self.message = None;
-        let s = settings::current();
-        for r in rows() {
-            let Some(f) = r.field else { continue };
-            let top = self.row_top(&r);
-            if p[1] < top || p[1] >= top + r.h * self.scale {
+        let k = self.scale;
+        let [dx, dy] = self.to_design(p);
+        let sy = p[1] / k;
+        // The back button.
+        if dx < 130.0 && sy >= 998.0 {
+            self.set_open(false);
+            return true;
+        }
+        let lay = self.lay();
+        // The strip: jump to a section.
+        if dx < STRIP_W {
+            for (i, sec) in lay.sections.iter().enumerate() {
+                if (sy - Self::icon_y(sec.icon)).abs() < 45.0 {
+                    self.target = (sec.head_y - 150.0).clamp(0.0, self.max_scroll(&lay));
+                    let _ = i;
+                }
+            }
+            return true;
+        }
+        let set = settings::current();
+        let open_before = self.dropdown;
+        self.dropdown = None;
+        for it in &lay.items {
+            if dy < it.y || dy >= it.y + it.h {
                 continue;
             }
-            match r.kind {
+            match it.kind {
                 Kind::Slider => {
-                    let (l, rr, _) = self.track_rect(&r);
-                    if p[1] >= top + 26.0 * self.scale && p[0] >= l - 10.0 && p[0] <= rr + 10.0 {
-                        self.drag = Some(f);
-                        let v = self.slider_value_at(f, &r, p[0], &s);
-                        set_slider(f, v);
+                    let (l, r) = self.track(it);
+                    if dx >= l - 12.0 && dx <= r + 12.0 {
+                        self.drag = Some(it.field);
+                        let v = self.slider_value_at(it, dx, &set);
+                        set_slider(it.field, v);
                     }
                 }
-                Kind::Check => match f {
-                    Field::Exclusive => {
+                Kind::Check => {
+                    if it.field == Field::Exclusive {
                         settings::update(|s| s.exclusive_audio = !s.exclusive_audio);
-                    }
-                    _ => {
+                    } else {
                         settings::update(|s| s.raw_input = !s.raw_input);
                     }
-                },
-                Kind::Choice => {
-                    let n = if f == Field::FrameLimit { FrameLimit::CHOICES.len() } else { DisplayMode::CHOICES.len() };
-                    for (i, (l, rr, t, b)) in self.pills(&r, n).into_iter().enumerate() {
-                        if p[0] >= l && p[0] < rr && p[1] >= t && p[1] < b {
-                            if f == Field::FrameLimit {
-                                settings::update(|s| s.frame_limit = FrameLimit::CHOICES[i]);
-                            } else {
-                                settings::update(|s| s.display = DisplayMode::CHOICES[i]);
-                            }
-                        }
+                }
+                Kind::Dropdown => {
+                    if dx >= self.box_left(it) && open_before != Some(it.field) {
+                        self.dropdown = Some(it.field);
                     }
                 }
-                Kind::Skin => {
-                    let (a, b) = self.skin_arrows(&r);
-                    let inside = |q: (f32, f32, f32, f32)| p[0] >= q.0 && p[0] < q.1 && p[1] >= q.2 && p[1] < q.3;
-                    if inside(a) {
-                        self.step_skin(-1);
-                    } else if inside(b) {
-                        self.step_skin(1);
+                Kind::Entry => {
+                    if dx >= X_BOX_R - 360.0 {
+                        choose(it.field, it.entry, &self.skins);
                     }
                 }
-                Kind::Key => {
-                    self.capture = Some(f);
+                Kind::Button => {
+                    if (BTN_L..BTN_R).contains(&dx) && (it.y + 14.0..it.y + 54.0).contains(&dy) {
+                        self.capture = Some(it.field);
+                    }
                 }
-                _ => {}
             }
         }
         true
@@ -344,19 +592,10 @@ impl Options {
 
     pub fn wheel(&mut self, lines: f32) {
         if self.open {
-            self.scroll = (self.scroll - lines * 60.0 * self.scale).clamp(0.0, self.max_scroll());
+            self.target -= lines * NOTCH;
+            let lay = self.lay();
+            self.target = self.target.clamp(0.0, self.max_scroll(&lay));
         }
-    }
-
-    fn step_skin(&mut self, d: i32) {
-        if self.skins.is_empty() {
-            return;
-        }
-        let cur = settings::current().skin;
-        let at = self.skins.iter().position(|n| Some(n) == cur.as_ref()).map_or(0, |i| i as i32);
-        let n = self.skins.len() as i32;
-        let next = self.skins[(at + d).rem_euclid(n) as usize].clone();
-        settings::update(|s| s.skin = Some(next));
     }
 
     /// A key went down while the panel is open. Returns true when the panel used it (it takes every key).
@@ -393,7 +632,13 @@ impl Options {
             return true;
         }
         match code {
-            KeyCode::Escape => self.set_open(false),
+            KeyCode::Escape => {
+                if self.dropdown.is_some() {
+                    self.dropdown = None;
+                } else {
+                    self.set_open(false);
+                }
+            }
             KeyCode::PageDown => self.wheel(-8.0),
             KeyCode::PageUp => self.wheel(8.0),
             KeyCode::ArrowDown => self.wheel(-2.0),
@@ -405,28 +650,11 @@ impl Options {
 
     // ---- drawing ------------------------------------------------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
-    fn text(&self, scene: &mut Scene, x: f32, cy: f32, size: f32, color: Color, align: Align, w: W, s: &str) {
-        let font = self.fonts.as_ref().map(|f| match w {
-            W::Light => &f.light,
-            W::Regular => &f.regular,
-            W::Semi => &f.semi,
-            W::Bold => &f.bold,
-        });
-        match font {
-            Some(f) => {
-                let clean: String = s.chars().map(|c| if c == ' ' || f.has(c) { c } else { '?' }).collect();
-                f.draw_mid(scene, [x, cy], size, color, align, &clean);
-            }
-            None => scene.text([x, cy - size * 0.57], size, color, align, s),
-        }
-    }
-
     /// Draws the panel. `pointer` is the window pixel under the pointer.
     pub fn paint(&mut self, scene: &mut Scene, r: &mut Renderer, pointer: [f32; 2]) {
-        if !self.fonts_tried {
-            self.fonts = load_fonts(r);
-            self.fonts_tried = true;
+        if !self.fx_tried {
+            self.fx = Some(load_fx(r));
+            self.fx_tried = true;
         }
         let now = Instant::now();
         let dt = self.last.map_or(0.0, |l| (now - l).as_secs_f32());
@@ -435,138 +663,197 @@ impl Options {
         self.slide = if self.open { (self.slide + step).min(1.0) } else { (self.slide - step).max(0.0) };
         let (w, h) = r.size();
         self.size = (w as f32, h as f32);
-        let s = (w as f32 / 1920.0).min(h as f32 / 1080.0).max(0.2);
-        self.scale = s;
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        let k = (w as f32 / 1920.0).min(h as f32 / 1080.0).max(0.2);
+        self.scale = k;
+        let lay = self.lay();
+        let max = self.max_scroll(&lay);
+        self.target = self.target.clamp(0.0, max);
+        // Smooth scroll: the shown scroll chases the target.
+        self.scroll = if (self.target - self.scroll).abs() < 0.3 { self.target } else { self.scroll + (self.target - self.scroll) * (1.0 - (-dt * 16.0).exp()) };
+        self.scroll = self.scroll.clamp(0.0, max);
         if !self.visible() {
             return;
         }
         let set = settings::current();
+        let sc = self.scroll;
         let left = self.left();
-        let pw = self.panel_w();
+        let win_h = h as f32;
+        let hot_dx = (pointer[0] - left) / k;
+        let hot_dy = pointer[1] / k + sc;
         scene.set_window_space(true);
-        // The rest of the screen is dimmed while the panel is out.
-        scene.rect([left + pw, 0.0], [w as f32 - left - pw, h as f32], [0.0, 0.0, 0.0, 0.3 * ease(self.slide)]);
-        scene.rect([left, 0.0], [pw, h as f32], [0.035, 0.04, 0.06, 0.94]);
-        scene.rect([left + pw - 2.0 * s, 0.0], [2.0 * s, h as f32], [PINK[0], PINK[1], PINK[2], 0.8]);
-        for row in rows() {
-            let top = self.row_top(&row);
-            if top + row.h * s < 0.0 || top > h as f32 {
+        // The strip (black) and the panel (black at 70 %) over the screen as it is.
+        scene.rect([left, 0.0], [STRIP_W * k, win_h], rgb8(8, 8, 8));
+        scene.rect([left + STRIP_W * k, 0.0], [(PANEL_R - STRIP_W) * k, win_h], [0.0, 0.0, 0.0, 0.7]);
+
+        // The big section headings, bright once they are past the middle of the window.
+        let active = self.active_section(&lay);
+        for sec in &lay.sections {
+            let y = sec.head_y - sc;
+            if !(-60.0..1140.0).contains(&y) {
                 continue;
             }
-            self.paint_row(scene, &row, top, &set, pointer);
+            let a = 1.0 - 0.6 * smoothstep(500.0, 565.0, y);
+            self.tx(scene, 675.0, y, 32, W::Light, with_alpha(HEADING_BLUE, a), Align::Right, sec.name);
         }
-        // A scroll bar when the content is longer than the window.
-        if self.max_scroll() > 0.0 {
-            let frac = self.size.1 / self.content_h();
-            let bh = (self.size.1 * frac).max(30.0);
-            let by = (self.size.1 - bh) * self.scroll / self.max_scroll();
-            scene.rect([left + pw - 8.0 * s, by], [5.0 * s, bh], [1.0, 1.0, 1.0, 0.25]);
+        // Title, subtitle and the search line scroll with the content.
+        self.tx(scene, 397.5, 111.0 - sc, 27, W::Light, WHITE, Align::Center, "Options");
+        let (sub, col) = match &self.message {
+            Some(m) => (m.as_str(), rgb8(255, 140, 140)),
+            None => ("Change the way osu! behaves", PINK),
+        };
+        self.tx(scene, 397.5, 151.0 - sc, 19, W::Light, col, Align::Center, sub);
+
+        for g in &lay.groups {
+            let y = g.y - sc;
+            if y + g.h < -10.0 || y > 1090.0 {
+                continue;
+            }
+            scene.rect([left + X_LINE * k, y * k], [4.0 * k, g.h * k], [1.0, 1.0, 1.0, 0.17]);
+            self.tx(scene, X_TEXT, y + 12.5, 17, W::Bold, WHITE, Align::Left, g.name);
+        }
+        for it in &lay.items {
+            let y = it.y - sc;
+            if y + it.h < -10.0 || y > 1090.0 {
+                continue;
+            }
+            self.paint_item(scene, it, y, &set, [hot_dx, hot_dy]);
+        }
+
+        // The darker band the search line sits in once the content has scrolled under it.
+        let band = 0.5 * smoothstep(40.0, 110.0, sc);
+        if band > 0.0 {
+            scene.rect([left + STRIP_W * k, 0.0], [(PANEL_R - STRIP_W) * k, 90.0 * k], [0.0, 0.0, 0.0, band]);
+        }
+        // Search: it sticks to the top. shortcut: typing does not filter the rows, a search is not built yet.
+        let sy = (244.5 - sc).max(43.0);
+        self.icon(scene, 273.5, sy + 3.5, 27, WHITE, '\u{f002}');
+        self.tx(scene, 300.0, sy, 25, W::Light, WHITE, Align::Left, "Type to search!");
+
+        // The strip: icons, the lit one white, with the pink marker; icons of sections this client has no settings for
+        // are drawn dimmer.
+        for (i, ch) in ICONS.iter().enumerate() {
+            let cy = Self::icon_y(i);
+            let lit = lay.sections.get(active).is_some_and(|s| s.icon == i);
+            let has = lay.sections.iter().any(|s| s.icon == i);
+            let c = if lit { WHITE } else if has { [0.647, 0.647, 0.647, 1.0] } else { [0.647, 0.647, 0.647, 0.4] };
+            self.icon(scene, 44.0, cy + 0.5, 23, c, *ch);
+            if lit {
+                scene.rect([left + (STRIP_W - 9.0) * k, (cy - 41.5) * k], [9.0 * k, 90.0 * k], PINK);
+            }
+        }
+        self.paint_back(scene, [hot_dx, pointer[1] / k]);
+        // A slider's value, while it is hovered or dragged (stable shows it in a tool tip).
+        for it in lay.items.iter().filter(|i| i.kind == Kind::Slider) {
+            let y = it.y - sc;
+            let (l, rr) = self.track(it);
+            let over = hot_dy >= it.y && hot_dy < it.y + it.h && hot_dx >= l - 12.0 && hot_dx <= rr + 12.0;
+            if self.drag == Some(it.field) || over {
+                let (lo, hi, _, v, text) = slider(it.field, &set);
+                let kx = l + (rr - l) * ((v - lo) / (hi - lo)) as f32;
+                let tw = self.width(14, W::Regular, &text) + 16.0;
+                let ty = y + ROW_H / 2.0 - 30.0;
+                scene.pill([left + kx * k, ty * k], [tw * k, 22.0 * k], 0.0, 3.0 * k, [0.0, 0.0, 0.0, 0.85], 1.0 * k, [1.0, 1.0, 1.0, 0.25], 0.0, 0.0, Blend::Alpha);
+                self.tx(scene, kx, ty, 14, W::Regular, WHITE, Align::Center, &text);
+            }
         }
         scene.set_window_space(false);
     }
 
-    fn paint_row(&self, scene: &mut Scene, row: &Row, top: f32, set: &Settings, pointer: [f32; 2]) {
-        let s = self.scale;
-        let l = self.left() + PAD * s;
-        let rr = self.left() + self.panel_w() - PAD * s;
-        match row.kind {
-            Kind::Title => {
-                self.text(scene, l, top + 48.0 * s, 62.0 * s, WHITE, Align::Left, W::Light, row.label);
-                let sub = self.message.as_deref().unwrap_or("Ctrl+O closes. Esc closes.");
-                let col = if self.message.is_some() { rgb8(255, 140, 140) } else { GREY };
-                self.text(scene, l, top + 94.0 * s, 20.0 * s, col, Align::Left, W::Regular, sub);
+    fn paint_item(&self, scene: &mut Scene, it: &Item, y: f32, set: &Settings, hot: [f32; 2]) {
+        let k = self.scale;
+        let left = self.left();
+        let over = hot[0] >= STRIP_W && hot[0] < PANEL_R && hot[1] >= it.y && hot[1] < it.y + it.h;
+        let mid = y + it.h / 2.0;
+        let note = |this: &Self, scene: &mut Scene, ny: f32, al: Align, x: f32| {
+            if !it.note.is_empty() {
+                this.tx(scene, x, ny, 10, W::Regular, GREY, al, it.note);
             }
-            Kind::Header => {
-                if row.label.is_empty() {
-                    return;
+        };
+        match it.kind {
+            Kind::Check => {
+                if over {
+                    scene.rect([left + STRIP_W * k, y * k], [(PANEL_R - STRIP_W) * k, it.h * k], [0.03, 0.03, 0.03, 0.97]);
                 }
-                self.text(scene, l, top + 40.0 * s, 34.0 * s, PINK, Align::Left, W::Bold, row.label);
-                scene.rect([l, top + 62.0 * s], [rr - l, 2.0 * s], [1.0, 1.0, 1.0, 0.18]);
+                let on = if it.field == Field::Exclusive { set.exclusive_audio } else { set.raw_input };
+                let fill = if on { PINK } else { [0.0; 4] };
+                scene.pill([left + X_CHECK * k, mid * k], [17.0 * k, 17.0 * k], 0.0, 8.5 * k, fill, 2.0 * k, PINK, 0.0, 0.0, Blend::Alpha);
+                self.tx(scene, X_CHECK_LABEL, mid - 3.0, 17, W::Regular, WHITE, Align::Left, it.label);
+                note(self, scene, mid, Align::Right, X_BOX_R);
             }
             Kind::Slider => {
-                let Some(f) = row.field else { return };
-                let (lo, hi, _, v, text) = slider(f, set);
-                self.text(scene, l, top + 22.0 * s, 25.0 * s, WHITE, Align::Left, W::Regular, row.label);
-                self.text(scene, rr, top + 22.0 * s, 25.0 * s, PINK, Align::Right, W::Semi, &text);
-                if !row.note.is_empty() {
-                    let lw = self.fonts.as_ref().map_or(0.0, |f| f.regular.width(row.label, 25.0 * s));
-                    self.text(scene, l + lw + 12.0 * s, top + 24.0 * s, 19.0 * s, GREY, Align::Left, W::Regular, row.note);
+                if over {
+                    scene.rect([left + STRIP_W * k, y * k], [(PANEL_R - STRIP_W) * k, it.h * k], [0.03, 0.03, 0.03, 0.97]);
                 }
-                let (tl, tr, ty) = self.track_rect(row);
+                let (lo, hi, _, v, _) = slider(it.field, set);
+                self.tx(scene, X_TEXT, mid, 17, W::Regular, WHITE, Align::Left, it.label);
+                let (l, r) = self.track(it);
                 let t = ((v - lo) / (hi - lo)) as f32;
-                scene.rect([tl, ty - 2.0 * s], [tr - tl, 4.0 * s], TRACK);
-                scene.rect([tl, ty - 2.0 * s], [(tr - tl) * t, 4.0 * s], PINK);
-                let hot = self.drag == Some(f) || (pointer[0] >= tl - 10.0 && pointer[0] <= tr + 10.0 && pointer[1] >= ty - 14.0 * s && pointer[1] <= ty + 14.0 * s);
-                let hr = if hot { 11.0 } else { 9.0 } * s;
-                scene.disc([tl + (tr - tl) * t, ty], hr, WHITE, WHITE, Blend::Alpha);
+                let kx = l + (r - l) * t;
+                scene.rect([left + l * k, (mid - 1.0) * k], [(r + 4.0 - l) * k, 2.0 * k], with_alpha(PINK, 0.85));
+                scene.rect([left + l * k, (mid - 1.0) * k], [(kx - l) * k, 2.0 * k], PINK);
+                scene.pill([left + kx * k, mid * k], [22.0 * k, 22.0 * k], 0.0, 11.0 * k, [0.0; 4], 2.0 * k, PINK, 0.0, 0.0, Blend::Alpha);
+                note(self, scene, y + 5.0, Align::Right, X_BOX_R);
             }
-            Kind::Check => {
-                let Some(f) = row.field else { return };
-                let on = if f == Field::Exclusive { set.exclusive_audio } else { set.raw_input };
-                let cy = top + 29.0 * s;
-                let box_ = 30.0 * s;
-                let hot = pointer[1] >= top && pointer[1] < top + row.h * s && pointer[0] < self.left() + self.panel_w();
-                scene.pill([l + box_ / 2.0, cy], [box_, box_], 0.0, 5.0 * s, if on { PINK } else { [1.0, 1.0, 1.0, if hot { 0.16 } else { 0.08 }] }, 2.0 * s, if on { PINK } else { [1.0, 1.0, 1.0, 0.5] }, 0.0, 0.0, Blend::Alpha);
-                if on {
-                    scene.chevron([l + box_ / 2.0 - 2.0 * s, cy], std::f32::consts::FRAC_PI_2, 12.0 * s, 3.0 * s, WHITE, Blend::Alpha);
+            Kind::Dropdown => {
+                if over {
+                    scene.rect([left + STRIP_W * k, y * k], [(PANEL_R - STRIP_W) * k, it.h * k], [0.03, 0.03, 0.03, 0.97]);
                 }
-                self.text(scene, l + box_ + 16.0 * s, cy, 24.0 * s, WHITE, Align::Left, W::Regular, row.label);
-                if !row.note.is_empty() {
-                    self.text(scene, rr, cy, 19.0 * s, GREY, Align::Right, W::Regular, row.note);
-                }
-            }
-            Kind::Choice => {
-                let Some(f) = row.field else { return };
-                self.text(scene, l, top + 22.0 * s, 25.0 * s, WHITE, Align::Left, W::Regular, row.label);
-                if !row.note.is_empty() {
-                    self.text(scene, rr, top + 24.0 * s, 19.0 * s, GREY, Align::Right, W::Regular, row.note);
-                }
-                let (labels, sel): (Vec<String>, usize) = if f == Field::FrameLimit {
-                    (FrameLimit::CHOICES.iter().map(|c| c.label()).collect(), FrameLimit::CHOICES.iter().position(|c| *c == set.frame_limit).unwrap_or(0))
-                } else {
-                    (DisplayMode::CHOICES.iter().map(|c| c.label().to_string()).collect(), DisplayMode::CHOICES.iter().position(|c| *c == set.display).unwrap_or(0))
-                };
-                for (i, (pl, pr, pt, pb)) in self.pills(row, labels.len()).into_iter().enumerate() {
-                    let on = i == sel;
-                    let hot = pointer[0] >= pl && pointer[0] < pr && pointer[1] >= pt && pointer[1] < pb;
-                    let fill = if on { PINK } else { [1.0, 1.0, 1.0, if hot { 0.2 } else { 0.1 }] };
-                    scene.pill([(pl + pr) / 2.0, (pt + pb) / 2.0], [pr - pl - 4.0 * s, pb - pt], 0.0, 6.0 * s, fill, 0.0, fill, 0.0, 0.0, Blend::Alpha);
-                    self.text(scene, (pl + pr) / 2.0, (pt + pb) / 2.0, 19.0 * s, WHITE, Align::Center, if on { W::Semi } else { W::Regular }, &labels[i]);
-                }
-            }
-            Kind::Skin => {
-                self.text(scene, l, top + 20.0 * s, 25.0 * s, WHITE, Align::Left, W::Regular, row.label);
-                self.text(scene, rr, top + 22.0 * s, 19.0 * s, GREY, Align::Right, W::Regular, row.note);
-                let (a, b) = self.skin_arrows(row);
-                for (q, dir) in [(a, 1.0f32), (b, -1.0)] {
-                    let hot = pointer[0] >= q.0 && pointer[0] < q.1 && pointer[1] >= q.2 && pointer[1] < q.3;
-                    scene.pill([(q.0 + q.1) / 2.0, (q.2 + q.3) / 2.0], [q.1 - q.0, q.3 - q.2], 0.0, 6.0 * s, [1.0, 1.0, 1.0, if hot { 0.22 } else { 0.1 }], 0.0, WHITE, 0.0, 0.0, Blend::Alpha);
-                    scene.chevron([(q.0 + q.1) / 2.0 + dir * 2.0 * s, (q.2 + q.3) / 2.0], if dir > 0.0 { std::f32::consts::PI } else { 0.0 }, 16.0 * s, 3.0 * s, WHITE, Blend::Alpha);
-                }
-                let name = set.skin.clone().unwrap_or_else(|| "lazer's selected skin".into());
-                let mut shown = name;
-                let max_w = (b.0 - a.1) - 16.0 * s;
-                while shown.chars().count() > 3 && self.fonts.as_ref().is_some_and(|f| f.regular.width(&shown, 22.0 * s) > max_w) {
+                self.tx(scene, X_TEXT, mid, 17, W::Regular, WHITE, Align::Left, it.label);
+                let bl = self.box_left(it);
+                scene.rect([left + bl * k, (mid - 15.5) * k], [(X_BOX_R - bl) * k, 32.0 * k], [0.0, 0.0, 0.0, 0.5]);
+                let (names, at) = choices(it.field, set, &self.skins);
+                let open = self.dropdown == Some(it.field);
+                let mut shown = names.get(at).cloned().unwrap_or_default();
+                while shown.chars().count() > 3 && self.width(18, W::Regular, &shown) > X_BOX_R - bl - 56.0 {
                     shown.pop();
-                    shown.pop();
-                    shown.push('…');
                 }
-                self.text(scene, (a.1 + b.0) / 2.0, (a.2 + a.3) / 2.0, 22.0 * s, PINK, Align::Center, W::Semi, &shown.replace('…', "."));
+                self.tx(scene, bl + 4.0, mid + 1.0, 18, W::Regular, WHITE, Align::Left, &shown);
+                scene.chevron([left + 665.0 * k, (mid + 1.0) * k], if open { -std::f32::consts::FRAC_PI_2 } else { std::f32::consts::FRAC_PI_2 }, 16.0 * k, 4.0 * k, WHITE, Blend::Alpha);
+                note(self, scene, y + 5.0, Align::Right, X_BOX_R);
             }
-            Kind::Key => {
-                let Some(f) = row.field else { return };
-                let cy = top + 31.0 * s;
-                self.text(scene, l, cy, 25.0 * s, WHITE, Align::Left, W::Regular, row.label);
-                let k = if f == Field::KeyLeft { &set.key_left } else { &set.key_right };
-                let (bw, bh) = (150.0 * s, 42.0 * s);
-                let waiting = self.capture == Some(f);
-                let hot = pointer[0] >= rr - bw && pointer[0] < rr && pointer[1] >= cy - bh / 2.0 && pointer[1] < cy + bh / 2.0;
-                let fill = if waiting { PINK } else { [1.0, 1.0, 1.0, if hot { 0.22 } else { 0.1 }] };
-                scene.pill([rr - bw / 2.0, cy], [bw, bh], 0.0, 6.0 * s, fill, 0.0, fill, 0.0, 0.0, Blend::Alpha);
-                self.text(scene, rr - bw / 2.0, cy, 22.0 * s, WHITE, Align::Center, W::Semi, if waiting { "press a key" } else { &k.label });
+            Kind::Entry => {
+                let bl = X_BOX_R - 360.0;
+                let (names, at) = choices(it.field, set, &self.skins);
+                let hov = over && hot[0] >= bl;
+                scene.rect([left + bl * k, y * k], [(X_BOX_R - bl) * k, it.h * k], [0.0, 0.0, 0.0, if hov { 0.8 } else { 0.6 }]);
+                let name = names.get(it.entry).map_or("", |n| n.as_str());
+                let c = if it.entry == at { PINK } else { WHITE };
+                self.tx(scene, bl + 8.0, mid, 17, W::Regular, c, Align::Left, name);
+            }
+            Kind::Button => {
+                let (top, bh) = (y + 14.0, 40.0);
+                let waiting = self.capture == Some(it.field);
+                let btn_over = hot[0] >= BTN_L && hot[0] < BTN_R && hot[1] >= it.y + 14.0 && hot[1] < it.y + 54.0;
+                let c = if waiting { BACK_PINK } else if btn_over { BUTTON_HOT } else { BUTTON };
+                scene.pill([left + (BTN_L + BTN_R) / 2.0 * k, (top + bh / 2.0) * k], [(BTN_R - BTN_L) * k, bh * k], 0.0, 2.0 * k, c, 1.0 * k, [0.0, 0.0, 0.0, 0.25], 0.0, 0.0, Blend::Alpha);
+                // A lighter lower half stands in for stable's vertical gradient (shortcut: two flat bands).
+                scene.rect([left + (BTN_L + 1.0) * k, (top + bh / 2.0) * k], [(BTN_R - BTN_L - 2.0) * k, (bh / 2.0 - 1.0) * k], [1.0, 1.0, 1.0, if waiting { 0.0 } else { 0.07 }]);
+                let key = if it.field == Field::KeyLeft { &set.key_left.label } else { &set.key_right.label };
+                let text = if waiting { format!("{}: press a key", it.label) } else { format!("{}: {}", it.label, key) };
+                self.tx(scene, (BTN_L + BTN_R) / 2.0, top + bh / 2.0, 17, W::Regular, WHITE, Align::Center, &text);
             }
         }
+    }
+
+    /// Stable's pink `back` button at the bottom left (always on top of the strip).
+    fn paint_back(&self, scene: &mut Scene, hot: [f32; 2]) {
+        let k = self.scale;
+        let left = self.left();
+        let (x, y, w, h) = (0.0, 998.0, 130.0, 63.0);
+        let over = hot[0] >= 0.0 && hot[0] < w && hot[1] >= y;
+        let c = if over { rgb8(255, 96, 178) } else { BACK_PINK };
+        match self.fx.as_ref().and_then(|f| f.back) {
+            Some((id, [pw, ph])) => {
+                // The picture's opaque part is 313 x 88 of 320 x 116 (as the song menu draws it): stretch that part over the button.
+                let (sw, sh) = (w * pw / 313.0, h * ph / 88.0);
+                scene.image(id, [left + (x + sw / 2.0) * k, (y + sh / 2.0) * k], [sw * k, sh * k], 0.0, c, Blend::Alpha);
+            }
+            None => scene.rect([left + x * k, y * k], [(w - 8.0) * k, h * k], c),
+        }
+        let (cx, cy) = (20.0, y + h / 2.0 - 0.5);
+        scene.disc([left + cx * k, cy * k], 15.0 * k, WHITE, WHITE, Blend::Alpha);
+        scene.chevron([left + (cx - 1.0) * k, cy * k], std::f32::consts::PI, 13.0 * k, 3.0 * k, c, Blend::Alpha);
+        self.tx(scene, 55.0, cy + 1.5, 20, W::Light, WHITE, Align::Left, "back");
     }
 }
 
@@ -582,19 +869,37 @@ pub fn key_label(code: KeyCode) -> String {
     d
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rows_do_not_overlap_and_every_field_has_a_row() {
-        let rs = rows();
-        for w in rs.windows(2) {
-            assert!((w[0].y + w[0].h - w[1].y).abs() < 1e-3);
+        let lay = layout(None, &Settings::default(), &[]);
+        for w in lay.items.windows(2) {
+            assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
         for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput] {
-            assert!(rs.iter().any(|r| r.field == Some(f)), "{f:?}");
+            assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
+    }
+
+    #[test]
+    fn first_group_and_heading_sit_where_stable_puts_them() {
+        let lay = layout(None, &Settings::default(), &[]);
+        // Stable at scroll 0: the first group's line starts at 405 and the big heading is 64.5 above it.
+        assert_eq!(lay.groups[0].y, 405.0);
+        assert!((lay.sections[0].head_y - (405.0 - 64.5)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn open_dropdown_adds_entries() {
+        let skins = vec!["a".to_string(), "b".to_string()];
+        let closed = layout(None, &Settings::default(), &skins);
+        let open = layout(Some(Field::Skin), &Settings::default(), &skins);
+        assert_eq!(open.items.len(), closed.items.len() + 3);
+        assert!(open.end > closed.end);
     }
 
     #[test]
@@ -607,13 +912,14 @@ mod tests {
     #[test]
     fn slider_value_snaps_to_its_step() {
         let o = Options { scale: 1.0, ..Options::default() };
-        let r = o.row_of(Field::Offset).unwrap();
-        let (l, rr, _) = o.track_rect(&r);
+        let lay = layout(None, &Settings::default(), &[]);
+        let it = &lay.items[o.item_of(&lay, Field::Offset).unwrap()];
+        let (l, rr) = o.track(it);
         let s = Settings::default();
         // The middle of the track is 0 ms; a third of the way in is -66.67, snapped to a whole ms.
-        assert_eq!(o.slider_value_at(Field::Offset, &r, (l + rr) / 2.0, &s), 0.0);
-        let v = o.slider_value_at(Field::Offset, &r, l + (rr - l) / 3.0, &s);
+        assert_eq!(o.slider_value_at(it, (l + rr) / 2.0, &s), 0.0);
+        let v = o.slider_value_at(it, l + (rr - l) / 3.0, &s);
         assert_eq!(v, v.round());
-        assert_eq!(o.slider_value_at(Field::Offset, &r, rr + 500.0, &s), 200.0);
+        assert_eq!(o.slider_value_at(it, rr + 500.0, &s), 200.0);
     }
 }
