@@ -18,6 +18,8 @@ const MAX_HEALTH_TARGET: f64 = 0.4;
 const DEFAULT_MAX_HEALTH_INCREASE: f64 = 0.05;
 /// lazer: Precision.DOUBLE_EPSILON, the default of `Precision.AlmostBigger(double, double)`.
 const DOUBLE_EPSILON: f64 = 1e-7;
+/// lazer: ModEasyWithExtraLives.Retries (default).
+const DEFAULT_EXTRA_LIVES: u32 = 2;
 
 /// lazer: OsuHealthProcessor.currentComboResult values (`ComboResult`), ordered so that `min` is lazer's.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -196,6 +198,9 @@ pub(crate) struct HealthState {
     judged: usize,
     would_fail: Option<FailInfo>,
     enforce_fail: bool,
+    /// lazer: `ModEasyWithExtraLives.Retries` as set at the start of the play (`ApplyToPlayer`), and what is left of it.
+    start_lives: u32,
+    lives: u32,
     /// lazer: `HasFailed` (only when a caller enforces failing).
     failed: bool,
 }
@@ -272,7 +277,10 @@ impl HealthState {
             no_drain_periods: periods,
         };
 
-        HealthState { setup, value: 1.0, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, failed: false }
+        // lazer: ModEasyWithExtraLives.Retries default (2); only the Easy mod has them.
+        let lives = if map.mods.easy { DEFAULT_EXTRA_LIVES } else { 0 };
+
+        HealthState { setup, value: 1.0, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, start_lives: lives, lives, failed: false }
     }
 
     pub(crate) fn setup(&self) -> &HealthSetup {
@@ -295,6 +303,15 @@ impl HealthState {
         self.enforce_fail = on;
     }
 
+    pub(crate) fn set_extra_lives(&mut self, lives: u32) {
+        self.start_lives = lives;
+        self.lives = lives;
+    }
+
+    pub(crate) fn extra_lives_left(&self) -> u32 {
+        self.lives
+    }
+
     /// A fresh play: full health, nothing judged, failure forgotten (the enforce setting stays).
     pub(crate) fn reset(&mut self) {
         self.value = 1.0;
@@ -303,6 +320,7 @@ impl HealthState {
         self.judged = 0;
         self.would_fail = None;
         self.failed = false;
+        self.lives = self.start_lives;
     }
 
     /// lazer: PeriodTracker.IsInAny (it remembers the period it looked at last).
@@ -400,7 +418,12 @@ impl HealthState {
         // lazer: the default fail condition, except for bonus results and IgnoreHit.
         let meets = !(max_result.is_bonus() || result == HitResult::IgnoreHit) && 0.0 > self.value - DOUBLE_EPSILON;
 
-        if meets {
+        if meets && self.lives > 0 {
+            // lazer: ModEasyWithExtraLives.PerformFail (IApplicableFailOverride): with retries left the play goes on, health is
+            // set to the maximum and a retry is spent. `HasFailed` stays false and this is no fail moment.
+            self.lives -= 1;
+            self.value = 1.0;
+        } else if meets {
             if self.would_fail.is_none() {
                 self.would_fail = Some(FailInfo { judgement: position, time });
             }

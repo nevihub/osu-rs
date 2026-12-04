@@ -742,3 +742,40 @@ fn output_follows_straight_position_after_rate_steps() {
         );
     }
 }
+
+#[test]
+fn switch_from_stretched_to_exact_does_not_jump_positions() {
+    let n = 12 * SR as usize;
+    let input: Vec<f32> = (0..n)
+        .flat_map(|i| {
+            let v = 0.3 * (2.0 * PI * 220.0 * i as f64 / SR as f64).sin() as f32 + 0.1 * ((i * 7919) % 101) as f32 / 101.0;
+            [v, v]
+        })
+        .collect();
+    for rate in [0.5, 0.8, 1.3, 2.0] {
+        let mut st = Stretcher::new(SR, 2);
+        let mut src = Src { data: &input, ch: 2, pos: 0 };
+        let mut out = vec![0.0f32; 2];
+        st.set_rate(rate);
+        for _ in 0..SR as usize / 2 {
+            st.process(&mut |b| src.read(b), &mut out);
+        }
+        st.set_rate(1.0);
+        let (mut ps, mut ph) = (st.straight_position(), st.heard_position());
+        let (mut worst_s, mut worst_h) = (0.0f64, 0.0f64);
+        for _ in 0..SR as usize / 4 {
+            st.process(&mut |b| src.read(b), &mut out);
+            let (s, h) = (st.straight_position(), st.heard_position());
+            // The rest of the old block still moves at the old rate; after that it moves at 1.0 (slewed for a block).
+            let d = s - ps;
+            worst_s = worst_s.max((d - 1.0).abs().min((d - rate).abs()));
+            let d = h - ph;
+            worst_h = worst_h.max((d - 1.0).abs().min((d - rate).abs()));
+            ps = s;
+            ph = h;
+        }
+        // One output frame moves a position by about one frame; a jump is of the order of the splice search (192 frames).
+        assert!(worst_s < 0.75, "rate {rate}: straight_position jumped by {worst_s} frames");
+        assert!(worst_h < 1.5, "rate {rate}: heard_position jumped by {worst_h} frames");
+    }
+}

@@ -818,6 +818,17 @@ mod tests {
     }
 
     #[test]
+    fn path_string_without_curve_letter_is_zero_length_slider() {
+        // lazer: convertPathString makes no segment, so there are no control points; SliderPath then has an empty
+        // calculated path and PositionAt is zero (a zero-length slider that still plays). The app needs one vertex to draw.
+        let cps = convert_path_string("100:100|200:200", v(0.0, 0.0), 14).unwrap();
+        assert!(cps.is_empty());
+        let p = crate::path::SliderPath::new(cps, Some(100.0), true);
+        assert_eq!(p.calculated_path(), &[Vec2::ZERO]);
+        assert_eq!(p.position_at(1.0), Vec2::ZERO);
+    }
+
+    #[test]
     fn path_string_with_implicit_segment_split() {
         // lazer doc: X|1:1|2:2|2:2|3:3 -> (0,0)X (1,1) (2,2)X (3,3) (type of the repeated point is the segment type)
         let cps = convert_path_string("B|1:1|2:2|2:2|3:3", v(0.0, 0.0), 14).unwrap();

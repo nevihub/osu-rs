@@ -398,6 +398,9 @@ pub struct ScoreState {
     pub max_combo: u32,
     /// Number of judgements per result kind, indexed by [`HitResult::index`].
     pub counts: [u32; HitResult::COUNT],
+    /// Slider tails that were missed: results `IgnoreMiss` whose max result is `SliderTailHit`. `count(IgnoreMiss)`
+    /// also holds the slider's own result and the spinner bonus ticks that were not hit, so it is not this number.
+    pub slider_tail_misses: u32,
     setup: ScoreSetup,
     current_base_score: i64,
     current_max_base_score: i64,
@@ -426,6 +429,7 @@ impl ScoreState {
             combo: 0,
             max_combo: 0,
             counts: [0; HitResult::COUNT],
+            slider_tail_misses: 0,
             setup,
             current_base_score: 0,
             current_max_base_score: 0,
@@ -468,6 +472,11 @@ impl ScoreState {
     /// lazer: `ScoreProcessor.ApplyResultInternal`.
     pub(crate) fn apply(&mut self, result: HitResult, max_result: HitResult) {
         self.counts[result.index()] += 1;
+
+        // Only a slider tail has SliderTailHit as its max result.
+        if result == HitResult::IgnoreMiss && max_result == HitResult::SliderTailHit {
+            self.slider_tail_misses += 1;
+        }
 
         if result.increases_combo() {
             self.combo += 1;
@@ -563,6 +572,18 @@ mod tests {
         s.apply(HitResult::IgnoreMiss, HitResult::SliderTailHit);
         assert_eq!(s.combo, 1);
         assert_eq!(s.accuracy(), 700.0 / 1350.0);
+    }
+
+    #[test]
+    fn slider_tail_misses_do_not_count_other_ignore_misses() {
+        let mut s = ScoreState::new();
+        s.apply(HitResult::IgnoreMiss, HitResult::SliderTailHit);
+        // the slider's own result and an unhit spinner bonus tick are IgnoreMiss too
+        s.apply(HitResult::IgnoreMiss, HitResult::IgnoreHit);
+        s.apply(HitResult::IgnoreMiss, HitResult::SmallBonus);
+        s.apply(HitResult::SliderTailHit, HitResult::SliderTailHit);
+        assert_eq!(s.count(HitResult::IgnoreMiss), 3);
+        assert_eq!(s.slider_tail_misses, 1);
     }
 
     #[test]

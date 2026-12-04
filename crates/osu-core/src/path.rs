@@ -84,7 +84,14 @@ impl SliderPath {
     }
 
     /// lazer: CalculatedPath. Vertices after lengthening or shortening.
+    ///
+    /// shortcut: lazer's path is empty when there are no control points (zero-length slider, `position_at` = zero).
+    /// We return one zero vertex then, which draws and plays the same, so consumers never see an empty path.
+    /// Upgrade if a consumer needs the exact lazer vertex list.
     pub fn calculated_path(&self) -> &[Vec2] {
+        if self.calculated_path.is_empty() {
+            return &[Vec2::ZERO];
+        }
         &self.calculated_path
     }
 

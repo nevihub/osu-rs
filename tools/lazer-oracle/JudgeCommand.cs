@@ -353,6 +353,18 @@ namespace LazerOracle
                 if (Environment.GetEnvironmentVariable("ORACLE_NF_MOD") != null)
                     return base.CheckModsAllowFailure();
 
+                // ORACLE_REAL_FAIL=1: the mods' own fail override runs (Easy's extra lives: ModEasyWithExtraLives.PerformFail sets health to
+                // maximum and spends a retry). While it says "no failure" the play really goes on and this is not a fail moment. When it
+                // finally says "fail" the play would stop there: that is the moment recorded (the first one), and the run is carried on to
+                // the end like in the default mode, by answering false.
+                if (Environment.GetEnvironmentVariable("ORACLE_REAL_FAIL") != null)
+                {
+                    bool wouldFail = GameplayState.Mods.OfType<osu.Game.Rulesets.Mods.IApplicableFailOverride>().All(m => m.PerformFail());
+
+                    if (!wouldFail)
+                        return false;
+                }
+
                 FirstFailTime ??= GameplayClockContainer.CurrentTime;
                 FirstFail ??= FailProbe!();
                 return false;
@@ -516,7 +528,10 @@ namespace LazerOracle
                         double change = (double)healthIncrease.Invoke(healthProcessor, new object[] { r })!;
                         double health = healthProcessor.Health.Value;
 
-                        if (Math.Clamp(r.HealthAtJudgement + change, 0, 1) != health)
+                        // ORACLE_REAL_FAIL: an extra life of Easy refills health inside the fail step of this very result, so health reads 1 after a result that drained it to 0.
+                        bool lifeSpent = Environment.GetEnvironmentVariable("ORACLE_REAL_FAIL") != null && health == 1 && Math.Clamp(r.HealthAtJudgement + change, 0, 1) <= 1e-7;
+
+                        if (!lifeSpent && Math.Clamp(r.HealthAtJudgement + change, 0, 1) != health)
                             throw new InvalidOperationException($"judge: health {r.HealthAtJudgement} + {change} does not give {health}");
 
                         Records.Add(new JudgementRecord

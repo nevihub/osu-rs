@@ -114,6 +114,8 @@ pub fn circular_arc_point_count(pr: &CircularArcProperties) -> i32 {
     }
 }
 
+const MAX_ARC_POINTS: i32 = 1_000_000;
+
 /// lazer: PathApproximator.CircularArcToPiecewiseLinear.
 pub fn circular_arc_to_piecewise_linear(control_points: &[Vec2]) -> Vec<Vec2> {
     let pr = CircularArcProperties::new(control_points);
@@ -122,6 +124,12 @@ pub fn circular_arc_to_piecewise_linear(control_points: &[Vec2]) -> Vec<Vec2> {
     }
 
     let amount_points = circular_arc_point_count(&pr);
+    // shortcut: lazer throws OutOfMemory for a near-collinear arc with a huge radius; SliderPath never gets here
+    // (it falls back to bezier at 1000 points). Direct callers get the same bezier fallback past a million points.
+    // Upgrade if a caller must see lazer's exception.
+    if amount_points > MAX_ARC_POINTS {
+        return bezier_to_piecewise_linear(control_points);
+    }
     let mut output = Vec::with_capacity(amount_points as usize);
 
     for i in 0..amount_points {
@@ -393,6 +401,26 @@ mod tests {
         for p in &out {
             assert!((p.length() - 100.0).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn near_collinear_huge_radius_arc_does_not_abort() {
+        let pts = [v(0.0, 0.0), v(100.0, 0.0005), v(200.0, 0.0)];
+        let out = circular_arc_to_piecewise_linear(&pts);
+        assert!(!out.is_empty() && out.len() < 1_000_001);
+        let pts = [v(0.0, 0.0), v(1.0e6, 1.0), v(2.0e6, 0.0)];
+        let out = circular_arc_to_piecewise_linear(&pts);
+        assert!(!out.is_empty() && out.len() < 1_000_001);
+        let path = crate::path::SliderPath::new(
+            vec![
+                crate::path::PathControlPoint::new(pts[0], Some(crate::path::PathType::PerfectCurve)),
+                crate::path::PathControlPoint::new(pts[1], None),
+                crate::path::PathControlPoint::new(pts[2], None),
+            ],
+            None,
+            true,
+        );
+        assert!(!path.calculated_path().is_empty());
     }
 
     #[test]

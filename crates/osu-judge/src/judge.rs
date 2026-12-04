@@ -203,6 +203,9 @@ pub struct SpinnerView {
     pub total_rotation: f32,
     /// lazer: `DrawableSpinner.Progress` (0 to 1).
     pub progress: f32,
+    /// lazer: `DrawableSpinner.progressUnclamped`: `progress` before the clamp, above 1 when spun past the required
+    /// spins. The spinning sound's pitch uses it (`spinningSample.Frequency`, DrawableSpinner.Update).
+    pub progress_unclamped: f32,
     /// lazer: `DrawableSpinner.completedFullSpins`.
     pub completed_spins: i32,
     /// Whether the spinner is being spun right now.
@@ -376,9 +379,21 @@ impl Judge {
 
     /// With `true`, reaching the fail condition freezes score and health: later results are still raised but change
     /// neither (lazer: `HasFailed`, `FailedAtJudgement`). Off by default. Survives `reset` and `seek`.
-    /// Not modelled: Easy's extra lives, which lazer spends instead of failing.
+    /// With the Easy mod, the extra lives (see [`Judge::set_extra_lives`]) are spent first: those moments are no fail.
     pub fn set_enforce_fail(&mut self, enforce: bool) {
         self.st.health.set_enforce_fail(enforce);
+    }
+
+    /// lazer: `ModEasyWithExtraLives.Retries`: how many times reaching the fail condition refills health to the maximum
+    /// instead of failing. Starts as 2 with the Easy mod and 0 without. Survives `reset` and `seek`, which restore it
+    /// (a fresh play has all its lives again).
+    pub fn set_extra_lives(&mut self, lives: u32) {
+        self.st.health.set_extra_lives(lives);
+    }
+
+    /// Extra lives left in this play.
+    pub fn extra_lives_left(&self) -> u32 {
+        self.st.health.extra_lives_left()
     }
 
     /// The speed of the song now, as lazer's `GetTrueGameplayRate()` sees it (the aggregate frequency and tempo of the
@@ -406,15 +421,32 @@ impl Judge {
         self.st.now
     }
 
-    /// Instant restart: the state of a fresh judge (the rate and the enforce-fail switch are kept).
+    /// Instant restart: the state of a fresh judge, with no key held (the rate and the enforce-fail switch are kept).
+    /// Use [`Judge::reset_holding`] when a key may be down.
     pub fn reset(&mut self) {
         self.st.reset();
+    }
+
+    /// [`Judge::reset`] for a player whose keys are down at that moment. lazer carries only releases over a restart
+    /// (osu-framework `PassThroughInputManager.syncReleasedInputs`): a key still held at the new start is not a new
+    /// press. It creates no press and does not hit what is under the cursor; it counts as pressed (a held key is
+    /// "already down", slider tracking and spinner spinning use it) until it is released and pressed again.
+    /// [`Judge::reset`] is this with nothing held, which is right when the keys are known to be up.
+    pub fn reset_holding(&mut self, left: bool, right: bool) {
+        self.st.reset();
+        self.st.pressed = [left, right];
     }
 
     /// Practice: jump to `time`. Objects that start before `time` count as not played: they raise no
     /// judgements and are not counted. Everything else starts fresh.
     pub fn seek(&mut self, time: f64) {
         self.st.reset();
+        self.st.seek(&self.map, time);
+    }
+
+    /// [`Judge::seek`] with keys held at the jump, which stay "already pressed" like in [`Judge::reset_holding`].
+    pub fn seek_holding(&mut self, time: f64, left: bool, right: bool) {
+        self.reset_holding(left, right);
         self.st.seek(&self.map, time);
     }
 
@@ -459,6 +491,7 @@ impl Judge {
         Some(SpinnerView {
             total_rotation: s.history.total_rotation(),
             progress: spinner_progress(s.history.total_rotation(), sp.spins_required),
+            progress_unclamped: spinner_progress_unclamped(s.history.total_rotation(), sp.spins_required),
             completed_spins: s.completed_full_spins,
             spinning: s.tracking,
             rotation: s.history.total_accumulated_rotation,
@@ -1435,14 +1468,19 @@ impl State {
     }
 }
 
-/// lazer: DrawableSpinner.progressUnclamped, clamped. `total_rotation / 360 / spins_required` in float.
-fn spinner_progress(total_rotation: f32, spins_required: i32) -> f32 {
+/// lazer: DrawableSpinner.progressUnclamped. `total_rotation / 360 / spins_required` in float.
+fn spinner_progress_unclamped(total_rotation: f32, spins_required: i32) -> f32 {
     if spins_required == 0 {
         // some spinners are so short they can't require an integer spin count. these become implicitly hit.
         return 1.0;
     }
 
-    (total_rotation / 360.0 / spins_required as f32).clamp(0.0, 1.0)
+    total_rotation / 360.0 / spins_required as f32
+}
+
+/// lazer: DrawableSpinner.Progress: `progressUnclamped` clamped to 0..1.
+fn spinner_progress(total_rotation: f32, spins_required: i32) -> f32 {
+    spinner_progress_unclamped(total_rotation, spins_required).clamp(0.0, 1.0)
 }
 
 /// float.RadiansToDegrees.

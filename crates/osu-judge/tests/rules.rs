@@ -202,3 +202,72 @@ fn spinner_counts_the_rotation_of_each_pass_while_a_button_is_held() {
     assert!(!j.spinner_view(0).unwrap().spinning);
     assert!((j.spinner_view(0).unwrap().total_rotation - 30.0 * passes as f32).abs() < 0.05);
 }
+
+// lazer: DrawableSpinner.Update uses progressUnclamped for the spinning sample's frequency; Progress is its clamp.
+#[test]
+fn spinner_view_gives_progress_before_the_clamp() {
+    let mut j = judge_for("256,192,1000,12,0,3000");
+    let centre = Vec2::new(256.0, 192.0);
+    let at = |degrees: f32| {
+        let a = degrees.to_radians();
+        Vec2::new(centre.x + 100.0 * a.cos(), centre.y + 100.0 * a.sin())
+    };
+
+    step(&mut j, 500.0, at(0.0), false);
+    let mut angle = 0.0;
+    let mut t = 1000.0;
+    step(&mut j, t, at(angle), true);
+
+    // 100 passes of 30 degrees: 3000 degrees, far past what a 3 s spinner needs.
+    for _ in 0..100 {
+        angle += 30.0;
+        t += 20.0;
+        step(&mut j, t, at(angle), true);
+    }
+
+    let view = j.spinner_view(0).unwrap();
+    assert_eq!(view.progress, 1.0);
+    assert!(view.progress_unclamped > 1.0, "unclamped progress {}", view.progress_unclamped);
+    assert_eq!(view.progress, view.progress_unclamped.clamp(0.0, 1.0));
+}
+
+// lazer: PassThroughInputManager.syncReleasedInputs carries only releases over a restart: a key held through the reset is no press.
+#[test]
+fn a_key_held_through_a_reset_is_not_a_new_press() {
+    let c = Vec2::new(256.0, 192.0);
+
+    // Control: with no key held at the reset, the first frame with the key down is a press and hits.
+    let mut j = judge_for("256,192,1000,1,0");
+    step(&mut j, 900.0, c, false);
+    j.reset();
+    step(&mut j, 900.0, c, false);
+    assert_eq!(step(&mut j, 1000.0, c, true).len(), 1);
+
+    // Held at the reset: no press, whatever is under the cursor.
+    let mut j = judge_for("256,192,1000,1,0");
+    j.reset_holding(true, false);
+    assert!(step(&mut j, 900.0, c, true).is_empty());
+    assert!(step(&mut j, 1000.0, c, true).is_empty());
+
+    // Released and pressed again: a press.
+    assert!(step(&mut j, 1010.0, c, false).is_empty());
+    let out = step(&mut j, 1020.0, c, true);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].result, HitResult::Great);
+
+    // The same for a seek.
+    let mut j = judge_for("256,192,1000,1,0");
+    j.seek_holding(500.0, true, false);
+    assert!(step(&mut j, 1000.0, c, true).is_empty());
+    assert!(step(&mut j, 1010.0, c, false).is_empty());
+    assert_eq!(step(&mut j, 1020.0, c, true).len(), 1);
+
+    // A different key than the held one is a press.
+    let mut j = judge_for("256,192,1000,1,0");
+    j.reset_holding(false, true);
+    let mut out = Vec::new();
+    j.update(900.0, c, false, true, &mut out);
+    assert!(out.is_empty());
+    j.update(1000.0, c, true, true, &mut out);
+    assert_eq!(out.len(), 1);
+}

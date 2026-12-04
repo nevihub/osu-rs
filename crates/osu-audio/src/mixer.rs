@@ -324,6 +324,7 @@ impl Mixer {
                 Cmd::Pause { epoch, map_ms } => {
                     let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
                     let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    let prev_reset = transport.as_ref().is_some_and(|t| t.reset_processor);
                     transport = Some(PendingTransport {
                         epoch,
                         seek_epoch: prev_seek,
@@ -331,7 +332,7 @@ impl Mixer {
                         map_ms,
                         playing: false,
                         rate: prev_rate,
-                        reset_processor: false,
+                        reset_processor: prev_reset,
                     });
                 }
                 Cmd::Seek {
@@ -625,5 +626,44 @@ impl Mixer {
     #[cfg(test)]
     pub(crate) fn pop_one_cmd(&mut self) -> Option<Cmd> {
         self.commands.pop().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::TimeSource;
+    use rtrb::RingBuffer;
+
+    #[test]
+    fn pause_keeps_pending_processor_reset_from_seek() {
+        let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
+        let (mut tx, rx) = RingBuffer::new(16);
+        let (g_tx, _g_rx) = RingBuffer::new(16);
+        let mut m = Mixer::new(
+            rx,
+            g_tx,
+            shared.clock.clone(),
+            shared.stats.clone(),
+            shared.volumes.clone(),
+            shared.triggers.clone(),
+            shared.loops.clone(),
+            48_000,
+            2,
+            0.0,
+            SpeedMode::default(),
+            false,
+        );
+        tx.push(Cmd::Seek { epoch: 1, seek_epoch: 1, at_time_ns: 10, map_ms: 5_000.0 }).unwrap();
+        tx.push(Cmd::Pause { epoch: 2, map_ms: 5_000.0 }).unwrap();
+        tx.push(Cmd::Play { epoch: 3, at_time_ns: 20, map_ms: 5_000.0 }).unwrap();
+        let tr = m.drain_commands(15).expect("a transport");
+        assert!(tr.playing);
+        assert!(tr.reset_processor, "seek's processor reset was lost");
+
+        tx.push(Cmd::Seek { epoch: 4, seek_epoch: 2, at_time_ns: 30, map_ms: 1.0 }).unwrap();
+        tx.push(Cmd::Pause { epoch: 5, map_ms: 1.0 }).unwrap();
+        let tr = m.drain_commands(31).expect("a transport");
+        assert!(!tr.playing && tr.reset_processor);
     }
 }

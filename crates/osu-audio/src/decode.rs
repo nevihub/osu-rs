@@ -174,7 +174,15 @@ pub(crate) fn decode_audio_range(
         let decoded = match decoder.decode(&packet) {
             Ok(buf) => buf,
             Err(SymphoniaError::DecodeError(_)) => {
-                // Tolerate a lone corrupt frame at boundaries (common in older osu! MP3s).
+                // Tolerate a corrupt frame (common in older osu! MP3s). BASS keeps the timing: its stream length
+                // and every later sample stay where they are (PROVEN with the oracle's decode-head on an MP3 with
+                // three frames of random side info: same length, tail identical to the clean file). So the frame's
+                // time is filled with silence instead of being dropped, which would play later audio early.
+                // shortcut: BASS plays the frame's garbled bits where we play silence; upgrade if that is audible.
+                if start_known {
+                    let lost = packet.dur.get() as usize;
+                    stereo_samples.resize(stereo_samples.len() + lost * 2, 0.0);
+                }
                 continue;
             }
             Err(SymphoniaError::ResetRequired) => {
@@ -400,6 +408,32 @@ mod tests {
             let diff = max_diff(&ours.samples, &golden);
             assert!(diff <= TOLERANCE_LSB, "{name}: first {} frames differ by up to {diff} steps from BASS", golden.len() / 2);
         }
+    }
+
+    #[test]
+    fn corrupt_frames_keep_their_time() {
+        // BASS keeps the length and the timing of everything after a corrupt MP3 frame; so must we.
+        let clean = data("gap_no_tag.mp3");
+        let mut bad = clean.clone();
+        let mut x = 12345u32;
+        let mut hit = 0;
+        let mut i = 6000;
+        while hit < 3 && i + 40 < bad.len() {
+            if bad[i] == 0xFF && bad[i + 1] & 0xFE == 0xFA {
+                for k in 4..36 {
+                    x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                    bad[i + k] = (x >> 24) as u8;
+                }
+                hit += 1;
+                i += 2000;
+            } else {
+                i += 1;
+            }
+        }
+        assert_eq!(hit, 3);
+        let a = decode_audio_bytes(clean, true).unwrap();
+        let b = decode_audio_bytes(bad, true).unwrap();
+        assert_eq!(b.frames, a.frames, "a corrupt frame must not shorten the track");
     }
 
     #[test]

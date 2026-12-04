@@ -480,9 +480,17 @@ impl Stretcher {
             self.blk_old = self.ref_pos as f64;
             self.blk_new = c;
             if exact {
-                self.blk_h = self.ref_pos as f64;
-                self.blk_rate = 1.0;
-                self.h_next = (c + hop) as f64;
+                // Continue the straight line from where it was and slew it onto the audio position over this
+                // block, so the reported position does not jump when stepping back to 1.0x. Steady 1.0x has
+                // h_next == ref_pos, so the rate is exactly 1.
+                let target = (c + hop) as f64;
+                let slew = (target - self.h_next) / hop as f64;
+                self.blk_h = self.h_next;
+                self.blk_rate = if slew > 0.25 { slew } else { 1.0 };
+                if slew <= 0.25 {
+                    self.blk_h = self.ref_pos as f64;
+                }
+                self.h_next = target;
             } else {
                 self.blk_h = self.h_next;
                 self.blk_rate = self.rate;
