@@ -111,6 +111,9 @@ fn main() {
     }
     let s = settle(&mut r, &mut menu, &lib, 1280, 720, Some([866.0, 160.0]));
     save(&mut r, &s, &dirs, "03-song-select-720p.png");
+    // 16:10 (laptops such as 1920 x 1200): stable has no reference here; checked by eye for overlap and gaps.
+    let s = settle(&mut r, &mut menu, &lib, 1920, 1200, Some([1300.0, 260.0]));
+    save(&mut r, &s, &dirs, "03-song-select-1610.png");
 
     assert!(menu.select(find(&lib, "LP", "Insane")));
     let s = settle(&mut r, &mut menu, &lib, 1920, 1080, Some([10.0, 10.0]));
