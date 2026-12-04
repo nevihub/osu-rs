@@ -5,6 +5,7 @@
 //! A character the font has no glyph for would be drawn as an empty box (or nothing), so [`Fonts::clean`] swaps it for
 //! `?` first.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 const FONT_BYTES: &[u8] = include_bytes!("../../osu-render/assets/DejaVuSans-Bold.ttf");
@@ -14,7 +15,8 @@ pub const REPLACEMENT: char = '?';
 const ELLIPSIS: char = '\u{2026}';
 
 pub struct Fonts {
-    font: fontdue::Font,
+    /// Parsed on first use: a menu drawn with Aller never measures with this font.
+    font: OnceCell<fontdue::Font>,
     advances: HashMap<(char, u16), f32>,
     drawable: HashMap<char, bool>,
 }
@@ -27,8 +29,11 @@ impl Default for Fonts {
 
 impl Fonts {
     pub fn new() -> Self {
-        let font = fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).expect("bundled font parses");
-        Self { font, advances: HashMap::new(), drawable: HashMap::new() }
+        Self { font: OnceCell::new(), advances: HashMap::new(), drawable: HashMap::new() }
+    }
+
+    fn font(font: &OnceCell<fontdue::Font>) -> &fontdue::Font {
+        font.get_or_init(|| fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).expect("bundled font parses"))
     }
 
     /// The pixel size the renderer will use for a requested size.
@@ -43,7 +48,7 @@ impl Fonts {
         if ch.is_control() {
             return false;
         }
-        let font = &self.font;
+        let font = Self::font(&self.font);
         *self.drawable.entry(ch).or_insert_with(|| font.lookup_glyph_index(ch) != 0)
     }
 
@@ -53,7 +58,7 @@ impl Fonts {
     }
 
     pub fn advance(&mut self, ch: char, px: u16) -> f32 {
-        let font = &self.font;
+        let font = Self::font(&self.font);
         *self.advances.entry((ch, px)).or_insert_with(|| font.metrics(ch, px as f32).advance_width)
     }
 

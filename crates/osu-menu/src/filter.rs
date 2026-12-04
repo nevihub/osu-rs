@@ -232,22 +232,29 @@ fn floor2(x: f64) -> f64 {
 /// Parses the search box text.
 pub fn parse(query: &str) -> Criteria {
     let mut c = Criteria::default();
+    if query.is_empty() {
+        return c;
+    }
     let mut remaining = query.to_string();
-    let mut removed: Vec<String> = Vec::new();
+    let mut removed: Vec<&str> = Vec::new();
     for (key, op, value, whole) in scan_queries(query) {
-        let key = key.to_lowercase();
-        if apply_key(&mut c, &key, op, value) {
-            removed.push(whole.to_string());
+        if key.bytes().any(|b| b.is_ascii_uppercase()) || !key.is_ascii() {
+            if apply_key(&mut c, &key.to_lowercase(), op, value) {
+                removed.push(whole);
+            }
+        } else if apply_key(&mut c, key, op, value) {
+            removed.push(whole);
         }
     }
     for r in &removed {
-        remaining = remaining.replace(r.as_str(), "");
+        remaining = remaining.replace(r, "");
     }
     // lazer: FilterCriteria.SearchText. Quoted segments first, then the rest split on spaces.
-    let mut rest = remaining.clone();
+    let segments = quoted_segments(&remaining);
+    let mut rest = remaining;
     let mut terms = Vec::new();
-    for seg in quoted_segments(&remaining) {
-        terms.push(TextFilter::new(&seg, false));
+    for seg in &segments {
+        terms.push(TextFilter::new(seg, false));
         rest = rest.replace(seg.as_str(), "");
     }
     terms.extend(rest.split(' ').filter(|s| !s.is_empty()).map(|s| TextFilter::new(s, false)));

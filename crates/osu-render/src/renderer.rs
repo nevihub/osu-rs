@@ -1,15 +1,17 @@
-use crate::builder::{Batch, FrameBuilder, SliderDraw, ImageRect, ShapeInst, IMAGE_BASE};
-use crate::config::{FrameStats, PresentPreference, RenderConfig, RenderError};
+use crate::builder::{Batch, FrameBuilder, ImageRect, ShapeInst, SliderDraw, IMAGE_BASE, PAGES_PER_SET};
+use crate::config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::gpu_timer::GpuTimer;
 use crate::layout::Layout;
-use crate::scene::{Scene, SpriteId};
-use crate::slider::{SliderInst, SliderVertex};
+use crate::scene::{Scene, SliderId, SpriteId};
+use crate::slider::{SliderInst, SliderMesh, SliderVertex};
 use crate::text::TextAtlas;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::time::Instant;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// Width and height of an image page unless a picture needs a bigger one.
+const PAGE_SIZE: u32 = 4096; // 2048 saved ~2 MiB in the menu but moved pictures within pages (uv rounding, up to 1/255); kept at 4096 so pictures stay identical.
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -60,7 +62,9 @@ impl GrowBuf {
 /// One texture of pictures added with `Renderer::add_image`, packed in rows (shelves).
 struct ImagePage {
     texture: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
+    view: wgpu::TextureView,
+    /// Width and height in texels.
+    size: u32,
     /// Next free texel of the current row, top of the row, height of the tallest picture in it.
     x: u32,
     y: u32,
@@ -85,6 +89,26 @@ pub struct ImageMemory {
     pub images: u32,
 }
 
+/// The image of one frame, from [`Renderer::acquire`]. Hand it to [`Renderer::render_to`].
+pub struct Frame {
+    surface: Option<wgpu::SurfaceTexture>,
+    /// `None`: nothing to draw this frame (window hidden or minimised).
+    view: Option<wgpu::TextureView>,
+    acquire_time: std::time::Duration,
+}
+
+impl Frame {
+    /// False when the window cannot be drawn into right now (minimised, hidden): `render_to` then draws nothing.
+    pub fn is_drawable(&self) -> bool {
+        self.view.is_some()
+    }
+
+    /// How long `acquire` took (the swap chain's wait).
+    pub fn acquire_time(&self) -> std::time::Duration {
+        self.acquire_time
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -96,13 +120,20 @@ pub struct Renderer {
     cfg: RenderConfig,
     present_mode: Option<wgpu::PresentMode>,
     adapter_name: String,
+    backend: wgpu::Backend,
     /// Present modes the surface supports (empty offscreen).
     supported_present: Vec<wgpu::PresentMode>,
     /// `Some` when the device has timestamp queries.
     gpu_timer: Option<GpuTimer>,
     gpu_timing: bool,
     globals_buf: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    /// Bind groups of the draw sets (the glyph atlas and up to `PAGES_PER_SET` image pages each); `None`: to be made
+    /// before the next draw, because a page of the set came or went.
+    sets: Vec<Option<wgpu::BindGroup>>,
+    /// Stands in for the pages a set does not have.
+    dummy_view: wgpu::TextureView,
+    /// Largest page a picture may need (device limit, at most 4096).
+    max_page: u32,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// `None`: the page was freed (its slot is reused by the next new page).
@@ -116,8 +147,33 @@ pub struct Renderer {
     mesh_vb: GrowBuf,
     mesh_ib: GrowBuf,
     builder: FrameBuilder,
-    /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`.
+    /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
+    /// size is 1 MiB: measured against 256 KiB and 64 KiB with the `bench` example (a frame uploads about 160 KiB), the
+    /// bigger chunk was the same or faster (fast-half mean 89 - 102 us against 96 - 108 us).
     belt: wgpu::util::StagingBelt,
+}
+
+/// Backends to try in order. `WGPU_BACKEND` (for example `vulkan`, `dx12`, `vulkan,dx12`) overrides: then only that
+/// set is tried. Otherwise the preference's first choice (on Windows `Auto` is DX12: its flip-model swap chain has a
+/// frame-latency waitable object and tearing for `Immediate`), then every backend when that gives no adapter.
+fn backend_attempts(pref: BackendPreference) -> Vec<wgpu::Backends> {
+    if let Some(b) = wgpu::Backends::from_env() {
+        return vec![b];
+    }
+    let first = match pref {
+        // shortcut: DX12 first did not measure better (start-up equal, +30 MiB, mixed frame times); Auto keeps wgpu's own choice until a quiet PresentMon run decides.
+        BackendPreference::Auto => None,
+        BackendPreference::Dx12 => Some(wgpu::Backends::DX12),
+        BackendPreference::Vulkan => Some(wgpu::Backends::VULKAN),
+        _ => None,
+    };
+    first.into_iter().chain([wgpu::Backends::all()]).collect()
+}
+
+fn make_instance(backends: wgpu::Backends) -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    wgpu::Instance::new(desc)
 }
 
 fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
@@ -162,8 +218,12 @@ fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, 
 
 /// Where `w` x `h` texels would go in the page (rows from the top, left to right): the top-left texel, and the
 /// shelf state after placing. Changes nothing.
-fn shelf_find(p: &ImagePage, size: u32, w: u32, h: u32) -> Option<(u32, u32, [u32; 3])> {
+fn shelf_find(p: &ImagePage, w: u32, h: u32) -> Option<(u32, u32, [u32; 3])> {
     let (mut x, mut y, mut row_h) = (p.x, p.y, p.row_h);
+    let size = p.size;
+    if w > size {
+        return None;
+    }
     if x + w > size {
         x = 0;
         y += row_h;
@@ -176,8 +236,8 @@ fn shelf_find(p: &ImagePage, size: u32, w: u32, h: u32) -> Option<(u32, u32, [u3
 }
 
 /// Reserves the texels `shelf_find` named.
-fn shelf_place(p: &mut ImagePage, size: u32, w: u32, h: u32) -> Option<(u32, u32)> {
-    let (x, y, [nx, ny, nh]) = shelf_find(p, size, w, h)?;
+fn shelf_place(p: &mut ImagePage, w: u32, h: u32) -> Option<(u32, u32)> {
+    let (x, y, [nx, ny, nh]) = shelf_find(p, w, h)?;
     p.x = nx;
     p.y = ny;
     p.row_h = nh;
@@ -186,21 +246,36 @@ fn shelf_place(p: &mut ImagePage, size: u32, w: u32, h: u32) -> Option<(u32, u32
 
 impl Renderer {
     pub async fn new_for_window(window: Arc<winit::window::Window>, cfg: RenderConfig) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| RenderError::Surface(e.to_string()))?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-                apply_limit_buckets: false,
-            })
-            .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        let mut last_err = RenderError::NoAdapter("no backend tried".into());
+        let mut found = None;
+        for backends in backend_attempts(cfg.backend) {
+            let instance = make_instance(backends);
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = RenderError::Surface(e.to_string());
+                    continue;
+                }
+            };
+            match instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: Some(&surface),
+                    apply_limit_buckets: false,
+                })
+                .await
+            {
+                Ok(adapter) => {
+                    found = Some((surface, adapter));
+                    break;
+                }
+                Err(e) => last_err = RenderError::NoAdapter(format!("{backends:?}: {e}")),
+            }
+        }
+        let Some((surface, adapter)) = found else { return Err(last_err) };
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -219,28 +294,39 @@ impl Renderer {
         let (device, queue) = Self::request_device(&adapter).await?;
         surface.configure(&device, &config);
         let target = Target::Window { surface, config, _window: window };
-        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info().name);
+        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info());
         r.supported_present = caps.present_modes;
         Ok(r)
     }
 
     /// Render without a window; the image can be read back with [`Renderer::read_pixels`].
     pub async fn new_offscreen(width: u32, height: u32, cfg: RenderConfig) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: None,
-                apply_limit_buckets: false,
-            })
-            .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
+        let mut last_err = RenderError::NoAdapter("no backend tried".into());
+        let mut found = None;
+        for backends in backend_attempts(cfg.backend) {
+            let instance = make_instance(backends);
+            match instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: None,
+                    apply_limit_buckets: false,
+                })
+                .await
+            {
+                Ok(adapter) => {
+                    found = Some(adapter);
+                    break;
+                }
+                Err(e) => last_err = RenderError::NoAdapter(format!("{backends:?}: {e}")),
+            }
+        }
+        let Some(adapter) = found else { return Err(last_err) };
         let (device, queue) = Self::request_device(&adapter).await?;
         let (w, h) = (width.max(1), height.max(1));
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = offscreen_target(&device, format, w, h);
-        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info().name))
+        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info()))
     }
 
     async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
@@ -265,7 +351,7 @@ impl Renderer {
         h: u32,
         cfg: RenderConfig,
         present_mode: Option<wgpu::PresentMode>,
-        adapter_name: String,
+        info: wgpu::AdapterInfo,
     ) -> Self {
         let atlas = TextAtlas::new(&device);
         atlas.init_solid(&queue);
@@ -310,17 +396,32 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-            ],
+            ]
+            .into_iter()
+            .chain((0..PAGES_PER_SET).map(|k| wgpu::BindGroupLayoutEntry {
+                binding: 3 + k,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }))
+            .collect::<Vec<_>>(),
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("osu-render bind group"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas.view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
-        });
+        let dummy_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("osu-render empty page"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("osu-render layout"),
             bind_group_layouts: &[Some(&bgl)],
@@ -461,12 +562,15 @@ impl Renderer {
             height: h,
             cfg,
             present_mode,
-            adapter_name,
+            adapter_name: info.name,
+            backend: info.backend,
             supported_present: Vec::new(),
             gpu_timer: None,
             gpu_timing: false,
             globals_buf,
-            bind_group,
+            sets: Vec::new(),
+            dummy_view,
+            max_page: 0,
             bgl,
             sampler,
             image_pages: Vec::new(),
@@ -476,7 +580,7 @@ impl Renderer {
             slider_color_pipeline,
         };
         r.builder.mesh_budget = (r.cfg.mesh_budget_mib as usize) << 20;
-        r.builder.page_size = r.device.limits().max_texture_dimension_2d.min(4096) as f32;
+        r.max_page = r.device.limits().max_texture_dimension_2d.min(4096);
         r.write_globals();
         let timing = r.cfg.gpu_timing;
         r.set_gpu_timing(timing);
@@ -557,6 +661,11 @@ impl Renderer {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
+    }
+
+    /// The graphics API in use (`Dx12`, `Vulkan`, ...).
+    pub fn backend(&self) -> wgpu::Backend {
+        self.backend
     }
 
     /// Upload a picture (RGBA8) for `Scene::sprite`. With `keep_color` false only its alpha is used, as a
@@ -640,6 +749,7 @@ impl Renderer {
             p.live -= 1;
             if p.live == 0 {
                 self.image_pages[page] = None;
+                self.invalidate_set(page);
             }
         }
         true
@@ -658,30 +768,34 @@ impl Renderer {
     /// How much GPU memory the pictures use.
     pub fn image_memory(&self) -> ImageMemory {
         let pages = self.image_pages.iter().flatten().count() as u32;
-        let size = self.builder.page_size as u64;
         ImageMemory {
             pages,
-            bytes: pages as u64 * size * size * 4,
+            bytes: self.image_pages.iter().flatten().map(|p| p.size as u64 * p.size as u64 * 4).sum(),
             images: self.builder.images.iter().filter(|r| r.w != 0).count() as u32,
         }
     }
 
     /// Finds room for the picture with its border and records where it is.
     fn place_image(&mut self, width: u32, height: u32) -> Option<SpriteId> {
-        let page_size = self.builder.page_size as u32;
         let (pw, ph) = (width + 2, height + 2);
-        if pw > page_size || ph > page_size {
+        if pw > self.max_page || ph > self.max_page {
             return None;
         }
-        let slot = self.image_pages.iter().position(|p| p.as_ref().is_some_and(|p| shelf_find(p, page_size, pw, ph).is_some()));
+        let slot = self.image_pages.iter().position(|p| p.as_ref().is_some_and(|p| shelf_find(p, pw, ph).is_some()));
         let index = match slot {
             Some(i) => i,
-            None => self.new_image_page(page_size),
+            None => {
+                // Pages are `PAGE_SIZE` square; a picture too big for that gets a page of its own size (to the next
+                // 256), which later pictures may share.
+                let size = if pw.max(ph) <= PAGE_SIZE { PAGE_SIZE.min(self.max_page) } else { (pw.max(ph).div_ceil(256) * 256).min(self.max_page) };
+                self.new_image_page(size)
+            }
         };
         let page = self.image_pages[index].as_mut()?;
-        let (x, y) = shelf_place(page, page_size, pw, ph)?;
+        let page_size = page.size as f32;
+        let (x, y) = shelf_place(page, pw, ph)?;
         page.live += 1;
-        self.builder.images.push(ImageRect { page: index as u32 + 1, x: x + 1, y: y + 1, w: width, h: height });
+        self.builder.images.push(ImageRect { page: index as u32 + 1, page_size, x: x + 1, y: y + 1, w: width, h: height });
         Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
     }
 
@@ -727,25 +841,48 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("osu-render image page bind group"),
-            layout: &self.bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.globals_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
-        let page = Some(ImagePage { texture, bind_group, x: 0, y: 0, row_h: 0, live: 0 });
+        let page = Some(ImagePage { texture, view, size, x: 0, y: 0, row_h: 0, live: 0 });
         match self.image_pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.image_pages[i] = page;
+                self.invalidate_set(i);
                 i
             }
             None => {
                 self.image_pages.push(page);
                 self.image_pages.len() - 1
             }
+        }
+    }
+
+    /// Page `page` came or went: the bind group of its set must be made again.
+    fn invalidate_set(&mut self, page: usize) {
+        if let Some(g) = self.sets.get_mut(page / PAGES_PER_SET as usize) {
+            *g = None;
+        }
+    }
+
+    /// Makes the bind groups that are missing: set `k` shows the glyph atlas and pages `7k..7k + 7`.
+    fn ensure_sets(&mut self) {
+        let want = self.image_pages.len().div_ceil(PAGES_PER_SET as usize).max(1);
+        if self.sets.len() < want {
+            self.sets.resize_with(want, || None);
+        }
+        for k in 0..want {
+            if self.sets[k].is_some() {
+                continue;
+            }
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.builder.atlas.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ];
+            for j in 0..PAGES_PER_SET as usize {
+                let view = self.image_pages.get(k * PAGES_PER_SET as usize + j).and_then(Option::as_ref).map_or(&self.dummy_view, |p| &p.view);
+                entries.push(wgpu::BindGroupEntry { binding: 3 + j as u32, resource: wgpu::BindingResource::TextureView(view) });
+            }
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("osu-render bind group"), layout: &self.bgl, entries: &entries });
+            self.sets[k] = Some(group);
         }
     }
 
@@ -765,6 +902,85 @@ impl Renderer {
     /// seen before leaves it unchanged).
     pub fn meshes_built(&self) -> u64 {
         self.builder.arena.built
+    }
+
+    /// Tessellates the slider bodies and uploads them now, so the frames that draw them neither tessellate nor upload
+    /// (a mesh is otherwise built, and uploaded, the first frame its slider is drawn: 1.6 - 2.9 ms spikes). Ids
+    /// whose mesh is already held are skipped. Returns how many meshes were built. Call it when a map is loaded.
+    ///
+    /// The meshes count against `RenderConfig::mesh_budget_mib` (see [`Renderer::set_mesh_budget_mib`]): when a map
+    /// needs more than the budget, the meshes drawn longest ago are dropped on the next frame, and a slider drawn by
+    /// id alone then fails with `RenderError::UnknownSlider`. This tessellates on the calling thread; to keep that
+    /// off the main thread use [`tessellate_slider`](crate::tessellate_slider) on a worker and
+    /// [`Renderer::add_slider_meshes`].
+    pub fn prewarm_sliders<'a, I>(&mut self, sliders: I) -> usize
+    where
+        I: IntoIterator<Item = (SliderId, &'a [[f32; 2]])>,
+    {
+        let frame = self.builder.frame;
+        let mut n = 0;
+        for (id, pts) in sliders {
+            if !pts.is_empty() && !self.builder.arena.entries.contains_key(&id.0) {
+                self.builder.arena.insert(id.0, pts, frame);
+                n += 1;
+            }
+        }
+        self.upload_meshes_now();
+        n
+    }
+
+    /// Adds meshes made with [`tessellate_slider`](crate::tessellate_slider) (for example on worker threads) and
+    /// uploads them now. Ids already held are skipped. Returns how many were added. See
+    /// [`Renderer::prewarm_sliders`] for the budget.
+    pub fn add_slider_meshes<I>(&mut self, meshes: I) -> usize
+    where
+        I: IntoIterator<Item = (SliderId, SliderMesh)>,
+    {
+        let frame = self.builder.frame;
+        let mut n = 0;
+        for (id, m) in meshes {
+            if !m.0.pts.is_empty() && !self.builder.arena.entries.contains_key(&id.0) {
+                self.builder.arena.insert_built(id.0, m.0, frame);
+                n += 1;
+            }
+        }
+        self.upload_meshes_now();
+        n
+    }
+
+    /// Changes the slider mesh budget (MiB of CPU copies kept; see `RenderConfig::mesh_budget_mib`).
+    pub fn set_mesh_budget_mib(&mut self, mib: u32) {
+        self.cfg.mesh_budget_mib = mib;
+        self.builder.mesh_budget = (mib as usize) << 20;
+    }
+
+    /// Sets the colour the frame is cleared to (straight RGBA). Clearing is free; draw a full-screen quad only when it
+    /// has a picture or a blend.
+    pub fn set_clear_color(&mut self, color: [f32; 4]) {
+        self.cfg.background = color;
+    }
+
+    /// Writes mesh data the GPU has not seen with `Queue::write_buffer` (outside a frame).
+    fn upload_meshes_now(&mut self) {
+        let a = &mut self.builder.arena;
+        let vbytes = (a.verts.len() * std::mem::size_of::<SliderVertex>()) as u64;
+        if self.mesh_vb.reserve(&self.device, vbytes) {
+            a.uploaded_verts = 0;
+        }
+        let ibytes = (a.indices.len() * 4) as u64;
+        if self.mesh_ib.reserve(&self.device, ibytes) {
+            a.uploaded_indices = 0;
+        }
+        if a.uploaded_verts < a.verts.len() {
+            let off = (a.uploaded_verts * std::mem::size_of::<SliderVertex>()) as u64;
+            self.queue.write_buffer(&self.mesh_vb.buf, off, bytemuck::cast_slice(&a.verts[a.uploaded_verts..]));
+            a.uploaded_verts = a.verts.len();
+        }
+        if a.uploaded_indices < a.indices.len() {
+            let off = (a.uploaded_indices * 4) as u64;
+            self.queue.write_buffer(&self.mesh_ib.buf, off, bytemuck::cast_slice(&a.indices[a.uploaded_indices..]));
+            a.uploaded_indices = a.indices.len();
+        }
     }
 
     /// Block until the GPU has finished all submitted work (for benchmarks and readback).
@@ -816,19 +1032,16 @@ impl Renderer {
         written
     }
 
-    /// Draw one frame.
-    pub fn render(&mut self, scene: &Scene) -> Result<FrameStats, RenderError> {
+    /// Gets the image the next frame is drawn into. For a window this is where the swap chain waits (frame latency,
+    /// vsync), so call it BEFORE reading input and the clock: the time the wait takes is then spent before the
+    /// frame's data is sampled, and the frame is presented as soon as it is drawn.
+    ///
+    /// `acquire` then [`render_to`](Self::render_to) is what [`render`](Self::render) does in one call. A [`Frame`]
+    /// that is dropped without `render_to` is returned to the swap chain undrawn.
+    pub fn acquire(&self) -> Result<Frame, RenderError> {
         let t0 = Instant::now();
-        for &h in &scene.lazy_used {
-            if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
-                self.upload_lazy(h);
-            }
-        }
-        self.builder.build(scene, &self.queue)?;
-
-        let mut surface_tex = None;
-        let view = match &self.target {
-            Target::Offscreen { view, .. } => view.clone(),
+        match &self.target {
+            Target::Offscreen { view, .. } => Ok(Frame { surface: None, view: Some(view.clone()), acquire_time: t0.elapsed() }),
             Target::Window { surface, config, .. } => {
                 use wgpu::CurrentSurfaceTexture as C;
                 let tex = match surface.get_current_texture() {
@@ -837,24 +1050,48 @@ impl Renderer {
                         surface.configure(&self.device, config);
                         match surface.get_current_texture() {
                             C::Success(t) | C::Suboptimal(t) => t,
-                            _ => return Ok(FrameStats { cpu_time: t0.elapsed(), ..Default::default() }),
+                            _ => return Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() }),
                         }
                     }
                     // Occluded, minimised or timed out: nothing to draw this frame.
-                    C::Timeout | C::Occluded => {
-                        return Ok(FrameStats { cpu_time: t0.elapsed(), ..Default::default() });
-                    }
+                    C::Timeout | C::Occluded => return Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() }),
                     C::Validation => return Err(RenderError::Surface("surface validation error".into())),
                 };
                 let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
-                surface_tex = Some(tex);
-                view
+                Ok(Frame { surface: Some(tex), view: Some(view), acquire_time: t0.elapsed() })
             }
-        };
+        }
+    }
 
+    /// Draw one frame: [`acquire`](Self::acquire) then [`render_to`](Self::render_to). `FrameStats::cpu_time` includes
+    /// the wait inside `acquire`.
+    pub fn render(&mut self, scene: &Scene) -> Result<FrameStats, RenderError> {
+        let t0 = Instant::now();
+        let frame = self.acquire()?;
+        let mut stats = self.render_to(frame, scene)?;
+        stats.cpu_time = t0.elapsed();
+        Ok(stats)
+    }
+
+    /// Draws `scene` into `frame` (from [`acquire`](Self::acquire)) and presents it. `FrameStats::cpu_time` counts
+    /// only this call; the wait is in `FrameStats::acquire_time`.
+    pub fn render_to(&mut self, frame: Frame, scene: &Scene) -> Result<FrameStats, RenderError> {
+        let t0 = Instant::now();
+        let Frame { surface: surface_tex, view, acquire_time } = frame;
+        let Some(view) = view else {
+            return Ok(FrameStats { cpu_time: t0.elapsed(), acquire_time, ..Default::default() });
+        };
+        for &h in &scene.lazy_used {
+            if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
+                self.upload_lazy(h);
+            }
+        }
+        self.builder.build(scene, &self.queue)?;
+
+        self.ensure_sets();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let uploaded = self.upload(&mut encoder);
-        let mut stats = FrameStats { bytes_uploaded: uploaded, ..Default::default() };
+        let mut stats = FrameStats { bytes_uploaded: uploaded, acquire_time, ..Default::default() };
         if let Some(t) = &mut self.gpu_timer {
             stats.gpu_time = t.collect(&self.device);
         }
@@ -886,17 +1123,16 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            let mut page = 0u32;
+            pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
+            let mut cur_set = 0u32;
             // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound
             let mut bound = 0;
             for b in &self.builder.batches {
                 match *b {
-                    Batch::Shapes { first, count, page: want } => {
-                        if want != page {
-                            let bg = if want == 0 { &self.bind_group } else { &self.image_pages[want as usize - 1].as_ref().expect("live image page").bind_group };
-                            pass.set_bind_group(0, bg, &[]);
-                            page = want;
+                    Batch::Shapes { first, count, set } => {
+                        if set != cur_set {
+                            pass.set_bind_group(0, self.sets[set as usize].as_ref().expect("set made"), &[]);
+                            cur_set = set;
                         }
                         if bound != 1 {
                             stats.pipeline_switches += 1;

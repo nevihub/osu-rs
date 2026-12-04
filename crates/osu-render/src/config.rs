@@ -14,8 +14,22 @@ pub enum PresentPreference {
     Vsync,
 }
 
+/// Which graphics API to ask for first. The environment variable `WGPU_BACKEND` (`vulkan`, `dx12`, `gl`, a comma list)
+/// overrides this. When the first choice gives no adapter every backend is tried.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackendPreference {
+    /// DX12 on Windows, else every backend.
+    #[default]
+    Auto,
+    Dx12,
+    Vulkan,
+    /// Every backend wgpu has, its own order.
+    Any,
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderConfig {
+    pub backend: BackendPreference,
     pub present: PresentPreference,
     /// Clear colour (straight RGBA).
     pub background: [f32; 4],
@@ -31,14 +45,18 @@ pub struct RenderConfig {
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        Self { present: PresentPreference::default(), background: [0.03, 0.03, 0.05, 1.0], frame_latency: 1, mesh_budget_mib: 64, gpu_timing: false }
+        Self { backend: BackendPreference::default(), present: PresentPreference::default(), background: [0.03, 0.03, 0.05, 1.0], frame_latency: 1, mesh_budget_mib: 64, gpu_timing: false }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
-    /// CPU time spent inside `render` (build, upload, encode, submit, present call).
+    /// CPU time spent inside `render` (acquire wait, build, upload, encode, submit, present call); inside `render_to`
+    /// everything but the acquire wait.
     pub cpu_time: std::time::Duration,
+    /// Time `Renderer::acquire` took (the swap chain's wait), as handed on by `render_to`; `render` reports it too, and
+    /// its `cpu_time` includes it.
+    pub acquire_time: std::time::Duration,
     pub draw_calls: u32,
     /// Shape instances plus slider instances drawn.
     pub instances: u32,

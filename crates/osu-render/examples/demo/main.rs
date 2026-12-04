@@ -1,7 +1,8 @@
 //! `cargo run -p osu-render --example demo` opens a window with an animated scene.
 //! `... --example demo -- --png out.png [--time 2.5] [--size 1280x720]` renders one frame offscreen.
 //! Other options: `--present immediate|mailbox|vsync|lowest`, `--exit-after <seconds>`, `--latency <frames>` (swap chain
-//! frame latency; with `--exit-after` the frame time statistics are printed on exit).
+//! frame latency; with `--exit-after` the frame time statistics are printed on exit), `--split` (acquire the frame
+//! before building the scene, as the app should: `Renderer::acquire` then `render_to`).
 
 mod scene;
 
@@ -22,10 +23,11 @@ struct Args {
     present: PresentPreference,
     exit_after: Option<f32>,
     latency: u32,
+    split: bool,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { png: None, time: 1.3, size: (1280, 960), present: PresentPreference::LowestLatency, exit_after: None, latency: RenderConfig::default().frame_latency };
+    let mut a = Args { png: None, time: 1.3, size: (1280, 960), present: PresentPreference::LowestLatency, exit_after: None, latency: RenderConfig::default().frame_latency, split: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -45,6 +47,7 @@ fn parse_args() -> Args {
                 }
             }
             "--latency" => a.latency = it.next().and_then(|s| s.parse().ok()).expect("--latency <frames>"),
+            "--split" => a.split = true,
             "--exit-after" => a.exit_after = it.next().and_then(|s| s.parse().ok()),
             other => panic!("unknown argument {other}"),
         }
@@ -115,8 +118,9 @@ impl ApplicationHandler for App {
                 .expect("window"),
         );
         let cfg = RenderConfig { present: self.args.present, frame_latency: self.args.latency, ..Default::default() };
+        let t = Instant::now();
         let r = pollster::block_on(Renderer::new_for_window(window.clone(), cfg)).expect("renderer");
-        println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
+        println!("adapter: {} ({:?}), present mode: {:?}, renderer creation {:?}, pid {}", r.adapter_name(), r.backend(), r.present_mode(), t.elapsed(), std::process::id());
         self.renderer = Some(r);
         self.window = Some(window);
         self.start = Instant::now();
@@ -131,6 +135,8 @@ impl ApplicationHandler for App {
                 self.mouse = r.screen_to_playfield([position.x as f32, position.y as f32]);
             }
             WindowEvent::RedrawRequested => {
+                // Split: the swap chain's wait happens here, before the clock is read and the scene built.
+                let frame = if self.args.split { r.acquire().ok() } else { None };
                 let now = Instant::now();
                 let dt = now.duration_since(self.last_frame).as_secs_f32() * 1000.0;
                 self.last_frame = now;
@@ -157,7 +163,11 @@ impl ApplicationHandler for App {
                 }
                 demo_scene(&mut self.scene, &self.paths, t, self.cached, self.mouse, &hud);
                 self.cached = true; // after the first frame sliders are drawn by id only
-                match r.render(&self.scene) {
+                let drawn = match frame {
+                    Some(f) => r.render_to(f, &self.scene),
+                    None => r.render(&self.scene),
+                };
+                match drawn {
                     Ok(stats) => self.last_stats = stats,
                     Err(e) => {
                         eprintln!("render error: {e}");

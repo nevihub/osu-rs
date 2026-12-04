@@ -7,8 +7,7 @@
 //!   the way osu! stable does: glyphs at a small "base" pixel size with the font's own hinted advance widths (`hdmx`
 //!   table), then the whole line scaled up by the window scale.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// A picture registered with [`register_image`].
@@ -56,17 +55,18 @@ pub struct FontId(pub(crate) u16);
 
 pub(crate) struct FontData {
     pub font: fontdue::Font,
-    /// ppem -> advance per glyph index (the `hdmx` table).
-    hdmx: HashMap<u8, Vec<u8>>,
+    /// Indexed by ppem (0..=255): advance per glyph index (the `hdmx` table); empty where the font has no record.
+    hdmx: Vec<Vec<u8>>,
     /// Glyph indices of the old-style digits (`zero.alt`...), when asked for and present.
     alt_digits: Option<[u16; 10]>,
     fallback: AtomicU32,
 }
 
-fn fonts() -> &'static Mutex<Vec<Arc<FontData>>> {
-    static FONTS: OnceLock<Mutex<Vec<Arc<FontData>>>> = OnceLock::new();
-    FONTS.get_or_init(|| Mutex::new(Vec::new()))
-}
+/// Fonts live for the whole process, so they are leaked into fixed slots: a lookup (per character, per frame) is two
+/// atomic loads and no lock. Registering is rare (startup).
+const MAX_FONTS: usize = 64;
+static FONTS: [OnceLock<&'static FontData>; MAX_FONTS] = [const { OnceLock::new() }; MAX_FONTS];
+static FONT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn be16(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
@@ -87,14 +87,14 @@ fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
     None
 }
 
-fn parse_hdmx(bytes: &[u8]) -> HashMap<u8, Vec<u8>> {
-    let mut out = HashMap::new();
+fn parse_hdmx(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = vec![Vec::new(); 256];
     let (Some(hdmx), Some(maxp)) = (table(bytes, b"hdmx"), table(bytes, b"maxp")) else { return out };
     let (Some(records), Some(size), Some(glyphs)) = (be16(hdmx, 2), be32(hdmx, 4), be16(maxp, 4)) else { return out };
     for r in 0..records as usize {
         let at = 8 + r * size as usize;
         let Some(rec) = hdmx.get(at..at + 2 + glyphs as usize) else { break };
-        out.insert(rec[0], rec[2..].to_vec());
+        out[rec[0] as usize] = rec[2..].to_vec();
     }
     out
 }
@@ -141,12 +141,13 @@ pub fn register_font(bytes: &[u8], oldstyle_digits: bool) -> Option<FontId> {
         None
     };
     let data = FontData { font, hdmx: parse_hdmx(bytes), alt_digits, fallback: AtomicU32::new(0) };
-    let mut g = fonts().lock().ok()?;
-    if g.len() >= u16::MAX as usize {
+    let n = FONT_COUNT.fetch_add(1, Ordering::AcqRel);
+    if n >= MAX_FONTS {
+        FONT_COUNT.store(MAX_FONTS, Ordering::Release);
         return None;
     }
-    g.push(Arc::new(data));
-    Some(FontId(g.len() as u16 - 1))
+    FONTS[n].set(Box::leak(Box::new(data))).ok()?;
+    Some(FontId(n as u16))
 }
 
 /// Characters `font` lacks are taken from `fallback`.
@@ -156,8 +157,8 @@ pub fn set_font_fallback(font: FontId, fallback: FontId) {
     }
 }
 
-pub(crate) fn font_data(f: FontId) -> Option<Arc<FontData>> {
-    fonts().lock().ok()?.get(f.0 as usize).cloned()
+pub(crate) fn font_data(f: FontId) -> Option<&'static FontData> {
+    FONTS.get(f.0 as usize)?.get().copied()
 }
 
 impl FontData {
@@ -185,24 +186,29 @@ impl FontData {
     /// Advance in whole base pixels at `ppem`: the font's hinted width when its `hdmx` has the size, else the rounded
     /// scaled advance.
     pub fn advance(&self, gi: u16, ppem: u16) -> f32 {
-        if let Some(w) = self.hdmx.get(&(ppem.min(255) as u8)).and_then(|v| v.get(gi as usize)) {
+        if let Some(w) = self.hdmx[ppem.min(255) as usize].get(gi as usize) {
             return *w as f32;
         }
         self.font.metrics_indexed(gi, ppem as f32).advance_width.round()
     }
 }
 
+/// Advance in base pixels of `ch` at `ppem` in `font` (or its fallback); 0 for a character nobody has.
+pub fn char_advance(font: FontId, ppem: u16, ch: char) -> f32 {
+    let Some(fd) = font_data(font) else { return 0.0 };
+    match fd.resolve(font, ch) {
+        Some((f, gi)) if f == font => fd.advance(gi, ppem),
+        Some((f, gi)) => font_data(f).map_or(0.0, |d| d.advance(gi, ppem)),
+        None => 0.0,
+    }
+}
+
 /// Width in base pixels of `s` at `ppem` in `font`, as [`Scene::stable_text`](crate::Scene::stable_text) lays it out.
 /// Characters nobody has count as zero.
 pub fn text_width(font: FontId, ppem: u16, s: &str) -> f32 {
-    let Some(fd) = font_data(font) else { return 0.0 };
     let mut w = 0.0;
     for ch in s.chars() {
-        if let Some((f, gi)) = fd.resolve(font, ch)
-            && let Some(d) = if f == font { Some(fd.clone()) } else { font_data(f) }
-        {
-            w += d.advance(gi, ppem);
-        }
+        w += char_advance(font, ppem, ch);
     }
     w
 }

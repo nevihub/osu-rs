@@ -26,9 +26,10 @@ mod slider;
 mod text;
 
 pub use bmfont::{BmFont, BmMetrics};
-pub use config::{FrameStats, PresentPreference, RenderConfig, RenderError};
+pub use config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
-pub use registry::{font_has, font_metrics, register_font, register_image, unregister_image, set_font_fallback, text_width, FontId, LazyImage};
-pub use renderer::{ImageMemory, Renderer};
+pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, unregister_image, set_font_fallback, text_width, FontId, LazyImage};
+pub use renderer::{Frame, ImageMemory, Renderer};
+pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};

@@ -5,9 +5,8 @@ use crate::layout::Layout;
 use crate::scene::{Align, Cmd, Color, Gradient, Kind, Scene, ShapeCmd, SliderId};
 use crate::slider::{MeshArena, SliderInst};
 use crate::text::TextAtlas;
-use crate::registry::{font_data, FontData};
+use crate::registry::font_data;
 use crate::{FontId, RenderError};
-use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 
 /// Anti-aliasing margin around every quad, in screen pixels.
@@ -15,6 +14,9 @@ const AA_MARGIN: f32 = 1.5;
 /// Sprite ids from this number up are pictures in image pages (`Renderer::add_image`), below it sprites of the
 /// glyph atlas (`Renderer::add_sprite`). Kept small enough for an `f32` to hold it exactly.
 pub(crate) const IMAGE_BASE: u32 = 1 << 20;
+/// Image pages one bind group shows (besides the glyph atlas): a shape picks its texture by slot, so shapes of up to
+/// this many pages are one draw call.
+pub(crate) const PAGES_PER_SET: u32 = 7;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -33,8 +35,9 @@ pub(crate) struct ShapeInst {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Batch {
-    /// Shape instances `first..first + count`, drawn with the atlas page `page` bound (0 is the glyph atlas).
-    Shapes { first: u32, count: u32, page: u32 },
+    /// Shape instances `first..first + count`, drawn with bind group `set` (the glyph atlas and image pages
+    /// `set * PAGES_PER_SET + 1 ..`).
+    Shapes { first: u32, count: u32, set: u32 },
     /// Sliders `slider_draws[first..first + count]` whose bounding boxes do not overlap: the depth pre-pass of all
     /// of them, then the colour pass of all of them. Nothing is shared between them, so this looks the same as
     /// drawing them one after the other.
@@ -58,6 +61,8 @@ const GROUP_MAX: usize = 32;
 #[derive(Clone, Copy)]
 pub(crate) struct ImageRect {
     pub page: u32,
+    /// Width and height of the page in texels.
+    pub page_size: f32,
     pub x: u32,
     pub y: u32,
     pub w: u32,
@@ -78,18 +83,18 @@ pub(crate) struct FrameBuilder {
     pub frame: u64,
     /// Pictures of the image pages; `page` counts from 1 (0 is the glyph atlas).
     pub images: Vec<ImageRect>,
-    /// Width and height of an image page in texels.
-    pub page_size: f32,
     slider_index: u32,
     slab: f32,
     run_start: usize,
-    run_page: u32,
+    run_set: u32,
     /// Slider meshes are dropped (least recently used first) only when the arena passes this many bytes.
     pub mesh_budget: usize,
     /// Atlas sprite index of every registered picture the renderer has uploaded (`u32::MAX`: not yet).
     pub lazy: Vec<u32>,
     /// Glyphs of the line being laid out (reused).
     line_glyphs: Vec<crate::text::Glyph>,
+    /// Glyphs of the stable-style line being laid out, with their pen positions (reused).
+    stable_glyphs: Vec<(crate::text::Glyph, f32)>,
 }
 
 impl FrameBuilder {
@@ -106,14 +111,14 @@ impl FrameBuilder {
             group_start: 0,
             frame: 0,
             images: Vec::new(),
-            page_size: 4096.0,
             slider_index: 0,
             slab: 1.0,
             run_start: 0,
-            run_page: 0,
+            run_set: 0,
             mesh_budget: 64 << 20,
             lazy: Vec::new(),
             line_glyphs: Vec::new(),
+            stable_glyphs: Vec::new(),
         }
     }
 
@@ -123,7 +128,7 @@ impl FrameBuilder {
             return self.atlas.sprite_uv(index, src).map(|uv| (0, uv));
         }
         let r = self.images.get((index - IMAGE_BASE) as usize).filter(|r| r.w != 0)?;
-        let s = self.page_size;
+        let s = r.page_size;
         let (x, y) = (r.x as f32 + src[0].clamp(0.0, r.w as f32), r.y as f32 + src[1].clamp(0.0, r.h as f32));
         let (x1, y1) = ((x + src[2]).min((r.x + r.w) as f32), (y + src[3]).min((r.y + r.h) as f32));
         Some((r.page, [x / s, y / s, x1 / s, y1 / s]))
@@ -144,7 +149,7 @@ impl FrameBuilder {
             self.batches.push(Batch::Shapes {
                 first: self.run_start as u32,
                 count: (self.shapes.len() - self.run_start) as u32,
-                page: self.run_page,
+                set: self.run_set,
             });
         }
         self.run_start = self.shapes.len();
@@ -162,11 +167,11 @@ impl FrameBuilder {
         self.group_bounds.clear();
     }
 
-    /// The next shapes sample page `page`: start a new batch when that differs from the current one.
-    fn use_page(&mut self, page: u32) {
-        if page != self.run_page {
+    /// The next shapes need bind group `set`: start a new batch when that differs from the current one.
+    fn use_set(&mut self, set: u32) {
+        if set != self.run_set {
             self.flush();
-            self.run_page = page;
+            self.run_set = set;
         }
     }
 
@@ -180,7 +185,7 @@ impl FrameBuilder {
         self.group_start = 0;
         self.slider_index = 0;
         self.run_start = 0;
-        self.run_page = 0;
+        self.run_set = 0;
         self.slab = 1.0 / scene.slider_count.max(1) as f32;
         if self.atlas.full {
             self.atlas.reset();
@@ -270,12 +275,10 @@ impl FrameBuilder {
             Cmd::Slider { .. } => unreachable!("sliders are handled by build"),
             Cmd::Shape(s) => self.shape(&s),
             Cmd::Stable { font, base_px, scale, pos, color, align, text, len } => {
-                self.use_page(0);
                 let s = &scene.text[text as usize..(text + len) as usize];
                 self.stable_line(queue, FontId(font), base_px, scale, pos, color, align, s);
             }
             Cmd::Text { window, middle, pos, size, color, align, text, len } => {
-                self.use_page(0);
                 let s = &scene.text[text as usize..(text + len) as usize];
                 let (unit, c) = if window { (1.0, pos) } else { (self.layout.scale, self.layout.to_screen(pos)) };
                 let px = (size * unit).round().clamp(1.0, 512.0) as u16;
@@ -299,8 +302,12 @@ impl FrameBuilder {
             // has no anti-aliasing margin: it would stretch the picture.
             let index = if s.aux[1] >= 2.0 { self.lazy.get((s.aux[1] - 2.0) as usize).copied().unwrap_or(u32::MAX) } else { s.aux[0] as u32 };
             let Some((page, uv)) = self.sprite_uv(index, s.color2) else { return };
-            self.use_page(page);
-            (uv, [0.0, 0.0, 0.0, add], 0.0)
+            // Which of the bind group's textures: 0 is the glyph atlas, 1.. the pages of the set.
+            let slot = if page == 0 { 0 } else { (page - 1) % PAGES_PER_SET + 1 };
+            if page != 0 {
+                self.use_set((page - 1) / PAGES_PER_SET);
+            }
+            (uv, [slot as f32, 0.0, 0.0, add], 0.0)
         } else {
             (s.color2, [s.aux[0], s.aux[1], s.aux[2], add], AA_MARGIN / unit)
         };
@@ -357,22 +364,19 @@ impl FrameBuilder {
     #[allow(clippy::too_many_arguments)]
     fn stable_line(&mut self, queue: &wgpu::Queue, font: FontId, base_px: u16, scale: f32, pos: [f32; 2], color: Color, align: Align, s: &str) {
         let Some(main) = font_data(font) else { return };
-        // (glyph, pen x in base pixels)
-        let mut glyphs: Vec<(crate::text::Glyph, f32)> = Vec::with_capacity(s.len());
-        let mut fallbacks: Vec<(FontId, Arc<FontData>)> = Vec::new();
+        // (glyph, pen x in base pixels); the buffer is reused between lines.
+        let mut glyphs = std::mem::take(&mut self.stable_glyphs);
+        glyphs.clear();
         let mut pen = 0.0f32;
         for ch in s.chars() {
             let Some((f, gi)) = main.resolve(font, ch) else { continue };
             let fd = if f == font {
-                main.clone()
-            } else if let Some((_, d)) = fallbacks.iter().find(|(id, _)| *id == f) {
-                d.clone()
+                main
             } else {
                 let Some(d) = font_data(f) else { continue };
-                fallbacks.push((f, d.clone()));
                 d
             };
-            let g = self.atlas.glyph_indexed(queue, f.0, &fd, gi, base_px);
+            let g = self.atlas.glyph_indexed(queue, f.0, fd, gi, base_px);
             glyphs.push((g, pen));
             pen += fd.advance(gi, base_px);
         }
@@ -381,7 +385,7 @@ impl FrameBuilder {
             Align::Center => pos[0] - pen * scale / 2.0,
             Align::Right => pos[0] - pen * scale,
         };
-        for (g, pen) in glyphs {
+        for &(g, pen) in &glyphs {
             if g.size[0] > 0.0 {
                 let (w, h) = (g.size[0] * scale, g.size[1] * scale);
                 let left = x0 + (pen + g.offset[0]) * scale;
@@ -397,5 +401,6 @@ impl FrameBuilder {
                 });
             }
         }
+        self.stable_glyphs = glyphs;
     }
 }

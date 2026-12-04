@@ -12,6 +12,7 @@
 use osu_render::{FontId, LazyImage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 fn candidates() -> Vec<PathBuf> {
@@ -141,11 +142,39 @@ pub fn pic(name: &str) -> Option<Pic> {
     p
 }
 
+/// Bumped whenever a picture is replaced, so a [`PicCache`] knows to start again.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// Pictures looked up by a menu so far, so that drawing a frame takes no lock (`pic` locks the registry). Filled on first
+/// use of a name and emptied when a picture is replaced.
+#[derive(Default)]
+pub(crate) struct PicCache {
+    generation: u32,
+    entries: Vec<(String, Option<Pic>)>,
+}
+
+impl PicCache {
+    pub(crate) fn get(&mut self, name: &str) -> Option<Pic> {
+        let g = GENERATION.load(Ordering::Acquire);
+        if g != self.generation {
+            self.entries.clear();
+            self.generation = g;
+        }
+        if let Some((_, p)) = self.entries.iter().find(|(n, _)| n == name) {
+            return *p;
+        }
+        let p = pic(name);
+        self.entries.push((name.to_string(), p));
+        p
+    }
+}
+
 /// Replaces (or adds) the picture `name` with RGBA pixels from the user's skin. `scale` is 2 for an `@2x` file, else 1:
 /// the size in base pixels is the pixel size over it.
 pub fn set_override(name: &str, rgba: Vec<u8>, w: u32, h: u32, scale: f32) {
     let Some(img) = osu_render::register_image(rgba, w, h) else { return };
     if let Ok(mut g) = pics().lock() {
         g.map.insert(name.to_string(), Some(Pic { img, size: [w as f32 / scale, h as f32 / scale] }));
+        GENERATION.fetch_add(1, Ordering::Release);
     }
 }

@@ -11,6 +11,8 @@ mod header;
 mod images;
 mod overlay;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod menu;
 mod look;
 mod model;

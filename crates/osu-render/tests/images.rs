@@ -128,8 +128,8 @@ fn negative_size_mirrors() {
     assert!(near(px(&img, 43, 16), [0, 0, 255, 255], 2) && near(px(&img, 53, 16), [255, 0, 0, 255], 2), "mirrored");
 }
 
-/// Pictures that do not fit one 4096 page go to a second page; shapes that use both pages in one frame keep their
-/// draw order.
+/// Pictures that do not fit one page go to another page; shapes that use several pages in one frame keep their draw
+/// order, and (the pages being in one bind group) are one draw call.
 #[test]
 fn second_page_and_draw_order() {
     let mut r = renderer(96, 32, [0.0, 0.0, 0.0, 1.0]);
@@ -151,7 +151,40 @@ fn second_page_and_draw_order() {
     assert!(near(px(&img, 40, 16), [255, 0, 0, 255], 2));
     assert!(near(px(&img, 72, 16), [0, 255, 0, 255], 2), "later shape on top");
     assert!(near(px(&img, 62, 16), [255, 0, 0, 255], 2));
-    assert!(stats.draw_calls >= 3, "page changes split the draw: {}", stats.draw_calls);
+    assert_eq!(stats.draw_calls, 1, "pages of one bind group share a draw call");
+}
+
+/// More pages than one bind group holds: shapes on pages of different sets are separate draws, in order.
+#[test]
+fn pages_beyond_one_bind_group_keep_draw_order() {
+    let mut r = renderer(96, 32, [0.0, 0.0, 0.0, 1.0]);
+    // Each 4094 x 4094 picture fills a 4096 page, so every picture has a page of its own: eight pages, two sets (7 + 1).
+    let colours: Vec<[u8; 4]> = (0..8).map(|i| [(i * 30) as u8, 255 - (i * 30) as u8, 40, 255]).collect();
+    let ids: Vec<_> = colours.iter().map(|c| r.add_image(&solid(4094, 4094, *c), 4094, 4094).unwrap()).collect();
+    assert_eq!(r.image_memory().pages, 8);
+    let mut s = Scene::new();
+    s.set_window_space(true);
+    // Pages 0, 7, 1, 7 side by side: sets 0, 1, 0, 1.
+    for (k, &i) in [0usize, 7, 1, 7].iter().enumerate() {
+        s.image(ids[i], [12.0 + k as f32 * 24.0, 16.0], [16.0, 16.0], 0.0, [1.0; 4], Blend::Alpha);
+    }
+    let stats = r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    for (k, &i) in [0usize, 7, 1, 7].iter().enumerate() {
+        assert!(near(px(&img, 12 + k as u32 * 24, 16), colours[i], 2), "picture {k} should show page {i}");
+    }
+    assert_eq!(stats.draw_calls, 4);
+}
+
+/// A picture too big for a standard page gets a page of its own size, and small ones use standard pages.
+#[test]
+fn page_sizes_follow_the_pictures() {
+    let mut r = renderer(32, 32, [0.0, 0.0, 0.0, 1.0]);
+    r.add_image(&solid(100, 100, [1, 2, 3, 255]), 100, 100).unwrap();
+    assert_eq!(r.image_memory().bytes, 4096 * 4096 * 4);
+    // With 4096 pages (the largest allowed), a 3000 px picture shares the first page.
+    r.add_image(&solid(3000, 100, [1, 2, 3, 255]), 3000, 100).unwrap();
+    assert_eq!(r.image_memory().bytes, 4096 * 4096 * 4);
 }
 
 #[test]

@@ -73,16 +73,16 @@ fn sort_label(m: SortMode) -> &'static str {
 const HOVER_SLIDE: f32 = 104.0;
 
 /// A row to draw, with what it needs from the library and the picture slots.
-struct RowDraw {
+struct RowDraw<'a> {
     row: Row,
     y: f32,
     slide: f32,
     selected: bool,
     thumb: Option<Img>,
-    title: String,
-    artist: String,
-    creator: String,
-    diff: String,
+    title: &'a str,
+    artist: &'a str,
+    creator: &'a str,
+    diff: &'a str,
     stars: Option<f64>,
     header: Option<HeaderDraw>,
 }
@@ -122,9 +122,11 @@ impl Menu<'_> {
         scene.set_window_space(true);
         let g = self.geo;
         let lay = self.lay();
+        // The library outlives the menu's borrows of itself: rows and the info block borrow their text from it.
+        let lib = self.lib;
 
         if let Some((s, d)) = self.sel {
-            let set = &self.lib.sets()[s as usize];
+            let set = &lib.sets()[s as usize];
             if let Some(diff) = set.difficulties.get(d as usize) {
                 self.images.want_background(s as usize, SetId(s as usize), &diff.background_file);
             }
@@ -152,26 +154,26 @@ impl Menu<'_> {
                     slide: self.slide.get(&row_key(row)).copied().map_or(0.0, slide_value),
                     selected: false,
                     thumb: None,
-                    title: h.title.clone(),
-                    artist: String::new(),
-                    creator: String::new(),
-                    diff: String::new(),
+                    title: h.title.as_str(),
+                    artist: "",
+                    creator: "",
+                    diff: "",
                     stars: None,
                     header: Some(HeaderDraw { sets: h.sets, open: self.header_open(grp.hdr), focused: self.cursor_hdr == Some(grp.hdr), stars: h.stars }),
                 });
                 continue;
             }
-            let set = &self.lib.sets()[grp.set as usize];
+            let set = &lib.sets()[grp.set as usize];
             let mut rd = RowDraw {
                 row,
                 y,
                 slide: self.slide.get(&row_key(row)).copied().map_or(0.0, slide_value),
                 selected: false,
                 thumb: None,
-                title: set.title.clone(),
-                artist: set.artist.clone(),
-                creator: set.creator.clone(),
-                diff: String::new(),
+                title: set.title.as_str(),
+                artist: set.artist.as_str(),
+                creator: set.creator.as_str(),
+                diff: "",
                 stars: None,
                 header: None,
             };
@@ -180,7 +182,7 @@ impl Menu<'_> {
                 Row::Diff(_, k) => {
                     let di = self.pool[grp.start as usize + k];
                     let d = &set.difficulties[di as usize];
-                    rd.diff = d.name.clone();
+                    rd.diff = d.name.as_str();
                     rd.stars = d.star_rating;
                     rd.selected = sel_d.is_some_and(|s| s.set.0 == grp.set as usize && s.index == di as usize);
                     if d.background_file.is_empty() {
@@ -196,26 +198,27 @@ impl Menu<'_> {
         let rows_built = rows.len();
         let bg = self.images.background();
 
-        let info = sel_d.and_then(|d| self.lib.difficulty(d)).map(|(set, d)| {
+        let info = sel_d.and_then(|d| lib.difficulty(d)).map(|(set, d)| {
             let header = sel_d.and_then(|sd| self.details.get(&sd).copied());
-            (set.title.clone(), set.artist.clone(), set.creator.clone(), d.name.clone(), d.length_ms, d.bpm, d.star_rating, header)
+            (set.title.as_str(), set.artist.as_str(), set.creator.as_str(), d.name.as_str(), d.length_ms, d.bpm, d.star_rating, header)
         });
         let opts = self.options;
-        let base_vals: Vec<(Override, f32)> = Override::ALL.iter().map(|o| (*o, self.base_value(*o))).collect();
-        let (sort, reverse, query, group) = (self.sort, self.reverse, self.query.clone(), self.group);
+        let overlay_t = self.overlay_t;
+        // Only the mods screen shows the base values.
+        let base_vals: Vec<(Override, f32)> = if overlay_t > 0.001 { Override::ALL.iter().map(|o| (*o, self.base_value(*o))).collect() } else { Vec::new() };
+        let (sort, reverse, group) = (self.sort, self.reverse, self.group);
         let counts = self.result_counts();
         let total = self.model.sets.len();
         let scanning = self.scanning();
-        let ignored = self.crit.ignored.clone();
         let caret_on = (self.caret_t % 1.0) < 0.6;
         let (scroll, max_scroll) = (self.scroll, lay.max_scroll());
         let focus = self.focus;
-        let overlay_t = self.overlay_t;
         let backdrop = self.draw_backdrop;
         let empty = self.groups.is_empty();
         let (dropdown, bm_menu, draw_cursor) = (self.dropdown, self.bm_menu, self.draw_cursor);
 
-        let mut p = Painter { scene, fonts: &mut self.fonts, sf: look::fonts(), k: g.k };
+        let (query, ignored) = (self.query.as_str(), self.crit.ignored.as_slice());
+        let mut p = Painter { scene, fonts: &mut self.fonts, pics: &mut self.pic_cache, sf: look::fonts(), k: g.k, tmp: String::new() };
         if backdrop {
             p.rect(0.0, 0.0, g.w, g.h, BLACK);
             if let Some((cur, prev, fade)) = bg {
@@ -234,7 +237,7 @@ impl Menu<'_> {
             p.st(c[0], c[1], 28, WHITE, Align::Center, Weight::Light, msg, g.list.w);
         }
         draw_scroll(&mut p, &g, scroll, max_scroll);
-        draw_search(&mut p, &g, &query, caret_on, counts, total, scanning, &ignored);
+        draw_search(&mut p, &g, query, caret_on, counts, total, scanning, ignored);
         draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse, group, mouse);
         draw_ranking(&mut p, &g);
         draw_bottom(&mut p, &g, &opts, mouse, focus);
@@ -263,7 +266,7 @@ impl Menu<'_> {
 /// A group header: the panel in the group's colour, its name and size, and a chevron. The look is a guess (there is no
 /// screenshot of stable's groups): a slate panel, brighter when open or under the keyboard cursor, star-coloured for
 /// By Difficulty.
-fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw, h: &HeaderDraw) {
+fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>, h: &HeaderDraw) {
     let s = g.s;
     let x = g.panel_x(rd.y + g.panel_h / 2.0, true) - HOVER_SLIDE * s * rd.slide;
     let base = h.stars.map_or(rgb8(74, 92, 130), |st| mix(star_colour(st), rgb8(40, 40, 60), 0.35));
@@ -274,14 +277,14 @@ fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw, h: &HeaderDraw) {
     }
     let tx = x + 70.0 * s;
     let max_w = (g.w - tx - 30.0 * s).max(10.0);
-    p.st(tx, rd.y + 52.0 * s, 26, WHITE, Align::Left, Weight::Light, &rd.title, max_w);
+    p.st(tx, rd.y + 52.0 * s, 26, WHITE, Align::Left, Weight::Light, rd.title, max_w);
     let n = format!("{} {}", h.sets, if h.sets == 1 { "set" } else { "sets" });
     p.st(tx, rd.y + 82.0 * s, 16, [1.0, 1.0, 1.0, 0.75], Align::Left, Weight::Regular, &n, max_w);
     let angle = if h.open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
     p.scene.chevron([x + 34.0 * s, rd.y + g.panel_h / 2.0 - 2.0 * s], angle, 18.0 * s, 5.0 * s, WHITE, Blend::Alpha);
 }
 
-fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw) {
+fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
     if let Some(h) = &rd.header {
         draw_header(p, g, rd, h);
         return;
@@ -316,28 +319,34 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw) {
     } else {
         ([1.0, 1.0, 1.0, 0.30], [1.0, 1.0, 1.0, 0.30])
     };
-    p.st(tx, y + 33.0 * s, 22, title_col, Align::Left, Weight::Light, &rd.title, max_w);
-    let sub = format!("{} // {}", rd.artist, rd.creator);
+    p.st(tx, y + 33.0 * s, 22, title_col, Align::Left, Weight::Light, rd.title, max_w);
+    let mut sub = std::mem::take(&mut p.tmp);
+    sub.clear();
+    sub.push_str(rd.artist);
+    sub.push_str(" // ");
+    sub.push_str(rd.creator);
+    let sub_y = if set { 58.0 } else { 62.0 };
+    p.st(tx, y + sub_y * s, 16, sub_col, Align::Left, Weight::Regular, &sub, max_w);
+    p.tmp = sub;
     if set {
-        p.st(tx, y + 58.0 * s, 16, sub_col, Align::Left, Weight::Regular, &sub, max_w);
         return;
     }
-    p.st(tx, y + 62.0 * s, 16, sub_col, Align::Left, Weight::Regular, &sub, max_w);
     let name_col = if rd.selected { BLACK } else { WHITE };
-    p.st(tx, y + 87.0 * s, 16, name_col, Align::Left, Weight::Bold, &rd.diff, max_w);
+    p.st(tx, y + 87.0 * s, 16, name_col, Align::Left, Weight::Bold, rd.diff, max_w);
     draw_stars(p, g, tx + 12.0 * s, y + 99.0 * s, rd.stars.unwrap_or(0.0), if rd.selected { BLACK } else { WHITE });
 }
 
 /// Ten star slots: whole stars full size, the next one by its fraction, the rest small and faint.
 fn draw_stars(p: &mut Painter, g: &Geo, x0: f32, cy: f32, stars: f64, col: Color) {
     let s = g.s;
+    let star = p.lookup("star");
     for i in 0..10 {
         let cx = x0 + 38.1 * s * i as f32;
         let v = (stars - i as f64).clamp(0.0, 1.0) as f32;
         // 24 px for a full star, 11 px for an empty slot (measured).
         let (size, a) = if v >= 1.0 { (24.0, 1.0) } else if v > 0.0 { (11.0 + 13.0 * v, 1.0) } else { (11.0, 0.40) };
         let c = alpha(col, a);
-        if let Some(pic) = look::pic("star") {
+        if let Some(pic) = star {
             let w = size * s;
             let h = w * pic.size[1] / pic.size[0];
             p.scene.lazy_image(pic.img, [cx, cy], [w, h], c);
@@ -390,10 +399,10 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (u
     }
 }
 
-type Info = (String, String, String, String, f64, f64, Option<f64>, Option<Option<crate::header::Header>>);
+type Info<'a> = (&'a str, &'a str, &'a str, &'a str, f64, f64, Option<f64>, Option<Option<crate::header::Header>>);
 
 #[allow(clippy::too_many_arguments)]
-fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options::PlayOptions, sort: SortMode, reverse: bool, group: GroupMode, mouse: Option<[f32; 2]>) {
+fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info<'_>>, opts: &crate::options::PlayOptions, sort: SortMode, reverse: bool, group: GroupMode, mouse: Option<[f32; 2]>) {
     let s = g.s;
     // The black bar, the left block and the blue lines are one picture.
     if p.pic("songselect-top", 0.0, 0.0, 1.0, WHITE).is_none() {
@@ -403,7 +412,7 @@ fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info>, opts: &crate::options
         p.rect(700.0 * s, 110.0 * s, g.w - 700.0 * s, 3.5 * s, rgb8(49, 94, 237));
     }
     // The picture is 1366 base pixels wide: on a window wider than that, black fills to the right.
-    let pw = look::pic("songselect-top").map_or(0.0, |q| q.size[0] * g.k);
+    let pw = p.lookup("songselect-top").map_or(0.0, |q| q.size[0] * g.k);
     if pw < g.w {
         p.rect(pw, 0.0, g.w - pw, 110.0 * s, BLACK);
         p.rect(pw, 110.0 * s, g.w - pw, 3.5 * s, rgb8(49, 94, 237));
@@ -663,7 +672,7 @@ fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base:
                 if on {
                     p.scene.pill(c, [w + 6.0 * s, h + 6.0 * s], 0.0, 8.0 * s, [0.0; 4], 3.0 * s, alpha(WHITE, t), 12.0 * s, 0.5 * t, Blend::Alpha);
                 }
-                if let Some(pic) = look::pic(k.picture()) {
+                if let Some(pic) = p.lookup(k.picture()) {
                     p.scene.lazy_image(pic.img, c, [w, h], [1.0, 1.0, 1.0, a]);
                 } else {
                     p.pill(c[0] - w / 2.0, c[1] - h / 2.0, w, h, 6.0 * s, alpha(rgb8(70, 90, 130), a));

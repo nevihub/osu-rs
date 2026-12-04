@@ -120,6 +120,16 @@ fn quad(m: &mut MeshData, p0: [f32; 2], a0: f32, p1: [f32; 2], a1: f32, n: [f32;
     m.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
 }
 
+/// A slider body mesh made by [`tessellate_slider`], not yet in a renderer. It is `Send`: tessellate on a worker thread,
+/// then hand it to [`Renderer::add_slider_meshes`](crate::Renderer::add_slider_meshes).
+pub struct SliderMesh(pub(crate) MeshData);
+
+/// Tessellates a slider path into a body mesh. Needs no renderer, so it can run on any thread. The mesh does not
+/// depend on the slider radius.
+pub fn tessellate_slider(points: &[[f32; 2]]) -> SliderMesh {
+    SliderMesh(build_mesh(points))
+}
+
 pub(crate) fn build_mesh(points: &[[f32; 2]]) -> MeshData {
     let mut pts: Vec<[f32; 2]> = Vec::with_capacity(points.len());
     for &p in points {
@@ -289,7 +299,11 @@ impl MeshEntry {
 
 impl MeshArena {
     pub fn insert(&mut self, id: u64, points: &[[f32; 2]], frame: u64) {
-        let m = build_mesh(points);
+        self.insert_built(id, build_mesh(points), frame);
+    }
+
+    /// Adds a mesh made by `build_mesh` (possibly on another thread).
+    pub fn insert_built(&mut self, id: u64, m: MeshData, frame: u64) {
         let entry = MeshEntry {
             vstart: self.verts.len() as u32,
             vcount: m.verts.len() as u32,
