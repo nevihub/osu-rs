@@ -10,5 +10,5 @@ mod replay;
 mod result;
 
 pub use judge::{Judge, SpinnerView, FOLLOW_AREA};
-pub use replay::{run_replay, run_replay_at, run_replay_observed, ReferenceClock, ReplayFrame, ReplayOutcome, HOST_STEP_MS, SIXTY_FRAME_TIME};
+pub use replay::{run_replay, run_replay_at, run_replay_observed, replay_inputs_at, ReferenceClock, ReplayFrame, ReplayOutcome, HOST_STEP_MS, SIXTY_FRAME_TIME};
 pub use result::{HitResult, Judgement, NestedKind, ScoreState};

@@ -5,7 +5,7 @@
 //!
 //! Not drawn: the health bar, the score counter and the key counter (not asked for yet).
 
-use crate::input::{HitErrorMark, HudStats};
+use crate::input::{HitErrorMark, HudStats, Summary};
 use crate::skin::{self, Assets, CounterFont, Judgement};
 use osu_core::HitWindows;
 use osu_render::{Align, Blend, Color, Scene};
@@ -18,6 +18,11 @@ pub struct HudInfo {
     pub fps: f32,
     pub frame_ms: f32,
     pub window: [f32; 2],
+    /// The offset in force (ms) and, for a moment after it was changed, how long ago that was.
+    pub offset_ms: f64,
+    pub offset_age_ms: Option<f64>,
+    /// Watch mode: the game plays itself (the keys line says so).
+    pub auto: bool,
 }
 
 /// What the judge and the map give the HUD for one frame.
@@ -28,6 +33,8 @@ pub struct HudData<'a> {
     /// lazer: CalculatePlayableBounds (first object start, last object end).
     pub first_hit_ms: f64,
     pub last_hit_ms: f64,
+    /// The result panel, once the play is over.
+    pub summary: Option<Summary>,
 }
 
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
@@ -230,5 +237,53 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets) {
     let mut buf = String::with_capacity(48);
     let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
     scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
-    scene.text([14.0, 26.0], 11.0, [0.8, 0.85, 1.0, 0.35], Align::Left, "Space pause  Left/Right seek  [ ] rate  R restart  Esc quit");
+    let keys = if h.auto { "watching: the game plays itself   " } else { "Z X / mouse buttons hit   " };
+    buf.clear();
+    let _ = write!(buf, "{keys}Space pause  Left/Right seek  [ ] rate  , . offset  R restart  Esc quit");
+    scene.text([14.0, 26.0], 11.0, [0.8, 0.85, 1.0, 0.35], Align::Left, &buf);
+    if let Some(age) = h.offset_age_ms.filter(|a| *a < OFFSET_TOAST_MS) {
+        let a = (1.0 - (age / OFFSET_TOAST_MS).powi(4)) as f32;
+        buf.clear();
+        let _ = write!(buf, "offset {:+.0} ms", h.offset_ms);
+        scene.text([w / 2.0, hh - 90.0], 22.0, [1.0, 1.0, 1.0, a], Align::Center, &buf);
+    }
+    if let Some(s) = &d.summary {
+        result_panel(scene, assets, w, hh, s);
+    }
+}
+
+/// How long the offset read-out stays on screen after a change.
+const OFFSET_TOAST_MS: f64 = 1800.0;
+
+/// The result screen: a panel with the numbers of `Summary`. Not a lazer layout (lazer's result screen is a
+/// whole screen); it only has to show the numbers.
+fn result_panel(scene: &mut Scene, assets: &Assets, w: f32, h: f32, s: &Summary) {
+    let (pw, ph) = (560.0, 400.0);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let (left, right, top) = (cx - pw / 2.0 + 30.0, cx + pw / 2.0 - 30.0, cy - ph / 2.0);
+    scene.pill([cx, cy], [pw, ph], 0.0, 14.0, [0.04, 0.04, 0.06, 0.88], 2.0, [0.4, 0.45, 0.6, 0.6], 0.0, 0.0, Blend::Alpha);
+    skin::text(scene, assets, [cx, top + 18.0], 30.0, 2.0, WHITE, Align::Center, "RESULTS");
+    let row = |scene: &mut Scene, y: f32, label: &str, value: &str, col: Color| {
+        skin::text(scene, assets, [left, y], 20.0, 0.0, BLUE0, Align::Left, label);
+        skin::text(scene, assets, [right, y], 20.0, 0.0, col, Align::Right, value);
+    };
+    let mut y = top + 70.0;
+    row(scene, y, "Accuracy", &format!("{:.2}%", s.accuracy * 100.0), WHITE);
+    y += 30.0;
+    row(scene, y, "Max combo", &format!("{}x", s.max_combo), WHITE);
+    y += 30.0;
+    for (label, n, kind) in [("Great", s.great, Judgement::Great), ("Ok", s.ok, Judgement::Ok), ("Meh", s.meh, Judgement::Meh), ("Miss", s.miss, Judgement::Miss)] {
+        row(scene, y, label, &n.to_string(), kind.color());
+        y += 26.0;
+    }
+    y += 6.0;
+    row(scene, y, "Slider ticks and repeats", &format!("{} hit, {} missed", s.tick_hit, s.tick_miss), WHITE);
+    y += 26.0;
+    row(scene, y, "Slider ends", &format!("{} hit, {} missed", s.tail_hit, s.tail_miss), WHITE);
+    y += 34.0;
+    let mean = s.mean_error_ms.map_or("-".to_string(), |m| format!("{m:+.1} ms"));
+    let ur = s.unstable_rate.map_or("-".to_string(), |u| format!("{u:.1}"));
+    row(scene, y, "Mean hit error", &mean, WHITE);
+    y += 26.0;
+    row(scene, y, "Unstable rate", &ur, WHITE);
 }

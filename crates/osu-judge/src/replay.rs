@@ -281,3 +281,19 @@ pub fn run_replay_at(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], passes: 
     let finished = judge.all_judged();
     ReplayOutcome { judgements: out, score: judge.score().clone(), finished, passes: seen }
 }
+
+/// The input the judge sees at each of `passes`: the replay handler's snapped time, the interpolated cursor and the
+/// buttons, exactly as [`run_replay_at`] feeds them to [`Judge::update`]. For callers that run their own judge
+/// wrapper over a replay.
+pub fn replay_inputs_at(frames: &[ReplayFrame], passes: &[f64]) -> Vec<ReplayFrame> {
+    let mut cursor = FrameCursor::new(frames);
+    let mut inputs = Vec::with_capacity(passes.len());
+
+    for &t in passes {
+        let time = cursor.set_frame_from_time(t);
+        let (pos, left, right) = cursor.input();
+        inputs.push(ReplayFrame { time, x: pos.x, y: pos.y, left, right });
+    }
+
+    inputs
+}

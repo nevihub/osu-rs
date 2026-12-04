@@ -24,10 +24,43 @@ impl InputFrame {
 }
 
 /// The result of one hit object: the mark and the map time it was given.
+///
+/// What counts as "the result" of each kind: a circle's own result, a slider's HEAD result (lazer shows no
+/// result for the slider itself; ticks, repeats and tail are in [`Judging::nested`]), a spinner's result.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectResult {
     pub kind: Judgement,
+    /// Map time of the result: the object's time plus the timing error (a miss: the end of the miss window).
     pub time_ms: f64,
+    /// The object was jumped over by a seek and never played: draw it as passed, with no mark.
+    pub skipped: bool,
+}
+
+/// The result of one slider part (tick, repeat or tail), for its animation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NestedMark {
+    pub hit: bool,
+    pub time_ms: f64,
+}
+
+/// What the follow circle of a slider does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Follow {
+    /// Everybody tracks perfectly from start to end (watch mode): the painter animates it from the map.
+    Ideal,
+    /// The judge's tracking decides: current scale (relative to the ball) and alpha.
+    Anim { scale: f32, alpha: f32 },
+}
+
+/// A spinner as the player spins it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpinnerLook {
+    /// Disc rotation in radians.
+    pub rotation: f32,
+    /// 0..1 towards the required spins.
+    pub progress: f32,
+    /// 0 idle .. 1 being spun.
+    pub tracking: f32,
 }
 
 /// One hit with its timing error, for the hit error bar. `error_ms` is early (negative) or late (positive).
@@ -46,83 +79,152 @@ pub struct HudStats {
     pub max_combo: u32,
     /// 0..1.
     pub accuracy: f64,
-    /// Standardised score, 0..1,000,000.
-    pub score: u64,
+}
+
+/// A sound a hit asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitSound {
+    /// lazer: `normal-hitnormal` (circles, slider heads, repeats and tails).
+    Normal,
+    /// lazer: `normal-slidertick`.
+    SliderTick,
+}
+
+/// The numbers of the result screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Summary {
     /// 0..1.
-    pub health: f32,
+    pub accuracy: f64,
+    pub max_combo: u32,
+    pub great: u32,
+    pub ok: u32,
+    pub meh: u32,
+    pub miss: u32,
+    pub tick_hit: u32,
+    pub tick_miss: u32,
+    pub tail_hit: u32,
+    pub tail_miss: u32,
+    /// Mean timing error of the hits in ms (negative: early). `None` without hits.
+    pub mean_error_ms: Option<f64>,
+    /// lazer: 10 x the standard deviation of the hit errors divided by the play rate. `None` without hits.
+    pub unstable_rate: Option<f64>,
+}
+
+impl Summary {
+    /// The result block for the console.
+    pub fn print(&self, title: &str) {
+        println!("--- result: {title} ---");
+        println!("accuracy {:.2}%   max combo {}x", self.accuracy * 100.0, self.max_combo);
+        println!("great {}   ok {}   meh {}   miss {}", self.great, self.ok, self.meh, self.miss);
+        println!(
+            "slider ticks/repeats {} hit {} missed   slider ends {} hit {} missed",
+            self.tick_hit, self.tick_miss, self.tail_hit, self.tail_miss
+        );
+        match (self.mean_error_ms, self.unstable_rate) {
+            (Some(m), Some(u)) => println!("mean hit error {m:+.2} ms   unstable rate {u:.2}"),
+            _ => println!("no hits: no hit error"),
+        }
+    }
 }
 
 /// The place where judging plugs in. The app asks it for what to show; the judge decides what happened.
 pub trait Judging {
-    /// Called once per frame with the audio time and the latest input.
+    /// Called once per frame with the map time and the latest input.
     fn frame(&mut self, time_ms: f64, input: &InputFrame);
 
-    /// Result of hit object `index` (the whole object: for a slider the result its tail gives). `None` while
-    /// it has none. The caller compares `time_ms` with the clock, so a seek back hides later results.
+    /// Called for every input event (a mouse move, a button going down or up), with the map time the event
+    /// was received and the input as it is after the event. Events come in order.
+    fn input(&mut self, time_ms: f64, input: &InputFrame) {
+        self.frame(time_ms, input);
+    }
+
+    /// Instant restart: forget everything that happened.
+    fn reset(&mut self) {}
+
+    /// Practice jump to map time `time_ms`: forget everything; objects before it are not played.
+    fn seek(&mut self, _time_ms: f64) {}
+
+    /// While paused no input is judged.
+    fn set_paused(&mut self, _paused: bool) {}
+
+    /// The speed of play (1.0 normal), for results measured in real time.
+    fn set_rate(&mut self, _rate: f64) {}
+
+    /// Appends the hit sounds asked for since the last call.
+    fn take_hit_sounds(&mut self, _out: &mut Vec<HitSound>) {}
+
+    /// Result of hit object `index` (see [`ObjectResult`]). `None` while it has none. The caller compares
+    /// `time_ms` with the clock, so a seek back hides later results.
     fn result(&self, index: usize) -> Option<ObjectResult>;
 
-    /// Combo, accuracy, score and health as they stood at map time `time_ms`.
+    /// Result of slider part `k` (an index into `Slider::nested`), where `planned_ms` is the part's own time.
+    fn nested(&self, index: usize, k: usize, planned_ms: f64) -> Option<NestedMark>;
+
+    /// The follow circle of slider `index` at map time `t`.
+    fn follow(&self, _index: usize, _t: f64) -> Follow {
+        Follow::Ideal
+    }
+
+    /// How spinner `index` is spun; `None` lets the painter spin it by itself (watch mode).
+    fn spinner(&self, _index: usize) -> Option<SpinnerLook> {
+        None
+    }
+
+    /// Combo and accuracy as they stood at map time `time_ms`.
     fn stats(&self, time_ms: f64) -> HudStats;
 
     /// Appends the hits made in the `window_ms` before `time_ms`, oldest first.
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>);
+
+    /// The result screen numbers once every object is judged; `None` before.
+    fn summary(&self) -> Option<Summary> {
+        None
+    }
 }
 
 /// Watch mode: the game plays itself and every object counts as hit exactly on time with the best result,
 /// so the HUD shows what an all-perfect play shows. Built from the map; no judging happens.
 pub struct WatchMode {
-    /// Result time of each object.
+    /// Result time of each object (a slider: its head).
     result_times: Vec<f64>,
-    /// Times of the hits that add to combo, with the base score each is worth, sorted by time.
-    events: Vec<(f64, f64)>,
-    /// `combo_cum[i]` is the combo portion after the first `i` events (lazer: base score times
-    /// combo ^ COMBO_EXPONENT), `combo_cum.last()` the maximum.
-    combo_cum: Vec<f64>,
+    /// Times of the hits that add to combo, sorted.
+    events: Vec<f64>,
     /// Times of the hits that have a timing error (circles and slider heads), sorted.
     errors: Vec<f64>,
 }
 
-/// lazer: ScoreProcessor.COMBO_EXPONENT.
-const COMBO_EXPONENT: f64 = 0.5;
-
 impl WatchMode {
-    /// `// shortcut:` the base scores follow lazer's non-classic scoring (circle and head 300, tick and
-    /// repeat 30, slider tail 150, spinner 300) but spinner bonus and slider tail leniency are left out.
     pub fn new(map: &PlayableBeatmap) -> Self {
-        let mut events: Vec<(f64, f64)> = Vec::new();
+        let mut events: Vec<f64> = Vec::new();
         let mut errors = Vec::new();
         let mut result_times = Vec::with_capacity(map.objects.len());
         for o in &map.objects {
-            result_times.push(o.end_time);
             match &o.kind {
                 HitObjectKind::Circle => {
-                    events.push((o.start_time, 300.0));
+                    result_times.push(o.start_time);
+                    events.push(o.start_time);
                     errors.push(o.start_time);
                 }
                 HitObjectKind::Slider(s) => {
-                    events.push((o.start_time, 300.0));
+                    result_times.push(o.start_time);
+                    events.push(o.start_time);
                     errors.push(o.start_time);
                     for n in &s.nested {
                         match n.kind {
-                            NestedKind::Tick | NestedKind::Repeat => events.push((n.start_time, 30.0)),
-                            NestedKind::Tail => events.push((n.start_time, 150.0)),
+                            NestedKind::Tick | NestedKind::Repeat | NestedKind::Tail => events.push(n.start_time),
                             NestedKind::Head => {}
                         }
                     }
                 }
-                HitObjectKind::Spinner(_) => events.push((o.end_time, 300.0)),
+                HitObjectKind::Spinner(_) => {
+                    result_times.push(o.end_time);
+                    events.push(o.end_time);
+                }
             }
         }
-        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        events.sort_by(f64::total_cmp);
         errors.sort_by(f64::total_cmp);
-        let mut combo_cum = Vec::with_capacity(events.len() + 1);
-        combo_cum.push(0.0);
-        let mut acc = 0.0;
-        for (i, e) in events.iter().enumerate() {
-            acc += e.1 * ((i + 1) as f64).powf(COMBO_EXPONENT);
-            combo_cum.push(acc);
-        }
-        Self { result_times, events, combo_cum, errors }
+        Self { result_times, events, errors }
     }
 }
 
@@ -130,22 +232,16 @@ impl Judging for WatchMode {
     fn frame(&mut self, _time_ms: f64, _input: &InputFrame) {}
 
     fn result(&self, index: usize) -> Option<ObjectResult> {
-        self.result_times.get(index).map(|&t| ObjectResult { kind: Judgement::Great, time_ms: t })
+        self.result_times.get(index).map(|&t| ObjectResult { kind: Judgement::Great, time_ms: t, skipped: false })
+    }
+
+    fn nested(&self, _index: usize, _k: usize, planned_ms: f64) -> Option<NestedMark> {
+        Some(NestedMark { hit: true, time_ms: planned_ms })
     }
 
     fn stats(&self, time_ms: f64) -> HudStats {
-        let n = self.events.partition_point(|e| e.0 <= time_ms);
-        let total = self.events.len();
-        let max = *self.combo_cum.last().unwrap_or(&0.0);
-        let combo_progress = if max > 0.0 { self.combo_cum[n] / max } else { 1.0 };
-        let acc_progress = if total > 0 { n as f64 / total as f64 } else { 1.0 };
-        HudStats {
-            combo: n as u32,
-            max_combo: n as u32,
-            accuracy: 1.0,
-            score: (500_000.0 * combo_progress + 500_000.0 * acc_progress).round() as u64,
-            health: 1.0,
-        }
+        let n = self.events.partition_point(|&e| e <= time_ms);
+        HudStats { combo: n as u32, max_combo: n as u32, accuracy: 1.0 }
     }
 
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>) {

@@ -9,6 +9,8 @@ pub mod hud;
 pub mod input;
 pub mod loader;
 pub mod offscreen;
+pub mod play;
 pub mod playfield;
 pub mod skin;
+pub mod sounds;
 pub mod visible;

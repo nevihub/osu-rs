@@ -5,12 +5,12 @@
 //! rings, the hit objects (slider bodies, then circles and slider parts, later objects underneath), judgement
 //! texts, approach circles.
 //!
-//! JUDGING: results come from the `Judging` trait (`result(i)`). The hit time of a circle is the time of its
-//! result; the head of a slider and the spinner animations still assume an on-time hit (`start_time`), which
-//! is what watch mode does. When osu-judge lands, they take the hit time of each head from the judge.
+//! JUDGING: everything that depends on what the player did comes from the `Judging` trait: the result of a
+//! circle or slider head (`result`), of ticks, repeats and the tail (`nested`), the follow circle (`follow`)
+//! and the spinner (`spinner`). Watch mode answers with an all-perfect play.
 
-use crate::anim::{self, Approach};
-use crate::input::{HitErrorMark, Judging};
+use crate::anim::{self, Approach, Fate};
+use crate::input::{Follow, HitErrorMark, Judging};
 use crate::skin::{self, Assets, CirclePiece, Judgement, SpinnerPiece, SLIDER_BORDER_FRACTION};
 use crate::visible::VisibleIndex;
 use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider, Spinner};
@@ -157,7 +157,7 @@ impl Playfield {
 
         for &i in vis.iter().rev() {
             if let HitObjectKind::Spinner(_) = &self.map.objects[i as usize].kind {
-                self.draw_spinner(scene, i as usize, t);
+                self.draw_spinner(scene, i as usize, t, ctx);
             }
         }
         self.draw_follow_points(scene, t);
@@ -179,6 +179,7 @@ impl Playfield {
         }
         for &i in vis.iter().rev() {
             self.draw_judgement_text(scene, i as usize, t, ctx);
+            self.draw_part_misses(scene, i as usize, t, ctx);
         }
         for &i in vis.iter().rev() {
             self.draw_approach(scene, i as usize, t, ctx);
@@ -186,19 +187,40 @@ impl Playfield {
         self.scratch = vis;
     }
 
-    /// Hit time of a circle: its result time (judging), or its start time while it has none.
-    fn circle_hit_time(&self, i: usize, ctx: &DrawCtx, t: f64) -> f64 {
+    /// What became of a circle or slider head at map time `t`. A result that comes later than `t` is not known yet.
+    fn head_fate(&self, i: usize, t: f64, ctx: &DrawCtx) -> Fate {
         match ctx.judge.result(i) {
-            Some(r) if r.time_ms <= t && r.kind != Judgement::Miss => r.time_ms,
-            _ => self.map.objects[i].start_time,
+            Some(r) if r.skipped => Fate::Hit(self.map.objects[i].start_time),
+            Some(r) if r.time_ms <= t => {
+                if r.kind == Judgement::Miss {
+                    Fate::Miss(r.time_ms)
+                } else {
+                    Fate::Hit(r.time_ms)
+                }
+            }
+            _ => Fate::Pending,
+        }
+    }
+
+    /// What became of slider part `k` (tick, repeat or tail) at map time `t`.
+    fn nested_fate(&self, i: usize, k: usize, planned: f64, t: f64, ctx: &DrawCtx) -> Fate {
+        match ctx.judge.nested(i, k, planned) {
+            Some(m) if m.time_ms <= t => {
+                if m.hit {
+                    Fate::Hit(m.time_ms)
+                } else {
+                    Fate::Miss(m.time_ms)
+                }
+            }
+            _ => Fate::Pending,
         }
     }
 
     fn draw_circle(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let it = &self.items[i];
-        let hit = self.circle_hit_time(i, ctx, t);
-        let Some(look) = anim::circle_look_at(t, o.start_time, hit, o.time_preempt, o.time_fade_in) else { return };
+        let fate = self.head_fate(i, t, ctx);
+        let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in) else { return };
         let piece = CirclePiece {
             center: it.pos,
             scale: o.scale,
@@ -219,8 +241,8 @@ impl Playfield {
             return;
         }
         let it = &self.items[i];
-        let hit = if matches!(o.kind, HitObjectKind::Circle) { self.circle_hit_time(i, ctx, t) } else { o.start_time };
-        if let Some(look) = anim::circle_look_at(t, o.start_time, hit, o.time_preempt, o.time_fade_in)
+        let fate = self.head_fate(i, t, ctx);
+        if let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in)
             && let Some(ap) = look.approach
         {
             skin::approach_circle(scene, ctx.assets, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
@@ -256,18 +278,23 @@ impl Playfield {
         it.last_drawn = self.frame;
     }
 
-    fn draw_spinner(&self, scene: &mut Scene, i: usize, t: f64) {
+    fn draw_spinner(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Spinner(sp) = &o.kind else { return };
         let alpha = anim::spinner_alpha(t, o.start_time, o.end_time, o.time_preempt);
         if alpha <= 0.0 {
             return;
         }
-        let (rotation, progress) = spinner_state(o, sp, t);
         let (disc, centre) = anim::spinner_scales(t, o.start_time, o.end_time, o.time_preempt);
-        // lazer: ArgonSpinnerDisc tracking interpolation (Interpolation.Damp, base 0.985 per ms), always on
-        // for the auto spinner once it has started.
-        let tracking = if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) };
+        let (rotation, progress, tracking) = match ctx.judge.spinner(i) {
+            Some(l) => (f64::from(l.rotation), f64::from(l.progress), f64::from(l.tracking)),
+            None => {
+                let (rotation, progress) = spinner_state(o, sp, t);
+                // lazer: ArgonSpinnerDisc tracking interpolation (Interpolation.Damp, base 0.985 per ms), always
+                // on for the auto spinner once it has started.
+                (rotation, progress, if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) })
+            }
+        };
         let piece = SpinnerPiece {
             center: self.items[i].pos,
             disc_scale: disc,
@@ -312,24 +339,26 @@ impl Playfield {
             .map(|n| n.start_time);
         let lo = s.nested.partition_point(|n| n.start_time < t - 300.0);
         let hi = s.nested.partition_point(|n| n.start_time <= t + it.nested_preempt);
-        for n in &s.nested[lo..hi.max(lo)] {
+        for (off, n) in s.nested[lo..hi.max(lo)].iter().enumerate() {
             let appear = (n.start_time - n.time_preempt).max(o.start_time - o.time_preempt);
+            let fate = self.nested_fate(i, lo + off, n.start_time, t, ctx);
             match n.kind {
                 NestedKind::Tick => {
-                    if let Some((alpha, k)) = anim::tick_look(t, appear, n.start_time) {
+                    if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
                         let p = [n.position.x + stack.x, n.position.y + stack.y];
                         skin::slider_tick(scene, p, scale, k, it.colour, alpha * out);
                     }
                 }
                 NestedKind::Repeat => {
-                    self.draw_repeat(scene, ctx, i, s, n.span_index, n.start_time, appear, t, (snake_a, snake_b), dim, out);
+                    self.draw_repeat(scene, ctx, i, s, n.span_index, fate, appear, t, (snake_a, snake_b), dim, out);
                 }
                 NestedKind::Head | NestedKind::Tail => {}
             }
         }
 
         // Head circle: no dark outer fill under a slider head.
-        if let Some(look) = anim::circle_look(t, o.start_time, o.time_preempt, o.time_fade_in) {
+        let head_fate = self.head_fate(i, t, ctx);
+        if let Some(look) = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, o.time_fade_in) {
             let piece = CirclePiece {
                 center: it.pos,
                 scale,
@@ -345,7 +374,11 @@ impl Playfield {
 
         // Ball and follow circle.
         let ball = self.ball_pos(i, s, t);
-        if let Some((fs, fa)) = anim::follow_look(t, o.start_time, o.end_time, last_tick) {
+        let follow = match ctx.judge.follow(i, t) {
+            Follow::Ideal => anim::follow_look(t, o.start_time, o.end_time, last_tick),
+            Follow::Anim { scale, alpha } => Some((scale, alpha)).filter(|f| f.1 > 0.002),
+        };
+        if let Some((fs, fa)) = follow {
             skin::follow_circle(scene, ball, scale, fs, it.colour, fa * out);
         }
         let ba = anim::ball_alpha(t, o.start_time, o.end_time) * out;
@@ -377,7 +410,7 @@ impl Playfield {
         i: usize,
         s: &Slider,
         repeat_index: i32,
-        hit: f64,
+        fate: Fate,
         appear: f64,
         t: f64,
         snake: (f64, f64),
@@ -390,16 +423,25 @@ impl Playfield {
             return;
         }
         let at_end = repeat_index % 2 == 0;
-        let (alpha, pulse, whole) = if t < hit {
-            (anim::arrow_alpha(t, appear, repeat_index, o.time_preempt, s.span_duration), anim::arrow_pulse(t, appear), 1.0)
-        } else if let Some((a, k)) = anim::arrow_hit(t, hit, s.span_duration) {
-            (a, 1.0, k)
-        } else {
-            return;
+        let waiting = anim::arrow_alpha(t, appear, repeat_index, o.time_preempt, s.span_duration);
+        let (alpha, pulse, whole) = match fate {
+            Fate::Pending => (waiting, anim::arrow_pulse(t, appear), 1.0),
+            Fate::Hit(h) => match anim::arrow_hit(t, h, s.span_duration) {
+                Some((a, k)) => (a, 1.0, k),
+                None => return,
+            },
+            // lazer: DrawableSliderRepeat `ArmedState.Miss`: `FadeOut(min(300, SpanDuration))`, linear.
+            Fate::Miss(m) => {
+                let dur = s.span_duration.min(300.0);
+                if t >= m + dur {
+                    return;
+                }
+                (waiting * (1.0 - anim::progress(t, m, dur)) as f32, 1.0, 1.0)
+            }
         };
         // lazer: DrawableSliderRepeat.UpdateSnakingPosition. The arrow sits on the snaked end of the body
         // until it is hit, then stays where it was (the whole path by then).
-        let (a, b) = if t < hit { snake } else { (0.0, 1.0) };
+        let (a, b) = if fate == Fate::Pending { snake } else { (0.0, 1.0) };
         let frac = if at_end { b } else { a };
         let p = s.path.position_at(frac);
         let pos = [it.pos[0] + p.x, it.pos[1] + p.y];
@@ -448,14 +490,15 @@ impl Playfield {
         }
     }
 
-    /// Where the judgement of an object is drawn. lazer: DrawableOsuJudgement.Apply (a slider: its tail).
+    /// Where the judgement of an object is drawn. lazer: DrawableOsuJudgement.Apply puts it on the judged
+    /// object: a circle, a slider head, a spinner.
     fn judgement_pos(&self, i: usize) -> [f32; 2] {
-        self.items[i].end_pos
+        self.items[i].pos
     }
 
     fn draw_rings(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let Some(r) = ctx.judge.result(i) else { return };
-        if r.time_ms > t {
+        if r.time_ms > t || r.skipped {
             return;
         }
         skin::judgement_rings(scene, self.judgement_pos(i), self.map.objects[i].scale, r.kind, t - r.time_ms, i as u32);
@@ -463,13 +506,35 @@ impl Playfield {
 
     fn draw_judgement_text(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let Some(r) = ctx.judge.result(i) else { return };
-        if r.time_ms > t {
+        if r.time_ms > t || r.skipped {
             return;
         }
         let o = &self.map.objects[i];
         if let Some(j) = skin::judgement_text(self.judgement_pos(i), o.scale, r.kind, t - r.time_ms) {
             // lazer: ArgonJudgementPiece text: Torus Bold 20, 5 px between characters, additive.
             skin::text_centered(scene, ctx.assets, j.pos, 20.0 * j.scale, 5.0 * j.scale, j.color, r.kind.text());
+        }
+    }
+
+    /// The small marks of missed ticks, repeats and tails. lazer: OsuArgonSkinTransformer maps `LargeTickMiss`
+    /// and `IgnoreMiss` to ArgonJudgementPieceSliderTickMiss; hits of those parts show nothing, and the
+    /// slider itself shows no result (DrawableSlider.DisplayResult is `ClassicSliderBehaviour`, off).
+    fn draw_part_misses(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
+        let o = &self.map.objects[i];
+        let HitObjectKind::Slider(s) = &o.kind else { return };
+        let lo = s.nested.partition_point(|n| n.start_time < t - 700.0);
+        let hi = s.nested.partition_point(|n| n.start_time <= t + 50.0);
+        let stack = o.stack_offset();
+        for (off, n) in s.nested[lo..hi.max(lo)].iter().enumerate() {
+            if n.kind == NestedKind::Head {
+                continue;
+            }
+            let Some(m) = ctx.judge.nested(i, lo + off, n.start_time) else { continue };
+            if m.hit || m.time_ms > t {
+                continue;
+            }
+            let pos = [n.position.x + stack.x, n.position.y + stack.y];
+            skin::slider_part_miss(scene, pos, o.scale, n.kind == NestedKind::Tail, t - m.time_ms);
         }
     }
 

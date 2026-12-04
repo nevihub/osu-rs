@@ -196,6 +196,9 @@ pub struct SpinnerView {
     pub completed_spins: i32,
     /// Whether the spinner is being spun right now.
     pub spinning: bool,
+    /// Signed rotation of the cursor around the spinner centre since the start, in degrees (positive is
+    /// clockwise on screen), scaled by the speed mods like the judged rotation. For drawing the disc.
+    pub rotation: f32,
 }
 
 /// The judge. See the module docs.
@@ -366,6 +369,7 @@ impl Judge {
             progress: spinner_progress(s.history.total_rotation(), sp.spins_required),
             completed_spins: s.completed_full_spins,
             spinning: s.tracking,
+            rotation: s.history.total_accumulated_rotation,
         })
     }
 

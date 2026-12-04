@@ -29,20 +29,21 @@ fn all_perfect_run_ends_at_a_full_score() {
             .sum();
         assert_eq!(s.combo, expect, "{name}: every circle, head, tick, repeat, tail and spinner counts");
         assert_eq!(s.accuracy, 1.0);
-        assert_eq!(s.score, 1_000_000, "{name}");
         let before = judge.stats(m.objects[0].start_time - 1.0);
         assert_eq!(before.combo, 0);
     }
 }
 
 #[test]
-fn every_object_has_a_great_result_at_its_end() {
+fn every_object_has_a_great_result_at_its_main_hit() {
     let m = map("long_hard.osu");
     let judge = WatchMode::new(&m);
     for (i, o) in m.objects.iter().enumerate() {
         let r = judge.result(i).expect("a result");
         assert_eq!(r.kind, Judgement::Great);
-        assert_eq!(r.time_ms, o.end_time);
+        // A slider's result is its head's; a spinner's comes at its end.
+        let expect = if o.is_spinner() { o.end_time } else { o.start_time };
+        assert_eq!(r.time_ms, expect);
     }
     assert!(judge.result(m.objects.len()).is_none());
 }

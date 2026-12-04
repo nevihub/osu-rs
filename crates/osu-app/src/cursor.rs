@@ -59,3 +59,52 @@ pub fn auto_cursor(pf: &Playfield, t: f64) -> [f32; 2] {
     let glide = GLIDE_MS.min(no.start_time - po.end_time);
     lerp(from, to, smooth((t - (no.start_time - glide)) / glide.max(1.0)))
 }
+
+/// How long a trail point lives. lazer: ArgonCursorTrail fades over 300 ms.
+const TRAIL_LIFE_MS: f64 = 300.0;
+
+/// The path the real mouse took lately, for the cursor trail: one point per mouse event and per frame, with
+/// the map time it was seen at.
+#[derive(Default)]
+pub struct Trail {
+    points: std::collections::VecDeque<(f64, [f32; 2])>,
+}
+
+impl Trail {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.points.clear();
+    }
+
+    /// Adds the cursor position seen at map time `t`. A time that goes backwards (a seek) starts a new trail.
+    pub fn push(&mut self, t: f64, pos: [f32; 2]) {
+        if let Some(&(last_t, last_p)) = self.points.back() {
+            if t < last_t {
+                self.points.clear();
+            } else if last_p == pos && t - last_t < 4.0 {
+                return;
+            }
+        }
+        self.points.push_back((t, pos));
+        while self.points.front().is_some_and(|p| t - p.0 > TRAIL_LIFE_MS) {
+            self.points.pop_front();
+        }
+    }
+
+    /// Draws the trail as it looks at map time `t`, ending at `now_pos`.
+    pub fn draw(&self, scene: &mut osu_render::Scene, t: f64, now_pos: [f32; 2]) {
+        let mut prev: Option<[f32; 2]> = None;
+        for &(pt, p) in &self.points {
+            if let Some(a) = prev {
+                crate::skin::cursor_trail_segment(scene, a, p, t - pt);
+            }
+            prev = Some(p);
+        }
+        if let Some(a) = prev {
+            crate::skin::cursor_trail_segment(scene, a, now_pos, 0.0);
+        }
+    }
+}

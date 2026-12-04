@@ -4,23 +4,47 @@ use crate::app::BLACK;
 use crate::args::Args;
 use crate::frame::compose;
 use crate::hud::HudInfo;
-use crate::input::{InputFrame, WatchMode};
+use crate::cursor::Trail;
+use crate::input::{InputFrame, Judging, WatchMode};
+use crate::play::PlayMode;
 use crate::loader::Loaded;
 use crate::playfield::{DrawCtx, Playfield};
 use crate::skin::Assets;
 use osu_render::{RenderConfig, Renderer, Scene};
+use osu_judge::ReplayFrame;
 use std::path::Path;
+use std::sync::Arc;
+
+/// A recorded replay played through the judge, one pass at a time.
+struct Replay {
+    inputs: Vec<ReplayFrame>,
+    next: usize,
+}
+
+fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<Replay, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let frames = osu_judge::golden::parse_frames(&doc).map_err(|e| format!("{}: {e}", path.display()))?.frames;
+    // The passes lazer's replay playback would make, then the input the judge sees at each.
+    let passes = osu_judge::run_replay(Arc::clone(map), &frames).passes;
+    Ok(Replay { inputs: osu_judge::replay_inputs_at(&frames, &passes), next: 0 })
+}
 
 pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     println!("adapter: {}", r.adapter_name());
     let assets = Assets::load(&mut r);
-    let judge = WatchMode::new(&loaded.map);
+    let map = Arc::new(loaded.map.clone());
+    let mut replay = match &args.replay {
+        Some(p) => Some(load_replay(p, &map)?),
+        None => None,
+    };
+    let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&loaded.map)) };
     let mut pf = Playfield::new(loaded.map);
-    let ctx = DrawCtx { assets: &assets, judge: &judge };
     let mut scene = Scene::new();
-    let input = InputFrame::default();
+    let mut input = InputFrame::default();
+    let mut trail = Trail::new();
 
     let times: Vec<(f64, std::path::PathBuf)> = if let Some(dir) = &args.png_dir {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -36,6 +60,17 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     };
 
     for (t, path) in times {
+        if let Some(rp) = replay.as_mut() {
+            // Every pass up to `t` goes to the judge, as the game would have fed it.
+            while rp.next < rp.inputs.len() && rp.inputs[rp.next].time <= t {
+                let f = rp.inputs[rp.next];
+                input = InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false };
+                judge.frame(f.time, &input);
+                trail.push(f.time, input.cursor);
+                rp.next += 1;
+            }
+        }
+        let ctx = DrawCtx { assets: &assets, judge: judge.as_ref() };
         let info = HudInfo {
             time_ms: t,
             rate: args.rate.unwrap_or(args.mods.rate),
@@ -43,8 +78,11 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             fps: 0.0,
             frame_ms: 0.0,
             window: [w as f32, h as f32],
+            offset_ms: 0.0,
+            offset_age_ms: None,
+            auto: replay.is_none(),
         };
-        compose(&mut scene, &mut pf, t, &input, &info, &ctx);
+        compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx);
         let stats = r.render(&scene).map_err(|e| e.to_string())?;
         save(&mut r, &path)?;
         println!("{}: t={t:.0} ms, {} draw calls, {} instances", path.display(), stats.draw_calls, stats.instances);

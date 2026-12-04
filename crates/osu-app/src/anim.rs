@@ -115,9 +115,11 @@ pub fn circle_look_at(t: f64, start: f64, hit: f64, preempt: f64, fade_in: f64) 
     let dim = dim_at(t, start);
     if t < hit {
         let alpha = progress(t, appear, fade_in) as f32;
+        // lazer: DrawableHitCircle.UpdateStartTimeStateTransforms: the approach circle fades out in 50 ms at the
+        // start time whatever happens to the circle.
         let approach = Approach {
             scale: (4.0 - 3.0 * progress(t, appear, preempt)) as f32,
-            alpha: (0.9 * progress(t, appear, (fade_in * 2.0).min(preempt))) as f32,
+            alpha: (0.9 * progress(t, appear, (fade_in * 2.0).min(preempt)) * (1.0 - progress(t, start, 50.0))) as f32,
         };
         Some(CircleLook { alpha, dim, approach: Some(approach), since_hit: None })
     } else {
@@ -125,6 +127,148 @@ pub fn circle_look_at(t: f64, start: f64, hit: f64, preempt: f64, fade_in: f64) 
         let alpha = 1.0 - out_quad(e / CIRCLE_LIFETIME);
         Some(CircleLook { alpha: alpha as f32, dim: 1.0, approach: None, since_hit: Some(e) })
     }
+}
+
+/// What happened to a hit circle, slider head, tick or repeat, as far as the clock has got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fate {
+    /// No result yet.
+    Pending,
+    /// Hit; the result came at this map time.
+    Hit(f64),
+    /// Missed; the result came at this map time.
+    Miss(f64),
+}
+
+/// lazer: DrawableHitCircle.UpdateHitStateTransforms: a missed circle (or slider head) fades out over 100 ms
+/// from the miss. Before the result it looks like a pending circle: fully formed, waiting.
+pub fn circle_look_fate(t: f64, start: f64, fate: Fate, preempt: f64, fade_in: f64) -> Option<CircleLook> {
+    match fate {
+        Fate::Hit(h) => circle_look_at(t, start, h, preempt, fade_in),
+        Fate::Pending => circle_look_at(t, start, f64::INFINITY, preempt, fade_in),
+        Fate::Miss(m) => {
+            if t >= m + MISS_FADE {
+                return None;
+            }
+            let mut look = circle_look_at(t, start, f64::INFINITY, preempt, fade_in)?;
+            look.alpha *= (1.0 - progress(t, m, MISS_FADE)) as f32;
+            Some(look)
+        }
+    }
+}
+
+/// lazer: DrawableHitCircle `ArmedState.Miss`: `FadeOut(100)`.
+pub const MISS_FADE: f64 = 100.0;
+
+/// A slider tick with a result. lazer: DrawableSliderTick.UpdateHitStateTransforms: a hit fades out in 150 ms
+/// (OutQuint) while growing; a miss fades out in the same time without growing. Before its result it sits
+/// there as it was at its start time.
+pub fn tick_look_fate(t: f64, appear: f64, start: f64, fate: Fate) -> Option<(f32, f32)> {
+    match fate {
+        Fate::Hit(h) => tick_look(t, appear, h),
+        Fate::Pending => tick_look(t.min(start - 1e-6), appear, start),
+        Fate::Miss(m) => {
+            if t < m {
+                return tick_look(t.min(start - 1e-6), appear, start);
+            }
+            if t >= m + TICK_ANIM {
+                return None;
+            }
+            let (_, scale) = tick_look(start - 1e-6, appear, start)?;
+            Some(((1.0 - out_quint((t - m) / TICK_ANIM)) as f32, scale))
+        }
+    }
+}
+
+/// One thing that changes the follow circle of a slider. Times are map ms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FollowEvent {
+    /// The slider is tracked now (lazer: `OnSliderPress`).
+    Press(f64),
+    /// Tracking was lost (`OnSliderRelease`).
+    Release(f64),
+    /// A tick or repeat was hit (`OnSliderTick`).
+    Tick(f64),
+    /// The slider ended (`OnSliderEnd`).
+    End(f64),
+}
+
+impl FollowEvent {
+    pub fn time(self) -> f64 {
+        match self {
+            FollowEvent::Press(t) | FollowEvent::Release(t) | FollowEvent::Tick(t) | FollowEvent::End(t) => t,
+        }
+    }
+}
+
+/// One animated number: a move from `from` to `to`, or, with `mid`, a pulse out to `mid` in 40 ms and back to
+/// `to` in 200 ms (both OutQuint).
+#[derive(Clone, Copy)]
+struct Chan {
+    t0: f64,
+    from: f64,
+    to: f64,
+    dur: f64,
+    mid: Option<f64>,
+}
+
+impl Chan {
+    fn rest(v: f64) -> Self {
+        Chan { t0: f64::NEG_INFINITY, from: v, to: v, dur: 1.0, mid: None }
+    }
+
+    fn value(&self, t: f64) -> f64 {
+        if t <= self.t0 {
+            return self.from;
+        }
+        match self.mid {
+            Some(mid) if t < self.t0 + 40.0 => self.from + (mid - self.from) * out_quint(progress(t, self.t0, 40.0)),
+            Some(mid) => mid + (self.to - mid) * out_quint(progress(t, self.t0 + 40.0, 200.0)),
+            None => self.from + (self.to - self.from) * out_quint(progress(t, self.t0, self.dur)),
+        }
+    }
+}
+
+/// The follow circle `(scale, alpha)` at `t` after `events` (oldest first; events after `t` are ignored).
+/// lazer: ArgonFollowCircle `OnSliderPress` (scale to 2.4 and fade in, 300 ms OutQuint), `OnSliderRelease`
+/// (scale to 2.4 x 1.2 and fade out, 150 ms), `OnSliderEnd` (scale to 1 in 300 ms, fade out in 150 ms),
+/// `OnSliderTick` (a pulse to 2.4 x 1.08, only while at least 98 % grown). A new transform on a property
+/// starts from the value the property has at that moment.
+pub fn follow_from_events(events: &[FollowEvent], t: f64) -> (f32, f32) {
+    let full = f64::from(FOLLOW_AREA);
+    let mut scale = Chan::rest(1.0);
+    let mut alpha = Chan::rest(0.0);
+    for e in events {
+        let et = e.time();
+        if et > t {
+            continue;
+        }
+        let mut s_now = scale.value(et);
+        let a_now = alpha.value(et);
+        match e {
+            FollowEvent::Press(_) => {
+                if a_now < 1e-4 {
+                    s_now = 1.0;
+                }
+                scale = Chan { t0: et, from: s_now, to: full, dur: 300.0, mid: None };
+                alpha = Chan { t0: et, from: a_now, to: 1.0, dur: 300.0, mid: None };
+            }
+            FollowEvent::Release(_) => {
+                scale = Chan { t0: et, from: s_now, to: full * 1.2, dur: 150.0, mid: None };
+                alpha = Chan { t0: et, from: a_now, to: 0.0, dur: 150.0, mid: None };
+            }
+            FollowEvent::End(_) => {
+                scale = Chan { t0: et, from: s_now, to: 1.0, dur: 300.0, mid: None };
+                alpha = Chan { t0: et, from: a_now, to: 0.0, dur: 150.0, mid: None };
+            }
+            FollowEvent::Tick(_) => {
+                if s_now >= full * 0.98 {
+                    scale = Chan { t0: et, from: s_now, to: full, dur: 240.0, mid: Some(full * 1.08) };
+                }
+            }
+        }
+    }
+    (scale.value(t) as f32, alpha.value(t) as f32)
 }
 
 /// lazer: SnakingSliderBody.UpdateProgress with snaking in and out on (both default to true,
@@ -388,5 +532,50 @@ mod tests {
         let (a, s) = tick_look(1075.0, 1000.0, 1500.0).unwrap();
         assert!((a - 0.5).abs() < 1e-6 && s > 0.5);
         assert!(tick_look(1650.0, 1000.0, 1500.0).is_none());
+    }
+
+    #[test]
+    fn missed_circle_fades_out_in_100_ms_from_the_miss() {
+        // Object at 1000 ms, preempt 600, fade-in 400; missed at 1166.
+        let at = |t: f64| circle_look_fate(t, 1000.0, Fate::Miss(1166.0), 600.0, 400.0);
+        assert!((at(1100.0).unwrap().alpha - 1.0).abs() < 1e-6);
+        assert!((at(1216.0).unwrap().alpha - 0.5).abs() < 1e-6);
+        assert!(at(1266.0).is_none());
+        // Never shown as hit, and the approach circle is gone 50 ms after the start time.
+        assert!(at(1216.0).unwrap().since_hit.is_none());
+        assert_eq!(at(1060.0).unwrap().approach.unwrap().alpha, 0.0);
+    }
+
+    #[test]
+    fn pending_circle_waits_after_its_start_time() {
+        let l = circle_look_fate(1100.0, 1000.0, Fate::Pending, 600.0, 400.0).unwrap();
+        assert_eq!(l.alpha, 1.0);
+        assert!(l.since_hit.is_none());
+    }
+
+    #[test]
+    fn follow_circle_follows_press_release_and_end() {
+        let ev = [FollowEvent::Press(1000.0), FollowEvent::Release(1500.0), FollowEvent::Press(1700.0), FollowEvent::End(2400.0)];
+        assert_eq!(follow_from_events(&ev, 999.0), (1.0, 0.0));
+        let (s, a) = follow_from_events(&ev, 1300.0);
+        assert!((s - FOLLOW_AREA).abs() < 0.01 && a > 0.99);
+        // 150 ms after the release it has faded out, grown to 1.2 times.
+        let (s, a) = follow_from_events(&ev, 1650.0);
+        assert!(a < 0.01 && (s - FOLLOW_AREA * 1.2).abs() < 0.05, "{s} {a}");
+        // Pressed again while invisible: starts from scale 1.
+        let (s, _) = follow_from_events(&ev, 1700.0);
+        assert!((s - 1.0).abs() < 1e-4);
+        let (s, a) = follow_from_events(&ev, 2800.0);
+        assert!((s - 1.0).abs() < 0.01 && a < 0.01);
+    }
+
+    #[test]
+    fn follow_circle_pulses_on_a_tick_only_when_grown() {
+        let grown = [FollowEvent::Press(0.0), FollowEvent::Tick(1000.0)];
+        let (peak, _) = follow_from_events(&grown, 1040.0);
+        assert!((peak - FOLLOW_AREA * 1.08).abs() < 1e-3);
+        let early = [FollowEvent::Press(0.0), FollowEvent::Tick(20.0)];
+        let (s, _) = follow_from_events(&early, 60.0);
+        assert!(s < FOLLOW_AREA, "{s}");
     }
 }

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+DT] [--rate 0.75] [--index <path>] [--osz <file>] [--osu <file>]
                [--list] [--fps-cap N] [--exit-after SECONDS] [--size WxH]
-               [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>]";
+               [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
+               [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>]
+play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
 #[derive(Debug)]
 pub struct Args {
@@ -28,6 +30,17 @@ pub struct Args {
     pub from: f64,
     pub to: f64,
     pub step: f64,
+    /// Watch mode: the game plays itself.
+    pub auto: bool,
+    /// Notes later than the music by this many ms (negative: earlier).
+    pub offset: f64,
+    /// Begin at this map time.
+    pub start_at: Option<f64>,
+    /// Music and hit sounds at volume 0.
+    pub mute: bool,
+    pub no_hitsounds: bool,
+    /// Pictures: drive the judge with the frames of this replay file (`reference/golden/*.frames.json`).
+    pub replay: Option<PathBuf>,
 }
 
 impl Args {
@@ -64,6 +77,12 @@ pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Args, String> {
         from: 0.0,
         to: 0.0,
         step: 100.0,
+        auto: false,
+        offset: 0.0,
+        start_at: None,
+        mute: false,
+        no_hitsounds: false,
+        replay: None,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -93,6 +112,12 @@ pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Args, String> {
             "--from" => a.from = number(&mut it, "--from")?,
             "--to" => a.to = number(&mut it, "--to")?,
             "--step" => a.step = number(&mut it, "--step")?,
+            "--auto" => a.auto = true,
+            "--offset" => a.offset = number(&mut it, "--offset")?,
+            "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
+            "--mute" => a.mute = true,
+            "--no-hitsounds" => a.no_hitsounds = true,
+            "--replay" => a.replay = Some(value(&mut it, "--replay")?.into()),
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.words.push(arg),

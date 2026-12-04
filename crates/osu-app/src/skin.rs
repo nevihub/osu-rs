@@ -127,7 +127,7 @@ pub struct BitmapFont {
 
 impl BitmapFont {
     /// The characters the HUD and the pieces ever print.
-    pub const CHARSET: &'static str = " 0123456789:-%.xABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    pub const CHARSET: &'static str = " 0123456789:-+%.,/xabcdefghijklmnopqrstuvwyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
     pub fn load(r: &mut Renderer, dir: &std::path::Path, name: &str, charset: &str) -> Option<Self> {
         let bin = std::fs::read(dir.join(format!("{name}.bin"))).ok()?;
@@ -715,4 +715,18 @@ pub fn judgement_text(pos: [f32; 2], scale: f32, kind: Judgement, e: f64) -> Opt
     let in_a = out_quint((e / 300.0).clamp(0.0, 1.0)) as f32;
     let grow = lerp(1.0, 1.2, out_quint((e / 1800.0).clamp(0.0, 1.0)) as f32);
     Some(JudgementText { pos, scale: grow * scale, rotation: 0.0, color: with_alpha(col, fade * in_a) })
+}
+
+/// lazer: ArgonJudgementPieceSliderTickMiss (shown for a missed tick, repeat or tail instead of a text): a
+/// 12 px additive disc, red for a missed tick or repeat and grey for a missed tail (OsuColour.ForHitResult),
+/// scaled 1.4 to 1 in 150 ms (Out) while it fades out linearly over 600 ms. `scale` is the slider's scale and
+/// `e` milliseconds since the miss.
+pub fn slider_part_miss(scene: &mut Scene, pos: [f32; 2], scale: f32, tail: bool, e: f64) {
+    if !(0.0..600.0).contains(&e) {
+        return;
+    }
+    let col = if tail { [0.5, 0.5, 0.5, 1.0] } else { Judgement::Miss.color() };
+    let s = lerp(1.4, 1.0, crate::anim::out_quad((e / 150.0).min(1.0)) as f32);
+    let a = 1.0 - (e / 600.0) as f32;
+    scene.disc(pos, 6.0 * scale * s, with_alpha(col, a), with_alpha(col, a), Blend::Additive);
 }
