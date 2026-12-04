@@ -582,3 +582,32 @@ fn real_engine_calls_on_a_fake_engine_fail_loudly_and_recover_is_idle() {
     assert!(engine.reopen().is_err());
     assert!(engine.recover().is_none());
 }
+
+// ---- active voice counts ------------------------------------------------------
+
+#[test]
+fn stats_count_active_voices_and_loops() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let hit = engine.load_sample(const_wav(48_000, 4_800, 0.1)).unwrap();
+    let slide = engine.load_sample(sine_loop_wav(48_000, 300.0, 4_800, 0.1)).unwrap();
+    render(&mut dev, 480);
+    let s = engine.stats();
+    assert_eq!((s.active_voices, s.active_loops), (0, 0));
+
+    for _ in 0..3 {
+        assert!(engine.play_sample_with(hit, 1.0, 0.0));
+    }
+    let lp = engine.start_loop(slide, 0.5, 0.0, 1.0).unwrap();
+    dev.step();
+    let s = engine.stats();
+    assert_eq!((s.active_voices, s.active_loops), (3, 1));
+
+    // The hits are 100 ms long: they end, the loop keeps running.
+    render(&mut dev, 9_600);
+    let s = engine.stats();
+    assert_eq!((s.active_voices, s.active_loops), (0, 1));
+
+    engine.stop_loop(lp);
+    render(&mut dev, 9_600);
+    assert_eq!(engine.stats().active_loops, 0);
+}

@@ -290,6 +290,11 @@ pub(crate) struct LoopPlayer {
 }
 
 impl LoopPlayer {
+    /// True while the loop makes sound (including its fade-out).
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
     pub fn new() -> Self {
         Self {
             generation: 0,

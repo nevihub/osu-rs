@@ -59,6 +59,7 @@ pub struct StatsOverlay {
     drift_rate_per_s: f64,
     /// Memory, MB (working set), and when it was last asked.
     mem_mb: Option<f64>,
+    gpu_ms: Option<f64>,
     mem_at: f64,
     // The text shown.
     lines: Vec<(&'static str, String)>,
@@ -89,6 +90,7 @@ impl Default for StatsOverlay {
             drift_worst: 0.0,
             drift_rate_per_s: 0.0,
             mem_mb: None,
+            gpu_ms: None,
             mem_at: -10.0,
             lines: Vec::new(),
             refreshed_at: -10.0,
@@ -155,6 +157,13 @@ impl StatsOverlay {
         self.in_sum += ms;
         self.in_max = self.in_max.max(ms);
         self.in_n += 1;
+    }
+
+    /// The GPU time of the last timed frame (render pass, from timestamp queries).
+    pub fn gpu(&mut self, ms: Option<f64>) {
+        if self.shown && ms.is_some() {
+            self.gpu_ms = ms;
+        }
     }
 
     /// The audio side this frame. Only does the drift arithmetic (a few flops); cheap.
@@ -224,9 +233,7 @@ impl StatsOverlay {
             lines.push(("Frame avg / worst", "-".into()));
             lines.push(("CPU per frame", "-".into()));
         }
-        // shortcut: osu-render makes no timestamp queries (wgpu 30 supports them on adapters with TIMESTAMP_QUERY), so no
-        // GPU time; upgrade by timing the render pass in `Renderer::render` and returning it in `FrameStats`.
-        lines.push(("GPU per frame", "n/a".into()));
+        lines.push(("GPU per frame", self.gpu_ms.map_or("n/a".into(), |g| format!("{g:.3} ms"))));
         if now - self.mem_at >= 1.0 {
             self.mem_mb = working_set_mb();
             self.mem_at = now;
@@ -236,7 +243,6 @@ impl StatsOverlay {
             Some(a) => {
                 lines.push(("Audio delay / period", format!("{:.1} / {:.1} ms", a.output_delay_ms, a.period_ms)));
                 lines.push(("Clock drift", format!("{:+.2} ms/s, jitter {:.2} ms", self.drift_rate_per_s, self.drift_worst)));
-                // shortcut: osu-audio's `AudioStats` has no voice count; upgrade when it exposes one.
                 lines.push(("Sound voices", a.voices.map_or("n/a".into(), |v| v.to_string())));
             }
             None => {

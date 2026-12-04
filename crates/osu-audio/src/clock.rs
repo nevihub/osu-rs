@@ -7,7 +7,7 @@
 //! smooth, strictly monotonic while playing (except on `seek`), and drift-free.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant};
 
 /// Monotonic nanosecond clock source.
@@ -341,6 +341,10 @@ pub(crate) struct StatsShared {
     pub max_callback_gap_ns: AtomicU64,
     pub last_callback_ns: AtomicI64,
     pub dropped_commands: AtomicU64,
+    /// One-shot hit-sound voices playing at the end of the last callback.
+    pub active_voices: AtomicU32,
+    /// Looping sounds running at the end of the last callback.
+    pub active_loops: AtomicU32,
 }
 
 impl StatsShared {
@@ -353,6 +357,8 @@ impl StatsShared {
             max_callback_gap_ns: AtomicU64::new(0),
             last_callback_ns: AtomicI64::new(-1),
             dropped_commands: AtomicU64::new(0),
+            active_voices: AtomicU32::new(0),
+            active_loops: AtomicU32::new(0),
         }
     }
 

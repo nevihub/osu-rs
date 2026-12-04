@@ -113,7 +113,11 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return finish(vec4<f32>(i.color.rgb, i.color.a * clamp(0.5 - sd / px, 0.0, 1.0)), additive);
     }
     if (kind == 4u) {
-        return finish(i.color, additive);
+        // Axis-aligned rect: aux.yz is its half size. The quad is padded for anti-aliasing, so cover only the
+        // rect itself (a pixel whose centre is inside it is fully covered).
+        let q = abs(i.local) - i.aux.yz;
+        let cov = clamp(0.5 - max(q.x, q.y) / px, 0.0, 1.0);
+        return finish(vec4<f32>(i.color.rgb, i.color.a * cov), additive);
     }
     if (kind == 5u) {
         // Explicit-LOD sampling needs no derivatives, so it is valid in this non-uniform branch.

@@ -223,6 +223,10 @@ pub struct AudioStats {
     pub stream_error: Option<StreamError>,
     /// How many times the output was re-opened after a loss (see [`AudioEngine::reopen`]).
     pub reopen_count: u64,
+    /// Hit-sound voices playing at the end of the last callback (at most 64).
+    pub active_voices: u32,
+    /// Looping sounds running at the end of the last callback.
+    pub active_loops: u32,
 }
 
 /// Handle to a looping sound started with [`AudioEngine::start_loop`]. Copy it
@@ -1149,6 +1153,8 @@ impl AudioEngine {
                 / 1_000_000.0,
             stream_error: self.shared.error_slot.get(),
             reopen_count,
+            active_voices: st.active_voices.load(Ordering::Relaxed),
+            active_loops: st.active_loops.load(Ordering::Relaxed),
         }
     }
 }

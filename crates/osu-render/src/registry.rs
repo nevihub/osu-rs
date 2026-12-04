@@ -21,8 +21,8 @@ pub(crate) struct ImageData {
     pub h: u32,
 }
 
-fn images() -> &'static Mutex<Vec<Arc<ImageData>>> {
-    static IMAGES: OnceLock<Mutex<Vec<Arc<ImageData>>>> = OnceLock::new();
+fn images() -> &'static Mutex<Vec<Option<Arc<ImageData>>>> {
+    static IMAGES: OnceLock<Mutex<Vec<Option<Arc<ImageData>>>>> = OnceLock::new();
     IMAGES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -32,12 +32,22 @@ pub fn register_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<LazyImage> {
         return None;
     }
     let mut g = images().lock().ok()?;
-    g.push(Arc::new(ImageData { rgba, w, h }));
+    g.push(Some(Arc::new(ImageData { rgba, w, h })));
     Some(LazyImage(g.len() as u32 - 1))
 }
 
+/// Drops the pixels of a registered picture. A scene that still draws it draws nothing; a renderer's GPU copy stays
+/// until [`Renderer::remove_lazy_image`](crate::Renderer::remove_lazy_image).
+pub fn unregister_image(img: LazyImage) {
+    if let Ok(mut g) = images().lock()
+        && let Some(slot) = g.get_mut(img.0 as usize)
+    {
+        *slot = None;
+    }
+}
+
 pub(crate) fn image_data(i: u32) -> Option<Arc<ImageData>> {
-    images().lock().ok()?.get(i as usize).cloned()
+    images().lock().ok()?.get(i as usize).cloned().flatten()
 }
 
 /// A font registered with [`register_font`].

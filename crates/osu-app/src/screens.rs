@@ -10,18 +10,14 @@ use osu_render::{rgb8, Align, Blend, Color, Scene};
 
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
 
-/// A rectangle exactly where asked. osu-render's `Scene::rect` covers 2 px more on the left and top and 1 px more on
-/// the right and bottom than it is given (measured: a rect at 100,100 of 50 x 40 fills x 98..=150 and y 98..=140), which
-/// puts these screens 1 to 2 px off stable's, so the edges are pulled in here. A proposal for osu-render is in the report.
+/// A rectangle exactly where asked (osu-render's `Scene::rect` covers exactly its pixels since the rect-edge fix).
 fn crisp(scene: &mut Scene, pos: [f32; 2], size: [f32; 2], color: Color) {
-    scene.rect([pos[0] + 2.0, pos[1] + 2.0], [(size[0] - 3.0).max(0.0), (size[1] - 3.0).max(0.0)], color);
+    scene.rect(pos, size, color);
 }
 
-/// Like [`crisp`] for one row of a vertical gradient: only the first row has the top edge and only the last the bottom
-/// (the rows in between overlap their neighbours' spill).
-fn crisp_row(scene: &mut Scene, pos: [f32; 2], size: [f32; 2], color: Color, first: bool, last: bool) {
-    let (top, bottom) = (if first { 2.0 } else { 0.0 }, if last { 1.0 } else { 0.0 });
-    scene.rect([pos[0] + 2.0, pos[1] + top], [(size[0] - 3.0).max(0.0), (size[1] - top - bottom).max(0.0)], color);
+/// One row of a vertical gradient.
+fn crisp_row(scene: &mut Scene, pos: [f32; 2], size: [f32; 2], color: Color, _first: bool, _last: bool) {
+    scene.rect(pos, size, color);
 }
 
 /// The 1920 x 1080 design fitted into the window, centred.

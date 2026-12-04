@@ -122,7 +122,7 @@ impl FrameBuilder {
         if index < IMAGE_BASE {
             return self.atlas.sprite_uv(index, src).map(|uv| (0, uv));
         }
-        let r = self.images.get((index - IMAGE_BASE) as usize)?;
+        let r = self.images.get((index - IMAGE_BASE) as usize).filter(|r| r.w != 0)?;
         let s = self.page_size;
         let (x, y) = (r.x as f32 + src[0].clamp(0.0, r.w as f32), r.y as f32 + src[1].clamp(0.0, r.h as f32));
         let (x1, y1) = ((x + src[2]).min((r.x + r.w) as f32), (y + src[3]).min((r.y + r.h) as f32));
@@ -134,7 +134,7 @@ impl FrameBuilder {
         if index < IMAGE_BASE {
             return self.atlas.sprite_size(index);
         }
-        self.images.get((index - IMAGE_BASE) as usize).map(|r| [r.w, r.h])
+        self.images.get((index - IMAGE_BASE) as usize).filter(|r| r.w != 0).map(|r| [r.w, r.h])
     }
 
     /// Ends the run of shapes that started at `run_start` as one batch.

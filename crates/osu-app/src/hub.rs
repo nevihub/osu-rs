@@ -16,10 +16,12 @@ pub struct Hub {
     pub options: Options,
     /// The picture of the map that is being played (for a background dim below 100 %).
     pub background: Option<osu_menu::Img>,
+    /// Whether GPU timing is switched on in the renderer (only while the overlay shows).
+    pub gpu_on: bool,
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), background: None });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), background: None, gpu_on: false });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -40,6 +42,10 @@ pub fn set_pointer(p: [f32; 2]) {
 /// hidden. Call it after the screen has built its scene and before `Renderer::render`.
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
     with(|h| {
+        let want = h.overlay.visible();
+        if want != h.gpu_on {
+            h.gpu_on = r.set_gpu_timing(want);
+        }
         if h.options.visible() {
             h.options.paint(scene, r, h.pointer);
         }
@@ -52,11 +58,16 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
 
 /// The audio side for the overlay, once per frame by the screen that has an engine. Does nothing while the overlay
 /// is hidden. `clock_ms` is the game clock (ms of music) read this frame.
+/// The GPU time of the frame just rendered (about two frames old; `None` while not timed).
+pub fn feed_gpu(t: Option<std::time::Duration>) {
+    with(|h| h.overlay.gpu(t.map(|d| d.as_secs_f64() * 1000.0)));
+}
+
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
     with(|h| {
         if h.overlay.visible() {
             let a = audio.stats();
-            h.overlay.audio(AudioSample { output_delay_ms: a.output_delay_ms, period_ms: a.period_ms, clock_ms, rate, playing, voices: None });
+            h.overlay.audio(AudioSample { output_delay_ms: a.output_delay_ms, period_ms: a.period_ms, clock_ms, rate, playing, voices: Some(a.active_voices + a.active_loops) });
         }
     });
 }

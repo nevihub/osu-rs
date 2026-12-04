@@ -1,5 +1,6 @@
 use crate::builder::{Batch, FrameBuilder, SliderDraw, ImageRect, ShapeInst, IMAGE_BASE};
 use crate::config::{FrameStats, PresentPreference, RenderConfig, RenderError};
+use crate::gpu_timer::GpuTimer;
 use crate::layout::Layout;
 use crate::scene::{Scene, SpriteId};
 use crate::slider::{SliderInst, SliderVertex};
@@ -64,11 +65,24 @@ struct ImagePage {
     x: u32,
     y: u32,
     row_h: u32,
+    /// Pictures on this page not yet freed. At zero the page's texture is dropped.
+    live: u32,
 }
 
 enum Target {
     Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window> },
     Offscreen { texture: wgpu::Texture, view: wgpu::TextureView },
+}
+
+/// GPU memory held by pictures, from [`Renderer::image_memory`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageMemory {
+    /// Image page textures alive.
+    pub pages: u32,
+    /// Bytes of those textures.
+    pub bytes: u64,
+    /// Pictures not freed.
+    pub images: u32,
 }
 
 pub struct Renderer {
@@ -82,11 +96,17 @@ pub struct Renderer {
     cfg: RenderConfig,
     present_mode: Option<wgpu::PresentMode>,
     adapter_name: String,
+    /// Present modes the surface supports (empty offscreen).
+    supported_present: Vec<wgpu::PresentMode>,
+    /// `Some` when the device has timestamp queries.
+    gpu_timer: Option<GpuTimer>,
+    gpu_timing: bool,
     globals_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    image_pages: Vec<ImagePage>,
+    /// `None`: the page was freed (its slot is reused by the next new page).
+    image_pages: Vec<Option<ImagePage>>,
     image_scratch: Vec<u8>,
     shape_pipeline: wgpu::RenderPipeline,
     slider_depth_pipeline: wgpu::RenderPipeline,
@@ -199,7 +219,9 @@ impl Renderer {
         let (device, queue) = Self::request_device(&adapter).await?;
         surface.configure(&device, &config);
         let target = Target::Window { surface, config, _window: window };
-        Ok(Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info().name))
+        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info().name);
+        r.supported_present = caps.present_modes;
+        Ok(r)
     }
 
     /// Render without a window; the image can be read back with [`Renderer::read_pixels`].
@@ -225,7 +247,7 @@ impl Renderer {
         adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("osu-render"),
-                required_features: wgpu::Features::empty(),
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 required_limits: wgpu::Limits::default(),
                 ..Default::default()
             })
@@ -440,6 +462,9 @@ impl Renderer {
             cfg,
             present_mode,
             adapter_name,
+            supported_present: Vec::new(),
+            gpu_timer: None,
+            gpu_timing: false,
             globals_buf,
             bind_group,
             bgl,
@@ -453,6 +478,8 @@ impl Renderer {
         r.builder.mesh_budget = (r.cfg.mesh_budget_mib as usize) << 20;
         r.builder.page_size = r.device.limits().max_texture_dimension_2d.min(4096) as f32;
         r.write_globals();
+        let timing = r.cfg.gpu_timing;
+        r.set_gpu_timing(timing);
         r
     }
 
@@ -494,6 +521,38 @@ impl Renderer {
     /// Present mode actually in use (`None` for offscreen renderers).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.present_mode
+    }
+
+    /// Changes the present mode (VSync on or off) while running: reconfigures the surface. Returns the mode now in
+    /// use, which is the first supported one of the preference's fallback chain. `None` for an offscreen renderer.
+    pub fn set_present_mode(&mut self, pref: PresentPreference) -> Option<wgpu::PresentMode> {
+        let Target::Window { surface, config, .. } = &mut self.target else { return None };
+        let mode = pick_present_mode(pref, &self.supported_present);
+        self.cfg.present = pref;
+        if config.present_mode != mode {
+            config.present_mode = mode;
+            surface.configure(&self.device, config);
+        }
+        self.present_mode = Some(mode);
+        Some(mode)
+    }
+
+    /// Turns GPU timing on or off ([`FrameStats::gpu_time`]). Returns whether it is on, which it cannot be when the
+    /// adapter has no `TIMESTAMP_QUERY`. Off, a frame does no timing work at all.
+    pub fn set_gpu_timing(&mut self, on: bool) -> bool {
+        if on && self.gpu_timer.is_none() && self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            self.gpu_timer = Some(GpuTimer::new(&self.device, &self.queue));
+        }
+        if !on {
+            self.gpu_timer = None;
+        }
+        self.gpu_timing = on && self.gpu_timer.is_some();
+        self.gpu_timing
+    }
+
+    /// Whether the adapter can time the GPU.
+    pub fn gpu_timing_supported(&self) -> bool {
+        self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -562,6 +621,51 @@ impl Renderer {
         }
     }
 
+    /// Frees a picture from `add_image` or `reserve_image`. Its id stops working (`sprite_size` gives `None`, drawing
+    /// it draws nothing). The room on its page is reclaimed once every picture on that page is freed: the page's
+    /// GPU texture is then dropped and the page slot reused by the next page. Returns false for an id that is not a
+    /// live image. Free a skin's pictures together (all of them) to get the memory back.
+    pub fn remove_image(&mut self, sprite: SpriteId) -> bool {
+        if sprite.index < IMAGE_BASE {
+            return false;
+        }
+        let Some(r) = self.builder.images.get_mut((sprite.index - IMAGE_BASE) as usize) else { return false };
+        if r.w == 0 {
+            return false;
+        }
+        let page = (r.page - 1) as usize;
+        r.w = 0;
+        r.h = 0;
+        if let Some(p) = self.image_pages.get_mut(page).and_then(Option::as_mut) {
+            p.live -= 1;
+            if p.live == 0 {
+                self.image_pages[page] = None;
+            }
+        }
+        true
+    }
+
+    /// Frees the GPU copy of a registered picture (see [`register_image`](crate::register_image)). It is uploaded
+    /// again if a scene draws it again while its pixels are still registered.
+    pub fn remove_lazy_image(&mut self, img: crate::LazyImage) {
+        let Some(v) = self.builder.lazy.get_mut(img.0 as usize) else { return };
+        let index = std::mem::replace(v, u32::MAX);
+        if index != u32::MAX {
+            self.remove_image(SpriteId { index });
+        }
+    }
+
+    /// How much GPU memory the pictures use.
+    pub fn image_memory(&self) -> ImageMemory {
+        let pages = self.image_pages.iter().flatten().count() as u32;
+        let size = self.builder.page_size as u64;
+        ImageMemory {
+            pages,
+            bytes: pages as u64 * size * size * 4,
+            images: self.builder.images.iter().filter(|r| r.w != 0).count() as u32,
+        }
+    }
+
     /// Finds room for the picture with its border and records where it is.
     fn place_image(&mut self, width: u32, height: u32) -> Option<SpriteId> {
         let page_size = self.builder.page_size as u32;
@@ -569,15 +673,14 @@ impl Renderer {
         if pw > page_size || ph > page_size {
             return None;
         }
-        let slot = self.image_pages.iter_mut().position(|p| shelf_find(p, page_size, pw, ph).is_some());
+        let slot = self.image_pages.iter().position(|p| p.as_ref().is_some_and(|p| shelf_find(p, page_size, pw, ph).is_some()));
         let index = match slot {
             Some(i) => i,
-            None => {
-                self.new_image_page(page_size);
-                self.image_pages.len() - 1
-            }
+            None => self.new_image_page(page_size),
         };
-        let (x, y) = shelf_place(&mut self.image_pages[index], page_size, pw, ph)?;
+        let page = self.image_pages[index].as_mut()?;
+        let (x, y) = shelf_place(page, page_size, pw, ph)?;
+        page.live += 1;
         self.builder.images.push(ImageRect { page: index as u32 + 1, x: x + 1, y: y + 1, w: width, h: height });
         Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
     }
@@ -600,7 +703,7 @@ impl Renderer {
         }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.image_pages[(r.page - 1) as usize].texture,
+                texture: &self.image_pages[(r.page - 1) as usize].as_ref().expect("live image page").texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
@@ -611,7 +714,8 @@ impl Renderer {
         );
     }
 
-    fn new_image_page(&mut self, size: u32) {
+    /// Creates an image page (in a freed slot when there is one) and returns its index.
+    fn new_image_page(&mut self, size: u32) -> usize {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render image page"),
             size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
@@ -632,7 +736,17 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        self.image_pages.push(ImagePage { texture, bind_group, x: 0, y: 0, row_h: 0 });
+        let page = Some(ImagePage { texture, bind_group, x: 0, y: 0, row_h: 0, live: 0 });
+        match self.image_pages.iter().position(Option::is_none) {
+            Some(i) => {
+                self.image_pages[i] = page;
+                i
+            }
+            None => {
+                self.image_pages.push(page);
+                self.image_pages.len() - 1
+            }
+        }
     }
 
     pub fn playfield_to_screen(&self, p: [f32; 2]) -> [f32; 2] {
@@ -741,6 +855,10 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let uploaded = self.upload(&mut encoder);
         let mut stats = FrameStats { bytes_uploaded: uploaded, ..Default::default() };
+        if let Some(t) = &mut self.gpu_timer {
+            stats.gpu_time = t.collect(&self.device);
+        }
+        let timestamp_writes = self.gpu_timer.as_mut().and_then(|t| t.begin_frame());
         {
             let bg = self.cfg.background;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -764,7 +882,7 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                     stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
-                timestamp_writes: None,
+                timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -776,7 +894,7 @@ impl Renderer {
                 match *b {
                     Batch::Shapes { first, count, page: want } => {
                         if want != page {
-                            let bg = if want == 0 { &self.bind_group } else { &self.image_pages[want as usize - 1].bind_group };
+                            let bg = if want == 0 { &self.bind_group } else { &self.image_pages[want as usize - 1].as_ref().expect("live image page").bind_group };
                             pass.set_bind_group(0, bg, &[]);
                             page = want;
                         }
@@ -821,8 +939,14 @@ impl Renderer {
                 }
             }
         }
+        if let Some(t) = &mut self.gpu_timer {
+            t.resolve(&mut encoder);
+        }
         self.belt.finish_and_recall_on_submit(&encoder);
         self.queue.submit([encoder.finish()]);
+        if let Some(t) = &mut self.gpu_timer {
+            t.end_frame();
+        }
         if let Some(t) = surface_tex {
             self.queue.present(t);
         }
@@ -881,5 +1005,21 @@ impl Renderer {
         drop(data);
         buf.unmap();
         image::RgbaImage::from_raw(w, h, pixels).ok_or_else(|| RenderError::Readback("bad image size".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::PresentMode::*;
+
+    #[test]
+    fn present_preference_falls_back_through_supported_modes() {
+        let all = [Fifo, Mailbox, Immediate];
+        assert_eq!(pick_present_mode(PresentPreference::Vsync, &all), Fifo);
+        assert_eq!(pick_present_mode(PresentPreference::Immediate, &all), Immediate);
+        assert_eq!(pick_present_mode(PresentPreference::Immediate, &[Fifo, Mailbox]), Mailbox);
+        assert_eq!(pick_present_mode(PresentPreference::Mailbox, &[Fifo, Immediate]), Fifo);
+        assert_eq!(pick_present_mode(PresentPreference::LowestLatency, &[]), Fifo);
     }
 }

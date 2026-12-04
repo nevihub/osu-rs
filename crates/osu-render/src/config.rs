@@ -25,11 +25,13 @@ pub struct RenderConfig {
     /// (down to half), except those drawn in the previous frame. A dropped slider drawn by id alone fails with
     /// `RenderError::UnknownSlider`; pass its points again.
     pub mesh_budget_mib: u32,
+    /// Start with GPU timing on (see [`Renderer::set_gpu_timing`](crate::Renderer::set_gpu_timing)).
+    pub gpu_timing: bool,
 }
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        Self { present: PresentPreference::default(), background: [0.03, 0.03, 0.05, 1.0], frame_latency: 1, mesh_budget_mib: 64 }
+        Self { present: PresentPreference::default(), background: [0.03, 0.03, 0.05, 1.0], frame_latency: 1, mesh_budget_mib: 64, gpu_timing: false }
     }
 }
 
@@ -44,6 +46,12 @@ pub struct FrameStats {
     pub pipeline_switches: u32,
     /// Bytes copied to GPU buffers this frame (instances, new slider meshes).
     pub bytes_uploaded: u64,
+    /// GPU time of the frame's render pass, from timestamp queries. It is the newest result that has arrived, so it
+    /// belongs to a frame one or two before this one. `None` when timing is off ([`Renderer::set_gpu_timing`]),
+    /// the adapter has no timestamp queries, or no result has arrived yet.
+    ///
+    /// [`Renderer::set_gpu_timing`]: crate::Renderer::set_gpu_timing
+    pub gpu_time: Option<std::time::Duration>,
 }
 
 #[derive(Debug)]

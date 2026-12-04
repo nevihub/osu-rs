@@ -465,7 +465,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
         crate::hub::paint(&mut self.scene, r);
-        if let Err(e) = r.render(&self.scene) {
+        let rendered = r.render(&self.scene);
+        if let Ok(s) = &rendered {
+            crate::hub::feed_gpu(s.gpu_time);
+        }
+        if let Err(e) = rendered {
             eprintln!("render error: {e}");
             self.exit = Some(MenuExit::Quit);
         }

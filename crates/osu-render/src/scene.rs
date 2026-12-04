@@ -312,6 +312,7 @@ impl Scene {
         let half = [size[0] / 2.0, size[1] / 2.0];
         let mut s = self.shape(Kind::Rect, [pos[0] + half[0], pos[1] + half[1]], half, Blend::Alpha);
         s.color = color;
+        s.aux = [0.0, half[0], half[1]];
         self.push(s);
     }
 

@@ -621,6 +621,9 @@ impl Mixer {
                     .is_some_and(|s| v.pos < s.frames)
             });
         }
+        let loops = self.loops.iter().filter(|l| l.is_running()).count();
+        self.stats.active_voices.store(self.voices.len() as u32, Ordering::Relaxed);
+        self.stats.active_loops.store(loops as u32, Ordering::Relaxed);
     }
 
     #[cfg(test)]
