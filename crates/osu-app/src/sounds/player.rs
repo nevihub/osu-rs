@@ -2,7 +2,8 @@
 //! so handing it events does not allocate.
 
 use super::director::{LoopKey, SoundEvent, TimedSound};
-use super::plan::{CueKind, SoundPlan};
+use super::plan::{CueKind, Layer, SoundPlan};
+use crate::session::SampleCache;
 use osu_audio::{AudioEngine, LoopHandle, SampleId, MAX_LOOPS};
 use std::sync::Arc;
 use std::time::Instant;
@@ -81,6 +82,53 @@ impl SoundPlayer {
         }
         report.ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report))
+    }
+
+    /// Like [`load`](Self::load) for an engine that lives for the whole run: the files of the user's skin stay loaded
+    /// between plays (`cache` knows them; only files it lacks are loaded), the map's own files are loaded after
+    /// them and unloaded again by [`SampleCache::end_play`]. `skin` names the skin the plan was made with.
+    pub fn load_cached(audio: &AudioEngine, plan: Arc<SoundPlan>, cache: &mut SampleCache, skin: Option<&str>) -> Result<(Self, LoadReport, usize), String> {
+        let started = Instant::now();
+        cache.use_skin(audio, skin);
+        // The previous play's own files go; the skin's stay.
+        cache.end_play(audio);
+        let mut ids: Vec<Option<SampleId>> = vec![None; plan.files.len()];
+        let mut report = LoadReport { files: plan.files.len(), bytes: 0, ms: 0.0, undecodable: Vec::new(), left_out: 0 };
+        let mut reused = 0;
+        let mut full = false;
+        // The skin's files first (so they stay a block at the start of the engine's list), then the map's.
+        for beatmap_pass in [false, true] {
+            for (i, f) in plan.files.iter().enumerate() {
+                if (f.layer == Layer::Beatmap) != beatmap_pass {
+                    continue;
+                }
+                report.bytes += f.bytes.len();
+                if !beatmap_pass && let Some(id) = cache.find(f.layer, &f.name, f.bytes.len()) {
+                    ids[i] = Some(id);
+                    reused += 1;
+                    continue;
+                }
+                if full {
+                    report.left_out += 1;
+                    continue;
+                }
+                match audio.load_sample(f.bytes.clone()) {
+                    Ok(id) => {
+                        ids[i] = Some(id);
+                        if !beatmap_pass {
+                            cache.keep(f.layer, &f.name, f.bytes.len(), id);
+                        }
+                    }
+                    Err(osu_audio::AudioError::SampleBankFull) => {
+                        full = true;
+                        report.left_out += 1;
+                    }
+                    Err(e) => report.undecodable.push(format!("{} ({}): {e}", f.name, f.layer.name())),
+                }
+            }
+        }
+        report.ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report, reused))
     }
 
     fn sample(&self, cue: u32) -> Option<SampleId> {

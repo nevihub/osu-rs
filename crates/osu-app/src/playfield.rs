@@ -128,6 +128,11 @@ impl Playfield {
         Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new() }
     }
 
+    /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
+    pub fn slider_jobs(&self) -> Vec<crate::prewarm::Job> {
+        self.items.iter().enumerate().filter(|(_, it)| !it.points.is_empty()).map(|(i, it)| (SliderId(self.slider_id_base + i as u64), it.points.clone())).collect()
+    }
+
     /// Whether the approach circle of object `i` is hidden by the Hidden mod. lazer: `OsuModHidden.applyHiddenState`
     /// hides it for every circle and spinner except the first object (`IncreaseFirstObjectVisibility`), whose circle
     /// piece fades but whose approach circle stays.

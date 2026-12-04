@@ -5,12 +5,13 @@ use crate::args::Args;
 use crate::menu_images::{self, MenuImages};
 use crate::shell::{Launch, Next, Shell};
 use crate::sounds::AudioSettings;
-use osu_audio::{AudioConfig, AudioEngine, DecodedMusic, SpeedMode};
+use osu_audio::{AudioEngine, DecodedMusic};
 use osu_library::{DifficultyRef, Library};
 use osu_menu::{Event, Key};
 use osu_render::{Renderer, Scene};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -36,6 +37,8 @@ fn script_step() -> Duration {
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// How much of the song is decoded for the preview, from the preview point. It plays on a loop.
 pub const PREVIEW_MS: f64 = 30_000.0;
+/// How much of the preview is decoded before it starts playing; the rest is decoded behind it while it plays.
+pub const PREVIEW_HEAD_MS: f64 = 2000.0;
 
 /// The key a script word stands for, or `None` for text to type.
 pub fn script_key(word: &str) -> Option<Key> {
@@ -113,11 +116,16 @@ fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(DecodedMusic
     let started = Instant::now();
     let (_, diff) = job.lib.difficulty(job.d).ok_or("bad library id")?;
     let bytes = job.lib.read_file(job.d.set, &diff.audio_file).map_err(|e| e.to_string())?;
-    // lazer: the preview starts at `PreviewTime` of the map, or 40 % into the song when it has none.
-    let preview = job.lib.read_osu(job.d).ok().and_then(|b| preview_time(&b));
+    // lazer: the preview starts at `PreviewTime` of the map, or 40 % into the song when it has none. The library knows
+    // the preview point of imported sets and (when its index has it) of lazer's; the `.osu` file is read only without it.
+    let preview = diff
+        .preview_time_ms
+        .filter(|t| *t >= 0)
+        .map(|t| t as f64)
+        .or_else(|| job.lib.read_osu(job.d).ok().and_then(|b| preview_time(&b)));
     let start_ms = preview.unwrap_or(if diff.length_ms > 0.0 { diff.length_ms * 0.4 } else { 0.0 });
     let read_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let music = AudioEngine::decode_music_segment(bytes, true, start_ms, job.max_ms, cancel).map_err(|e| e.to_string())?;
+    let music = AudioEngine::decode_music_preview(bytes, true, start_ms, PREVIEW_HEAD_MS, job.max_ms, cancel).map_err(|e| e.to_string())?;
     Ok((music, read_ms))
 }
 
@@ -136,7 +144,7 @@ struct Asked {
 /// [`PREVIEW_MS`] from the preview point; a newer selection cancels an older decode. The window thread installs the
 /// result and starts it.
 struct Preview {
-    engine: Option<AudioEngine>,
+    engine: Option<Rc<AudioEngine>>,
     settings: AudioSettings,
     want: Option<(DifficultyRef, Instant)>,
     playing_set: Option<usize>,
@@ -145,30 +153,21 @@ struct Preview {
     latest: Arc<AtomicU64>,
     next_id: u64,
     asked: Option<Asked>,
-    /// The segment's length in ms while it plays (for the loop).
+    /// The segment's length in ms while it plays (for the loop): an estimate until the decode has finished.
     segment_ms: f64,
+    /// `segment_ms` is exact (the decode behind the preview's head has finished).
+    segment_done: bool,
     delay: Duration,
     lib: Arc<Library>,
 }
 
-fn open_engine(settings: &AudioSettings, args: &Args) -> Option<AudioEngine> {
-    match AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() }) {
-        Ok(e) => {
-            e.set_volumes(settings.master, settings.music, 1.0);
-            Some(e)
-        }
-        Err(e) => {
-            eprintln!("music preview off: {e}");
-            None
-        }
-    }
-}
-
 impl Preview {
-    fn new(lib: Arc<Library>, args: &Args) -> Self {
+    fn new(lib: Arc<Library>, args: &Args, engine: Option<Rc<AudioEngine>>) -> Self {
         let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
         let settings = if args.mute { s.muted() } else { s };
-        let engine = open_engine(&settings, args);
+        if let Some(e) = &engine {
+            e.set_volumes(settings.master, settings.music, 1.0);
+        }
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();
         let latest = Arc::new(AtomicU64::new(0));
@@ -212,14 +211,19 @@ impl Preview {
             next_id: 0,
             asked: None,
             segment_ms: 0.0,
+            segment_done: true,
             delay: args.preview_delay.unwrap_or(PREVIEW_DELAY),
             lib,
         }
     }
 
-    /// The menu is left (a play starts): the sound device is given up and any decode in flight is dropped.
+    /// The menu is left (a play starts): the preview stops and the engine is handed over (it is the run's one engine;
+    /// nothing is closed), and any decode in flight is dropped.
     fn suspend(&mut self) {
-        self.engine = None;
+        if let Some(e) = self.engine.take() {
+            e.pause();
+        }
+        self.segment_ms = 0.0;
         self.want = None;
         self.playing_set = None;
         self.asked = None;
@@ -227,11 +231,12 @@ impl Preview {
         self.latest.store(self.next_id, Ordering::Release);
     }
 
-    /// The menu is back: the device is opened again.
-    fn resume(&mut self, args: &Args) {
-        if self.engine.is_none() {
-            self.engine = open_engine(&self.settings, args);
+    /// The menu is back: the run's engine is used for the preview again, in the state of a fresh one.
+    fn resume(&mut self, engine: Option<Rc<AudioEngine>>) {
+        if let Some(e) = &engine {
+            crate::session::reset_engine(e, &self.settings);
         }
+        self.engine = engine;
     }
 
     fn selected(&mut self, d: DifficultyRef, set_changed: bool) {
@@ -251,9 +256,17 @@ impl Preview {
         self.install_finished();
         if let Some(e) = self.engine.as_ref()
             && self.segment_ms > 0.0
-            && e.clock().now_ms() >= self.segment_ms - 50.0
         {
-            e.seek(0.0);
+            if !self.segment_done
+                && let Some(p) = e.music_progress()
+                && (p.complete || p.error.is_some())
+            {
+                self.segment_done = true;
+                self.segment_ms = p.duration_ms;
+            }
+            if e.clock().now_ms() >= self.segment_ms - 50.0 {
+                e.seek(0.0);
+            }
         }
     }
 
@@ -283,7 +296,7 @@ impl Preview {
                     continue;
                 }
             };
-            let (from_ms, len_ms) = (music.starts_at_ms(), music.duration_ms());
+            let (from_ms, len_ms, complete) = (music.starts_at_ms(), music.duration_ms(), music.is_complete());
             if engine.install_music(music).is_err() {
                 continue;
             }
@@ -292,8 +305,9 @@ impl Preview {
             engine.play();
             self.playing_set = Some(asked.set);
             self.segment_ms = len_ms;
+            self.segment_done = complete;
             println!(
-                "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode {:.1} of {:.1} s of music from {:.1} s, install {:.1} ms)",
+                "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode of the head {:.1}, {:.1} s of music from {:.1} s, install {:.1} ms)",
                 asked.changed_at.elapsed().as_secs_f64() * 1000.0,
                 asked.rest_ms,
                 done.read_ms,
@@ -355,7 +369,7 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
-    pub(crate) fn new(lib: &'r Arc<Library>, shell: &'s mut Shell<'a>, args: &'r Args, script: Option<Vec<String>>) -> Self {
+    pub(crate) fn new(lib: &'r Arc<Library>, shell: &'s mut Shell<'a>, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>) -> Self {
         let now = Instant::now();
         MenuApp {
             shell,
@@ -369,7 +383,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             script: script.unwrap_or_default(),
             script_next: now,
             script_at: 0,
-            preview: Preview::new(Arc::clone(lib), args),
+            preview: Preview::new(Arc::clone(lib), args, engine),
             cursor: [0.0, 0.0],
             images: MenuImages::new(Arc::clone(lib)),
             first_frame_noted: false,
@@ -404,10 +418,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.last = now;
         self.start = now;
         self.script_next = now + script_step();
-        self.preview.resume(self.args);
+        self.preview.resume(kit.audio.clone());
         if let Some(d) = self.shell.menu.selection() {
             self.preview.selected(d, true);
         }
+    }
+
+    /// Lets go of the sound engine (a play is about to replace it; an exclusive device cannot be opened twice).
+    pub(crate) fn release_audio(&mut self) {
+        self.preview.suspend();
     }
 
     /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
@@ -468,9 +487,6 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     fn frame_inner(&mut self) {
-        let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32();
-        self.last = now;
         let script_done = self.script_at >= self.script.len();
         if let Some(limit) = self.args.exit_after
             && (self.script.is_empty() || script_done)
@@ -485,10 +501,26 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if self.exit.is_some() {
             return;
         }
+        // The swap chain's wait (frame latency, vsync) comes first; what the frame shows is worked out after it.
+        let image = match self.renderer.as_ref().map(Renderer::acquire) {
+            Some(Ok(f)) => Some(f),
+            Some(Err(e)) => {
+                eprintln!("render error: {e}");
+                self.exit = Some(MenuExit::Quit);
+                return;
+            }
+            None => None,
+        };
+        // The time step is read after the wait, so the motion it drives matches the moment the frame is shown.
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32();
+        self.last = now;
         let next = self.shell.update(dt);
         self.after(next);
         self.preview.tick();
         let Some(r) = self.renderer.as_mut() else { return };
+        // Minimised or hidden: nothing can be drawn.
+        let Some(image) = image.filter(osu_render::Frame::is_drawable) else { return };
         let (w, h) = r.size();
         self.scene.clear();
         self.shell.menu.build(&mut self.scene, w, h);
@@ -501,7 +533,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
         crate::hub::paint(&mut self.scene, r);
-        let rendered = r.render(&self.scene);
+        let rendered = r.render_to(image, &self.scene);
         if let Ok(s) = &rendered {
             crate::hub::feed_gpu(s.gpu_time);
         }

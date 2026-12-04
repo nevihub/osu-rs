@@ -17,9 +17,10 @@ use crate::ui_assets::UiAssets;
 use crate::offscreen::{load_replay, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
-use osu_audio::{AudioConfig, AudioEngine, Clock, DecodedMusic, FakeDeviceConfig, SpeedMode};
+use osu_audio::{AudioEngine, Clock, SpeedMode, STREAM_HEAD_MS};
 use osu_core::{Mods, PlayableBeatmap};
 use osu_render::{Renderer, Scene};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -67,18 +68,19 @@ struct Stats {
     /// Jumps of the section loop (the clock steps back there on purpose).
     loop_jumps: u32,
     /// Clock steps back outside every seek, restart and loop jump (the number `backwards` already counts).
-    /// Times the music engine was rebuilt to change the pitch mode.
+    /// Times the pitch mode was switched (T).
     pitch_switches: u32,
     /// Raw input thread: button events judged, and the time from their stamp to the judge (ms).
     raw_buttons: u64,
     raw_delay_sum_ms: f64,
     raw_delay_max_ms: f64,
-}
-
-/// A pitch mode change under way: the decode of the music runs on a thread, the engine is swapped when it is done.
-struct PitchJob {
-    keep: bool,
-    rx: std::sync::mpsc::Receiver<Result<DecodedMusic, String>>,
+    /// Button events: the time from the raw stamp to the return of `render_to` (the frame holding it was handed to the
+    /// swap chain), per frame that judged a button. Sum, worst and count.
+    present_delay_sum_ms: f64,
+    present_delay_max_ms: f64,
+    present_frames: u64,
+    /// The oldest button stamp (QPC) not yet followed by a presented frame.
+    pending_stamp: Option<i64>,
 }
 
 /// Which screen is up: the play itself, or one of the menus over it.
@@ -93,7 +95,7 @@ enum Screen {
 pub(crate) struct App {
     args: Args,
     pf: Playfield,
-    audio: AudioEngine,
+    audio: Rc<AudioEngine>,
     clock: Clock,
     judge: Box<dyn Judging>,
     /// Play mode (the player's input is judged) as opposed to watch mode.
@@ -101,13 +103,27 @@ pub(crate) struct App {
     /// The `.osu` file and mods the map was built from: a difficulty change builds it again.
     osu_bytes: Vec<u8>,
     mods: Mods,
-    audio_bytes: Arc<Vec<u8>>,
     settings: AudioSettings,
     plan: Option<Arc<SoundPlan>>,
     section: SectionLoop,
     notice: Option<(std::sync::Arc<str>, Instant)>,
     /// Music speed keeps the pitch (osu-audio's `SpeedMode::PreservePitch`) or changes it with the speed.
     pitch_kept: bool,
+    /// The whole track is decoded (a streamed load fills it in behind the first seconds, see `music_ready_at`).
+    music_complete: bool,
+    /// Where in the track (audio time, ms) the streamed load started: only the seconds after it are decoded at first.
+    music_from_ms: f64,
+    /// A seek went to music that is not decoded yet: the clock waits (paused, exact) until it is.
+    loading: bool,
+    /// When the clock began to wait for the decode (for the line printed when it goes on).
+    loading_since: Option<Instant>,
+    /// When the music load started, for the line printed when the rest is decoded.
+    music_load_started: Instant,
+    /// The menu pick (or process start) this play began from, for the first-frame line.
+    pick_at: Option<Instant>,
+    first_frame_noted: bool,
+    /// The raw input thread's drop count when this play took it (it is cumulative over the run).
+    raw_dropped_base: u64,
     show_ur: bool,
     /// The map time failing stopped the play at (`--fail`).
     fail_at: Option<f64>,
@@ -130,10 +146,10 @@ pub(crate) struct App {
     offset_store: OffsetStore,
     /// Alt is down (Alt and Plus or Minus change the beatmap offset).
     alt: bool,
-    /// Length of the music in ms (to decode it again for a pitch mode change).
+    /// Length of the music in ms: an estimate until `music_complete`.
     music_ms: f64,
-    /// The music is being decoded on another thread for a pitch mode change.
-    pitch_job: Option<PitchJob>,
+    /// Slider meshes being tessellated on worker threads for this map (see [`crate::prewarm`]).
+    prewarm: Option<crate::prewarm::Prewarm>,
     /// The skin failed to load at `attach`: it must not be remembered as chosen.
     skin_failed: bool,
     result_shown: bool,
@@ -200,20 +216,95 @@ pub struct Kit {
     /// The skin once chosen: `Some(None)` is the Argon look.
     pub(crate) skin: Option<Option<crate::legacy::Legacy>>,
     pub(crate) play_bg: Option<osu_menu::Img>,
+    /// The sound engine, opened once: the menu's preview and every play use it, so a play start never opens a device.
+    pub(crate) audio: Option<Rc<AudioEngine>>,
+    /// Whether `audio` was opened in exclusive mode (a changed setting opens it again).
+    pub(crate) audio_exclusive: bool,
+    /// The skin's hit sounds that stay loaded in `audio` between plays.
+    pub(crate) samples: crate::session::SampleCache,
+    /// The raw input thread, kept between plays; it is pointed at no window while the menu is up.
+    pub(crate) raw: Option<RawInput>,
+    /// When the menu pick that starts the next play was made (for the first-frame timing line).
+    pub(crate) pick_at: Option<Instant>,
+}
+
+impl Kit {
+    /// Puts the sound engine of the run in place: the one open already, or a new one when there is none or the
+    /// exclusive setting changed.
+    pub(crate) fn engine(&mut self, args: &Args) -> Result<Rc<AudioEngine>, String> {
+        if let Some(a) = &self.audio
+            && self.audio_exclusive == args.exclusive
+        {
+            return Ok(Rc::clone(a));
+        }
+        // The old one (and its samples) goes first: an exclusive device cannot be opened twice.
+        self.audio = None;
+        self.samples = crate::session::SampleCache::default();
+        let a = crate::session::open_engine(args).map_err(|e| format!("audio: {e}"))?;
+        self.audio_exclusive = args.exclusive;
+        self.audio = Some(Rc::clone(&a));
+        Ok(a)
+    }
+
+    /// Whether the open engine must be replaced to honour `args` (the menu then lets go of its copy first).
+    pub(crate) fn engine_stale(&self, args: &Args) -> bool {
+        self.audio.is_some() && self.audio_exclusive != args.exclusive
+    }
 }
 
 /// Makes a play ready to attach to the window. With `from_menu` the end of the map also ends the play (see [`PlayEnd`]).
-pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool) -> Result<Box<App>, String> {
-    let audio_bytes = Arc::new(loaded.audio.ok_or("no audio loaded")?);
+/// The sound engine, the skin's hit sounds and the raw input thread come from `kit` (they live for the whole run).
+pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool, kit: &mut Kit) -> Result<Box<App>, String> {
+    let started = Instant::now();
+    let audio_bytes = loaded.audio.ok_or("no audio loaded")?;
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
     let settings = {
         let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
         if args.mute { s.muted() } else { s }
     };
-    // `PreservePitch` keeps the pitch when the speed changes (the osu-audio default, asked for by name here).
-    let audio = AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() })
-        .map_err(|e| format!("audio: {e}"))?;
-    let music_ms = audio.load_music(audio_bytes.as_ref().clone()).map_err(|e| format!("the map's audio cannot be played: {e}"))?.duration_ms;
+    // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
+    let audio = kit.engine(&args)?;
+    crate::session::reset_engine(&audio, &settings);
+    // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
+    let play = true;
+    let map = Arc::new(loaded.map.clone());
+    let mut play_mode = PlayMode::new(Arc::clone(&map));
+    let section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
+    let pf = Playfield::new(loaded.map);
+    // The rate played is the mods' rate: the one the score multiplier and the labels read too.
+    let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
+    let lead_in = pf.lead_in_ms();
+    let (lazer_offsets, why_none) = LazerOffsets::load();
+    if let Some(why) = why_none {
+        println!("offsets: none from lazer ({why})");
+    }
+    let offset_store = OffsetStore::open(OffsetStore::default_path());
+    let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
+    let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
+    let offsets = Offsets { fixed_ms: lazer_offsets.platform_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
+    println!(
+        "offsets: platform {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
+        lazer_offsets.platform_ms,
+        global_ms,
+        offsets.beatmap_ms,
+        offsets.extra_ms,
+        offsets.total(rate)
+    );
+    // With a loop and no start time, the play starts where the loop does.
+    let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or(lead_in, |t| t.max(lead_in));
+    let audio_first = offsets.audio_time(first, rate);
+    // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
+    // decoded behind them on a worker (a seek to a part not decoded yet waits for it, see `App::audio_seek`).
+    let music_load_started = Instant::now();
+    let info = audio.load_music_streaming(audio_bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+    println!(
+        "music: streamed load from {:.1} s, head ready in {:.1} ms ({}; length {}{:.1} s)",
+        audio_first.max(0.0) / 1000.0,
+        music_load_started.elapsed().as_secs_f64() * 1000.0,
+        if info.complete { "complete" } else { "rest decoding" },
+        if info.complete { "" } else { "about " },
+        info.duration_ms / 1000.0
+    );
     // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
     audio.set_volumes(settings.master, settings.music, 1.0);
     println!(
@@ -227,21 +318,17 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         if args.mute { " (muted)" } else { "" }
     );
     print_audio_output(&audio, "audio output");
-    // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
-    let play = true;
-    let map = Arc::new(loaded.map.clone());
-    let mut play_mode = PlayMode::new(Arc::clone(&map));
     let mut sounds = None;
     let mut plan_used = None;
     let mut startup_notice = None;
     if !args.no_hitsounds {
         let started = Instant::now();
-        let plan = Arc::new(make_plan(&loaded.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
+        let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
         let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (player, rep) = SoundPlayer::load(&audio, Arc::clone(&plan))?;
+        let (player, rep, reused) = SoundPlayer::load_cached(&audio, Arc::clone(&plan), &mut kit.samples, args.skin.as_deref())?;
         let st = &plan.stats;
         println!(
-            "hit sounds: {} distinct files ({} KiB) loaded in {:.1} ms (lookup {:.1} ms); lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",
+            "hit sounds: {} distinct files ({} KiB; {reused} of the skin's were already loaded) loaded in {:.1} ms (lookup {:.1} ms); lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",
             rep.files,
             rep.bytes / 1024,
             rep.ms,
@@ -272,37 +359,13 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         Some(p) => Some(load_replay(p, &map)?),
         None => None,
     };
-    let section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
     play_mode.set_enforce_fail(args.fail);
     play_mode.set_section(section.range());
-    let judge: Box<dyn Judging> = Box::new(play_mode);
-    let pf = Playfield::new(loaded.map);
     let (mods, mouse_buttons) = (args.mods, !args.no_mouse_buttons);
-    // The rate played is the mods' rate: the one the score multiplier and the labels read too.
-    let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
-    let lead_in = pf.lead_in_ms();
-    let (lazer_offsets, why_none) = LazerOffsets::load();
-    if let Some(why) = why_none {
-        println!("offsets: none from lazer ({why})");
-    }
-    let offset_store = OffsetStore::open(OffsetStore::default_path());
-    let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
-    let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
-    let offsets = Offsets { fixed_ms: lazer_offsets.platform_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
-    println!(
-        "offsets: platform {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
-        lazer_offsets.platform_ms,
-        global_ms,
-        offsets.beatmap_ms,
-        offsets.extra_ms,
-        offsets.total(rate)
-    );
+    let mut judge: Box<dyn Judging> = Box::new(play_mode);
     audio.set_rate(rate);
-    let mut judge = judge;
     judge.set_rate(rate);
-    // With a loop and no start time, the play starts where the loop does.
-    let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or(lead_in, |t| t.max(lead_in));
-    audio.seek(offsets.audio_time(first, rate));
+    audio.seek(audio_first);
     if first > lead_in {
         judge.seek(first);
     }
@@ -311,9 +374,14 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     let clock = audio.clock();
     let now = Instant::now();
-    // Raw input: stamps each press when Windows reports it (replays take no input).
+    // Raw input: stamps each press when Windows reports it (replays take no input). The thread of an earlier play is
+    // used again; it was pointed at no window and its queue holds nothing that matters.
     let raw = if args.no_raw_input || replay.is_some() {
         None
+    } else if let Some(mut r) = kit.raw.take() {
+        while r.pop().is_some() {}
+        println!("input: raw input thread (kept from the earlier play)");
+        Some(r)
     } else {
         match RawInput::start(move || {
             let _ = proxy.send_event(());
@@ -328,6 +396,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
             }
         }
     };
+    let prewarm = Some(crate::prewarm::Prewarm::start(pf.slider_jobs()));
+    println!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     let app = App {
         args,
         pf,
@@ -337,12 +407,19 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         play,
         osu_bytes: loaded.osu_bytes,
         mods,
-        audio_bytes,
         settings,
         plan: plan_used,
         section,
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
         pitch_kept: true,
+        music_complete: info.complete,
+        music_from_ms: audio_first.max(0.0),
+        loading: false,
+        loading_since: None,
+        music_load_started,
+        pick_at: kit.pick_at.take(),
+        first_frame_noted: false,
+        raw_dropped_base: raw.as_ref().map_or(0, RawInput::dropped),
         show_ur: true,
         fail_at: None,
         mouse_buttons,
@@ -357,8 +434,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         md5,
         offset_store,
         alt: false,
-        music_ms,
-        pitch_job: None,
+        music_ms: info.duration_ms,
+        prewarm,
         skin_failed: false,
         result_shown: false,
         title: loaded.title,
@@ -450,6 +527,7 @@ impl App {
                     // hook (options/overlay): the stats overlay's input delay
                     crate::hub::feed_input_delay(d);
                 }
+                stats.pending_stamp.get_or_insert(ev.stamp_qpc);
                 if probing {
                     probe::record(probe::Record { path, button, down, stamp_qpc: ev.stamp_qpc, seen_qpc: seen, map_ms: t });
                 }
@@ -505,7 +583,7 @@ impl App {
 
     fn restart(&mut self) {
         self.drain_input();
-        self.audio.seek(self.offsets.audio_time(self.lead_in, self.rate));
+        self.audio_seek(self.offsets.audio_time(self.lead_in, self.rate));
         self.judge.reset();
         self.feeder.reset();
         // A button still down from before is held, not a new press.
@@ -524,14 +602,75 @@ impl App {
             self.judge.set_paused(false);
         }
         self.play_sounds();
-        self.audio.play();
+        if !self.loading {
+            self.audio.play();
+        }
+    }
+
+    /// Whether the music at audio time `a` is decoded: all of it once the load is complete, before that only the first
+    /// seconds from where the load started (the worker fills in the rest far faster than it plays).
+    fn music_ready_at(&self, a: f64) -> bool {
+        self.music_complete || (a >= self.music_from_ms && a <= self.music_from_ms + STREAM_HEAD_MS - 250.0)
+    }
+
+    /// Moves the music to audio time `a`. Music that is not decoded there yet would play as silence, so the clock
+    /// waits instead (paused at `a`, which keeps it exact) until the decode has caught up (see [`App::poll_music`]).
+    fn audio_seek(&mut self, a: f64) {
+        self.audio.seek(a);
+        if self.music_ready_at(a) {
+            if self.loading {
+                self.loading = false;
+                self.loading_since = None;
+                if !self.paused {
+                    self.audio.play();
+                }
+            }
+        } else {
+            if !self.loading {
+                self.loading_since = Some(Instant::now());
+            }
+            self.loading = true;
+            self.audio.pause();
+            println!("music: audio time {a:.0} ms is not decoded yet; the clock waits there");
+            self.notify("loading the music ...");
+        }
+    }
+
+    /// Once per frame while the streamed music load is not complete: notes the end of it, and lets a clock that waited
+    /// for it go on.
+    fn poll_music(&mut self) {
+        if self.music_complete {
+            return;
+        }
+        let Some(p) = self.audio.music_progress() else { return };
+        if !p.complete && p.error.is_none() {
+            return;
+        }
+        self.music_complete = true;
+        self.music_ms = p.duration_ms;
+        match &p.error {
+            Some(e) => {
+                eprintln!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
+                self.notify("the music could not be decoded to its end");
+            }
+            None => println!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, p.duration_ms / 1000.0),
+        }
+        if self.loading {
+            self.loading = false;
+            if let Some(at) = self.loading_since.take() {
+                println!("music: the clock waited {:.1} ms for the decode", at.elapsed().as_secs_f64() * 1000.0);
+            }
+            if !self.paused && self.fail_at.is_none() {
+                self.audio.play();
+            }
+        }
     }
 
     /// Jumps the play to map time `t`: the music, the judge (objects before `t` are not played), the sounds, the replay.
     fn seek_to(&mut self, t: f64) {
         let t = t.max(self.lead_in);
         self.drain_input();
-        self.audio.seek(self.offsets.audio_time(t, self.rate));
+        self.audio_seek(self.offsets.audio_time(t, self.rate));
         self.judge.seek(t);
         self.feeder.reset();
         self.feeder.hold_through(&self.input);
@@ -562,99 +701,21 @@ impl App {
         self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.pitch_kept { "kept" } else { "follows speed" }));
     }
 
-    /// Switches the music between keeping its pitch and changing it with the speed. osu-audio takes the mode when
-    /// the engine is made, so the engine is made again. The music is decoded on a thread (the play goes on meanwhile)
-    /// and the engines are swapped when it is ready (see [`App::poll_pitch`]).
+    /// Switches the music between keeping its pitch and changing it with the speed. The engine changes its speed
+    /// processor in place (no new engine, no device reopen; the music goes on from the clock position, so there can be a
+    /// click at the switch).
     fn toggle_pitch(&mut self) {
-        if self.pitch_job.is_some() {
-            return self.notify("the pitch mode is still changing");
-        }
         let keep = !self.pitch_kept;
-        let bytes = Arc::clone(&self.audio_bytes);
-        let max_ms = self.music_ms + 2000.0;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // From 0 ms to the end: the same decode as `AudioEngine::load_music`.
-            let r = AudioEngine::decode_music_segment(bytes.as_ref().clone(), true, 0.0, max_ms, &|| false).map_err(|e| e.to_string());
-            let _ = tx.send(r);
-        });
-        self.pitch_job = Some(PitchJob { keep, rx });
-        self.notify("changing the pitch mode ...");
-    }
-
-    /// Takes the decoded music of a pitch mode change when it is ready and swaps the audio engine.
-    fn poll_pitch(&mut self) {
-        let Some(job) = self.pitch_job.as_ref() else { return };
-        let decoded = match job.rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the decode stopped".to_string()),
-        };
-        let Some(job) = self.pitch_job.take() else { return };
-        match decoded {
-            Ok(music) => self.swap_engine(job.keep, music),
+        let mode = if keep { SpeedMode::PreservePitch } else { SpeedMode::Resample };
+        match self.audio.set_speed_mode(mode) {
+            Ok(()) => {
+                self.pitch_kept = keep;
+                self.stats.pitch_switches += 1;
+                self.stats.expect_jump = true;
+                self.notify(format!("pitch {}   rate {:.2}x", if keep { "kept" } else { "follows speed" }, self.rate));
+            }
             Err(e) => self.notify(format!("cannot change the pitch mode: {e}")),
         }
-    }
-
-    /// Opens an engine in the other pitch mode, puts the music in it and goes on from where the old one stood. The old
-    /// engine is closed first when the device is exclusive (it holds the device); the map time stays continuous.
-    fn swap_engine(&mut self, keep: bool, music: DecodedMusic) {
-        let cfg = |keep: bool| AudioConfig { speed_mode: if keep { SpeedMode::PreservePitch } else { SpeedMode::Resample }, exclusive: self.args.exclusive, ..AudioConfig::default() };
-        let (new_cfg, old_cfg) = (cfg(keep), cfg(self.pitch_kept));
-        let was_paused = self.paused;
-        // The loops of the old engine stop with the judge's own stop events.
-        self.judge.set_paused(true);
-        self.play_sounds();
-        self.audio.pause();
-        let pos = self.clock.now_ms();
-        let opened = if self.args.exclusive {
-            let (stand_in, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
-            drop(std::mem::replace(&mut self.audio, stand_in));
-            AudioEngine::new(new_cfg).or_else(|e| {
-                eprintln!("pitch mode change: {e}; opening the old mode again");
-                AudioEngine::new(old_cfg)
-            })
-        } else {
-            AudioEngine::new(new_cfg)
-        };
-        let audio = match opened {
-            Ok(a) => a,
-            Err(e) => {
-                self.judge.set_paused(was_paused);
-                if !was_paused && !self.args.exclusive {
-                    self.audio.play();
-                }
-                return self.notify(format!("cannot change the pitch mode: {e}"));
-            }
-        };
-        if let Err(e) = audio.install_music(music) {
-            eprintln!("pitch mode change: {e}");
-        }
-        audio.set_volumes(self.settings.master, self.settings.music, 1.0);
-        audio.set_rate(self.rate);
-        audio.seek(pos);
-        if let Some(plan) = &self.plan {
-            match SoundPlayer::load(&audio, Arc::clone(plan)) {
-                Ok((mut player, _)) => {
-                    if let Some(old) = self.sounds.take() {
-                        player.stats = old.stats.clone();
-                    }
-                    self.sounds = Some(player);
-                }
-                Err(e) => eprintln!("hit sounds after the pitch change: {e}"),
-            }
-        }
-        if !was_paused {
-            audio.play();
-        }
-        self.clock = audio.clock();
-        self.audio = audio;
-        self.judge.set_paused(was_paused);
-        self.pitch_kept = keep;
-        self.stats.expect_jump = true;
-        self.stats.pitch_switches += 1;
-        self.notify(format!("pitch {}   rate {:.2}x", if keep { "kept" } else { "follows speed" }, self.rate));
     }
 
     fn nudge_offset(&mut self, delta: f64) {
@@ -678,7 +739,9 @@ impl App {
             return;
         }
         if self.paused {
-            self.audio.play();
+            if !self.loading {
+                self.audio.play();
+            }
         } else {
             self.audio.pause();
         }
@@ -750,6 +813,7 @@ impl App {
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(t);
         }
+        self.prewarm = Some(crate::prewarm::Prewarm::start(pf.slider_jobs()));
         self.pf = pf;
         self.mods = mods;
         self.trail.clear();
@@ -1001,6 +1065,17 @@ impl App {
             return;
         }
         self.schedule_next_frame();
+        // The swap chain's wait (frame latency, vsync) happens here, before input and the clock are read: the frame is
+        // then drawn from data as fresh as it can be and presented as soon as it is composed.
+        let image = match self.renderer.as_ref().map(Renderer::acquire) {
+            Some(Ok(f)) => Some(f),
+            Some(Err(e)) => {
+                eprintln!("render error: {e}");
+                self.finish(PlayEnd::Closed);
+                return;
+            }
+            None => None,
+        };
         self.scripted_keys();
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
@@ -1027,7 +1102,7 @@ impl App {
         // hook (options/overlay): the stats overlay's audio and clock numbers
         crate::hub::feed_audio(&self.audio, raw, self.rate, !self.paused);
 
-        self.poll_pitch();
+        self.poll_music();
         if let Some(Ok(())) = self.audio.recover() {
             self.stats.audio_reopens += 1;
             print_audio_output(&self.audio, "audio output re-opened");
@@ -1100,9 +1175,12 @@ impl App {
             self.upload_background(&mut r);
             self.renderer = Some(r);
         }
+        self.poll_prewarm();
         let practice = self.practice_view();
         let kind_now = self.menu_kind();
         let Some(r) = self.renderer.as_mut() else { return };
+        // Minimised or hidden: nothing can be drawn (the play itself went on above).
+        let Some(image) = image.filter(osu_render::Frame::is_drawable) else { return };
         let (w, h) = r.size();
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {
@@ -1156,13 +1234,27 @@ impl App {
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
         crate::hub::paint(&mut self.scene, r);
-        let rendered = r.render(&self.scene);
+        let rendered = r.render_to(image, &self.scene);
+        let presented = rawinput::qpc_now();
         if let Ok(s) = &rendered {
             crate::hub::feed_gpu(s.gpu_time);
         }
         if let Err(e) = rendered {
             eprintln!("render error: {e}");
             self.finish(PlayEnd::Closed);
+        }
+        if let Some(stamp) = self.stats.pending_stamp.take() {
+            let d = self.qpc.ms_between(stamp, presented);
+            self.stats.present_frames += 1;
+            self.stats.present_delay_sum_ms += d;
+            self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
+        }
+        if !self.first_frame_noted {
+            self.first_frame_noted = true;
+            match self.pick_at {
+                Some(at) => println!("timing: first gameplay frame {:.1} ms after the menu pick (at {:.0} ms of the run)", at.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms()),
+                None => println!("timing: first gameplay frame at {:.0} ms of the run", crate::hub::since_start_ms()),
+            }
         }
     }
 
@@ -1204,9 +1296,17 @@ impl App {
                 s.raw_buttons,
                 s.raw_delay_sum_ms / s.raw_buttons.max(1) as f64,
                 s.raw_delay_max_ms,
-                r.dropped()
+                r.dropped().saturating_sub(self.raw_dropped_base)
             ),
             None => println!("input: stamped by winit when the window handled it (no raw input)"),
+        }
+        if s.present_frames > 0 {
+            println!(
+                "input to screen: {} frames with a button, raw stamp to the return of the present call: average {:.3} ms, worst {:.3} ms (scan-out comes after this; it is not measured here)",
+                s.present_frames,
+                s.present_delay_sum_ms / s.present_frames as f64,
+                s.present_delay_max_ms
+            );
         }
         print_audio_output(&self.audio, "audio output");
         let a = self.audio.stats();
@@ -1318,9 +1418,14 @@ impl App {
         if let (Some(raw), Some(id)) = (self.raw.as_ref(), rawinput::window_id(&window)) {
             raw.set_window(id);
         }
+        // The play's own colour behind everything (100 % dim: black), so the frame needs no full-screen quad.
+        r.set_clear_color(BLACK);
         self.renderer = Some(r);
         self.window = Some(window);
-        self.audio.play();
+        self.poll_prewarm();
+        if !self.loading {
+            self.audio.play();
+        }
         let now = Instant::now();
         self.start = now;
         self.last_frame = now;
@@ -1335,9 +1440,35 @@ impl App {
         if !self.skin_failed {
             kit.skin = Some(self.legacy.take());
         }
-        let (w, r) = (self.window.take()?, self.renderer.take()?);
+        // The music and the loops stop; the engine goes on for the menu (nothing is closed).
+        if let Some(p) = self.sounds.as_mut() {
+            p.stop_all(&self.audio);
+        }
+        self.audio.pause();
+        let (w, mut r) = (self.window.take()?, self.renderer.take()?);
+        r.set_clear_color(crate::game::MENU_BACKGROUND);
         w.set_cursor_visible(true);
         Some((w, r))
+    }
+
+    /// After the play's report: its map's hit sounds are unloaded from the engine (the skin's stay) and the raw input
+    /// thread goes back to `kit`, pointed at no window.
+    pub(crate) fn release(&mut self, kit: &mut Kit) {
+        self.sounds = None;
+        kit.samples.end_play(&self.audio);
+        if let Some(r) = self.raw.take() {
+            r.set_window(0);
+            kit.raw = Some(r);
+        }
+    }
+
+    /// Adds the slider meshes the workers have finished (see [`crate::prewarm`]); sizes the renderer's mesh budget for
+    /// the map first.
+    fn poll_prewarm(&mut self) {
+        let (Some(pw), Some(r)) = (self.prewarm.as_mut(), self.renderer.as_mut()) else { return };
+        if pw.poll(r) {
+            self.prewarm = None;
+        }
     }
 
     pub(crate) fn window_event(&mut self, event: WindowEvent) {

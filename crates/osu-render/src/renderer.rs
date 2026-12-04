@@ -1129,8 +1129,9 @@ impl Renderer {
     /// vsync), so call it BEFORE reading input and the clock: the time the wait takes is then spent before the
     /// frame's data is sampled, and the frame is presented as soon as it is drawn.
     ///
-    /// `acquire` then [`render_to`](Self::render_to) is what [`render`](Self::render) does in one call. A [`Frame`]
-    /// that is dropped without `render_to` is returned to the swap chain undrawn.
+    /// `acquire` then [`render_to`](Self::render_to) is what [`render`](Self::render) does in one call. Always pass an
+    /// acquired [`Frame`] to `render_to`: wgpu discards a dropped one, but on this PC every later `acquire` then
+    /// blocked about 1 s and returned a frame that cannot be drawn.
     pub fn acquire(&self) -> Result<Frame, RenderError> {
         let t0 = Instant::now();
         match &self.target {

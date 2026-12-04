@@ -25,7 +25,7 @@ use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, Window, WindowId};
 
 /// The menu's clear colour is the renderer's (it is fixed when the renderer is made); the play covers it with black.
-const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
+pub(crate) const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
 
 struct Game<'r, 's, 'a> {
     /// The song menu (`None` when a single map was named on the command line).
@@ -113,13 +113,22 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
     el.set_control_flow(ControlFlow::Poll);
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
-    let menu = MenuApp::new(lib, shell, with, args.menu_script.clone());
+    // The sound engine of the whole run: the preview uses it here, and every play after it. Opened once.
+    let mut kit = Kit::default();
+    match crate::session::open_engine(with) {
+        Ok(e) => {
+            kit.audio_exclusive = with.exclusive;
+            kit.audio = Some(e);
+        }
+        Err(e) => eprintln!("music preview off: {e}"),
+    }
+    let menu = MenuApp::new(lib, shell, with, args.menu_script.clone(), kit.audio.clone());
     let mut game = Game {
         menu: Some(menu),
         lib: Some(Arc::clone(lib)),
         play: None,
         first_play: None,
-        kit: Kit::default(),
+        kit,
         args: with.clone(),
         proxy: el.create_proxy(),
         window: None,
@@ -309,7 +318,9 @@ impl Game<'_, '_, '_> {
             }
             Err(e) => {
                 // Back to the menu with the reason (the play kept the window and renderer for this).
-                match (play.detach(&mut self.kit), self.menu.as_mut()) {
+                let gfx = play.detach(&mut self.kit);
+                play.release(&mut self.kit);
+                match (gfx, self.menu.as_mut()) {
                     (Some(g), Some(menu)) => {
                         menu.shell.play_failed(e);
                         menu.attach(g.0, g.1, &self.kit);
@@ -327,6 +338,7 @@ impl Game<'_, '_, '_> {
             let mut play = self.play.take().expect("a play that just ended");
             hub::set_background(None);
             play.report();
+            play.release(&mut self.kit);
             let failure = play.take_failure();
             match self.menu.as_mut() {
                 Some(menu) => {
@@ -348,6 +360,8 @@ impl Game<'_, '_, '_> {
             None => {}
             Some(MenuExit::Quit) => el.exit(),
             Some(MenuExit::Play(launch)) => {
+                let picked = Instant::now();
+                println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
                 // The command line with the settings as they are now (the panel may have changed them since the start).
                 let mut a = with_settings(&self.base_args);
                 a.mods = launch.mods;
@@ -359,7 +373,13 @@ impl Game<'_, '_, '_> {
                     Ok(l) => l,
                     Err(e) => return menu.shell.play_failed(e),
                 };
-                let play = match app::new_play(self.proxy.clone(), a, loaded, true) {
+                println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first.
+                if self.kit.engine_stale(&a) {
+                    menu.release_audio();
+                }
+                self.kit.pick_at = Some(picked);
+                let play = match app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit) {
                     Ok(p) => p,
                     Err(e) => {
                         if let Some(menu) = self.menu.as_mut() {
@@ -370,7 +390,9 @@ impl Game<'_, '_, '_> {
                 };
                 let Some(menu) = self.menu.as_mut() else { return };
                 let Some(gfx) = menu.detach() else { return };
+                println!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
                 self.start_play(el, play, gfx);
+                println!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
             }
         }
     }
@@ -416,7 +438,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
         self.window = Some(Arc::clone(&window));
         if let Some((args, loaded)) = self.first_play.take() {
-            match app::new_play(self.proxy.clone(), args, loaded, false) {
+            match app::new_play(self.proxy.clone(), args, loaded, false, &mut self.kit) {
                 Ok(play) => self.start_play(el, play, (window, r)),
                 Err(e) => self.fail(el, e),
             }

@@ -21,9 +21,9 @@ pub const RESULT_DELAY_MS: f64 = 1000.0;
 /// Fills `scene` (cleared first) with everything visible at map time `t`.
 pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx) {
     scene.clear();
-    // 100 % background dim: black behind everything (the window's clear colour is the menu's).
+    // 100 % background dim: black behind everything. The renderer's clear colour is black for a play (no full-screen
+    // quad is drawn for it, see `Renderer::set_clear_color`).
     scene.set_window_space(true);
-    scene.rect([0.0, 0.0], info.window, [0.0, 0.0, 0.0, 1.0]);
     // hook (options/overlay): with the background dim below 100 % the map's picture shows, darkened by the dim.
     let dim = crate::settings::dim();
     if dim < 0.999
