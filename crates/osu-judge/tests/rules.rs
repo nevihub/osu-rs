@@ -1,0 +1,204 @@
+//! Rules that can be worked out by hand from lazer's source, on tiny maps written inline:
+//! hit windows to results, note lock, the slider follow circle, spinner rotation.
+
+use std::sync::Arc;
+
+use osu_core::{load_playable, Mods, Vec2};
+use osu_judge::{HitResult, Judge, Judgement, NestedKind};
+
+/// OD 5: lazer's windows are floor(50 / 100 / 150) - 0.5 = 49.5 / 99.5 / 149.5 ms; miss 400 ms. AR 9: preempt 600 ms.
+fn map_text(objects: &str) -> String {
+    format!(
+        "osu file format v14\n\n[General]\nMode: 0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\n\
+         SliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,600,4,2,0,100,1,0\n\n[HitObjects]\n{objects}\n"
+    )
+}
+
+fn judge_for(objects: &str) -> Judge {
+    let map = load_playable(map_text(objects).as_bytes(), &Mods::default()).expect("test map loads");
+    Judge::new(Arc::new(map))
+}
+
+fn step(j: &mut Judge, time: f64, cursor: Vec2, left: bool) -> Vec<Judgement> {
+    let mut out = Vec::new();
+    j.update(time, cursor, left, false, &mut out);
+    out
+}
+
+/// The result of a single circle at 1000 ms clicked `offset` ms after its time (negative: early).
+fn click_result(offset: f64) -> Option<(HitResult, f64)> {
+    let mut j = judge_for("256,192,1000,1,0");
+    let c = Vec2::new(256.0, 192.0);
+
+    assert!(step(&mut j, 500.0, c, false).is_empty());
+    let out = step(&mut j, 1000.0 + offset, c, true);
+
+    out.first().map(|x| (x.result, x.time_offset))
+}
+
+#[test]
+fn hit_windows_give_the_result_of_the_narrowest_window() {
+    // lazer: HitWindows.ResultFor on the absolute offset; OD 5 gives 49.5 / 99.5 / 149.5.
+    for (offset, expected) in [
+        (0.0, HitResult::Great),
+        (49.5, HitResult::Great),
+        (-49.5, HitResult::Great),
+        (49.75, HitResult::Ok),
+        (-99.5, HitResult::Ok),
+        (99.75, HitResult::Meh),
+        (-149.5, HitResult::Meh),
+        // beyond the meh window but inside the miss window: a click that misses
+        (-149.75, HitResult::Miss),
+        (-390.0, HitResult::Miss),
+    ] {
+        let (result, time_offset) = click_result(offset).unwrap_or_else(|| panic!("click at {offset} raised nothing"));
+        assert_eq!(result, expected, "click at {offset}");
+        assert!((time_offset - offset).abs() < 1e-9, "offset {time_offset} for click at {offset}");
+    }
+
+    // earlier than the miss window nothing happens at all
+    assert!(click_result(-410.0).is_none());
+}
+
+#[test]
+fn an_unclicked_circle_is_missed_when_its_meh_window_has_passed() {
+    let mut j = judge_for("256,192,1000,1,0");
+    let c = Vec2::new(500.0, 300.0);
+
+    assert!(step(&mut j, 500.0, c, false).is_empty());
+    assert!(step(&mut j, 1149.5, c, false).is_empty(), "still inside the meh window");
+
+    let out = step(&mut j, 1149.75, c, false);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].result, HitResult::Miss);
+    assert_eq!(out[0].max_result, HitResult::Great);
+    assert_eq!(j.score().combo, 0);
+}
+
+#[test]
+fn note_lock_blocks_a_later_circle_until_the_earlier_one_can_no_longer_be_hit() {
+    // A at 1000 on the left, B at 1100 on the right, both alive together.
+    let mut j = judge_for("100,192,1000,1,0\n400,192,1100,1,0");
+    let b = Vec2::new(400.0, 192.0);
+
+    assert!(step(&mut j, 500.0, b, false).is_empty());
+    assert!(step(&mut j, 800.0, b, false).is_empty());
+
+    // Clicking B at 900 ms: A (earlier, unjudged, its time still ahead) locks B, so the click only shakes it.
+    assert!(step(&mut j, 900.0, b, true).is_empty(), "the locked click raises no judgement");
+    assert!(step(&mut j, 910.0, b, false).is_empty());
+
+    // Clicking B at 1090 ms: A's time has passed, so the lock is gone, A is missed first, then B is hit.
+    let out = step(&mut j, 1090.0, b, true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!((out[0].index, out[0].result), (0, HitResult::Miss));
+    assert_eq!((out[1].index, out[1].result), (1, HitResult::Great));
+    assert!((out[1].time_offset + 10.0).abs() < 1e-9);
+    assert_eq!(j.score().combo, 1);
+}
+
+#[test]
+fn a_click_goes_to_the_earliest_circle_under_the_cursor() {
+    // Two circles on the same spot, 200 ms apart: the first press hits the earlier one, not the later one.
+    let mut j = judge_for("256,192,1000,1,0\n256,192,1200,1,0");
+    let c = Vec2::new(256.0, 192.0);
+
+    step(&mut j, 500.0, c, false);
+    let out = step(&mut j, 1010.0, c, true);
+
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].index, 0);
+}
+
+/// A 140 px horizontal slider from (100, 192) at 1000 ms. SliderMultiplier 1.4 at 600 ms per beat: 600 ms long.
+fn slider_judge() -> Judge {
+    judge_for("100,192,1000,2,0,L|240:192,1,140")
+}
+
+#[test]
+fn follow_circle_is_the_circle_radius_to_start_tracking_and_2_4_times_it_to_keep_tracking() {
+    let mut j = slider_judge();
+    let r = j.map().objects[0].radius() as f32;
+    let head = Vec2::new(100.0, 192.0);
+
+    step(&mut j, 500.0, head, false);
+    let out = step(&mut j, 1000.0, head, true);
+    assert_eq!(out[0].nested, Some(NestedKind::Head));
+    assert_eq!(out[0].result, HitResult::Great);
+
+    // The ball at 100 ms is 140 * 100 / 600 px along the path.
+    let ball_x = 100.0 + 140.0 * (100.0 / 600.0);
+
+    // On the ball: tracking starts.
+    step(&mut j, 1100.0, Vec2::new(ball_x, 192.0), true);
+    assert_eq!(j.slider_tracking(0), Some(true));
+
+    // 1.5 radii away: already tracking, so the expanded area (2.4 radii) keeps it.
+    step(&mut j, 1100.0, Vec2::new(ball_x, 192.0 + 1.5 * r), true);
+    assert_eq!(j.slider_tracking(0), Some(true));
+
+    // 2.5 radii away: outside even the expanded area, tracking stops.
+    step(&mut j, 1100.0, Vec2::new(ball_x, 192.0 + 2.5 * r), true);
+    assert_eq!(j.slider_tracking(0), Some(false));
+
+    // Not tracking any more: 1.5 radii is outside the plain radius, so it cannot start tracking again.
+    step(&mut j, 1100.0, Vec2::new(ball_x, 192.0 + 1.5 * r), true);
+    assert_eq!(j.slider_tracking(0), Some(false));
+
+    // Back on the ball, tracking resumes.
+    step(&mut j, 1100.0, Vec2::new(ball_x, 192.0 + 0.9 * r), true);
+    assert_eq!(j.slider_tracking(0), Some(true));
+}
+
+#[test]
+fn a_slider_does_not_track_with_no_button_held() {
+    let mut j = slider_judge();
+    let head = Vec2::new(100.0, 192.0);
+
+    step(&mut j, 500.0, head, false);
+    step(&mut j, 1000.0, head, true);
+
+    let ball_x = 100.0 + 140.0 * (100.0 / 600.0);
+    step(&mut j, 1100.0, Vec2::new(ball_x, 192.0), false);
+    assert_eq!(j.slider_tracking(0), Some(false));
+}
+
+#[test]
+fn spinner_counts_the_rotation_of_each_pass_while_a_button_is_held() {
+    let mut j = judge_for("256,192,1000,12,0,3000");
+    let centre = Vec2::new(256.0, 192.0);
+    let at = |degrees: f32| {
+        let a = degrees.to_radians();
+        Vec2::new(centre.x + 100.0 * a.cos(), centre.y + 100.0 * a.sin())
+    };
+
+    step(&mut j, 500.0, at(0.0), false);
+
+    // Not spinning before the spinner starts, and with the button up: nothing counts.
+    step(&mut j, 900.0, at(40.0), true);
+    step(&mut j, 1000.0, at(80.0), false);
+    assert_eq!(j.spinner_view(0).unwrap().total_rotation, 0.0);
+
+    // Turn 30 degrees per pass with the button held. The first pass has nothing to compare with.
+    let mut angle = 80.0;
+    let mut t = 1000.0;
+    step(&mut j, t, at(angle), true);
+    let passes = 36;
+
+    for _ in 0..passes {
+        angle += 30.0;
+        t += 20.0;
+        step(&mut j, t, at(angle), true);
+    }
+
+    let view = j.spinner_view(0).unwrap();
+    assert!(view.spinning);
+    assert!((view.total_rotation - 30.0 * passes as f32).abs() < 0.05, "total rotation {}", view.total_rotation);
+    assert_eq!(view.completed_spins, 3, "1080 degrees is three full spins");
+
+    // Releasing the button stops the counting.
+    angle += 30.0;
+    step(&mut j, t + 20.0, at(angle), false);
+    assert!(!j.spinner_view(0).unwrap().spinning);
+    assert!((j.spinner_view(0).unwrap().total_rotation - 30.0 * passes as f32).abs() < 0.05);
+}

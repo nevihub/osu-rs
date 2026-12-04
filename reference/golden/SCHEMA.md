@@ -102,6 +102,11 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
   "mods": [],
   "profile": "auto",
   "final": { "combo": 0, "max_combo": 0, "accuracy": 1.0, "total_score": 0 },
+  // The fixed step of the headless host in ms, and every gameplay-clock time at which lazer ran an
+  // update pass of the playfield, in order. Lazer judges slider tails, spinner ticks and misses-by-time
+  // on these passes, so a replay of the same frames at the same pass times must give the same verdicts.
+  "step_ms": 0.0,
+  "passes": [0.0],
   // every judgement lazer raised, in the order lazer raised it
   "judgements": [
     {
