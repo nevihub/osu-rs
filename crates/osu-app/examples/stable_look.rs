@@ -136,9 +136,13 @@ fn main() {
         unstable_rate: Some(83.7),
         total_score: 1_284_330,
         would_fail_ms: None,
+        hit_errors: Vec::new().into(),
+        early_ms: None,
+        late_ms: None,
+        span_ms: (0.0, 1.0),
     };
     for (name, rank, misses) in [("07-results.png", osu_app::screens::rank_of(sm.accuracy, sm.miss, false), 1), ("08-results-ss.png", "X", 0)] {
-        let mut sm2 = sm;
+        let mut sm2 = sm.clone();
         if misses == 0 {
             sm2.accuracy = 1.0;
             sm2.miss = 0;

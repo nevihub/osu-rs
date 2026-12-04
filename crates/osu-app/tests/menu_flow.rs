@@ -136,4 +136,7 @@ fn script_words_and_preview_time() {
     assert_eq!(preview_time(b"[General]\nAudioFilename: a.mp3\nPreviewTime: 12345\n"), Some(12345.0));
     assert_eq!(preview_time(b"[General]\nPreviewTime: -1\n"), None);
     assert_eq!(preview_time(b"[General]\n"), None);
+    // lazer: LegacyBeatmapDecoder moves the times of a format older than 5 by 24 ms.
+    assert_eq!(preview_time(b"osu file format v4\n[General]\nPreviewTime: 1000\n"), Some(1024.0));
+    assert_eq!(preview_time(b"osu file format v14\n[General]\nPreviewTime: 1000\n"), Some(1000.0));
 }

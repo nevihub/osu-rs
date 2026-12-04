@@ -309,10 +309,20 @@ impl Drop for Preview {
 }
 
 /// `PreviewTime` of a `.osu` file's `[General]` section; `None` when absent or negative.
+///
+/// lazer: LegacyBeatmapDecoder moves every time of a file older than format version 5 by 24 ms (osu-core does the same
+/// for the hit objects), so the preview point moves with them.
 pub fn preview_time(osu: &[u8]) -> Option<f64> {
     let text = String::from_utf8_lossy(&osu[..osu.len().min(8192)]);
     let v = text.lines().find_map(|l| l.strip_prefix("PreviewTime:"))?;
-    v.trim().parse::<f64>().ok().filter(|t| *t >= 0.0)
+    let t = v.trim().parse::<f64>().ok().filter(|t| *t >= 0.0)?;
+    Some(if format_version(&text) < 5 { t + 24.0 } else { t })
+}
+
+/// The `osu file format vN` of the first line (a missing or odd line counts as the newest format).
+fn format_version(text: &str) -> u32 {
+    let first = text.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim();
+    first.strip_prefix("osu file format v").and_then(|n| n.trim().parse().ok()).unwrap_or(14)
 }
 
 pub(crate) struct MenuApp<'r, 's, 'a> {
@@ -367,7 +377,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             menu_images::reserve_slots(&mut r, &mut self.shell.menu);
             self.images.slots_reserved = true;
         }
-        window.set_cursor_visible(true);
+        // The menu draws the skin's cursor itself.
+        window.set_cursor_visible(false);
+        self.shell.menu.draw_cursor = true;
+        crate::ui_assets::install_menu_pictures();
         let (w, h) = r.size();
         self.renderer = Some(r);
         self.window = Some(window);

@@ -7,7 +7,7 @@
 
 use crate::anim::{self, FollowEvent};
 use crate::input::{
-    Follow, HitErrorMark, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerLook, Summary,
+    Follow, HitErrorMark, HitSample, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
 use crate::sounds::{Director, SoundPlan, TimedSound};
@@ -48,6 +48,8 @@ pub struct PlayMode {
     // Timing error statistics over the hits that have one (circles and slider heads that were hit).
     err_count: u32,
     err_sum: f64,
+    /// The hits with a timing error, in order, for the results graph.
+    err_series: Vec<HitSample>,
     ur_mean: f64,
     ur_sum_squares: f64,
     /// The health display's events: the latest hit (time, health after it) and the latest loss of health.
@@ -133,6 +135,7 @@ impl PlayMode {
             end_time,
             err_count: 0,
             err_sum: 0.0,
+            err_series: Vec::with_capacity(n),
             ur_mean: 0.0,
             ur_sum_squares: 0.0,
             last_hit: (f64::NEG_INFINITY, 1.0),
@@ -172,6 +175,7 @@ impl PlayMode {
         self.last_time = f64::NEG_INFINITY;
         self.err_count = 0;
         self.err_sum = 0.0;
+        self.err_series.clear();
         self.ur_mean = 0.0;
         self.ur_sum_squares = 0.0;
         self.last_hit = (f64::NEG_INFINITY, 1.0);
@@ -288,6 +292,7 @@ impl PlayMode {
             let x = j.time_offset / j.gameplay_rate;
             self.err_count += 1;
             self.err_sum += j.time_offset;
+            self.err_series.push(HitSample { time_ms: planned, error_ms: j.time_offset });
             let next_mean = self.ur_mean + (x - self.ur_mean) / f64::from(self.err_count);
             self.ur_sum_squares += (x - self.ur_mean) * (x - next_mean);
             self.ur_mean = next_mean;
@@ -461,6 +466,8 @@ impl Judging for PlayMode {
         }
         let s = self.judge.score();
         let n = f64::from(self.err_count);
+        let (early_ms, late_ms) = crate::input::early_late(&self.err_series);
+        let first = self.map.objects.iter().map(|o| o.start_time).fold(f64::INFINITY, f64::min);
         Some(Summary {
             accuracy: s.accuracy(),
             max_combo: s.max_combo,
@@ -477,6 +484,10 @@ impl Judging for PlayMode {
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
             total_score: s.total_score().max(0) as u64,
             would_fail_ms: self.judge.would_have_failed().map(|f| f.time),
+            hit_errors: self.err_series.as_slice().into(),
+            early_ms,
+            late_ms,
+            span_ms: (if first.is_finite() { first } else { 0.0 }, self.end_time),
         })
     }
 }

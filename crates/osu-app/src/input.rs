@@ -1,6 +1,7 @@
 //! The player's input as of the latest frame, and the place where judging plugs in.
 
 use crate::anim::FollowEvent;
+use std::sync::Arc;
 use crate::skin::Judgement;
 use crate::sounds::TimedSound;
 use osu_core::{HitObjectKind, NestedKind, PlayableBeatmap};
@@ -133,8 +134,17 @@ impl SectionStats {
     }
 }
 
-/// The numbers of the result screen.
+/// One hit's timing: when its object was due and how far off the hit was.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitSample {
+    /// The object's own time, in map ms.
+    pub time_ms: f64,
+    /// Hit time minus object time in ms (negative: early).
+    pub error_ms: f64,
+}
+
+/// The numbers of the result screen.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     /// 0..1.
     pub accuracy: f64,
@@ -156,6 +166,25 @@ pub struct Summary {
     /// The first moment lazer's health reached the fail condition (map ms), if it did. With `--fail` the play stopped
     /// there; without it the play went on.
     pub would_fail_ms: Option<f64>,
+    /// Every hit with a timing error, in the order they were judged (the performance graph's curve).
+    pub hit_errors: Arc<[HitSample]>,
+    /// stable: the mean of the negative hit errors (`None` when there were none).
+    pub early_ms: Option<f64>,
+    /// stable: the mean of the positive hit errors (`None` when there were none).
+    pub late_ms: Option<f64>,
+    /// Map time range the performance graph spans: the first object's start and the last object's end.
+    pub span_ms: (f64, f64),
+}
+
+/// stable's early and late averages: the mean of the negative errors and the mean of the positive ones. A hit exactly
+/// on time is in neither. (lazer's own `HitEventExtensions.CalculateAverageHitError` is the mean over all of them, which
+/// is `Summary::mean_error_ms`.)
+pub fn early_late(errors: &[HitSample]) -> (Option<f64>, Option<f64>) {
+    let mean = |f: fn(f64) -> bool| {
+        let v: Vec<f64> = errors.iter().map(|h| h.error_ms).filter(|e| f(*e)).collect();
+        (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+    };
+    (mean(|e| e < 0.0), mean(|e| e > 0.0))
 }
 
 impl Summary {
@@ -330,5 +359,23 @@ impl Judging for WatchMode {
         let lo = self.errors.partition_point(|&t| t < time_ms - window_ms);
         let hi = self.errors.partition_point(|&t| t <= time_ms);
         out.extend(self.errors[lo..hi].iter().map(|&t| HitErrorMark { time_ms: t, error_ms: 0.0, kind: Judgement::Great }));
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn h(e: f64) -> HitSample {
+        HitSample { time_ms: 0.0, error_ms: e }
+    }
+
+    #[test]
+    fn early_and_late_are_means_of_each_side() {
+        let (early, late) = early_late(&[h(-10.0), h(-20.0), h(0.0), h(5.0), h(15.0)]);
+        assert_eq!(early, Some(-15.0));
+        assert_eq!(late, Some(10.0));
+        assert_eq!(early_late(&[]), (None, None));
+        assert_eq!(early_late(&[h(3.0)]), (None, Some(3.0)));
     }
 }

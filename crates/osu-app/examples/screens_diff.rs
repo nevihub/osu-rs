@@ -16,6 +16,13 @@ fn save(r: &mut Renderer, scene: &Scene, dir: &std::path::Path, name: &str) {
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).expect("an output folder"));
     std::fs::create_dir_all(&dir).unwrap();
+    // SERIES=1 gives the results a hit-error series (the stable reference screenshot is a no-error watch).
+    let series: Vec<osu_app::input::HitSample> = if std::env::var("SERIES").is_ok() {
+        (0..120).map(|i| osu_app::input::HitSample { time_ms: i as f64 * 1000.0, error_ms: ((i * 37 % 23) as f64 - 11.0) * if i > 60 { 2.0 } else { 0.8 } }).collect()
+    } else {
+        Vec::new()
+    };
+    let (early_ms, late_ms) = osu_app::input::early_late(&series);
     let sm = osu_app::input::Summary {
         accuracy: 1.0,
         max_combo: 261,
@@ -31,6 +38,10 @@ fn main() {
         unstable_rate: Some(83.7),
         total_score: 457_312,
         would_fail_ms: None,
+        hit_errors: series.as_slice().into(),
+        early_ms,
+        late_ms,
+        span_ms: (0.0, 120_000.0),
     };
     for (w, h) in [(1920u32, 1080u32), (1280, 720)] {
         let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() })).expect("gpu");

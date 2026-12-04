@@ -395,14 +395,15 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
         scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
         let hits = if h.auto { "watching: the game plays itself" } else if h.practice.mouse_buttons { "Z X / mouse buttons hit" } else { "Z X hit (mouse buttons off)" };
-        let lines: [&str; 9] = [
+        let lines: [&str; 10] = [
             hits,
             "Space pause   Esc quit   R restart   F1 hide this list",
             "Left / Right  seek 5 s       [ ]  rate -/+ 0.05       T  pitch kept / follows speed",
             "I  loop point A here   O  point B here   P  clear the loop (the play jumps back from B)",
             "Up / Down  AR +/- 0.1        PageUp / PageDown  CS +/- 0.1   (restarts the judge)",
             "U  live unstable rate and mean error on / off",
-            ",  .  offset -/+ 1 ms",
+            ",  .  offset -/+ 1 ms (this run)",
+            "Alt +/-  beatmap offset (saved for this map)",
             "flags: --ar --cs --od --hp  --loop A,B  --fail  --mods HD  --no-mouse-buttons",
             "the play pauses when the window loses focus",
         ];

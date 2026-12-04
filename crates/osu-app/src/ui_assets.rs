@@ -7,7 +7,9 @@
 use osu_menu::Img;
 use osu_render::{Align, BmFont, Color, Renderer, Scene};
 use osu_skin::{SkinStack, Texture};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// Skin pictures the screens use.
@@ -33,20 +35,123 @@ const SKIN_PICTURES: &[&str] = &[
     "hit0",
 ];
 
+/// Skin pictures only the song menu draws (it takes them through `osu_menu::set_skin_picture`).
+const MENU_PICTURES: &[&str] = &[
+    "star",
+    "star2",
+    "cursor",
+    "cursormiddle",
+    "selection-mod-easy",
+    "selection-mod-nofail",
+    "selection-mod-halftime",
+    "selection-mod-hardrock",
+    "selection-mod-suddendeath",
+    "selection-mod-doubletime",
+    "selection-mod-hidden",
+    "selection-mod-flashlight",
+    "selection-mod-relax",
+    "selection-mod-relax2",
+    "selection-mod-spunout",
+    "selection-mod-autoplay",
+    "selection-mod-scorev2",
+];
+
+/// The skin's pictures by name. A 1 x 1 picture is a skin hiding the element on purpose; for the screens that is the
+/// same as no picture (the stable art or a drawn shape stands in), except `cursormiddle`, which skins hide so often
+/// that the hiding is kept.
 fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
     static CACHE: OnceLock<HashMap<&'static str, Arc<Texture>>> = OnceLock::new();
     CACHE.get_or_init(|| {
         let mut out = HashMap::new();
         let Ok(Some(p)) = crate::legacy::pick(None) else { return out };
         let stack = SkinStack::new(p.user, p.fallback);
-        for name in SKIN_PICTURES {
+        for name in SKIN_PICTURES.iter().chain(MENU_PICTURES) {
+            if out.contains_key(name) {
+                continue;
+            }
             if let Ok(Some(t)) = stack.texture(name)
-                && !t.value.is_placeholder()
+                && (!t.value.is_placeholder() || *name == "cursormiddle")
             {
                 out.insert(*name, t.value);
             }
         }
         out
+    })
+}
+
+/// Gives the song menu the user's skin pictures (`star`, `star2`, `cursor`, `cursormiddle`, the mod icons); what the
+/// skin lacks stays the stable art. Once per process; the pictures are registered with the renderer lazily.
+pub fn install_menu_pictures() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let pics = skin_pictures();
+        for name in MENU_PICTURES {
+            if let Some(t) = pics.get(name) {
+                osu_menu::set_skin_picture(name, t.rgba.clone(), t.width, t.height, t.scale);
+            }
+        }
+    });
+}
+
+/// The Aller weights osu! stable draws its pause and results text with, from the user's own stable install
+/// (`.assets/fonts`, found the way osu-menu's `look.rs` finds it). `None` without the files: the Torus fonts then draw.
+#[derive(Clone, Copy)]
+pub struct Aller {
+    light: osu_render::FontId,
+    regular: osu_render::FontId,
+    bold: osu_render::FontId,
+}
+
+fn font_dir() -> Option<PathBuf> {
+    let mut starts: Vec<PathBuf> = Vec::new();
+    if let Some(v) = std::env::var_os("OSU_RS_ASSETS") {
+        // Either the `.assets` folder itself or the folder above it.
+        let v = PathBuf::from(v);
+        starts.push(v.join("fonts"));
+        starts.push(v.join(".assets").join("fonts"));
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = std::env::current_dir() {
+        roots.push(d);
+    }
+    if let Ok(e) = std::env::current_exe()
+        && let Some(p) = e.parent()
+    {
+        roots.push(p.to_path_buf());
+    }
+    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    for r in roots {
+        let mut d: Option<&Path> = Some(&r);
+        while let Some(dir) = d {
+            starts.push(dir.join(".assets").join("fonts"));
+            d = dir.parent();
+        }
+    }
+    starts.into_iter().find(|p| p.join("Aller-Regular.ttf").is_file())
+}
+
+/// Registers the Aller fonts with the renderer, once per process (the registry is global).
+pub fn aller() -> Option<Aller> {
+    static A: OnceLock<Option<Aller>> = OnceLock::new();
+    *A.get_or_init(|| {
+        let a = (|| {
+            let dir = font_dir()?;
+            let load = |name: &str| osu_render::register_font(&std::fs::read(dir.join(name)).ok()?, true);
+            let (light, regular, bold) = (load("Aller-Light.ttf")?, load("Aller-Regular.ttf")?, load("Aller-Bold.ttf")?);
+            // Characters Aller lacks (Japanese and so on) come from Exo 2 where it has them.
+            if let Ok(b) = std::fs::read(dir.join("Exo2-Regular.ttf"))
+                && let Some(exo) = osu_render::register_font(&b, false)
+            {
+                for f in [light, regular, bold] {
+                    osu_render::set_font_fallback(f, exo);
+                }
+            }
+            Some(Aller { light, regular, bold })
+        })();
+        if a.is_none() {
+            eprintln!("ui: Aller fonts not found in .assets/fonts; pause and results use the Torus fonts");
+        }
+        a
     })
 }
 
@@ -71,6 +176,9 @@ pub struct UiAssets {
     pub star: Option<Img>,
     /// Skin pictures by name; `size` is the size to draw at (pixels over the picture's `@2x` scale).
     pub tex: HashMap<&'static str, Img>,
+    aller: Option<Aller>,
+    /// Window pixels per stable base pixel while a screen that draws in stable's font is being built; 0 otherwise.
+    unit: Cell<f32>,
 }
 
 fn load_font(r: &mut Renderer, dir: &std::path::Path, name: &str) -> Option<BmFont> {
@@ -133,12 +241,12 @@ impl UiAssets {
         }
         let star = r.add_image(&star_pixels(), 64, 64).map(|id| Img { id, size: [64.0, 64.0] });
         let mut tex = HashMap::new();
-        for (name, t) in skin_pictures() {
+        for (name, t) in skin_pictures().iter().filter(|(n, _)| SKIN_PICTURES.contains(n)) {
             if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
                 tex.insert(*name, Img { id, size: [t.display_width(), t.display_height()] });
             }
         }
-        UiAssets { fonts, star, tex }
+        UiAssets { fonts, star, tex, aller: aller(), unit: Cell::new(0.0) }
     }
 
     /// The menu's fonts and pictures. `None` without the fonts.
@@ -149,6 +257,26 @@ impl UiAssets {
             .filter_map(|(n, f)| self.tex.get(f).map(|i| (n.to_string(), *i)))
             .collect();
         Some(osu_menu::Ui { light: f.light.clone(), regular: f.regular.clone(), semi: f.semi.clone(), bold: f.bold.clone(), star: self.star, icons })
+    }
+
+    /// Starts (`Some(window px per base px)`) or ends (`None`) drawing in stable's Aller. Stable lays out in 1366 x 768
+    /// base pixels, so on the 1920 x 1080 design the unit is `view scale x 1080 / 768`. Without the fonts nothing changes.
+    pub fn stable_look(&self, unit: Option<f32>) {
+        self.unit.set(if self.aller.is_some() { unit.unwrap_or(0.0) } else { 0.0 });
+    }
+
+    /// The Aller font for weight `w` while [`stable_look`](Self::stable_look) is on.
+    fn aller_font(&self, w: W) -> Option<(osu_render::FontId, f32)> {
+        let a = self.aller?;
+        let unit = self.unit.get();
+        (unit > 0.0).then_some((
+            match w {
+                W::Light => a.light,
+                W::Regular => a.regular,
+                W::Semi | W::Bold => a.bold,
+            },
+            unit,
+        ))
     }
 
     fn font(&self, w: W) -> Option<&BmFont> {
@@ -164,6 +292,12 @@ impl UiAssets {
     /// Text with the middle of its capitals at window y `cy`.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&self, scene: &mut Scene, x: f32, cy: f32, size: f32, color: Color, align: Align, w: W, s: &str) {
+        if let Some((font, unit)) = self.aller_font(w) {
+            // Stable draws at a whole base size, scaled; the middle of the capitals (Aller: 0.73 em) is put at `cy`.
+            let base = (size / unit).round().max(1.0);
+            scene.stable_text(font, base as u16, unit, [x, cy + 0.365 * base * unit], color, align, s);
+            return;
+        }
         match self.font(w) {
             Some(f) => {
                 let clean: String = s.chars().map(|c| if c == ' ' || f.has(c) { c } else { '?' }).collect();
@@ -174,6 +308,10 @@ impl UiAssets {
     }
 
     pub fn width(&self, size: f32, w: W, s: &str) -> f32 {
+        if let Some((font, unit)) = self.aller_font(w) {
+            let base = (size / unit).round().max(1.0);
+            return osu_render::text_width(font, base as u16, s) * unit;
+        }
         match self.font(w) {
             Some(f) => f.width(s, size),
             None => s.chars().count() as f32 * size * 0.62,

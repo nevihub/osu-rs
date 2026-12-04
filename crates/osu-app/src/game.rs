@@ -346,6 +346,8 @@ impl Game<'_, '_, '_> {
                 let mut a = with_settings(&self.base_args);
                 a.mods = launch.mods;
                 a.rate = Some(launch.rate);
+                // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
+                a.auto |= launch.auto;
                 let Some(lib) = self.lib.clone() else { return };
                 let loaded = match loader::load_difficulty(lib, launch.difficulty, &a, true) {
                     Ok(l) => l,

@@ -32,6 +32,8 @@ pub struct Launch {
     pub difficulty: DifficultyRef,
     pub mods: Mods,
     pub rate: f64,
+    /// The Auto mod was picked: the game plays itself (watch mode).
+    pub auto: bool,
 }
 
 /// Turns the menu's options into the app's mods: Easy, Hard Rock and Hidden, the AR/CS/OD/HP overrides, and the
@@ -52,7 +54,7 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
         mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
     }
-    Launch { difficulty: req.difficulty, mods, rate: mods.rate }
+    Launch { difficulty: req.difficulty, mods, rate: mods.rate, auto: o.auto }
 }
 
 /// The menu and the screen on show.

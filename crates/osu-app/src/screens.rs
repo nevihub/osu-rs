@@ -143,12 +143,13 @@ fn button(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32, s:
 #[allow(clippy::too_many_arguments)]
 pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) {
     scene.set_window_space(true);
+    ui.stable_look(Some(v.s * 1080.0 / 768.0));
     scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 }]);
     // The strip along the bottom (stable's "Visual Settings" bar, collapsed).
     crisp(scene, [0.0, v.y(980.0)], [v.w, v.h - v.y(980.0)], [0.0, 0.0, 0.0, 0.85]);
     crisp(scene, [0.0, v.y(980.0)], [v.w, 6.0 * v.s], rgb8(32, 92, 176));
-    ui.text(scene, v.x(8.0), v.y(1012.0), 48.0 * v.s, rgb8(160, 205, 235), Align::Left, W::Bold, "Visual");
-    ui.text(scene, v.x(120.0), v.y(1044.0), 48.0 * v.s, WHITE, Align::Left, W::Bold, "Settings");
+    ui.text(scene, v.x(8.0), v.y(1012.0), 42.2 * v.s, rgb8(160, 205, 235), Align::Left, W::Bold, "Visual");
+    ui.text(scene, v.x(120.0), v.y(1044.0), 42.2 * v.s, WHITE, Align::Left, W::Bold, "Settings");
     if let Some(t) = fail_text {
         ui.text(scene, v.x(27.0), v.y(40.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, t);
         ui.text(scene, v.x(27.0), v.y(77.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, "Press R to retry");
@@ -163,8 +164,9 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
             r = Rect { x: cx - r.w * k / 2.0, y: cy - r.h * k / 2.0, w: r.w * k, h: r.h * k };
         }
         button(scene, r, 24.0 * v.s, colours(*c), if hot { 0.10 } else { 0.0 }, v.s);
-        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0, 74.0 * v.s * if hot { 1.1 } else { 1.0 }, WHITE, Align::Center, W::Light, label(*c));
+        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * v.s, 62.0 * v.s * if hot { 1.1 } else { 1.0 }, WHITE, Align::Center, W::Light, label(*c));
     }
+    ui.stable_look(None);
     scene.set_window_space(false);
 }
 
@@ -236,7 +238,7 @@ pub fn draw_back(scene: &mut Scene, ui: &UiAssets, b: Rect, v: &View, hover: boo
     }
     scene.disc([b.x + 30.0 * v.s, b.y + b.h / 2.0], 15.0 * v.s, WHITE, WHITE, Blend::Alpha);
     scene.chevron([b.x + 29.0 * v.s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * v.s, 3.0 * v.s, col, Blend::Alpha);
-    ui.text(scene, b.x + 56.0 * v.s, b.y + b.h / 2.0, 30.0 * v.s, WHITE, Align::Left, W::Regular, "back");
+    ui.text(scene, b.x + 56.0 * v.s, b.y + b.h / 2.0, 28.0 * v.s, WHITE, Align::Left, W::Regular, "back");
 }
 
 fn draw_img(scene: &mut Scene, img: Img, center: [f32; 2], height: f32, color: Color) {
@@ -255,6 +257,7 @@ fn shadowed(scene: &mut Scene, ui: &UiAssets, x: f32, cy: f32, size: f32, color:
 /// and our practice numbers where stable has its replay button.
 pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
     scene.set_window_space(true);
+    ui.stable_look(Some(v.s * 1080.0 / 768.0));
     let s = v.s;
     let sm = r.summary;
     // Background.
@@ -266,9 +269,9 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
     }
     // The top band with the map's names.
     scene.rect([0.0, 0.0], [v.w, v.y(135.0) - 1.0], [0.09, 0.05, 0.055, 0.82]);
-    ui.text(scene, v.x(8.0), v.y(26.0), 49.0 * s, WHITE, Align::Left, W::Regular, r.title);
-    ui.text(scene, v.x(8.0), v.y(63.0), 36.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
-    ui.text(scene, v.x(8.0), v.y(96.0), 36.0 * s, WHITE, Align::Left, W::Light, r.played);
+    ui.text(scene, v.x(8.0), v.y(26.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
+    ui.text(scene, v.x(8.0), v.y(63.0), 31.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
+    ui.text(scene, v.x(8.0), v.y(96.0), 31.0 * s, WHITE, Align::Left, W::Light, r.played);
     match ui.tex.get("ranking-title") {
         Some(img) => draw_img(scene, *img, [v.x(1620.0), v.y(66.0)], 128.0 * s, WHITE),
         None => ui.text(scene, v.x(1870.0), v.y(70.0), 150.0 * s, WHITE, Align::Right, W::Light, "Ranking"),
@@ -304,12 +307,12 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
     judge(scene, "hit0", "X", rgb8(255, 70, 80), 540.0, rows[2]);
     count(scene, sm.miss, 630.0, rows[2]);
     // Combo and accuracy.
-    ui.text(scene, v.x(18.0), v.y(715.0), 84.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
+    ui.text(scene, v.x(18.0), v.y(715.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
     shadowed(scene, ui, v.x(33.0), v.y(779.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
-    ui.text(scene, v.x(418.0), v.y(715.0), 84.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Accuracy");
+    ui.text(scene, v.x(418.0), v.y(715.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Accuracy");
     shadowed(scene, ui, v.x(438.0), v.y(779.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
     // The performance graph's panel (under the "Perfect" picture). Its numbers show only while the pointer is over it.
-    draw_graph_panel(scene, ui, graph_rect(v), s);
+    draw_graph_panel(scene, ui, graph_rect(v), s, sm);
     // "Full combo" where stable says Perfect.
     if sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0 {
         match ui.tex.get("ranking-perfect") {
@@ -334,6 +337,7 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
         tooltip(scene, ui, v, r, [px, py]);
     }
     draw_back(scene, ui, back_rect(v), v, hover_back);
+    ui.stable_look(None);
     scene.set_window_space(false);
 }
 
@@ -342,10 +346,42 @@ pub fn graph_rect(v: &View) -> Rect {
     Rect { x: v.x(368.0), y: v.y(861.0), w: 431.0 * v.s, h: 200.0 * v.s }
 }
 
-/// The graph's blue panel with its two captions.
-// shortcut: no curve. The summary keeps no per-hit series, so there is nothing to draw in it; upgrade by keeping the
-// hit errors (time, error) in `Summary`.
-fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32) {
+/// The error (ms) at which the curve is at the bottom of the graph.
+// shortcut: stable's own vertical scale of the performance graph was not measured; 100 ms (twice the 50 window of OD 5
+// is about 100) is a guess, upgrade it by comparing a played-by-hand stable screenshot.
+const GRAPH_FULL_SCALE_MS: f64 = 100.0;
+
+/// The curve of the graph: for each column of `cols`, the mean absolute hit error of the hits near it (a short moving
+/// window), as 0 (no error, top) to 1 (`GRAPH_FULL_SCALE_MS` or worse, bottom). Columns before the first hit stay at
+/// the top; columns with no hit near them keep the previous value.
+pub fn graph_curve(sm: &Summary, cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; cols];
+    let (t0, t1) = sm.span_ms;
+    if cols == 0 || sm.hit_errors.is_empty() || t1 <= t0 {
+        return out;
+    }
+    let mut sum = vec![0.0f64; cols];
+    let mut n = vec![0u32; cols];
+    for h in sm.hit_errors.iter() {
+        let c = (((h.time_ms - t0) / (t1 - t0)) * cols as f64).floor().clamp(0.0, cols as f64 - 1.0) as usize;
+        sum[c] += h.error_ms.abs();
+        n[c] += 1;
+    }
+    const REACH: usize = 3;
+    let mut last = 0.0f32;
+    for (c, o) in out.iter_mut().enumerate() {
+        let (lo, hi) = (c.saturating_sub(REACH), (c + REACH).min(cols - 1));
+        let (s, k) = (lo..=hi).fold((0.0f64, 0u32), |a, i| (a.0 + sum[i], a.1 + n[i]));
+        if k > 0 {
+            last = ((s / f64::from(k)) / GRAPH_FULL_SCALE_MS).clamp(0.0, 1.0) as f32;
+        }
+        *o = last;
+    }
+    out
+}
+
+/// The graph's blue panel with its two captions and, when there were hits, the curve.
+fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32, sm: &Summary) {
     crisp(scene, [g.x, g.y], [g.w, g.h], [0.0, 0.0, 0.0, 1.0]);
     let rows = 40;
     for i in 0..rows {
@@ -354,25 +390,48 @@ fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32) {
         let (ih, iw) = (g.h - 3.0 * s, g.w - 3.0 * s);
         crisp_row(scene, [g.x + 1.5 * s, g.y + 1.5 * s + ih * i as f32 / rows as f32], [iw, ih / rows as f32 + 0.6], c, i == 0, i == rows - 1);
     }
+    // The curve: a 4 px yellow-green line, 414 px wide from the panel's left edge, as measured on `13-results.png`
+    // (a play with no error runs along the top).
+    let (x0, y0, w, h, thick) = (g.x + 3.0 * s, g.y + 3.0 * s, 414.0 * s, g.h - 6.0 * s, 4.0 * s);
+    let step = 3.0 * s;
+    let cols = (w / step).floor().max(1.0) as usize;
+    let curve = graph_curve(sm, cols);
+    let y_of = |v: f32| y0 + (h - thick) * v;
+    let line = rgb8(154, 205, 50);
+    for (i, &v) in curve.iter().enumerate() {
+        let next = curve.get(i + 1).copied().unwrap_or(v);
+        let (a, b) = (y_of(v), y_of(next));
+        let (top, bottom) = (a.min(b), a.max(b) + thick);
+        let width = if i + 1 == curve.len() { w - step * i as f32 } else { step };
+        crisp(scene, [x0 + step * i as f32, top], [width, bottom - top], line);
+    }
     ui.text(scene, g.x + 4.0 * s, g.y + 16.0 * s, 26.0 * s, rgb8(190, 215, 240), Align::Left, W::Light, "performance");
     ui.text(scene, g.x + g.w - 50.0 * s, g.y + g.h - 14.0 * s, 24.0 * s, rgb8(190, 215, 240), Align::Left, W::Light, "time");
 }
 
-/// The tooltip stable shows over the graph: the timing numbers (here also the practice numbers).
-fn tooltip(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, at: [f32; 2]) {
-    let sm = r.summary;
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(match sm.mean_error_ms {
-        Some(m) => format!("Accuracy: Error {m:+.2}ms avg"),
-        None => "Accuracy: no hits".to_string(),
+/// The tooltip's lines: stable's three ("Accuracy:", the early and late averages, the unstable rate), then ours.
+pub fn tooltip_lines(sm: &Summary, attempts: Option<(u32, Option<f64>)>) -> Vec<String> {
+    let mut lines: Vec<String> = vec!["Accuracy:".to_string()];
+    lines.push(match (sm.early_ms, sm.late_ms, sm.hit_errors.is_empty()) {
+        (_, _, true) => "Error: no hits".to_string(),
+        (early, late, false) => format!("Error: {:.2}ms - {:+.2}ms avg", early.unwrap_or(0.0), late.unwrap_or(0.0)),
     });
     lines.push(format!("Unstable Rate: {}", sm.unstable_rate.map_or("-".into(), |u| format!("{u:.2}"))));
-    if let Some((n, best)) = r.attempts {
+    if let Some(m) = sm.mean_error_ms {
+        lines.push(format!("Average error {m:+.2}ms"));
+    }
+    if let Some((n, best)) = attempts {
         lines.push(format!("Section attempts: {n}{}", best.map_or(String::new(), |b| format!(", best {:.2}%", b * 100.0))));
     }
     if let Some(t) = sm.would_fail_ms {
         lines.push(format!("lazer would fail at {:.1} s", t / 1000.0));
     }
+    lines
+}
+
+/// The tooltip stable shows over the graph: the timing numbers (here also the practice numbers).
+fn tooltip(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, at: [f32; 2]) {
+    let lines = tooltip_lines(r.summary, r.attempts);
     let size = 24.0 * v.s;
     let w = lines.iter().map(|l| ui.width(size, W::Regular, l)).fold(0.0f32, f32::max) + 24.0 * v.s;
     let h = (lines.len() as f32 * 32.0 + 12.0) * v.s;
@@ -397,6 +456,40 @@ mod tests {
         assert_eq!(rank_of(0.96, 0, true), "SH");
         assert_eq!(rank_of(0.85, 0, false), "B");
         assert_eq!(rank_of(0.5, 3, false), "D");
+    }
+
+    #[test]
+    fn tooltip_reads_like_stable() {
+        use crate::input::HitSample;
+        let h = |e: f64| HitSample { time_ms: 0.0, error_ms: e };
+        let errors = [h(-4.0), h(-2.0), h(3.0)];
+        let (early_ms, late_ms) = crate::input::early_late(&errors);
+        let sm = Summary {
+            accuracy: 1.0,
+            max_combo: 3,
+            great: 3,
+            ok: 0,
+            meh: 0,
+            miss: 0,
+            tick_hit: 0,
+            tick_miss: 0,
+            tail_hit: 0,
+            tail_miss: 0,
+            mean_error_ms: Some(-1.0),
+            unstable_rate: Some(41.6),
+            total_score: 1,
+            would_fail_ms: None,
+            hit_errors: errors.as_slice().into(),
+            early_ms,
+            late_ms,
+            span_ms: (0.0, 100.0),
+        };
+        let l = tooltip_lines(&sm, Some((2, Some(0.5))));
+        assert_eq!(&l[..3], ["Accuracy:", "Error: -3.00ms - +3.00ms avg", "Unstable Rate: 41.60"]);
+        assert_eq!(l[4], "Section attempts: 2, best 50.00%");
+        let c = graph_curve(&sm, 10);
+        assert_eq!(c.len(), 10);
+        assert!(c.iter().all(|v| (0.0..=1.0).contains(v)) && c[0] > 0.0);
     }
 
     #[test]
