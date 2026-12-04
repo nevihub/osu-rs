@@ -9,6 +9,7 @@ namespace LazerOracle
             lazer-oracle: runs osu!lazer's own code and writes its answers as JSON.
 
               objects       <map.osu> [--mods HR+DT] -o <out.json>
+              samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
@@ -86,6 +87,10 @@ namespace LazerOracle
             {
                 case "objects":
                     ObjectsCommand.Run(onePositional("map file"), mods(), outPath());
+                    return 0;
+
+                case "samples":
+                    SamplesCommand.Run(onePositional("map file"), mods(), outPath());
                     return 0;
 
                 case "autoplay":

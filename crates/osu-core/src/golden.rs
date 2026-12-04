@@ -5,6 +5,7 @@
 use serde_json::{json, Map, Number, Value};
 
 use crate::beatmap::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap};
+use crate::samples::{HitSample, SampleClass};
 use crate::difficulty::HitWindows;
 use crate::vec2::Vec2;
 
@@ -151,6 +152,112 @@ fn object_json(index: usize, o: &HitObject) -> Value {
                     "spins_required_for_bonus": s.spins_required_for_bonus(),
                 }),
             );
+        }
+    }
+
+    Value::Object(m)
+}
+
+/// lazer: DrawableHitObject.MINIMUM_SAMPLE_VOLUME, the `minimum_volume` of a `samples` file.
+pub const MINIMUM_SAMPLE_VOLUME: i32 = 5;
+
+fn sample_json(s: &HitSample) -> Value {
+    let class = match s.class {
+        SampleClass::File => "file",
+        SampleClass::Legacy => "legacy",
+        SampleClass::Plain => "plain",
+    };
+    let legacy = s.class != SampleClass::Plain;
+
+    json!({
+        "name": s.name.as_str(),
+        "bank": s.bank.to_string(),
+        "suffix": s.suffix.map_or(Value::Null, |n| json!(n.to_string())),
+        "volume": s.volume,
+        "lookup": s.lookup_names().map(|n| n.to_string()).collect::<Vec<_>>(),
+        "class": class,
+        "custom_bank": s.custom_bank().map_or(Value::Null, |n| json!(n)),
+        "layered": if legacy { json!(s.layered) } else { Value::Null },
+        "bank_specified": if legacy { json!(s.bank_specified) } else { Value::Null },
+        "editor_auto_bank": s.editor_auto_bank,
+        "use_beatmap_samples": s.use_beatmap_samples,
+        "filename": s.filename.as_deref().map_or(Value::Null, |f| json!(f)),
+    })
+}
+
+fn samples_array(samples: &[HitSample]) -> Value {
+    Value::Array(samples.iter().map(sample_json).collect())
+}
+
+/// A group of samples as the `samples` format writes it, without the `plays` word (only lazer's
+/// drawables know when a sound plays; see SCHEMA.md).
+fn group(samples: &[HitSample]) -> Value {
+    json!({ "samples": samples_array(samples) })
+}
+
+/// The `samples` golden document of a beatmap: every sample of every object and nested object, with the
+/// file names lazer looks up. The `plays` words of the oracle's file are not written.
+pub fn samples_json(map: &PlayableBeatmap, map_md5: &str) -> Value {
+    let mut root = Map::new();
+    root.insert("schema".into(), json!(1));
+    root.insert("lazer_version".into(), json!(LAZER_VERSION));
+    root.insert("map_md5".into(), json!(map_md5));
+    root.insert("format_version".into(), json!(map.format_version));
+    root.insert("mods".into(), json!(map.mods.codes()));
+    root.insert("minimum_volume".into(), json!(MINIMUM_SAMPLE_VOLUME));
+    root.insert(
+        "objects".into(),
+        Value::Array(map.objects.iter().enumerate().map(|(i, o)| object_samples_json(i, o)).collect()),
+    );
+    Value::Object(root)
+}
+
+fn object_samples_json(index: usize, o: &HitObject) -> Value {
+    let mut m = Map::new();
+    m.insert("index".into(), json!(index));
+    m.insert("start_time".into(), f64v(o.start_time));
+    m.insert("end_time".into(), f64v(o.end_time));
+    m.insert("samples".into(), samples_array(&o.samples));
+
+    match &o.kind {
+        HitObjectKind::Circle => {
+            m.insert("kind".into(), json!("circle"));
+        }
+        HitObjectKind::Slider(s) => {
+            m.insert("kind".into(), json!("slider"));
+            m.insert("node_samples".into(), Value::Array(s.node_samples.iter().map(|n| samples_array(n)).collect()));
+            m.insert("tail".into(), group(&s.tail_samples));
+            m.insert("sliding".into(), group(&s.sliding_samples));
+            let nested: Vec<Value> = s
+                .nested
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let kind = match n.kind {
+                        NestedKind::Head => "head",
+                        NestedKind::Tick => "tick",
+                        NestedKind::Repeat => "repeat",
+                        NestedKind::Tail => "tail",
+                    };
+                    json!({ "kind": kind, "time": f64v(n.start_time), "samples": samples_array(s.nested_samples(i)) })
+                })
+                .collect();
+            m.insert("nested".into(), Value::Array(nested));
+        }
+        HitObjectKind::Spinner(s) => {
+            m.insert("kind".into(), json!("spinner"));
+            m.insert("spinning".into(), group(&s.spinning_samples));
+            m.insert("bonus_max".into(), group(std::slice::from_ref(&s.bonus_max_sample)));
+            let nested: Vec<Value> = s
+                .ticks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let kind = if t.bonus { "bonus_tick" } else { "tick" };
+                    json!({ "kind": kind, "time": f64v(t.start_time), "samples": samples_array(s.tick_samples(i)) })
+                })
+                .collect();
+            m.insert("nested".into(), Value::Array(nested));
         }
     }
 

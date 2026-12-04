@@ -1,9 +1,10 @@
 # Regenerates files in reference/golden from lazer's own code. Run from anywhere.
 #   -Stage base   (default) objects for six mod sets and autoplay for NM, per map. Judge files are never touched.
+#   -Stage samples  hit-sound files (`samples`, no mods: sounds do not depend on mods) per map. Never touches another kind of file.
 #   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
 #                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
-param([ValidateSet('base', 'judge')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'samples')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -103,6 +104,23 @@ function Invoke-JudgeStage {
 }
 
 if ($Stage -eq 'judge') { Invoke-JudgeStage; exit 0 }
+
+# ---------------------------------------------------------------------------------------------------------------------
+# samples stage: which hit sounds lazer plays, per map (NM only; the sounds do not depend on mods)
+# ---------------------------------------------------------------------------------------------------------------------
+if ($Stage -eq 'samples') {
+    $written = 0
+    $failed = @()
+    foreach ($map in Get-ChildItem (Join-Path $root 'reference\maps') -Filter *.osu | Sort-Object Name) {
+        $out = Join-Path $golden "$($map.BaseName).NM.samples.json"
+        & $dotnet $dll samples $map.FullName --mods NM -o $out | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
+    }
+    Write-Host "make-golden samples: $written files written, $($failed.Count) failed"
+    $failed | ForEach-Object { Write-Host "FAILED: $_" }
+    if ($failed.Count) { exit 1 }
+    exit 0
+}
 
 # Mod sets as the user types them; file names use the codes in alphabetical order (SCHEMA.md).
 $modSets = @('NM', 'HR', 'EZ', 'DT', 'HR+DT', 'EZ+HT')

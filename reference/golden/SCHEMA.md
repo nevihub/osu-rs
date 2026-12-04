@@ -121,6 +121,82 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
 }
 ```
 
+## `samples`
+
+Which sounds lazer plays for every hit object and every nested object of the playable beatmap, with the file names lazer asks the skin for. File name `<map>.<mods>.samples.json`; the committed files are made with `NM` because the sounds do not depend on mods (see below). `index` lines up with the `objects` file of the same map. Written by the oracle's `samples` command, read by `crates/osu-core/tests/golden_samples.rs`.
+
+```jsonc
+{
+  "schema": 1,
+  "lazer_version": "2026.1203.0",
+  "map_md5": "…",
+  "format_version": 14,
+  "mods": [],
+  "minimum_volume": 5,           // DrawableHitObject.MINIMUM_SAMPLE_VOLUME: every sound the drawables own plays at max(volume, this) / 100
+  "objects": [
+    {
+      "index": 0,
+      "kind": "circle",          // "circle" | "slider" | "spinner"
+      "start_time": 32.0, "end_time": 32.0,
+      "plays": "on_hit_at_click", // when `samples` plays (words below)
+      "samples": [ /* HitObject.Samples, a list of sample objects */ ],
+
+      // only when kind == "slider"
+      "node_samples": [[ /* Slider.NodeSamples: one list per node (head, each repeat, tail) */ ]],
+      "tail":    { "plays": "at_slider_end_if_tail_hit", "samples": [ /* Slider.TailSamples */ ] },
+      "sliding": { "plays": "loop_while_tracking",       "samples": [ /* HitObject.CreateSlidingSamples() */ ] },
+      // Slider.NestedHitObjects in order (the same order as `slider.nested` of the objects file)
+      "nested": [ { "kind": "head", "time": 32.0, "plays": "on_hit_at_click", "samples": [ /* nested.Samples */ ] } ],
+      // kind: "head" | "tick" | "repeat" | "tail"
+
+      // only when kind == "spinner"
+      "spinning":  { "plays": "loop_while_spinning",             "samples": [ /* Spinner.CreateSpinningSamples() */ ] },
+      "bonus_max": { "plays": "on_extra_spin_after_bonus_ticks", "samples": [ /* SpinnerBonusMaxSampleInfo(CreateHitSampleInfo()) */ ] },
+      // Spinner.NestedHitObjects in order; kind: "tick" | "bonus_tick"
+      "nested": [ { "kind": "bonus_tick", "time": 0.0, "plays": "on_spin_completed", "samples": [] } ]
+    }
+  ]
+}
+```
+
+A sample object holds every field lazer keeps on `HitSampleInfo` and its legacy subclasses:
+
+```jsonc
+{
+  "name": "hitnormal",     // hitnormal | hitwhistle | hitfinish | hitclap | slidertick | sliderslide | sliderwhistle | spinnerspin | spinnerbonus | spinnerbonus-max
+  "bank": "soft",          // normal | soft | drum; a timing point with an undefined sample set number n gives the digits of n
+  "suffix": "2",           // string, or null when the sample has none (a custom sample bank of 2 or more)
+  "volume": 70,            // integer, not clamped (a timing point's volume is clamped to 0..100 before it is applied)
+  "lookup": ["Gameplay/soft-hitnormal2", "Gameplay/soft-hitnormal", "Gameplay/hitnormal"],   // HitSampleInfo.LookupNames, in order
+  "class": "legacy",       // "legacy": LegacyHitSampleInfo; "file": FileHitSampleInfo (a per-object file name); "plain": HitSampleInfo
+  "custom_bank": 2,        // LegacyHitSampleInfo.CustomSampleBank; null for "plain"
+  "layered": false,        // LegacyHitSampleInfo.IsLayered; null for "plain"
+  "bank_specified": true,  // LegacyHitSampleInfo.BankSpecified; null for "plain"
+  "editor_auto_bank": true,
+  "use_beatmap_samples": true,
+  "filename": null         // FileHitSampleInfo.Filename, or null
+}
+```
+
+`plays` words (STRONG: read in lazer's drawables, not an oracle output; the objects do not hold them). "Hit" means the judgement result is not a miss (a Meh counts).
+
+| word | meaning |
+|---|---|
+| `on_hit_at_click` | plays once, at the moment the hit is judged (the click), only when the circle or slider head is hit |
+| `on_tick_hit` | plays at the tick's own time when it is judged a hit (the slider is tracked then) |
+| `on_repeat_hit` | the same for a repeat |
+| `at_slider_end_if_tail_hit` | `DrawableSlider` plays these when the slider ends, only if its tail was hit; the tail circle itself has none |
+| `loop_while_tracking` | loops from the slider's start time for as long as the slider is tracked |
+| `on_spinner_hit_at_end` | plays when the spinner is judged at its end time with a hit result (Great, Ok or Meh) |
+| `loop_while_spinning` | loops while the player is spinning, fades out when not; its frequency follows the spin progress |
+| `on_spin_completed` | plays when the player completes the full spin that judges this bonus tick, not at the tick's time |
+| `on_extra_spin_after_bonus_ticks` | plays on each full spin after every tick has been judged |
+| `never_direct` | nothing plays from this entry (a slider's own samples feed the sliding, tick and tail sounds; the tail circle and plain spinner ticks have no sound) |
+
+Mods: for the 16 maps in `reference/maps` and the mod sets HR+DT, EZ+HT and HD, every `samples` list, node list and nested list of a slider is identical to the NM one. PROVEN: the only difference is the number of spinner ticks, which follows OD (SpinsRequired). The committed files are made without mods.
+
+Tests compare every field exactly, lookup names in order; times (`start_time`, `end_time`, `time`, which only line the file up with `objects`) within `1e-6`. The Rust side does not write `plays`.
+
 ## Comparing
 
 Tests compare integers and strings exactly, times within `1e-6` ms, and positions and sizes within `1e-3` osu! pixels. A test prints the largest difference it saw. Widening a tolerance is a proposal to the orchestrator, with the measured difference.

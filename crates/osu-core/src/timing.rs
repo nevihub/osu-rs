@@ -4,6 +4,8 @@
 //! control point handling of Beatmaps/Formats/LegacyBeatmapDecoder.cs (handleTimingPoint,
 //! addControlPoint, flushPendingPoints).
 
+use crate::samples::SamplePoint;
+
 /// Default beat length of lazer's `TimingControlPoint.DEFAULT` (60 BPM).
 pub const DEFAULT_BEAT_LENGTH: f64 = 1000.0;
 
@@ -83,6 +85,11 @@ impl Timed for EffectPoint {
         self.time
     }
 }
+impl Timed for SamplePoint {
+    fn time(&self) -> f64 {
+        self.time
+    }
+}
 
 /// lazer: ControlPointInfo.BinarySearch(list, time): the last point whose time is `<= time`.
 fn binary_search<T: Timed>(list: &[T], time: f64) -> Option<&T> {
@@ -109,6 +116,9 @@ pub struct ControlPoints {
     timing: Vec<TimingPoint>,
     difficulty: Vec<DifficultyPoint>,
     effect: Vec<EffectPoint>,
+    /// Sample points as the decoder left them. lazer applies hit sounds with these, before the
+    /// converter clones the control points, so [`ControlPoints::deep_clone`] keeps them as they are.
+    samples: Vec<SamplePoint>,
 }
 
 impl ControlPoints {
@@ -122,6 +132,19 @@ impl ControlPoints {
 
     pub fn effect_points(&self) -> &[EffectPoint] {
         &self.effect
+    }
+
+    /// lazer: `LegacyControlPointInfo.SamplePoints`.
+    pub fn sample_points(&self) -> &[SamplePoint] {
+        &self.samples
+    }
+
+    /// lazer: SamplePointAt. Before the first point the first point applies; with no points, the default.
+    pub fn sample_point_at(&self, time: f64) -> SamplePoint {
+        binary_search(&self.samples, time)
+            .or_else(|| self.samples.first())
+            .copied()
+            .unwrap_or(SamplePoint::DEFAULT)
     }
 
     /// lazer: TimingPointAt. Falls back to the first timing point, then to the 60 BPM default.
@@ -165,6 +188,17 @@ impl ControlPoints {
         insert_sorted(&mut self.effect, point);
     }
 
+    /// lazer: LegacyControlPointInfo.CheckAlreadyExisting for a sample point (dropped when redundant).
+    /// "intentionally don't use SamplePointAt (we always need to consider the first sample point)".
+    pub(crate) fn add_sample(&mut self, point: SamplePoint) {
+        if let Some(existing) = binary_search(&self.samples, point.time)
+            && point.is_redundant(existing)
+        {
+            return;
+        }
+        insert_sorted(&mut self.samples, point);
+    }
+
     /// lazer: ControlPointInfo.DeepClone. The converter re-adds every point in time order, which
     /// drops points that are only redundant once sorted.
     pub(crate) fn deep_clone(&self) -> ControlPoints {
@@ -178,6 +212,7 @@ impl ControlPoints {
         for p in &self.effect {
             out.add_effect(*p);
         }
+        out.samples = self.samples.clone();
         out
     }
 }
@@ -188,6 +223,20 @@ enum Pending {
     Timing(TimingPoint),
     Difficulty(DifficultyPoint),
     Effect(EffectPoint),
+    Sample(SamplePoint),
+}
+
+/// The values of one `[TimingPoints]` line.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TimingLine {
+    pub time: f64,
+    pub beat_length: f64,
+    pub time_signature: i32,
+    pub timing_change: bool,
+    pub kiai: bool,
+    pub omit_first_bar_line: bool,
+    /// The sample control point of the line (its `time` is replaced by `time` above).
+    pub sample: SamplePoint,
 }
 
 /// Builds [`ControlPoints`] from `[TimingPoints]` lines the way lazer's decoder does.
@@ -200,16 +249,10 @@ pub(crate) struct ControlPointBuilder {
 
 impl ControlPointBuilder {
     /// lazer: LegacyBeatmapDecoder.handleTimingPoint, for the parts that matter to the osu! ruleset.
-    /// `time` already has the old-format offset applied.
-    pub(crate) fn add_line(
-        &mut self,
-        time: f64,
-        beat_length: f64,
-        time_signature: i32,
-        timing_change: bool,
-        kiai: bool,
-        omit_first_bar_line: bool,
-    ) -> Result<(), String> {
+    /// `line.time` already has the old-format offset applied.
+    pub(crate) fn add_line(&mut self, line: TimingLine) -> Result<(), String> {
+        let TimingLine { time, beat_length, time_signature, timing_change, kiai, omit_first_bar_line, sample } = line;
+
         // If beat_length is NaN, the speed multiplier stays 1 because every comparison against NaN is false.
         let speed_multiplier = if beat_length < 0.0 { 100.0 / -beat_length } else { 1.0 };
 
@@ -235,6 +278,7 @@ impl ControlPointBuilder {
         self.add_pending(time, Pending::Difficulty(diff), timing_change);
 
         self.add_pending(time, Pending::Effect(EffectPoint { time, kiai }), timing_change);
+        self.add_pending(time, Pending::Sample(SamplePoint { time, ..sample }), timing_change);
         Ok(())
     }
 
@@ -254,7 +298,7 @@ impl ControlPointBuilder {
 
     /// lazer: flushPendingPoints. Later (non timing change) points win over earlier ones.
     fn flush(&mut self) {
-        let (mut seen_timing, mut seen_diff, mut seen_effect) = (false, false, false);
+        let (mut seen_timing, mut seen_diff, mut seen_effect, mut seen_sample) = (false, false, false, false);
 
         for p in self.pending.iter().rev() {
             match *p {
@@ -269,6 +313,10 @@ impl ControlPointBuilder {
                 Pending::Effect(e) if !seen_effect => {
                     seen_effect = true;
                     self.points.add_effect(e);
+                }
+                Pending::Sample(p) if !seen_sample => {
+                    seen_sample = true;
+                    self.points.add_sample(p);
                 }
                 _ => {}
             }
@@ -286,11 +334,21 @@ impl ControlPointBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::samples::Bank;
 
     fn build(lines: &[(f64, f64, bool)]) -> ControlPoints {
         let mut b = ControlPointBuilder::default();
         for &(t, bl, tc) in lines {
-            b.add_line(t, bl, 4, tc, false, false).unwrap();
+            b.add_line(TimingLine {
+                time: t,
+                beat_length: bl,
+                time_signature: 4,
+                timing_change: tc,
+                kiai: false,
+                omit_first_bar_line: false,
+                sample: SamplePoint::DEFAULT,
+            })
+            .unwrap();
         }
         b.finish().deep_clone()
     }
@@ -351,5 +409,50 @@ mod tests {
         // A non-timing-change line at the same time wins for the difficulty point.
         let c = build(&[(0.0, 400.0, true), (0.0, -50.0, false)]);
         assert_eq!(c.difficulty_point_at(0.0).slider_velocity, 2.0);
+    }
+
+    fn sample_line(time: f64, timing_change: bool, bank: Bank, volume: i32, custom_bank: i32) -> TimingLine {
+        TimingLine {
+            time,
+            beat_length: 500.0,
+            time_signature: 4,
+            timing_change,
+            kiai: false,
+            omit_first_bar_line: false,
+            sample: SamplePoint { time, bank, volume, custom_bank },
+        }
+    }
+
+    #[test]
+    fn sample_points_drop_repeats_and_fall_back_to_the_first_point() {
+        let mut b = ControlPointBuilder::default();
+        b.add_line(sample_line(1000.0, true, Bank::Soft, 70, 0)).unwrap();
+        // Same bank, volume and custom bank as the point in force: redundant, not stored.
+        b.add_line(sample_line(2000.0, true, Bank::Soft, 70, 0)).unwrap();
+        b.add_line(sample_line(3000.0, true, Bank::Drum, 70, 2)).unwrap();
+        // Only the custom bank differs: kept.
+        b.add_line(sample_line(4000.0, true, Bank::Drum, 70, 3)).unwrap();
+        let c = b.finish().deep_clone();
+
+        assert_eq!(c.sample_points().iter().map(|p| p.time).collect::<Vec<_>>(), [1000.0, 3000.0, 4000.0]);
+        // Before the first point the first point applies.
+        assert_eq!(c.sample_point_at(-50.0).bank, Bank::Soft);
+        assert_eq!(c.sample_point_at(2999.9).bank, Bank::Soft);
+        assert_eq!(c.sample_point_at(3000.0).custom_bank, 2);
+        // No points at all: lazer's default.
+        assert_eq!(ControlPoints::default().sample_point_at(5.0), SamplePoint::DEFAULT);
+    }
+
+    #[test]
+    fn a_later_line_at_the_same_time_wins_the_sample_point_unless_both_change_timing() {
+        let mut b = ControlPointBuilder::default();
+        b.add_line(sample_line(0.0, true, Bank::Normal, 100, 0)).unwrap();
+        b.add_line(sample_line(0.0, false, Bank::Drum, 40, 0)).unwrap();
+        assert_eq!(b.finish().sample_point_at(0.0).bank, Bank::Drum);
+
+        let mut b = ControlPointBuilder::default();
+        b.add_line(sample_line(0.0, true, Bank::Soft, 50, 0)).unwrap();
+        b.add_line(sample_line(0.0, true, Bank::Drum, 40, 0)).unwrap();
+        assert_eq!(b.finish().sample_point_at(0.0).bank, Bank::Soft);
     }
 }

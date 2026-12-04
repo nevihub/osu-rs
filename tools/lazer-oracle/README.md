@@ -11,11 +11,12 @@ export DOTNET_ROOT=<repo>/.tools/dotnet
 ../../.tools/dotnet/dotnet.exe bin/lazer-oracle.dll <command> ...
 ```
 
-`make-golden.ps1` (stage `base`) rebuilds objects for six mod sets and autoplay for NM, per map in `reference/maps`; `-Stage judge` makes frames and judge files and never touches the others.
+`make-golden.ps1` (stage `base`) rebuilds objects for six mod sets and autoplay for NM, per map in `reference/maps`; `-Stage judge` makes frames and judge files and never touches the others; `-Stage samples` makes the `samples` file (NM) of every map and nothing else.
 
 ## Commands
 
 - `objects <map.osu> [--mods HR+DT] -o <out.json>`: playable beatmap after conversion, mods, defaults, stacking.
+- `samples <map.osu> [--mods ...] -o <out.json>`: every hit sound of every object and nested object (see "samples" below).
 - `autoplay <map.osu> [--mods ...] -o <out.json>`: frames of `OsuAutoGenerator`.
 - `perturb <autoplay.json> --profile <timing|aim|sliders|spinners|notelock|mixed> --seed <n> [--map <map.osu>] [--mods ...] -o <frames.json>`: the same play with seeded mistakes (format: SCHEMA.md, "frames and judge"). It only edits input: the cursor path and the button holds are edited separately and written back as frames, so a click moved by 20 ms is a press frame 20 ms away with the cursor on the target (lazer's replay clock stops exactly on frame times). It never predicts a result. The map is found by md5 in `reference/maps` unless `--map` is given. Exit code 3 and no file when the profile has nothing to do on that map (no spinners, say). Same seed, same bytes.
 - `judge <map.osu> <frames.json> [--mods ...] -o <out.json>`: plays the frames (autoplay or frames file) through lazer's real `ReplayPlayer` in a headless game host and writes every judgement in SCHEMA.md format, plus `step_ms` and `passes`. Failing is switched off (see below). A run that cannot finish ends with an error and leaves no file. `ORACLE_DEBUG=1` prints progress.
@@ -38,6 +39,18 @@ lazer's gameplay depends on real time in several places; judge removes each so t
 Mods: NM, HR, EZ, DT, HT, HD, joined with `+`.
 
 `judge` works started either as `dotnet bin/lazer-oracle.dll ...` or as `bin/lazer-oracle.exe ...`; the patched copy is relaunched the same way it was started.
+
+## samples
+
+Built from the same playable beatmap as `objects` (`GetPlayableBeatmap`), so `index` lines up. Format: `reference/golden/SCHEMA.md`, section `samples`.
+
+What is read from lazer's objects at run time (PROVEN, an oracle output): each object's `Samples`, a slider's `NodeSamples`, `TailSamples` and `CreateSlidingSamples()`, each nested object's `Samples` (heads, ticks and repeats take them from the slider, ticks and spinner bonus ticks are made by lazer's `UpdateNestedSamples` / `CreateNestedHitObjects`), a spinner's `CreateSpinningSamples()`, the `SpinnerBonusMaxSampleInfo` lazer's drawable builds, and for every sample its name, bank, suffix, volume, `LookupNames` (in lazer's order, as lazer writes them), the class (`LegacyHitSampleInfo`, `FileHitSampleInfo` or plain), `CustomSampleBank`, `IsLayered`, `BankSpecified`, `EditorAutoBank`, `UseBeatmapSamples`, `Filename`. `minimum_volume` is `DrawableHitObject.MINIMUM_SAMPLE_VOLUME`.
+
+What is not read at run time (STRONG, read in the source and ported as words): the `plays` field. lazer keeps "when does this sound play" in its drawables, which this headless tool does not run for samples, so the words come from `DrawableHitObject.UpdateState` / `PlaySamples`, `DrawableSlider.Update` / `PlaySamples` / `LoadSamples`, `DrawableSliderTail.PlaySamples`, `SliderInputManager.TryJudgeNestedObject`, `DrawableSpinner.updateSpinningSample` / `updateBonusScore` and `DrawableSpinnerTick.TriggerResult`. The meaning of each word is in SCHEMA.md. A drawable's own volume floor (`MinimumSampleVolume`) is given once as `minimum_volume`.
+
+Mods do not change any sound. PROVEN for the 16 maps with HR+DT, EZ+HT and HD: only the number of spinner ticks differs (it follows OD). The committed files are made with NM.
+
+Coverage: `reference/maps` holds ten maps chosen for object shapes and six chosen for sounds (`snd_*`, copied from the user's library; the folder is not in git). The `snd_*` maps add per-object file names (on circles and a spinner; a file name on a slider is ignored by lazer: it reads that field for banks only), a General sample set of Drum, the sample set changing mid-slider, a slider with fewer edge sounds than nodes, a timing volume above 100, and a v3 map with short timing lines. Their `objects` file (NM) is in `reference/golden` too, so the indexes line up.
 
 ## library-index shape
 

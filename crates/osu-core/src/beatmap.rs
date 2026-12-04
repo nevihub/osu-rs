@@ -13,6 +13,10 @@ use crate::error::Error;
 use crate::legacy::{self, BreakPeriod, LegacyBeatmap, LegacyKind};
 use crate::mods::Mods;
 use crate::path::{PathControlPoint, SliderPath};
+use crate::samples::{
+    create_bonus_max_sample, create_hit_sample_info, create_sliding_samples, create_spinning_samples, create_tick_sample, HitSample,
+    SampleName,
+};
 use crate::stacking::apply_stacking;
 use crate::timing::ControlPoints;
 use crate::vec2::Vec2;
@@ -105,12 +109,33 @@ pub struct Slider {
     pub end_position: Vec2,
     /// Head, ticks, repeats and tail in lazer's order (sorted by start time).
     pub nested: Vec<SliderNested>,
+    /// lazer: `NodeSamples`, one list per node (head, each repeat, tail), with the control points applied.
+    pub node_samples: Vec<Vec<HitSample>>,
+    /// lazer: `TailSamples`. The slider plays these itself when it ends, if its tail was hit.
+    pub tail_samples: Vec<HitSample>,
+    /// The sample every tick of the slider has (lazer: the slider's normal sample, renamed `slidertick`).
+    pub tick_sample: Option<HitSample>,
+    /// lazer: `CreateSlidingSamples()`: the loops that play while the slider is tracked.
+    pub sliding_samples: Vec<HitSample>,
 }
 
 impl Slider {
     /// lazer: `SpanCount()`.
     pub fn span_count(&self) -> i32 {
         self.repeat_count + 1
+    }
+
+    /// The samples of `nested[index]` (lazer: the nested object's `Samples`): the head's are node 0, a
+    /// repeat's are node `span_index + 1`, a tick has the slider's tick sample, and the tail has none
+    /// (the slider plays [`Slider::tail_samples`] itself).
+    pub fn nested_samples(&self, index: usize) -> &[HitSample] {
+        let n = &self.nested[index];
+        match n.kind {
+            NestedKind::Head => &self.node_samples[0],
+            NestedKind::Tick => self.tick_sample.as_slice(),
+            NestedKind::Repeat => &self.node_samples[n.span_index as usize + 1],
+            NestedKind::Tail => &[],
+        }
     }
 
     /// lazer: Slider.Duration.
@@ -180,12 +205,23 @@ pub struct Spinner {
     pub spins_required: i32,
     pub maximum_bonus_spins: i32,
     pub ticks: Vec<SpinnerTick>,
+    /// lazer: `CreateSpinningSamples()`: the loop that plays while the spinner is spun.
+    pub spinning_samples: Vec<HitSample>,
+    /// The sample of every bonus tick (lazer: `CreateHitSampleInfo("spinnerbonus")`).
+    pub bonus_sample: HitSample,
+    /// The sound of a spin completed after the last bonus tick (lazer: `SpinnerBonusMaxSampleInfo`).
+    pub bonus_max_sample: HitSample,
 }
 
 impl Spinner {
     /// lazer: SpinsRequiredForBonus.
     pub fn spins_required_for_bonus(&self) -> i32 {
         self.spins_required + BONUS_SPINS_GAP
+    }
+
+    /// The samples of `ticks[index]`: a bonus tick has the bonus sample, a plain tick none.
+    pub fn tick_samples(&self, index: usize) -> &[HitSample] {
+        if self.ticks[index].bonus { std::slice::from_ref(&self.bonus_sample) } else { &[] }
     }
 }
 
@@ -221,6 +257,9 @@ pub struct HitObject {
     pub hit_windows: Option<HitWindows>,
     /// Whether the object lies in a kiai section.
     pub kiai: bool,
+    /// lazer: `Samples`, with the control points applied. A circle plays them when hit; a spinner when it ends
+    /// hit; a slider never plays them itself (its sliding, tick and tail sounds come from them).
+    pub samples: Vec<HitSample>,
     pub kind: HitObjectKind,
 }
 
@@ -348,9 +387,16 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
     // lazer: OsuBeatmapConverter.ConvertHitObject.
     let mut objects: Vec<HitObject> = Vec::with_capacity(legacy.objects.len());
     for o in legacy.objects {
+        let samples = o.samples;
         let kind = match o.kind {
             LegacyKind::Circle => HitObjectKind::Circle,
             LegacyKind::Slider { path, repeat_count } => {
+                // lazer: Slider.PopulateNodeSamples: at least one list per node.
+                let mut node_samples = o.node_samples;
+                while node_samples.len() < repeat_count as usize + 2 {
+                    node_samples.push(samples.iter().map(|s| s.with_name(s.name)).collect());
+                }
+
                 // lazer: LegacyBeatmapDecoder.applyDefaults
                 let dp = cp.difficulty_point_at(o.start_time);
                 HitObjectKind::Slider(Slider {
@@ -367,6 +413,10 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
                     end_time: o.start_time,
                     end_position: o.position,
                     nested: Vec::new(),
+                    tail_samples: node_samples[repeat_count as usize + 1].clone(),
+                    node_samples,
+                    tick_sample: create_tick_sample(&samples),
+                    sliding_samples: create_sliding_samples(&samples),
                 })
             }
             LegacyKind::Spinner { duration } => HitObjectKind::Spinner(Spinner {
@@ -374,6 +424,9 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
                 spins_required: 1,
                 maximum_bonus_spins: 1,
                 ticks: Vec::new(),
+                spinning_samples: create_spinning_samples(&samples),
+                bonus_sample: create_hit_sample_info(&samples, SampleName::SpinnerBonus),
+                bonus_max_sample: create_bonus_max_sample(&samples),
             }),
         };
 
@@ -398,6 +451,7 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
             last_in_combo: false,
             hit_windows: None,
             kiai: false,
+            samples,
             kind,
         });
     }

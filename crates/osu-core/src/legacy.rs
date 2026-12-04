@@ -20,7 +20,10 @@ use rosu_map::section::metadata::{Metadata, MetadataState};
 use rosu_map::{DecodeBeatmap, DecodeState};
 
 use crate::path::{PathControlPoint, PathType, SliderPath};
-use crate::timing::{ControlPointBuilder, ControlPoints};
+use crate::samples::{
+    convert_sound_type, read_custom_sample_banks, Bank, HitSample, SampleBankInfo, SamplePoint,
+};
+use crate::timing::{ControlPointBuilder, ControlPoints, TimingLine};
 use crate::vec2::Vec2;
 
 /// lazer: LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET.
@@ -31,6 +34,10 @@ const FIRST_LAZER_VERSION: i32 = 128;
 const MAX_COORDINATE_VALUE: f64 = 131072.0;
 /// lazer: Parsing.MAX_PARSE_VALUE.
 const MAX_PARSE_VALUE: f64 = i32::MAX as f64;
+/// lazer: LegacyBeatmapDecoder.CONTROL_POINT_LENIENCY.
+const CONTROL_POINT_LENIENCY: f64 = 5.0;
+/// lazer: ConvertSlider.base_scoring_distance.
+const CONVERT_SLIDER_BASE_SCORING_DISTANCE: f64 = 100.0;
 
 /// A line that could not be read. Like lazer, the decoder skips the line and carries on.
 #[derive(Debug)]
@@ -57,6 +64,9 @@ pub(crate) struct RawBeatmap {
     pub events: Events,
     pub colors: Colors,
     pub timing_lines: Vec<String>,
+    /// The `[General]` `SampleSet` (as a `LegacySampleBank` number) and `SampleVolume` in force when each
+    /// timing line was read; same length as `timing_lines`.
+    pub timing_defaults: Vec<(i32, i32)>,
     pub object_lines: Vec<String>,
 }
 
@@ -68,7 +78,10 @@ pub(crate) struct RawState {
     events: EventsState,
     colors: ColorsState,
     timing_lines: Vec<String>,
+    timing_defaults: Vec<(i32, i32)>,
     object_lines: Vec<String>,
+    default_sample_set: i32,
+    default_sample_volume: i32,
 }
 
 impl DecodeState for RawState {
@@ -81,7 +94,11 @@ impl DecodeState for RawState {
             events: EventsState::create(version),
             colors: ColorsState::create(version),
             timing_lines: Vec::new(),
+            timing_defaults: Vec::new(),
             object_lines: Vec::new(),
+            // lazer: LegacyBeatmapDecoder.defaultSampleBank (None) and defaultSampleVolume.
+            default_sample_set: 0,
+            default_sample_volume: 100,
         }
     }
 }
@@ -96,6 +113,7 @@ impl From<RawState> for RawBeatmap {
             events: s.events,
             colors: s.colors,
             timing_lines: s.timing_lines,
+            timing_defaults: s.timing_defaults,
             object_lines: s.object_lines,
         }
     }
@@ -106,6 +124,27 @@ impl DecodeBeatmap for RawBeatmap {
     type State = RawState;
 
     fn parse_general(state: &mut RawState, line: &str) -> Result<(), LineError> {
+        // lazer: LegacyBeatmapDecoder.handleGeneral reads SampleSet and SampleVolume itself. rosu-map parses
+        // them differently (case, flag lists), so they are read here from the line.
+        let stripped = strip_comments(line).trim();
+        let (key, value) = match stripped.split_once(':') {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (stripped, ""),
+        };
+        match key {
+            "SampleSet" => {
+                if let Ok(n) = parse_sample_bank_enum(value) {
+                    state.default_sample_set = n;
+                }
+            }
+            "SampleVolume" => {
+                if let Ok(n) = parse_i32(value) {
+                    state.default_sample_volume = n;
+                }
+            }
+            _ => {}
+        }
+
         General::parse_general(&mut state.general, line).map_err(|e| LineError(e.to_string()))
     }
 
@@ -127,6 +166,7 @@ impl DecodeBeatmap for RawBeatmap {
 
     fn parse_timing_points(state: &mut RawState, line: &str) -> Result<(), LineError> {
         state.timing_lines.push(line.to_owned());
+        state.timing_defaults.push((state.default_sample_set, state.default_sample_volume));
         Ok(())
     }
 
@@ -150,6 +190,29 @@ impl DecodeBeatmap for RawBeatmap {
     fn parse_mania(_: &mut RawState, _: &str) -> Result<(), LineError> {
         Ok(())
     }
+}
+
+/// lazer: `Enum.Parse<LegacySampleBank>(text)`: a number, or names (case-sensitive) joined with commas
+/// whose values are combined with OR. Anything else throws, which skips the `[General]` line.
+fn parse_sample_bank_enum(text: &str) -> Result<i32, LineError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return err("empty enum value");
+    }
+    if text.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+') {
+        return text.parse::<i32>().map_err(|_| LineError(format!("bad enum number {text:?}")));
+    }
+    let mut value = 0;
+    for token in text.split(',') {
+        value |= match token.trim() {
+            "None" => 0,
+            "Normal" => 1,
+            "Soft" => 2,
+            "Drum" => 3,
+            other => return err(format!("not a LegacySampleBank: {other:?}")),
+        };
+    }
+    Ok(value)
 }
 
 /// lazer: LegacyDecoder.StripComments followed by TrimEnd.
@@ -189,7 +252,7 @@ fn parse_f32_limit(s: &str, limit: f32) -> Result<f32, LineError> {
     Ok(v)
 }
 
-fn parse_i32(s: &str) -> Result<i32, LineError> {
+pub(crate) fn parse_i32(s: &str) -> Result<i32, LineError> {
     let v: i32 = s.trim().parse().map_err(|_| LineError(format!("not an integer: {s:?}")))?;
     if (v as f64) < -MAX_PARSE_VALUE || (v as f64) > MAX_PARSE_VALUE {
         return err("Value out of range");
@@ -221,6 +284,12 @@ pub(crate) struct LegacyObject {
     pub new_combo: bool,
     pub combo_offset: i32,
     pub kind: LegacyKind,
+    /// lazer: HitObject.Samples. Straight from the line when parsed; with the control point applied after `decode`.
+    pub samples: Vec<HitSample>,
+    /// lazer: ConvertSlider.NodeSamples (empty for circles and spinners).
+    pub node_samples: Vec<Vec<HitSample>>,
+    /// lazer: ConvertSlider.Distance, the length of the path as the decoder's slider holds it (0 for other kinds).
+    pub convert_distance: f64,
 }
 
 /// What lazer's `LegacyBeatmapDecoder` leaves behind for an osu! map.
@@ -249,10 +318,10 @@ pub(crate) fn decode(raw: RawBeatmap) -> Result<LegacyBeatmap, String> {
 
     // [TimingPoints]
     let mut cp = ControlPointBuilder::default();
-    for line in &raw.timing_lines {
+    for (line, &(default_set, default_volume)) in raw.timing_lines.iter().zip(&raw.timing_defaults) {
         let line = strip_comments(line);
         // A line that fails is skipped, as in lazer.
-        let _ = parse_timing_line(&mut cp, line, offset);
+        let _ = parse_timing_line(&mut cp, line, offset, default_set, default_volume);
     }
     let control_points = cp.finish().deep_clone();
 
@@ -297,6 +366,11 @@ pub(crate) fn decode(raw: RawBeatmap) -> Result<LegacyBeatmap, String> {
     // Objects may be out of order only in hand-edited files. Stable sort keeps parse order for ties.
     objects.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
 
+    // lazer: applySamples.
+    for o in objects.iter_mut() {
+        apply_samples(o, &control_points, d.slider_multiplier);
+    }
+
     // lazer: postProcessBreaks. The first object after each break starts a new combo.
     let mut current_break = 0usize;
     let mut force_new_combo = false;
@@ -332,7 +406,7 @@ pub(crate) fn decode(raw: RawBeatmap) -> Result<LegacyBeatmap, String> {
 }
 
 /// lazer: LegacyBeatmapDecoder.handleTimingPoint.
-fn parse_timing_line(cp: &mut ControlPointBuilder, line: &str, offset: f64) -> Result<(), LineError> {
+fn parse_timing_line(cp: &mut ControlPointBuilder, line: &str, offset: f64, default_set: i32, default_volume: i32) -> Result<(), LineError> {
     let split: Vec<&str> = line.split(',').collect();
     if split.len() < 2 {
         return err("timing point needs a time and a beat length");
@@ -354,15 +428,17 @@ fn parse_timing_line(cp: &mut ControlPointBuilder, line: &str, offset: f64) -> R
         }
     }
 
-    // Sample set, custom bank and volume do not matter here, but a bad number fails the line in lazer.
+    let mut sample_set = default_set;
     if split.len() >= 4 {
-        parse_i32(split[3])?;
+        sample_set = parse_i32(split[3])?;
     }
+    let mut custom_sample_bank = 0;
     if split.len() >= 5 {
-        parse_i32(split[4])?;
+        custom_sample_bank = parse_i32(split[4])?;
     }
+    let mut sample_volume = default_volume;
     if split.len() >= 6 {
-        parse_i32(split[5])?;
+        sample_volume = parse_i32(split[5])?;
     }
 
     let mut timing_change = true;
@@ -379,8 +455,51 @@ fn parse_timing_line(cp: &mut ControlPointBuilder, line: &str, offset: f64) -> R
         omit_first_bar_line = flags & 8 != 0;
     }
 
-    cp.add_line(time, beat_length, time_signature, timing_change, kiai, omit_first_bar_line)
+    // lazer: LegacySampleControlPoint. The volume bindable holds 0 to 100; `time` is filled in by the builder.
+    let sample = SamplePoint {
+        time,
+        bank: Bank::from_sample_set(sample_set),
+        volume: sample_volume.clamp(0, 100),
+        custom_bank: custom_sample_bank,
+    };
+
+    cp.add_line(TimingLine { time, beat_length, time_signature, timing_change, kiai, omit_first_bar_line, sample })
         .map_err(LineError)
+}
+
+/// lazer: LegacyBeatmapDecoder.applySamples. Fills in what the object's own sample string left open from the
+/// sample control point at the object (and at each slider node), looked up a little late
+/// (`CONTROL_POINT_LENIENCY`).
+fn apply_samples(o: &mut LegacyObject, cp: &ControlPoints, slider_multiplier: f64) {
+    let start = o.start_time;
+
+    match &o.kind {
+        LegacyKind::Slider { repeat_count, .. } => {
+            let point = cp.sample_point_at(start + CONTROL_POINT_LENIENCY + 1.0);
+            o.samples = o.samples.iter().map(|s| s.applied(&point)).collect();
+
+            // lazer: ConvertSlider.Velocity and .Duration, as they stand when the decoder applies samples.
+            let timing = cp.timing_point_at(start);
+            let multiplier = cp.difficulty_point_at(start).slider_velocity;
+            let velocity = CONVERT_SLIDER_BASE_SCORING_DISTANCE * slider_multiplier * multiplier / timing.beat_length;
+            let span_count = (*repeat_count + 1) as f64;
+            let duration = span_count * o.convert_distance / velocity;
+
+            for (i, node) in o.node_samples.iter_mut().enumerate() {
+                let time = start + i as f64 * duration / span_count + CONTROL_POINT_LENIENCY;
+                let point = cp.sample_point_at(time);
+                *node = node.iter().map(|s| s.applied(&point)).collect();
+            }
+        }
+        kind => {
+            let end_time = match kind {
+                LegacyKind::Spinner { duration } => start + duration,
+                _ => start,
+            };
+            let point = cp.sample_point_at(end_time + CONTROL_POINT_LENIENCY);
+            o.samples = o.samples.iter().map(|s| s.applied(&point)).collect();
+        }
+    }
 }
 
 struct ObjectParser {
@@ -414,17 +533,27 @@ impl ObjectParser {
         let combo = kind_bits & 4 != 0;
         kind_bits &= !4;
         // The sound type must parse, like in lazer.
-        parse_i32(split[4])?;
+        let sound_type = parse_i32(split[4])?;
 
         let result = if kind_bits & 1 != 0 {
             let new_combo = self.first_object || self.last_was_spinner || combo;
             self.last_was_spinner = false;
+
+            // lazer creates the circle first; a sample string that fails afterwards still leaves it as "last object".
+            let mut info = SampleBankInfo::default();
+            if split.len() > 5 {
+                read_custom_sample_banks(split[5], &mut info, false)?;
+            }
+
             LegacyObject {
                 start_time,
                 position: pos,
                 new_combo,
                 combo_offset: if combo { combo_offset } else { 0 },
                 kind: LegacyKind::Circle,
+                samples: convert_sound_type(sound_type, &info),
+                node_samples: Vec::new(),
+                convert_distance: 0.0,
             }
         } else if kind_bits & 2 != 0 {
             if split.len() < 7 {
@@ -447,6 +576,34 @@ impl ObjectParser {
                 }
             }
 
+            // lazer: the slider's own sample banks, then the per-node ones. Each node starts from a copy of the slider's.
+            let mut info = SampleBankInfo::default();
+            if split.len() > 10 {
+                read_custom_sample_banks(split[10], &mut info, true)?;
+            }
+
+            // One node for each repeat, plus the start and end nodes.
+            let nodes = repeat_count as usize + 2;
+            let mut node_infos: Vec<SampleBankInfo> = vec![info.clone(); nodes];
+
+            if split.len() > 9 && !split[9].is_empty() {
+                for (node, sets) in node_infos.iter_mut().zip(split[9].split('|')) {
+                    read_custom_sample_banks(sets, node, false)?;
+                }
+            }
+
+            let mut node_sounds = vec![sound_type; nodes];
+
+            if split.len() > 8 && !split[8].is_empty() {
+                for (node, adds) in node_sounds.iter_mut().zip(split[8].split('|')) {
+                    // int.TryParse: a bad number is sound type 0.
+                    *node = adds.trim().parse::<i32>().unwrap_or(0);
+                }
+            }
+
+            let mut node_samples: Vec<Vec<HitSample>> =
+                node_sounds.iter().zip(&node_infos).map(|(&sound, node)| convert_sound_type(sound, node)).collect();
+
             let control_points = convert_path_string(split[5], pos, self.version)?;
 
             // Build the path the way lazer's ConvertSlider holds it (no catmull optimisation) to read its
@@ -462,6 +619,10 @@ impl ObjectParser {
             // lazer: createSlider. Zero-length sliders cannot have repeats.
             if (check_distance - 0.0).abs() <= 1e-7 {
                 repeat_count = 0;
+                // lazer: nodeSamples = [nodeSamples[0], nodeSamples[^1]]
+                let last = node_samples.pop().expect("a slider has at least two nodes");
+                node_samples.truncate(1);
+                node_samples.push(last);
             }
 
             let new_combo = self.first_object || self.last_was_spinner || combo;
@@ -472,6 +633,9 @@ impl ObjectParser {
                 new_combo,
                 combo_offset: if combo { combo_offset } else { 0 },
                 kind: LegacyKind::Slider { path, repeat_count },
+                samples: convert_sound_type(sound_type, &info),
+                node_samples,
+                convert_distance: check_distance,
             }
         } else if kind_bits & 8 != 0 {
             if split.len() < 6 {
@@ -480,6 +644,12 @@ impl ObjectParser {
             let end = parse_f64(split[5])?;
             let duration = (end + self.offset - start_time).max(0.0);
             self.last_was_spinner = true;
+
+            let mut info = SampleBankInfo::default();
+            if split.len() > 6 {
+                read_custom_sample_banks(split[6], &mut info, false)?;
+            }
+
             // Spinners cannot have combo offset.
             LegacyObject {
                 start_time,
@@ -487,6 +657,9 @@ impl ObjectParser {
                 new_combo: combo,
                 combo_offset: 0,
                 kind: LegacyKind::Spinner { duration },
+                samples: convert_sound_type(sound_type, &info),
+                node_samples: Vec::new(),
+                convert_distance: 0.0,
             }
         } else if kind_bits & 128 != 0 {
             // Hold notes come from BMS converts and have no meaning in osu!standard.
@@ -790,5 +963,95 @@ mod tests {
         // A failed line does not clear the first-object flag.
         let o = p.parse("0,0,1000,1,0").unwrap().unwrap();
         assert!(o.new_combo);
+    }
+
+    #[test]
+    fn circle_sample_string_sets_banks_volume_and_custom_bank() {
+        let mut p = parser(14, 0.0);
+        // Sound type 2 (whistle only): the normal sample is layered. Banks soft/drum, custom bank 5, volume 60.
+        let o = p.parse("0,0,1000,1,2,2:3:5:60:").unwrap().unwrap();
+        assert_eq!(o.samples.len(), 2);
+        let (normal, whistle) = (&o.samples[0], &o.samples[1]);
+        assert_eq!((normal.bank, normal.volume, normal.layered, normal.suffix), (Bank::Soft, 60, true, Some(5)));
+        assert!(normal.bank_specified && normal.editor_auto_bank);
+        assert_eq!((whistle.bank, whistle.volume, whistle.suffix, whistle.editor_auto_bank), (Bank::Drum, 60, Some(5), false));
+    }
+
+    #[test]
+    fn no_sample_string_leaves_everything_open() {
+        let mut p = parser(14, 0.0);
+        let o = p.parse("0,0,1000,1,0").unwrap().unwrap();
+        assert_eq!(o.samples.len(), 1);
+        let s = &o.samples[0];
+        assert_eq!((s.bank, s.volume, s.bank_specified, s.layered, s.custom_bank()), (Bank::Normal, 0, false, false, Some(0)));
+    }
+
+    #[test]
+    fn file_name_replaces_the_normal_sample() {
+        let mut p = parser(14, 0.0);
+        let o = p.parse("0,0,1000,1,4,0:0:0:30:clap.wav").unwrap().unwrap();
+        assert_eq!(o.samples.len(), 2);
+        assert_eq!(o.samples[0].filename.as_deref(), Some("clap.wav"));
+        assert_eq!(o.samples[0].volume, 30);
+        assert_eq!(o.samples[1].name.as_str(), "hitfinish");
+    }
+
+    #[test]
+    fn a_sample_string_with_one_part_drops_the_line_but_not_the_first_object_flag() {
+        let mut p = parser(14, 0.0);
+        assert!(p.parse("0,0,1000,1,0,3").is_err());
+        assert!(p.parse("0,0,1100,1,0").unwrap().unwrap().new_combo);
+        // Negative volumes become 0.
+        let o = p.parse("0,0,1200,1,0,1:1:0:-5:").unwrap().unwrap();
+        assert_eq!(o.samples[0].volume, 0);
+    }
+
+    #[test]
+    fn slider_nodes_get_their_own_sounds_and_banks() {
+        let mut p = parser(14, 0.0);
+        // 3 spans -> 4 nodes; two sounds and two bank pairs listed, the rest inherit the slider's.
+        let o = p.parse("100,100,1000,2,0,L|200:100,3,100,2|4,1:2|3:3,2:0:0:0:").unwrap().unwrap();
+        assert_eq!(o.node_samples.len(), 4);
+        let names = |i: usize| o.node_samples[i].iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(0), ["hitnormal", "hitwhistle"]);
+        assert_eq!(names(1), ["hitnormal", "hitfinish"]);
+        assert_eq!(names(2), ["hitnormal"]);
+        assert_eq!(names(3), ["hitnormal"]);
+        // Node 0: normal bank 1 (normal), additions bank 2 (soft). Node 1: drum / drum.
+        assert_eq!((o.node_samples[0][0].bank, o.node_samples[0][1].bank), (Bank::Normal, Bank::Soft));
+        assert_eq!((o.node_samples[1][0].bank, o.node_samples[1][1].bank), (Bank::Drum, Bank::Drum));
+        // Nodes without a list entry use the slider's banks from the last field: soft, additions inherit it.
+        assert_eq!(o.node_samples[2][0].bank, Bank::Soft);
+        assert!(o.node_samples[2][0].bank_specified);
+        // The slider's own samples come from the last field too.
+        assert_eq!(o.samples[0].bank, Bank::Soft);
+    }
+
+    #[test]
+    fn zero_length_slider_keeps_only_first_and_last_node_samples() {
+        let mut p = parser(14, 0.0);
+        let o = p.parse("100,100,1000,2,0,L|100:100,5,100,2|0|0|0|0|4").unwrap().unwrap();
+        assert_eq!(o.node_samples.len(), 2);
+        assert_eq!(o.node_samples[0].len(), 2);
+        assert_eq!(o.node_samples[1][1].name.as_str(), "hitfinish");
+    }
+
+    #[test]
+    fn bad_edge_sound_number_is_sound_type_zero() {
+        let mut p = parser(14, 0.0);
+        let o = p.parse("100,100,1000,2,2,L|200:100,2,100,x|8").unwrap().unwrap();
+        assert_eq!(o.node_samples[0].len(), 1);
+        assert_eq!(o.node_samples[1][1].name.as_str(), "hitclap");
+    }
+
+    #[test]
+    fn general_sample_set_follows_enum_parse() {
+        assert_eq!(parse_sample_bank_enum("Soft").unwrap(), 2);
+        assert_eq!(parse_sample_bank_enum("3").unwrap(), 3);
+        assert_eq!(parse_sample_bank_enum("7").unwrap(), 7);
+        assert_eq!(parse_sample_bank_enum("Normal, Soft").unwrap(), 3);
+        // Names are case-sensitive in lazer's Enum.Parse; the line is then skipped.
+        assert!(parse_sample_bank_enum("soft").is_err());
+        assert!(parse_sample_bank_enum("").is_err());
     }
 }
