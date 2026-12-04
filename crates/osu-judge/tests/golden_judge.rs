@@ -5,6 +5,12 @@
 //! judgements and, per position, `index`, `nested`, `result`, `max_result`, and the final combo and max combo.
 //! `time` and `time_offset` are compared within 1e-6 ms, accuracy within 1e-9.
 //!
+//! Score and health are compared too, for every judgement and every pass: `total_score`, `combo` and the final total
+//! score exactly; `health`, `health_before`, `health_change` and the health after every pass within 1e-9
+//! (the largest difference is printed); the setups of both processors (score multiplier and maxima, drain rate,
+//! target health, break and no-drain periods); and the moment health first reached the fail condition. Each
+//! judgement's `nested_index` must point at the nested object it names.
+//!
 //! `generated_passes_equal_recorded_passes` lets the crate produce the pass list itself (16 ms host steps with the
 //! gameplay clock's drift recovery, plus replay frame times) and compares it with the recorded one.
 //!
@@ -21,6 +27,7 @@ use osu_judge::{run_replay, run_replay_at};
 
 const TIME_TOLERANCE: f64 = 1e-6;
 const ACCURACY_TOLERANCE: f64 = 1e-9;
+const HEALTH_TOLERANCE: f64 = 1e-9;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
@@ -35,6 +42,10 @@ struct Verdict {
     /// How many `time_offset`s differ by more than the tolerance.
     offset_strict: usize,
     judgements: usize,
+    /// Largest absolute difference of any health value (per judgement, per pass, final) and of the drain rate.
+    health_max_diff: f64,
+    /// How many score / health / setup fields differ.
+    score_health: usize,
 }
 
 fn describe(j: &Judgement) -> String {
@@ -49,8 +60,8 @@ fn describe(j: &Judgement) -> String {
     )
 }
 
-fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome) -> Verdict {
-    let mut v = Verdict { first_mismatch: None, structural: 0, offset_strict: 0, judgements: lazer.judgements.len() };
+fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, map: &PlayableBeatmap) -> Verdict {
+    let mut v = Verdict { first_mismatch: None, structural: 0, offset_strict: 0, judgements: lazer.judgements.len(), health_max_diff: 0.0, score_health: 0 };
     let first = |v: &mut Verdict, msg: String| {
         if v.first_mismatch.is_none() {
             v.first_mismatch = Some(msg);
@@ -94,7 +105,141 @@ fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome) -> Verdict {
         first(&mut v, format!("final accuracy: lazer {}, ours {}", lazer.accuracy, ours.score.accuracy()));
     }
 
+    compare_score_health(lazer, ours, &mut v);
+
+    for (pos, o) in ours.judgements.iter().enumerate() {
+        if let Some(msg) = nested_index_problem(map, o) {
+            v.structural += 1;
+            first(&mut v, format!("position {pos}: {msg}"));
+        }
+    }
+
     v
+}
+
+/// `nested_index` must be `None` for an object itself and otherwise point at the nested object the judgement names.
+fn nested_index_problem(map: &PlayableBeatmap, j: &Judgement) -> Option<String> {
+    use osu_core::HitObjectKind;
+    use osu_judge::NestedKind;
+
+    let (Some(kind), Some(k)) = (j.nested, j.nested_index) else {
+        return (j.nested.is_some() != j.nested_index.is_some()).then(|| format!("nested {:?} but nested_index {:?}", j.nested, j.nested_index));
+    };
+
+    match (&map.objects[j.index].kind, kind) {
+        (HitObjectKind::Slider(s), NestedKind::Head | NestedKind::Tick | NestedKind::Repeat | NestedKind::Tail) => {
+            let Some(n) = s.nested.get(k) else { return Some(format!("nested_index {k} is out of range ({} nested objects)", s.nested.len())) };
+            let same_kind = NestedKind::from(n.kind) == kind;
+            (!same_kind || n.start_time != j.time).then(|| format!("nested_index {k} is a {:?} at {}, the judgement is a {} at {}", n.kind, n.start_time, kind.name(), j.time))
+        }
+        (HitObjectKind::Spinner(s), NestedKind::SpinnerTick) => {
+            let Some(t) = s.ticks.get(k) else { return Some(format!("nested_index {k} is out of range ({} ticks)", s.ticks.len())) };
+            (t.start_time != j.time).then(|| format!("nested_index {k} is a spinner tick at {}, the judgement is at {}", t.start_time, j.time))
+        }
+        _ => Some(format!("nested kind {} on a different kind of object", kind.name())),
+    }
+}
+
+/// total score, combo, health, the setups and the fail moment.
+fn compare_score_health(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, v: &mut Verdict) {
+    let bad = |v: &mut Verdict, msg: String| {
+        v.score_health += 1;
+        if v.first_mismatch.is_none() {
+            v.first_mismatch = Some(msg);
+        }
+    };
+
+    if lazer.total_score != ours.score.total_score() {
+        bad(v, format!("final total score: lazer {}, ours {}", lazer.total_score, ours.score.total_score()));
+    }
+
+    let Some(sh) = &lazer.score_health else {
+        bad(v, "the judge file has no score and health fields; regenerate it with the current oracle".to_string());
+        return;
+    };
+
+    let health_diff = |v: &mut Verdict, a: f64, b: f64| -> bool {
+        let d = (a - b).abs();
+        v.health_max_diff = v.health_max_diff.max(d);
+        d <= HEALTH_TOLERANCE
+    };
+
+    // per judgement
+    for (pos, ((l, rec), o)) in lazer.judgements.iter().zip(&sh.records).zip(&ours.judgements).enumerate() {
+        if rec.total_score != o.total_score {
+            bad(v, format!("position {pos}: total score after {}: lazer {}, ours {}", describe(l), rec.total_score, o.total_score));
+        }
+        if rec.combo != o.combo {
+            bad(v, format!("position {pos}: combo after {}: lazer {}, ours {}", describe(l), rec.combo, o.combo));
+        }
+        for (name, a, b) in [("health before", rec.health_before, o.health_before), ("health change", rec.health_change, o.health_change), ("health after", rec.health, o.health)] {
+            if !health_diff(v, a, b) {
+                bad(v, format!("position {pos}: {name} of {}: lazer {a}, ours {b}", describe(l)));
+            }
+        }
+    }
+
+    // lazer's own numbers must agree with each other: a pass that raised judgements ends with the health of the last of them
+    for (pos, rec) in sh.records.iter().enumerate() {
+        let last_of_pass = sh.records.get(pos + 1).is_none_or(|next| next.pass != rec.pass);
+
+        if last_of_pass && sh.pass_health.get(rec.pass) != Some(&rec.health) {
+            bad(v, format!("the oracle's own data: pass {} ends with health {:?} but its last judgement (position {pos}) left {}", rec.pass, sh.pass_health.get(rec.pass), rec.health));
+        }
+    }
+
+    // per pass
+    if sh.pass_health.len() != ours.pass_health.len() {
+        bad(v, format!("pass health count: lazer {}, ours {}", sh.pass_health.len(), ours.pass_health.len()));
+    }
+    for (k, (a, b)) in sh.pass_health.iter().zip(&ours.pass_health).enumerate() {
+        if !health_diff(v, *a, *b) {
+            bad(v, format!("pass {k} (time {:?}): health lazer {a}, ours {b}", lazer.passes.as_ref().and_then(|p| p.get(k))));
+        }
+    }
+
+    // setups
+    let (ls, os) = (&sh.score_setup, ours.score.setup());
+    let setup = |v: &mut Verdict, name: &str, ok: bool, a: String, b: String| {
+        if !ok {
+            bad(v, format!("score/health setup `{name}`: lazer {a}, ours {b}"));
+        }
+    };
+    setup(v, "multiplier", ls.multiplier == os.multiplier, ls.multiplier.to_string(), os.multiplier.to_string());
+    setup(v, "maximum_base_score", ls.maximum_base_score == os.maximum_base_score, ls.maximum_base_score.to_string(), os.maximum_base_score.to_string());
+    setup(
+        v,
+        "maximum_accuracy_judgement_count",
+        ls.maximum_accuracy_judgement_count == os.maximum_accuracy_judgement_count,
+        ls.maximum_accuracy_judgement_count.to_string(),
+        os.maximum_accuracy_judgement_count.to_string(),
+    );
+    setup(v, "maximum_combo_portion", ls.maximum_combo_portion == os.maximum_combo_portion, ls.maximum_combo_portion.to_string(), os.maximum_combo_portion.to_string());
+    setup(v, "maximum_total_score", ls.maximum_total_score == os.maximum_total_score, ls.maximum_total_score.to_string(), os.maximum_total_score.to_string());
+    setup(v, "maximum_combo", ls.maximum_combo == os.maximum_combo, ls.maximum_combo.to_string(), os.maximum_combo.to_string());
+
+    let (lh, oh) = (&sh.health_setup, &ours.health_setup);
+    v.health_max_diff = v.health_max_diff.max((lh.drain_rate - oh.drain_rate).abs());
+    setup(v, "drain_rate", lh.drain_rate == oh.drain_rate, format!("{:?}", lh.drain_rate), format!("{:?}", oh.drain_rate));
+    setup(v, "drain_start_time", lh.drain_start_time == oh.drain_start_time, lh.drain_start_time.to_string(), oh.drain_start_time.to_string());
+    setup(v, "drain_lenience", lh.drain_lenience == oh.drain_lenience, lh.drain_lenience.to_string(), oh.drain_lenience.to_string());
+    setup(v, "hp", lh.hp == oh.hp, lh.hp.to_string(), oh.hp.to_string());
+    setup(v, "target_minimum_health", lh.target_minimum_health == oh.target_minimum_health, lh.target_minimum_health.to_string(), oh.target_minimum_health.to_string());
+    setup(v, "gameplay_end_time", lh.gameplay_end_time == oh.gameplay_end_time, lh.gameplay_end_time.to_string(), oh.gameplay_end_time.to_string());
+    setup(v, "increase_count", lh.increase_count == oh.increase_count, lh.increase_count.to_string(), oh.increase_count.to_string());
+    setup(v, "increase_sum", lh.increase_sum == oh.increase_sum, format!("{:?}", lh.increase_sum), format!("{:?}", oh.increase_sum));
+    setup(v, "first_increase_time", lh.first_increase_time == oh.first_increase_time, lh.first_increase_time.to_string(), oh.first_increase_time.to_string());
+    setup(v, "last_increase_time", lh.last_increase_time == oh.last_increase_time, lh.last_increase_time.to_string(), oh.last_increase_time.to_string());
+    setup(v, "breaks", lh.breaks == oh.breaks, format!("{:?}", lh.breaks), format!("{:?}", oh.breaks));
+    setup(v, "no_drain_periods", lh.no_drain_periods == oh.no_drain_periods, format!("{:?}", lh.no_drain_periods), format!("{:?}", oh.no_drain_periods));
+
+    // the fail moment
+    let same_fail = match (sh.would_fail, ours.would_fail) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.judgement == b.judgement && (a.time - b.time).abs() <= TIME_TOLERANCE,
+        _ => false,
+    };
+    setup(v, "would_fail", same_fail, format!("{:?}", sh.would_fail), format!("{:?}", ours.would_fail));
 }
 
 struct Case {
@@ -163,7 +308,7 @@ fn load_case(root: &Path, case: &Case) -> Result<Loaded, String> {
 fn run_case(root: &Path, case: &Case) -> Result<(Verdict, Vec<String>), String> {
     let l = load_case(root, case)?;
     let ours = run_replay_at(Arc::clone(&l.map), &l.frames, &l.passes);
-    let mut verdict = compare(&l.judge, &ours);
+    let mut verdict = compare(&l.judge, &ours, &l.map);
 
     // The replay handler must stop on the recorded times itself: a recorded pass it moves would be a pass lazer
     // did not run there.
@@ -218,18 +363,25 @@ fn every_judge_file_matches_lazer() {
     let (root, cases) = cases();
     let mut failed = Vec::new();
     let mut report = String::new();
+    let mut worst_health: f64 = 0.0;
 
     for case in &cases {
         match run_case(&root, case) {
             Ok((v, context)) => match &v.first_mismatch {
                 None => {
-                    writeln!(report, "PASS {} ({} judgements, every time offset within {TIME_TOLERANCE} ms)", case.name, v.judgements).unwrap();
+                    writeln!(
+                        report,
+                        "PASS {} ({} judgements, every time offset within {TIME_TOLERANCE} ms; score and health match, largest health difference {:e})",
+                        case.name, v.judgements, v.health_max_diff
+                    )
+                    .unwrap();
+                    worst_health = worst_health.max(v.health_max_diff);
                 }
                 Some(msg) => {
                     writeln!(
                         report,
-                        "FAIL {}: first mismatch: {msg}\n    ({} judgements; {} structural, {} offset mismatches)",
-                        case.name, v.judgements, v.structural, v.offset_strict
+                        "FAIL {}: first mismatch: {msg}\n    ({} judgements; {} structural, {} offset mismatches, {} score/health mismatches)",
+                        case.name, v.judgements, v.structural, v.offset_strict, v.score_health
                     )
                     .unwrap();
                     for line in context {
@@ -247,6 +399,7 @@ fn every_judge_file_matches_lazer() {
 
     println!("{report}");
     println!("{} of {} judge files match", cases.len() - failed.len(), cases.len());
+    println!("largest health difference over all matching files (judgements, passes, drain rate): {worst_health:e}");
 
     assert!(failed.is_empty(), "{} judge files do not match lazer: {}", failed.len(), failed.join(", "));
 }
@@ -290,7 +443,7 @@ fn generated_passes_equal_recorded_passes() {
         }
 
         // The generated play must also judge like lazer.
-        let verdict = compare(&l.judge, &ours);
+        let verdict = compare(&l.judge, &ours, &l.map);
         if let Some(m) = verdict.first_mismatch {
             println!("FAIL {}: generated play differs from lazer: {m}", case.name);
             failed.push(case.name.clone());

@@ -107,6 +107,37 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
   // on these passes, so a replay of the same frames at the same pass times must give the same verdicts.
   "step_ms": 0.0,
   "passes": [0.0],
+  // The health processor's health after each pass, parallel to `passes` (same length): after the drain of that
+  // pass and after every judgement the pass raised.
+  "pass_health": [1.0],
+  // What the score processor settled on before play (ScoreProcessor.ApplyBeatmap simulates a perfect play).
+  "score_setup": {
+    "multiplier": 1.0,                      // the mods' score multiplier (OsuScoreMultiplierCalculatorV2)
+    "maximum_base_score": 0.0,              // maximumBaseScore
+    "maximum_accuracy_judgement_count": 0,  // maximumAccuracyJudgementCount
+    "maximum_combo_portion": 0.0,           // maximumComboPortion
+    "maximum_total_score": 0,               // MaximumTotalScore (a perfect play, spinner bonus included)
+    "maximum_combo": 0                      // MaximumCombo
+  },
+  // What the health processor (OsuHealthProcessor) settled on before play (DrainingHealthProcessor.ApplyBeatmap).
+  "health_setup": {
+    "drain_start_time": 0.0,          // start time of the first object
+    "drain_lenience": 0.0,
+    "hp": 5.0,                        // the map's HP after mods (Beatmap.Difficulty.DrainRate)
+    "target_minimum_health": 0.9,     // the lowest health a perfect play should reach
+    "drain_rate": 0.0,                // DrainRate: health lost per ms; found by a binary search over the simulated play
+    "gameplay_end_time": 0.0,         // end time of the last object in the list
+    "increase_count": 0,              // the health increases the drain-rate search ran over (one per judged thing but spinner ticks)
+    "increase_sum": 0.0,              //   their sum, added in order
+    "first_increase_time": 0.0,
+    "last_increase_time": 0.0,
+    "breaks": [[0.0, 0.0]],           // Beatmap.Breaks as [start, end]
+    "no_drain_periods": [[0.0, 0.0]]  // the periods without drain, sorted by start: from the end of the last object before a break to the start of the first object after it
+  },
+  // The first moment lazer's health reached its fail condition, or null. Failing is switched off in the oracle, so the
+  // play runs to the end; `judgement` is the position (0-based) in `judgements` of the result that did it, `time` the
+  // frame-stable time of its pass. The fail condition is checked at every result except bonus results and IgnoreHit.
+  "would_fail": null,
   // every judgement lazer raised, in the order lazer raised it
   "judgements": [
     {
@@ -115,11 +146,19 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
       "time": 6000.0,        // the judged object's own time
       "time_offset": 0.0,    // lazer's TimeOffset: how early (negative) or late the hit was
       "result": "Great",     // lazer HitResult name
-      "max_result": "Great"
+      "max_result": "Great",
+      "pass": 0,             // index into `passes` of the pass that raised it
+      "total_score": 0,      // ScoreProcessor.TotalScore right after this judgement was applied
+      "combo": 0,            // ScoreProcessor.Combo right after it
+      "health_before": 1.0,  // HealthProcessor.Health just before it (after that pass's drain)
+      "health_change": 0.0,  // the processor's own increase for this result (GetHealthIncreaseFor), before clamping to 0..1
+      "health": 1.0          // HealthProcessor.Health right after it: clamp(health_before + health_change, 0, 1)
     }
   ]
 }
 ```
+
+The fields `pass`, `total_score`, `combo`, `health_before`, `health_change`, `health`, `pass_health`, `score_setup`, `health_setup` and `would_fail` were added after the first version of the file; everything else is unchanged (readers of the old fields keep working). All numbers are lazer's own, read from its processors in the same run (doubles as the shortest text that reads back exactly). `health_change` is read by calling the health processor's own `GetHealthIncreaseFor` for the result once more (it is idempotent: the combo state only takes minimums), and the oracle stops with an error if `clamp(health_before + health_change)` is not exactly `health`. The oracle also stops if its pass recorder ran before a judgement of the same pass, which would put that judgement's health in the next pass's value. `increase_count` and `increase_sum` come from a second `OsuHealthProcessor` of the oracle's, run over the same map, whose drain rate must equal the real one exactly. Rust readers: parse with serde_json's `float_roundtrip` feature (the default float parser is off by up to 2 ulp, enough to move a slider tail one pass).
 
 ## `samples`
 

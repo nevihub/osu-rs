@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use osu_core::{HitObject, HitObjectKind, PlayableBeatmap, Slider, Vec2, TAIL_LENIENCY};
 
-use crate::result::{HitResult, Judgement, NestedKind, ScoreState};
+use crate::health::{FailInfo, HealthClass, HealthSetup, HealthState};
+use crate::result::{HitResult, Judgement, NestedKind, ScoreSetup, ScoreState};
 
 /// lazer: DrawableSliderBall.FOLLOW_AREA.
 pub const FOLLOW_AREA: f32 = 2.4;
@@ -78,6 +79,12 @@ enum Tgt {
 struct TgtInfo {
     index: usize,
     nested: Option<NestedKind>,
+    /// Index into `Slider::nested` / `Spinner::ticks`.
+    nested_index: Option<usize>,
+    health_class: HealthClass,
+    /// lazer: IHasComboInformation.NewCombo / LastInCombo of the judged object (false for nested objects).
+    new_combo: bool,
+    last_in_combo: bool,
     start: f64,
     end: f64,
     max_result: HitResult,
@@ -215,6 +222,7 @@ pub struct Judge {
     have_cursor: bool,
     pressed: [bool; 2],
     score: ScoreState,
+    health: HealthState,
 }
 
 impl Judge {
@@ -253,8 +261,10 @@ impl Judge {
         }
 
         let alive = Vec::with_capacity(objs.len().min(256));
+        let score = ScoreState::with_setup(ScoreSetup::simulate(&map));
+        let health = HealthState::new(&map);
 
-        Judge { map, objs, alive, next_spawn: 0, now: f64::NEG_INFINITY, cursor: Vec2::ZERO, have_cursor: false, pressed: [false; 2], score: ScoreState::new() }
+        Judge { map, objs, alive, next_spawn: 0, now: f64::NEG_INFINITY, cursor: Vec2::ZERO, have_cursor: false, pressed: [false; 2], score, health }
     }
 
     pub fn map(&self) -> &Arc<PlayableBeatmap> {
@@ -263,6 +273,41 @@ impl Judge {
 
     pub fn score(&self) -> &ScoreState {
         &self.score
+    }
+
+    /// What the score processor worked out before the first note: the score multiplier of the mods and the
+    /// totals of a perfect play.
+    pub fn score_setup(&self) -> &ScoreSetup {
+        self.score.setup()
+    }
+
+    /// lazer: `HealthProcessor.Health` now (0..=1): full at the start, draining with time, changed by every result.
+    pub fn health(&self) -> f64 {
+        self.health.value()
+    }
+
+    /// What the health processor worked out before the first note: the drain rate, the no-drain periods, ...
+    pub fn health_setup(&self) -> &HealthSetup {
+        self.health.setup()
+    }
+
+    /// The first moment health reached lazer's fail condition (checked at every result except bonus results and
+    /// `IgnoreHit`), if it has: the judgement that did it and the time of its pass. Failing is not enforced unless
+    /// [`Judge::set_enforce_fail`] says so; the play goes on and this keeps the first moment.
+    pub fn would_have_failed(&self) -> Option<FailInfo> {
+        self.health.would_fail()
+    }
+
+    /// Whether the play has failed because failing is enforced (see [`Judge::set_enforce_fail`]).
+    pub fn is_failed(&self) -> bool {
+        self.health.is_failed()
+    }
+
+    /// With `true`, reaching the fail condition freezes score and health: later results are still raised but change
+    /// neither (lazer: `HasFailed`, `FailedAtJudgement`). Off by default. Survives `reset` and `seek`.
+    /// Not modelled: Easy's extra lives, which lazer spends instead of failing.
+    pub fn set_enforce_fail(&mut self, enforce: bool) {
+        self.health.set_enforce_fail(enforce);
     }
 
     /// `Time.Current` of the last frame, in map ms (negative infinity before the first frame).
@@ -303,7 +348,8 @@ impl Judge {
         self.cursor = Vec2::ZERO;
         self.have_cursor = false;
         self.pressed = [false; 2];
-        self.score = ScoreState::new();
+        self.score = ScoreState::with_setup(*self.score.setup());
+        self.health.reset();
     }
 
     /// Practice: jump to `time`. Objects that start before `time` count as not played: they raise no
@@ -381,9 +427,15 @@ impl Judge {
         let map = Arc::clone(&self.map);
         let m: &PlayableBeatmap = &map;
 
+        let previous = self.now;
+
         if time > self.now {
             self.now = time;
         }
+
+        // The health processor is a frame-stable component, updated before the playfield's input and objects.
+        // lazer: DrainingHealthProcessor.Update.
+        self.health.drain(previous, self.now);
 
         let moved = !self.have_cursor || cursor != self.cursor;
         self.cursor = cursor;
@@ -723,13 +775,24 @@ impl Judge {
         match target {
             Tgt::Top(i) => {
                 let o = &m.objects[i];
-                let (max_result, max_offset) = match &o.kind {
-                    HitObjectKind::Circle => (HitResult::Great, Self::windows(o).miss),
+                let (max_result, max_offset, health_class) = match &o.kind {
+                    HitObjectKind::Circle => (HitResult::Great, Self::windows(o).miss, HealthClass::Circle),
                     // lazer: Slider.CreateHitWindows is HitWindows.Empty, so MaximumJudgementOffset is 0.
-                    HitObjectKind::Slider(_) => (HitResult::IgnoreHit, 0.0),
-                    HitObjectKind::Spinner(_) => (HitResult::Great, 0.0),
+                    HitObjectKind::Slider(_) => (HitResult::IgnoreHit, 0.0, HealthClass::Slider),
+                    HitObjectKind::Spinner(_) => (HitResult::Great, 0.0, HealthClass::Spinner),
                 };
-                TgtInfo { index: i, nested: None, start: o.start_time, end: o.end_time, max_result, max_offset }
+                TgtInfo {
+                    index: i,
+                    nested: None,
+                    nested_index: None,
+                    health_class,
+                    new_combo: o.new_combo,
+                    last_in_combo: o.last_in_combo,
+                    start: o.start_time,
+                    end: o.end_time,
+                    max_result,
+                    max_offset,
+                }
             }
             Tgt::Nest(i, k) => {
                 let HitObjectKind::Slider(s) = &m.objects[i].kind else { unreachable!() };
@@ -739,7 +802,18 @@ impl Judge {
                     osu_core::NestedKind::Tick | osu_core::NestedKind::Repeat => (HitResult::LargeTickHit, 0.0),
                     osu_core::NestedKind::Tail => (HitResult::SliderTailHit, 0.0),
                 };
-                TgtInfo { index: i, nested: Some(n.kind.into()), start: n.start_time, end: n.start_time, max_result, max_offset }
+                TgtInfo {
+                    index: i,
+                    nested: Some(n.kind.into()),
+                    nested_index: Some(k),
+                    health_class: HealthClass::of_nested(n.kind),
+                    new_combo: false,
+                    last_in_combo: false,
+                    start: n.start_time,
+                    end: n.start_time,
+                    max_result,
+                    max_offset,
+                }
             }
             Tgt::Tick(i, k) => {
                 let o = &m.objects[i];
@@ -748,6 +822,10 @@ impl Judge {
                 TgtInfo {
                     index: i,
                     nested: Some(NestedKind::SpinnerTick),
+                    nested_index: Some(k),
+                    health_class: HealthClass::SpinnerTick,
+                    new_combo: false,
+                    last_in_combo: false,
                     start: t.start_time,
                     end: t.start_time,
                     max_result: if t.bonus { HitResult::LargeBonus } else { HitResult::SmallBonus },
@@ -773,8 +851,29 @@ impl Judge {
         let info = self.info(m, target);
         let time_offset = (self.now - info.end).min(info.max_offset);
 
-        out.push(Judgement { index: info.index, nested: info.nested, time: info.start, time_offset, result: ty, max_result: info.max_result });
-        self.score.apply(ty, info.max_result);
+        // lazer: Player wires `HealthProcessor.ApplyResult` before `ScoreProcessor.ApplyResult`. A result that comes after
+        // an enforced failure changes neither (`FailedAtJudgement`).
+        let failed_before = self.health.is_failed();
+        let (health_before, health_change, health) = self.health.apply(ty, info.max_result, info.health_class, info.new_combo, info.last_in_combo, self.now);
+
+        if !failed_before {
+            self.score.apply(ty, info.max_result);
+        }
+
+        out.push(Judgement {
+            index: info.index,
+            nested: info.nested,
+            nested_index: info.nested_index,
+            time: info.start,
+            time_offset,
+            result: ty,
+            max_result: info.max_result,
+            total_score: self.score.total_score(),
+            combo: self.score.combo,
+            health_before,
+            health_change,
+            health,
+        });
     }
 
     // ---------------------------------------------------------------------------------------------

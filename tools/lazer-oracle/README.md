@@ -11,7 +11,7 @@ export DOTNET_ROOT=<repo>/.tools/dotnet
 ../../.tools/dotnet/dotnet.exe bin/lazer-oracle.dll <command> ...
 ```
 
-`make-golden.ps1` (stage `base`) rebuilds objects for six mod sets and autoplay for NM, per map in `reference/maps`; `-Stage judge` makes frames and judge files and never touches the others; `-Stage samples` makes the `samples` file (NM) of every map and nothing else.
+`make-golden.ps1` (stage `base`) rebuilds objects for six mod sets and autoplay for NM, per map in `reference/maps`; `-Stage judge` makes frames and judge files (auto on every map that has an autoplay file) and never touches the others; `-Stage samples` makes the `samples` file (NM) of every map and nothing else.
 
 ## Commands
 
@@ -19,7 +19,7 @@ export DOTNET_ROOT=<repo>/.tools/dotnet
 - `samples <map.osu> [--mods ...] -o <out.json>`: every hit sound of every object and nested object (see "samples" below).
 - `autoplay <map.osu> [--mods ...] -o <out.json>`: frames of `OsuAutoGenerator`.
 - `perturb <autoplay.json> --profile <timing|aim|sliders|spinners|notelock|mixed> --seed <n> [--map <map.osu>] [--mods ...] -o <frames.json>`: the same play with seeded mistakes (format: SCHEMA.md, "frames and judge"). It only edits input: the cursor path and the button holds are edited separately and written back as frames, so a click moved by 20 ms is a press frame 20 ms away with the cursor on the target (lazer's replay clock stops exactly on frame times). It never predicts a result. The map is found by md5 in `reference/maps` unless `--map` is given. Exit code 3 and no file when the profile has nothing to do on that map (no spinners, say). Same seed, same bytes.
-- `judge <map.osu> <frames.json> [--mods ...] -o <out.json>`: plays the frames (autoplay or frames file) through lazer's real `ReplayPlayer` in a headless game host and writes every judgement in SCHEMA.md format, plus `step_ms` and `passes`. Failing is switched off (see below). A run that cannot finish ends with an error and leaves no file. `ORACLE_DEBUG=1` prints progress.
+- `judge <map.osu> <frames.json> [--mods ...] -o <out.json>`: plays the frames (autoplay or frames file) through lazer's real `ReplayPlayer` in a headless game host and writes every judgement in SCHEMA.md format, plus `step_ms`, `passes`, and what the score and health processors held: per judgement the total score, combo and health after it and the health change it applied; the health after every pass (`pass_health`); the setups of both processors (`score_setup`, `health_setup`: multiplier, maxima, drain rate, breaks, no-drain periods); and the first moment health reached the fail condition (`would_fail`). Failing is switched off (see below). A run that cannot finish ends with an error and leaves no file. `ORACLE_DEBUG=1` prints progress.
 - `make-golden.ps1 -Stage judge` makes the frames and judge files (3 runs at a time, retries).
 
 ### How judge is made reproducible
@@ -31,7 +31,8 @@ lazer's gameplay depends on real time in several places; judge removes each so t
 - Gameplay clock: `InterpolatingFramedClock.realtimeClock` (a real stopwatch) is replaced by the step clock; `DebugUtils.RealtimeClock` too.
 - Catch-up: `FrameStabilityContainer.UpdateSubTree` stops its pass loop after 10 ms of real time. `LazerPatch` runs judge in a copy of the program folder whose `osu.Game.dll` has that constant changed from 10 to 1e9 (the only change to lazer; nothing in the rules). `CheckCatchUp` still fails the run if any loop ends unfinished.
 - Playfield passes: `PassRecorder` (inside the playfield) notes the frame-stable `Time.Current` of every update pass; the list ends at the pass that raised the last judgement.
-- Failing: `Player.CheckModsAllowFailure` returns false (same effect as the No Fail mod; the judgements are identical, only the score is halved by the NF multiplier, so the mod is not used). The note "health reached zero at ..." says where lazer would have stopped the play.
+- Failing: `Player.CheckModsAllowFailure` returns false (same effect as the No Fail mod; the judgements are identical, only the score is halved by the NF multiplier, so the mod is not used). The note "health reached zero at ..." says where lazer would have stopped the play; `would_fail` in the file records the judgement and time. Health keeps running after that point (the Easy mod's extra lives are not spent: the oracle's override does not call the mod).
+- Health and score: both processors are lazer's own (`OsuHealthProcessor`, `OsuScoreProcessor`) running inside the player. The pass recorder is the last child of the playfield, so it runs after the health processor (a frame-stable component, updated first in a pass) and after every judgement of the pass; `pass_health` is the health after the pass. Setup values that lazer keeps private (`targetMinimumHealth`, `maximumComboPortion`, the no-drain periods, ...) are read by reflection (`JudgeSetup.cs`); the health increases the drain-rate search ran over, which lazer clears, come from a probe subclass of `OsuHealthProcessor` that copies them in `ComputeDrainRate`.
 - Parallel starts of several runs sometimes hang while loading: judge gives up after 40 s with an error, `make-golden.ps1` runs it again.
 - `library-index [--data <lazer folder>] -o <out.json>`: osu!standard maps of the user's lazer library (`reference/library/index.json`).
 - `skin-index [--data <lazer folder>] -o <out.json>`: every skin in the user's lazer database plus the gameplay-relevant settings of `game.ini` (`reference/library/skins.json`).

@@ -1,0 +1,198 @@
+//! Score and health rules that can be worked out by hand from lazer's source, on tiny maps written inline.
+//! (The comparison with lazer's own numbers is in `golden_judge.rs`.)
+
+use std::sync::Arc;
+
+use osu_core::{load_playable, Difficulty, Mods, Vec2};
+use osu_judge::{score_multiplier, HitResult, Judge, Judgement};
+
+fn map_text(hp: f32, objects: &str) -> String {
+    format!(
+        "osu file format v14\n\n[General]\nMode: 0\n\n[Difficulty]\nHPDrainRate:{hp}\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\n\
+         SliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,600,4,2,0,100,1,0\n\n[HitObjects]\n{objects}\n"
+    )
+}
+
+fn judge_for(hp: f32, objects: &str) -> Judge {
+    Judge::new(Arc::new(load_playable(map_text(hp, objects).as_bytes(), &Mods::default()).expect("test map loads")))
+}
+
+fn step(j: &mut Judge, time: f64, left: bool) -> Vec<Judgement> {
+    let mut out = Vec::new();
+    j.update(time, Vec2::new(256.0, 192.0), left, false, &mut out);
+    out
+}
+
+/// Frames of 16 ms from `from` (exclusive) up to `to` (inclusive), nothing pressed; every judgement raised on the way.
+fn advance(j: &mut Judge, from: f64, to: f64) -> Vec<Judgement> {
+    let mut out = Vec::new();
+    let mut t = from;
+    while t < to {
+        t = (t + 16.0).min(to);
+        j.update(t, Vec2::new(256.0, 192.0), false, false, &mut out);
+    }
+    out
+}
+
+/// `n` circles at 1000, 2000, ... all at the centre, each starting a new combo.
+fn circles(n: usize) -> String {
+    (1..=n).map(|i| format!("256,192,{},5,0", i * 1000)).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_single_perfect_circle_scores_a_million() {
+    // lazer: ComputeTotalScore(1, 1, 0) = 500000 * 1 + 500000 * 1 with accuracy 1 and both progresses 1.
+    let mut j = judge_for(5.0, "256,192,1000,1,0");
+    assert_eq!(j.score().total_score(), 0, "nothing judged yet");
+    assert_eq!(j.score_setup().maximum_total_score, 1_000_000);
+    assert_eq!(j.score_setup().maximum_combo, 1);
+
+    step(&mut j, 500.0, false);
+    let out = step(&mut j, 1000.0, true);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].result, HitResult::Great);
+    assert_eq!(out[0].total_score, 1_000_000);
+    assert_eq!(out[0].combo, 1);
+    assert_eq!(j.score().total_score(), 1_000_000);
+    // a lone object has no drain and a Great adds 0.03 to a full bar
+    assert_eq!(j.health_setup().drain_rate, 0.0);
+    assert_eq!(out[0].health, 1.0);
+    assert_eq!(out[0].health_change, 0.03);
+}
+
+#[test]
+fn half_the_combo_and_all_the_accuracy() {
+    // Two circles, the first hit Great, the second missed: accuracy 300 / 600.
+    // combo portion: 300 * sqrt(1) of a maximum 300 * sqrt(1) + 300 * sqrt(2); the miss adds 0 to the combo portion
+    // (a miss is scorable: base score of its MAX result times sqrt(combo after = 0) = 0).
+    let mut j = judge_for(5.0, &circles(2));
+    step(&mut j, 500.0, false);
+    let first = step(&mut j, 1000.0, true);
+    assert_eq!(first[0].result, HitResult::Great);
+    let out = advance(&mut j, 1000.0, 2450.0);
+    assert_eq!(out[0].result, HitResult::Miss);
+
+    let max_combo_portion = 300.0 + 300.0 * 2.0_f64.sqrt();
+    let combo_progress = 300.0 / max_combo_portion;
+    // both objects have been judged, so the accuracy progress is 2 / 2
+    let accuracy = 300.0 / 600.0;
+    let expected = (500000.0 * accuracy * combo_progress + 500000.0 * f64::powf(accuracy, 5.0) * 1.0).round_ties_even() as i64;
+    assert_eq!(out[0].total_score, expected);
+    assert_eq!(j.score().accuracy(), 0.5);
+    assert_eq!(out[0].combo, 0);
+}
+
+#[test]
+fn drain_runs_between_the_first_and_the_last_object_only() {
+    let mut j = judge_for(5.0, &circles(3));
+    let rate = j.health_setup().drain_rate;
+    assert!(rate > 0.0);
+    assert_eq!(j.health_setup().drain_start_time, 1000.0);
+
+    step(&mut j, 0.0, false);
+    assert_eq!(j.health(), 1.0, "no drain before the first object");
+    step(&mut j, 1500.0, false);
+    assert!((j.health() - (1.0 - rate * 500.0)).abs() < 1e-15);
+    // time never goes backwards: the same time again drains nothing more
+    let before = j.health();
+    step(&mut j, 1500.0, false);
+    assert_eq!(j.health(), before);
+}
+
+#[test]
+fn a_miss_costs_the_difficulty_range_of_hp() {
+    // lazer: OsuHealthProcessor.getHealthIncreaseFor: Miss at HP 5 is -0.125, at HP 10 -0.2, at HP 0 -0.03.
+    for (hp, expected) in [(5.0, -0.125), (10.0, -0.2), (0.0, -0.03)] {
+        let mut j = judge_for(hp, &circles(2));
+        step(&mut j, 0.0, false);
+        let out = advance(&mut j, 0.0, 1450.0);
+        assert_eq!(out[0].result, HitResult::Miss);
+        assert_eq!(out[0].health_change, expected, "hp {hp}");
+        assert!((out[0].health - (out[0].health_before + expected).max(0.0)).abs() < 1e-15);
+    }
+}
+
+#[test]
+fn failing_is_reported_and_only_enforced_when_asked() {
+    for enforce in [false, true] {
+        let mut j = judge_for(10.0, &circles(10));
+        j.set_enforce_fail(enforce);
+        assert!(j.would_have_failed().is_none());
+
+        step(&mut j, 0.0, false);
+        let mut all = Vec::new();
+        all.extend(advance(&mut j, 0.0, 10_450.0));
+
+        assert_eq!(all.len(), 10);
+        assert!(all.iter().all(|x| x.result == HitResult::Miss));
+
+        // 1 - 0.2 each (plus drain): the bar is gone after the fifth miss at the latest
+        let fail = j.would_have_failed().expect("the play would have failed");
+        assert!(fail.judgement <= 4, "{fail:?}");
+        assert!(all[fail.judgement].health < 1e-7);
+        assert!(all[..fail.judgement].iter().all(|x| x.health > 1e-7));
+        // a miss is raised once the pass is beyond the Meh window of the circle (149.5 ms at OD 5)
+        let circle_time = all[fail.judgement].time;
+        assert!(fail.time > circle_time + 149.5 && fail.time < circle_time + 400.0, "{fail:?}");
+        assert_eq!(j.is_failed(), enforce);
+
+        if enforce {
+            // results after the failure change neither health nor score
+            let frozen = &all[fail.judgement];
+            for later in &all[fail.judgement + 1..] {
+                assert_eq!(later.health, frozen.health);
+                assert_eq!(later.health_change, 0.0);
+                assert_eq!(later.total_score, frozen.total_score);
+            }
+            assert_eq!(j.score().count(HitResult::Miss) as usize, fail.judgement + 1);
+        } else {
+            assert_eq!(j.score().count(HitResult::Miss), 10);
+        }
+
+        j.reset();
+        assert!(j.would_have_failed().is_none());
+        assert!(!j.is_failed());
+        assert_eq!(j.health(), 1.0);
+        assert_eq!(j.score().total_score(), 0);
+    }
+}
+
+#[test]
+fn the_last_result_of_a_combo_gives_a_bonus() {
+    // lazer: OsuHealthProcessor: the last object of a combo (the one before a new combo) adds 0.07 after a perfect
+    // combo. The first circle starts a combo, the second starts the next one, so the first is last in its combo.
+    let mut j = judge_for(5.0, "256,192,1000,5,0\n256,192,2000,5,0");
+    step(&mut j, 500.0, false);
+    let a = step(&mut j, 1000.0, true);
+    assert!((a[0].health_change - (0.03 + 0.07)).abs() < 1e-15, "{}", a[0].health_change);
+}
+
+#[test]
+fn nested_objects_carry_their_index() {
+    // a slider with a tick and a repeat: head 0, tick 1, repeat 2, tail 3 (sorted by time)
+    let mut j = judge_for(5.0, "256,192,1000,2,0,L|356:192,2,140");
+    step(&mut j, 500.0, false);
+    let mut all = Vec::new();
+    all.extend(step(&mut j, 1000.0, true));
+    for t in (1016..=2200).step_by(16) {
+        all.extend(step(&mut j, t as f64, true));
+    }
+    let nested: Vec<(Option<usize>, Option<osu_judge::NestedKind>)> = all.iter().map(|x| (x.nested_index, x.nested)).collect();
+    assert!(nested.iter().any(|(i, k)| *i == Some(0) && *k == Some(osu_judge::NestedKind::Head)), "{nested:?}");
+    assert!(all.iter().filter(|x| x.nested.is_none()).all(|x| x.nested_index.is_none()));
+    assert!(all.iter().filter(|x| x.nested.is_some()).all(|x| x.nested_index.is_some()));
+}
+
+#[test]
+fn score_multipliers_of_the_mods() {
+    // lazer: OsuScoreMultiplierCalculatorV2
+    let d = Difficulty::default();
+    let m = |codes: &str| score_multiplier(&Mods::from_codes(codes).unwrap(), &d);
+    assert_eq!(m("NM"), 1.0);
+    assert_eq!(m("HR"), 1.09);
+    assert_eq!(m("EZ"), 0.8);
+    assert_eq!(m("HD"), 1.04);
+    assert_eq!(m("DT"), 1.23);
+    assert!((m("HT") - 0.55).abs() < 1e-12);
+    assert_eq!(m("HR+DT"), 1.09 * 1.23);
+}

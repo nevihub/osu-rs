@@ -2,8 +2,9 @@
 
 use serde_json::Value;
 
+use crate::health::{FailInfo, HealthSetup};
 use crate::replay::ReplayFrame;
-use crate::result::{HitResult, Judgement, NestedKind};
+use crate::result::{HitResult, Judgement, NestedKind, ScoreSetup};
 
 /// A `frames` or `autoplay` file.
 #[derive(Clone, Debug)]
@@ -25,9 +26,39 @@ pub struct JudgeFile {
     pub combo: u32,
     pub max_combo: u32,
     pub accuracy: f64,
+    /// lazer's `ScoreProcessor.TotalScore` at the end.
+    pub total_score: i64,
     pub judgements: Vec<Judgement>,
     /// `Time.Current` of every pass of lazer's playfield, when the file records them (optional `passes` array).
     pub passes: Option<Vec<f64>>,
+    /// What lazer's score and health processors held (optional: files made before the oracle recorded them have none).
+    pub score_health: Option<ScoreHealthFile>,
+}
+
+/// What lazer's processors held right after one judgement (the `pass`, `total_score`, `combo`, `health_before`,
+/// `health_change` and `health` fields of a `judge` file's judgement).
+#[derive(Clone, Copy, Debug)]
+pub struct JudgeRecord {
+    /// Index into `passes` of the pass that raised the judgement.
+    pub pass: usize,
+    pub total_score: i64,
+    pub combo: u32,
+    pub health_before: f64,
+    pub health_change: f64,
+    pub health: f64,
+}
+
+/// The score and health parts of a `judge` file.
+#[derive(Clone, Debug)]
+pub struct ScoreHealthFile {
+    /// One per judgement, same order as `JudgeFile::judgements`.
+    pub records: Vec<JudgeRecord>,
+    /// Health after each pass (parallel to `passes`).
+    pub pass_health: Vec<f64>,
+    pub score_setup: ScoreSetup,
+    pub health_setup: HealthSetup,
+    /// The first moment lazer's health reached the fail condition, `None` if it never did.
+    pub would_fail: Option<FailInfo>,
 }
 
 fn mods_string(v: &Value) -> Result<String, String> {
@@ -83,16 +114,27 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
             let result_name = j.get("result").and_then(Value::as_str).ok_or_else(|| bad("no result"))?;
             let max_name = j.get("max_result").and_then(Value::as_str).ok_or_else(|| bad("no max_result"))?;
 
+            // the score and health values, when the file has them
+            let rec = |name: &str| j.get(name);
+
             Ok(Judgement {
                 index: j.get("index").and_then(Value::as_u64).ok_or_else(|| bad("no index"))? as usize,
                 nested,
+                nested_index: None,
                 time: j.get("time").and_then(Value::as_f64).ok_or_else(|| bad("no time"))?,
                 time_offset: j.get("time_offset").and_then(Value::as_f64).ok_or_else(|| bad("no time_offset"))?,
                 result: HitResult::from_name(result_name).ok_or_else(|| bad(&format!("unknown result {result_name:?}")))?,
                 max_result: HitResult::from_name(max_name).ok_or_else(|| bad(&format!("unknown max_result {max_name:?}")))?,
+                total_score: rec("total_score").and_then(Value::as_i64).unwrap_or(0),
+                combo: rec("combo").and_then(Value::as_u64).unwrap_or(0) as u32,
+                health_before: rec("health_before").and_then(Value::as_f64).unwrap_or(0.0),
+                health_change: rec("health_change").and_then(Value::as_f64).unwrap_or(0.0),
+                health: rec("health").and_then(Value::as_f64).unwrap_or(0.0),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+
+    let score_health = parse_score_health(doc)?;
 
     Ok(JudgeFile {
         map_md5: doc.get("map_md5").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -101,6 +143,7 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
         combo: fin.get("combo").and_then(Value::as_u64).ok_or("final without combo")? as u32,
         max_combo: fin.get("max_combo").and_then(Value::as_u64).ok_or("final without max_combo")? as u32,
         accuracy: fin.get("accuracy").and_then(Value::as_f64).ok_or("final without accuracy")?,
+        total_score: fin.get("total_score").and_then(Value::as_i64).ok_or("final without total_score")?,
         judgements,
         passes: match doc.get("passes") {
             None | Some(Value::Null) => None,
@@ -112,5 +155,89 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
                     .collect::<Result<Vec<_>, _>>()?,
             ),
         },
+        score_health,
     })
+}
+
+fn num(v: &Value, key: &str) -> Result<f64, String> {
+    v.get(key).and_then(Value::as_f64).ok_or_else(|| format!("no number `{key}`"))
+}
+
+fn pairs(v: &Value, key: &str) -> Result<Vec<(f64, f64)>, String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("no array `{key}`"))?
+        .iter()
+        .map(|p| {
+            let a = p.as_array().filter(|a| a.len() == 2).ok_or_else(|| format!("`{key}` holds something that is not a pair"))?;
+            Ok((a[0].as_f64().ok_or("not a number")?, a[1].as_f64().ok_or("not a number")?))
+        })
+        .collect()
+}
+
+/// The score and health fields of a `judge` document; `None` when the file has none of them (an older file).
+fn parse_score_health(doc: &Value) -> Result<Option<ScoreHealthFile>, String> {
+    let Some(pass_health) = doc.get("pass_health") else { return Ok(None) };
+
+    let pass_health = pass_health
+        .as_array()
+        .ok_or("`pass_health` is not an array")?
+        .iter()
+        .map(|t| t.as_f64().ok_or("a pass health is not a number"))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let records = doc
+        .get("judgements")
+        .and_then(Value::as_array)
+        .ok_or("no `judgements` array")?
+        .iter()
+        .enumerate()
+        .map(|(n, j)| {
+            let bad = |what: &str| format!("judgement {n}: {what}");
+            Ok(JudgeRecord {
+                pass: j.get("pass").and_then(Value::as_u64).ok_or_else(|| bad("no pass"))? as usize,
+                total_score: j.get("total_score").and_then(Value::as_i64).ok_or_else(|| bad("no total_score"))?,
+                combo: j.get("combo").and_then(Value::as_u64).ok_or_else(|| bad("no combo"))? as u32,
+                health_before: num(j, "health_before").map_err(|e| bad(&e))?,
+                health_change: num(j, "health_change").map_err(|e| bad(&e))?,
+                health: num(j, "health").map_err(|e| bad(&e))?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+
+    let s = doc.get("score_setup").ok_or("no `score_setup`")?;
+    let score_setup = ScoreSetup {
+        multiplier: num(s, "multiplier")?,
+        maximum_base_score: num(s, "maximum_base_score")?,
+        maximum_accuracy_judgement_count: s.get("maximum_accuracy_judgement_count").and_then(Value::as_i64).ok_or("no maximum_accuracy_judgement_count")? as i32,
+        maximum_combo_portion: num(s, "maximum_combo_portion")?,
+        maximum_total_score: s.get("maximum_total_score").and_then(Value::as_i64).ok_or("no maximum_total_score")?,
+        maximum_combo: s.get("maximum_combo").and_then(Value::as_u64).ok_or("no maximum_combo")? as u32,
+    };
+
+    let h = doc.get("health_setup").ok_or("no `health_setup`")?;
+    let health_setup = HealthSetup {
+        drain_start_time: num(h, "drain_start_time")?,
+        drain_lenience: num(h, "drain_lenience")?,
+        hp: num(h, "hp")?,
+        target_minimum_health: num(h, "target_minimum_health")?,
+        drain_rate: num(h, "drain_rate")?,
+        gameplay_end_time: num(h, "gameplay_end_time")?,
+        increase_count: h.get("increase_count").and_then(Value::as_u64).ok_or("no increase_count")? as usize,
+        increase_sum: num(h, "increase_sum")?,
+        first_increase_time: num(h, "first_increase_time")?,
+        last_increase_time: num(h, "last_increase_time")?,
+        breaks: pairs(h, "breaks")?,
+        no_drain_periods: pairs(h, "no_drain_periods")?,
+    };
+
+    let would_fail = match doc.get("would_fail") {
+        None | Some(Value::Null) => None,
+        Some(f) => Some(FailInfo {
+            judgement: f.get("judgement").and_then(Value::as_u64).ok_or("would_fail without judgement")? as usize,
+            time: num(f, "time")?,
+        }),
+    };
+
+    Ok(Some(ScoreHealthFile { records, pass_health, score_setup, health_setup, would_fail }))
 }

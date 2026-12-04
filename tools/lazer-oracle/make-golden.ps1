@@ -27,7 +27,8 @@ function Invoke-JudgeStage {
 
     # (map, mods, profile): auto on every map; the other profiles on five maps with NM; mixed also with HR and EZ.
     $jobs = @()
-    foreach ($m in Get-ChildItem $maps -Filter *.osu | Sort-Object Name) { $jobs += ,@($m.BaseName, 'NM', 'auto') }
+    # (the snd_* maps were added for the samples stage and have no autoplay file, so no judge file)
+    foreach ($m in Get-ChildItem $maps -Filter *.osu | Sort-Object Name) { if (Test-Path (Join-Path $golden "$($m.BaseName).NM.autoplay.json")) { $jobs += ,@($m.BaseName, 'NM', 'auto') } }
     foreach ($m in @('stacks', 'repeat_sliders', 'spinner_heavy', 'catmull', 'old_v5')) {
         foreach ($p in @('timing', 'aim', 'sliders', 'spinners', 'notelock', 'mixed')) { $jobs += ,@($m, 'NM', $p) }
     }

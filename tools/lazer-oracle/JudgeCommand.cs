@@ -189,12 +189,28 @@ namespace LazerOracle
                     w.WriteNumber("total_score", game.FinalTotalScore);
                     w.WriteEndObject();
                 })),
+                // health after each pass's update (drain, then the judgements of the pass), parallel to `passes`
+                ("pass_health", JsonOut.Compact(w =>
+                {
+                    w.WriteStartArray();
+                    for (int i = 0; i < game.Passes!.Times.Count; i++)
+                        if (game.Passes.Times[i] <= game.LastJudgementPassTime) w.WriteNumberValue(game.Passes.Healths[i]);
+                    w.WriteEndArray();
+                })),
+                ("score_setup", game.ScoreSetupJson!),
+                ("health_setup", game.HealthSetupJson!),
+                ("would_fail", game.WouldFailJson!),
             };
 
             var lines = new List<string>();
 
-            foreach (JudgementResult r in game.Results)
+            if (game.Records.Count != game.Results.Count)
+                throw new InvalidOperationException("judge: a judgement has no score/health record");
+
+            for (int n = 0; n < game.Results.Count; n++)
             {
+                JudgementResult r = game.Results[n];
+                JudgementRecord rec = game.Records[n];
                 var (index, nested) = lookup.TryGetValue(r.HitObject, out var v)
                     ? v
                     : throw new InvalidOperationException($"judgement for unknown object {r.HitObject.GetType()} at {r.HitObject.StartTime}");
@@ -210,6 +226,13 @@ namespace LazerOracle
                     w.Double("time_offset", r.TimeOffset);
                     w.WriteString("result", r.Type.ToString());
                     w.WriteString("max_result", r.Judgement.MaxResult.ToString());
+                    // after this judgement was applied; `pass` indexes `passes`, `health_change` is the processor's own (unclamped) increase
+                    w.Int("pass", rec.Pass);
+                    w.WriteNumber("total_score", rec.TotalScore);
+                    w.Int("combo", rec.Combo);
+                    w.Double("health_before", rec.HealthBefore);
+                    w.Double("health_change", rec.HealthChange);
+                    w.Double("health", rec.Health);
                     w.WriteEndObject();
                 }));
             }
@@ -219,6 +242,15 @@ namespace LazerOracle
                 Console.WriteLine($"judge: note: lazer's health reached zero at {game.WouldHaveFailedAt:F0} ms; failing was switched off, so the play ran to the end");
 
             Console.WriteLine($"judge: {lines.Count} judgements, max combo {game.FinalMaxCombo}, accuracy {game.FinalAccuracy} -> {outPath}");
+        }
+
+        /// <summary>What the processors held right after one judgement was applied.</summary>
+        private sealed class JudgementRecord
+        {
+            public int Pass;
+            public long TotalScore;
+            public int Combo;
+            public double HealthBefore, HealthChange, Health;
         }
 
         /// <summary>A clock that moves only when told to.</summary>
@@ -306,6 +338,11 @@ namespace LazerOracle
         {
             public double? FirstFailTime;
 
+            /// <summary>Number of judgements applied before the one that met the fail condition (= its position in the judgement list), and the frame-stable time.</summary>
+            public (int judgement, double time)? FirstFail;
+
+            public Func<(int judgement, double time)>? FailProbe;
+
             public JudgePlayer(Score score)
                 : base(score, allowPause: false, showResults: false)
             {
@@ -317,6 +354,7 @@ namespace LazerOracle
                     return base.CheckModsAllowFailure();
 
                 FirstFailTime ??= GameplayClockContainer.CurrentTime;
+                FirstFail ??= FailProbe!();
                 return false;
             }
         }
@@ -329,10 +367,17 @@ namespace LazerOracle
         {
             public readonly List<double> Times = new List<double>();
 
+            /// <summary>The health processor's health at the moment of each pass. This component is the last child of the playfield, so it runs after the
+            /// health processor (a frame-stable component, updated first in the pass) and after every judgement of the pass.</summary>
+            public readonly List<double> Healths = new List<double>();
+
+            public Func<double>? HealthProbe;
+
             protected override void Update()
             {
                 base.Update();
                 Times.Add(Time.Current);
+                Healths.Add(HealthProbe!());
             }
         }
 
@@ -390,6 +435,8 @@ namespace LazerOracle
             public List<string>? traceLines = Environment.GetEnvironmentVariable("ORACLE_TRACE") != null ? new List<string>() : null;
 
             public readonly List<JudgementResult> Results = new List<JudgementResult>();
+            public readonly List<JudgementRecord> Records = new List<JudgementRecord>();
+            public string? ScoreSetupJson, HealthSetupJson, WouldFailJson;
             public IBeatmap? PlayableBeatmap;
             public bool Completed;
             public string? Failure;
@@ -446,15 +493,48 @@ namespace LazerOracle
 
                 Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
 
-                player = new JudgePlayer(score);
+                player = new JudgePlayer(score) { FailProbe = () => (Results.Count, player!.DrawableRuleset.FrameStableClock.CurrentTime) };
                 player.OnLoadComplete += _ =>
                 {
                     PlayableBeatmap = player.GameplayState.Beatmap;
                     if (Host_ != null) removeRealTimeFromGameplayClock(player.GameplayClockContainer, Host_.StepSource);
-                    player.GameplayState.ScoreProcessor.NewJudgement += r => { Results.Add(r); LastJudgementPassTime = player.DrawableRuleset.FrameStableClock.CurrentTime; };
+                    var scoreProcessor = player.GameplayState.ScoreProcessor;
+                    var healthProcessor = player.GameplayState.HealthProcessor;
+                    var healthIncrease = typeof(HealthProcessor).GetMethod("GetHealthIncreaseFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, new[] { typeof(JudgementResult) })
+                                         ?? throw new InvalidOperationException("HealthProcessor.GetHealthIncreaseFor not found");
+
+                    // Player wires HealthProcessor.ApplyResult before ScoreProcessor.ApplyResult, so both processors have applied the result when this runs.
+                    scoreProcessor.NewJudgement += r =>
+                    {
+                        double frameTime = player.DrawableRuleset.FrameStableClock.CurrentTime;
+
+                        // The pass recorder is the last child of the playfield: it must not have recorded this pass yet, or the per-pass health would miss this judgement.
+                        if (Passes != null && Passes.Times.Count > 0 && Passes.Times[^1] == frameTime)
+                            throw new InvalidOperationException($"judge: the pass recorder ran before a judgement of the same pass (time {frameTime})");
+
+                        // The same call the health processor made for this result (it is idempotent for one result: the combo state only takes the minimum).
+                        double change = (double)healthIncrease.Invoke(healthProcessor, new object[] { r })!;
+                        double health = healthProcessor.Health.Value;
+
+                        if (Math.Clamp(r.HealthAtJudgement + change, 0, 1) != health)
+                            throw new InvalidOperationException($"judge: health {r.HealthAtJudgement} + {change} does not give {health}");
+
+                        Records.Add(new JudgementRecord
+                        {
+                            Pass = Passes?.Times.Count ?? 0,
+                            TotalScore = scoreProcessor.TotalScore.Value,
+                            Combo = scoreProcessor.Combo.Value,
+                            HealthBefore = r.HealthAtJudgement,
+                            HealthChange = change,
+                            Health = health,
+                        });
+
+                        Results.Add(r);
+                        LastJudgementPassTime = frameTime;
+                    };
 
                     findFrameStability(player.DrawableRuleset);
-                    Passes = new PassRecorder();
+                    Passes = new PassRecorder { HealthProbe = () => healthProcessor.Health.Value };
                     var addInternal = typeof(osu.Framework.Graphics.Containers.CompositeDrawable).GetMethod("AddInternal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
                                       ?? throw new InvalidOperationException("CompositeDrawable.AddInternal not found");
                     addInternal.Invoke(player.DrawableRuleset.Playfield, new object[] { Passes });
@@ -514,6 +594,16 @@ namespace LazerOracle
                     FinalAccuracy = sp.Accuracy.Value;
                     FinalTotalScore = sp.TotalScore.Value;
                     WouldHaveFailedAt = player.FirstFailTime;
+                    ScoreSetupJson = Setup.Score(sp);
+                    HealthSetupJson = Setup.Health(player.GameplayState.HealthProcessor, PlayableBeatmap!);
+                    WouldFailJson = JsonOut.Compact(w =>
+                    {
+                        if (player.FirstFail == null) { w.WriteNullValue(); return; }
+                        w.WriteStartObject();
+                        w.Int("judgement", player.FirstFail.Value.judgement);
+                        w.Double("time", player.FirstFail.Value.time);
+                        w.WriteEndObject();
+                    });
                     Completed = true;
                     Host.Exit();
                 }

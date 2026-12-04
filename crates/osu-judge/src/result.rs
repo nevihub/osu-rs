@@ -1,9 +1,10 @@
 //! Hit results, the judgements the judge raises, and combo / accuracy bookkeeping.
 //!
 //! lazer: osu.Game/Rulesets/Scoring/HitResult.cs (the `HitResultExtensions` helpers),
-//! osu.Game/Rulesets/Scoring/ScoreProcessor.cs `ApplyResultInternal` and `GetBaseScoreForResult`.
+//! osu.Game/Rulesets/Scoring/ScoreProcessor.cs (`ApplyResultInternal`, `GetBaseScoreForResult`, `updateScore`,
+//! `ComputeTotalScore`), osu.Game.Rulesets.Osu/Scoring/OsuScoreMultiplierCalculatorV2.cs.
 
-use osu_core::NestedKind as CoreNested;
+use osu_core::{Difficulty, HitObject, HitObjectKind, Mods, NestedKind as CoreNested, PlayableBeatmap};
 
 /// lazer: `HitResult`. `None` is not a variant: an object without a result holds `Option::None`.
 ///
@@ -213,6 +214,10 @@ pub struct Judgement {
     /// Index of the top-level object in `PlayableBeatmap::objects`.
     pub index: usize,
     pub nested: Option<NestedKind>,
+    /// Where the nested object sits: the index into `Slider::nested` for a slider's head, tick, repeat or tail, and
+    /// into `Spinner::ticks` for a spinner tick. `None` for the object itself. (The golden files do not hold it:
+    /// `golden::parse_judge` leaves it `None`.)
+    pub nested_index: Option<usize>,
     /// The judged object's own start time (lazer: `HitObject.StartTime`).
     pub time: f64,
     /// lazer: `JudgementResult.TimeOffset`: how early (negative) or late the result was, clamped by
@@ -220,17 +225,158 @@ pub struct Judgement {
     pub time_offset: f64,
     pub result: HitResult,
     pub max_result: HitResult,
+    /// lazer: `ScoreProcessor.TotalScore` right after this result was applied.
+    pub total_score: i64,
+    /// lazer: `ScoreProcessor.Combo` right after this result was applied.
+    pub combo: u32,
+    /// lazer: `HealthProcessor.Health` just before this result was applied (after the drain of the pass).
+    pub health_before: f64,
+    /// The health increase the health processor computed for this result (lazer: `GetHealthIncreaseFor`), before
+    /// the health was clamped to 0..=1. Zero for a result applied after an enforced failure.
+    pub health_change: f64,
+    /// lazer: `HealthProcessor.Health` right after this result was applied.
+    pub health: f64,
 }
 
-/// Combo, accuracy and result counts (lazer: `ScoreProcessor`, without health and total score).
+/// What lazer's `ScoreProcessor.ApplyBeatmap` works out before the first note: it simulates a perfect play (every
+/// judged thing gets its max result, nested objects before their parent) and keeps the totals.
+///
+/// lazer: JudgementProcessor.SimulateAutoplay, ScoreProcessor.Reset(storeResults: true).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ScoreSetup {
+    /// lazer: `scoreMultiplier` (the mods).
+    pub multiplier: f64,
+    /// lazer: `maximumBaseScore`.
+    pub maximum_base_score: f64,
+    /// lazer: `maximumAccuracyJudgementCount`.
+    pub maximum_accuracy_judgement_count: i32,
+    /// lazer: `maximumComboPortion`.
+    pub maximum_combo_portion: f64,
+    /// lazer: `MaximumTotalScore` (a perfect play, bonus included).
+    pub maximum_total_score: i64,
+    /// lazer: `MaximumCombo`.
+    pub maximum_combo: u32,
+}
+
+impl ScoreSetup {
+    /// No map: nothing to normalise by (progress is 1 until a result counts), multiplier 1.
+    pub const NONE: ScoreSetup =
+        ScoreSetup { multiplier: 1.0, maximum_base_score: 0.0, maximum_accuracy_judgement_count: 0, maximum_combo_portion: 0.0, maximum_total_score: 0, maximum_combo: 0 };
+
+    /// The simulated perfect play of `map`.
+    pub fn simulate(map: &PlayableBeatmap) -> ScoreSetup {
+        let multiplier = score_multiplier(&map.mods, &map.original_difficulty);
+        // lazer: the first Reset (storeResults false) leaves every maximum at 0, so `updateScore` inside the second
+        // Reset sees both progress values as 1.
+        let mut sim = ScoreState { setup: ScoreSetup { multiplier, ..ScoreSetup::NONE }, ..ScoreState::new() };
+
+        for o in &map.objects {
+            // lazer: JudgementProcessor.EnumerateHitObjects: nested objects first, then the object.
+            for max in max_results_of(o) {
+                sim.apply(max, max);
+            }
+        }
+
+        sim.update_total();
+
+        ScoreSetup {
+            multiplier,
+            maximum_base_score: sim.current_base_score as f64,
+            maximum_accuracy_judgement_count: sim.current_accuracy_judgement_count,
+            maximum_combo_portion: sim.current_combo_portion,
+            maximum_total_score: sim.total_score,
+            maximum_combo: sim.max_combo,
+        }
+    }
+}
+
+/// The max result of everything lazer judges on `o`, nested objects first, in lazer's order.
+fn max_results_of(o: &HitObject) -> Vec<HitResult> {
+    let mut v = Vec::new();
+
+    match &o.kind {
+        HitObjectKind::Circle => v.push(HitResult::Great),
+        HitObjectKind::Slider(s) => {
+            for n in &s.nested {
+                v.push(match n.kind {
+                    CoreNested::Head => HitResult::Great,
+                    CoreNested::Tick | CoreNested::Repeat => HitResult::LargeTickHit,
+                    CoreNested::Tail => HitResult::SliderTailHit,
+                });
+            }
+            v.push(HitResult::IgnoreHit);
+        }
+        HitObjectKind::Spinner(s) => {
+            for t in &s.ticks {
+                v.push(if t.bonus { HitResult::LargeBonus } else { HitResult::SmallBonus });
+            }
+            v.push(HitResult::Great);
+        }
+    }
+
+    v
+}
+
+/// lazer: `ScoreMultiplierCalculator.CalculateFor` with `OsuScoreMultiplierCalculatorV2` (the version lazer uses for a
+/// new score). `rate` above 1 counts as Double Time and below 1 as Half Time; difficulty overrides count as Difficulty
+/// Adjust, measured against `original` (the map's difficulty before mods). Hidden is the default Hidden.
+///
+/// lazer: OsuScoreMultiplierCalculatorV2 `easyMultiplier`, `halfTimeMultiplier`, `doubleTimeMultiplier`,
+/// `hiddenMultiplier`, `difficultyAdjustMultiplier`.
+pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
+    let mut result = 1.0;
+
+    if mods.easy {
+        // 0.8x base multiplier, reduced by 0.1x per extra life above the default two (we use the default)
+        result *= 0.8_f64.max(0.4);
+    }
+
+    if mods.hard_rock {
+        result *= 1.09;
+    }
+
+    if mods.hidden {
+        result *= 1.04;
+    }
+
+    if mods.rate > 1.0 {
+        // Floor to the nearest multiple of 0.1.
+        let value = ((mods.rate * 10.0) as i32) as f64 / 10.0;
+        // 0.01 penalty for non-default rates.
+        let penalty = if value != 1.5 && value != 1.0 { 0.01 } else { 0.0 };
+        result *= (value - 1.0) * 0.46 + 1.0 - penalty;
+    } else if mods.rate < 1.0 {
+        // 0.2x at 0.5x speed, +0.07x per 0.05x speed increment.
+        result *= ((mods.rate * 20.0) as i32) as f64 / 20.0 * 1.4 - 0.5;
+    }
+
+    let o = &mods.overrides;
+
+    if !o.is_empty() {
+        let diff = |selected: Option<f32>, original: f32| (f64::from(selected.unwrap_or(original)) - f64::from(original)).abs();
+        let one = |d: f64| (1.0 - d * 0.5).max(0.1);
+        let m = one(diff(o.cs, original.cs)) * one(diff(o.hp, original.hp)) * one(diff(o.od, original.od)) * one(diff(o.ar, original.ar));
+        result *= m.max(0.1);
+    }
+
+    result
+}
+
+/// Combo, accuracy, total score and result counts (lazer: `ScoreProcessor`, without health).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreState {
     pub combo: u32,
     pub max_combo: u32,
     /// Number of judgements per result kind, indexed by [`HitResult::index`].
     pub counts: [u32; HitResult::COUNT],
+    setup: ScoreSetup,
     current_base_score: i64,
     current_max_base_score: i64,
+    current_accuracy_judgement_count: i32,
+    current_combo_portion: f64,
+    current_bonus_portion: f64,
+    total_score_without_mods: i64,
+    total_score: i64,
 }
 
 impl Default for ScoreState {
@@ -240,8 +386,31 @@ impl Default for ScoreState {
 }
 
 impl ScoreState {
+    /// A fresh state with no map behind it: total score uses [`ScoreSetup::NONE`].
     pub const fn new() -> Self {
-        Self { combo: 0, max_combo: 0, counts: [0; HitResult::COUNT], current_base_score: 0, current_max_base_score: 0 }
+        Self::with_setup(ScoreSetup::NONE)
+    }
+
+    /// A fresh state that normalises by `setup`.
+    pub const fn with_setup(setup: ScoreSetup) -> Self {
+        Self {
+            combo: 0,
+            max_combo: 0,
+            counts: [0; HitResult::COUNT],
+            setup,
+            current_base_score: 0,
+            current_max_base_score: 0,
+            current_accuracy_judgement_count: 0,
+            current_combo_portion: 0.0,
+            current_bonus_portion: 0.0,
+            total_score_without_mods: 0,
+            total_score: 0,
+        }
+    }
+
+    /// The setup this state normalises by.
+    pub fn setup(&self) -> &ScoreSetup {
+        &self.setup
     }
 
     /// lazer: `ScoreProcessor.Accuracy`: 1 while nothing counts yet.
@@ -251,6 +420,16 @@ impl ScoreState {
         } else {
             1.0
         }
+    }
+
+    /// lazer: `ScoreProcessor.TotalScore` (standardised score, with the mod multiplier): 0 until the first result.
+    pub fn total_score(&self) -> i64 {
+        self.total_score
+    }
+
+    /// lazer: `ScoreProcessor.TotalScoreWithoutMods`.
+    pub fn total_score_without_mods(&self) -> i64 {
+        self.total_score_without_mods
     }
 
     pub fn count(&self, result: HitResult) -> u32 {
@@ -271,13 +450,44 @@ impl ScoreState {
 
         if max_result.affects_accuracy() {
             self.current_max_base_score += max_result.base_score();
+            self.current_accuracy_judgement_count += 1;
         }
 
         if result.affects_accuracy() {
             self.current_base_score += result.base_score();
         }
+
+        if result.is_bonus() {
+            // lazer: ScoreProcessor.GetBonusScoreChange
+            self.current_bonus_portion += result.base_score() as f64;
+        } else if result.is_scorable() {
+            // lazer: ScoreProcessor.GetComboScoreChange; the combo is the one after this judgement.
+            self.current_combo_portion += max_result.base_score() as f64 * f64::from(self.combo).powf(COMBO_EXPONENT);
+        }
+
+        self.update_total();
+    }
+
+    /// lazer: ScoreProcessor.updateScore (the score part) and `ComputeTotalScore`.
+    fn update_total(&mut self) {
+        let accuracy = self.accuracy();
+        let combo_progress = if self.setup.maximum_combo_portion > 0.0 { self.current_combo_portion / self.setup.maximum_combo_portion } else { 1.0 };
+        let accuracy_progress = if self.setup.maximum_accuracy_judgement_count > 0 {
+            f64::from(self.current_accuracy_judgement_count) / f64::from(self.setup.maximum_accuracy_judgement_count)
+        } else {
+            1.0
+        };
+
+        let total = 500000.0 * accuracy * combo_progress + 500000.0 * accuracy.powf(5.0) * accuracy_progress + self.current_bonus_portion;
+
+        // C# `(long)Math.Round(x)` rounds half to even.
+        self.total_score_without_mods = total.round_ties_even() as i64;
+        self.total_score = (self.total_score_without_mods as f64 * self.setup.multiplier).round_ties_even() as i64;
     }
 }
+
+/// lazer: ScoreProcessor.COMBO_EXPONENT.
+const COMBO_EXPONENT: f64 = 0.5;
 
 #[cfg(test)]
 mod tests {

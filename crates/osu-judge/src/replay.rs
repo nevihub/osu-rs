@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use osu_core::{PlayableBeatmap, Vec2};
 
+use crate::health::{FailInfo, HealthSetup};
 use crate::judge::Judge;
 use crate::result::{Judgement, ScoreState};
 
@@ -90,6 +91,14 @@ pub struct ReplayOutcome {
     pub finished: bool,
     /// The time of every update pass, in order (what lazer's playfield saw as `Time.Current`).
     pub passes: Vec<f64>,
+    /// The health after each pass (parallel to `passes`): drain of the pass, then its judgements.
+    pub pass_health: Vec<f64>,
+    /// The health at the end.
+    pub health: f64,
+    /// The first moment the health reached lazer's fail condition (see [`Judge::would_have_failed`]).
+    pub would_fail: Option<FailInfo>,
+    /// The judge's health setup (drain rate and the rest).
+    pub health_setup: HealthSetup,
 }
 
 /// lazer: FramedReplayInputHandler, with every frame already received.
@@ -190,11 +199,12 @@ pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], ob
     let mut judge = Judge::new(Arc::clone(&map));
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut passes: Vec<f64> = Vec::new();
+    let mut pass_health: Vec<f64> = Vec::new();
 
     let last_end = map.objects.iter().map(|o| o.end_time).fold(f64::NEG_INFINITY, f64::max);
 
     if map.objects.is_empty() {
-        return ReplayOutcome { judgements: out, score: judge.score().clone(), finished: true, passes };
+        return outcome(&judge, out, true, passes, pass_health);
     }
 
     let dummy;
@@ -210,17 +220,18 @@ pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], ob
     // lazer: DrawableRuleset.GameplayStartTime.
     let gameplay_start = map.objects[0].start_time - 2000.0;
 
-    let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>, passes: &mut Vec<f64>| {
+    let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>, passes: &mut Vec<f64>, pass_health: &mut Vec<f64>| {
         let (pos, left, right) = cursor.input();
         judge.update(time, pos, left, right, out);
         passes.push(time);
+        pass_health.push(judge.health());
         observer(&ReplayFrame { time, x: pos.x, y: pos.y, left, right }, judge);
     };
 
     // lazer: applyFrameStability, first consumption: jump straight to the reference time.
     let mut reference = clock.next_time();
     let mut manual = cursor.set_frame_from_time(reference);
-    pass(manual, &cursor, &mut judge, &mut out, &mut passes);
+    pass(manual, &cursor, &mut judge, &mut out, &mut passes, &mut pass_health);
 
     let mut finished = judge.all_judged();
 
@@ -241,7 +252,7 @@ pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], ob
 
             let time = cursor.set_frame_from_time(proposed);
             manual = time;
-            pass(time, &cursor, &mut judge, &mut out, &mut passes);
+            pass(time, &cursor, &mut judge, &mut out, &mut passes, &mut pass_health);
 
             if judge.all_judged() {
                 finished = true;
@@ -259,7 +270,7 @@ pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], ob
         }
     }
 
-    ReplayOutcome { judgements: out, score: judge.score().clone(), finished, passes }
+    outcome(&judge, out, finished, passes, pass_health)
 }
 
 /// Plays `frames` with a pass at exactly each of `passes` (lazer's own `Time.Current` values, as a judge file
@@ -270,16 +281,31 @@ pub fn run_replay_at(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], passes: 
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut cursor = FrameCursor::new(frames);
     let mut seen = Vec::with_capacity(passes.len());
+    let mut pass_health = Vec::with_capacity(passes.len());
 
     for &t in passes {
         let time = cursor.set_frame_from_time(t);
         let (pos, left, right) = cursor.input();
         judge.update(time, pos, left, right, &mut out);
         seen.push(time);
+        pass_health.push(judge.health());
     }
 
     let finished = judge.all_judged();
-    ReplayOutcome { judgements: out, score: judge.score().clone(), finished, passes: seen }
+    outcome(&judge, out, finished, seen, pass_health)
+}
+
+fn outcome(judge: &Judge, judgements: Vec<Judgement>, finished: bool, passes: Vec<f64>, pass_health: Vec<f64>) -> ReplayOutcome {
+    ReplayOutcome {
+        judgements,
+        score: judge.score().clone(),
+        finished,
+        passes,
+        pass_health,
+        health: judge.health(),
+        would_fail: judge.would_have_failed(),
+        health_setup: judge.health_setup().clone(),
+    }
 }
 
 /// The input the judge sees at each of `passes`: the replay handler's snapped time, the interpolated cursor and the
