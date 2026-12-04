@@ -17,18 +17,21 @@ Updated 2026-12-03 (late). Rules: `AGENTS.md`. Versions: `reference/upstream.loc
 | Speed change, pitch kept | `crates/osu-stretch` | 9 tests; not yet wired into osu-audio; nobody has listened |
 | Map finder | `crates/osu-library` | 3 tests incl. real 14226-difficulty index; load 41 ms |
 
+## Also done and re-checked (committed locally)
+- `crates/osu-app`: watch-mode window. Plays a lazer library map with music. Real 12 s run: ~2,400 fps, 0.42 ms average frame, 8.7 ms worst, clock never backwards. Start it with `play.cmd <song words>` (release exe on `V:/cargo-target/osu-rs/release`).
+- `crates/osu-judge`: work in progress, 28 of 40 lazer judge files match (auto, aim, notelock, sliders all pass; timing 2/5, spinners 2/4, mixed 0/7). Its golden test fails on purpose. It range-checks (+-40 ms) clock-dependent offsets; make that exact once `passes` exist.
+
 ## Running now (Sonnet 5.5)
-- `tools/lazer-oracle`: `perturb` command + judge golden files for plays with mistakes.
-- `crates/osu-judge`: lazer-exact hit judging, tested against those judge files.
-- `crates/osu-app`: watch-mode window (map plays itself with music), PNG proof mode.
+- `tools/lazer-oracle`: remaking all 40 judge files with a fixed-step host, writing `step_ms` and `passes` (SCHEMA updated). Must prove two runs are byte-identical.
+- `crates/osu-render` + `crates/osu-app`: port lazer's default (Argon) look and HUD.
+- `crates/osu-audio`: plug `osu-stretch` in as `SpeedMode::PreservePitch`.
 
 ## Next, in order
-1. Check the three reports (re-run tests, look at app proof pictures, run the window).
-2. Re-lock golden files (`reference/golden.lock`) after reading what the perturb worker added.
-3. Plug judging into the app; add practice tools (restart, seek, rate are in watch mode already).
-4. Look: export the user's lazer skin through the oracle (new `skin-index` command), draw with skin textures, port lazer's default (Argon) look and HUD as fallback.
-5. Wire `osu-stretch` into `osu-audio` (replaces the `todo!` for pitch-keeping speed).
-6. Neon: direct WASAPI output (fast shared mode + exclusive switch) to cut the ~32 ms delay; then one Neon audit.
+1. Check the three reports. Re-lock golden files (`reference/golden.lock`) after reading what the oracle worker changed.
+2. Send the judging worker back in with the `passes` files until 40 of 40 match; then plug judging into the app (the `Judging` trait in `crates/osu-app/src/input.rs`).
+3. The user's own lazer skin: new oracle `skin-index` command, then skin textures in the renderer.
+4. Neon: direct WASAPI output (fast shared mode + exclusive switch) to cut the ~32 ms delay; then one Neon audit.
+5. Measure lazer on this PC for a fair comparison (frame times, memory, start-up).
 
 ## Known open points
 - cpal 0.18 has no fast shared mode or exclusive mode (checked in its source).
