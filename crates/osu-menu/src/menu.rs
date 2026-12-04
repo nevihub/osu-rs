@@ -832,7 +832,7 @@ impl<'a> Menu<'a> {
     fn click(&mut self, x: f32, y: f32, out: &mut Vec<Action>) {
         let g = self.geo;
         if self.overlay {
-            if let Some((item, frac)) = overlay::hit(&g, x, y) {
+            if let Some((item, frac)) = overlay::hit(&g.for_overlay(), x, y) {
                 self.press_overlay(item, frac);
             }
             return;

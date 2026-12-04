@@ -49,13 +49,60 @@ const MAGIC: f32 = 1.6;
 /// A filled pie from `start` (radians, 0 = +x, clockwise on screen) over `sweep`.
 /// // shortcut: radial strips of a pill, about 4 degrees each, instead of a pie primitive; the strips overlap near
 /// the centre, which makes the middle slightly more opaque. Upgrade with a pie shape in the renderer.
-fn pie(scene: &mut Scene, c: [f32; 2], r: f32, start: f32, sweep: f32, color: Color) {
+fn pie(scene: &mut Units, c: [f32; 2], r: f32, start: f32, sweep: f32, color: Color) {
     let n = ((sweep.abs() / std::f32::consts::TAU) * 90.0).ceil() as i32;
     let w = std::f32::consts::TAU * r / 90.0 * 1.15;
     for i in 0..n {
         let a = start + sweep * (i as f32 + 0.5) / n as f32;
         let mid = [c[0] + a.cos() * r / 2.0, c[1] + a.sin() * r / 2.0];
-        scene.pill(mid, [r, w], a, 0.0, color, 0.0, color, 0.0, 0.0, Blend::Alpha);
+        scene.scene.pill(scene.v(mid), scene.v([r, w]), a, 0.0, color, 0.0, color, 0.0, 0.0, Blend::Alpha);
+    }
+}
+
+/// Window pixels per lazer UI unit for the HUD.
+/// lazer: the HUD (`HUDOverlay`, built in `Player.createOverlayComponents`) sits under `OsuGame`'s ScalingContainers,
+/// whose `ScalingDrawSizePreservingFillContainer` is a `DrawSizePreservingFillContainer` with `TargetDrawSize`
+/// 1024 x 768 and the default strategy `Minimum`: scale = min(w / 1024, h / 768)
+/// (osu-framework DrawSizePreservingFillContainer.cs Update, `case Minimum`; OsuGame.cs `ScalingContainerTargetDrawSize`).
+/// STRONG. The user's `UIScale` multiplies it in those containers (ScalingContainer.cs, applyUIScale); the user's is 1
+/// (reference/library/skins.json) and osu-rs has no such setting yet.
+/// // shortcut: UIScale fixed at 1, add a setting if the user changes it in lazer.
+pub fn hud_scale(w: f32, h: f32) -> f32 {
+    (w / 1024.0).min(h / 768.0).max(0.01)
+}
+
+/// A scene seen in lazer UI units: everything given to it is multiplied by `u` (window pixels per unit).
+struct Units<'a> {
+    scene: &'a mut Scene,
+    u: f32,
+}
+
+impl Units<'_> {
+    fn v(&self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] * self.u, p[1] * self.u]
+    }
+    fn rect(&mut self, pos: [f32; 2], size: [f32; 2], color: Color) {
+        self.scene.rect(self.v(pos), self.v(size), color);
+    }
+    fn disc(&mut self, c: [f32; 2], r: f32, top: Color, bottom: Color, blend: Blend) {
+        self.scene.disc(self.v(c), r * self.u, top, bottom, blend);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn ring(&mut self, c: [f32; 2], r: f32, thick: f32, top: Color, bottom: Color, fill: f32, blend: Blend) {
+        self.scene.ring(self.v(c), r * self.u, thick * self.u, top, bottom, fill, blend);
+    }
+    fn chevron(&mut self, c: [f32; 2], angle: f32, height: f32, thick: f32, color: Color, blend: Blend) {
+        self.scene.chevron(self.v(c), angle, height * self.u, thick * self.u, color, blend);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn sprite_text(&mut self, font: &SpriteFont, pos: [f32; 2], anchor: [f32; 2], scale: f32, color: Color, blend: Blend, s: &str) {
+        self.scene.sprite_text(font, self.v(pos), anchor, scale * self.u, color, blend, s);
+    }
+    fn sprite(&mut self, id: osu_render::SpriteId, src: [f32; 4], center: [f32; 2], size: [f32; 2], color: Color) {
+        self.scene.sprite(id, src, self.v(center), self.v(size), 0.0, color, Blend::Alpha);
+    }
+    fn img(&mut self, img: &Img, center: [f32; 2], k: f32, color: Color, blend: Blend) {
+        img.draw_k(self.scene, self.v(center), k * self.u, 0.0, color, blend);
     }
 }
 
@@ -63,12 +110,17 @@ impl Legacy {
     /// Draws the legacy HUD pieces (not the debug read-out or the result panel).
     pub fn draw_hud(&self, scene: &mut Scene, h: &HudInfo, d: &HudData) {
         let (w, hh) = (h.window[0], h.window[1]);
-        self.health_display(scene, h.time_ms, &d.stats);
-        let score_bottom = self.score_counter(scene, w, h.time_ms, d.stats.score);
-        let acc_box = self.accuracy_counter(scene, w, score_bottom, d.stats.accuracy);
-        self.song_progress(scene, acc_box, h.time_ms, d.first_hit_ms, d.last_hit_ms);
-        self.combo_counter(scene, hh, d.stats.combo, h.time_ms);
-        self.hit_error_meter(scene, w, hh, d, h.time_ms);
+        // The HUD is laid out in units; the window is `w / u` by `hh / u` of them (anchors at its edges).
+        let u = hud_scale(w, hh);
+        let mut s = Units { scene, u };
+        let (uw, uh) = (w / u, hh / u);
+        self.health_display(&mut s, h.time_ms, &d.stats);
+        let score_bottom = self.score_counter(&mut s, uw, h.time_ms, d.stats.score);
+        let acc_box = self.accuracy_counter(&mut s, uw, score_bottom, d.stats.accuracy);
+        self.song_progress(&mut s, acc_box, h.time_ms, d.first_hit_ms, d.last_hit_ms);
+        self.combo_counter(&mut s, uh, d.stats.combo, h.time_ms);
+        self.hit_error_meter(&mut s, uw, uh, d, h.time_ms);
+        let scene = s.scene;
         self.practice_strip(scene, w, hh, h, d);
     }
 
@@ -96,7 +148,7 @@ impl Legacy {
 
     /// lazer: LegacyScoreCounter: `LegacySpriteText(Score)`, fixed width, anchored top right, scale 0.96, 10 px
     /// beside the edge, at least 6 digits (standardised score display). Returns the bottom of the text.
-    fn score_counter(&self, scene: &mut Scene, w: f32, t: f64, score: u64) -> f32 {
+    fn score_counter(&self, scene: &mut Units, w: f32, t: f64, score: u64) -> f32 {
         let Some(font) = &self.hud.score else { return 0.0 };
         // lazer: LegacyScoreCounter rolls the number over 1000 ms (Easing.Out) and ScoreCounter pads it to 6 digits.
         let shown = self.hud.anim.score.shown(t, score as i64, 1000.0);
@@ -109,7 +161,7 @@ impl Legacy {
 
     /// lazer: LegacyAccuracyCounter: scale 0.6 * 0.96, top right with margins 17 and 9, below the score counter.
     /// Returns `(right edge x, top y, width, height)` of the text.
-    fn accuracy_counter(&self, scene: &mut Scene, w: f32, score_bottom: f32, acc: f64) -> [f32; 4] {
+    fn accuracy_counter(&self, scene: &mut Units, w: f32, score_bottom: f32, acc: f64) -> [f32; 4] {
         let Some(font) = &self.hud.score else { return [w - 17.0, score_bottom + 9.0, 0.0, 0.0] };
         let mut s = TextBuf::<24>::new();
         let _ = write!(s, "{:.2}%", (acc * 100.0).clamp(0.0, 100.0));
@@ -122,7 +174,7 @@ impl Legacy {
 
     /// lazer: LegacySongProgress: a pie of the progress in a 33 unit circle with a 2 unit white outline and a 4 unit
     /// dot in the middle, left of the accuracy counter (18 units gap), centred on its height.
-    fn song_progress(&self, scene: &mut Scene, acc: [f32; 4], t: f64, first: f64, last: f64) {
+    fn song_progress(&self, scene: &mut Units, acc: [f32; 4], t: f64, first: f64, last: f64) {
         let size = 33.0;
         let c = [acc[0] - acc[2] - 18.0 - size / 2.0, acc[1] + acc[3] / 2.0];
         let r = size * 0.92 / 2.0;
@@ -141,7 +193,7 @@ impl Legacy {
     /// lazer: LegacyDefaultComboCounter at scale 1.28 in the bottom left corner, margin 10. A new combo of one more
     /// pops out: a 1.56 times larger additive copy shrinks and fades over 300 ms, and the number itself changes
     /// 160 ms in with a small bounce.
-    fn combo_counter(&self, scene: &mut Scene, h: f32, combo: u32, t: f64) {
+    fn combo_counter(&self, scene: &mut Units, h: f32, combo: u32, t: f64) {
         let Some(font) = &self.hud.combo else { return };
         let (last, at, before) = self.hud.combo_state.get();
         let (mut last, mut at, mut before) = (last, at, before);
@@ -194,10 +246,10 @@ impl Legacy {
     /// the health by `Interpolation.ValueAt` over the frame time, OutQuint), the marker at the end of the fill. A hit
     /// bulges the marker and flashes a copy of it; the new style tints fill and marker with `getFillColour`, the old
     /// style swaps the marker for its danger pictures. Not ported: the fill-up animation at the start of a play.
-    fn health_display(&self, scene: &mut Scene, t: f64, st: &HudStats) {
+    fn health_display(&self, scene: &mut Units, t: f64, st: &HudStats) {
         let Some(hp) = &self.hud.health else { return };
         let top_left = |img: &Img| [img.size[0] / 2.0, img.size[1] / 2.0];
-        hp.bg.draw_k(scene, top_left(&hp.bg), 1.0, 0.0, WHITE, Blend::Alpha);
+        scene.img(&hp.bg, top_left(&hp.bg), 1.0, WHITE, Blend::Alpha);
         let health = st.health;
         let frac = self.hud.anim.health.legacy_fill(t, health).clamp(0.0, 1.0) as f32;
         let p = if hp.new_style { [7.5 * MAGIC, 7.8 * MAGIC] } else { [3.0 * MAGIC, 10.0 * MAGIC] };
@@ -213,7 +265,7 @@ impl Legacy {
             && frac > 0.0
         {
             let w = f.size[0] * frac;
-            scene.sprite(id, [0.0, 0.0, f.px[0] * frac, f.px[1]], [p[0] + w / 2.0, p[1] + f.size[1] / 2.0], [w, f.size[1]], 0.0, tint, Blend::Alpha);
+            scene.sprite(id, [0.0, 0.0, f.px[0] * frac, f.px[1]], [p[0] + w / 2.0, p[1] + f.size[1] / 2.0], [w, f.size[1]], tint);
         }
         let c = [p[0] + f.size[0] * frac, p[1] + if hp.new_style { f.size[1] / 2.0 } else { 0.0 }];
         let img = if hp.new_style {
@@ -230,17 +282,17 @@ impl Legacy {
         let scale = crate::hud_anim::marker_scale(e);
         // lazer: the new style marker is additive from half health up.
         let blend = if hp.new_style && health >= 0.5 { Blend::Additive } else { Blend::Alpha };
-        m.draw_k(scene, c, scale, 0.0, if hp.new_style { tint } else { WHITE }, blend);
+        scene.img(m, c, scale, if hp.new_style { tint } else { WHITE }, blend);
         let epic = st.last_hit_health >= 0.5;
         if let Some((k, alpha)) = crate::hud_anim::marker_explode(e, epic) {
-            m.draw_k(scene, c, k, 0.0, [1.0, 1.0, 1.0, alpha], if epic { Blend::Additive } else { Blend::Alpha });
+            scene.img(m, c, k, [1.0, 1.0, 1.0, alpha], if epic { Blend::Additive } else { Blend::Alpha });
         }
     }
 
     /// lazer: LegacyBarHitErrorMeter at the bottom centre: a black 0.6 background 19.2 tall, the hit windows as
     /// coloured bars (widest at the back, 1.6 units per ms), a centre line, a 3 wide line per hit at its error
     /// (additive, 0.4 fading to nothing over 10 s) and a small arrow at the smoothed average error.
-    fn hit_error_meter(&self, scene: &mut Scene, w: f32, h: f32, d: &HudData, t: f64) {
+    fn hit_error_meter(&self, scene: &mut Units, w: f32, h: f32, d: &HudData, t: f64) {
         let Some(win) = d.windows else { return };
         let max = win.meh.max(1.0);
         let bar = 3.0 * MAGIC;

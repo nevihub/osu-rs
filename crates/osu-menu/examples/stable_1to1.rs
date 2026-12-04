@@ -154,4 +154,15 @@ fn main() {
     save(&mut r, &s, &dirs, "05-mods-auto.png");
     let s = settle(&mut r, &mut menu, &lib, 1280, 720, Some([660.0, 390.0]));
     save(&mut r, &s, &dirs, "04-mods-720p.png");
+    // Other aspect ratios: song select and mods (no stable reference; the rule is height scale + edge anchoring).
+    menu.set_overlay(false);
+    for (w, h) in [(1920u32, 1200u32), (1280, 800), (2560, 1600), (1024, 768), (2560, 1080)] {
+        let mouse = Some([w as f32 * 0.68, h as f32 * 0.22]);
+        let s = settle(&mut r, &mut menu, &lib, w, h, mouse);
+        save(&mut r, &s, &[out.as_path()], &format!("aspect-{w}x{h}-select.png"));
+        menu.set_overlay(true);
+        let s = settle(&mut r, &mut menu, &lib, w, h, mouse);
+        save(&mut r, &s, &[out.as_path()], &format!("aspect-{w}x{h}-mods.png"));
+        menu.set_overlay(false);
+    }
 }

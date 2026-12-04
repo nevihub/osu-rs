@@ -1,4 +1,4 @@
-//! The stats overlay (Ctrl+F11): a small see-through read-out in the top right corner, in the plain built-in font
+//! The stats overlay (Ctrl+F11): a small see-through read-out in the bottom right corner (growing upward), in the plain built-in font
 //! (no skin), drawn over the menu and the play alike.
 //!
 //! Cost: while hidden only [`StatsOverlay::record`] runs (two array writes per frame). While shown the numbers are
@@ -274,7 +274,7 @@ impl StatsOverlay {
         self.refreshed_at = now;
     }
 
-    /// Draws the read-out in the top right corner of a window of `size` pixels.
+    /// Draws the read-out in the bottom right corner of a window of `size` pixels.
     pub fn paint(&mut self, scene: &mut Scene, size: (u32, u32)) {
         let t0 = Instant::now();
         let now = self.now_s();
@@ -289,8 +289,10 @@ impl StatsOverlay {
         let value_w = 215.0 * k;
         let w = label_w + value_w + pad * 2.0;
         let h = self.lines.len() as f32 * line + pad * 2.0 - (line - px);
-        let x = size.0 as f32 - w - 6.0 * k;
-        let y = 6.0 * k;
+        // lazer: OsuGame.cs `fpsCounter`: Anchor and Origin BottomRight, Margin 5 (units; STRONG).
+        let u = crate::legacy::hud::hud_scale(size.0 as f32, size.1 as f32);
+        let x = size.0 as f32 - w - 5.0 * u;
+        let y = size.1 as f32 - h - 5.0 * u;
         scene.set_window_space(true);
         scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.38]);
         let mut cy = y + pad;

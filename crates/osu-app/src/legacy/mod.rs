@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod all_skins;
 mod draw;
-mod hud;
+pub mod hud;
 mod load;
 #[cfg(test)]
 mod skin_tests;

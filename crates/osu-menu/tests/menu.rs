@@ -324,3 +324,30 @@ fn ar_filter_reads_headers_in_the_background() {
     assert_eq!(m.result_counts(), (1, 1));
     assert_eq!(sel_title(&m, &lib), "High");
 }
+
+/// 16:10, 4:3 and 21:9 windows build the same scene as 16:9 (same shapes, one height-based scale), with and without
+/// the mods screen. The positions themselves are checked in `geo.rs` and `overlay.rs` tests (a `Scene` can not be
+/// read back from outside the renderer crate).
+#[test]
+fn other_aspect_ratios_build_the_same_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = small(tmp.path());
+    let mut m = Menu::new(&lib);
+    let mut scene = Scene::new();
+    for overlay in [false, true] {
+        m.set_overlay(overlay);
+        let mut counts = Vec::new();
+        for (w, h) in [(1920, 1080), (1920, 1200), (1280, 800), (2560, 1600), (1024, 768), (2560, 1080)] {
+            for _ in 0..30 {
+                m.update(0.05);
+            }
+            scene.clear();
+            m.build(&mut scene, w, h);
+            counts.push((w, h, scene.len()));
+        }
+        let base = counts[0].2 as f32;
+        for (w, h, n) in &counts {
+            assert!((*n as f32 - base).abs() <= base * 0.25 + 12.0, "overlay {overlay}: {w}x{h} builds {n} shapes, 1080p {base}");
+        }
+    }
+}

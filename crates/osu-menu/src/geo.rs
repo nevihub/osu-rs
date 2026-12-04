@@ -23,8 +23,12 @@ impl Rect {
 }
 
 /// Window layout for one size. Everything is designed for 1920 x 1080 (osu! stable's song select, measured from
-/// screenshots of it) and `s` scales it: `s` is the window height over 1080 (also limited by the width so a narrow
-/// window does not push the list off). Text sizes use `k`, the window height over 768, as stable does.
+/// screenshots of it) and `s` scales it: `s` is the window height over 1080, `k` (text, pictures) the height over 768;
+/// the two differ by the constant 1080 / 768, so every size follows the height alone. Elements sit at the edges
+/// they are anchored to (left info top left, tabs and list right, bars bottom), so a wider or narrower window only
+/// moves the gap between them.
+/// STRONG for stable (its UI is a 1024 x 768 field scaled by height; widescreen only adds width); the clamp by width
+/// that used to be here made `s` and `k` disagree below 1700 / 1080 aspect (4:3: boxes small, text big).
 #[derive(Clone, Copy, Debug)]
 pub struct Geo {
     pub w: f32,
@@ -63,13 +67,22 @@ pub mod m {
 impl Geo {
     pub fn new(width: u32, height: u32) -> Geo {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
-        let s = (h / 1080.0).min(w / 1700.0).max(0.3);
+        let s = (h / 1080.0).max(0.3);
         let top_bar_h = m::LIST_TOP * s;
         let bottom_bar_y = h - (1080.0 - m::LIST_BOTTOM) * s;
         let x0 = (w - 900.0 * s).max(0.0);
         let list = Rect { x: x0, y: top_bar_h, w: w - x0, h: (bottom_bar_y - top_bar_h).max(1.0) };
         let focus_y = top_bar_h + (m::FOCUS_Y - m::LIST_TOP) * s;
         Geo { w, h, s, k: h / 768.0, list, set_h: m::PITCH * s, diff_h: m::PITCH * s, panel_h: m::PANEL_H * s, gap: focus_y - top_bar_h, focus_y, top_bar_h, bottom_bar_y }
+    }
+
+    /// The geometry the mods screen is laid out with: the same, but never wider than the window, because that screen is
+    /// a 1920 wide field centred in the window (as a whole; stable's own rule at windows narrower than 16:9 is not
+    /// known). Equal to `self` at 16:9 and wider.
+    /// // shortcut: scaled down uniformly to fit the width and kept at the top; upgrade if stable's behaviour is measured.
+    pub fn for_overlay(&self) -> Geo {
+        let fit = (self.w / 1920.0).min(self.s);
+        Geo { s: fit, k: self.k * fit / self.s, ..*self }
     }
 
     /// x from the right edge: stable's right side items keep their distance from the window's right edge.
@@ -309,6 +322,44 @@ mod tests {
         assert!(!rows.is_empty() && rows.len() <= most, "{} rows", rows.len());
     }
 
+    /// Sizes the user plays on or may: 16:10 (laptops), 16:9, 4:3, 21:9, and a 2560 x 1600 panel.
+    const SIZES: [(u32, u32); 9] = [(1920, 1200), (1280, 800), (2560, 1600), (1024, 768), (2560, 1080), (1280, 720), (1920, 1080), (2560, 1440), (960, 540)];
+
+    #[test]
+    fn one_scale_from_the_height_and_edge_anchors() {
+        for (w, h) in SIZES {
+            let g = Geo::new(w, h);
+            // One scale: height over 1080 for layout, over 768 for text and pictures, whatever the width.
+            assert!((g.s - h as f32 / 1080.0).abs() < 1e-6, "{w}x{h}: s");
+            assert!((g.k / g.s - 1080.0 / 768.0).abs() < 1e-4, "{w}x{h}: k and s disagree");
+            // The left info block keeps its margin and top in scaled units; the bars sit on the bottom edge and
+            // the right-hand controls keep their distance from the right edge.
+            assert!((g.ranking_box().x - 10.0 * g.s).abs() < 1e-3 && (g.ranking_box().y - 165.0 * g.s).abs() < 1e-3);
+            assert!((g.w - (g.sort_box().x + g.sort_box().w) - 22.0 * g.s).abs() < 1e-2, "{w}x{h}: sort box off the right edge");
+            assert!((g.h - g.back_btn().y - 83.0 * g.s).abs() < 1e-2, "{w}x{h}: bottom bar");
+            assert!((g.top_bar_h - 115.0 * g.s).abs() < 1e-3);
+            assert!((g.h - g.bottom_bar_y - 125.0 * g.s).abs() < 1e-2);
+        }
+    }
+
+    #[test]
+    fn nothing_of_the_layout_leaves_the_window() {
+        for (w, h) in SIZES {
+            let g = Geo::new(w, h);
+            let mut rects = vec![g.group_box(), g.sort_box(), g.ranking_box(), g.mode_btn(), g.mods_btn(), g.random_btn(), g.options_btn(), g.back_btn()];
+            rects.extend((0..5).map(|i| g.tab(i)));
+            for (i, r) in rects.iter().enumerate() {
+                // The tabs may start left of the sort box but all must stay on screen.
+                assert!(r.x >= -0.01 && r.y >= -0.01 && r.x + r.w <= g.w + 0.01 && r.y + r.h <= g.h + 0.01, "{w}x{h}: rect {i} {r:?} outside");
+            }
+            // Text anchors of the info block: the title baseline (26 units) and the left margin (6 units) are inside.
+            assert!(6.0 * g.s > 0.0 && 26.0 * g.s < g.h);
+            // The osu! cookie bleeds off the bottom right on purpose; its centre is inside.
+            let (c, r) = g.cookie();
+            assert!(c[0] > 0.0 && c[0] < g.w && c[1] > 0.0 && c[1] < g.h && r > 0.0);
+        }
+    }
+
     #[test]
     fn no_open_set_and_empty() {
         let l = lay(3, None, 0);
@@ -319,7 +370,7 @@ mod tests {
 
     #[test]
     fn layout_fits_common_sizes() {
-        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (960, 540)] {
+        for (w, h) in SIZES {
             let g = Geo::new(w, h);
             assert!(g.list.x + g.list.w <= g.w + 0.01 && g.list.y + g.list.h <= g.bottom_bar_y + 0.01, "{w}x{h}");
             assert!(g.list.h > 5.0 * g.set_h, "{w}x{h}");

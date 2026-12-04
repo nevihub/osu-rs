@@ -43,7 +43,7 @@ fn main() {
         late_ms,
         span_ms: (0.0, 120_000.0),
     };
-    for (w, h) in [(1920u32, 1080u32), (1280, 720)] {
+    for (w, h) in [(1920u32, 1080u32), (1280, 720), (1920, 1200)] {
         let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() })).expect("gpu");
         let ui = UiAssets::load(&mut r);
         let v = View::new(w as f32, h as f32);

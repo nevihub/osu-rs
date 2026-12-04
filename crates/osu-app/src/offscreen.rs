@@ -160,6 +160,13 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             },
         };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx);
+        // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits.
+        if std::env::var_os("OSU_RS_STATS").is_some() {
+            if !crate::hub::with(|h| h.overlay.visible()) {
+                crate::hub::with(|h| h.overlay.toggle());
+            }
+            crate::hub::paint(&mut scene, &mut r);
+        }
         let stats = r.render(&scene).map_err(|e| e.to_string())?;
         save(&mut r, &path)?;
         println!("{}: t={t:.0} ms, {} draw calls, {} instances", path.display(), stats.draw_calls, stats.instances);

@@ -160,8 +160,8 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_and_everything_fits() {
-        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (960, 540)] {
-            let g = Geo::new(w, h);
+        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (960, 540), (1920, 1200), (1280, 800), (2560, 1600), (1024, 768), (2560, 1080)] {
+            let g = Geo::new(w, h).for_overlay();
             let l = layout(&g);
             for (i, (_, a)) in l.items.iter().enumerate() {
                 assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= g.w + 0.5 && a.y + a.h <= g.h + 0.5, "{w}x{h}: item {i} {a:?} is outside");

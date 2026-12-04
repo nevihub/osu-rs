@@ -246,7 +246,11 @@ impl Menu<'_> {
             draw_bm_menu(&mut p, &g, mouse);
         }
         if overlay_t > 0.001 {
-            draw_overlay(&mut p, &g, &opts, &base_vals, mouse, overlay_t);
+            let og = g.for_overlay();
+            let keep = p.k;
+            p.k = og.k;
+            draw_overlay(&mut p, &og, &opts, &base_vals, mouse, overlay_t);
+            p.k = keep;
         }
         if draw_cursor && let Some([mx, my]) = mouse {
             // Stable draws its cursor at the picture's pixel size, whatever the window size.
