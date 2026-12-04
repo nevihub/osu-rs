@@ -81,8 +81,56 @@ pub struct HudStats {
     pub max_combo: u32,
     /// 0..1.
     pub accuracy: f64,
-    /// Total score. // shortcut: osu-judge has no total score yet, so this is 0 until it gives one (proposal in the report).
+    /// lazer: `ScoreProcessor.TotalScore` (standardised score).
     pub score: u64,
+    /// lazer: `HealthProcessor.Health`, 0..1.
+    pub health: f64,
+    /// Map time of the latest pass that raised a hit (the health display flashes), and the health then.
+    /// `NEG_INFINITY` before the first.
+    pub last_hit_ms: f64,
+    pub last_hit_health: f64,
+    /// Map time of the latest result that took health away (`NEG_INFINITY` before the first).
+    pub last_miss_ms: f64,
+    /// Live read-outs over the hits so far (`None` without a hit).
+    pub unstable_rate: Option<f64>,
+    pub mean_error_ms: Option<f64>,
+}
+
+impl HudStats {
+    /// Nothing happened yet: full health, no score.
+    pub const fn start() -> Self {
+        Self {
+            combo: 0,
+            max_combo: 0,
+            accuracy: 1.0,
+            score: 0,
+            health: 1.0,
+            last_hit_ms: f64::NEG_INFINITY,
+            last_hit_health: 1.0,
+            last_miss_ms: f64::NEG_INFINITY,
+            unstable_rate: None,
+            mean_error_ms: None,
+        }
+    }
+}
+
+/// Timing and accuracy of the objects inside the practice section, for one attempt.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SectionStats {
+    /// lazer's accuracy formula over the section's judgements (1 when nothing was judged).
+    pub accuracy: f64,
+    pub misses: u32,
+    /// Judgements counted.
+    pub judged: u32,
+    /// lazer: unstable rate over the section's hits (`None` without a hit).
+    pub unstable_rate: Option<f64>,
+}
+
+impl SectionStats {
+    /// True if `self` is a better attempt than `other`: higher accuracy, then fewer misses.
+    pub fn beats(&self, other: &SectionStats) -> bool {
+        self.accuracy > other.accuracy || (self.accuracy == other.accuracy && self.misses < other.misses)
+    }
 }
 
 /// The numbers of the result screen.
@@ -103,6 +151,11 @@ pub struct Summary {
     pub mean_error_ms: Option<f64>,
     /// lazer: 10 x the standard deviation of the hit errors divided by the play rate. `None` without hits.
     pub unstable_rate: Option<f64>,
+    /// lazer: `ScoreProcessor.TotalScore` at the end.
+    pub total_score: u64,
+    /// The first moment lazer's health reached the fail condition (map ms), if it did. With `--fail` the play stopped
+    /// there; without it the play went on.
+    pub would_fail_ms: Option<f64>,
 }
 
 impl Summary {
@@ -115,6 +168,11 @@ impl Summary {
             "slider ticks/repeats {} hit {} missed   slider ends {} hit {} missed",
             self.tick_hit, self.tick_miss, self.tail_hit, self.tail_miss
         );
+        println!("score {}", self.total_score);
+        match self.would_fail_ms {
+            Some(t) => println!("lazer would have failed this play at {:.0} ms", t),
+            None => println!("lazer would not have failed this play"),
+        }
         match (self.mean_error_ms, self.unstable_rate) {
             (Some(m), Some(u)) => println!("mean hit error {m:+.2} ms   unstable rate {u:.2}"),
             _ => println!("no hits: no hit error"),
@@ -181,6 +239,28 @@ pub trait Judging {
     fn summary(&self) -> Option<Summary> {
         None
     }
+
+    /// With `true` the play fails for real when lazer's health reaches the fail condition (see
+    /// [`Judging::is_failed`]); by default it only notes the moment ([`Judging::would_fail`]).
+    fn set_enforce_fail(&mut self, _enforce: bool) {}
+
+    /// The first moment lazer's health reached the fail condition, if it has.
+    fn would_fail(&self) -> Option<osu_judge::FailInfo> {
+        None
+    }
+
+    /// True once the play has failed with failing enforced.
+    fn is_failed(&self) -> bool {
+        false
+    }
+
+    /// The practice section `[a, b]` (map ms) the section statistics are kept for; `None` stops keeping them.
+    fn set_section(&mut self, _range: Option<(f64, f64)>) {}
+
+    /// The statistics of the section so far (all judgements of objects that start inside it).
+    fn section_stats(&self) -> SectionStats {
+        SectionStats { accuracy: 1.0, ..SectionStats::default() }
+    }
 }
 
 /// Watch mode: the game plays itself and every object counts as hit exactly on time with the best result,
@@ -242,7 +322,7 @@ impl Judging for WatchMode {
 
     fn stats(&self, time_ms: f64) -> HudStats {
         let n = self.events.partition_point(|&e| e <= time_ms);
-        HudStats { combo: n as u32, max_combo: n as u32, accuracy: 1.0, score: 0 }
+        HudStats { combo: n as u32, max_combo: n as u32, ..HudStats::start() }
     }
 
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>) {

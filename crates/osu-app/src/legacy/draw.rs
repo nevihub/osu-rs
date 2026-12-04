@@ -342,6 +342,8 @@ pub struct SpinnerArgs {
     /// A deterministic number for the metre blink.
     pub seed: u32,
     pub index: usize,
+    /// Hidden hides the spinner's approach circle.
+    pub hide_approach: bool,
 }
 
 impl Legacy {
@@ -393,7 +395,7 @@ impl Legacy {
                 scene.sprite(id, src, c, [w, h], 0.0, white, Blend::Alpha);
             }
         }
-        if let Some(ap) = &s.approach {
+        if let Some(ap) = s.approach.as_ref().filter(|_| !a.hide_approach) {
             // lazer: the approach circle shrinks from SPRITE_SCALE * 1.86 to SPRITE_SCALE * 0.1 over the duration.
             let k = SCALE * 1.86 + (SCALE * 0.1 - SCALE * 1.86) * progress(a.t, a.start, a.end - a.start) as f32;
             ap.draw_k(scene, at(320.0, Y_CENTRE), k, 0.0, white, Blend::Alpha);

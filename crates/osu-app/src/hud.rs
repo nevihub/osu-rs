@@ -3,9 +3,10 @@
 //! left, song progress along the bottom, a hit error bar on each side. A small debug read-out sits in the
 //! top left corner.
 //!
-//! Not drawn: the health bar, the score counter and the key counter (not asked for yet).
+//! Not drawn: the key counter and the wedge behind the score counter.
 
-use crate::input::{HitErrorMark, HudStats, Summary};
+use crate::hud_anim::format_score;
+use crate::input::{HitErrorMark, HudStats, SectionStats, Summary};
 use crate::skin::{self, Assets, CounterFont, Judgement};
 use osu_core::HitWindows;
 use osu_render::{Align, Blend, Color, Scene};
@@ -25,7 +26,31 @@ pub struct HudInfo {
     pub auto: bool,
     /// The debug read-out and the key hints (F1). Off by default.
     pub debug: bool,
+    pub practice: PracticeView,
 }
+
+/// What the practice tools show: the section loop, notices, the pitch mode, the fail state.
+#[derive(Clone, Debug, Default)]
+pub struct PracticeView {
+    pub loop_a: Option<f64>,
+    pub loop_b: Option<f64>,
+    pub attempts: u32,
+    pub last: Option<SectionStats>,
+    pub best: Option<SectionStats>,
+    /// A short message and how long ago it was set (ms).
+    pub notice: Option<(String, f64)>,
+    pub pitch_kept: bool,
+    /// The live unstable rate and mean error read-out.
+    pub show_ur: bool,
+    /// The map time the play failed at, when failing is on and it happened.
+    pub failed: Option<f64>,
+    /// True when `--fail` is on (the fail state can happen).
+    pub fail_on: bool,
+    pub mouse_buttons: bool,
+}
+
+/// How long a notice stays on screen.
+pub const NOTICE_MS: f64 = 2200.0;
 
 /// What the judge and the map give the HUD for one frame.
 pub struct HudData<'a> {
@@ -125,6 +150,50 @@ fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
     }
 }
 
+/// lazer: ArgonScoreCounter in the main HUD: no label, right edge at x 250, y 50, the wireframe behind the digits
+/// (at least six), the number rolling over 250 ms. Not drawn: the wedge pieces behind it.
+fn score_counter(scene: &mut Scene, assets: &Assets, t: f64, score: u64) {
+    let shown = assets.hud.score.shown(t, score as i64, 250.0);
+    let mut text = String::with_capacity(12);
+    format_score(shown, 6, &mut text);
+    let (right, top) = (250.0, 50.0);
+    let Some(font) = assets.counter.as_ref() else {
+        scene.text([right, top], 32.0, WHITE, Align::Right, &text);
+        return;
+    };
+    let wire = "#".repeat(text.len());
+    let left = right - counter_width(font, &text);
+    counter_text(scene, font, [left, top], 1.0, &wire, WHITE, Some(0.25));
+    counter_text(scene, font, [left, top], 1.0, &text, WHITE, None);
+}
+
+/// lazer: ArgonHealthDisplay at (50, 20), 300 wide, bar height 30, path radius 10: a dark track, the white main bar
+/// up to the health, and the glow part (red after a miss) from the health up to where the health was. The line
+/// to the left of the bar is the `BoxElement` of the main HUD.
+/// // shortcut: the bar is a straight pill and the glow a soft disc; lazer draws the path with its own shader
+/// (`ArgonBarPath`), which is not in the source tree here (LEAD for its exact shape). Upgrade with the shader's code.
+fn health_bar(scene: &mut Scene, assets: &Assets, t: f64, st: &HudStats) {
+    let a = assets.hud.health.argon(t, st.health, st.last_miss_ms);
+    let (x0, len, cy, r) = (60.0f32, 280.0f32, 30.0f32, 10.0f32);
+    let track = [0.08, 0.09, 0.13, 0.55];
+    scene.pill([x0 + len / 2.0, cy], [len + 2.0 * r - 2.0, 2.0 * r], 0.0, r, track, 1.5, [1.0, 1.0, 1.0, 0.18], 0.0, 0.0, Blend::Alpha);
+    scene.rect([0.0, cy - 1.5], [45.0, 3.0], WHITE);
+    let end = |f: f64| x0 + len * f.clamp(0.0, 1.0) as f32;
+    if a.glow > a.main + 0.002 {
+        let (x1, x2) = (end(a.main), end(a.glow));
+        // From white-blue to the red of lazer's miss colours.
+        let k = a.miss;
+        let col = [1.0, 1.0 - 0.64 * k, 1.0 - 0.64 * k, 0.55 + 0.35 * k];
+        scene.pill([(x1 + x2) / 2.0, cy], [(x2 - x1).max(2.0 * r), 2.0 * r], 0.0, r, col, 0.0, col, 0.0, 0.0, Blend::Additive);
+    }
+    if a.main_alpha > 0.0 {
+        let x1 = end(a.main);
+        let w = (x1 - x0).max(0.0) + 2.0 * r;
+        scene.pill([x0 - r + w / 2.0, cy], [w, 2.0 * r], 0.0, r, WHITE, 0.0, WHITE, 0.0, 0.0, Blend::Additive);
+        scene.glow([x1, cy], r * 0.6, 14.0, [0.49, 0.84, 0.99, 0.5], Blend::Additive);
+    }
+}
+
 fn clock_text(buf: &mut String, ms: f64) {
     use std::fmt::Write;
     let s = (ms.abs() / 1000.0).floor() as i64;
@@ -134,7 +203,8 @@ fn clock_text(buf: &mut String, ms: f64) {
 /// lazer: ArgonSongProgress (+ ArgonSongProgressBar, SongProgressInfo): a 10 px rounded bar, 90 % of the
 /// window wide, 10 px above the bottom: grey track at 0.3 opacity, white-grey fill, the elapsed time at its
 /// left end and the time left at its right end, 10 px above it. Not drawn: the difficulty graph.
-fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f64, first: f64, last: f64) {
+#[allow(clippy::too_many_arguments)]
+fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f64, first: f64, last: f64, pv: &PracticeView) {
     let bar_w = w * 0.9;
     let x0 = (w - bar_w) / 2.0;
     let (bar_h, bar_bottom) = (10.0, h - 10.0);
@@ -147,6 +217,7 @@ fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f6
         let fill = [0.9, 0.9, 0.9, 1.0];
         scene.pill([x0 + fw / 2.0, bar_top + bar_h / 2.0], [fw, bar_h], 0.0, 5.0, fill, 0.0, fill, 0.0, 0.0, Blend::Alpha);
     }
+    loop_markers(scene, assets, x0, bar_w, bar_top, bar_h, first, last, pv);
     let mut buf = String::with_capacity(8);
     // Info row: 22 px tall, its bottom 10 px above the bar.
     let text_top = bar_top - 10.0 - 22.0 + 2.0;
@@ -155,6 +226,83 @@ fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f6
     buf.clear();
     clock_text(&mut buf, last - time_ms);
     skin::text(scene, assets, [x0 + bar_w, text_top], 18.0, 0.0, WHITE, Align::Right, &buf);
+}
+
+const LOOP_A: Color = [0.35, 1.0, 0.5, 1.0];
+const LOOP_B: Color = [1.0, 0.45, 0.4, 1.0];
+
+/// Point A and point B of the practice section over a progress bar that runs from `first` to `last` (map ms) across
+/// `bar_w` pixels from `x0`: the part between them shaded, a line and a letter at each point.
+#[allow(clippy::too_many_arguments)]
+pub fn loop_markers(scene: &mut Scene, assets: &Assets, x0: f32, bar_w: f32, bar_top: f32, bar_h: f32, first: f64, last: f64, pv: &PracticeView) {
+    if last <= first || (pv.loop_a.is_none() && pv.loop_b.is_none()) {
+        return;
+    }
+    let at = |t: f64| x0 + bar_w * ((t - first) / (last - first)).clamp(0.0, 1.0) as f32;
+    if let (Some(a), Some(b)) = (pv.loop_a, pv.loop_b) {
+        let (xa, xb) = (at(a), at(b));
+        scene.rect([xa, bar_top], [(xb - xa).max(1.0), bar_h], [1.0, 0.9, 0.3, 0.35]);
+    }
+    for (t, col, name) in [(pv.loop_a, LOOP_A, "A"), (pv.loop_b, LOOP_B, "B")] {
+        let Some(t) = t else { continue };
+        let x = at(t);
+        scene.rect([x - 1.5, bar_top - 5.0], [3.0, bar_h + 10.0], col);
+        skin::text(scene, assets, [x, bar_top - 24.0], 14.0, 0.0, col, Align::Center, name);
+    }
+}
+
+/// The attempt read-out, the live unstable rate, the rate and pitch line, the notice and the fail overlay: the same
+/// in both looks, in window pixels.
+fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData) {
+    use std::fmt::Write;
+    let (w, hh) = (h.window[0], h.window[1]);
+    let pv = &h.practice;
+    let mut buf = String::with_capacity(64);
+    if let (Some(a), Some(b)) = (pv.loop_a, pv.loop_b) {
+        let right = w - 50.0;
+        let mut y = 112.0;
+        let _ = write!(buf, "LOOP {:.1}s - {:.1}s   attempt {}", a / 1000.0, b / 1000.0, pv.attempts);
+        skin::text(scene, assets, [right, y], 16.0, 0.0, WHITE, Align::Right, &buf);
+        for (label, st) in [("last", &pv.last), ("best", &pv.best)] {
+            y += 22.0;
+            buf.clear();
+            match st {
+                Some(s) => {
+                    let ur = s.unstable_rate.map_or("-".to_string(), |u| format!("{u:.1}"));
+                    let _ = write!(buf, "{label}  {:.2}%   {} miss   UR {ur}", s.accuracy * 100.0, s.misses);
+                }
+                None => {
+                    let _ = write!(buf, "{label}  -");
+                }
+            }
+            skin::text(scene, assets, [right, y], 14.0, 0.0, BLUE0, Align::Right, &buf);
+        }
+    } else if pv.loop_a.is_some() || pv.loop_b.is_some() {
+        buf.clear();
+        let _ = write!(buf, "loop point {} set: press {} for the other", if pv.loop_a.is_some() { "A" } else { "B" }, if pv.loop_a.is_some() { "O" } else { "I" });
+        skin::text(scene, assets, [w - 50.0, 112.0], 14.0, 0.0, BLUE0, Align::Right, &buf);
+    }
+    if pv.show_ur {
+        buf.clear();
+        let _ = write!(buf, "UR {}   mean {}", d.stats.unstable_rate.map_or("-".to_string(), |u| format!("{u:.1}")), d.stats.mean_error_ms.map_or("-".to_string(), |m| format!("{m:+.1} ms")));
+        skin::text(scene, assets, [w / 2.0, hh - 62.0], 15.0, 0.0, [1.0, 1.0, 1.0, 0.85], Align::Center, &buf);
+    }
+    if (h.rate - 1.0).abs() > 1e-9 {
+        buf.clear();
+        let _ = write!(buf, "{:.2}x   pitch {}", h.rate, if pv.pitch_kept { "kept" } else { "follows speed" });
+        skin::text(scene, assets, [w / 2.0, 30.0], 14.0, 0.0, [0.8, 0.9, 1.0, 0.8], Align::Center, &buf);
+    }
+    if let Some((text, age)) = pv.notice.as_ref().filter(|n| n.1 < NOTICE_MS) {
+        let a = (1.0 - (age / NOTICE_MS).powi(4)) as f32;
+        skin::text(scene, assets, [w / 2.0, hh - 130.0], 22.0, 0.0, [1.0, 1.0, 1.0, a], Align::Center, text);
+    }
+    if let Some(at) = pv.failed {
+        scene.rect([0.0, 0.0], [w, hh], [0.0, 0.0, 0.0, 0.55]);
+        skin::text(scene, assets, [w / 2.0, hh / 2.0 - 50.0], 64.0, 4.0, [1.0, 0.35, 0.35, 1.0], Align::Center, "FAILED");
+        buf.clear();
+        let _ = write!(buf, "health ran out at {:.1}s   press R to restart", at / 1000.0);
+        skin::text(scene, assets, [w / 2.0, hh / 2.0 + 30.0], 20.0, 0.0, WHITE, Align::Center, &buf);
+    }
 }
 
 /// lazer: BarHitErrorMeter as the Argon skin places it: one on each side of the screen, vertically
@@ -231,26 +379,40 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
     if let Some(l) = legacy {
         l.draw_hud(scene, h, d);
     } else {
+        health_bar(scene, assets, h.time_ms, &d.stats);
+        score_counter(scene, assets, h.time_ms, d.stats.score);
         accuracy(scene, assets, w, d.stats.accuracy);
         combo(scene, assets, hh, d.stats.combo);
-        song_progress(scene, assets, w, hh, h.time_ms, d.first_hit_ms, d.last_hit_ms);
+        song_progress(scene, assets, w, hh, h.time_ms, d.first_hit_ms, d.last_hit_ms, &h.practice);
         hit_error_meter(scene, w, hh, true, d, h.time_ms);
         hit_error_meter(scene, w, hh, false, d, h.time_ms);
     }
 
     let mut buf = String::with_capacity(48);
     if h.debug {
-        // Debug read-out and key hints, top left (F1).
+        // Debug read-out and the key list, top left (F1).
         let dim = [0.8, 0.85, 1.0, 0.6];
         let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
         scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
-        let keys = if h.auto { "watching: the game plays itself   " } else { "Z X / mouse buttons hit   " };
-        buf.clear();
-        let _ = write!(buf, "{keys}Space pause  Left/Right seek  [ ] rate  , . offset  R restart  F1 hide  Esc quit");
-        scene.text([14.0, 26.0], 11.0, [0.8, 0.85, 1.0, 0.35], Align::Left, &buf);
+        let hits = if h.auto { "watching: the game plays itself" } else if h.practice.mouse_buttons { "Z X / mouse buttons hit" } else { "Z X hit (mouse buttons off)" };
+        let lines: [&str; 9] = [
+            hits,
+            "Space pause   Esc quit   R restart   F1 hide this list",
+            "Left / Right  seek 5 s       [ ]  rate -/+ 0.05       T  pitch kept / follows speed",
+            "I  loop point A here   O  point B here   P  clear the loop (the play jumps back from B)",
+            "Up / Down  AR +/- 0.1        PageUp / PageDown  CS +/- 0.1   (restarts the judge)",
+            "U  live unstable rate and mean error on / off",
+            ",  .  offset -/+ 1 ms",
+            "flags: --ar --cs --od --hp  --loop A,B  --fail  --mods HD  --no-mouse-buttons",
+            "the play pauses when the window loses focus",
+        ];
+        for (i, l) in lines.iter().enumerate() {
+            scene.text([14.0, 26.0 + 15.0 * i as f32], 11.0, [0.8, 0.85, 1.0, 0.55], Align::Left, l);
+        }
     } else if h.paused {
         scene.text([w / 2.0, 8.0], 16.0, [1.0, 1.0, 1.0, 0.7], Align::Center, "paused");
     }
+    practice_overlay(scene, assets, h, d);
     if let Some(age) = h.offset_age_ms.filter(|a| *a < OFFSET_TOAST_MS) {
         let a = (1.0 - (age / OFFSET_TOAST_MS).powi(4)) as f32;
         buf.clear();
@@ -268,7 +430,7 @@ const OFFSET_TOAST_MS: f64 = 1800.0;
 /// The result screen: a panel with the numbers of `Summary`. Not a lazer layout (lazer's result screen is a
 /// whole screen); it only has to show the numbers.
 fn result_panel(scene: &mut Scene, assets: &Assets, w: f32, h: f32, s: &Summary) {
-    let (pw, ph) = (560.0, 400.0);
+    let (pw, ph) = (560.0, 470.0);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let (left, right, top) = (cx - pw / 2.0 + 30.0, cx + pw / 2.0 - 30.0, cy - ph / 2.0);
     scene.pill([cx, cy], [pw, ph], 0.0, 14.0, [0.04, 0.04, 0.06, 0.88], 2.0, [0.4, 0.45, 0.6, 0.6], 0.0, 0.0, Blend::Alpha);
@@ -278,6 +440,8 @@ fn result_panel(scene: &mut Scene, assets: &Assets, w: f32, h: f32, s: &Summary)
         skin::text(scene, assets, [right, y], 20.0, 0.0, col, Align::Right, value);
     };
     let mut y = top + 70.0;
+    row(scene, y, "Score", &s.total_score.to_string(), WHITE);
+    y += 30.0;
     row(scene, y, "Accuracy", &format!("{:.2}%", s.accuracy * 100.0), WHITE);
     y += 30.0;
     row(scene, y, "Max combo", &format!("{}x", s.max_combo), WHITE);
@@ -296,4 +460,9 @@ fn result_panel(scene: &mut Scene, assets: &Assets, w: f32, h: f32, s: &Summary)
     row(scene, y, "Mean hit error", &mean, WHITE);
     y += 26.0;
     row(scene, y, "Unstable rate", &ur, WHITE);
+    y += 34.0;
+    match s.would_fail_ms {
+        Some(t) => row(scene, y, "Failed", &format!("lazer would have failed at {:.1} s", t / 1000.0), Judgement::Miss.color()),
+        None => row(scene, y, "Failed", "lazer would not have failed", WHITE),
+    }
 }

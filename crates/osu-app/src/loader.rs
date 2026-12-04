@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 pub struct Loaded {
     pub map: PlayableBeatmap,
+    /// The `.osu` file the map was built from, to build it again with other difficulty values.
+    pub osu_bytes: Vec<u8>,
     /// "Artist - Title [Difficulty]"
     pub title: String,
     pub audio: Option<Vec<u8>>,
@@ -67,7 +69,7 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         if with_audio {
             return Err("--osu has no audio; use it with --png or --png-dir".into());
         }
-        return Ok(Some(Loaded { map, title: "file".into(), audio: None, set_files: None }));
+        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None }));
     }
     let mut lib = open_library(args)?;
     let (r, set_id) = choose(&mut lib, args)?;
@@ -85,5 +87,5 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
     };
     println!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
-    Ok(Some(Loaded { map, title, audio, set_files: Some(set_files) }))
+    Ok(Some(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files) }))
 }

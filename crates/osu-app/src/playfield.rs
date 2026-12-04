@@ -10,6 +10,7 @@
 //! and the spinner (`spinner`). Watch mode answers with an all-perfect play.
 
 use crate::anim::{self, Approach, Fate, FollowEvent};
+use crate::hidden;
 use crate::input::{Follow, HitErrorMark, Judging};
 use crate::legacy::{self, Legacy, PieceArgs, SpinnerArgs};
 use crate::skin::{self, Assets, CirclePiece, Judgement, SpinnerPiece, SLIDER_BORDER_FRACTION};
@@ -199,6 +200,30 @@ impl Playfield {
         self.scratch = vis;
     }
 
+    /// The Hidden factor of a circle (1 without the mod). lazer: OsuModHidden.
+    fn hidden_circle(&self, o: &HitObject, t: f64) -> f32 {
+        if self.map.mods.hidden { hidden::circle_alpha(t, o.start_time, o.time_preempt, o.time_fade_in) } else { 1.0 }
+    }
+
+    /// The fade-in of a slider's head: with Hidden the head's own value (`0.4 * preempt`), else the slider's.
+    fn head_fade_in(&self, o: &HitObject, s: &Slider) -> f64 {
+        match s.nested.first() {
+            Some(h) if self.map.mods.hidden => h.time_fade_in,
+            _ => o.time_fade_in,
+        }
+    }
+
+    /// The Hidden factor of a slider's head, tail and repeat circles: they all follow the head's fade.
+    fn hidden_head(&self, o: &HitObject, s: &Slider, t: f64) -> f32 {
+        if !self.map.mods.hidden {
+            return 1.0;
+        }
+        match s.nested.first() {
+            Some(h) => hidden::circle_alpha(t, h.start_time, h.time_preempt, h.time_fade_in),
+            None => hidden::circle_alpha(t, o.start_time, o.time_preempt, o.time_fade_in),
+        }
+    }
+
     /// What became of a circle or slider head at map time `t`. A result that comes later than `t` is not known yet.
     fn head_fate(&self, i: usize, t: f64, ctx: &DrawCtx) -> Fate {
         match ctx.judge.result(i) {
@@ -233,6 +258,7 @@ impl Playfield {
         let it = &self.items[i];
         let fate = self.head_fate(i, t, ctx);
         let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in) else { return };
+        let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t), ..look };
         if let Some(l) = ctx.legacy {
             let p = PieceArgs {
                 center: it.pos,
@@ -263,7 +289,8 @@ impl Playfield {
     /// Approach circles go on top of everything, as lazer proxies them.
     fn draw_approach(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
-        if matches!(o.kind, HitObjectKind::Spinner(_)) {
+        // lazer: OsuModHidden hides the approach circles.
+        if matches!(o.kind, HitObjectKind::Spinner(_)) || self.map.mods.hidden {
             return;
         }
         let it = &self.items[i];
@@ -283,7 +310,8 @@ impl Playfield {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
         let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in)
-            * anim::slider_out_alpha(t, o.end_time);
+            * anim::slider_out_alpha(t, o.end_time)
+            * if self.map.mods.hidden { hidden::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in) } else { 1.0 };
         if alpha <= 0.0 {
             return;
         }
@@ -318,7 +346,8 @@ impl Playfield {
     fn draw_spinner(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         let HitObjectKind::Spinner(sp) = &o.kind else { return };
-        let alpha = anim::spinner_alpha(t, o.start_time, o.end_time, o.time_preempt);
+        let alpha = anim::spinner_alpha(t, o.start_time, o.end_time, o.time_preempt)
+            * if self.map.mods.hidden { hidden::spinner_alpha(t, o.end_time, o.time_preempt) } else { 1.0 };
         if alpha <= 0.0 {
             return;
         }
@@ -342,6 +371,7 @@ impl Playfield {
                 progress: progress as f32,
                 seed: i as u32,
                 index: i,
+                hide_approach: self.map.mods.hidden,
             };
             l.spinner(scene, &a);
             return;
@@ -397,7 +427,8 @@ impl Playfield {
                 NestedKind::Tick => {
                     if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
                         let p = [n.position.x + stack.x, n.position.y + stack.y];
-                        skin::slider_tick(scene, p, scale, k, it.colour, alpha * out);
+                        let hd = if self.map.mods.hidden { hidden::tick_alpha(t, n.start_time, n.time_preempt) } else { 1.0 };
+                        skin::slider_tick(scene, p, scale, k, it.colour, alpha * out * hd);
                     }
                 }
                 NestedKind::Repeat => {
@@ -409,13 +440,13 @@ impl Playfield {
 
         // Head circle: no dark outer fill under a slider head.
         let head_fate = self.head_fate(i, t, ctx);
-        if let Some(look) = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, o.time_fade_in) {
+        if let Some(look) = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)) {
             let piece = CirclePiece {
                 center: it.pos,
                 scale,
                 accent: it.colour,
                 dim: look.dim,
-                alpha: look.alpha * out,
+                alpha: look.alpha * out * self.hidden_head(o, s, t),
                 number: it.number,
                 since_hit: look.since_hit,
                 outer_fill: false,
@@ -473,7 +504,8 @@ impl Playfield {
             let appear = (n.start_time - n.time_preempt).max(o.start_time - o.time_preempt);
             let fate = self.nested_fate(i, lo + off, n.start_time, t, ctx);
             if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
-                l.score_point(scene, pos_of(n), scale, k, alpha * out);
+                let hd = if self.map.mods.hidden { hidden::tick_alpha(t, n.start_time, n.time_preempt) } else { 1.0 };
+                l.score_point(scene, pos_of(n), scale, k, alpha * out * hd);
             }
         }
         for (off, n) in s.nested[lo..hi].iter().enumerate() {
@@ -484,12 +516,12 @@ impl Playfield {
 
         // The head circle; the overlay layer of it goes in front of the arrows.
         let head_fate = self.head_fate(i, t, ctx);
-        let head = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, o.time_fade_in).map(|look| PieceArgs {
+        let head = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)).map(|look| PieceArgs {
             center: it.pos,
             scale,
             accent: it.colour,
             dim: look.dim,
-            alpha: look.alpha,
+            alpha: look.alpha * self.hidden_head(o, s, t),
             fade: out,
             since_hit: look.since_hit,
             number: Some(it.number),
@@ -553,7 +585,7 @@ impl Playfield {
         // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body, later ones fade over at most a span.
         let fade_time = if span_index > 0 { o.time_fade_in.min(s.span_duration) } else { o.time_fade_in };
         let delay = if span_index > 0 { 0.0 } else { o.time_preempt / 3.0 };
-        let alpha = anim::progress(t, appear + delay, fade_time) as f32;
+        let alpha = anim::progress(t, appear + delay, fade_time) as f32 * self.hidden_head(o, s, t);
         let (mut since_hit, mut fade) = (None, 1.0f32);
         match self.nested_fate(i, k, start_time, t, ctx) {
             Fate::Pending => {}

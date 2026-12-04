@@ -71,6 +71,8 @@ pub struct Assets {
     pub counter: Option<CounterFont>,
     /// lazer's Torus Bold, the font of the numbers on circles, the judgement marks and the HUD labels.
     pub torus_bold: Option<BitmapFont>,
+    /// Where the score roll and the health bar are in their animations.
+    pub hud: crate::hud_anim::HudState,
 }
 
 /// The glyphs of lazer's `argon-counter` bitmap font: digits, `.`, `%`, `x` and the wireframe cell (`#`).
@@ -247,6 +249,7 @@ impl Assets {
             repeat_edge: load_sprite(r, &dir, "Textures.Gameplay.osu.repeat-edge-piece.png", false),
             counter: load_counter_font(r, &dir),
             torus_bold: BitmapFont::load(r, &dir, "Fonts.Torus.Torus-Bold", BitmapFont::CHARSET),
+            hud: Default::default(),
         }
     }
 }

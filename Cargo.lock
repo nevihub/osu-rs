@@ -1569,6 +1569,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "osu-menu"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "image",
+ "osu-library",
+ "osu-render",
+ "pollster",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "osu-render"
 version = "0.1.0"
 dependencies = [

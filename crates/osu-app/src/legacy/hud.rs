@@ -6,6 +6,7 @@
 use super::{Anim, Img, Legacy};
 use crate::anim::{out_quad, progress};
 use crate::hud::{HudData, HudInfo};
+use crate::input::HudStats;
 use crate::skin::Judgement;
 use osu_render::{Blend, Color, Scene, SpriteFont};
 use std::cell::Cell;
@@ -28,11 +29,13 @@ pub struct HudSet {
     pub health: Option<HealthSet>,
     /// Combo seen last frame: `(combo, map time it changed, combo before)`.
     combo_state: Cell<(u32, f64, u32)>,
+    /// The score roll and the health fill.
+    pub anim: crate::hud_anim::HudState,
 }
 
 impl HudSet {
     pub fn new(combo: Option<SpriteFont>, score: Option<SpriteFont>, health: Option<HealthSet>) -> Self {
-        Self { combo, score, health, combo_state: Cell::new((0, f64::NEG_INFINITY, 0)) }
+        Self { combo, score, health, combo_state: Cell::new((0, f64::NEG_INFINITY, 0)), anim: Default::default() }
     }
 }
 
@@ -40,20 +43,6 @@ const WHITE: Color = [1.0; 4];
 
 /// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR.
 const MAGIC: f32 = 1.6;
-
-fn digits_into(n: u64, buf: &mut [u8; 24]) -> &str {
-    let mut i = buf.len();
-    let mut n = n;
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[i..]).unwrap_or("0")
-}
 
 /// A filled pie from `start` (radians, 0 = +x, clockwise on screen) over `sweep`.
 /// // shortcut: radial strips of a pill, about 4 degrees each, instead of a pie primitive; the strips overlap near
@@ -72,24 +61,45 @@ impl Legacy {
     /// Draws the legacy HUD pieces (not the debug read-out or the result panel).
     pub fn draw_hud(&self, scene: &mut Scene, h: &HudInfo, d: &HudData) {
         let (w, hh) = (h.window[0], h.window[1]);
-        self.health_display(scene, h.time_ms);
-        let score_bottom = self.score_counter(scene, w, d.stats.score);
+        self.health_display(scene, h.time_ms, &d.stats);
+        let score_bottom = self.score_counter(scene, w, h.time_ms, d.stats.score);
         let acc_box = self.accuracy_counter(scene, w, score_bottom, d.stats.accuracy);
         self.song_progress(scene, acc_box, h.time_ms, d.first_hit_ms, d.last_hit_ms);
         self.combo_counter(scene, hh, d.stats.combo, h.time_ms);
         self.hit_error_meter(scene, w, hh, d, h.time_ms);
+        self.practice_strip(scene, w, hh, h, d);
+    }
+
+    /// The legacy HUD has no progress bar to put the loop points on: while a loop point is set, a thin strip along the
+    /// bottom of the window shows the progress of the map with them.
+    /// // shortcut: not a lazer piece (lazer's legacy skin has the progress pie only); a plain strip, drawn only for the loop.
+    fn practice_strip(&self, scene: &mut Scene, w: f32, h: f32, info: &HudInfo, d: &HudData) {
+        let pv = &info.practice;
+        if pv.loop_a.is_none() && pv.loop_b.is_none() {
+            return;
+        }
+        let (bar_w, bar_h) = (w * 0.9, 6.0);
+        let x0 = (w - bar_w) / 2.0;
+        let top = h - bar_h - 26.0;
+        let (first, last) = (d.first_hit_ms, d.last_hit_ms);
+        let track = [0.2, 0.2, 0.2, 0.5];
+        scene.rect([x0, top], [bar_w, bar_h], track);
+        if last > first {
+            let k = ((info.time_ms.min(last) - first) / (last - first)).clamp(0.0, 1.0) as f32;
+            scene.rect([x0, top], [bar_w * k, bar_h], [0.9, 0.9, 0.9, 0.9]);
+        }
+        let assets = crate::skin::Assets::default();
+        crate::hud::loop_markers(scene, &assets, x0, bar_w, top, bar_h, first, last, pv);
     }
 
     /// lazer: LegacyScoreCounter: `LegacySpriteText(Score)`, fixed width, anchored top right, scale 0.96, 10 px
     /// beside the edge, at least 6 digits (standardised score display). Returns the bottom of the text.
-    fn score_counter(&self, scene: &mut Scene, w: f32, score: u64) -> f32 {
+    fn score_counter(&self, scene: &mut Scene, w: f32, t: f64, score: u64) -> f32 {
         let Some(font) = &self.hud.score else { return 0.0 };
-        let mut buf = [b'0'; 24];
-        // lazer: ScoreCounter pads with zeros to the required digits.
-        let s = {
-            let text = digits_into(score, &mut buf);
-            if text.len() >= 6 { text.to_string() } else { format!("{text:0>6}") }
-        };
+        // lazer: LegacyScoreCounter rolls the number over 1000 ms (Easing.Out) and ScoreCounter pads it to 6 digits.
+        let shown = self.hud.anim.score.shown(t, score as i64, 1000.0);
+        let mut s = String::with_capacity(12);
+        crate::hud_anim::format_score(shown, 6, &mut s);
         let k = 0.96;
         scene.sprite_text(font, [w - 10.0, 0.0], [1.0, 0.0], k, WHITE, Blend::Alpha, &s);
         font.measure(&s)[1] * k
@@ -173,28 +183,50 @@ impl Legacy {
         }
     }
 
-    /// lazer: LegacyHealthDisplay at the top left: the background picture, the fill (masked to the health,
-    /// here full) and the marker at the end of the fill.
-    /// // shortcut: health is drawn full; osu-judge has no health yet. Upgrade when it does.
-    fn health_display(&self, scene: &mut Scene, t: f64) {
+    /// lazer: LegacyHealthDisplay at the top left: the background picture, the fill masked to the health (it moves to
+    /// the health by `Interpolation.ValueAt` over the frame time, OutQuint), the marker at the end of the fill. A hit
+    /// bulges the marker and flashes a copy of it; the new style tints fill and marker with `getFillColour`, the old
+    /// style swaps the marker for its danger pictures. Not ported: the fill-up animation at the start of a play.
+    fn health_display(&self, scene: &mut Scene, t: f64, st: &HudStats) {
         let Some(hp) = &self.hud.health else { return };
         let top_left = |img: &Img| [img.size[0] / 2.0, img.size[1] / 2.0];
         hp.bg.draw_k(scene, top_left(&hp.bg), 1.0, 0.0, WHITE, Blend::Alpha);
-        let (pos, fill_w, centre_y) = {
-            let p = if hp.new_style { [7.5 * MAGIC, 7.8 * MAGIC] } else { [3.0 * MAGIC, 10.0 * MAGIC] };
-            match &hp.fill {
-                Some(a) => {
-                    let f = a.at(t);
-                    f.draw_k(scene, [p[0] + f.size[0] / 2.0, p[1] + f.size[1] / 2.0], 1.0, 0.0, WHITE, Blend::Alpha);
-                    (p, f.size[0], f.size[1] / 2.0)
-                }
-                None => (p, 0.0, 0.0),
-            }
+        let health = st.health;
+        let frac = self.hud.anim.health.legacy_fill(t, health).clamp(0.0, 1.0) as f32;
+        let p = if hp.new_style { [7.5 * MAGIC, 7.8 * MAGIC] } else { [3.0 * MAGIC, 10.0 * MAGIC] };
+        let tint = if hp.new_style {
+            let c = crate::hud_anim::legacy_fill_colour(health);
+            [c[0], c[1], c[2], 1.0]
+        } else {
+            WHITE
         };
-        if let Some(m) = &hp.marker {
-            let c = [pos[0] + fill_w, pos[1] + if hp.new_style { centre_y } else { 0.0 }];
-            // lazer: the new style marker is additive from half health up.
-            m.draw_k(scene, c, 1.0, 0.0, WHITE, if hp.new_style { Blend::Additive } else { Blend::Alpha });
+        let Some(a) = &hp.fill else { return };
+        let f = a.at(t);
+        if let Some(id) = f.id
+            && frac > 0.0
+        {
+            let w = f.size[0] * frac;
+            scene.sprite(id, [0.0, 0.0, f.px[0] * frac, f.px[1]], [p[0] + w / 2.0, p[1] + f.size[1] / 2.0], [w, f.size[1]], 0.0, tint, Blend::Alpha);
+        }
+        let c = [p[0] + f.size[0] * frac, p[1] + if hp.new_style { f.size[1] / 2.0 } else { 0.0 }];
+        let img = if hp.new_style {
+            hp.marker.as_ref()
+        } else if health < 0.2 {
+            hp.danger2.as_ref().or(hp.danger.as_ref()).or(hp.marker.as_ref())
+        } else if health < 0.5 {
+            hp.danger.as_ref().or(hp.marker.as_ref())
+        } else {
+            hp.marker.as_ref()
+        };
+        let Some(m) = img else { return };
+        let e = t - st.last_hit_ms;
+        let scale = crate::hud_anim::marker_scale(e);
+        // lazer: the new style marker is additive from half health up.
+        let blend = if hp.new_style && health >= 0.5 { Blend::Additive } else { Blend::Alpha };
+        m.draw_k(scene, c, scale, 0.0, if hp.new_style { tint } else { WHITE }, blend);
+        let epic = st.last_hit_health >= 0.5;
+        if let Some((k, alpha)) = crate::hud_anim::marker_explode(e, epic) {
+            m.draw_k(scene, c, k, 0.0, [1.0, 1.0, 1.0, alpha], if epic { Blend::Additive } else { Blend::Alpha });
         }
     }
 

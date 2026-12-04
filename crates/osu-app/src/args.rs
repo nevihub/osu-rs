@@ -8,7 +8,8 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
-               [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>]
+               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons]
+               [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
                [--sound-report --replay <frames.json>]
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
@@ -57,6 +58,14 @@ pub struct Args {
     pub replay: Option<PathBuf>,
     /// `--skin`: the words of a skin name from the index, or `argon`. `None`: the skin lazer has selected.
     pub skin: Option<String>,
+    /// `--loop a,b`: the practice section from map ms `a` to `b`.
+    pub loop_points: Option<(f64, f64)>,
+    /// `--fail`: the play really stops when lazer's health runs out (off: it only notes when it would have).
+    pub fail: bool,
+    /// `--no-mouse-buttons`: only Z and X hit.
+    pub no_mouse_buttons: bool,
+    /// Pictures: play the section loop through this many attempts before the picture (needs `--loop` and `--replay`).
+    pub loop_cycles: u32,
 }
 
 impl Args {
@@ -115,7 +124,12 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         sound_report: false,
         replay: None,
         skin: None,
+        loop_points: None,
+        fail: false,
+        no_mouse_buttons: false,
+        loop_cycles: 0,
     };
+    let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--pick" => {
@@ -165,11 +179,39 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                 }
                 a.skin = Some(words.join(" "));
             }
+            "--ar" => ar = Some(number(&mut it, "--ar")? as f32),
+            "--cs" => cs = Some(number(&mut it, "--cs")? as f32),
+            "--od" => od = Some(number(&mut it, "--od")? as f32),
+            "--hp" => hp = Some(number(&mut it, "--hp")? as f32),
+            "--loop" => {
+                let v = value(&mut it, "--loop")?;
+                let (x, y) = v.split_once(',').ok_or("--loop <a_ms>,<b_ms>")?;
+                let (x, y): (f64, f64) = (x.trim().parse().map_err(|_| "--loop <a_ms>,<b_ms>")?, y.trim().parse().map_err(|_| "--loop <a_ms>,<b_ms>")?);
+                if y <= x {
+                    return Err("--loop: b must be later than a".into());
+                }
+                a.loop_points = Some((x, y));
+            }
+            "--fail" => a.fail = true,
+            "--no-mouse-buttons" => a.no_mouse_buttons = true,
+            "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.words.push(arg),
         }
     }
+    for (flag, v, lo, hi) in [("--ar", ar, 0.0, 11.0), ("--cs", cs, 0.0, 10.0), ("--od", od, 0.0, 11.0), ("--hp", hp, 0.0, 10.0)] {
+        if let Some(v) = v
+            && !(lo..=hi).contains(&v)
+        {
+            return Err(format!("{flag} takes a number from {lo} to {hi}"));
+        }
+    }
+    a.mods.overrides.ar = ar.or(a.mods.overrides.ar);
+    a.mods.overrides.cs = cs.or(a.mods.overrides.cs);
+    a.mods.overrides.od = od.or(a.mods.overrides.od);
+    a.mods.overrides.hp = hp.or(a.mods.overrides.hp);
+    a.mods.check().map_err(|e| e.to_string())?;
     if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0".into());
     }

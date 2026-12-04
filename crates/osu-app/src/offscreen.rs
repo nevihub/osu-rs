@@ -5,7 +5,9 @@ use crate::args::Args;
 use crate::frame::compose;
 use crate::hud::HudInfo;
 use crate::cursor::Trail;
+use crate::hud::PracticeView;
 use crate::input::{InputFrame, Judging, WatchMode};
+use crate::practice::{self, SectionLoop};
 use crate::play::PlayMode;
 use crate::loader::Loaded;
 use crate::playfield::{DrawCtx, Playfield};
@@ -22,6 +24,12 @@ pub struct Replay {
 }
 
 impl Replay {
+    /// A replay made of `frames`: the passes lazer's replay playback would make over them, with the input at each.
+    pub fn from_frames(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame]) -> Replay {
+        let passes = osu_judge::run_replay(Arc::clone(map), frames).passes;
+        Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), next: 0 }
+    }
+
     /// The next pass at or before map time `t`, if any.
     pub fn take_until(&mut self, t: f64) -> Option<ReplayFrame> {
         let f = *self.inputs.get(self.next).filter(|f| f.time <= t)?;
@@ -50,8 +58,7 @@ pub fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let frames = osu_judge::golden::parse_frames(&doc).map_err(|e| format!("{}: {e}", path.display()))?.frames;
     // The passes lazer's replay playback would make, then the input the judge sees at each.
-    let passes = osu_judge::run_replay(Arc::clone(map), &frames).passes;
-    Ok(Replay { inputs: osu_judge::replay_inputs_at(&frames, &passes), next: 0 })
+    Ok(Replay::from_frames(map, &frames))
 }
 
 pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
@@ -76,6 +83,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     if let Some(l) = &legacy {
         pf.recolour(l);
     }
+    let lead_in = pf.lead_in_ms();
+    let mut section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
+    judge.set_section(section.range());
+    judge.set_enforce_fail(args.fail);
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
     let mut trail = Trail::new();
@@ -92,6 +103,25 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     } else {
         vec![(args.at, args.png.clone().ok_or("no --png")?)]
     };
+
+    // The section loop played through `--loop-cycles` times: each attempt goes from the lead-in before point A to
+    // point B, where the play jumps back, exactly as the window does.
+    if let (Some(rp), Some((a, _))) = (replay.as_mut(), section.range()) {
+        let start = SectionLoop::target(a, lead_in);
+        judge.seek(start);
+        rp.seek_to(start);
+        for _ in 0..args.loop_cycles {
+            let (_, b) = section.range().ok_or("no loop")?;
+            while let Some(f) = rp.take_until(b) {
+                input = Replay::input_of(&f);
+                judge.frame(f.time, &input);
+            }
+            let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
+            judge.seek(target);
+            rp.seek_to(target);
+        }
+        println!("loop: {} attempts, last {:?}, best {:?}", section.attempts, section.last, section.best);
+    }
 
     for (t, path) in times {
         if let Some(rp) = replay.as_mut() {
@@ -114,6 +144,20 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             offset_age_ms: None,
             auto: replay.is_none(),
             debug: false,
+            practice: PracticeView {
+                loop_a: section.a(),
+                loop_b: section.b(),
+                attempts: section.attempts,
+                last: section.last,
+                best: section.best,
+                // A difficulty given on the command line shows the notice the AR and CS keys show.
+                notice: args.mods.overrides.ar.or(args.mods.overrides.cs).map(|_| (practice::difficulty_text(&pf.map), 300.0)),
+                pitch_kept: true,
+                show_ur: true,
+                failed: None,
+                fail_on: args.fail,
+                mouse_buttons: true,
+            },
         };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx);
         let stats = r.render(&scene).map_err(|e| e.to_string())?;

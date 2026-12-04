@@ -7,12 +7,12 @@
 
 use crate::anim::{self, FollowEvent};
 use crate::input::{
-    Follow, HitErrorMark, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SpinnerLook, Summary,
+    Follow, HitErrorMark, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
 use crate::sounds::{Director, SoundPlan, TimedSound};
 use osu_core::{HitObjectKind, NestedKind as CoreNested, PlayableBeatmap, Vec2};
-use osu_judge::{HitResult, Judge, Judgement, NestedKind};
+use osu_judge::{FailInfo, HitResult, Judge, Judgement, NestedKind};
 use std::sync::Arc;
 
 /// Base of lazer's frame-rate independent smoothing of the spinner disc (`Interpolation.Damp`), per ms.
@@ -51,6 +51,24 @@ pub struct PlayMode {
     err_sum: f64,
     ur_mean: f64,
     ur_sum_squares: f64,
+    /// The health display's events: the latest hit (time, health after it) and the latest loss of health.
+    last_hit: (f64, f64),
+    last_miss: f64,
+    /// The practice section and what happened inside it.
+    section: Option<(f64, f64)>,
+    sec: SectionAcc,
+}
+
+/// Running numbers of the practice section.
+#[derive(Clone, Copy, Default)]
+struct SectionAcc {
+    base: i64,
+    max_base: i64,
+    misses: u32,
+    judged: u32,
+    err_count: u32,
+    mean: f64,
+    sum_squares: f64,
 }
 
 fn mark_of(r: HitResult) -> Mark {
@@ -117,6 +135,10 @@ impl PlayMode {
             err_sum: 0.0,
             ur_mean: 0.0,
             ur_sum_squares: 0.0,
+            last_hit: (f64::NEG_INFINITY, 1.0),
+            last_miss: f64::NEG_INFINITY,
+            section: None,
+            sec: SectionAcc::default(),
         }
     }
 
@@ -151,6 +173,9 @@ impl PlayMode {
         self.err_sum = 0.0;
         self.ur_mean = 0.0;
         self.ur_sum_squares = 0.0;
+        self.last_hit = (f64::NEG_INFINITY, 1.0);
+        self.last_miss = f64::NEG_INFINITY;
+        self.sec = SectionAcc::default();
     }
 
     fn feed(&mut self, time: f64, input: &InputFrame) {
@@ -163,6 +188,7 @@ impl PlayMode {
         self.judge.update(time, cursor, left, right, &mut self.raised);
         let mut raised = std::mem::take(&mut self.raised);
         for j in &raised {
+            self.note_health_and_section(time, j);
             self.apply(j);
         }
         if let Some(d) = self.director.as_mut() {
@@ -184,14 +210,8 @@ impl PlayMode {
                 self.heads[j.index] = Some(ObjectResult { kind: mark_of(j.result), time_ms, skipped: false });
             }
             (HitObjectKind::Slider(s), Some(kind @ (NestedKind::Head | NestedKind::Tick | NestedKind::Repeat | NestedKind::Tail))) => {
-                // The judgement carries the part's kind and time; the part is the one with both.
-                let first = s.nested.partition_point(|n| n.start_time < j.time);
-                let Some(k) = (first..s.nested.len())
-                    .take_while(|&k| s.nested[k].start_time == j.time)
-                    .find(|&k| NestedKind::from(s.nested[k].kind) == kind)
-                else {
-                    return;
-                };
+                // lazer: the judgement says which part of the slider it is for.
+                let Some(k) = j.nested_index.filter(|&k| k < s.nested.len()) else { return };
                 let n = &s.nested[k];
                 match kind {
                     NestedKind::Head => self.head_result(j, n.start_time),
@@ -221,6 +241,34 @@ impl PlayMode {
         }
     }
 
+    /// Health display events and the numbers of the practice section for one judgement.
+    fn note_health_and_section(&mut self, time: f64, j: &Judgement) {
+        // lazer: HealthDisplay.onNewJudgement: a hit (not IgnoreHit) flashes the display.
+        if j.result.is_hit() && j.result != HitResult::IgnoreHit {
+            self.last_hit = (time, j.health);
+        }
+        // lazer: ArgonHealthDisplay.onNewJudgement: a result that is no hit and took health away.
+        if !j.result.is_hit() && j.health_change < 0.0 {
+            self.last_miss = time;
+        }
+        if self.in_section(j.time) {
+            if j.max_result.affects_accuracy() {
+                self.sec.max_base += j.max_result.base_score();
+                self.sec.judged += 1;
+            }
+            if j.result.affects_accuracy() {
+                self.sec.base += j.result.base_score();
+            }
+            if j.result == HitResult::Miss {
+                self.sec.misses += 1;
+            }
+        }
+    }
+
+    fn in_section(&self, t: f64) -> bool {
+        self.section.is_some_and(|(a, b)| t >= a && t <= b)
+    }
+
     /// A circle or a slider head got its result.
     fn head_result(&mut self, j: &Judgement, planned: f64) {
         let kind = mark_of(j.result);
@@ -235,6 +283,13 @@ impl PlayMode {
             let next_mean = self.ur_mean + (x - self.ur_mean) / f64::from(self.err_count);
             self.ur_sum_squares += (x - self.ur_mean) * (x - next_mean);
             self.ur_mean = next_mean;
+            if self.in_section(planned) {
+                let q = &mut self.sec;
+                q.err_count += 1;
+                let next = q.mean + (x - q.mean) / f64::from(q.err_count);
+                q.sum_squares += (x - q.mean) * (x - next);
+                q.mean = next;
+            }
         }
     }
 
@@ -340,7 +395,46 @@ impl Judging for PlayMode {
 
     fn stats(&self, _time_ms: f64) -> HudStats {
         let s = self.judge.score();
-        HudStats { combo: s.combo, max_combo: s.max_combo, accuracy: s.accuracy(), score: 0 }
+        let n = f64::from(self.err_count);
+        HudStats {
+            combo: s.combo,
+            max_combo: s.max_combo,
+            accuracy: s.accuracy(),
+            score: s.total_score().max(0) as u64,
+            health: self.judge.health(),
+            last_hit_ms: self.last_hit.0,
+            last_hit_health: self.last_hit.1,
+            last_miss_ms: self.last_miss,
+            unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
+            mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
+        }
+    }
+
+    fn set_enforce_fail(&mut self, enforce: bool) {
+        self.judge.set_enforce_fail(enforce);
+    }
+
+    fn would_fail(&self) -> Option<FailInfo> {
+        self.judge.would_have_failed()
+    }
+
+    fn is_failed(&self) -> bool {
+        self.judge.is_failed()
+    }
+
+    fn set_section(&mut self, range: Option<(f64, f64)>) {
+        self.section = range;
+        self.sec = SectionAcc::default();
+    }
+
+    fn section_stats(&self) -> SectionStats {
+        let q = &self.sec;
+        SectionStats {
+            accuracy: if q.max_base > 0 { q.base as f64 / q.max_base as f64 } else { 1.0 },
+            misses: q.misses,
+            judged: q.judged,
+            unstable_rate: (q.err_count > 0).then(|| 10.0 * (q.sum_squares / f64::from(q.err_count)).sqrt()),
+        }
     }
 
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>) {
@@ -371,6 +465,8 @@ impl Judging for PlayMode {
             tail_miss: s.count(HitResult::IgnoreMiss),
             mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
+            total_score: s.total_score().max(0) as u64,
+            would_fail_ms: self.judge.would_have_failed().map(|f| f.time),
         })
     }
 }

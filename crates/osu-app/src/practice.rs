@@ -1,0 +1,179 @@
+//! The practice tools that are not drawing: the section loop, the difficulty nudges and what they rebuild.
+//!
+//! Nothing here knows about the window; the app calls it and tests drive it with a headless `PlayMode`.
+
+use crate::input::{Judging, SectionStats};
+use crate::play::PlayMode;
+use crate::sounds::SoundPlan;
+use osu_core::{load_playable, Mods, PlayableBeatmap};
+use std::sync::Arc;
+
+/// How much map time before point A the loop starts again.
+pub const LOOP_LEAD_IN_MS: f64 = 1500.0;
+
+/// The practice section between point A and point B, and what the attempts at it came to.
+#[derive(Clone, Debug, Default)]
+pub struct SectionLoop {
+    a: Option<f64>,
+    b: Option<f64>,
+    /// Jumps back made since the section was set.
+    pub attempts: u32,
+    pub last: Option<SectionStats>,
+    pub best: Option<SectionStats>,
+}
+
+impl SectionLoop {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_points(a: f64, b: f64) -> Self {
+        Self { a: Some(a), b: Some(b), ..Self::default() }
+    }
+
+    pub fn a(&self) -> Option<f64> {
+        self.a
+    }
+
+    pub fn b(&self) -> Option<f64> {
+        self.b
+    }
+
+    fn forget_attempts(&mut self) {
+        self.attempts = 0;
+        self.last = None;
+        self.best = None;
+    }
+
+    /// Point A at `t`. A point B at or before it is dropped.
+    pub fn set_a(&mut self, t: f64) {
+        self.a = Some(t);
+        if self.b.is_some_and(|b| b <= t) {
+            self.b = None;
+        }
+        self.forget_attempts();
+    }
+
+    /// Point B at `t`; refused (false) when it would not be after point A.
+    pub fn set_b(&mut self, t: f64) -> bool {
+        if self.a.is_some_and(|a| t <= a) {
+            return false;
+        }
+        self.b = Some(t);
+        self.forget_attempts();
+        true
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `(a, b)` once both points are set.
+    pub fn range(&self) -> Option<(f64, f64)> {
+        Some((self.a?, self.b?))
+    }
+
+    /// The map time the play goes back to: 1.5 s before A, but not before `earliest` (the start of the map).
+    pub fn target(a: f64, earliest: f64) -> f64 {
+        (a - LOOP_LEAD_IN_MS).max(earliest)
+    }
+
+    /// Called every frame with the map time. When the play has reached point B this ends the attempt (its numbers
+    /// are taken from `judge`, the attempt counter goes up, the best attempt is kept) and returns the map time to
+    /// jump back to. The caller does the jump: audio, judge, sounds, replay.
+    pub fn check(&mut self, t: f64, judge: &dyn Judging, earliest: f64) -> Option<f64> {
+        let (a, b) = self.range()?;
+        if t < b {
+            return None;
+        }
+        let stats = judge.section_stats();
+        self.attempts += 1;
+        if stats.judged > 0 {
+            self.last = Some(stats);
+            if self.best.as_ref().is_none_or(|best| stats.beats(best)) {
+                self.best = Some(stats);
+            }
+        }
+        Some(Self::target(a, earliest))
+    }
+}
+
+/// Which difficulty value a key changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Knob {
+    Ar,
+    Cs,
+}
+
+impl Knob {
+    pub fn name(self) -> &'static str {
+        match self {
+            Knob::Ar => "AR",
+            Knob::Cs => "CS",
+        }
+    }
+}
+
+/// The mods with `knob` moved by `delta` (to one decimal): an override of the value the map has now.
+/// lazer: `OsuModDifficultyAdjust` (AR 0 to 11, CS 0 to 10). Fails for HR and EZ: `osu-core` does not combine them
+/// with overrides (lazer lets Difficulty Adjust and HR coexist only as incompatible mods).
+pub fn nudged(mods: &Mods, map: &PlayableBeatmap, knob: Knob, delta: f32) -> Result<Mods, String> {
+    if mods.hard_rock || mods.easy {
+        return Err("AR and CS keys do not work with HR or EZ".into());
+    }
+    let (now, max) = match knob {
+        Knob::Ar => (map.difficulty.ar, 11.0f32),
+        Knob::Cs => (map.difficulty.cs, 10.0f32),
+    };
+    let v = (((now + delta) * 10.0).round() / 10.0).clamp(0.0, max);
+    let mut m = *mods;
+    match knob {
+        Knob::Ar => m.overrides.ar = Some(v),
+        Knob::Cs => m.overrides.cs = Some(v),
+    }
+    m.check().map_err(|e| e.to_string())?;
+    Ok(m)
+}
+
+/// Builds the map the way loading it with `mods` does.
+pub fn build_map(osu_bytes: &[u8], mods: &Mods) -> Result<PlayableBeatmap, String> {
+    load_playable(osu_bytes, mods).map_err(|e| format!("cannot load map: {e}"))
+}
+
+/// A fresh judge over `map` for a play that goes on at map time `at` (earlier objects are skipped, as after a seek),
+/// with the sounds, rate and practice settings of the play it replaces.
+pub fn fresh_play(map: Arc<PlayableBeatmap>, plan: Option<Arc<SoundPlan>>, at: f64, rate: f64, enforce_fail: bool, section: Option<(f64, f64)>) -> PlayMode {
+    let mut play = PlayMode::new(map);
+    if let Some(p) = plan {
+        play = play.with_sounds(p);
+    }
+    play.set_rate(rate);
+    play.set_enforce_fail(enforce_fail);
+    play.set_section(section);
+    play.seek(at);
+    play
+}
+
+/// The text of a notice after a difficulty change.
+pub fn difficulty_text(map: &PlayableBeatmap) -> String {
+    let d = &map.difficulty;
+    format!("AR {:.1}   CS {:.1}   OD {:.1}   HP {:.1}", d.ar, d.cs, d.od, d.hp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_keep_a_before_b() {
+        let mut s = SectionLoop::new();
+        s.set_a(10_000.0);
+        assert!(!s.set_b(9000.0));
+        assert!(s.set_b(20_000.0));
+        assert_eq!(s.range(), Some((10_000.0, 20_000.0)));
+        s.set_a(25_000.0);
+        assert_eq!(s.range(), None);
+        assert_eq!(SectionLoop::target(10_000.0, 0.0), 8500.0);
+        assert_eq!(SectionLoop::target(1000.0, -500.0), -500.0);
+    }
+}
