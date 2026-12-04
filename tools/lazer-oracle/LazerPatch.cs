@@ -69,8 +69,14 @@ namespace LazerOracle
                 }
             }
 
-            var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-            psi.ArgumentList.Add(Path.Combine(dir, "lazer-oracle.dll"));
+            // Started as "dotnet lazer-oracle.dll": ProcessPath is dotnet and needs the dll as its first argument.
+            // Started as "lazer-oracle.exe" (apphost): run the copy's own apphost, which finds its dll by itself.
+            string host = Environment.ProcessPath!;
+            bool viaDotnet = Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+            string apphost = Path.Combine(dir, Path.GetFileName(host));
+            var psi = new ProcessStartInfo(viaDotnet ? host : apphost) { UseShellExecute = false };
+            if (viaDotnet)
+                psi.ArgumentList.Add(Path.Combine(dir, "lazer-oracle.dll"));
             foreach (string a in args) psi.ArgumentList.Add(a);
             psi.Environment["ORACLE_PATCHED"] = "1";
 

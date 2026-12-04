@@ -13,6 +13,7 @@ namespace LazerOracle
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
               library-index [--data <lazer data folder>] -o <out.json>
+              skin-index    [--data <lazer data folder>] -o <out.json>
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
             Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.
@@ -115,6 +116,13 @@ namespace LazerOracle
                         throw new ArgumentException("library-index takes no positional argument.");
 
                     LibraryIndexCommand.Run(options.GetValueOrDefault("--data"), outPath());
+                    return 0;
+
+                case "skin-index":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("skin-index takes no positional argument.");
+
+                    SkinIndexCommand.Run(options.GetValueOrDefault("--data"), outPath());
                     return 0;
 
                 default:

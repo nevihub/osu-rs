@@ -33,8 +33,11 @@ lazer's gameplay depends on real time in several places; judge removes each so t
 - Failing: `Player.CheckModsAllowFailure` returns false (same effect as the No Fail mod; the judgements are identical, only the score is halved by the NF multiplier, so the mod is not used). The note "health reached zero at ..." says where lazer would have stopped the play.
 - Parallel starts of several runs sometimes hang while loading: judge gives up after 40 s with an error, `make-golden.ps1` runs it again.
 - `library-index [--data <lazer folder>] -o <out.json>`: osu!standard maps of the user's lazer library (`reference/library/index.json`).
+- `skin-index [--data <lazer folder>] -o <out.json>`: every skin in the user's lazer database plus the gameplay-relevant settings of `game.ini` (`reference/library/skins.json`).
 
 Mods: NM, HR, EZ, DT, HT, HD, joined with `+`.
+
+`judge` works started either as `dotnet bin/lazer-oracle.dll ...` or as `bin/lazer-oracle.exe ...`; the patched copy is relaunched the same way it was started.
 
 ## library-index shape
 
@@ -56,6 +59,28 @@ Mods: NM, HR, EZ, DT, HT, HD, joined with `+`.
 ```
 
 Sets marked delete-pending in lazer are left out. `length_ms` and `bpm` are the values lazer stored (length can be 0 for old imports).
+
+## skin-index shape
+
+```jsonc
+{
+  "schema": 1, "lazer_version": "...",
+  "files_root": "C:\Users\...\osu\files",   // same layout as library-index
+  "selected_skin_id": "<guid from game.ini, or null>",
+  "selected_skin_found": true,             // false: the id is not in the database (e.g. a built-in skin)
+  "settings": { "GameplayCursorSize": 0.69, "BeatmapSkins": false, ... },  // typed values from game.ini
+  "skins": [{
+    "id": "<guid, lower case>", "name": "", "creator": "",
+    "protected": false,                    // true for lazer's built-in skins (they have no files)
+    "delete_pending": false, "selected": false,
+    "instantiation": "<stored text>",
+    "class": "osu.Game.Skinning.LegacySkin",   // the class lazer builds: LegacySkin / DefaultLegacySkin / RetroSkin = image files + skin.ini; ArgonSkin, TrianglesSkin = built in; empty text means LegacySkin
+    "files": { "<file name, may contain />": "<sha256>" }
+  }]
+}
+```
+
+`settings` holds only a fixed list of keys from `game.ini` (cursor size and rotation, beatmap skins/colours/hitsounds, combo colour normalisation, dim, blur, hit lighting, HUD, key overlay, score display, hitsound positional level, UI scale). The file also holds a login token; nothing outside the list is read into the output.
 
 ## Safety rule
 
