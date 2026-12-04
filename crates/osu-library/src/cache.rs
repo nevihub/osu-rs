@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3; // 3: root is stored resolved (a relative files_root is relative to the index folder)
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.

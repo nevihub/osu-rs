@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSSKN\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2; // 2: files_root is stored resolved (a relative root in skins.json is relative to its folder)
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.
