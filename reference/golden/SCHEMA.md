@@ -88,6 +88,34 @@ The replay that lazer's own auto player (`OsuAutoGenerator`) makes for the map.
 }
 ```
 
+## `frames` and `judge`
+
+A `frames` file is a replay in the `autoplay` format, with one extra field `"profile"`. It is made by the oracle's `perturb` command from an `autoplay` file: the same play with seeded mistakes added (late or early clicks, missed clicks, bad aim, dropped sliders, lazy spins). A `judge` file is what lazer's real player decides when it plays those frames.
+
+File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.judge.json`. The profile `auto` means the untouched autoplay frames (no `frames` file is written for it; the `autoplay` file is the input).
+
+```jsonc
+{
+  "schema": 1,
+  "lazer_version": "2026.1203.0",
+  "map_md5": "…",
+  "mods": [],
+  "profile": "auto",
+  "final": { "combo": 0, "max_combo": 0, "accuracy": 1.0, "total_score": 0 },
+  // every judgement lazer raised, in the order lazer raised it
+  "judgements": [
+    {
+      "index": 0,            // index of the top-level object in the `objects` file
+      "nested": null,        // null (the object itself) | "head" | "tick" | "repeat" | "tail" | "spinner_tick"
+      "time": 6000.0,        // the judged object's own time
+      "time_offset": 0.0,    // lazer's TimeOffset: how early (negative) or late the hit was
+      "result": "Great",     // lazer HitResult name
+      "max_result": "Great"
+    }
+  ]
+}
+```
+
 ## Comparing
 
 Tests compare integers and strings exactly, times within `1e-6` ms, and positions and sizes within `1e-3` osu! pixels. A test prints the largest difference it saw. Widening a tolerance is a proposal to the orchestrator, with the measured difference.
