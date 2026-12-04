@@ -10,8 +10,6 @@ use bytemuck::{Pod, Zeroable};
 
 /// Anti-aliasing margin around every quad, in screen pixels.
 const AA_MARGIN: f32 = 1.5;
-/// Meshes unused for this many frames are dropped.
-const MESH_MAX_AGE: u64 = 1200;
 /// Sprite ids from this number up are pictures in image pages (`Renderer::add_image`), below it sprites of the
 /// glyph atlas (`Renderer::add_sprite`). Kept small enough for an `f32` to hold it exactly.
 pub(crate) const IMAGE_BASE: u32 = 1 << 20;
@@ -35,8 +33,23 @@ pub(crate) struct ShapeInst {
 pub(crate) enum Batch {
     /// Shape instances `first..first + count`, drawn with the atlas page `page` bound (0 is the glyph atlas).
     Shapes { first: u32, count: u32, page: u32 },
-    Slider { inst: u32, first_index: u32, index_count: u32, base_vertex: i32, cap_first: u32, cap_count: u32 },
+    /// Sliders `slider_draws[first..first + count]` whose bounding boxes do not overlap: the depth pre-pass of all
+    /// of them, then the colour pass of all of them. Nothing is shared between them, so this looks the same as
+    /// drawing them one after the other.
+    Sliders { first: u32, count: u32 },
 }
+
+/// One slider body: `ranges` are index ranges `(first, count)` into the mesh arena, drawn with `base_vertex`;
+/// a count of 0 is unused.
+#[derive(Clone, Copy)]
+pub(crate) struct SliderDraw {
+    pub inst: u32,
+    pub base_vertex: i32,
+    pub ranges: [(u32, u32); 2],
+}
+
+/// Most sliders in one group; the overlap test is quadratic.
+const GROUP_MAX: usize = 32;
 
 /// Where a picture of an image page sits: `x`, `y` is its top-left texel inside the page (the replicated
 /// border pixel is outside it).
@@ -56,6 +69,10 @@ pub(crate) struct FrameBuilder {
     pub shapes: Vec<ShapeInst>,
     pub sliders: Vec<SliderInst>,
     pub batches: Vec<Batch>,
+    pub slider_draws: Vec<SliderDraw>,
+    /// Bounding boxes (playfield units) of the sliders in the open group, which starts at `group_start`.
+    group_bounds: Vec<[f32; 4]>,
+    group_start: usize,
     pub frame: u64,
     /// Pictures of the image pages; `page` counts from 1 (0 is the glyph atlas).
     pub images: Vec<ImageRect>,
@@ -65,6 +82,10 @@ pub(crate) struct FrameBuilder {
     slab: f32,
     run_start: usize,
     run_page: u32,
+    /// Slider meshes are dropped (least recently used first) only when the arena passes this many bytes.
+    pub mesh_budget: usize,
+    /// Glyphs of the line being laid out (reused).
+    line_glyphs: Vec<crate::text::Glyph>,
 }
 
 impl FrameBuilder {
@@ -76,6 +97,9 @@ impl FrameBuilder {
             shapes: Vec::new(),
             sliders: Vec::new(),
             batches: Vec::new(),
+            slider_draws: Vec::new(),
+            group_bounds: Vec::new(),
+            group_start: 0,
             frame: 0,
             images: Vec::new(),
             page_size: 4096.0,
@@ -83,6 +107,8 @@ impl FrameBuilder {
             slab: 1.0,
             run_start: 0,
             run_page: 0,
+            mesh_budget: 64 << 20,
+            line_glyphs: Vec::new(),
         }
     }
 
@@ -109,6 +135,7 @@ impl FrameBuilder {
     /// Ends the run of shapes that started at `run_start` as one batch.
     fn flush(&mut self) {
         if self.shapes.len() > self.run_start {
+            self.close_group();
             self.batches.push(Batch::Shapes {
                 first: self.run_start as u32,
                 count: (self.shapes.len() - self.run_start) as u32,
@@ -116,6 +143,18 @@ impl FrameBuilder {
             });
         }
         self.run_start = self.shapes.len();
+    }
+
+    /// Ends the open slider group, if any, as one batch.
+    fn close_group(&mut self) {
+        if self.slider_draws.len() > self.group_start {
+            self.batches.push(Batch::Sliders {
+                first: self.group_start as u32,
+                count: (self.slider_draws.len() - self.group_start) as u32,
+            });
+        }
+        self.group_start = self.slider_draws.len();
+        self.group_bounds.clear();
     }
 
     /// The next shapes sample page `page`: start a new batch when that differs from the current one.
@@ -131,6 +170,9 @@ impl FrameBuilder {
         self.shapes.clear();
         self.sliders.clear();
         self.batches.clear();
+        self.slider_draws.clear();
+        self.group_bounds.clear();
+        self.group_start = 0;
         self.slider_index = 0;
         self.run_start = 0;
         self.run_page = 0;
@@ -138,9 +180,8 @@ impl FrameBuilder {
         if self.atlas.full {
             self.atlas.reset();
         }
-        if self.frame.is_multiple_of(240) {
-            self.arena.evict(self.frame, MESH_MAX_AGE);
-        }
+        // Keep what the previous frame drew: callers may draw it by id alone.
+        self.arena.evict_over_budget(self.frame - 1, self.mesh_budget);
         for cmd in &scene.cmds {
             match *cmd {
                 Cmd::Slider { id, pts, pts_len, radius, border, body, alpha, border_frac, start, end, grad } => {
@@ -153,6 +194,7 @@ impl FrameBuilder {
             }
         }
         self.flush();
+        self.close_group();
         Ok(())
     }
 
@@ -204,15 +246,17 @@ impl FrameBuilder {
             ramp: grad.map_or([0.0; 4], |g| [g.shadow, g.border, g.shadow_alpha * alpha, 1.0]),
         });
         let snaking = start > 0.0 || end < 1.0;
-        let (c0, c1) = e.cap_range();
-        self.batches.push(Batch::Slider {
-            inst,
-            first_index: e.istart + i0,
-            index_count: i1 - i0,
-            base_vertex: e.vstart as i32,
-            cap_first: e.istart + c0,
-            cap_count: if snaking { c1 - c0 } else { 0 },
-        });
+        let ranges = e.draw_ranges((i0, i1), snaking).map(|(a, b)| (e.istart + a, b - a));
+        let base_vertex = e.vstart as i32;
+        // The body reaches `radius` plus the anti-aliasing margin around the path; 3 px is generous.
+        let m = radius + 3.0 / self.layout.scale;
+        let b = [e.bounds[0] - m, e.bounds[1] - m, e.bounds[2] + m, e.bounds[3] + m];
+        let apart = |o: &[f32; 4]| b[2] < o[0] || o[2] < b[0] || b[3] < o[1] || o[3] < b[1];
+        if self.group_bounds.len() >= GROUP_MAX || !self.group_bounds.iter().all(apart) {
+            self.close_group();
+        }
+        self.group_bounds.push(b);
+        self.slider_draws.push(SliderDraw { inst, base_vertex, ranges });
         Ok(())
     }
 
@@ -265,17 +309,21 @@ impl FrameBuilder {
     /// One line of text; `x` is the left, centre or right edge, `baseline` the baseline y.
     #[allow(clippy::too_many_arguments)]
     fn line(&mut self, queue: &wgpu::Queue, s: &str, x: f32, baseline: f32, px: u16, color: Color, align: Align) {
+        // One cache lookup per glyph: the first pass keeps the glyphs for the second.
+        let mut glyphs = std::mem::take(&mut self.line_glyphs);
+        glyphs.clear();
         let mut width = 0.0;
         for ch in s.chars() {
-            width += self.atlas.glyph(queue, ch, px).advance;
+            let g = self.atlas.glyph(queue, ch, px);
+            width += g.advance;
+            glyphs.push(g);
         }
         let mut pen = match align {
             Align::Left => x,
             Align::Center => x - width / 2.0,
             Align::Right => x - width,
         };
-        for ch in s.chars() {
-            let g = self.atlas.glyph(queue, ch, px);
+        for &g in &glyphs {
             if g.size[0] > 0.0 {
                 let left = (pen + g.offset[0]).round();
                 let top = (baseline - g.offset[1] - g.size[1]).round();
@@ -291,5 +339,6 @@ impl FrameBuilder {
             }
             pen += g.advance;
         }
+        self.line_glyphs = glyphs;
     }
 }

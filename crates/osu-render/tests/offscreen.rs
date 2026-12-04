@@ -282,3 +282,81 @@ fn mapping_round_trips_and_is_centred() {
     let p = r.screen_to_playfield(r.playfield_to_screen([12.5, 77.0]));
     assert!((p[0] - 12.5).abs() < 1e-3 && (p[1] - 77.0).abs() < 1e-3);
 }
+
+fn wave(y: f32) -> Vec<[f32; 2]> {
+    (0..40).map(|i| [40.0 + i as f32 * 8.0, y + 20.0 * (i as f32 * 0.3).sin()]).collect()
+}
+
+/// A seek or section loop back to sliders seen long ago must not tessellate or upload them again.
+#[test]
+fn seek_back_does_not_retessellate() {
+    let mut r = renderer(640, 480);
+    let slider_scene = |s: &mut Scene, cached: bool| {
+        s.clear();
+        for k in 0..12u64 {
+            let (b, c) = (rgb8(255, 100, 0), rgb8(60, 20, 0));
+            if cached {
+                s.slider_body_cached(SliderId(k), 20.0, b, c, 0.2, 1.0, 0.0, 0.8);
+            } else {
+                s.slider_body(SliderId(k), &wave(40.0 + k as f32 * 25.0), 20.0, b, c, 0.2, 1.0, 0.0, 0.8);
+            }
+        }
+    };
+    let mut s = Scene::new();
+    slider_scene(&mut s, false);
+    r.render(&s).unwrap();
+    assert_eq!(r.meshes_built(), 12);
+    slider_scene(&mut s, true);
+    let steady = r.render(&s).unwrap();
+    let first = { r.render(&s).unwrap(); r.read_pixels().unwrap() };
+    // Far longer than the old 1200-frame eviction age, with the sliders not drawn at all.
+    s.clear();
+    s.disc([100.0, 100.0], 10.0, WHITE, WHITE, Blend::Alpha);
+    for i in 0..3000 {
+        r.render(&s).unwrap();
+        if i % 500 == 0 {
+            r.wait_idle();
+        }
+    }
+    // Seek back: the sliders are drawn again by id alone (as the app does after a gap of one frame it passes the
+    // points, so draw once with points and once without; neither may build a mesh).
+    slider_scene(&mut s, true);
+    let back = r.render(&s).unwrap();
+    assert_eq!(r.meshes_built(), 12, "meshes were tessellated again");
+    assert_eq!(back.bytes_uploaded, steady.bytes_uploaded, "meshes were uploaded again");
+    slider_scene(&mut s, false);
+    r.render(&s).unwrap();
+    assert_eq!(r.meshes_built(), 12, "meshes were tessellated again when given their points");
+    let img = r.read_pixels().unwrap();
+    assert_eq!(img.as_raw(), first.as_raw(), "picture changed after the gap");
+}
+
+/// Over its byte budget the arena drops the oldest meshes, keeps the last frame's, and what is left still draws right.
+#[test]
+fn over_budget_meshes_are_dropped_oldest_first_and_the_rest_draw_right() {
+    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], mesh_budget_mib: 0, ..Default::default() };
+    let mut r = pollster::block_on(Renderer::new_offscreen(640, 480, cfg)).expect("gpu");
+    let (b, c) = (rgb8(255, 100, 0), rgb8(60, 20, 0));
+    let mut s = Scene::new();
+    s.slider_body(SliderId(1), &wave(100.0), 20.0, b, c, 0.2, 1.0, 0.0, 1.0);
+    r.render(&s).unwrap();
+    s.clear();
+    s.slider_body(SliderId(2), &wave(300.0), 20.0, b, c, 0.2, 1.0, 0.0, 1.0);
+    r.render(&s).unwrap();
+    // Frame 3: slider 2 was drawn in the previous frame and stays; slider 1, older, is dropped (zero budget) and
+    // the buffers are compacted, which moves slider 2 to the start.
+    s.clear();
+    s.slider_body_cached(SliderId(2), 20.0, b, c, 0.2, 1.0, 0.0, 1.0);
+    r.render(&s).unwrap();
+    s.clear();
+    s.slider_body_cached(SliderId(2), 20.0, b, c, 0.2, 1.0, 0.0, 1.0);
+    s.slider_body_cached(SliderId(1), 20.0, b, c, 0.2, 1.0, 0.0, 1.0);
+    assert!(matches!(r.render(&s), Err(osu_render::RenderError::UnknownSlider(1))));
+    s.clear();
+    s.slider_body_cached(SliderId(2), 20.0, b, c, 0.2, 1.0, 0.0, 1.0);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let l = r.layout();
+    let on = px(&img, l.to_screen([40.0 + 20.0 * 8.0, 300.0 + 20.0 * (6.0f32).sin()]));
+    assert!(close(on, [60, 20, 0, 255], 3), "slider 2 must still draw after the buffers were compacted, got {on:?}");
+}

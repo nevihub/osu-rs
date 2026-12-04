@@ -7,7 +7,10 @@
 //!   sampled from one RGBA atlas (text glyphs and uploaded sprites). Shapes can blend normally or
 //!   additively. Consecutive shapes become one draw call.
 //! - Slider bodies use a cached mesh per id and are shaded once per pixel: a depth pre-pass keeps the
-//!   fragment closest to the path centre line, then the colour pass only passes that fragment.
+//!   fragment closest to the path centre line, then the colour pass only passes that fragment. Neighbouring
+//!   sliders whose bounding boxes do not overlap share their passes (same picture, fewer pipeline switches);
+//!   a snaking slider's cap discs are drawn in the same call as its body where the index ranges touch.
+//! - Meshes stay cached until a byte budget is passed (`RenderConfig::mesh_budget_mib`), so a seek back is free.
 //! - Colours are blended in gamma space (non-sRGB framebuffer), as lazer does.
 
 mod builder;

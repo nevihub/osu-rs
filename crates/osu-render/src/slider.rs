@@ -4,7 +4,8 @@
 //! local coordinate `q` (length of `q` = distance from the centre line in radii). The vertex shader
 //! inflates the offset by the radius and an anti-aliasing margin. The mesh is a list of chunks, one per
 //! path vertex (a join) followed by the segment quad that starts there, so any arc range maps to a
-//! contiguous index range.
+//! contiguous index range. The index list is `[cap discs][chunks][cap discs again]`: a range that starts at the
+//! first chunk or ends at the last one can include the caps and still be one draw call.
 
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -61,6 +62,8 @@ pub(crate) type IdMap<V> = HashMap<u64, V, BuildHasherDefault<IdHasher>>;
 const WEDGE_MAX_ANGLE: f32 = 0.2;
 /// How far (in radii) a wedge's corners reach into the neighbouring segment quads.
 const WEDGE_OVERLAP: f32 = 0.15;
+/// Indices of the two cap discs (12), at the start of a mesh and repeated at its end.
+pub(crate) const CAP_INDICES: u32 = 12;
 /// Arc sentinels read by slider.wgsl.
 const CAP_HEAD_ARC: f32 = 3e30;
 const CAP_TAIL_ARC: f32 = -3e30;
@@ -68,7 +71,8 @@ const CAP_TAIL_ARC: f32 = -3e30;
 pub(crate) struct MeshData {
     pub verts: Vec<SliderVertex>,
     pub indices: Vec<u32>,
-    /// `chunk_start[i]..chunk_start[i + 1]` are the indices of chunk i; length = chunks + 1.
+    /// `chunk_start[i]..chunk_start[i + 1]` are the indices of chunk i; length = chunks + 1. The first chunk
+    /// starts behind the leading cap discs.
     pub chunk_start: Vec<u32>,
     /// Cumulative arc length at each path vertex.
     pub arcs: Vec<f32>,
@@ -144,6 +148,13 @@ pub(crate) fn build_mesh(points: &[[f32; 2]]) -> MeshData {
         pts,
     };
     let n = m.pts.len();
+    // Two cap discs whose centres the vertex shader moves to the slider's head and tail points (the arc
+    // value is a sentinel). Drawn only while the body is snaking, so the round caps are complete even when
+    // the path curls back near the head.
+    if n > 0 {
+        disc(&mut m, [0.0, 0.0], CAP_HEAD_ARC);
+        disc(&mut m, [0.0, 0.0], CAP_TAIL_ARC);
+    }
     for i in 0..n {
         m.chunk_start.push(m.indices.len() as u32);
         let p = m.pts[i];
@@ -170,12 +181,9 @@ pub(crate) fn build_mesh(points: &[[f32; 2]]) -> MeshData {
         }
     }
     m.chunk_start.push(m.indices.len() as u32);
-    // Two cap discs whose centres the vertex shader moves to the slider's head and tail points (the arc
-    // value is a sentinel). Drawn only while the body is snaking, so the round caps are complete even when
-    // the path curls back near the head.
     if n > 0 {
-        disc(&mut m, [0.0, 0.0], CAP_HEAD_ARC);
-        disc(&mut m, [0.0, 0.0], CAP_TAIL_ARC);
+        // The same two discs again behind the chunks (the vertices are shared).
+        m.indices.extend_from_within(..CAP_INDICES as usize);
     }
     m
 }
@@ -188,6 +196,8 @@ pub(crate) struct MeshEntry {
     pub chunk_start: Vec<u32>,
     pub arcs: Vec<f32>,
     pub pts: Vec<[f32; 2]>,
+    /// Bounding box of the path points: min x, min y, max x, max y.
+    pub bounds: [f32; 4],
     pub last_used: u64,
 }
 
@@ -215,11 +225,20 @@ impl MeshEntry {
         [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
 
-    /// Index range (relative to the mesh) of the two cap discs; empty for an empty mesh.
-    pub fn cap_range(&self) -> (u32, u32) {
-        match self.chunk_start.last() {
-            Some(&start) if self.icount > start => (start, self.icount),
-            _ => (0, 0),
+    /// Index ranges (relative to the mesh) to draw for body range `i0..i1` (from `index_range`). With `caps` the two
+    /// cap discs are included: in the same range when `i0..i1` starts at the first chunk or ends at the last
+    /// one, else as a second range. A range of 0 length is unused.
+    pub fn draw_ranges(&self, (i0, i1): (u32, u32), caps: bool) -> [(u32, u32); 2] {
+        let Some(&chunks_end) = self.chunk_start.last() else { return [(0, 0); 2] };
+        if !caps || self.icount <= chunks_end {
+            return [(i0, i1), (0, 0)];
+        }
+        if i0 == CAP_INDICES {
+            [(0, i1), (0, 0)]
+        } else if i1 == chunks_end {
+            [(i0, self.icount), (0, 0)]
+        } else {
+            [(i0, i1), (0, CAP_INDICES)]
         }
     }
 
@@ -240,6 +259,9 @@ impl MeshEntry {
 
 /// All slider meshes in one vertex and one index buffer. CPU copy is the master; the renderer uploads
 /// the part the GPU has not seen yet.
+///
+/// Meshes are dropped only when the arena grows past its byte budget, least recently used first, so a
+/// seek or a section loop back to earlier sliders does not tessellate them again.
 #[derive(Default)]
 pub(crate) struct MeshArena {
     pub verts: Vec<SliderVertex>,
@@ -247,6 +269,22 @@ pub(crate) struct MeshArena {
     pub entries: IdMap<MeshEntry>,
     pub uploaded_verts: usize,
     pub uploaded_indices: usize,
+    /// Meshes tessellated so far (for tests and statistics).
+    pub built: u64,
+    /// Bytes held by the arena: vertices, indices and the per-mesh tables.
+    pub bytes: usize,
+    by_age: Vec<(u64, u64)>,
+    by_position: Vec<(u32, u64)>,
+}
+
+impl MeshEntry {
+    fn bytes(&self) -> usize {
+        self.vcount as usize * std::mem::size_of::<SliderVertex>()
+            + self.icount as usize * 4
+            + self.chunk_start.len() * 4
+            + self.arcs.len() * 4
+            + self.pts.len() * 8
+    }
 }
 
 impl MeshArena {
@@ -259,35 +297,82 @@ impl MeshArena {
             icount: m.indices.len() as u32,
             chunk_start: m.chunk_start,
             arcs: m.arcs,
+            bounds: m.pts.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| {
+                [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+            }),
             pts: m.pts,
             last_used: frame,
         };
         self.verts.extend_from_slice(&m.verts);
         self.indices.extend_from_slice(&m.indices);
-        self.entries.insert(id, entry);
+        self.bytes += entry.bytes();
+        self.built += 1;
+        if let Some(old) = self.entries.insert(id, entry) {
+            // Same id again (cannot happen through the builder): its old slot stays as dead space until compaction.
+            self.bytes = self.bytes.saturating_sub(old.bytes());
+        }
     }
 
-    /// Drop meshes unused for `max_age` frames and compact the arena. Returns true if anything was dropped.
-    pub fn evict(&mut self, frame: u64, max_age: u64) -> bool {
-        if self.entries.values().all(|e| frame.saturating_sub(e.last_used) <= max_age) {
+    /// When the arena holds more than `budget` bytes, drops least recently used meshes until it holds at most
+    /// half of that, and compacts the buffers in place (no allocation once the scratch list has grown). Meshes
+    /// used in frame `keep_from` or later are kept: callers draw a slider by id alone when it was drawn in the
+    /// previous frame. Returns true if anything was dropped.
+    pub fn evict_over_budget(&mut self, keep_from: u64, budget: usize) -> bool {
+        if self.bytes <= budget {
             return false;
         }
-        self.entries.retain(|_, e| frame.saturating_sub(e.last_used) <= max_age);
-        let mut verts = Vec::with_capacity(self.verts.len());
-        let mut indices = Vec::with_capacity(self.indices.len());
-        for e in self.entries.values_mut() {
-            let v = &self.verts[e.vstart as usize..(e.vstart + e.vcount) as usize];
-            let i = &self.indices[e.istart as usize..(e.istart + e.icount) as usize];
-            e.vstart = verts.len() as u32;
-            e.istart = indices.len() as u32;
-            verts.extend_from_slice(v);
-            indices.extend_from_slice(i);
+        let target = budget / 2;
+        // Oldest first.
+        let mut order = std::mem::take(&mut self.by_age);
+        order.clear();
+        order.extend(self.entries.iter().filter(|(_, e)| e.last_used < keep_from).map(|(&id, e)| (e.last_used, id)));
+        order.sort_unstable();
+        let mut dropped = false;
+        for &(_, id) in &order {
+            if self.bytes <= target {
+                break;
+            }
+            if let Some(e) = self.entries.remove(&id) {
+                self.bytes -= e.bytes();
+                dropped = true;
+            }
         }
-        self.verts = verts;
-        self.indices = indices;
-        self.uploaded_verts = 0;
-        self.uploaded_indices = 0;
-        true
+        self.by_age = order;
+        if dropped {
+            self.compact();
+        }
+        dropped
+    }
+
+    /// Moves the surviving meshes down, keeping their order, and rewinds the upload marks to the first change.
+    fn compact(&mut self) {
+        let mut order = std::mem::take(&mut self.by_position);
+        order.clear();
+        order.extend(self.entries.iter().map(|(&id, e)| (e.vstart, id)));
+        order.sort_unstable();
+        let (mut v, mut i) = (0usize, 0usize);
+        let (mut first_v, mut first_i) = (usize::MAX, usize::MAX);
+        for &(_, id) in &order {
+            let e = self.entries.get_mut(&id).expect("listed entry");
+            let (vs, vc, is, ic) = (e.vstart as usize, e.vcount as usize, e.istart as usize, e.icount as usize);
+            if vs != v {
+                first_v = first_v.min(v);
+                self.verts.copy_within(vs..vs + vc, v);
+                e.vstart = v as u32;
+            }
+            if is != i {
+                first_i = first_i.min(i);
+                self.indices.copy_within(is..is + ic, i);
+                e.istart = i as u32;
+            }
+            v += vc;
+            i += ic;
+        }
+        self.by_position = order;
+        self.verts.truncate(v);
+        self.indices.truncate(i);
+        self.uploaded_verts = self.uploaded_verts.min(first_v);
+        self.uploaded_indices = self.uploaded_indices.min(first_i);
     }
 }
 
@@ -295,11 +380,18 @@ impl MeshArena {
 mod tests {
     use super::*;
 
+    fn line(n: usize, x0: f32) -> Vec<[f32; 2]> {
+        (0..n).map(|i| [x0 + i as f32 * 10.0, 0.0]).collect()
+    }
+
     #[test]
     fn mesh_chunks_cover_all_indices() {
         let m = build_mesh(&[[0.0, 0.0], [10.0, 0.0], [20.0, 5.0], [20.0, 30.0]]);
         assert_eq!(m.chunk_start.len(), 5);
-        assert_eq!(*m.chunk_start.last().unwrap() as usize + 12, m.indices.len()); // 12 = two cap discs
+        assert_eq!(m.chunk_start[0], CAP_INDICES);
+        // Cap discs in front, repeated behind the chunks.
+        assert_eq!(*m.chunk_start.last().unwrap() as usize + 12, m.indices.len());
+        assert_eq!(m.indices[..12], m.indices[m.indices.len() - 12..]);
         assert!((m.arcs[3] - (10.0 + 125f32.sqrt() + 25.0)).abs() < 1e-4);
         assert!(m.indices.iter().all(|&i| (i as usize) < m.verts.len()));
     }
@@ -307,21 +399,78 @@ mod tests {
     #[test]
     fn single_point_is_a_disc() {
         let m = build_mesh(&[[5.0, 5.0], [5.0, 5.0]]);
-        assert_eq!(m.chunk_start, vec![0, 6]);
-        assert_eq!(m.indices.len(), 6 + 12);
+        assert_eq!(m.chunk_start, vec![12, 18]);
+        assert_eq!(m.indices.len(), 12 + 6 + 12);
     }
 
     #[test]
     fn index_range_trims_to_arc_range() {
         let mut arena = MeshArena::default();
-        let pts: Vec<[f32; 2]> = (0..11).map(|i| [i as f32 * 10.0, 0.0]).collect();
-        arena.insert(1, &pts, 0);
+        arena.insert(1, &line(11, 0.0), 0);
         let e = &arena.entries[&1];
         let all = e.index_range(-1e30, 1e30, 0.0);
-        assert_eq!(all, (0, e.cap_range().0));
-        assert_eq!(e.cap_range(), (e.cap_range().0, e.icount));
+        assert_eq!(all, (CAP_INDICES, e.icount - CAP_INDICES));
         let part = e.index_range(0.0, 35.0, 5.0);
-        assert!(part.1 < e.icount);
+        assert!(part.1 < e.icount - CAP_INDICES);
         assert_eq!(e.point_at(25.0), [25.0, 0.0]);
+    }
+
+    #[test]
+    fn caps_join_the_body_draw_when_they_touch_an_end() {
+        let mut arena = MeshArena::default();
+        arena.insert(1, &line(11, 0.0), 0);
+        let e = &arena.entries[&1];
+        let end = e.icount - CAP_INDICES;
+        // Snaking in (start at the path start): one range from the front caps to the last visible chunk.
+        let head = e.index_range(-1e30, 35.0, 5.0);
+        assert_eq!(e.draw_ranges(head, true), [(0, head.1), (0, 0)]);
+        // Snaking out (end at the path end): one range up to the repeated caps.
+        let tail = e.index_range(35.0, 1e30, 5.0);
+        assert_eq!(e.draw_ranges(tail, true), [(tail.0, e.icount), (0, 0)]);
+        // A piece in the middle needs the caps as a second range.
+        let mid = e.index_range(30.0, 60.0, 5.0);
+        assert_eq!(e.draw_ranges(mid, true), [mid, (0, CAP_INDICES)]);
+        // No caps: the body range as it is.
+        assert_eq!(e.draw_ranges(mid, false), [mid, (0, 0)]);
+        assert_eq!(e.draw_ranges((CAP_INDICES, end), false), [(CAP_INDICES, end), (0, 0)]);
+    }
+
+    #[test]
+    fn eviction_waits_for_the_budget_and_drops_the_oldest_first() {
+        let mut arena = MeshArena::default();
+        for id in 0..10u64 {
+            arena.insert(id, &line(20, id as f32), id + 1);
+        }
+        let one = arena.entries[&0].bytes();
+        assert_eq!(arena.bytes, one * 10);
+        // Under budget: nothing happens, however old the meshes are.
+        assert!(!arena.evict_over_budget(1_000_000, one * 10));
+        assert_eq!(arena.entries.len(), 10);
+        assert_eq!(arena.built, 10);
+        // Over budget: dropped down to half, oldest (smallest last_used) first.
+        let before = arena.verts.clone();
+        assert!(arena.evict_over_budget(1_000_000, one * 10 - 1));
+        assert_eq!(arena.entries.len(), 4);
+        assert!(arena.entries.keys().all(|&id| id >= 6), "kept {:?}", arena.entries.keys().collect::<Vec<_>>());
+        assert_eq!(arena.bytes, one * 4);
+        assert_eq!(arena.verts.len(), before.len() * 4 / 10);
+        // Survivors still point at their own vertices and indices after the move.
+        for (&id, e) in &arena.entries {
+            let fresh = build_mesh(&line(20, id as f32));
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&arena.verts[e.vstart as usize..(e.vstart + e.vcount) as usize]), bytemuck::cast_slice::<_, u8>(&fresh.verts));
+            assert_eq!(&arena.indices[e.istart as usize..(e.istart + e.icount) as usize], &fresh.indices[..]);
+        }
+        // Uploads restart at the first moved mesh.
+        assert_eq!(arena.uploaded_verts, 0);
+    }
+
+    #[test]
+    fn eviction_keeps_meshes_used_this_frame() {
+        let mut arena = MeshArena::default();
+        arena.insert(1, &line(20, 0.0), 7);
+        arena.insert(2, &line(20, 1.0), 7);
+        // Both are used in frame 7 (the newest to keep): nothing may go, even over budget.
+        assert!(!arena.evict_over_budget(7, 1));
+        assert_eq!(arena.entries.len(), 2);
     }
 }

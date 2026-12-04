@@ -103,6 +103,15 @@ fn depth_of(d: f32, misc: vec4<f32>) -> f32 {
     return misc.y + clamp(d, 0.0, 1.0) * misc.z;
 }
 
+// The cap discs share a draw call with the body and come first in it. All fragments of the anti-aliasing
+// fringe (d > 1) have the same depth, and among equal depths the fragment drawn first wins. A cap fragment is
+// therefore pushed back by two thousandths of the slider's depth slice (the gap between two slices is larger), so
+// the body wins those ties and a cap shows only where it is the nearest, as when the caps were drawn after the
+// body.
+fn cap_bias(arc: f32, misc: vec4<f32>) -> f32 {
+    return select(0.0, misc.z * 2e-3, abs(arc) > 2e30);
+}
+
 struct DepthOut {
     @builtin(frag_depth) depth: f32,
 };
@@ -114,7 +123,7 @@ fn fs_depth(i: VOut) -> DepthOut {
         discard;
     }
     var o: DepthOut;
-    o.depth = depth_of(d, i.misc);
+    o.depth = depth_of(d, i.misc) + cap_bias(i.arc, i.misc);
     return o;
 }
 
@@ -143,6 +152,8 @@ fn fs_color(i: VOut) -> ColorOut {
     var o: ColorOut;
     o.color = vec4<f32>(rgb, a);
     // Slightly nearer than the pre-pass value so the winning fragment passes LessEqual.
-    o.depth = depth_of(d, i.misc) - i.misc.z * 1e-3;
+    // A cap fragment (bias 2e-3) passes against its own pre-pass value with a margin of 1e-4, a body fragment 1e-3.
+    let margin = select(1e-3, 1e-4, abs(i.arc) > 2e30);
+    o.depth = depth_of(d, i.misc) + cap_bias(i.arc, i.misc) - i.misc.z * margin;
     return o;
 }

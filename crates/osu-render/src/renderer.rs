@@ -1,4 +1,4 @@
-use crate::builder::{Batch, FrameBuilder, ImageRect, ShapeInst, IMAGE_BASE};
+use crate::builder::{Batch, FrameBuilder, SliderDraw, ImageRect, ShapeInst, IMAGE_BASE};
 use crate::config::{FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::layout::Layout;
 use crate::scene::{Scene, SpriteId};
@@ -96,6 +96,8 @@ pub struct Renderer {
     mesh_vb: GrowBuf,
     mesh_ib: GrowBuf,
     builder: FrameBuilder,
+    /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`.
+    belt: wgpu::util::StagingBelt,
 }
 
 fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
@@ -428,6 +430,7 @@ impl Renderer {
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
             builder: FrameBuilder::new(layout, atlas),
+            belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
             queue,
             target,
@@ -447,6 +450,7 @@ impl Renderer {
             slider_depth_pipeline,
             slider_color_pipeline,
         };
+        r.builder.mesh_budget = (r.cfg.mesh_budget_mib as usize) << 20;
         r.builder.page_size = r.device.limits().max_texture_dimension_2d.min(4096) as f32;
         r.write_globals();
         r
@@ -593,12 +597,29 @@ impl Renderer {
         self.builder.layout
     }
 
+    /// Number of slider meshes tessellated since the renderer was made (a seek or loop that only draws sliders
+    /// seen before leaves it unchanged).
+    pub fn meshes_built(&self) -> u64 {
+        self.builder.arena.built
+    }
+
     /// Block until the GPU has finished all submitted work (for benchmarks and readback).
     pub fn wait_idle(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
-    fn upload(&mut self) {
+    /// Copies what changed to the GPU; returns the number of bytes written.
+    fn upload(&mut self, encoder: &mut wgpu::CommandEncoder) -> u64 {
+        let mut written = 0u64;
+        let belt = &mut self.belt;
+        // Copies go through a staging belt (reused mapped buffers) into the frame's command encoder; every size
+        // here is a multiple of 4 (`COPY_BUFFER_ALIGNMENT`).
+        let mut put = |target: &wgpu::Buffer, offset: u64, data: &[u8]| {
+            written += data.len() as u64;
+            if let Some(size) = wgpu::BufferSize::new(data.len() as u64) {
+                belt.write_buffer(encoder, target, offset, size).copy_from_slice(data);
+            }
+        };
         let a = &mut self.builder.arena;
         let vbytes = (a.verts.len() * std::mem::size_of::<SliderVertex>()) as u64;
         if self.mesh_vb.reserve(&self.device, vbytes) {
@@ -610,36 +631,35 @@ impl Renderer {
         }
         if a.uploaded_verts < a.verts.len() {
             let off = (a.uploaded_verts * std::mem::size_of::<SliderVertex>()) as u64;
-            self.queue.write_buffer(&self.mesh_vb.buf, off, bytemuck::cast_slice(&a.verts[a.uploaded_verts..]));
+            put(&self.mesh_vb.buf, off, bytemuck::cast_slice(&a.verts[a.uploaded_verts..]));
             a.uploaded_verts = a.verts.len();
         }
         if a.uploaded_indices < a.indices.len() {
             let off = (a.uploaded_indices * 4) as u64;
-            self.queue.write_buffer(&self.mesh_ib.buf, off, bytemuck::cast_slice(&a.indices[a.uploaded_indices..]));
+            put(&self.mesh_ib.buf, off, bytemuck::cast_slice(&a.indices[a.uploaded_indices..]));
             a.uploaded_indices = a.indices.len();
         }
         let shapes: &[u8] = bytemuck::cast_slice(&self.builder.shapes);
         if !shapes.is_empty() {
             self.shape_buf.reserve(&self.device, shapes.len() as u64);
-            self.queue.write_buffer(&self.shape_buf.buf, 0, shapes);
+            put(&self.shape_buf.buf, 0, shapes);
         }
         let sliders: &[u8] = bytemuck::cast_slice(&self.builder.sliders);
         if !sliders.is_empty() {
             self.slider_inst_buf.reserve(&self.device, sliders.len() as u64);
-            self.queue.write_buffer(&self.slider_inst_buf.buf, 0, sliders);
+            put(&self.slider_inst_buf.buf, 0, sliders);
         }
+        written
     }
 
     /// Draw one frame.
     pub fn render(&mut self, scene: &Scene) -> Result<FrameStats, RenderError> {
         let t0 = Instant::now();
         self.builder.build(scene, &self.queue)?;
-        self.upload();
 
         let mut surface_tex = None;
-        let view_owned;
         let view = match &self.target {
-            Target::Offscreen { view, .. } => view,
+            Target::Offscreen { view, .. } => view.clone(),
             Target::Window { surface, config, .. } => {
                 use wgpu::CurrentSurfaceTexture as C;
                 let tex = match surface.get_current_texture() {
@@ -657,20 +677,21 @@ impl Renderer {
                     }
                     C::Validation => return Err(RenderError::Surface("surface validation error".into())),
                 };
-                view_owned = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 surface_tex = Some(tex);
-                &view_owned
+                view
             }
         };
 
-        let mut stats = FrameStats::default();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let uploaded = self.upload(&mut encoder);
+        let mut stats = FrameStats { bytes_uploaded: uploaded, ..Default::default() };
         {
             let bg = self.cfg.background;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("osu-render frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -705,6 +726,7 @@ impl Renderer {
                             page = want;
                         }
                         if bound != 1 {
+                            stats.pipeline_switches += 1;
                             pass.set_pipeline(&self.shape_pipeline);
                             pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));
                             bound = 1;
@@ -713,34 +735,38 @@ impl Renderer {
                         stats.draw_calls += 1;
                         stats.instances += count;
                     }
-                    Batch::Slider { inst, first_index, index_count, base_vertex, cap_first, cap_count } => {
+                    Batch::Sliders { first, count } => {
                         if bound != 2 {
                             pass.set_vertex_buffer(0, self.mesh_vb.buf.slice(..));
                             pass.set_vertex_buffer(1, self.slider_inst_buf.buf.slice(..));
                             pass.set_index_buffer(self.mesh_ib.buf.slice(..), wgpu::IndexFormat::Uint32);
                             bound = 2;
                         }
-                        let range = first_index..first_index + index_count;
-                        let caps = cap_first..cap_first + cap_count;
+                        let group = &self.builder.slider_draws[first as usize..(first + count) as usize];
+                        let draw = |pass: &mut wgpu::RenderPass<'_>, stats: &mut FrameStats, d: &SliderDraw| {
+                            for &(first, count) in &d.ranges {
+                                if count > 0 {
+                                    pass.draw_indexed(first..first + count, d.base_vertex, d.inst..d.inst + 1);
+                                    stats.draw_calls += 1;
+                                }
+                            }
+                        };
+                        stats.pipeline_switches += 2;
                         pass.set_pipeline(&self.slider_depth_pipeline);
-                        pass.draw_indexed(range.clone(), base_vertex, inst..inst + 1);
-                        if cap_count > 0 {
-                            pass.draw_indexed(caps.clone(), base_vertex, inst..inst + 1);
-                            stats.draw_calls += 1;
+                        for d in group {
+                            draw(&mut pass, &mut stats, d);
                         }
                         pass.set_pipeline(&self.slider_color_pipeline);
-                        pass.set_stencil_reference(inst % 255 + 1);
-                        pass.draw_indexed(range, base_vertex, inst..inst + 1);
-                        if cap_count > 0 {
-                            pass.draw_indexed(caps, base_vertex, inst..inst + 1);
-                            stats.draw_calls += 1;
+                        for d in group {
+                            pass.set_stencil_reference(d.inst % 255 + 1);
+                            draw(&mut pass, &mut stats, d);
                         }
-                        stats.draw_calls += 2;
-                        stats.instances += 1;
+                        stats.instances += count;
                     }
                 }
             }
         }
+        self.belt.finish_and_recall_on_submit(&encoder);
         self.queue.submit([encoder.finish()]);
         if let Some(t) = surface_tex {
             self.queue.present(t);

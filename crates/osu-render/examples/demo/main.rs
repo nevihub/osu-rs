@@ -1,6 +1,7 @@
 //! `cargo run -p osu-render --example demo` opens a window with an animated scene.
 //! `... --example demo -- --png out.png [--time 2.5] [--size 1280x720]` renders one frame offscreen.
-//! Other options: `--present immediate|mailbox|vsync|lowest`, `--exit-after <seconds>`.
+//! Other options: `--present immediate|mailbox|vsync|lowest`, `--exit-after <seconds>`, `--latency <frames>` (swap chain
+//! frame latency; with `--exit-after` the frame time statistics are printed on exit).
 
 mod scene;
 
@@ -20,10 +21,11 @@ struct Args {
     size: (u32, u32),
     present: PresentPreference,
     exit_after: Option<f32>,
+    latency: u32,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { png: None, time: 1.3, size: (1280, 960), present: PresentPreference::LowestLatency, exit_after: None };
+    let mut a = Args { png: None, time: 1.3, size: (1280, 960), present: PresentPreference::LowestLatency, exit_after: None, latency: RenderConfig::default().frame_latency };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -42,6 +44,7 @@ fn parse_args() -> Args {
                     _ => PresentPreference::LowestLatency,
                 }
             }
+            "--latency" => a.latency = it.next().and_then(|s| s.parse().ok()).expect("--latency <frames>"),
             "--exit-after" => a.exit_after = it.next().and_then(|s| s.parse().ok()),
             other => panic!("unknown argument {other}"),
         }
@@ -79,6 +82,8 @@ fn main() {
         ema_frame_ms: 0.0,
         cached: false,
         last_stats: Default::default(),
+        frame_ms: Vec::new(),
+        cpu_ms: Vec::new(),
     };
     event_loop.run_app(&mut app).expect("run");
 }
@@ -96,6 +101,8 @@ struct App {
     ema_frame_ms: f32,
     cached: bool,
     last_stats: osu_render::FrameStats,
+    frame_ms: Vec<f32>,
+    cpu_ms: Vec<f32>,
 }
 
 impl ApplicationHandler for App {
@@ -107,7 +114,7 @@ impl ApplicationHandler for App {
             el.create_window(Window::default_attributes().with_title("osu-render demo").with_inner_size(PhysicalSize::new(1280, 960)))
                 .expect("window"),
         );
-        let cfg = RenderConfig { present: self.args.present, ..Default::default() };
+        let cfg = RenderConfig { present: self.args.present, frame_latency: self.args.latency, ..Default::default() };
         let r = pollster::block_on(Renderer::new_for_window(window.clone(), cfg)).expect("renderer");
         println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
         self.renderer = Some(r);
@@ -127,6 +134,10 @@ impl ApplicationHandler for App {
                 let now = Instant::now();
                 let dt = now.duration_since(self.last_frame).as_secs_f32() * 1000.0;
                 self.last_frame = now;
+                if self.start.elapsed().as_secs_f32() > 1.0 {
+                    self.frame_ms.push(dt);
+                    self.cpu_ms.push(self.last_stats.cpu_time.as_secs_f32() * 1000.0);
+                }
                 self.ema_frame_ms += (dt - self.ema_frame_ms) * 0.05;
                 self.ema_cpu_ms += (self.last_stats.cpu_time.as_secs_f32() * 1000.0 - self.ema_cpu_ms) * 0.05;
                 let hud = vec![
@@ -139,6 +150,8 @@ impl ApplicationHandler for App {
                 if let Some(limit) = self.args.exit_after
                     && t > limit
                 {
+                    print_stats(&mut self.frame_ms, "frame interval", self.args.latency);
+                    print_stats(&mut self.cpu_ms, "render() cpu", self.args.latency);
                     el.exit();
                     return;
                 }
@@ -161,4 +174,18 @@ impl ApplicationHandler for App {
             w.request_redraw();
         }
     }
+}
+
+fn print_stats(v: &mut [f32], what: &str, latency: u32) {
+    if v.is_empty() {
+        return;
+    }
+    let mean = v.iter().sum::<f32>() / v.len() as f32;
+    let (n2, n20) = (v.iter().filter(|&&d| d > mean * 2.0).count(), v.iter().filter(|&&d| d > 20.0).count());
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let q = |f: f32| v[((v.len() - 1) as f32 * f) as usize];
+    println!(
+        "latency {latency} {what}: {} frames, mean {mean:.3} ms, p50 {:.3}, p99 {:.3}, p99.9 {:.3}, max {:.3} ms; over 2x mean {n2}, over 20 ms {n20}",
+        v.len(), q(0.5), q(0.99), q(0.999), v[v.len() - 1]
+    );
 }

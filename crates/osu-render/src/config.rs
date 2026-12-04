@@ -19,13 +19,17 @@ pub struct RenderConfig {
     pub present: PresentPreference,
     /// Clear colour (straight RGBA).
     pub background: [f32; 4],
-    /// Frames the swap chain may queue (windowed only). 1 is lowest latency, 2 keeps CPU and GPU overlapped.
+    /// Frames the swap chain may queue (windowed only). 1 (default) is lowest latency, 2 lets CPU and GPU overlap one more frame.
     pub frame_latency: u32,
+    /// Slider meshes stay cached until their CPU copy passes this many MiB; then the least recently used are dropped
+    /// (down to half), except those drawn in the previous frame. A dropped slider drawn by id alone fails with
+    /// `RenderError::UnknownSlider`; pass its points again.
+    pub mesh_budget_mib: u32,
 }
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        Self { present: PresentPreference::default(), background: [0.03, 0.03, 0.05, 1.0], frame_latency: 2 }
+        Self { present: PresentPreference::default(), background: [0.03, 0.03, 0.05, 1.0], frame_latency: 1, mesh_budget_mib: 64 }
     }
 }
 
@@ -36,6 +40,10 @@ pub struct FrameStats {
     pub draw_calls: u32,
     /// Shape instances plus slider instances drawn.
     pub instances: u32,
+    /// `set_pipeline` calls recorded this frame.
+    pub pipeline_switches: u32,
+    /// Bytes copied to GPU buffers this frame (instances, new slider meshes).
+    pub bytes_uploaded: u64,
 }
 
 #[derive(Debug)]

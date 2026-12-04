@@ -79,8 +79,6 @@ fn finish(c: vec4<f32>, additive: bool) -> vec4<f32> {
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
-    // Sampled unconditionally: sampling inside non-uniform branches is invalid.
-    let tex = textureSampleLevel(atlas, atlas_sampler, i.uv, 0.0);
     let kind = u32(i.params.x + 0.5);
     let additive = i.aux.w > 0.5;
     let px = 1.0 / i.unit;
@@ -118,6 +116,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return finish(i.color, additive);
     }
     if (kind == 5u) {
+        // Explicit-LOD sampling needs no derivatives, so it is valid in this non-uniform branch.
+        let tex = textureSampleLevel(atlas, atlas_sampler, i.uv, 0.0);
         return finish(vec4<f32>(i.color.rgb * tex.rgb, i.color.a * tex.a), additive);
     }
     if (kind == 6u) {
