@@ -6,7 +6,7 @@ use crate::scene::{Scene, SliderId, SpriteId};
 use crate::slider::{SliderInst, SliderMesh, SliderVertex};
 use crate::text::TextAtlas;
 use bytemuck::{Pod, Zeroable};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
@@ -170,6 +170,39 @@ fn backend_attempts(pref: BackendPreference) -> Vec<wgpu::Backends> {
     first.into_iter().chain([wgpu::Backends::all()]).collect()
 }
 
+/// Phase timer for start-up: prints `render-init: <phase> <ms>` lines when `OSU_RENDER_TRACE` is set.
+struct Trace(Option<Instant>);
+
+impl Trace {
+    fn new() -> Self {
+        Trace(std::env::var_os("OSU_RENDER_TRACE").map(|_| Instant::now()))
+    }
+    fn lap(&mut self, phase: &str) {
+        if let Some(t) = self.0.as_mut() {
+            println!("render-init: {phase} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+            *t = Instant::now();
+        }
+    }
+}
+
+/// What `Renderer::prewarm` makes on a helper thread: the instance and an adapter (neither needs the window) and the
+/// parsed bundled font.
+struct Warm {
+    backends: wgpu::Backends,
+    instance: wgpu::Instance,
+    adapter: Option<wgpu::Adapter>,
+    /// The device and queue of `adapter`.
+    device: Option<(wgpu::Device, wgpu::Queue)>,
+    font: Option<fontdue::Font>,
+}
+
+static WARM: Mutex<Option<std::thread::JoinHandle<Warm>>> = Mutex::new(None);
+
+fn take_warm() -> Option<Warm> {
+    let h = WARM.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    h.join().ok()
+}
+
 fn make_instance(backends: wgpu::Backends) -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
@@ -245,13 +278,49 @@ fn shelf_place(p: &mut ImagePage, w: u32, h: u32) -> Option<(u32, u32)> {
 }
 
 impl Renderer {
+    /// Starts making the instance, the adapter and the bundled font on a helper thread, so that creating the window
+    /// (and the rest of the process start) overlaps with the driver's work. `new_for_window` takes the result when
+    /// the backend preference matches and the adapter can present to the window, and does everything itself
+    /// otherwise. Call once, as early as possible; a second call does nothing.
+    pub fn prewarm(pref: BackendPreference) {
+        let mut slot = WARM.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let Some(backends) = backend_attempts(pref).into_iter().next() else { return };
+        *slot = std::thread::Builder::new()
+            .name("gpu-prewarm".into())
+            .spawn(move || {
+                let font = crate::text::parse_font();
+                let instance = make_instance(backends);
+                let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: None,
+                    apply_limit_buckets: false,
+                }))
+                .ok();
+                let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
+                Warm { backends, instance, adapter, device, font }
+            })
+            .ok();
+    }
+
     pub async fn new_for_window(window: Arc<winit::window::Window>, cfg: RenderConfig) -> Result<Self, RenderError> {
+        let mut trace = Trace::new();
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         let mut last_err = RenderError::NoAdapter("no backend tried".into());
         let mut found = None;
+        let mut warm = take_warm();
+        trace.lap("prewarm wait");
+        let font = warm.as_mut().and_then(|w| w.font.take());
         for backends in backend_attempts(cfg.backend) {
-            let instance = make_instance(backends);
+            let (instance, pre) = match warm.take() {
+                Some(w) if w.backends == backends => (w.instance, w.adapter.zip(w.device)),
+                _ => (make_instance(backends), None),
+            };
+            trace.lap("instance");
             let surface = match instance.create_surface(window.clone()) {
                 Ok(s) => s,
                 Err(e) => {
@@ -259,6 +328,14 @@ impl Renderer {
                     continue;
                 }
             };
+            trace.lap("surface");
+            if let Some((adapter, dq)) = pre
+                && adapter.is_surface_supported(&surface)
+            {
+                trace.lap("adapter and device (prewarmed)");
+                found = Some((surface, adapter, Some(dq)));
+                break;
+            }
             match instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
@@ -269,13 +346,14 @@ impl Renderer {
                 .await
             {
                 Ok(adapter) => {
-                    found = Some((surface, adapter));
+                    trace.lap("adapter");
+                    found = Some((surface, adapter, None));
                     break;
                 }
                 Err(e) => last_err = RenderError::NoAdapter(format!("{backends:?}: {e}")),
             }
         }
-        let Some((surface, adapter)) = found else { return Err(last_err) };
+        let Some((surface, adapter, prewarmed_device)) = found else { return Err(last_err) };
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -291,11 +369,18 @@ impl Renderer {
         config.format = format;
         config.present_mode = present_mode;
         config.desired_maximum_frame_latency = cfg.frame_latency.max(1);
-        let (device, queue) = Self::request_device(&adapter).await?;
+        trace.lap("caps");
+        let (device, queue) = match prewarmed_device {
+            Some(dq) => dq,
+            None => Self::request_device(&adapter).await?,
+        };
+        trace.lap("device");
         surface.configure(&device, &config);
+        trace.lap("configure");
         let target = Target::Window { surface, config, _window: window };
-        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info());
+        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), font);
         r.supported_present = caps.present_modes;
+        trace.lap("assemble (shaders, pipelines, buffers)");
         Ok(r)
     }
 
@@ -326,7 +411,7 @@ impl Renderer {
         let (w, h) = (width.max(1), height.max(1));
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = offscreen_target(&device, format, w, h);
-        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info()))
+        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info(), None))
     }
 
     async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
@@ -352,9 +437,12 @@ impl Renderer {
         cfg: RenderConfig,
         present_mode: Option<wgpu::PresentMode>,
         info: wgpu::AdapterInfo,
+        font: Option<fontdue::Font>,
     ) -> Self {
-        let atlas = TextAtlas::new(&device);
+        let mut trace = Trace::new();
+        let atlas = TextAtlas::new(&device, font);
         atlas.init_solid(&queue);
+        trace.lap("  atlas");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -427,6 +515,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
+        trace.lap("  layouts");
         let shapes_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shapes"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shapes.wgsl").into()),
@@ -436,6 +525,7 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("slider.wgsl").into()),
         });
 
+        trace.lap("  shader modules");
         let shape_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
         let shape_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<ShapeInst>() as u64,
@@ -500,6 +590,7 @@ impl Renderer {
             cache: None,
         });
 
+        trace.lap("  shape pipeline");
         let vert_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32];
         let inst_attrs = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x2, 6 => Float32x2, 7 => Float32x2, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4];
         let slider_buffers = [
@@ -545,6 +636,7 @@ impl Renderer {
         let slider_color_pipeline =
             slider_pipeline("slider color", "fs_color", false, wgpu::CompareFunction::LessEqual, true, &color_target);
 
+        trace.lap("  slider pipelines");
         let layout = Layout::for_window(w as f32, h as f32);
         let mut r = Self {
             depth_view: depth_texture(&device, w, h),
@@ -584,6 +676,7 @@ impl Renderer {
         r.write_globals();
         let timing = r.cfg.gpu_timing;
         r.set_gpu_timing(timing);
+        trace.lap("  buffers, gpu timer");
         r
     }
 

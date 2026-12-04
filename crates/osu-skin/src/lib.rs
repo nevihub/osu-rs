@@ -15,6 +15,7 @@
 //! Labels used in the docs: PROVEN = checked against something lazer produced; STRONG = read in lazer's source;
 //! LEAD = a guess. Nothing in this crate is PROVEN against a lazer run yet: it is all STRONG (ported from source).
 
+mod cache;
 mod error;
 pub mod elements;
 mod files;
@@ -26,9 +27,10 @@ mod stack;
 mod texture;
 pub mod rules;
 
+pub use cache::default_cache_dir;
 pub use error::SkinError;
 pub use files::FileSet;
-pub use index::{SkinEntry, SkinIndex};
+pub use index::{SkinEntry, SkinFiles, SkinFilesIter, SkinIndex};
 pub use ini::{Colour, Section, SkinConfig, DEFAULT_COMBO_COLOURS, LATEST_VERSION};
 pub use skin::{Skin, SkinOptions};
 pub use sound::{fallback_sample_names, is_silent, HitSample, Sample, SAMPLE_EXTENSIONS};

@@ -5,7 +5,7 @@
 //! The skin files are read once per process; each window uploads them again to its own renderer.
 
 use osu_menu::Img;
-use osu_render::{Align, BmFont, Color, Renderer, Scene};
+use osu_render::{Align, BmFont, BmFontData, Color, Renderer, Scene};
 use osu_skin::{SkinStack, Texture};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -82,9 +82,38 @@ fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
 /// Reads the skin's pictures on a helper thread, so that it overlaps with the window and GPU start-up (the first
 /// caller of [`skin_pictures`] would otherwise do it on the window thread).
 pub fn warm_up() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if ONCE.is_completed() {
+        return;
+    }
+    ONCE.call_once(|| {});
     std::thread::Builder::new().name("skin-pictures".into()).spawn(|| {
         skin_pictures();
     }).ok();
+    // The GPU instance and adapter are made now too (the backend preference is the default one: the game passes no other).
+    osu_render::Renderer::prewarm(osu_render::RenderConfig::default().backend);
+    // The four Torus fonts decode (PNG and the smaller pictures) one thread each, ready when the renderer is.
+    for name in FONT_NAMES {
+        std::thread::Builder::new().name("torus-decode".into()).spawn(move || {
+            font_data(name);
+        }).ok();
+    }
+}
+
+const FONT_NAMES: [&str; 4] = ["Torus-Light", "Torus-Regular", "Torus-SemiBold", "Torus-Bold"];
+
+/// A Torus font's decoded pictures, made once per process (a caller waits when another thread is making them).
+fn font_data(name: &'static str) -> Option<&'static BmFontData> {
+    static CACHE: [OnceLock<Option<BmFontData>>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let i = FONT_NAMES.iter().position(|n| *n == name)?;
+    CACHE[i]
+        .get_or_init(|| {
+            let dir = crate::skin::asset_dir()?;
+            let bin = std::fs::read(dir.join(format!("Fonts.Torus.{name}.bin"))).ok()?;
+            let png = std::fs::read(dir.join(format!("Fonts.Torus.{name}_0.png"))).ok()?;
+            BmFontData::decode(&bin, &png)
+        })
+        .as_ref()
 }
 
 /// Gives the song menu the user's skin pictures (`star`, `star2`, `cursor`, `cursormiddle`, the mod icons); what the
@@ -188,10 +217,8 @@ pub struct UiAssets {
     unit: Cell<f32>,
 }
 
-fn load_font(r: &mut Renderer, dir: &std::path::Path, name: &str) -> Option<BmFont> {
-    let bin = std::fs::read(dir.join(format!("Fonts.Torus.{name}.bin"))).ok()?;
-    let png = std::fs::read(dir.join(format!("Fonts.Torus.{name}_0.png"))).ok()?;
-    BmFont::load(r, &bin, &png)
+fn load_font(r: &mut Renderer, name: &'static str) -> Option<BmFont> {
+    BmFont::upload(r, font_data(name)?)
 }
 
 /// A solid white five-pointed star, 64 x 64, with soft edges.
@@ -235,14 +262,14 @@ fn star_pixels() -> Vec<u8> {
 
 impl UiAssets {
     pub fn load(r: &mut Renderer) -> UiAssets {
-        let fonts = crate::skin::asset_dir().and_then(|dir| {
+        let fonts = (|| {
             Some(UiFonts {
-                light: load_font(r, &dir, "Torus-Light")?,
-                regular: load_font(r, &dir, "Torus-Regular")?,
-                semi: load_font(r, &dir, "Torus-SemiBold")?,
-                bold: load_font(r, &dir, "Torus-Bold")?,
+                light: load_font(r, "Torus-Light")?,
+                regular: load_font(r, "Torus-Regular")?,
+                semi: load_font(r, "Torus-SemiBold")?,
+                bold: load_font(r, "Torus-Bold")?,
             })
-        });
+        })();
         if fonts.is_none() {
             eprintln!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }

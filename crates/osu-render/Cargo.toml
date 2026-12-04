@@ -11,6 +11,6 @@ fontdue = "0.9.5"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 wgpu = "30"
 winit = "0.30"
-
-[dev-dependencies]
 pollster = "1.0.3"
+
+

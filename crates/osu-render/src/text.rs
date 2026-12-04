@@ -47,10 +47,15 @@ pub(crate) struct TextAtlas {
     sp_row_h: u32,
 }
 
+/// Parses the bundled font (about 30 ms): can run on any thread.
+pub(crate) fn parse_font() -> Option<fontdue::Font> {
+    fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).ok()
+}
+
 impl TextAtlas {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let font = fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default())
-            .expect("bundled font parses");
+    /// `font`: the bundled font when already parsed (`parse_font`, on another thread), else parsed here.
+    pub fn new(device: &wgpu::Device, font: Option<fontdue::Font>) -> Self {
+        let font = font.or_else(parse_font).expect("bundled font parses");
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render atlas"),
             size: wgpu::Extent3d { width: ATLAS_SIZE, height: ATLAS_SIZE, depth_or_array_layers: 1 },

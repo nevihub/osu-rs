@@ -7,6 +7,81 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A skin's files: file name (may contain `/`) -> sha256, in file order. A list made from the JSON owns its strings;
+/// one read from the binary cache points into the cache's bytes and makes no string until it is walked (the index has
+/// 100 000 files and only the skins that are opened need theirs).
+#[derive(Debug, Clone)]
+pub enum SkinFiles {
+    Owned(Vec<(String, String)>),
+    /// `count` items of (u32 length, name bytes, u32 length, hash bytes) in `blob[start..end]`.
+    Packed { blob: Arc<Vec<u8>>, start: usize, end: usize, count: usize },
+}
+
+impl Default for SkinFiles {
+    fn default() -> Self {
+        SkinFiles::Owned(Vec::new())
+    }
+}
+
+impl SkinFiles {
+    pub fn len(&self) -> usize {
+        match self {
+            SkinFiles::Owned(v) => v.len(),
+            SkinFiles::Packed { count, .. } => *count,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> SkinFilesIter<'_> {
+        match self {
+            SkinFiles::Owned(v) => SkinFilesIter::Owned(v.iter()),
+            SkinFiles::Packed { blob, start, end, count } => SkinFilesIter::Packed { rest: &blob[*start..*end], left: *count },
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a SkinFiles {
+    type Item = (&'a str, &'a str);
+    type IntoIter = SkinFilesIter<'a>;
+    fn into_iter(self) -> SkinFilesIter<'a> {
+        self.iter()
+    }
+}
+
+pub enum SkinFilesIter<'a> {
+    Owned(std::slice::Iter<'a, (String, String)>),
+    Packed { rest: &'a [u8], left: usize },
+}
+
+impl<'a> Iterator for SkinFilesIter<'a> {
+    type Item = (&'a str, &'a str);
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            SkinFilesIter::Owned(it) => it.next().map(|(a, b)| (a.as_str(), b.as_str())),
+            SkinFilesIter::Packed { rest, left } => {
+                if *left == 0 {
+                    return None;
+                }
+                *left -= 1;
+                // The cache was checked (checksum and a walk of the lengths) before it was handed out.
+                let mut take = || -> Option<&'a str> {
+                    let n = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+                    let s = std::str::from_utf8(rest.get(4..4 + n)?).ok()?;
+                    *rest = &rest[4 + n..];
+                    Some(s)
+                };
+                let name = take()?;
+                let hash = take()?;
+                Some((name, hash))
+            }
+        }
+    }
+}
 
 /// The skin list kept in the order the file has it (the last of two names that differ only in case wins).
 #[derive(Debug, Clone, Default)]
@@ -78,7 +153,7 @@ pub struct SkinEntry {
     /// `ArgonSkin`, `TrianglesSkin`, ... Empty text means `LegacySkin`.
     pub class: String,
     /// File name in the skin (may contain `/`) -> sha256, in file order.
-    pub files: Vec<(String, String)>,
+    pub files: SkinFiles,
 }
 
 impl SkinEntry {
@@ -108,8 +183,29 @@ impl SkinIndex {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/skins.json")
     }
 
-    /// Loads `skins.json`.
+    /// Loads `skins.json`, from the binary copy in the default cache folder (`%APPDATA%\osu-rs\cache`) when it
+    /// matches the file's size and modified time, else from the JSON (and the copy is written again, best effort).
     pub fn load(path: &Path) -> Result<SkinIndex, SkinError> {
+        Self::load_with_cache(path, crate::cache::default_cache_dir().as_deref())
+    }
+
+    /// Like [`load`](Self::load) with the cache folder given; `None` reads the JSON and writes nothing.
+    pub fn load_with_cache(path: &Path, cache_dir: Option<&Path>) -> Result<SkinIndex, SkinError> {
+        let stamp = cache_dir.and(crate::cache::Stamp::of(path));
+        if let (Some(dir), Some(stamp)) = (cache_dir, stamp)
+            && let Some(ix) = crate::cache::read(dir, path, stamp)
+        {
+            return Ok(ix);
+        }
+        let ix = Self::load_json(path)?;
+        if let (Some(dir), Some(stamp)) = (cache_dir, stamp) {
+            crate::cache::write(dir, path, stamp, &ix);
+        }
+        Ok(ix)
+    }
+
+    /// Parses `skins.json`.
+    pub fn load_json(path: &Path) -> Result<SkinIndex, SkinError> {
         let bytes = std::fs::read(path).map_err(|e| SkinError::io(path, e))?;
         let raw: RawIndex =
             serde_json::from_slice(&bytes).map_err(|e| SkinError::Json { path: path.to_path_buf(), source: e })?;
@@ -133,7 +229,7 @@ impl SkinIndex {
                     delete_pending: s.delete_pending,
                     selected: s.selected,
                     class: s.class,
-                    files: s.files.0,
+                    files: SkinFiles::Owned(s.files.0),
                 })
                 .collect(),
         })

@@ -106,6 +106,10 @@ impl BmMetrics {
     }
 }
 
+#[cfg(test)]
+#[path = "bmfont_tests.rs"]
+mod tests;
+
 /// A font ready to draw: its metrics and the page pictures.
 #[derive(Clone)]
 pub struct BmFont {
@@ -114,14 +118,22 @@ pub struct BmFont {
     levels: Vec<(f32, SpriteId)>,
 }
 
-impl BmFont {
-    /// Parses `bin`, decodes `page_png` (grey with alpha: only the alpha is used, as white) and uploads it.
-    pub fn load(r: &mut Renderer, bin: &[u8], page_png: &[u8]) -> Option<Self> {
+/// A font's metrics and page pictures, decoded but not uploaded. Needs no `Renderer`, so it can be made on any thread
+/// while the window and the renderer are still being created; `BmFont::upload` then costs only the copies to the GPU.
+pub struct BmFontData {
+    metrics: BmMetrics,
+    /// (scale, width, height, white RGBA pixels) from full size down.
+    levels: Vec<(f32, u32, u32, Vec<u8>)>,
+}
+
+impl BmFontData {
+    /// Parses `bin` and decodes `page_png` (grey with alpha: only the alpha is used, as white), then makes the three
+    /// smaller pictures (Lanczos, one thread each).
+    pub fn decode(bin: &[u8], page_png: &[u8]) -> Option<Self> {
         let metrics = BmMetrics::parse(bin)?;
         let page = image::load_from_memory(page_png).ok()?.to_rgba8();
         let (w, h) = page.dimensions();
-        let mut levels = Vec::new();
-        for scale in [1.0f32, 0.5, 0.25, 0.125] {
+        let make = |scale: f32| -> (f32, u32, u32, Vec<u8>) {
             let (lw, lh) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
             let mut img = if scale == 1.0 { page.clone() } else { image::imageops::resize(&page, lw, lh, image::imageops::FilterType::Lanczos3) };
             for px in img.pixels_mut() {
@@ -129,9 +141,33 @@ impl BmFont {
                 px.0[1] = 255;
                 px.0[2] = 255;
             }
-            levels.push((scale, r.add_image(img.as_raw(), lw, lh)?));
+            (scale, lw, lh, img.into_raw())
+        };
+        let levels = std::thread::scope(|s| {
+            let small: Vec<_> = [0.5f32, 0.25, 0.125].into_iter().map(|sc| s.spawn(move || make(sc))).collect();
+            let mut v = vec![make(1.0)];
+            for t in small {
+                v.push(t.join().ok()?);
+            }
+            Some(v)
+        })?;
+        Some(BmFontData { metrics, levels })
+    }
+}
+
+impl BmFont {
+    /// Parses `bin`, decodes `page_png` and uploads it: `BmFontData::decode` then `upload`.
+    pub fn load(r: &mut Renderer, bin: &[u8], page_png: &[u8]) -> Option<Self> {
+        Self::upload(r, &BmFontData::decode(bin, page_png)?)
+    }
+
+    /// Uploads decoded pictures. Can be called again for each window's renderer.
+    pub fn upload(r: &mut Renderer, data: &BmFontData) -> Option<Self> {
+        let mut levels = Vec::new();
+        for (scale, w, h, px) in &data.levels {
+            levels.push((*scale, r.add_image(px, *w, *h)?));
         }
-        Some(BmFont { metrics, levels })
+        Some(BmFont { metrics: data.metrics.clone(), levels })
     }
 
     pub fn has(&self, c: char) -> bool {

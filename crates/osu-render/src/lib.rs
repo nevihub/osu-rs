@@ -25,7 +25,7 @@ mod scene;
 mod slider;
 mod text;
 
-pub use bmfont::{BmFont, BmMetrics};
+pub use bmfont::{BmFont, BmFontData, BmMetrics};
 pub use config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
