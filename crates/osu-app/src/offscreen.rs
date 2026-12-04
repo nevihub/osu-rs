@@ -16,12 +16,36 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// A recorded replay played through the judge, one pass at a time.
-struct Replay {
+pub struct Replay {
     inputs: Vec<ReplayFrame>,
     next: usize,
 }
 
-fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<Replay, String> {
+impl Replay {
+    /// The next pass at or before map time `t`, if any.
+    pub fn take_until(&mut self, t: f64) -> Option<ReplayFrame> {
+        let f = *self.inputs.get(self.next).filter(|f| f.time <= t)?;
+        self.next += 1;
+        Some(f)
+    }
+
+    /// Goes on from map time `t` (after a seek or restart).
+    pub fn seek_to(&mut self, t: f64) {
+        self.next = self.inputs.partition_point(|f| f.time < t);
+    }
+
+    /// The last pass's time.
+    pub fn end_time(&self) -> f64 {
+        self.inputs.last().map_or(0.0, |f| f.time)
+    }
+
+    /// The input a pass stands for (the replay's left and right buttons are Z and X).
+    pub fn input_of(f: &ReplayFrame) -> InputFrame {
+        InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false }
+    }
+}
+
+pub fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<Replay, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let frames = osu_judge::golden::parse_frames(&doc).map_err(|e| format!("{}: {e}", path.display()))?.frames;
@@ -72,12 +96,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     for (t, path) in times {
         if let Some(rp) = replay.as_mut() {
             // Every pass up to `t` goes to the judge, as the game would have fed it.
-            while rp.next < rp.inputs.len() && rp.inputs[rp.next].time <= t {
-                let f = rp.inputs[rp.next];
-                input = InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false };
+            while let Some(f) = rp.take_until(t) {
+                input = Replay::input_of(&f);
                 judge.frame(f.time, &input);
                 trail.push(f.time, input.cursor);
-                rp.next += 1;
             }
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
@@ -91,6 +113,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             offset_ms: 0.0,
             offset_age_ms: None,
             auto: replay.is_none(),
+            debug: false,
         };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx);
         let stats = r.render(&scene).map_err(|e| e.to_string())?;

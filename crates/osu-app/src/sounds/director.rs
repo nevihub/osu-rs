@@ -1,0 +1,399 @@
+//! Decides which sounds to start and stop, and when. No audio device in here: it turns what the judge says into
+//! [`SoundEvent`]s, and whoever owns the audio engine (or a test) carries them out.
+//!
+//! Ported from lazer's drawables (STRONG: read in the source, not an oracle output):
+//! - A circle, slider head, tick or repeat plays its samples when it is judged a hit, at the moment of the
+//!   judgement (`DrawableHitObject.UpdateState` -> `PlaySamples` on `ArmedState.Hit`). A miss plays nothing.
+//! - A slider plays its tail samples when the slider itself ends as a hit and its tail was hit
+//!   (`DrawableSlider.PlaySamples`; the tail circle plays nothing). That is at the end time, not the tail's time.
+//! - A spinner plays its samples when it ends as a hit. Each bonus tick plays the bonus sound when it is hit; every
+//!   full spin after the ticks run out plays the max bonus sound (`DrawableSpinner.updateBonusScore`).
+//! - A slider loops its sliding samples from its start for as long as it is tracked, the balance following the
+//!   ball (`DrawableSlider.Update`).
+//! - A spinner loops its spinning sample from the first time `SpinnerRotationTracker.IsSpinning` is true; the volume
+//!   goes to 1 over 300 ms when spinning starts and to 0 over 240 ms when it stops, the loop stops 240 ms after
+//!   the spinner is judged, and the frequency follows the spin progress (`DrawableSpinner.Update`).
+//! - The combo break sound plays when the combo drops to 0 from more than 20, or the first time it drops at all
+//!   when `AlwaysPlayFirstComboBreak` is on (`ComboEffects`).
+//! - While play is paused, loops are stopped (`PausableSkinnableSound.SamplePlaybackDisabledChanged`); one-shots
+//!   already started play out.
+
+use super::plan::{playback_balance, SoundPlan, Span};
+use osu_core::{HitObjectKind, PlayableBeatmap};
+use osu_judge::{Judge, Judgement, NestedKind};
+use std::sync::Arc;
+
+/// lazer: `DrawableSpinner.spinning_sample_modulated_base_frequency` (a float constant).
+const SPIN_BASE: f32 = 20_000.0 / 44_100.0;
+/// lazer: `spinning_sample_modulaton_ratio`.
+const SPIN_RATIO: f32 = 40_000.0 / 44_100.0;
+/// lazer: `spinning_sample_modulated_max_frequency`.
+const SPIN_MAX: f32 = 100_000.0 / 44_100.0;
+/// lazer: `SpinnerRotationTracker`: `IsSpinning` while the disc is more than this many degrees from where the cursor is.
+const SPINNING_DEGREES: f32 = 10.0;
+/// lazer: the damping base of the disc rotation (`Interpolation.Damp(Rotation, currentRotation, 0.99, elapsed)`).
+const DISC_DAMP: f64 = 0.99;
+/// lazer: `spinningSample.VolumeTo(1, 300)`.
+const SPIN_FADE_IN_MS: f64 = 300.0;
+/// lazer: `fade_out_duration`: the volume fade and the time the loop outlives the judged spinner.
+const SPIN_FADE_OUT_MS: f64 = 240.0;
+/// lazer: `ComboEffects`: the combo has to be above this for its break to sound.
+const COMBO_BREAK_ABOVE: u32 = 20;
+
+/// Names a loop: the object and which of its looping samples (a slider has up to two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LoopKey {
+    pub object: u32,
+    pub part: u8,
+}
+
+/// What to do with the audio engine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SoundEvent {
+    /// Play the cue once.
+    Shot { cue: u32 },
+    LoopStart { key: LoopKey, cue: u32, volume: f32, balance: f32, ratio: f32 },
+    LoopSet { key: LoopKey, volume: f32, balance: f32, ratio: f32 },
+    LoopStop { key: LoopKey },
+}
+
+/// A [`SoundEvent`] and the map time of the update that raised it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimedSound {
+    pub time: f64,
+    pub event: SoundEvent,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Slide {
+    running: bool,
+    balance: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Spin {
+    /// lazer: `spinningSample.RequestedPlaying`.
+    requested: bool,
+    running: bool,
+    /// lazer: `RotationTracker.IsSpinning`.
+    spinning: bool,
+    /// lazer: `SpinnerRotationTracker.Rotation`, the damped disc, in degrees.
+    disc: f32,
+    /// The volume transform: from, to, start time, duration.
+    from: f32,
+    to: f32,
+    t0: f64,
+    dur: f64,
+    /// Judged: the loop stops at this time (NaN until then).
+    stop_at: f64,
+    done: bool,
+    completed: i32,
+    last_volume: f32,
+    last_ratio: f32,
+}
+
+impl Default for Spin {
+    fn default() -> Self {
+        Spin {
+            requested: false,
+            running: false,
+            spinning: false,
+            disc: 0.0,
+            from: 0.0,
+            to: 0.0,
+            t0: 0.0,
+            dur: 1.0,
+            stop_at: f64::NAN,
+            done: false,
+            completed: 0,
+            last_volume: -1.0,
+            last_ratio: -1.0,
+        }
+    }
+}
+
+impl Spin {
+    /// The value of lazer's volume transform at `t` (linear from where it was when it was set).
+    fn vol(&self, t: f64) -> f32 {
+        let k = ((t - self.t0) / self.dur).clamp(0.0, 1.0) as f32;
+        self.from + (self.to - self.from) * k
+    }
+
+    fn ramp(&mut self, t: f64, to: f32, dur: f64) {
+        self.from = self.vol(t);
+        self.to = to;
+        self.t0 = t;
+        self.dur = dur;
+    }
+}
+
+/// See the module docs.
+pub struct Director {
+    plan: Arc<SoundPlan>,
+    map: Arc<PlayableBeatmap>,
+    sliders: Vec<u32>,
+    spinners: Vec<u32>,
+    longest_slider: f64,
+    longest_spinner: f64,
+    slides: Vec<Slide>,
+    spins: Vec<Spin>,
+    /// Objects with a running loop.
+    running: Vec<u32>,
+    combo: u32,
+    first_break_done: bool,
+    last_time: f64,
+    /// Judgements that named a part the map does not have (a bug if not 0).
+    pub unmatched: u32,
+}
+
+impl Director {
+    pub fn new(map: Arc<PlayableBeatmap>, plan: Arc<SoundPlan>) -> Self {
+        let mut sliders = Vec::new();
+        let mut spinners = Vec::new();
+        let (mut longest_slider, mut longest_spinner) = (0.0f64, 0.0f64);
+        for (i, o) in map.objects.iter().enumerate() {
+            match &o.kind {
+                HitObjectKind::Slider(_) => {
+                    sliders.push(i as u32);
+                    longest_slider = longest_slider.max(o.end_time - o.start_time);
+                }
+                HitObjectKind::Spinner(_) => {
+                    spinners.push(i as u32);
+                    longest_spinner = longest_spinner.max(o.end_time - o.start_time);
+                }
+                HitObjectKind::Circle => {}
+            }
+        }
+        let n = map.objects.len();
+        Self {
+            plan,
+            map,
+            sliders,
+            spinners,
+            longest_slider,
+            longest_spinner,
+            slides: vec![Slide::default(); n],
+            spins: vec![Spin::default(); n],
+            running: Vec::with_capacity(8),
+            combo: 0,
+            first_break_done: false,
+            last_time: f64::NEG_INFINITY,
+            unmatched: 0,
+        }
+    }
+
+    fn shot(&self, span: Span, time: f64, out: &mut Vec<TimedSound>) {
+        for c in span.range() {
+            out.push(TimedSound { time, event: SoundEvent::Shot { cue: c as u32 } });
+        }
+    }
+
+    /// Stops the loops of object `i` and forgets that it runs them.
+    fn stop_loops(&mut self, i: usize, time: f64, out: &mut Vec<TimedSound>) {
+        let n = self.plan.objects[i].looping.len;
+        for part in 0..n {
+            out.push(TimedSound { time, event: SoundEvent::LoopStop { key: LoopKey { object: i as u32, part: part as u8 } } });
+        }
+        self.running.retain(|&r| r as usize != i);
+        self.slides[i].running = false;
+        self.spins[i].running = false;
+    }
+
+    /// Play is paused: every loop stops (a spinner's resumes, as lazer's does). Nothing else changes.
+    pub fn pause(&mut self, time: f64, out: &mut Vec<TimedSound>) {
+        while let Some(&i) = self.running.last() {
+            self.stop_loops(i as usize, time, out);
+        }
+    }
+
+    /// Restart or seek: every loop stops and everything starts afresh. `time` is where play goes on.
+    pub fn reset(&mut self, time: f64, out: &mut Vec<TimedSound>) {
+        self.pause(time, out);
+        self.slides.iter_mut().for_each(|s| *s = Slide::default());
+        self.spins.iter_mut().for_each(|s| *s = Spin::default());
+        self.combo = 0;
+        self.first_break_done = false;
+        self.last_time = time;
+    }
+
+    /// One update of the judge at `time` has raised `raised`: what sounds follow.
+    pub fn on_update(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
+        let dt = if self.last_time.is_finite() { (time - self.last_time).max(0.0) } else { 0.0 };
+        for j in raised {
+            self.judged(time, j, judge, out);
+        }
+        self.update_spinners(time, dt, judge, raised, out);
+        self.update_sliders(time, judge, out);
+        self.last_time = self.last_time.max(time);
+    }
+
+    fn judged(&mut self, time: f64, j: &Judgement, judge: &Judge, out: &mut Vec<TimedSound>) {
+        let map = Arc::clone(&self.map);
+        let plan = Arc::clone(&self.plan);
+        let o = &map.objects[j.index];
+        let cues = &plan.objects[j.index];
+        let hit = j.result.is_hit();
+        match (&o.kind, j.nested) {
+            (HitObjectKind::Circle | HitObjectKind::Spinner(_), None) if hit => self.shot(cues.hit, time, out),
+            (HitObjectKind::Slider(_), Some(NestedKind::Head | NestedKind::Tick | NestedKind::Repeat)) if hit => {
+                match j.nested_index.and_then(|k| cues.parts.get(k)) {
+                    Some(&span) => self.shot(span, time, out),
+                    None => self.unmatched += 1,
+                }
+            }
+            (HitObjectKind::Slider(s), None) if hit => {
+                // lazer: DrawableSlider.PlaySamples: only when the tail circle was hit too.
+                let tail_hit = judge.slider_nested_result(j.index, s.nested.len() - 1).is_some_and(|(r, _)| r.is_hit());
+                if tail_hit {
+                    self.shot(cues.tail, time, out);
+                }
+            }
+            (HitObjectKind::Spinner(sp), Some(NestedKind::SpinnerTick)) if hit => match j.nested_index.and_then(|k| sp.ticks.get(k)) {
+                Some(t) if t.bonus => self.shot(cues.bonus, time, out),
+                Some(_) => {}
+                None => self.unmatched += 1,
+            },
+            _ => {}
+        }
+        self.combo_result(time, j.combo, out);
+    }
+
+    /// lazer: `ComboEffects.onComboChange`, fed with the combo the score processor holds after each result.
+    fn combo_result(&mut self, time: f64, new: u32, out: &mut Vec<TimedSound>) {
+        let old = self.combo;
+        self.combo = new;
+        if old != new && new == 0 && (old > COMBO_BREAK_ABOVE || (self.plan.always_play_first_combo_break && !self.first_break_done)) {
+            self.first_break_done = true;
+            if let Some(c) = self.plan.combo_break {
+                out.push(TimedSound { time, event: SoundEvent::Shot { cue: c } });
+            }
+        }
+    }
+
+    fn update_sliders(&mut self, time: f64, judge: &Judge, out: &mut Vec<TimedSound>) {
+        let map = Arc::clone(&self.map);
+        let plan = Arc::clone(&self.plan);
+        let objs = &map.objects;
+        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time);
+        let lo = self.sliders.partition_point(|&i| objs[i as usize].start_time < time - self.longest_slider - 1000.0);
+        for n in lo..hi.max(lo) {
+            let i = self.sliders[n] as usize;
+            let (HitObjectKind::Slider(s), looping) = (&objs[i].kind, plan.objects[i].looping) else { continue };
+            if looping.len == 0 || judge.is_skipped(i) {
+                continue;
+            }
+            let o = &objs[i];
+            // lazer: `Tracking && Time.Current >= StartTime`; the tracking flag drops on the update after the slider
+            // is judged (SliderInputManager.updateTracking: `!allJudged || Time.Current <= EndTime`).
+            let judged_at = judge.object_result(i).map(|(_, t)| t);
+            let want = judge.slider_tracking(i).unwrap_or(false) && time >= o.start_time && !judged_at.is_some_and(|t| time > t);
+            let st = self.slides[i];
+            if want {
+                // lazer: the balance of the ball's position.
+                let balance = playback_balance(plan.positional, o.stacked_position().x + s.position_at_time(time).x);
+                if !st.running {
+                    for (part, c) in looping.range().enumerate() {
+                        let volume = plan.cues[c].volume;
+                        out.push(TimedSound {
+                            time,
+                            event: SoundEvent::LoopStart { key: LoopKey { object: i as u32, part: part as u8 }, cue: c as u32, volume, balance, ratio: 1.0 },
+                        });
+                    }
+                    self.running.push(i as u32);
+                    self.slides[i] = Slide { running: true, balance };
+                } else if balance != st.balance {
+                    for (part, c) in looping.range().enumerate() {
+                        let volume = plan.cues[c].volume;
+                        out.push(TimedSound { time, event: SoundEvent::LoopSet { key: LoopKey { object: i as u32, part: part as u8 }, volume, balance, ratio: 1.0 } });
+                    }
+                    self.slides[i].balance = balance;
+                }
+            } else if st.running {
+                self.stop_loops(i, time, out);
+            }
+        }
+    }
+
+    fn update_spinners(&mut self, time: f64, dt: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
+        let map = Arc::clone(&self.map);
+        let plan = Arc::clone(&self.plan);
+        let objs = &map.objects;
+        let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time <= time);
+        let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < time - self.longest_spinner - 2000.0);
+        for n in lo..hi.max(lo) {
+            let i = self.spinners[n] as usize;
+            if self.spins[i].done || judge.is_skipped(i) {
+                continue;
+            }
+            let Some(view) = judge.spinner_view(i) else { continue };
+            let o = &objs[i];
+            let cues = &plan.objects[i];
+
+            // Extra spins after the ticks ran out: `maxBonusSample.Play()` for each. The spins that found a tick left
+            // are the hit tick judgements of this very update.
+            let st = &mut self.spins[i];
+            if view.completed_spins > st.completed {
+                let used = raised.iter().filter(|j| j.index == i && j.nested == Some(NestedKind::SpinnerTick) && j.result.is_hit()).count() as i32;
+                for _ in 0..(view.completed_spins - st.completed - used).max(0) {
+                    for c in cues.bonus_max.range() {
+                        out.push(TimedSound { time, event: SoundEvent::Shot { cue: c as u32 } });
+                    }
+                }
+            }
+            st.completed = view.completed_spins;
+
+            let st = &mut self.spins[i];
+            // lazer: IsSpinning is set before the disc catches up with the cursor, so it sees last update's disc.
+            let spinnable = o.start_time <= time && o.end_time > time;
+            let spinning = spinnable && (view.rotation - st.disc).abs() > SPINNING_DEGREES;
+            if spinning != st.spinning {
+                st.spinning = spinning;
+                if spinning {
+                    st.requested = true;
+                    st.ramp(time, 1.0, SPIN_FADE_IN_MS);
+                } else {
+                    st.ramp(time, 0.0, SPIN_FADE_OUT_MS);
+                }
+            }
+            st.disc += ((f64::from(view.rotation) - f64::from(st.disc)) * (1.0 - DISC_DAMP.powf(dt))) as f32;
+
+            // lazer: the fade-out of the judged spinner ends by stopping the loop.
+            if st.stop_at.is_nan()
+                && let Some((_, judged)) = judge.object_result(i)
+            {
+                st.stop_at = judged + SPIN_FADE_OUT_MS;
+            }
+            if !st.stop_at.is_nan() && time >= st.stop_at {
+                st.requested = false;
+                st.done = true;
+                let running = st.running;
+                if running {
+                    self.stop_loops(i, time, out);
+                }
+                continue;
+            }
+
+            if !st.requested || cues.looping.len == 0 {
+                continue;
+            }
+            // lazer: DrawableSpinner.Update.
+            let progress = view.progress;
+            let ratio = if plan.spinner_frequency_modulate { SPIN_MAX.min(SPIN_BASE + progress * SPIN_RATIO) } else { 1.0 };
+            let vol = st.vol(time);
+            let c = cues.looping.start as usize;
+            let volume = plan.cues[c].volume * vol;
+            let key = LoopKey { object: i as u32, part: 0 };
+            if !st.running {
+                st.running = true;
+                st.last_volume = volume;
+                st.last_ratio = ratio;
+                out.push(TimedSound { time, event: SoundEvent::LoopStart { key, cue: c as u32, volume, balance: 0.0, ratio } });
+                self.running.push(i as u32);
+            } else if volume != st.last_volume || ratio != st.last_ratio {
+                st.last_volume = volume;
+                st.last_ratio = ratio;
+                out.push(TimedSound { time, event: SoundEvent::LoopSet { key, volume, balance: 0.0, ratio } });
+            }
+        }
+    }
+}

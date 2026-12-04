@@ -4,12 +4,13 @@ use crate::args::Args;
 use crate::cursor::Trail;
 use crate::frame::{compose, RESULT_DELAY_MS};
 use crate::hud::HudInfo;
-use crate::input::{HitSound, InputFrame, Judging, WatchMode};
+use crate::input::{InputFrame, Judging, WatchMode};
 use crate::loader::Loaded;
 use crate::play::PlayMode;
 use crate::playfield::{DrawCtx, Playfield};
 use crate::skin::Assets;
-use crate::sounds::{self, HitSounds};
+use crate::offscreen::{load_replay, Replay};
+use crate::sounds::{make_plan, AudioSettings, SoundPlayer, TimedSound};
 use osu_audio::{AudioConfig, AudioEngine, Clock, SpeedMode};
 use osu_render::{PresentPreference, RenderConfig, Renderer, Scene};
 use std::sync::Arc;
@@ -42,7 +43,8 @@ struct Stats {
     /// Largest step back of the raw clock outside a seek, and the raw clock when it first happened.
     worst_back_ms: f64,
     first_back_at: Option<f64>,
-    hit_sounds_played: u64,
+    /// Times the audio output was re-opened after a loss.
+    audio_reopens: u32,
 }
 
 struct App {
@@ -53,8 +55,13 @@ struct App {
     judge: Box<dyn Judging>,
     /// Play mode (the player's input is judged) as opposed to watch mode.
     play: bool,
-    hit_sounds: HitSounds,
-    sound_buf: Vec<HitSound>,
+    /// The hit sounds (`None`: none in this run).
+    sounds: Option<SoundPlayer>,
+    sound_buf: Vec<TimedSound>,
+    /// A recorded replay drives the judge instead of the mouse and keys.
+    replay: Option<Replay>,
+    /// The debug read-out and key hints (F1).
+    debug: bool,
     trail: Trail,
     /// Notes are this many ms later than the music.
     offset: f64,
@@ -81,25 +88,64 @@ struct App {
 
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
     let audio_bytes = loaded.audio.ok_or("no audio loaded")?;
+    // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
+    let settings = {
+        let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
+        if args.mute { s.muted() } else { s }
+    };
     // `PreservePitch` keeps the pitch when the speed changes (the osu-audio default, asked for by name here).
-    let audio = AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, ..AudioConfig::default() })
+    let audio = AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() })
         .map_err(|e| format!("audio: {e}"))?;
     audio.load_music(audio_bytes).map_err(|e| format!("audio: {e}"))?;
-    let volume = if args.mute { 0.0 } else { 1.0 };
-    audio.set_volumes(1.0, volume, volume);
+    // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
+    audio.set_volumes(settings.master, settings.music, 1.0);
+    println!(
+        "volumes: master {:.2}, music {:.2}, hit sounds {:.2}, effects {:.2}, positional {:.2}, map's own hit sounds {}{}",
+        settings.master,
+        settings.music,
+        settings.hitsound,
+        settings.effect,
+        settings.positional,
+        if settings.beatmap_hitsounds { "on" } else { "off" },
+        if args.mute { " (muted)" } else { "" }
+    );
+    print_audio_output(&audio, "audio output");
     let play = !args.auto;
-    let judge: Box<dyn Judging> = if play { Box::new(PlayMode::new(Arc::new(loaded.map.clone()))) } else { Box::new(WatchMode::new(&loaded.map)) };
-    let hit_sounds = if play && !args.no_hitsounds {
-        match sounds::load(&audio, &sounds::default_skins_path(), volume) {
-            Ok(h) => h,
-            Err(e) => {
-                println!("no hit sounds: {e}");
-                HitSounds::none()
-            }
+    let map = Arc::new(loaded.map.clone());
+    let mut play_mode = PlayMode::new(Arc::clone(&map));
+    let mut sounds = None;
+    if play && !args.no_hitsounds {
+        let started = Instant::now();
+        let plan = Arc::new(make_plan(&loaded.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
+        let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (player, rep) = SoundPlayer::load(&audio, Arc::clone(&plan))?;
+        let st = &plan.stats;
+        println!(
+            "hit sounds: {} distinct files ({} KiB) loaded in {:.1} ms (lookup {:.1} ms); lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",
+            rep.files,
+            rep.bytes / 1024,
+            rep.ms,
+            plan_ms,
+            st.in_beatmap,
+            st.in_skin,
+            st.in_fallback,
+            st.silent,
+            st.not_found
+        );
+        if !st.missing_names.is_empty() {
+            println!("hit sounds without a file (lazer plays nothing for them): {}", st.missing_names.join(", "));
         }
-    } else {
-        HitSounds::none()
+        for u in &rep.undecodable {
+            eprintln!("hit sound file that does not decode (plays as silence): {u}");
+        }
+        play_mode = play_mode.with_sounds(plan);
+        sounds = Some(player);
+    }
+    let mut replay = match (&args.replay, play) {
+        (Some(p), true) => Some(load_replay(p, &map)?),
+        _ => None,
     };
+    let judge: Box<dyn Judging> = if play { Box::new(play_mode) } else { Box::new(WatchMode::new(&loaded.map)) };
     let pf = Playfield::new(loaded.map);
     let rate = args.rate.unwrap_or(args.mods.rate).clamp(MIN_RATE, MAX_RATE);
     let lead_in = pf.lead_in_ms();
@@ -112,6 +158,9 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
     if args.start_at.is_some() {
         judge.seek(first);
     }
+    if let Some(r) = replay.as_mut() {
+        r.seek_to(first);
+    }
     let clock = audio.clock();
     let now = Instant::now();
     let mut app = App {
@@ -121,8 +170,10 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
         clock,
         judge,
         play,
-        hit_sounds,
-        sound_buf: Vec::with_capacity(16),
+        sounds,
+        sound_buf: Vec::with_capacity(64),
+        replay,
+        debug: false,
         trail: Trail::new(),
         offset,
         offset_changed: None,
@@ -156,24 +207,39 @@ pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
     Ok(())
 }
 
+/// Prints where the sound goes: the output path, the callback period and the delay the clock allows for.
+fn print_audio_output(audio: &AudioEngine, what: &str) {
+    let a = audio.stats();
+    println!(
+        "{what}: {} on {:?}, {} Hz, {} ch, period {:.2} ms ({} frames), output delay {:.2} ms{}",
+        a.output_path,
+        a.device_name,
+        a.sample_rate,
+        a.channels,
+        a.period_ms,
+        a.period_frames,
+        a.output_delay_ms,
+        a.fallback_reason.as_ref().map_or(String::new(), |r| format!(" (fall-back: {r})"))
+    );
+}
+
 impl App {
     /// Map time now: the music clock, moved by the offset (a positive offset puts the notes later).
     fn map_time(&self) -> f64 {
         self.clock.now_ms() - self.offset
     }
 
-    /// Plays the hit sounds the judge asked for.
+    /// Starts and stops the sounds the judge asked for.
     fn play_sounds(&mut self) {
-        self.judge.take_hit_sounds(&mut self.sound_buf);
-        for s in self.sound_buf.drain(..) {
-            self.hit_sounds.play(&self.audio, s);
-            self.stats.hit_sounds_played += 1;
-        }
+        let Some(p) = self.sounds.as_mut() else { return };
+        self.judge.take_sounds(&mut self.sound_buf);
+        p.apply(&self.audio, &self.sound_buf);
+        self.sound_buf.clear();
     }
 
     /// A mouse move, key or button changed `self.input`: the judge hears it with the time it arrived.
     fn input_event(&mut self) {
-        if !self.play {
+        if !self.play || self.replay.is_some() {
             return;
         }
         let t = self.map_time();
@@ -187,6 +253,9 @@ impl App {
     fn restart(&mut self) {
         self.audio.seek(self.lead_in + self.offset);
         self.judge.reset();
+        if let Some(r) = self.replay.as_mut() {
+            r.seek_to(self.lead_in);
+        }
         self.trail.clear();
         self.result_shown = false;
         self.stats.expect_jump = true;
@@ -194,6 +263,7 @@ impl App {
             self.paused = false;
             self.judge.set_paused(false);
         }
+        self.play_sounds();
         self.audio.play();
     }
 
@@ -201,6 +271,10 @@ impl App {
         let t = (self.map_time() + delta).max(self.lead_in);
         self.audio.seek(t + self.offset);
         self.judge.seek(t);
+        if let Some(r) = self.replay.as_mut() {
+            r.seek_to(t);
+        }
+        self.play_sounds();
         self.trail.clear();
         self.result_shown = false;
         self.stats.expect_jump = true;
@@ -227,6 +301,7 @@ impl App {
         }
         self.paused = !self.paused;
         self.judge.set_paused(self.paused);
+        self.play_sounds();
     }
 
     fn key(&mut self, el: &ActiveEventLoop, code: KeyCode, pressed: bool, repeat: bool) {
@@ -252,6 +327,7 @@ impl App {
             KeyCode::BracketLeft => self.set_rate(self.rate - RATE_STEP),
             KeyCode::BracketRight => self.set_rate(self.rate + RATE_STEP),
             KeyCode::KeyR if !repeat => self.restart(),
+            KeyCode::F1 if !repeat => self.debug = !self.debug,
             KeyCode::Comma => self.nudge_offset(-1.0),
             KeyCode::Period => self.nudge_offset(1.0),
             _ => {}
@@ -306,9 +382,25 @@ impl App {
         s.frames += 1;
         let t = raw - self.offset;
 
-        self.judge.frame(t, &self.input);
+        if let Some(Ok(())) = self.audio.recover() {
+            self.stats.audio_reopens += 1;
+            print_audio_output(&self.audio, "audio output re-opened");
+        }
+        if self.replay.is_some() {
+            // A replay is fed pass by pass, the way lazer's replay playback would; nothing while paused.
+            while !self.paused
+                && let Some(f) = self.replay.as_mut().and_then(|r| r.take_until(t))
+            {
+                self.input = Replay::input_of(&f);
+                self.judge.frame(f.time, &self.input);
+                self.trail.push(f.time, self.input.cursor);
+                self.play_sounds();
+            }
+        } else {
+            self.judge.frame(t, &self.input);
+        }
         self.play_sounds();
-        if self.play && self.input.mouse_seen {
+        if self.play && self.replay.is_none() && self.input.mouse_seen {
             self.trail.push(t, self.input.cursor);
         }
         if self.play
@@ -332,6 +424,7 @@ impl App {
             offset_ms: self.offset,
             offset_age_ms: self.offset_changed.map(|c| c.elapsed().as_secs_f64() * 1000.0),
             auto: !self.play,
+            debug: self.debug,
         };
         let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
         compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx);
@@ -360,11 +453,24 @@ impl App {
             s.worst_back_ms,
             s.first_back_at.map_or(String::new(), |t| format!(", first at clock {t:.1} ms"))
         );
-        println!("hit sounds played: {}", s.hit_sounds_played);
+        if let Some(p) = &self.sounds {
+            let st = &p.stats;
+            let kinds: Vec<String> = crate::sounds::CueKind::all().iter().filter(|k| st.shots[k.index()] > 0).map(|k| format!("{} {}", k.name(), st.shots[k.index()])).collect();
+            println!(
+                "hit sounds: {} one-shots played ({}), {} silent or missing, {} dropped by the engine; loops started {}, refused {}",
+                st.total_shots(),
+                kinds.join(", "),
+                st.silent,
+                st.dropped,
+                st.loops_started,
+                st.loops_refused
+            );
+        }
+        print_audio_output(&self.audio, "audio output");
         let a = self.audio.stats();
         println!(
-            "audio: device {:?}, {} Hz, {} ch, buffer {} frames, output delay {:.2} ms, callbacks {}, max callback gap {:.2} ms",
-            a.device_name, a.sample_rate, a.channels, a.buffer_frames, a.output_delay_ms, a.callback_count, a.max_callback_gap_ms
+            "audio: callbacks {}, max callback gap {:.2} ms, buffer {} frames, re-opened {} times",
+            a.callback_count, a.max_callback_gap_ms, a.buffer_frames, s.audio_reopens
         );
         println!("exit reason: {}", if self.done { "--exit-after" } else { "window closed or Esc" });
     }
@@ -434,6 +540,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(r) = self.renderer.as_ref()
                     && self.play
+                    && self.replay.is_none()
                 {
                     self.input.cursor = r.screen_to_playfield([position.x as f32, position.y as f32]);
                     self.input.mouse_seen = true;

@@ -10,7 +10,12 @@ pub struct Loaded {
     /// "Artist - Title [Difficulty]"
     pub title: String,
     pub audio: Option<Vec<u8>>,
+    /// Reads a file of the map's own folder by name (for the map's own hit sounds); `None` for `--osu`.
+    pub set_files: Option<SetFiles>,
 }
+
+/// See [`Loaded::set_files`].
+pub type SetFiles = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
 
 fn default_index() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json")
@@ -62,7 +67,7 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         if with_audio {
             return Err("--osu has no audio; use it with --png or --png-dir".into());
         }
-        return Ok(Some(Loaded { map, title: "file".into(), audio: None }));
+        return Ok(Some(Loaded { map, title: "file".into(), audio: None, set_files: None }));
     }
     let mut lib = open_library(args)?;
     let (r, set_id) = choose(&mut lib, args)?;
@@ -79,5 +84,6 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         None
     };
     println!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
-    Ok(Some(Loaded { map, title, audio }))
+    let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
+    Ok(Some(Loaded { map, title, audio, set_files: Some(set_files) }))
 }

@@ -7,9 +7,10 @@
 
 use crate::anim::{self, FollowEvent};
 use crate::input::{
-    Follow, HitErrorMark, HitSound, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SpinnerLook, Summary,
+    Follow, HitErrorMark, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
+use crate::sounds::{Director, SoundPlan, TimedSound};
 use osu_core::{HitObjectKind, NestedKind as CoreNested, PlayableBeatmap, Vec2};
 use osu_judge::{HitResult, Judge, Judgement, NestedKind};
 use std::sync::Arc;
@@ -38,7 +39,9 @@ pub struct PlayMode {
     longest_slider: f64,
     longest_spinner: f64,
     marks: Vec<HitErrorMark>,
-    sounds: Vec<HitSound>,
+    /// Decides the sounds (`None`: no sounds are made).
+    director: Option<Director>,
+    sound_out: Vec<TimedSound>,
     paused: bool,
     rate: f64,
     last_time: f64,
@@ -104,7 +107,8 @@ impl PlayMode {
             longest_slider,
             longest_spinner,
             marks: Vec::with_capacity(n),
-            sounds: Vec::with_capacity(16),
+            director: None,
+            sound_out: Vec::with_capacity(64),
             paused: false,
             rate: 1.0,
             last_time: f64::NEG_INFINITY,
@@ -114,6 +118,17 @@ impl PlayMode {
             ur_mean: 0.0,
             ur_sum_squares: 0.0,
         }
+    }
+
+    /// Makes the sounds of `plan` follow the judge (see [`Director`]).
+    pub fn with_sounds(mut self, plan: Arc<SoundPlan>) -> Self {
+        self.director = Some(Director::new(Arc::clone(&self.map), plan));
+        self
+    }
+
+    /// The sound director, for tests.
+    pub fn director(&self) -> Option<&Director> {
+        self.director.as_ref()
     }
 
     /// The judge, for tests and tools that want to look at it.
@@ -129,7 +144,7 @@ impl PlayMode {
         self.tracked.iter_mut().for_each(|t| *t = false);
         self.spin.iter_mut().for_each(|s| *s = 0.0);
         self.marks.clear();
-        self.sounds.clear();
+        self.sound_out.clear();
         self.raised.clear();
         self.last_time = f64::NEG_INFINITY;
         self.err_count = 0;
@@ -147,9 +162,13 @@ impl PlayMode {
         let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
         self.judge.update(time, cursor, left, right, &mut self.raised);
         let mut raised = std::mem::take(&mut self.raised);
-        for j in raised.drain(..) {
-            self.apply(&j);
+        for j in &raised {
+            self.apply(j);
         }
+        if let Some(d) = self.director.as_mut() {
+            d.on_update(time, &self.judge, &raised, &mut self.sound_out);
+        }
+        raised.clear();
         self.raised = raised;
         self.after_update(time);
     }
@@ -182,14 +201,11 @@ impl PlayMode {
                         self.parts[j.index][k] = Some(NestedMark { hit, time_ms });
                         match (n.kind, hit) {
                             (CoreNested::Tick, true) => {
-                                self.sounds.push(HitSound::SliderTick);
                                 self.follow[j.index].push(FollowEvent::Tick(time_ms));
                             }
                             (CoreNested::Repeat, true) => {
-                                self.sounds.push(HitSound::Normal);
                                 self.follow[j.index].push(FollowEvent::Tick(time_ms));
                             }
-                            (CoreNested::Tail, true) => self.sounds.push(HitSound::Normal),
                             (_, false) => self.follow[j.index].push(FollowEvent::Break(time_ms)),
                             _ => {}
                         }
@@ -211,7 +227,6 @@ impl PlayMode {
         let time_ms = planned + j.time_offset;
         self.heads[j.index] = Some(ObjectResult { kind, time_ms, skipped: false });
         if j.result.is_hit() {
-            self.sounds.push(HitSound::Normal);
             self.marks.push(HitErrorMark { time_ms, error_ms: j.time_offset, kind });
             // lazer: HitEventExtensions.CalculateUnstableRate divides by the gameplay rate.
             let x = j.time_offset / self.rate;
@@ -262,26 +277,37 @@ impl Judging for PlayMode {
     }
 
     fn reset(&mut self) {
+        // The loops stop at the time play had reached.
+        let at = if self.last_time.is_finite() { self.last_time } else { 0.0 };
         self.judge.reset();
         self.clear();
+        if let Some(d) = self.director.as_mut() {
+            d.reset(at, &mut self.sound_out);
+        }
     }
 
     fn seek(&mut self, time_ms: f64) {
         self.judge.seek(time_ms);
         self.clear();
         self.last_time = time_ms;
+        if let Some(d) = self.director.as_mut() {
+            d.reset(time_ms, &mut self.sound_out);
+        }
     }
 
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        if paused && let Some(d) = self.director.as_mut() {
+            d.pause(if self.last_time.is_finite() { self.last_time } else { 0.0 }, &mut self.sound_out);
+        }
     }
 
     fn set_rate(&mut self, rate: f64) {
         self.rate = rate.max(0.01);
     }
 
-    fn take_hit_sounds(&mut self, out: &mut Vec<HitSound>) {
-        out.append(&mut self.sounds);
+    fn take_sounds(&mut self, out: &mut Vec<TimedSound>) {
+        out.append(&mut self.sound_out);
     }
 
     fn result(&self, index: usize) -> Option<ObjectResult> {

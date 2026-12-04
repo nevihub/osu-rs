@@ -14,7 +14,7 @@ mod load;
 mod skin_tests;
 
 pub use draw::{follow_state, PieceArgs, SpinnerArgs};
-pub use load::{load, load_skins, Selection};
+pub use load::{classic_dir, load, load_skins, pick, Picked, Selection};
 
 use osu_render::{Blend, Color, Scene, SpriteFont, SpriteId};
 

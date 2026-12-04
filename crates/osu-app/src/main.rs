@@ -1,4 +1,4 @@
-use osu_app::{app, args, loader, offscreen};
+use osu_app::{app, args, loader, offscreen, sounds};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -22,7 +22,9 @@ fn main() -> ExitCode {
 }
 
 fn run(args: args::Args) -> Result<(), String> {
-    let offscreen_run = args.offscreen();
+    let offscreen_run = args.offscreen() || args.sound_report;
     let Some(loaded) = loader::load(&args, !offscreen_run)? else { return Ok(()) };
-    if offscreen_run { offscreen::run(&args, loaded) } else { app::run(args, loaded) }
+    if args.sound_report {
+        sounds::report::run(&args, loaded)
+    } else if offscreen_run { offscreen::run(&args, loaded) } else { app::run(args, loaded) }
 }

@@ -23,6 +23,8 @@ pub struct HudInfo {
     pub offset_age_ms: Option<f64>,
     /// Watch mode: the game plays itself (the keys line says so).
     pub auto: bool,
+    /// The debug read-out and the key hints (F1). Off by default.
+    pub debug: bool,
 }
 
 /// What the judge and the map give the HUD for one frame.
@@ -236,15 +238,19 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         hit_error_meter(scene, w, hh, false, d, h.time_ms);
     }
 
-    // Debug read-out, top left.
-    let dim = [0.8, 0.85, 1.0, 0.6];
     let mut buf = String::with_capacity(48);
-    let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
-    scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
-    let keys = if h.auto { "watching: the game plays itself   " } else { "Z X / mouse buttons hit   " };
-    buf.clear();
-    let _ = write!(buf, "{keys}Space pause  Left/Right seek  [ ] rate  , . offset  R restart  Esc quit");
-    scene.text([14.0, 26.0], 11.0, [0.8, 0.85, 1.0, 0.35], Align::Left, &buf);
+    if h.debug {
+        // Debug read-out and key hints, top left (F1).
+        let dim = [0.8, 0.85, 1.0, 0.6];
+        let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
+        scene.text([14.0, 8.0], 13.0, dim, Align::Left, &buf);
+        let keys = if h.auto { "watching: the game plays itself   " } else { "Z X / mouse buttons hit   " };
+        buf.clear();
+        let _ = write!(buf, "{keys}Space pause  Left/Right seek  [ ] rate  , . offset  R restart  F1 hide  Esc quit");
+        scene.text([14.0, 26.0], 11.0, [0.8, 0.85, 1.0, 0.35], Align::Left, &buf);
+    } else if h.paused {
+        scene.text([w / 2.0, 8.0], 16.0, [1.0, 1.0, 1.0, 0.7], Align::Center, "paused");
+    }
     if let Some(age) = h.offset_age_ms.filter(|a| *a < OFFSET_TOAST_MS) {
         let a = (1.0 - (age / OFFSET_TOAST_MS).powi(4)) as f32;
         buf.clear();

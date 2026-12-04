@@ -6,8 +6,10 @@ use std::path::PathBuf;
 pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+DT] [--rate 0.75] [--index <path>] [--osz <file>] [--osu <file>]
                [--list] [--fps-cap N] [--exit-after SECONDS] [--size WxH]
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
+               [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>]
+               [--sound-report --replay <frames.json>]
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
 #[derive(Debug)]
@@ -40,6 +42,17 @@ pub struct Args {
     /// Music and hit sounds at volume 0.
     pub mute: bool,
     pub no_hitsounds: bool,
+    /// `--volume`: replaces lazer's master volume (`VolumeUniversal`).
+    pub volume: Option<f32>,
+    /// `--music-volume`: replaces lazer's music volume.
+    pub music_volume: Option<f32>,
+    /// `--effects-volume`: replaces lazer's hit sound and effect volumes.
+    pub effects_volume: Option<f32>,
+    /// Open the sound device in WASAPI exclusive mode.
+    pub exclusive: bool,
+    /// Play the `--replay` through the judge and the sound director with no window and no device, then print what
+    /// sounded.
+    pub sound_report: bool,
     /// Pictures: drive the judge with the frames of this replay file (`reference/golden/*.frames.json`).
     pub replay: Option<PathBuf>,
     /// `--skin`: the words of a skin name from the index, or `argon`. `None`: the skin lazer has selected.
@@ -59,6 +72,15 @@ fn value<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<String, S
 fn number<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f64, String> {
     let v = value(it, flag)?;
     v.parse::<f64>().map_err(|_| format!("{flag}: {v:?} is not a number"))
+}
+
+/// A volume: 0 to 1.
+fn fraction<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f32, String> {
+    let v = number(it, flag)?;
+    if !(0.0..=1.0).contains(&v) {
+        return Err(format!("{flag} takes a number from 0 to 1"));
+    }
+    Ok(v as f32)
 }
 
 pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
@@ -86,6 +108,11 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         start_at: None,
         mute: false,
         no_hitsounds: false,
+        volume: None,
+        music_volume: None,
+        effects_volume: None,
+        exclusive: false,
+        sound_report: false,
         replay: None,
         skin: None,
     };
@@ -122,6 +149,11 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
             "--mute" => a.mute = true,
             "--no-hitsounds" => a.no_hitsounds = true,
+            "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
+            "--music-volume" => a.music_volume = Some(fraction(&mut it, "--music-volume")?),
+            "--effects-volume" => a.effects_volume = Some(fraction(&mut it, "--effects-volume")?),
+            "--exclusive" => a.exclusive = true,
+            "--sound-report" => a.sound_report = true,
             "--replay" => a.replay = Some(value(&mut it, "--replay")?.into()),
             "--skin" => {
                 let mut words = Vec::new();
@@ -140,6 +172,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     }
     if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0".into());
+    }
+    if a.sound_report && a.replay.is_none() {
+        return Err("--sound-report needs --replay <frames.json>".into());
     }
     if a.words.is_empty() && a.osz.is_none() && a.osu.is_none() {
         return Err("give search words or --osz".into());

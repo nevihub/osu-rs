@@ -1,0 +1,580 @@
+//! The sound plan: for every sound of a map, which file plays it, how loud and from which side.
+//!
+//! Built once when the map loads. The play path then only looks cues up in tables: no text, no search, no
+//! allocation.
+//!
+//! Which file (lazer's order, STRONG: read in the source):
+//! 1. The map's own sound files, only when lazer's `BeatmapHitsounds` is on (`BeatmapSkinProvidingContainer.
+//!    AllowSampleLookup`), and then only for samples with `UseBeatmapSamples` (`LegacyBeatmapSkin.GetSample`),
+//!    asking for the custom bank suffix (`UseCustomSampleBanks`).
+//! 2. The user's skin, ignoring the custom bank suffix (`LegacySkin.GetSample`, `getLegacyLookupNames`).
+//! 3. lazer's classic skin (the fall-back folder). lazer's last layer, the Triangles resources, is not here.
+//!
+//! With `BeatmapHitsounds` off step 1 is skipped for every hit sound, so a sample with a custom bank suffix
+//! (`soft-hitnormal2`) looks for `soft-hitnormal` and the bank-less name in the skin instead.
+//!
+//! How loud: the sample's own volume, at least 5 % (`DrawableHitObject.MINIMUM_SAMPLE_VOLUME`, applied by
+//! `SkinnableSound`), times lazer's hitsound volume setting.
+//!
+//! From which side: `DrawableHitObject.CalculateSamplePlaybackBalance` of the object's horizontal position.
+
+use osu_core::{HitObjectKind, HitSample, NestedKind, PlayableBeatmap, SampleName, Vec2, PLAYFIELD_SIZE};
+use osu_skin::{fallback_sample_names, Skin};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// lazer: `DrawableHitObject.MINIMUM_SAMPLE_VOLUME`.
+pub const MINIMUM_SAMPLE_VOLUME: i32 = 5;
+
+/// Where a sound file was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Layer {
+    /// The map's own files (lazer's beatmap skin).
+    Beatmap,
+    /// The user's skin.
+    Skin,
+    /// lazer's classic skin, the fall-back folder.
+    Fallback,
+}
+
+impl Layer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Beatmap => "beatmap",
+            Layer::Skin => "skin",
+            Layer::Fallback => "fall-back",
+        }
+    }
+}
+
+/// What the lookup of one sample ended with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// A sound file, from this layer.
+    Found(Layer),
+    /// A file with no sound in it, or a layered sound the skin switches off: lazer stops looking and plays nothing.
+    Silent(Layer),
+    /// No layer has any of the names: lazer plays nothing.
+    NotFound,
+}
+
+/// What a cue is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CueKind {
+    Hit(SampleName),
+    ComboBreak,
+}
+
+impl CueKind {
+    /// Number of kinds, for tables indexed by [`CueKind::index`].
+    pub const COUNT: usize = 11;
+
+    pub fn index(self) -> usize {
+        match self {
+            CueKind::Hit(n) => match n {
+                SampleName::HitNormal => 0,
+                SampleName::HitWhistle => 1,
+                SampleName::HitFinish => 2,
+                SampleName::HitClap => 3,
+                SampleName::SliderTick => 4,
+                SampleName::SliderSlide => 5,
+                SampleName::SliderWhistle => 6,
+                SampleName::SpinnerSpin => 7,
+                SampleName::SpinnerBonus => 8,
+                SampleName::SpinnerBonusMax => 9,
+            },
+            CueKind::ComboBreak => 10,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CueKind::Hit(n) => n.as_str(),
+            CueKind::ComboBreak => "combobreak",
+        }
+    }
+
+    pub fn all() -> [CueKind; Self::COUNT] {
+        use SampleName::*;
+        [
+            CueKind::Hit(HitNormal),
+            CueKind::Hit(HitWhistle),
+            CueKind::Hit(HitFinish),
+            CueKind::Hit(HitClap),
+            CueKind::Hit(SliderTick),
+            CueKind::Hit(SliderSlide),
+            CueKind::Hit(SliderWhistle),
+            CueKind::Hit(SpinnerSpin),
+            CueKind::Hit(SpinnerBonus),
+            CueKind::Hit(SpinnerBonusMax),
+            CueKind::ComboBreak,
+        ]
+    }
+}
+
+/// One sound the game can ask for: a sample of one object part with its loudness and side.
+#[derive(Clone, Debug)]
+pub struct Cue {
+    pub kind: CueKind,
+    pub outcome: Outcome,
+    /// Index into [`SoundPlan::files`]; `None` for silent and missing sounds.
+    pub file: Option<u32>,
+    /// The lookup name that matched; for a missing sound the first name lazer asked for.
+    pub lookup: Arc<str>,
+    /// 0 to 1: the sample's volume (at least 5 %) times the hitsound volume. Master volume is the audio bus.
+    pub volume: f32,
+    /// -1 to 1, from the object's horizontal position. Loops get theirs from the moving ball (0 for spinners).
+    pub balance: f32,
+}
+
+/// A run of cues in [`SoundPlan::cues`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl Span {
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start as usize..(self.start + self.len) as usize
+    }
+}
+
+/// The cues of one hit object.
+#[derive(Clone, Debug, Default)]
+pub struct ObjectCues {
+    /// A circle's samples when hit; a spinner's when it ends hit. (A slider has none of its own.)
+    pub hit: Span,
+    /// A slider: the samples of each nested object by index into `Slider::nested` (head, tick, repeat; the tail has none).
+    pub parts: Vec<Span>,
+    /// A slider: the samples it plays itself when it ends with its tail hit.
+    pub tail: Span,
+    /// A slider's sliding loops, or a spinner's spinning loop.
+    pub looping: Span,
+    /// A spinner: the sound of each bonus tick.
+    pub bonus: Span,
+    /// A spinner: the sound of each extra spin after every tick is used up.
+    pub bonus_max: Span,
+    /// A slider: the horizontal centre of its path in playfield pixels (lazer: the drawable's draw quad centre).
+    pub centre_x: f32,
+}
+
+/// A distinct sound file the plan needs loaded into the audio engine.
+#[derive(Clone)]
+pub struct PlanFile {
+    pub layer: Layer,
+    /// The file name as the layer lists it.
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Facts about the lookups, for the report.
+#[derive(Clone, Debug, Default)]
+pub struct PlanStats {
+    /// Distinct samples (by lookup names) that resolved to each outcome.
+    pub in_beatmap: usize,
+    pub in_skin: usize,
+    pub in_fallback: usize,
+    pub silent: usize,
+    pub not_found: usize,
+    /// The first lookup name of every sample nothing had.
+    pub missing_names: Vec<String>,
+}
+
+/// Everything the play path needs.
+pub struct SoundPlan {
+    pub cues: Vec<Cue>,
+    pub files: Vec<PlanFile>,
+    /// By index into `PlayableBeatmap::objects`.
+    pub objects: Vec<ObjectCues>,
+    /// lazer: `ComboEffects` plays `Gameplay/combobreak`.
+    pub combo_break: Option<u32>,
+    pub positional: f32,
+    pub always_play_first_combo_break: bool,
+    /// lazer: `SpinnerFrequencyModulate` of the skin.
+    pub spinner_frequency_modulate: bool,
+    pub stats: PlanStats,
+}
+
+/// The settings a plan is built with.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanSettings {
+    /// lazer: `HitsoundVolume`.
+    pub hitsound: f32,
+    /// lazer: `VolumeEffect`, for the combo break sound.
+    pub effect: f32,
+    /// lazer: `PositionalHitsoundsLevel`.
+    pub positional: f32,
+    pub always_play_first_combo_break: bool,
+}
+
+/// One answer of the layers.
+pub struct Resolved {
+    pub outcome: Outcome,
+    /// The lookup name that matched (or the first one asked for).
+    pub lookup: String,
+    /// The file as the layer lists it, with its bytes, for a found sound.
+    pub file: Option<(String, Vec<u8>)>,
+}
+
+/// Where sounds are looked for. Real implementation: [`SkinLayers`].
+pub trait Layers {
+    /// A hit sample, lazer's `GetSample(HitSampleInfo)` through every layer.
+    fn hit(&self, s: &HitSample) -> Result<Resolved, String>;
+    /// A sample that is no hit sample (`SampleInfo`), looked up by name.
+    fn plain(&self, name: &str) -> Result<Resolved, String>;
+    /// lazer: the skin's `SpinnerFrequencyModulate` (true when no skin says).
+    fn spinner_frequency_modulate(&self) -> bool {
+        true
+    }
+}
+
+/// lazer: `LegacySkin.getLegacyLookupNames` followed by `getFallbackSampleNames`, over the names `s` asks for.
+/// `use_custom_sample_banks` is true for a beatmap skin and false for the user's skin.
+pub fn legacy_lookup_names(s: &HitSample, use_custom_sample_banks: bool) -> Vec<String> {
+    let base: Vec<String> = s.lookup_names().map(|n| n.to_string()).collect();
+    let mut names = fallback_sample_names(&base);
+    if let Some(suffix) = s.suffix.map(|n| n.to_string()).filter(|n| !n.is_empty()) {
+        // lazer: a skin that can use custom banks must use the suffix; one that cannot must not.
+        names.retain(|n| n.ends_with(&suffix) == use_custom_sample_banks);
+    }
+    // lazer: also for compatibility, the bank-less "universal" name is the last resort.
+    names.push(s.name.as_str().to_string());
+    names
+}
+
+/// The skins of one play: the map's own files (maybe), the user's skin (maybe), the classic skin (maybe).
+pub struct SkinLayers {
+    pub beatmap: Option<Skin>,
+    pub user: Option<Skin>,
+    pub fallback: Option<Skin>,
+}
+
+impl SkinLayers {
+    fn layers(&self) -> impl Iterator<Item = (Layer, &Skin)> {
+        [(Layer::Beatmap, self.beatmap.as_ref()), (Layer::Skin, self.user.as_ref()), (Layer::Fallback, self.fallback.as_ref())]
+            .into_iter()
+            .filter_map(|(l, s)| s.map(|s| (l, s)))
+    }
+
+    fn found(layer: Layer, sample: osu_skin::Sample) -> Resolved {
+        if sample.silent {
+            Resolved { outcome: Outcome::Silent(layer), lookup: sample.lookup, file: None }
+        } else {
+            Resolved { outcome: Outcome::Found(layer), lookup: sample.lookup, file: Some((sample.file.unwrap_or_default(), sample.bytes)) }
+        }
+    }
+}
+
+impl Layers for SkinLayers {
+    fn hit(&self, s: &HitSample) -> Result<Resolved, String> {
+        for (layer, skin) in self.layers() {
+            // lazer: LegacyBeatmapSkin.GetSample: a map's own files serve only samples that ask for them.
+            if layer == Layer::Beatmap && !s.use_beatmap_samples {
+                continue;
+            }
+            // lazer: LegacySkinTransformer.GetSample: a layered sound in a skin without layered hit sounds is silence.
+            if s.layered && skin.config().layered_hit_sounds() == Some(false) {
+                return Ok(Resolved { outcome: Outcome::Silent(layer), lookup: s.name.as_str().to_string(), file: None });
+            }
+            let names = legacy_lookup_names(s, skin.options().use_custom_sample_banks);
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            if let Some(sample) = skin.sample(&refs).map_err(|e| e.to_string())? {
+                return Ok(Self::found(layer, sample));
+            }
+        }
+        let first = s.lookup_names().next().map_or_else(|| s.name.as_str().to_string(), |n| n.to_string());
+        Ok(Resolved { outcome: Outcome::NotFound, lookup: first, file: None })
+    }
+
+    fn plain(&self, name: &str) -> Result<Resolved, String> {
+        for (layer, skin) in self.layers() {
+            if let Some(sample) = skin.sample(&[name]).map_err(|e| e.to_string())? {
+                return Ok(Self::found(layer, sample));
+            }
+        }
+        Ok(Resolved { outcome: Outcome::NotFound, lookup: name.to_string(), file: None })
+    }
+
+    fn spinner_frequency_modulate(&self) -> bool {
+        // lazer: GetConfig walks the skin chain; the map's skin only when `BeatmapSkins` is on (it is not part of this).
+        self.user
+            .iter()
+            .chain(self.fallback.iter())
+            .find_map(|s| s.config().spinner_frequency_modulate())
+            .unwrap_or(true)
+    }
+}
+
+/// The map's own sound files as a skin, for the `BeatmapHitsounds` on case. Only files some sample may ask for
+/// are read: `read` is asked for every candidate name (bare and with each sound extension).
+pub fn beatmap_skin(map: &PlayableBeatmap, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Skin {
+    let mut files = osu_skin::FileSet::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut probe = |name: &str, files: &mut osu_skin::FileSet| {
+        if !seen.insert(name.to_string()) {
+            return;
+        }
+        let mut cands = vec![name.to_string()];
+        cands.extend(osu_skin::SAMPLE_EXTENSIONS.iter().map(|e| format!("{name}.{e}")));
+        for c in cands {
+            if let Some(bytes) = read(&c) {
+                files.insert_memory(&c, bytes);
+            }
+        }
+    };
+    let mut ask = |s: &HitSample, files: &mut osu_skin::FileSet| {
+        if s.use_beatmap_samples {
+            for n in legacy_lookup_names(s, true) {
+                probe(&n, files);
+            }
+        }
+    };
+    for o in &map.objects {
+        for s in &o.samples {
+            ask(s, &mut files);
+        }
+        match &o.kind {
+            HitObjectKind::Circle => {}
+            HitObjectKind::Slider(sl) => {
+                for list in &sl.node_samples {
+                    list.iter().for_each(|s| ask(s, &mut files));
+                }
+                sl.tail_samples.iter().chain(sl.tick_sample.iter()).chain(sl.sliding_samples.iter()).for_each(|s| ask(s, &mut files));
+            }
+            HitObjectKind::Spinner(sp) => {
+                sp.spinning_samples.iter().chain([&sp.bonus_sample, &sp.bonus_max_sample]).for_each(|s| ask(s, &mut files));
+            }
+        }
+    }
+    probe("Gameplay/combobreak", &mut files);
+    probe("combobreak", &mut files);
+    Skin::from_files("beatmap", files, osu_skin::SkinOptions { use_custom_sample_banks: true, allow_high_resolution_sprites: false, allow_default_combo_colours: false, ..Default::default() })
+        .expect("a skin made of files in memory always opens")
+}
+
+/// lazer: `DrawableHitObject.CalculateSamplePlaybackBalance` for a horizontal playfield position `x` in pixels.
+///
+/// `level` is `PositionalHitsoundsLevel`. lazer works in float for the level and the relative position, in double
+/// for the product, and rounds to two decimals (to even on a tie, as `Math.Round` does).
+pub fn playback_balance(level: f32, x: f32) -> f32 {
+    let rel = x / PLAYFIELD_SIZE.x;
+    let adjust = f64::from(level * 2.0);
+    let v = adjust * (f64::from(rel) - 0.5);
+    ((v * 100.0).round_ties_even() / 100.0) as f32
+}
+
+/// The volume a sample plays at: its own volume, at least 5 %, as a fraction.
+pub fn sample_volume(s: &HitSample) -> f32 {
+    s.volume.max(MINIMUM_SAMPLE_VOLUME) as f32 / 100.0
+}
+
+struct Builder<'a> {
+    layers: &'a dyn Layers,
+    set: PlanSettings,
+    memo: HashMap<String, usize>,
+    resolutions: Vec<(Outcome, Arc<str>, Option<u32>)>,
+    files: Vec<PlanFile>,
+    file_index: HashMap<(Layer, String), u32>,
+    cues: Vec<Cue>,
+}
+
+impl Builder<'_> {
+    fn key(s: &HitSample) -> String {
+        let mut k = String::new();
+        for n in s.lookup_names() {
+            k.push_str(&n.to_string());
+            k.push('|');
+        }
+        k.push_str(s.name.as_str());
+        k.push(if s.layered { 'L' } else { 'l' });
+        k.push(if s.use_beatmap_samples { 'B' } else { 'b' });
+        k
+    }
+
+    fn file(&mut self, layer: Layer, name: String, bytes: Vec<u8>) -> u32 {
+        let next = self.files.len() as u32;
+        let id = *self.file_index.entry((layer, name.clone())).or_insert(next);
+        if id == next {
+            self.files.push(PlanFile { layer, name, bytes });
+        }
+        id
+    }
+
+    fn record(&mut self, r: Resolved) -> usize {
+        let file = r.file.map(|(name, bytes)| {
+            let layer = match r.outcome {
+                Outcome::Found(l) => l,
+                _ => unreachable!("only found sounds carry a file"),
+            };
+            self.file(layer, name, bytes)
+        });
+        self.resolutions.push((r.outcome, Arc::from(r.lookup.as_str()), file));
+        self.resolutions.len() - 1
+    }
+
+    /// One cue for `s`, to be played with `balance`.
+    fn cue(&mut self, s: &HitSample, balance: f32) -> Result<(), String> {
+        let key = Self::key(s);
+        let at = match self.memo.get(&key) {
+            Some(&i) => i,
+            None => {
+                let r = self.layers.hit(s)?;
+                let i = self.record(r);
+                self.memo.insert(key, i);
+                i
+            }
+        };
+        let (outcome, lookup, file) = self.resolutions[at].clone();
+        self.cues.push(Cue {
+            kind: CueKind::Hit(s.name),
+            outcome,
+            file,
+            lookup,
+            volume: sample_volume(s) * self.set.hitsound,
+            balance,
+        });
+        Ok(())
+    }
+
+    fn span(&mut self, samples: &[HitSample], balance: f32) -> Result<Span, String> {
+        let start = self.cues.len() as u32;
+        for s in samples {
+            self.cue(s, balance)?;
+        }
+        Ok(Span { start, len: samples.len() as u32 })
+    }
+}
+
+/// Resolves every sound of `map` and lays out the cues.
+pub fn build(map: &PlayableBeatmap, layers: &dyn Layers, set: PlanSettings) -> Result<SoundPlan, String> {
+    let mut b = Builder {
+        layers,
+        set,
+        memo: HashMap::new(),
+        resolutions: Vec::new(),
+        files: Vec::new(),
+        file_index: HashMap::new(),
+        cues: Vec::with_capacity(map.objects.len() * 2),
+    };
+    let bal = |x: f32| playback_balance(set.positional, x);
+    let mut objects = Vec::with_capacity(map.objects.len());
+    for o in &map.objects {
+        let mut oc = ObjectCues::default();
+        let stacked = o.stacked_position();
+        match &o.kind {
+            HitObjectKind::Circle => oc.hit = b.span(&o.samples, bal(stacked.x))?,
+            HitObjectKind::Slider(s) => {
+                // lazer: the drawable of each nested object sits at its own place (see DrawableSliderHead, ...Tick, ...Repeat).
+                let offset: Vec2 = o.stack_offset();
+                for (k, n) in s.nested.iter().enumerate() {
+                    let x = match n.kind {
+                        // The head is drawn at the slider's own (stacked) position.
+                        NestedKind::Head => stacked.x,
+                        // A tick sits at its position relative to the slider's, so the slider's stack offset shows.
+                        NestedKind::Tick => n.position.x + offset.x,
+                        // lazer: `Position = HitObject.Position - DrawableSlider.Position` where the drawable's
+                        // position is the stacked one: the repeat's own unstacked position lands on screen.
+                        NestedKind::Repeat => n.position.x,
+                        NestedKind::Tail => stacked.x,
+                    };
+                    let span = b.span(s.nested_samples(k), bal(x))?;
+                    oc.parts.push(span);
+                }
+                // lazer: the slider's draw quad is the box of its whole path; its centre is the balance position.
+                let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+                for p in s.path.calculated_path() {
+                    lo = lo.min(p.x);
+                    hi = hi.max(p.x);
+                }
+                oc.centre_x = if lo <= hi { stacked.x + (lo + hi) / 2.0 } else { stacked.x };
+                oc.tail = b.span(&s.tail_samples, bal(oc.centre_x))?;
+                oc.looping = b.span(&s.sliding_samples, 0.0)?;
+            }
+            HitObjectKind::Spinner(s) => {
+                // The spinner and its ticks sit at the playfield centre: no balance.
+                oc.hit = b.span(&o.samples, bal(PLAYFIELD_SIZE.x / 2.0))?;
+                oc.looping = b.span(&s.spinning_samples, 0.0)?;
+                oc.bonus = b.span(std::slice::from_ref(&s.bonus_sample), bal(PLAYFIELD_SIZE.x / 2.0))?;
+                oc.bonus_max = b.span(std::slice::from_ref(&s.bonus_max_sample), bal(PLAYFIELD_SIZE.x / 2.0))?;
+            }
+        }
+        objects.push(oc);
+    }
+
+    // lazer: ComboEffects: `new SampleInfo("Gameplay/combobreak")`, a plain sample at full volume, centred.
+    let r = layers.plain("Gameplay/combobreak")?;
+    let at = b.record(r);
+    let (outcome, lookup, file) = b.resolutions[at].clone();
+    let combo_break = Some(b.cues.len() as u32);
+    b.cues.push(Cue { kind: CueKind::ComboBreak, outcome, file, lookup, volume: set.effect, balance: 0.0 });
+
+    let mut stats = PlanStats::default();
+    for (outcome, lookup, _) in &b.resolutions {
+        match outcome {
+            Outcome::Found(Layer::Beatmap) => stats.in_beatmap += 1,
+            Outcome::Found(Layer::Skin) => stats.in_skin += 1,
+            Outcome::Found(Layer::Fallback) => stats.in_fallback += 1,
+            Outcome::Silent(_) => stats.silent += 1,
+            Outcome::NotFound => {
+                stats.not_found += 1;
+                stats.missing_names.push(lookup.to_string());
+            }
+        }
+    }
+    Ok(SoundPlan {
+        cues: b.cues,
+        files: b.files,
+        objects,
+        combo_break,
+        positional: set.positional,
+        always_play_first_combo_break: set.always_play_first_combo_break,
+        spinner_frequency_modulate: layers.spinner_frequency_modulate(),
+        stats,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_core::{Bank, HitSample};
+
+    #[test]
+    fn balance_follows_lazer_rounding() {
+        assert_eq!(playback_balance(0.2, 256.0), 0.0);
+        assert_eq!(playback_balance(0.2, 0.0), -0.2);
+        assert_eq!(playback_balance(0.2, 512.0), 0.2);
+        // 0.4 * (100 / 512 - 0.5) = -0.1219: two decimals.
+        assert_eq!(playback_balance(0.2, 100.0), -0.12);
+        assert_eq!(playback_balance(0.0, 100.0), 0.0);
+        assert_eq!(playback_balance(1.0, 0.0), -1.0);
+    }
+
+    fn sample(name: SampleName, bank: Bank, suffix: Option<i32>) -> HitSample {
+        HitSample {
+            name,
+            bank,
+            suffix,
+            volume: 70,
+            use_beatmap_samples: suffix.is_some(),
+            editor_auto_bank: true,
+            class: osu_core::SampleClass::Legacy,
+            layered: false,
+            bank_specified: true,
+            filename: None,
+        }
+    }
+
+    #[test]
+    fn user_skin_ignores_the_suffix_and_beatmap_skin_requires_it() {
+        let s = sample(SampleName::HitNormal, Bank::Soft, Some(2));
+        let user = legacy_lookup_names(&s, false);
+        assert_eq!(user, ["Gameplay/soft-hitnormal", "soft-hitnormal", "Gameplay/hitnormal", "hitnormal", "hitnormal"]);
+        let beatmap = legacy_lookup_names(&s, true);
+        assert_eq!(beatmap, ["Gameplay/soft-hitnormal2", "soft-hitnormal2", "hitnormal"]);
+        // No suffix: nothing is filtered in either.
+        let plain = sample(SampleName::HitNormal, Bank::Soft, None);
+        assert_eq!(legacy_lookup_names(&plain, false), legacy_lookup_names(&plain, true));
+        assert_eq!(sample_volume(&s), 0.7);
+    }
+}

@@ -102,18 +102,25 @@ fn err(e: osu_skin::SkinError) -> String {
     e.to_string()
 }
 
+/// The skins a choice names, opened but not drawn: the user's, the classic fall-back (when there is one) and
+/// lazer's skin settings. `None`: the Argon look, which has no files.
+pub struct Picked {
+    pub user: Skin,
+    pub fallback: Option<Skin>,
+    pub index: SkinIndex,
+}
+
 /// Chooses and opens the skin. `choice` is `--skin`: `None` is the selected skin of lazer, `argon` the Argon look,
 /// anything else the words of a skin name.
-pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String> {
-    let started = Instant::now();
+pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
-        return Ok(Selection::Argon);
+        return Ok(None);
     }
     let path = SkinIndex::default_path();
     if !path.exists() {
         return match choice {
             Some(c) => Err(format!("--skin {c:?}: there is no skin index at {} (it comes from the lazer database tool)", path.display())),
-            None => Ok(Selection::Argon),
+            None => Ok(None),
         };
     }
     let index = SkinIndex::load(&path).map_err(err)?;
@@ -134,7 +141,7 @@ pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String>
         }
         None => match index.selected() {
             Some(s) => s,
-            None => return Ok(Selection::Argon),
+            None => return Ok(None),
         },
     };
     let classic_path = classic_dir();
@@ -155,10 +162,17 @@ pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String>
         // Argon, Triangles and the 2008 skin have no image files here.
         return match choice {
             Some(c) => Err(format!("--skin {c:?} is {} ({}), a built-in skin without image files; only `argon` is available", entry.name, entry.class)),
-            None => Ok(Selection::Argon),
+            None => Ok(None),
         };
     };
-    let mut legacy = load_skins(r, user, fallback, &index)?;
+    Ok(Some(Picked { user, fallback, index }))
+}
+
+/// Opens the skin and uploads its images (see [`pick`]).
+pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String> {
+    let started = Instant::now();
+    let Some(p) = pick(choice)? else { return Ok(Selection::Argon) };
+    let mut legacy = load_skins(r, p.user, p.fallback, &p.index)?;
     legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
     Ok(Selection::Legacy(Box::new(legacy)))
 }

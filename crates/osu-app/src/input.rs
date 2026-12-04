@@ -2,6 +2,7 @@
 
 use crate::anim::FollowEvent;
 use crate::skin::Judgement;
+use crate::sounds::TimedSound;
 use osu_core::{HitObjectKind, NestedKind, PlayableBeatmap};
 
 /// Everything the judge needs from the player for one frame. Collected by the window loop.
@@ -84,15 +85,6 @@ pub struct HudStats {
     pub score: u64,
 }
 
-/// A sound a hit asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HitSound {
-    /// lazer: `normal-hitnormal` (circles, slider heads, repeats and tails).
-    Normal,
-    /// lazer: `normal-slidertick`.
-    SliderTick,
-}
-
 /// The numbers of the result screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Summary {
@@ -153,8 +145,8 @@ pub trait Judging {
     /// The speed of play (1.0 normal), for results measured in real time.
     fn set_rate(&mut self, _rate: f64) {}
 
-    /// Appends the hit sounds asked for since the last call.
-    fn take_hit_sounds(&mut self, _out: &mut Vec<HitSound>) {}
+    /// Appends the sounds to start or stop since the last call (play mode with a sound plan only).
+    fn take_sounds(&mut self, _out: &mut Vec<TimedSound>) {}
 
     /// Result of hit object `index` (see [`ObjectResult`]). `None` while it has none. The caller compares
     /// `time_ms` with the clock, so a seek back hides later results.

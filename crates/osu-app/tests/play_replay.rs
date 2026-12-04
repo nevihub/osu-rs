@@ -3,9 +3,9 @@
 //! Each case replays a golden frames file the way `osu-judge`'s own golden test does (updating at the recorded
 //! `passes`), but through `PlayMode` and the app's `InputFrame`, and checks the final combo, maximum combo and
 //! accuracy against the oracle's judge file. It also checks what the wrapper records for the screen: the counts
-//! of the results it handed out, and the hit error list.
+//! of the results it handed out, and the hit error list. (The sounds have their own test, `hitsounds.rs`.)
 
-use osu_app::input::{HitErrorMark, HitSound, InputFrame, Judging};
+use osu_app::input::{HitErrorMark, InputFrame, Judging};
 use osu_app::play::PlayMode;
 use osu_core::{load_playable, HitObjectKind, Mods};
 use osu_judge::golden::{parse_frames, parse_judge};
@@ -37,29 +37,14 @@ fn check(map_name: &str, mods: &str, profile: &str) {
     let map = Arc::new(load_playable(&bytes, &Mods::from_codes(&judge_file.mods).unwrap()).unwrap());
 
     let mut play = PlayMode::new(Arc::clone(&map));
-    let mut sounds: Vec<HitSound> = Vec::new();
     for f in replay_inputs_at(&frames, &passes) {
         // The replay's left and right buttons are Z and X.
         let input = InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false };
         play.frame(f.time, &input);
-        play.take_hit_sounds(&mut sounds);
     }
 
     let case = format!("{map_name}.{mods}.{profile}");
 
-    // One sound per hit: slider ticks make the tick sound; circles, heads, repeats and tails the normal one.
-    let (mut want_normal, mut want_tick) = (0, 0);
-    for j in judge_file.judgements.iter().filter(|j| j.result.is_hit()) {
-        match (j.nested, &map.objects[j.index].kind) {
-            (None, HitObjectKind::Circle) => want_normal += 1,
-            (Some(osu_judge::NestedKind::Head | osu_judge::NestedKind::Repeat | osu_judge::NestedKind::Tail), _) => want_normal += 1,
-            (Some(osu_judge::NestedKind::Tick), _) => want_tick += 1,
-            _ => {}
-        }
-    }
-    let got_normal = sounds.iter().filter(|s| **s == HitSound::Normal).count();
-    let got_tick = sounds.iter().filter(|s| **s == HitSound::SliderTick).count();
-    assert_eq!((got_normal, got_tick), (want_normal, want_tick), "{case}: hit sounds (normal, tick)");
     let stats = play.stats(f64::INFINITY);
     assert_eq!(stats.combo, judge_file.combo, "{case}: final combo");
     assert_eq!(stats.max_combo, judge_file.max_combo, "{case}: max combo");
