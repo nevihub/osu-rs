@@ -1,6 +1,6 @@
 # Handoff — current state only
 
-Updated 2026-12-04. Rules: `AGENTS.md`. Versions: `reference/upstream.lock`.
+Updated 2026-12-04 (late). Rules: `AGENTS.md`. Versions: `reference/upstream.lock`.
 
 ## Decisions (user)
 - Personal practice client, osu!standard only, like McOsu. Follow lazer's rules.
@@ -20,18 +20,18 @@ Updated 2026-12-04. Rules: `AGENTS.md`. Versions: `reference/upstream.lock`.
 
 The app is still watch mode only (plays itself). Start: `play.cmd <song words>`.
 
-## Running now
-- Sonnet, `crates/osu-app` + `osu-render` + `osu-judge`: play mode (mouse, Z/X), real judging on screen, simple hit sounds from the user's skin, `--start-at`, `--offset`, `--mute`, result panel.
-- Sonnet, `crates/osu-skin`: reader for the user's legacy skin (ini, textures, fonts, sounds, fall-back rules table).
-- Sonnet, `tools/lazer-oracle` + `crates/osu-core`: new `samples` golden kind and lazer-exact hit samples per note. Adds up to six maps.
-- Neon, `crates/osu-audio`: direct WASAPI output (small-period shared mode by default, exclusive opt-in) to cut the ~32 ms delay.
+## Also done since (committed locally)
+- Play mode (mouse, Z/X), lazer hit sounds per note (16/16 samples files), user's skin drawn, score and health (40/40 judge files, exact), section loop, AR/CS/OD/HP overrides, Hidden, --fail. Sound delay ~9 ms (WASAPI).
+
+## Running now / paused
+- Neon, `crates/osu-audio` + `crates/osu-stretch`: fixing review findings 1-6, 10 and real-time 1-2 (clock on re-open/seek, stretch rate re-anchor and 192 kHz underflow, loop handle race, full command queue, denormals, garbage queue).
+- `crates/osu-menu`: built but NOT committed. 2 failing tests (`colour::ends_and_midpoints`, `filter::length_forms`: `length<2m` vs 119000 ms) and 10 clippy errors. Sonnet helper stopped at the usage limit; resume or fix, then wire into osu-app.
 
 ## Next, in order
-1. Check each report by re-running tests and looking at pictures; commit. Re-lock `reference/golden.lock` after reading the new `samples` files.
-2. osu-audio: use `Stretcher::hop_frames()` and `straight_position()` (proposed by the stretch worker).
-3. Draw with the user's skin (osu-skin → osu-render/osu-app), then real per-note hit sounds (osu-core samples + osu-skin lookup).
-4. Health bar, song menu, practice tools (section loop, difficulty overrides).
-5. One Neon audit for speed and mistakes; measure lazer on this PC for a fair comparison.
+1. Finish osu-menu, then osu-app opens the menu at start (Enter plays, Esc back to menu).
+2. osu-judge review findings: big frame stall (window drag) skips objects with no miss and never shows results (judge.rs ~596, step updates in <=50 ms); live rate not used for spinner rotation (judge.rs ~1114); score multiplier negative below 0.4x (result.rs ~350); notelock with two notes at the same time (judge.rs ~469); `alive` capacity 256 can allocate (judge.rs ~263).
+3. Speed from the review: input timing waits behind frame pacing (app.rs ~533, use WaitUntil + raw input thread); slider mesh eviction every 0.6 s (slider.rs ~271); texture fetch outside `kind == 5` (shapes.wgsl ~83); frame_latency 2 -> 1; `-C target-cpu=native` measured -5..-14%.
+4. Measure lazer on this PC for a fair comparison.
 
 ## Known open points
 - Live frame time on a busy part of a map is still unmeasured (the old 2,400 fps number was on an empty screen).
