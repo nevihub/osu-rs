@@ -627,3 +627,50 @@ fn skin_ini_is_found_without_regard_to_case_but_only_in_the_root() {
     assert_eq!(s.config().name, None);
     assert_eq!(s.config().version(), 2.7);
 }
+
+/// Every lookup that reads the skin's `Version`, at 1.0, 2.0, 2.5 and latest (2.7):
+/// - lazer: OsuLegacySkinTransformer.getSliderPointTexture: `sliderpointNN` only below 2.0;
+/// - lazer: LegacyReverseArrow: rotates at 1.0 and below;
+/// - lazer: LegacyMainCirclePiece: the number fades with the circle only at 1.0 and below.
+#[test]
+fn version_gates_at_1_2_2_5_latest() {
+    for (text, v, old_points, rotates) in [("1.0", 1.0, true, true), ("2.0", 2.0, false, false), ("2.5", 2.5, false, false), ("latest", 2.7, false, false)] {
+        let skin = skin_with(vec![
+            ini(&format!("[General]\nVersion: {text}\n")),
+            ("sliderpoint30.png", px(1)),
+            ("hitcircle.png", px(1)),
+            ("reversearrow.png", px(1)),
+        ]);
+        let stack = SkinStack::new(skin, None);
+        assert_eq!(stack.version(), v, "{text}");
+        let tick = stack.judgement(JudgementKind::LargeTickHit).unwrap();
+        assert_eq!(tick.is_some(), old_points, "{text}: sliderpoint30");
+        assert_eq!(stack.reverse_arrow().unwrap().unwrap().rotates, rotates, "{text}: arrow");
+        assert_eq!(stack.hit_number_fades_with_circle(), rotates, "{text}: number");
+    }
+    // no Version line in an existing skin.ini: 1.0; no skin.ini at all: latest
+    let stack = SkinStack::new(skin_with(vec![ini("[General]\nName: x\n")]), None);
+    assert_eq!(stack.version(), 1.0);
+    assert_eq!(SkinStack::new(skin_with(vec![]), None).version(), 2.7);
+}
+
+/// lazer: LegacyNewStyleSpinner loads glow, bottom, top, middle2, middle and (unless the classic skin supplies
+/// `spinner-top`) the approach circle; LegacyJudgementPieceNew needs the layer's own particle image.
+#[test]
+fn new_style_spinner_parts_and_particle_judgement() {
+    let names = ["spinner-glow", "spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle", "spinner-approachcircle"];
+    let files: Vec<(String, Vec<u8>)> = names.iter().map(|n| (format!("{n}.png"), px(1))).collect();
+    let skin = skin_with(files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect());
+    let s = SkinStack::new(skin, None).spinner().unwrap().unwrap();
+    assert_eq!(s.style, SpinnerStyle::NewStyle);
+    for n in names {
+        assert!(s.parts.iter().any(|(p, t)| p == n && t.is_some()), "{n} missing from the parts");
+    }
+    let hits = skin_with(vec![("hit300.png", px(1)), ("particle300.png", px(2)), ("hit100.png", px(1))]);
+    let stack = SkinStack::new(hits, None);
+    let great = stack.judgement(JudgementKind::Great).unwrap().unwrap().value;
+    assert!(matches!(great, Judgement::Animation { particle: Some(_), .. }));
+    // `hit100` has no `particle100`: the old piece
+    let ok = stack.judgement(JudgementKind::Ok).unwrap().unwrap().value;
+    assert!(matches!(ok, Judgement::Animation { particle: None, .. }));
+}

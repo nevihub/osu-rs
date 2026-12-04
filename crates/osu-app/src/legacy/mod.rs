@@ -7,6 +7,8 @@
 //!
 //! The Argon look (`skin.rs`) stays the look when no skin index exists or with `--skin argon`.
 
+#[cfg(test)]
+mod all_skins;
 mod draw;
 mod hud;
 mod load;
@@ -91,7 +93,8 @@ pub struct ArrowSet {
     pub rotates: bool,
 }
 
-/// One judgement picture set (`hit0`, `hit50`, ...): the frames, the particle image of the "new" piece.
+/// One judgement picture set (`hit0`, `hit50`, ...): the frames, the particle image of the "new" piece
+/// (`LegacyJudgementPieceNew`; without a particle image the set is the "old" piece).
 #[derive(Clone, Debug)]
 pub struct JudgeSet {
     pub frames: Anim,
@@ -110,8 +113,14 @@ pub struct SpinnerSet {
     pub spin: Option<Img>,
     pub clear: Option<Img>,
     pub blink: bool,
-    /// New style: not drawn yet (see `draw::spinner`).
+    /// New style (`LegacyNewStyleSpinner`): the pieces below replace `background`, `circle` and `metre`.
+    /// `Some` with no picture id is a 1x1 picture (hidden but present: it still counts for `spinner-middle2`'s turn ratio).
     pub new_style: bool,
+    pub glow: Option<Img>,
+    pub bottom: Option<Img>,
+    pub top: Option<Img>,
+    pub middle2: Option<Img>,
+    pub middle: Option<Img>,
 }
 
 /// `LegacyCursor` and `LegacyCursorTrail`.

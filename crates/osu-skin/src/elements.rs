@@ -234,7 +234,9 @@ impl SkinStack {
         };
         let style = gate.value;
         let names: &[&str] = match style {
-            SpinnerStyle::NewStyle => &["spinner-glow", "spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle"],
+            SpinnerStyle::NewStyle => {
+                &["spinner-glow", "spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle", "spinner-approachcircle"]
+            }
             SpinnerStyle::OldStyle => &["spinner-background", "spinner-circle", "spinner-metre", "spinner-approachcircle"],
         };
         let mut parts = Vec::new();

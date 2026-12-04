@@ -178,50 +178,59 @@ impl Legacy {
         }
     }
 
-    /// lazer: LegacyJudgementPieceOld, for a skin whose judgement pictures have no particle image. `e` is the
-    /// time since the result, `seed` varies the random rotation of a miss (lazer rolls `RNG`).
-    /// `miss` is a miss of a circle or head (not of a tick or tail part).
+    /// lazer: DrawableJudgement + LegacyJudgementPieceOld, or LegacyJudgementPieceNew when the skin has a particle
+    /// image for this result. `e` is the time since the result, `seed` varies the random rotation of a miss and
+    /// the particles (lazer rolls `RNG`). `miss` is a miss of a circle or head (not of a tick or tail part).
     #[allow(clippy::too_many_arguments)]
     pub fn judgement(&self, scene: &mut Scene, set: &JudgeSet, pos: [f32; 2], scale: f32, miss: bool, tick_miss: bool, e: f64, seed: u32) {
+        // Both pieces fade in over 120 ms and out from 500 ms over 600 ms: nothing is left after 1100 ms.
         if !(0.0..=1100.0).contains(&e) {
             return;
         }
-        let img = set.frames.at(e);
-        let fade_in = 120.0;
         let multi = set.frames.frames.len() > 1;
-        let mut alpha = progress(e, 0.0, fade_in);
-        let (mut k, mut rot, mut dy) = (1.0f64, 0.0f64, 0.0f64);
-        if tick_miss {
-            // lazer: isMissedTick: ScaleTo(1.2), ScaleTo(1, 100, In); the fade-out starts after 250 ms.
-            k = 1.2 + (1.0 - 1.2) * progress(e, 0.0, 100.0).powi(2);
-            alpha *= 1.0 - progress(e, 250.0, 600.0);
-        } else {
-            alpha *= 1.0 - progress(e, 500.0, 600.0);
-            if !multi {
-                if miss {
-                    k = 1.6 + (1.0 - 1.6) * progress(e, 0.0, 100.0).powi(2);
-                    if self.version > 1.0 {
-                        // MoveTo(0, -5), then MoveToOffset(0, 80) over 1100 ms (In).
-                        dy = -5.0 + 80.0 * progress(e, 0.0, 1100.0).powi(2);
-                    }
-                    let r = f64::from(hash_range(seed)) * 8.6;
-                    rot = if e < fade_in { r * progress(e, 0.0, fade_in) } else { r + r * progress(e, fade_in, 1100.0 - fade_in).powi(2) };
-                } else {
-                    // 0.6 -> 1.1 (96 ms), hold 24, -> 0.9 (24), -> 0.95 -> 1 (24).
-                    k = if e < 96.0 {
-                        0.6 + 0.5 * progress(e, 0.0, 96.0)
-                    } else if e < 120.0 {
-                        1.1
-                    } else if e < 144.0 {
-                        1.1 + (0.9 - 1.1) * progress(e, 120.0, 24.0)
-                    } else {
-                        0.95 + 0.05 * progress(e, 144.0, 24.0)
-                    };
-                }
+        let fade_in = 120.0;
+        let alpha = progress(e, 0.0, fade_in) * (1.0 - progress(e, 500.0, 600.0));
+        let fade_in_alpha = progress(e, 0.0, fade_in);
+        let img = set.frames.at(e);
+        let Some(particle) = &set.particle else {
+            // lazer: LegacyJudgementPieceOld.PlayAnimation
+            let look = old_look(e, multi, miss, tick_miss, seed, self.version, 1.0, false);
+            let c = [pos[0], pos[1] + (look.dy * f64::from(scale)) as f32];
+            img.draw_k(scene, c, scale * look.k as f32, look.rot.to_radians() as f32, [1.0, 1.0, 1.0, (fade_in_alpha * look.alpha) as f32], Blend::Alpha);
+            return;
+        };
+
+        // lazer: LegacyJudgementPieceNew. Particles first (Depth = MaxValue puts them behind the main piece).
+        // lazer: ParticleExplosion(texture, 150, 1600) in a 140 x 140 box, restarted 100 ms into its animation;
+        // each particle has a random distance (up to half the box), direction and life (a third to all of 1600 ms),
+        // fades out linearly and flies straight; the whole sprite also fades out linearly over 1600 ms. Additive.
+        // shortcut: lazer rolls `RNG`; the rolls here come from a hash of the seed, so a picture repeats between runs.
+        const PARTICLES: u32 = 150;
+        const DURATION: f64 = 1600.0;
+        const BOX: f32 = 140.0;
+        let t = e + 100.0;
+        let sprite_alpha = 1.0 - progress(t, 0.0, DURATION);
+        for i in 0..PARTICLES {
+            let distance = unit(seed, i, 0) * 0.5;
+            let life = DURATION / 3.0 + f64::from(unit(seed, i, 1)) * (DURATION - DURATION / 3.0);
+            let direction = unit(seed, i, 2) * std::f32::consts::TAU;
+            let prog = progress(t, 0.0, life);
+            let a = (alpha * sprite_alpha * (1.0 - prog)) as f32;
+            if a <= 0.002 {
+                continue;
             }
+            let travelled = distance * prog as f32 * BOX * scale;
+            let c = [pos[0] + travelled * direction.sin(), pos[1] + travelled * direction.cos()];
+            particle.draw_k(scene, c, scale, 0.0, [1.0, 1.0, 1.0, a], Blend::Additive);
         }
-        let c = [pos[0], pos[1] + (dy * f64::from(scale)) as f32];
-        img.draw_k(scene, c, scale * k as f32, rot.to_radians() as f32, [1.0, 1.0, 1.0, alpha as f32], Blend::Alpha);
+        // The main piece: no transform when it is an animation, else 0.9 -> 1.05 over 1100 ms.
+        let k = if multi { 1.0 } else { 0.9 + 0.15 * progress(e, 0.0, 1100.0) as f32 };
+        img.draw_k(scene, pos, scale * k, 0.0, [1.0, 1.0, 1.0, alpha as f32], Blend::Alpha);
+        // lazer: "new judgement shows old as a temporary effect": the old piece (final scale 1.05, transforms forced),
+        // additive, hidden, then FadeTo(0.5, 56, Out) from 16 ms before the result and FadeOut(300).
+        let temp = if e < 40.0 { 0.5 * out_quad(progress(e + 16.0, 0.0, 56.0)) } else { 0.5 * (1.0 - progress(e, 40.0, 300.0)) };
+        let look = old_look(e, multi, false, false, seed, self.version, 1.05, true);
+        img.draw_k(scene, pos, scale * look.k as f32, 0.0, [1.0, 1.0, 1.0, (alpha * temp) as f32], Blend::Additive);
     }
 
     /// Whether any of the miss pictures is a deliberate nothing (an empty set draws nothing).
@@ -261,6 +270,64 @@ fn hash_range(seed: u32) -> f32 {
     x = x.wrapping_mul(0x2C1B_3C6D);
     x ^= x >> 12;
     (x & 0xFFFF) as f32 / 32767.5 - 1.0
+}
+
+/// What `LegacyJudgementPieceOld.PlayAnimation` does to the piece at `e` ms after the result.
+struct OldLook {
+    /// The fade-out (the fade-in over 120 ms is the same for every piece).
+    alpha: f64,
+    k: f64,
+    /// Degrees.
+    rot: f64,
+    /// Playfield units, before the object scale.
+    dy: f64,
+}
+
+/// lazer: LegacyJudgementPieceOld.PlayAnimation. `multi`: the picture is an animation of several frames (it plays no
+/// transforms unless `force`, which the new piece's temporary old piece does). `final_scale` is the hit scale it ends on.
+#[allow(clippy::too_many_arguments)]
+fn old_look(e: f64, multi: bool, miss: bool, tick_miss: bool, seed: u32, version: f64, final_scale: f64, force: bool) -> OldLook {
+    let fade_in = 120.0;
+    let mut l = OldLook { alpha: 1.0 - progress(e, 500.0, 600.0), k: 1.0, rot: 0.0, dy: 0.0 };
+    if multi && !force {
+        return l;
+    }
+    if tick_miss {
+        // lazer: isMissedTick: ScaleTo(1.2), ScaleTo(1, 100, In); the fade-out starts after 250 ms.
+        l.k = 1.2 + (1.0 - 1.2) * progress(e, 0.0, 100.0).powi(2);
+        l.alpha = 1.0 - progress(e, 250.0, 600.0);
+    } else if miss {
+        l.k = 1.6 + (1.0 - 1.6) * progress(e, 0.0, 100.0).powi(2);
+        if version > 1.0 {
+            // MoveTo(0, -5), then MoveToOffset(0, 80) over 1100 ms (In).
+            l.dy = -5.0 + 80.0 * progress(e, 0.0, 1100.0).powi(2);
+        }
+        let r = f64::from(hash_range(seed)) * 8.6;
+        l.rot = if e < fade_in { r * progress(e, 0.0, fade_in) } else { r + r * progress(e, fade_in, 1100.0 - fade_in).powi(2) };
+    } else {
+        // 0.6 -> 1.1 (96 ms), hold 24, -> 0.9 (24), -> 0.95 -> final scale (24).
+        l.k = if e < 96.0 {
+            0.6 + 0.5 * progress(e, 0.0, 96.0)
+        } else if e < 120.0 {
+            1.1
+        } else if e < 144.0 {
+            1.1 + (0.9 - 1.1) * progress(e, 120.0, 24.0)
+        } else {
+            0.95 + (final_scale - 0.95) * progress(e, 144.0, 24.0)
+        };
+    }
+    l
+}
+
+/// A number in `0..1` from `(seed, i, k)`.
+fn unit(seed: u32, i: u32, k: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ i.wrapping_mul(0x85EB_CA6B) ^ k.wrapping_mul(0xC2B2_AE35) ^ 0x27D4_EB2F;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
 /// The follow circle of a slider as lazer's `LegacyFollowCircle` animates it: `(scale, alpha)` at `t` after
@@ -331,7 +398,7 @@ pub fn follow_state(events: impl Iterator<Item = FollowEvent>, t: f64, end: f64)
     (a > 0.002).then(|| (scale.value(t) as f32, a as f32))
 }
 
-/// The spinner of the legacy skin, old style (`LegacyOldStyleSpinner` and `LegacySpinner`).
+/// The spinner of the legacy skin (`LegacyOldStyleSpinner` or `LegacyNewStyleSpinner`, and `LegacySpinner`).
 pub struct SpinnerArgs {
     pub t: f64,
     pub start: f64,
@@ -348,7 +415,7 @@ pub struct SpinnerArgs {
 
 impl Legacy {
     /// lazer: LegacySpinner (positions in stable's 640 x 480 window space, shifted into the playfield) and
-    /// LegacyOldStyleSpinner. The new style stops the program at load time.
+    /// LegacyOldStyleSpinner or LegacyNewStyleSpinner, as the skin's pictures say.
     pub fn spinner(&self, scene: &mut Scene, a: &SpinnerArgs) {
         let Some(s) = &self.spinner else { return };
         let fade = progress(a.t, a.start - a.fade_in, a.fade_in) * (1.0 - progress(a.t, a.end, 240.0));
@@ -362,6 +429,34 @@ impl Legacy {
         const Y_CENTRE: f32 = 45.0 - 16.0 + 219.0;
         const TOP: f32 = 45.0 - 16.0;
         let white = [1.0, 1.0, 1.0, fade];
+        if s.new_style {
+            // lazer: LegacyNewStyleSpinner. The five pieces sit in a container scaled by 0.8..1 as the progress
+            // fills (Out); glow, bottom disc, top disc, spinning middle, fixed middle, in that order.
+            let k = SCALE * (0.8 + out_quad(f64::from(a.progress.clamp(0.0, 1.0))) as f32 * 0.2);
+            let c = at(320.0, Y_CENTRE);
+            if let Some(g) = &s.glow {
+                // Alpha = Progress; after a hit (any result but a miss) it fades out over 300 ms.
+                // shortcut: a hit is taken as progress above 0.25 (lazer's Meh threshold) and bonus tick flashes are not drawn.
+                let out = if a.progress > 0.25 { 1.0 - progress(a.t, a.end, 300.0) as f32 } else { 1.0 };
+                g.draw_k(scene, c, k, 0.0, [3.0 / 255.0, 151.0 / 255.0, 1.0, fade * a.progress.clamp(0.0, 1.0) * out], Blend::Additive);
+            }
+            // turnRatio: the top disc turns at half speed when the skin has a `spinner-middle2` picture.
+            let top_rot = a.rotation * if s.middle2.is_some() { 0.5 } else { 1.0 };
+            if let Some(d) = &s.bottom {
+                d.draw_k(scene, c, k, top_rot / 3.0, white, Blend::Alpha);
+            }
+            if let Some(d) = &s.top {
+                d.draw_k(scene, c, k, top_rot, white, Blend::Alpha);
+            }
+            if let Some(d) = &s.middle2 {
+                d.draw_k(scene, c, k, a.rotation, white, Blend::Alpha);
+            }
+            if let Some(d) = &s.middle {
+                // The fixed middle turns from white to red over the spinner's duration.
+                let red = progress(a.t, a.start, a.end - a.start) as f32;
+                d.draw_k(scene, c, k, 0.0, [1.0, 1.0 - red, 1.0 - red, fade], Blend::Alpha);
+            }
+        }
         if let Some(bg) = &s.background {
             let c = s.background_colour;
             bg.draw_k(scene, at(320.0, Y_CENTRE), SCALE, 0.0, [c[0], c[1], c[2], fade], Blend::Alpha);

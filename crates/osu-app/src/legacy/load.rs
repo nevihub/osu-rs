@@ -36,6 +36,9 @@ pub fn classic_dir() -> Option<PathBuf> {
     cands.into_iter().find(|p| p.is_dir())
 }
 
+/// The largest side of a picture uploaded as it is (an image page is 4096 px and a picture keeps a border pixel each side).
+const MAX_PICTURE: u32 = 4000;
+
 /// Uploads pictures once each and remembers them.
 struct Uploader<'a> {
     r: &'a mut Renderer,
@@ -56,12 +59,27 @@ impl Uploader<'_> {
             // A 1x1 image hides its element (lazer counts it as found, so nothing else is asked).
             Img { id: None, size: [1.0, 1.0], px: [1.0, 1.0] }
         } else {
+            // shortcut: a picture larger than an image page (a skin with a 4096 px wide `score-percent`) is shrunk to
+            // fit, drawn at the size it has; lazer keeps it as a standalone texture. Upgrade if one is ever blurry.
+            let (w, h, shrunk);
+            let rgba: &[u8] = if t.width > MAX_PICTURE || t.height > MAX_PICTURE {
+                let k = MAX_PICTURE as f32 / t.width.max(t.height) as f32;
+                w = ((t.width as f32 * k) as u32).max(1);
+                h = ((t.height as f32 * k) as u32).max(1);
+                let src = image::RgbaImage::from_raw(t.width, t.height, t.rgba.to_vec())
+                    .ok_or_else(|| format!("the picture {} has a wrong buffer size", t.file))?;
+                shrunk = image::imageops::resize(&src, w, h, image::imageops::FilterType::Triangle).into_raw();
+                &shrunk
+            } else {
+                (w, h) = (t.width, t.height);
+                &t.rgba
+            };
             let id = self
                 .r
-                .add_image(&t.rgba, t.width, t.height)
+                .add_image(rgba, w, h)
                 .ok_or_else(|| format!("the picture {} ({}x{}) does not fit the renderer's image pages", t.file, t.width, t.height))?;
             self.count += 1;
-            Img { id: Some(id), size: [t.display_width(), t.display_height()], px: [t.width as f32, t.height as f32] }
+            Img { id: Some(id), size: [t.display_width(), t.display_height()], px: [w as f32, h as f32] }
         };
         self.keep.push(t.clone());
         self.seen.insert(key, img);
@@ -209,10 +227,6 @@ fn judge_set(up: &mut Uploader, stack: &SkinStack, kind: JudgementKind, what: &s
         None => Err(up.missing(what)),
         Some(l) => match l.value {
             Judgement::Animation { animation, particle } => {
-                if particle.is_some() {
-                    // lazer: LegacyJudgementPieceNew (the particle explosion) is not drawn yet: stop instead of drawing it wrong.
-                    return Err(format!("skin {:?} has a particle picture for {what}; the new judgement piece is not drawn yet", up.skin));
-                }
                 let frames = up.anim(&animation)?;
                 let particle = up.opt(&particle)?;
                 Ok(Some(JudgeSet { frames, particle }))
@@ -292,10 +306,6 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
 
     let spinner = match stack.spinner().map_err(err)? {
         Some(s) => {
-            if s.style == elements::SpinnerStyle::NewStyle {
-                // lazer: LegacyNewStyleSpinner is not drawn yet: stop instead of drawing it wrong.
-                return Err(format!("skin {:?} has a new-style spinner (spinner-top); it is not drawn yet", up.skin));
-            }
             let part = |up: &mut Uploader, name: &str| -> Result<Option<Img>, String> {
                 match s.parts.iter().find(|(n, _)| n == name).and_then(|(_, t)| t.as_ref()) {
                     Some(t) => Ok(Some(up.img(&t.value)?)),
@@ -307,12 +317,18 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
                 background_colour: colour(s.background_colour),
                 circle: part(up, "spinner-circle")?,
                 metre: part(up, "spinner-metre")?,
-                approach: part(up, "spinner-approachcircle")?,
+                // lazer: LegacyNewStyleSpinner has no approach circle when the classic skin supplies `spinner-top`.
+                approach: if s.approach_circle { part(up, "spinner-approachcircle")? } else { None },
                 rpm: part(up, "spinner-rpm")?,
                 spin: part(up, "spinner-spin")?,
                 clear: part(up, "spinner-clear")?,
                 blink: s.blink,
                 new_style: s.style == elements::SpinnerStyle::NewStyle,
+                glow: part(up, "spinner-glow")?,
+                bottom: part(up, "spinner-bottom")?,
+                top: part(up, "spinner-top")?,
+                middle2: part(up, "spinner-middle2")?,
+                middle: part(up, "spinner-middle")?,
             })
         }
         None => return Err(up.missing("spinner-background")),
