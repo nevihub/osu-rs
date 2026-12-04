@@ -274,6 +274,17 @@ impl Director {
         let map = Arc::clone(&self.map);
         let plan = Arc::clone(&self.plan);
         let objs = &map.objects;
+        // A slide loop whose slider ended stops, even when the update that notices is far later (a stall): the window
+        // below only looks at sliders that started lately, so a long gap would leave this one looping.
+        let mut k = 0;
+        while k < self.running.len() {
+            let i = self.running[k] as usize;
+            if self.slides[i].running && time > objs[i].end_time + 1000.0 {
+                self.stop_loops(i, time, out);
+            } else {
+                k += 1;
+            }
+        }
         let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time);
         let lo = self.sliders.partition_point(|&i| objs[i as usize].start_time < time - self.longest_slider - 1000.0);
         for n in lo..hi.max(lo) {
@@ -377,7 +388,7 @@ impl Director {
                 continue;
             }
             // lazer: DrawableSpinner.Update.
-            let progress = view.progress;
+            let progress = view.progress_unclamped; // lazer: DrawableSpinner.Update uses progressUnclamped for the spinning sample frequency.
             let ratio = if plan.spinner_frequency_modulate { SPIN_MAX.min(SPIN_BASE + progress * SPIN_RATIO) } else { 1.0 };
             let vol = st.vol(time);
             let c = cues.looping.start as usize;

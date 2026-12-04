@@ -93,9 +93,16 @@ fn value<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<String, S
     it.next().ok_or_else(|| format!("{flag} needs a value"))
 }
 
+/// The slowest and fastest play speed (the menu's speed, `--rate`, DT and HT all stay inside).
+pub const MIN_RATE: f64 = 0.25;
+pub const MAX_RATE: f64 = 3.0;
+
 fn number<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f64, String> {
     let v = value(it, flag)?;
-    v.parse::<f64>().map_err(|_| format!("{flag}: {v:?} is not a number"))
+    match v.parse::<f64>() {
+        Ok(n) if n.is_finite() => Ok(n),
+        _ => Err(format!("{flag}: {v:?} is not a number")),
+    }
 }
 
 /// A volume: 0 to 1.
@@ -246,6 +253,17 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     a.mods.overrides.cs = cs.or(a.mods.overrides.cs);
     a.mods.overrides.od = od.or(a.mods.overrides.od);
     a.mods.overrides.hp = hp.or(a.mods.overrides.hp);
+    // One source of truth for the speed: the mods' rate, so the rate played is the rate scored and shown.
+    if let Some(r) = a.rate {
+        if !(MIN_RATE..=MAX_RATE).contains(&r) {
+            return Err(format!("--rate takes a number from {MIN_RATE} to {MAX_RATE}"));
+        }
+        if (a.mods.rate - 1.0).abs() > 1e-9 && (a.mods.rate - r).abs() > 1e-9 {
+            return Err(format!("--rate {r} and the DT or HT of --mods ({}) differ; give one", a.mods.rate));
+        }
+        a.mods.rate = r;
+    }
+    a.rate = Some(a.mods.rate).filter(|r| (r - 1.0).abs() > 1e-9);
     a.mods.check().map_err(|e| e.to_string())?;
     if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0".into());
@@ -258,4 +276,30 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         return Err("give search words or --osz".into());
     }
     Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_words(s: &str) -> Result<Args, String> {
+        parse(s.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn rate_is_the_mods_rate() {
+        assert_eq!(parse_words("song --rate 0.75").unwrap().mods.rate, 0.75);
+        assert_eq!(parse_words("song --mods DT").unwrap().mods.rate, 1.5);
+        assert_eq!(parse_words("song --mods DT --rate 1.5").unwrap().mods.rate, 1.5);
+        assert!(parse_words("song --mods DT --rate 1.2").is_err(), "two different speeds");
+    }
+
+    #[test]
+    fn numbers_must_be_finite_and_the_rate_in_range() {
+        for bad in ["NaN", "nan", "inf", "-inf", "0", "-1", "0.1", "9"] {
+            assert!(parse_words(&format!("song --rate {bad}")).is_err(), "--rate {bad} is refused");
+        }
+        assert!(parse_words("song --offset NaN").is_err());
+        assert!(parse_words("song --start-at inf").is_err());
+    }
 }

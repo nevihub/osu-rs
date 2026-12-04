@@ -7,7 +7,7 @@ use crate::app::{self, App, Kit, BLACK};
 use crate::args::Args;
 use crate::loader::{self, Loaded};
 use crate::menu_screen::{MenuApp, MenuExit};
-use crate::shell::{Screen, Shell};
+use crate::shell::Shell;
 use crate::ui_assets::UiAssets;
 use osu_library::Library;
 use osu_render::{PresentPreference, RenderConfig, Renderer};
@@ -98,7 +98,16 @@ impl Game<'_, '_, '_> {
     fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, Renderer)) {
         match play.attach(gfx.0, gfx.1, &mut self.kit) {
             Ok(()) => self.play = Some(play),
-            Err(e) => self.fail(el, e),
+            Err(e) => {
+                // Back to the menu with the reason (the play kept the window and renderer for this).
+                match (play.detach(&mut self.kit), self.menu.as_mut()) {
+                    (Some(g), Some(menu)) => {
+                        menu.shell.play_failed(e);
+                        menu.attach(g.0, g.1, &self.kit);
+                    }
+                    _ => self.fail(el, e),
+                }
+            }
         }
     }
 
@@ -108,12 +117,13 @@ impl Game<'_, '_, '_> {
             let Some(gfx) = self.take_gfx() else { return el.exit() };
             let mut play = self.play.take().expect("a play that just ended");
             play.report();
-            if let Some(e) = play.take_failure() {
-                return self.fail(el, e);
-            }
+            let failure = play.take_failure();
             match self.menu.as_mut() {
                 Some(menu) => {
                     if menu.shell.play_ended(end) {
+                        if let Some(e) = failure {
+                            menu.shell.play_failed(e);
+                        }
                         menu.attach(gfx.0, gfx.1, &self.kit);
                     } else {
                         el.exit();
@@ -134,15 +144,16 @@ impl Game<'_, '_, '_> {
                 let Some(lib) = self.lib.clone() else { return };
                 let loaded = match loader::load_difficulty(lib, launch.difficulty, &a, true) {
                     Ok(l) => l,
-                    Err(e) => {
-                        eprintln!("osu-app: {e}");
-                        menu.shell.screen = Screen::Menu;
-                        return;
-                    }
+                    Err(e) => return menu.shell.play_failed(e),
                 };
                 let play = match app::new_play(self.proxy.clone(), a, loaded, true) {
                     Ok(p) => p,
-                    Err(e) => return self.fail(el, e),
+                    Err(e) => {
+                        if let Some(menu) = self.menu.as_mut() {
+                            menu.shell.play_failed(e);
+                        }
+                        return;
+                    }
                 };
                 let Some(menu) = self.menu.as_mut() else { return };
                 let Some(gfx) = menu.detach() else { return };

@@ -56,6 +56,8 @@ pub struct PlayMode {
     /// The practice section and what happened inside it.
     section: Option<(f64, f64)>,
     sec: SectionAcc,
+    /// Slider ends that were missed (the tail's own result is `IgnoreMiss`; other results also use that name).
+    tail_misses: u32,
 }
 
 /// Running numbers of the practice section.
@@ -137,6 +139,7 @@ impl PlayMode {
             last_miss: f64::NEG_INFINITY,
             section: None,
             sec: SectionAcc::default(),
+            tail_misses: 0,
         }
     }
 
@@ -174,6 +177,7 @@ impl PlayMode {
         self.last_hit = (f64::NEG_INFINITY, 1.0);
         self.last_miss = f64::NEG_INFINITY;
         self.sec = SectionAcc::default();
+        self.tail_misses = 0;
     }
 
     fn feed(&mut self, time: f64, input: &InputFrame) {
@@ -218,6 +222,9 @@ impl PlayMode {
                     NestedKind::Head => self.head_result(j, n.start_time),
                     _ => {
                         let hit = j.result.is_hit();
+                        if kind == NestedKind::Tail && j.result == HitResult::IgnoreMiss {
+                            self.tail_misses += 1;
+                        }
                         let time_ms = n.start_time + j.time_offset;
                         self.parts[j.index][k] = Some(NestedMark { hit, time_ms });
                         match (n.kind, hit) {
@@ -464,7 +471,8 @@ impl Judging for PlayMode {
             tick_hit: s.count(HitResult::LargeTickHit),
             tick_miss: s.count(HitResult::LargeTickMiss),
             tail_hit: s.count(HitResult::SliderTailHit),
-            tail_miss: s.count(HitResult::IgnoreMiss),
+            // Only the slider tails: the result `IgnoreMiss` also stands for other ignored misses.
+            tail_miss: self.tail_misses,
             mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
             total_score: s.total_score().max(0) as u64,

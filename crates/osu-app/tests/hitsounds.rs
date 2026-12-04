@@ -521,8 +521,9 @@ fn check_spinners(map: &PlayableBeatmap, plan: &SoundPlan, trace: &[Update], eve
                 SoundEvent::LoopStart { volume, ratio, .. } | SoundEvent::LoopSet { volume, ratio, .. } => (volume, ratio),
                 _ => continue,
             };
-            // lazer: DrawableSpinner.Update: the frequency follows the progress, capped.
-            let progress = by_time[&e.time.to_bits()].spins.iter().find(|(k, _)| *k == i).map(|(_, v)| v.progress).unwrap();
+            // lazer: DrawableSpinner.Update: the frequency follows the progress.
+            let progress = by_time[&e.time.to_bits()].spins.iter().find(|(k, _)| *k == i).map(|(_, v)| v.progress_unclamped).unwrap();
+            // lazer: DrawableSpinner.Update uses progressUnclamped for the frequency (DrawableSpinner.cs:287).
             let want = (100_000.0f32 / 44_100.0).min(20_000.0f32 / 44_100.0 + progress * (40_000.0f32 / 44_100.0));
             if (ratio - want).abs() > 1e-6 {
                 return Err(format!("{case}: spinner {i} at {}: frequency {ratio}, expected {want}", e.time));

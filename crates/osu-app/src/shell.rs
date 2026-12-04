@@ -3,8 +3,9 @@
 //! This module is the state machine and has no window. `game` keeps one window for the menu and the plays.
 
 use crate::app::PlayEnd;
-use crate::args::Args;
+use crate::args::{Args, MAX_RATE, MIN_RATE};
 use crate::loader;
+use crate::notice::Notice;
 use osu_core::Mods;
 use osu_library::{DifficultyRef, Library};
 use osu_menu::{Action, Event, Menu, PlayOptions, PlayRequest};
@@ -45,7 +46,13 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     mods.overrides.cs = o.cs.or(mods.overrides.cs);
     mods.overrides.od = o.od.or(mods.overrides.od);
     mods.overrides.hp = o.hp.or(mods.overrides.hp);
-    Launch { difficulty: req.difficulty, mods, rate: o.speed }
+    // One source of truth for the speed: `mods.rate`. The menu's speed, when it is not 1, is the play's speed; at 1
+    // the command line's `--rate`, DT or HT stays. The score multiplier reads `mods.rate`, so what is played, scored
+    // and labelled is one number.
+    if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
+        mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
+    }
+    Launch { difficulty: req.difficulty, mods, rate: mods.rate }
 }
 
 /// The menu and the screen on show.
@@ -55,11 +62,21 @@ pub struct Shell<'a> {
     base_mods: Mods,
     /// Selection changes since the screen last took them (for the music preview).
     pub changes: Vec<osu_menu::Selection>,
+    /// A message for the player (a play that could not start), drawn over the menu for a few seconds.
+    pub notice: Option<Notice>,
 }
 
 impl<'a> Shell<'a> {
     pub fn new(lib: &'a Library, base_mods: Mods) -> Self {
-        Shell { menu: Menu::new(lib), screen: Screen::Menu, base_mods, changes: Vec::new() }
+        Shell { menu: Menu::new(lib), screen: Screen::Menu, base_mods, changes: Vec::new(), notice: None }
+    }
+
+    /// A play could not start or went wrong: the menu is on again and says why.
+    pub fn play_failed(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        eprintln!("osu-app: {message}");
+        self.screen = Screen::Menu;
+        self.notice = Some(Notice::new(message));
     }
 
     /// Feeds a menu event. Enter on a difficulty moves to the play screen; Esc with an empty search quits.

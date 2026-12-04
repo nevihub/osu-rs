@@ -35,6 +35,8 @@ pub struct LoadReport {
     pub ms: f64,
     /// Files the engine could not decode (they play as silence; each is named here and printed at start).
     pub undecodable: Vec<String>,
+    /// Files left out because the engine holds a fixed number of samples (`SampleBankFull`): they play as silence.
+    pub left_out: usize,
 }
 
 /// lazer lets each sample sound up to 6 times at once and silences the longest-playing one beyond that
@@ -54,12 +56,23 @@ impl SoundPlayer {
     pub fn load(audio: &AudioEngine, plan: Arc<SoundPlan>) -> Result<(Self, LoadReport), String> {
         let started = Instant::now();
         let mut ids = Vec::with_capacity(plan.files.len());
-        let mut report = LoadReport { files: plan.files.len(), bytes: 0, ms: 0.0, undecodable: Vec::new() };
+        let mut report = LoadReport { files: plan.files.len(), bytes: 0, ms: 0.0, undecodable: Vec::new(), left_out: 0 };
+        let mut full = false;
         for f in &plan.files {
             report.bytes += f.bytes.len();
+            if full {
+                // The bank is full: the rest play as silence instead of the play being refused.
+                report.left_out += 1;
+                ids.push(None);
+                continue;
+            }
             match audio.load_sample(f.bytes.clone()) {
                 Ok(id) => ids.push(Some(id)),
-                Err(osu_audio::AudioError::SampleBankFull) => return Err(format!("the audio engine cannot hold {} sound files", plan.files.len())),
+                Err(osu_audio::AudioError::SampleBankFull) => {
+                    full = true;
+                    report.left_out += 1;
+                    ids.push(None);
+                }
                 Err(e) => {
                     report.undecodable.push(format!("{} ({}): {e}", f.name, f.layer.name()));
                     ids.push(None);
@@ -132,5 +145,58 @@ impl SoundPlayer {
 
     pub fn plan(&self) -> &Arc<SoundPlan> {
         &self.plan
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::plan::{Layer, PlanFile, PlanStats};
+    use super::*;
+    use osu_audio::{AudioConfig, FakeDeviceConfig};
+
+    fn wav() -> Vec<u8> {
+        let frames = 64usize;
+        let data = frames * 8;
+        let mut o = Vec::new();
+        o.extend_from_slice(b"RIFF");
+        o.extend_from_slice(&(36 + data as u32).to_le_bytes());
+        o.extend_from_slice(b"WAVEfmt ");
+        o.extend_from_slice(&16u32.to_le_bytes());
+        o.extend_from_slice(&3u16.to_le_bytes());
+        o.extend_from_slice(&2u16.to_le_bytes());
+        o.extend_from_slice(&44_100u32.to_le_bytes());
+        o.extend_from_slice(&(44_100u32 * 8).to_le_bytes());
+        o.extend_from_slice(&8u16.to_le_bytes());
+        o.extend_from_slice(&32u16.to_le_bytes());
+        o.extend_from_slice(b"data");
+        o.extend_from_slice(&(data as u32).to_le_bytes());
+        for i in 0..frames {
+            let v = (i as f32 * 0.05).sin() * 0.2;
+            o.extend_from_slice(&v.to_le_bytes());
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o
+    }
+
+    /// More sound files than the engine can hold: the play goes on without the extra ones.
+    #[test]
+    fn a_full_sample_bank_leaves_the_extra_files_silent() {
+        let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let files: Vec<PlanFile> = (0..300).map(|i| PlanFile { layer: Layer::Beatmap, name: format!("s{i}.wav"), bytes: wav() }).collect();
+        let plan = Arc::new(SoundPlan {
+            cues: Vec::new(),
+            files,
+            objects: Vec::new(),
+            combo_break: None,
+            positional: 0.0,
+            always_play_first_combo_break: false,
+            spinner_frequency_modulate: false,
+            stats: PlanStats::default(),
+        });
+        let (player, rep) = SoundPlayer::load(&audio, plan).expect("loads what fits instead of failing");
+        assert_eq!(rep.files, 300);
+        assert!(rep.left_out > 0 && rep.left_out < 300, "left out {}", rep.left_out);
+        assert_eq!(player.ids.iter().filter(|i| i.is_some()).count() + rep.left_out, 300);
+        assert!(rep.undecodable.is_empty());
     }
 }

@@ -17,6 +17,7 @@ use crate::skin::{self, Assets, CirclePiece, Judgement, SpinnerPiece, SLIDER_BOR
 use crate::visible::VisibleIndex;
 use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider, Spinner};
 use osu_render::{rgb8, Color, Scene, SliderId};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// lazer: ArgonSkin.SetDefaultConfiguration combo colours (used when the map defines none).
 const DEFAULT_COMBO: [[u8; 3]; 6] = [[241, 116, 0], [0, 241, 53], [0, 82, 241], [241, 0, 0], [232, 235, 0], [92, 0, 241]];
@@ -58,8 +59,17 @@ struct Item {
     last_drawn: u64,
 }
 
+/// Ids for the renderer's slider meshes are handed out in ranges, one per `Playfield`, so a rebuilt map (an AR or CS
+/// nudge) never finds the meshes of the map it replaced under the same ids.
+static NEXT_SLIDER_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Playfield {
     pub map: PlayableBeatmap,
+    /// The first of this map's slider mesh ids (see [`NEXT_SLIDER_ID`]).
+    slider_id_base: u64,
+    /// lazer: `ModWithVisibilityAdjustment.FirstObject`: the first object that is no spinner. With Hidden it keeps its
+    /// approach circle (`IncreaseFirstObjectVisibility`, on by default in lazer).
+    first_adjustable: Option<usize>,
     index: VisibleIndex,
     items: Vec<Item>,
     scratch: Vec<u32>,
@@ -113,7 +123,16 @@ impl Playfield {
             })
             .collect();
         let index = VisibleIndex::new(&map.objects);
-        Self { map, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new() }
+        let slider_id_base = NEXT_SLIDER_ID.fetch_add(map.objects.len() as u64 + 1, Ordering::Relaxed);
+        let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
+        Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new() }
+    }
+
+    /// Whether the approach circle of object `i` is hidden by the Hidden mod. lazer: `OsuModHidden.applyHiddenState`
+    /// hides it for every circle and spinner except the first object (`IncreaseFirstObjectVisibility`), whose circle
+    /// piece fades but whose approach circle stays.
+    fn approach_hidden(&self, i: usize) -> bool {
+        self.map.mods.hidden && self.first_adjustable != Some(i)
     }
 
     pub fn index(&self) -> &VisibleIndex {
@@ -289,8 +308,8 @@ impl Playfield {
     /// Approach circles go on top of everything, as lazer proxies them.
     fn draw_approach(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
-        // lazer: OsuModHidden hides the approach circles.
-        if matches!(o.kind, HitObjectKind::Spinner(_)) || self.map.mods.hidden {
+        // lazer: OsuModHidden hides the approach circles (not the first object's).
+        if matches!(o.kind, HitObjectKind::Spinner(_)) || self.approach_hidden(i) {
             return;
         }
         let it = &self.items[i];
@@ -328,13 +347,13 @@ impl Playfield {
         if let Some(l) = ctx.legacy {
             let cached = it.last_drawn.wrapping_add(1) == self.frame;
             let points: &[[f32; 2]] = if cached { &[] } else { &it.points };
-            l.slider_body(scene, SliderId(i as u64 + 1), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32));
+            l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32));
             it.last_drawn = self.frame;
             return;
         }
         let (border, body) = skin::slider_colors(it.colour, anim::dim_at(t, o.start_time));
         let radius = skin::slider_radius(o.scale);
-        let id = SliderId(i as u64 + 1);
+        let id = SliderId(self.slider_id_base + i as u64);
         if it.last_drawn.wrapping_add(1) == self.frame {
             scene.slider_body_cached(id, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
         } else {
@@ -836,4 +855,47 @@ pub fn spinner_state(o: &HitObject, sp: &Spinner, t: f64) -> (f64, f64) {
     let revs = (t.clamp(o.start_time, o.end_time) - o.start_time) * rate;
     let progress = if sp.spins_required == 0 { 1.0 } else { (revs / sp.spins_required as f64).min(1.0) };
     (revs * std::f64::consts::TAU, progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::WatchMode;
+    use osu_core::{load_playable, Mods};
+
+    fn map(codes: &str) -> PlayableBeatmap {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/catmull.osu");
+        load_playable(&std::fs::read(p).expect("test map"), &Mods::from_codes(codes).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hidden_keeps_the_first_objects_approach_circle_only() {
+        let hidden = Playfield::new(map("HD"));
+        assert_eq!(hidden.first_adjustable, Some(0));
+        assert!(!hidden.approach_hidden(0), "lazer: IncreaseFirstObjectVisibility keeps the first object's approach circle");
+        assert!(hidden.approach_hidden(1) && hidden.approach_hidden(5));
+        let plain = Playfield::new(map("NM"));
+        assert!((0..6).all(|i| !plain.approach_hidden(i)));
+        // Drawn: just after the first object appears, Hidden draws its approach circle.
+        let m = map("HD");
+        let t = m.objects[0].start_time - 100.0;
+        let judge = WatchMode::new(&m);
+        let assets = Assets::default();
+        let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: None };
+        let (mut with, mut without) = (Scene::new(), Scene::new());
+        let mut a = Playfield::new(m.clone());
+        a.build_scene(&mut with, t, &ctx);
+        let mut b = Playfield::new(m);
+        b.first_adjustable = None;
+        b.build_scene(&mut without, t, &ctx);
+        assert!(with.len() > without.len(), "the approach circle of the first object is drawn: {} vs {} shapes", with.len(), without.len());
+    }
+
+    #[test]
+    fn each_playfield_has_its_own_slider_mesh_ids() {
+        let m = map("NM");
+        let (a, b) = (Playfield::new(m.clone()), Playfield::new(m.clone()));
+        let n = m.objects.len() as u64;
+        assert!(a.slider_id_base + n <= b.slider_id_base || b.slider_id_base + n <= a.slider_id_base, "the id ranges do not overlap");
+    }
 }

@@ -15,6 +15,8 @@ pub mod legacy;
 pub mod menu_images;
 pub mod menu_screen;
 pub mod loader;
+pub mod notice;
+pub mod offsets;
 pub mod offscreen;
 pub mod paths;
 pub mod play;

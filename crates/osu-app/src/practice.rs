@@ -5,7 +5,7 @@
 use crate::input::{Judging, SectionStats};
 use crate::play::PlayMode;
 use crate::sounds::SoundPlan;
-use osu_core::{load_playable, Mods, PlayableBeatmap};
+use osu_core::{load_playable, HitObjectKind, Mods, PlayableBeatmap};
 use std::sync::Arc;
 
 /// How much map time before point A the loop starts again.
@@ -81,11 +81,29 @@ impl SectionLoop {
     /// Called every frame with the map time. When the play has reached point B this ends the attempt (its numbers
     /// are taken from `judge`, the attempt counter goes up, the best attempt is kept) and returns the map time to
     /// jump back to. The caller does the jump: audio, judge, sounds, replay.
+    ///
+    /// This takes the attempt at once at point B. A play against the real judge uses [`SectionLoop::check_settled`],
+    /// which first waits for the notes just before B to be judged.
     pub fn check(&mut self, t: f64, judge: &dyn Judging, earliest: f64) -> Option<f64> {
         let (a, b) = self.range()?;
         if t < b {
             return None;
         }
+        Some(self.end_attempt(a, judge, earliest))
+    }
+
+    /// Like [`SectionLoop::check`], but the attempt ends only once every object that starts before point B has its
+    /// result (a miss is raised only after the object's miss window, so a note just before B can still be pending
+    /// when the clock passes B). A circle or slider head is settled by its own result, a spinner by its end.
+    pub fn check_settled(&mut self, t: f64, judge: &dyn Judging, earliest: f64, map: &PlayableBeatmap) -> Option<f64> {
+        let (a, b) = self.range()?;
+        if t < b || !settled(map, judge, t, b) {
+            return None;
+        }
+        Some(self.end_attempt(a, judge, earliest))
+    }
+
+    fn end_attempt(&mut self, a: f64, judge: &dyn Judging, earliest: f64) -> f64 {
         let stats = judge.section_stats();
         self.attempts += 1;
         if stats.judged > 0 {
@@ -94,8 +112,26 @@ impl SectionLoop {
                 self.best = Some(stats);
             }
         }
-        Some(Self::target(a, earliest))
+        Self::target(a, earliest)
     }
+}
+
+/// True when every object that starts before `b` has its result at map time `t`, or can no longer get one that
+/// matters: its miss window (a spinner: its end) has passed.
+pub fn settled(map: &PlayableBeatmap, judge: &dyn Judging, t: f64, b: f64) -> bool {
+    let objs = &map.objects;
+    let hi = objs.partition_point(|o| o.start_time < b);
+    // Newest first: a pending object is nearly always one of the last before B, so this stops early while it waits.
+    objs[..hi].iter().enumerate().rev().all(|(i, o)| {
+        if judge.result(i).is_some() {
+            return true;
+        }
+        let until = match o.kind {
+            HitObjectKind::Spinner(_) => o.end_time,
+            _ => o.start_time + o.hit_windows.map_or(400.0, |w| w.miss),
+        };
+        t >= until
+    })
 }
 
 /// Which difficulty value a key changes.

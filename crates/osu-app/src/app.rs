@@ -1,11 +1,12 @@
 //! The window: joins rules, sound and drawing.
 
-use crate::args::Args;
+use crate::args::{Args, MAX_RATE, MIN_RATE};
 use crate::cursor::Trail;
 use crate::frame::{compose, RESULT_DELAY_MS};
 use crate::hud::{HudInfo, PracticeView};
 use crate::input::{InputFrame, Judging};
 use crate::loader::Loaded;
+use crate::offsets::{self, LazerOffsets, OffsetStore, Offsets};
 use crate::play::PlayMode;
 use crate::probe;
 use crate::rawinput::{self, QpcBase, RawInput, RawKind};
@@ -16,7 +17,7 @@ use crate::ui_assets::UiAssets;
 use crate::offscreen::{load_replay, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
-use osu_audio::{AudioConfig, AudioEngine, Clock, SpeedMode};
+use osu_audio::{AudioConfig, AudioEngine, Clock, DecodedMusic, FakeDeviceConfig, SpeedMode};
 use osu_core::{Mods, PlayableBeatmap};
 use osu_render::{Renderer, Scene};
 use std::sync::Arc;
@@ -45,8 +46,6 @@ pub enum PlayEnd {
 }
 
 const RATE_STEP: f64 = 0.05;
-const MIN_RATE: f64 = 0.25;
-const MAX_RATE: f64 = 3.0;
 /// How much one press of an AR or CS key moves the value.
 const DIFFICULTY_STEP: f32 = 0.1;
 
@@ -74,6 +73,12 @@ struct Stats {
     raw_buttons: u64,
     raw_delay_sum_ms: f64,
     raw_delay_max_ms: f64,
+}
+
+/// A pitch mode change under way: the decode of the music runs on a thread, the engine is swapped when it is done.
+struct PitchJob {
+    keep: bool,
+    rx: std::sync::mpsc::Receiver<Result<DecodedMusic, String>>,
 }
 
 /// Which screen is up: the play itself, or one of the menus over it.
@@ -115,9 +120,20 @@ pub(crate) struct App {
     /// The debug read-out and key hints (F1).
     debug: bool,
     trail: Trail,
-    /// Notes are this many ms later than the music.
-    offset: f64,
+    /// The offsets between the audio and gameplay time (see [`crate::offsets`]).
+    offsets: Offsets,
     offset_changed: Option<Instant>,
+    /// MD5 of the map's `.osu` file: the key of the saved beatmap offset.
+    md5: String,
+    offset_store: OffsetStore,
+    /// Alt is down (Alt and Plus or Minus change the beatmap offset).
+    alt: bool,
+    /// Length of the music in ms (to decode it again for a pitch mode change).
+    music_ms: f64,
+    /// The music is being decoded on another thread for a pitch mode change.
+    pitch_job: Option<PitchJob>,
+    /// The skin failed to load at `attach`: it must not be remembered as chosen.
+    skin_failed: bool,
     result_shown: bool,
     title: String,
     assets: Assets,
@@ -193,7 +209,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // `PreservePitch` keeps the pitch when the speed changes (the osu-audio default, asked for by name here).
     let audio = AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() })
         .map_err(|e| format!("audio: {e}"))?;
-    audio.load_music(audio_bytes.as_ref().clone()).map_err(|e| format!("audio: {e}"))?;
+    let music_ms = audio.load_music(audio_bytes.as_ref().clone()).map_err(|e| format!("the map's audio cannot be played: {e}"))?.duration_ms;
     // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
     audio.set_volumes(settings.master, settings.music, 1.0);
     println!(
@@ -213,6 +229,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let mut play_mode = PlayMode::new(Arc::clone(&map));
     let mut sounds = None;
     let mut plan_used = None;
+    let mut startup_notice = None;
     if !args.no_hitsounds {
         let started = Instant::now();
         let plan = Arc::new(make_plan(&loaded.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
@@ -237,6 +254,11 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         for u in &rep.undecodable {
             eprintln!("hit sound file that does not decode (plays as silence): {u}");
         }
+        if rep.left_out > 0 {
+            let msg = format!("this map has {} hit sound files; the audio engine holds fewer, so {} of them play as silence", rep.files, rep.left_out);
+            eprintln!("osu-app: {msg}");
+            startup_notice = Some(msg);
+        }
         play_mode = play_mode.with_sounds(Arc::clone(&plan));
         plan_used = Some(plan);
         sounds = Some(player);
@@ -252,15 +274,30 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let judge: Box<dyn Judging> = Box::new(play_mode);
     let pf = Playfield::new(loaded.map);
     let (mods, mouse_buttons) = (args.mods, !args.no_mouse_buttons);
-    let rate = args.rate.unwrap_or(args.mods.rate).clamp(MIN_RATE, MAX_RATE);
+    // The rate played is the mods' rate: the one the score multiplier and the labels read too.
+    let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
     let lead_in = pf.lead_in_ms();
-    let offset = args.offset;
+    let (lazer_offsets, why_none) = LazerOffsets::load();
+    if let Some(why) = why_none {
+        println!("offsets: none from lazer ({why})");
+    }
+    let offset_store = OffsetStore::open(OffsetStore::default_path());
+    let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
+    let offsets = Offsets { fixed_ms: lazer_offsets.fixed_ms(), beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
+    println!(
+        "offsets: platform {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
+        lazer_offsets.platform_ms,
+        lazer_offsets.global_ms,
+        offsets.beatmap_ms,
+        offsets.extra_ms,
+        offsets.total(rate)
+    );
     audio.set_rate(rate);
     let mut judge = judge;
     judge.set_rate(rate);
     // With a loop and no start time, the play starts where the loop does.
     let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or(lead_in, |t| t.max(lead_in));
-    audio.seek(first + offset);
+    audio.seek(offsets.audio_time(first, rate));
     if first > lead_in {
         judge.seek(first);
     }
@@ -299,7 +336,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         settings,
         plan: plan_used,
         section,
-        notice: None,
+        notice: startup_notice.map(|t| (t, Instant::now())),
         pitch_kept: true,
         show_ur: true,
         fail_at: None,
@@ -309,8 +346,14 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         replay,
         debug: false,
         trail: Trail::new(),
-        offset,
+        offsets,
         offset_changed: None,
+        md5,
+        offset_store,
+        alt: false,
+        music_ms,
+        pitch_job: None,
+        skin_failed: false,
         result_shown: false,
         title: loaded.title,
         assets: Assets::default(),
@@ -367,9 +410,10 @@ fn print_audio_output(audio: &AudioEngine, what: &str) {
 }
 
 impl App {
-    /// Map time now: the music clock, moved by the offset (a positive offset puts the notes later).
+    /// Map time now: the music clock plus the offsets (a positive offset puts gameplay time later than the audio, so
+    /// the notes come earlier; see [`crate::offsets`]).
     fn map_time(&self) -> f64 {
-        self.clock.now_ms() - self.offset
+        self.offsets.map_time(self.clock.now_ms(), self.rate)
     }
 
     /// Starts and stops the sounds the judge asked for.
@@ -434,7 +478,7 @@ impl App {
         let mut events = std::mem::take(&mut self.events);
         events.clear();
         while let Some(e) = raw.pop() {
-            let time_ms = self.clock.now_ms_at(self.qpc.instant_of(e.qpc)) - self.offset;
+            let time_ms = self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(e.qpc)), self.rate);
             let kind = match e.kind {
                 RawKind::Button { button, down } => InputKind::Button { button, down },
                 // The menus use winit's pointer; only the play judges the cursor from here.
@@ -452,9 +496,11 @@ impl App {
 
     fn restart(&mut self) {
         self.drain_input();
-        self.audio.seek(self.lead_in + self.offset);
+        self.audio.seek(self.offsets.audio_time(self.lead_in, self.rate));
         self.judge.reset();
         self.feeder.reset();
+        // A button still down from before is held, not a new press.
+        self.feeder.hold_through(&self.input);
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(self.lead_in);
         }
@@ -476,9 +522,10 @@ impl App {
     fn seek_to(&mut self, t: f64) {
         let t = t.max(self.lead_in);
         self.drain_input();
-        self.audio.seek(t + self.offset);
+        self.audio.seek(self.offsets.audio_time(t, self.rate));
         self.judge.seek(t);
         self.feeder.reset();
+        self.feeder.hold_through(&self.input);
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(t);
         }
@@ -502,27 +549,79 @@ impl App {
         self.rate = (self.rate * 100.0).round() / 100.0;
         self.audio.set_rate(self.rate);
         self.judge.set_rate(self.rate);
+        self.stats.expect_jump = true;
         self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.pitch_kept { "kept" } else { "follows speed" }));
     }
 
     /// Switches the music between keeping its pitch and changing it with the speed. osu-audio takes the mode when
-    /// the engine is made, so the engine is made again and the music goes on from where it was.
+    /// the engine is made, so the engine is made again. The music is decoded on a thread (the play goes on meanwhile)
+    /// and the engines are swapped when it is ready (see [`App::poll_pitch`]).
     fn toggle_pitch(&mut self) {
-        let keep = !self.pitch_kept;
-        let mode = if keep { SpeedMode::PreservePitch } else { SpeedMode::Resample };
-        let cfg = AudioConfig { speed_mode: mode, exclusive: self.args.exclusive, ..AudioConfig::default() };
-        let audio = match AudioEngine::new(cfg) {
-            Ok(a) => a,
-            Err(e) => return self.notify(format!("cannot change the pitch mode: {e}")),
-        };
-        if let Err(e) = audio.load_music(self.audio_bytes.as_ref().clone()) {
-            return self.notify(format!("cannot change the pitch mode: {e}"));
+        if self.pitch_job.is_some() {
+            return self.notify("the pitch mode is still changing");
         }
+        let keep = !self.pitch_kept;
+        let bytes = Arc::clone(&self.audio_bytes);
+        let max_ms = self.music_ms + 2000.0;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // From 0 ms to the end: the same decode as `AudioEngine::load_music`.
+            let r = AudioEngine::decode_music_segment(bytes.as_ref().clone(), true, 0.0, max_ms, &|| false).map_err(|e| e.to_string());
+            let _ = tx.send(r);
+        });
+        self.pitch_job = Some(PitchJob { keep, rx });
+        self.notify("changing the pitch mode ...");
+    }
+
+    /// Takes the decoded music of a pitch mode change when it is ready and swaps the audio engine.
+    fn poll_pitch(&mut self) {
+        let Some(job) = self.pitch_job.as_ref() else { return };
+        let decoded = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the decode stopped".to_string()),
+        };
+        let Some(job) = self.pitch_job.take() else { return };
+        match decoded {
+            Ok(music) => self.swap_engine(job.keep, music),
+            Err(e) => self.notify(format!("cannot change the pitch mode: {e}")),
+        }
+    }
+
+    /// Opens an engine in the other pitch mode, puts the music in it and goes on from where the old one stood. The old
+    /// engine is closed first when the device is exclusive (it holds the device); the map time stays continuous.
+    fn swap_engine(&mut self, keep: bool, music: DecodedMusic) {
+        let cfg = |keep: bool| AudioConfig { speed_mode: if keep { SpeedMode::PreservePitch } else { SpeedMode::Resample }, exclusive: self.args.exclusive, ..AudioConfig::default() };
+        let (new_cfg, old_cfg) = (cfg(keep), cfg(self.pitch_kept));
         let was_paused = self.paused;
-        // The loops of the old engine stop with the judge's own stop events, then the sound files go to the new one.
+        // The loops of the old engine stop with the judge's own stop events.
         self.judge.set_paused(true);
         self.play_sounds();
+        self.audio.pause();
         let pos = self.clock.now_ms();
+        let opened = if self.args.exclusive {
+            let (stand_in, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+            drop(std::mem::replace(&mut self.audio, stand_in));
+            AudioEngine::new(new_cfg).or_else(|e| {
+                eprintln!("pitch mode change: {e}; opening the old mode again");
+                AudioEngine::new(old_cfg)
+            })
+        } else {
+            AudioEngine::new(new_cfg)
+        };
+        let audio = match opened {
+            Ok(a) => a,
+            Err(e) => {
+                self.judge.set_paused(was_paused);
+                if !was_paused && !self.args.exclusive {
+                    self.audio.play();
+                }
+                return self.notify(format!("cannot change the pitch mode: {e}"));
+            }
+        };
+        if let Err(e) = audio.install_music(music) {
+            eprintln!("pitch mode change: {e}");
+        }
         audio.set_volumes(self.settings.master, self.settings.music, 1.0);
         audio.set_rate(self.rate);
         audio.seek(pos);
@@ -550,8 +649,19 @@ impl App {
     }
 
     fn nudge_offset(&mut self, delta: f64) {
-        self.offset += delta;
+        self.offsets.extra_ms += delta;
         self.offset_changed = Some(Instant::now());
+    }
+
+    /// Alt and Plus or Minus: the beatmap's own offset moves by `delta` ms, shows for a moment and is saved by MD5 in
+    /// our own file (lazer's data is never written).
+    fn nudge_beatmap_offset(&mut self, delta: f64) {
+        let ms = ((self.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
+        self.offsets.beatmap_ms = ms;
+        match self.offset_store.set(&self.md5, ms) {
+            Ok(()) => self.notify(format!("beatmap offset {ms:+.1} ms (saved)")),
+            Err(e) => self.notify(format!("beatmap offset {ms:+.1} ms (not saved: {e})")),
+        }
     }
 
     fn toggle_pause(&mut self) {
@@ -565,6 +675,10 @@ impl App {
         }
         self.paused = !self.paused;
         self.judge.set_paused(self.paused);
+        if !self.paused {
+            // A button still down (the click that chose Continue) is held, not a press.
+            self.feeder.hold_through(&self.input);
+        }
         self.play_sounds();
     }
 
@@ -619,6 +733,7 @@ impl App {
         self.drain_input();
         self.judge = Box::new(play);
         self.feeder.reset();
+        self.feeder.hold_through(&self.input);
         self.judge.set_paused(self.paused);
         if self.args.auto {
             self.replay = Some(crate::autoplay::replay(&map));
@@ -650,6 +765,9 @@ impl App {
     }
 
     fn key(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
+        if matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
+            self.alt = pressed;
+        }
         // With the raw input thread, Z and X come from it (stamped when Windows reported them), not from here.
         if self.raw.is_none() {
             match code {
@@ -672,6 +790,8 @@ impl App {
             KeyCode::Escape => {
                 self.finish(PlayEnd::Esc);
             }
+            KeyCode::Equal | KeyCode::NumpadAdd if self.alt => self.nudge_beatmap_offset(offsets::STEP_MS),
+            KeyCode::Minus | KeyCode::NumpadSubtract if self.alt => self.nudge_beatmap_offset(-offsets::STEP_MS),
             KeyCode::Space if !repeat => self.toggle_pause(),
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
             KeyCode::ArrowRight if live => self.seek_by(SEEK_MS),
@@ -684,16 +804,20 @@ impl App {
             KeyCode::KeyI if !repeat => self.set_loop_point(false),
             KeyCode::KeyO if !repeat => self.set_loop_point(true),
             KeyCode::KeyP if !repeat => self.clear_loop(),
-            KeyCode::ArrowUp if live => self.nudge_difficulty(Knob::Ar, DIFFICULTY_STEP),
-            KeyCode::ArrowDown if live => self.nudge_difficulty(Knob::Ar, -DIFFICULTY_STEP),
-            KeyCode::PageUp if live => self.nudge_difficulty(Knob::Cs, DIFFICULTY_STEP),
-            KeyCode::PageDown if live => self.nudge_difficulty(Knob::Cs, -DIFFICULTY_STEP),
+            // Each step builds the whole map again, so a held key does not repeat.
+            KeyCode::ArrowUp if live && !repeat => self.nudge_difficulty(Knob::Ar, DIFFICULTY_STEP),
+            KeyCode::ArrowDown if live && !repeat => self.nudge_difficulty(Knob::Ar, -DIFFICULTY_STEP),
+            KeyCode::PageUp if live && !repeat => self.nudge_difficulty(Knob::Cs, DIFFICULTY_STEP),
+            KeyCode::PageDown if live && !repeat => self.nudge_difficulty(Knob::Cs, -DIFFICULTY_STEP),
             KeyCode::KeyT if !repeat => self.toggle_pitch(),
             KeyCode::KeyU if !repeat => self.show_ur = !self.show_ur,
             KeyCode::KeyM if !repeat => {
                 self.mouse_buttons = !self.mouse_buttons;
-                self.input.mouse_left = false;
-                self.input.mouse_right = false;
+                // The mouse buttons are where the hardware has them; ones already down are held, not pressed.
+                let hw = self.feeder.mouse_hardware();
+                self.input.mouse_left = self.mouse_buttons && hw[0];
+                self.input.mouse_right = self.mouse_buttons && hw[1];
+                self.feeder.hold_through(&self.input);
                 self.notify(format!("mouse buttons {}", if self.mouse_buttons { "hit" } else { "do not hit" }));
             }
             _ => {}
@@ -811,6 +935,22 @@ impl App {
                 "down" => KeyCode::ArrowDown,
                 "r" => KeyCode::KeyR,
                 "space" => KeyCode::Space,
+                "t" => KeyCode::KeyT,
+                "i" => KeyCode::KeyI,
+                "o" => KeyCode::KeyO,
+                "p" => KeyCode::KeyP,
+                "left" => KeyCode::ArrowLeft,
+                "right" => KeyCode::ArrowRight,
+                "pageup" => KeyCode::PageUp,
+                "pagedown" => KeyCode::PageDown,
+                // Alt and Plus or Minus: the beatmap offset.
+                "altplus" | "altminus" => {
+                    println!("play-keys: {name} at {elapsed:.1} s");
+                    self.alt = true;
+                    self.key(if name == "altplus" { KeyCode::Equal } else { KeyCode::Minus }, true, false);
+                    self.alt = false;
+                    continue;
+                }
                 other => {
                     eprintln!("--play-keys: unknown key {other:?}");
                     continue;
@@ -873,8 +1013,9 @@ impl App {
         s.last_clock = raw;
         s.expect_jump = false;
         s.frames += 1;
-        let mut t = raw - self.offset;
+        let mut t = self.offsets.map_time(raw, self.rate);
 
+        self.poll_pitch();
         if let Some(Ok(())) = self.audio.recover() {
             self.stats.audio_reopens += 1;
             print_audio_output(&self.audio, "audio output re-opened");
@@ -888,6 +1029,11 @@ impl App {
                 self.judge.frame(f.time, &self.input);
                 self.trail.push(f.time, self.input.cursor);
                 self.play_sounds();
+            }
+            // Past the last frame the replay's input stays as it was and the judge goes on to `t`, so the objects
+            // after it are judged (missed) and the result comes.
+            if !self.paused && self.replay.as_ref().is_some_and(|r| t > r.end_time()) {
+                self.judge.frame(t, &self.input);
             }
         } else {
             self.feeder.frame(self.judge.as_mut(), &self.input, t);
@@ -911,7 +1057,7 @@ impl App {
         // The section loop: at point B the play goes back to a little before point A.
         if self.fail_at.is_none()
             && !self.paused
-            && let Some(target) = self.section.check(t, self.judge.as_ref(), self.lead_in)
+            && let Some(target) = self.section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map)
         {
             self.stats.loop_jumps += 1;
             self.seek_to(target);
@@ -947,7 +1093,7 @@ impl App {
             fps: if ms > 0.0 { 1000.0 / ms } else { 0.0 },
             frame_ms: ms,
             window: [w as f32, h as f32],
-            offset_ms: self.offset,
+            offset_ms: self.offsets.user_ms(),
             offset_age_ms: self.offset_changed.map(|c| c.elapsed().as_secs_f64() * 1000.0),
             auto: self.args.auto,
             debug: self.debug,
@@ -973,7 +1119,8 @@ impl App {
                         mods.push(name);
                     }
                 }
-                let played = format!("Played at {:.2}x   {}", self.rate, self.mods.codes().join(" "));
+                let shown: Vec<&str> = self.mods.codes().into_iter().filter(|c| !matches!(*c, "DT" | "HT")).collect();
+                let played = format!("Played at {:.2}x   {}", self.rate, shown.join(" "));
                 let rv = crate::screens::ResultView {
                     title: &self.title,
                     creator: &self.creator,
@@ -1105,6 +1252,10 @@ impl App {
                 }
                 Err(e) => {
                     eprintln!("osu-app: {e}");
+                    // The owner takes the window and renderer back with `detach` and shows the menu again.
+                    self.skin_failed = true;
+                    self.renderer = Some(r);
+                    self.window = Some(window);
                     return Err(e);
                 }
             }
@@ -1134,7 +1285,9 @@ impl App {
     pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
         kit.assets = Some(std::mem::take(&mut self.assets));
         kit.ui = self.ui.take();
-        kit.skin = Some(self.legacy.take());
+        if !self.skin_failed {
+            kit.skin = Some(self.legacy.take());
+        }
         let (w, r) = (self.window.take()?, self.renderer.take()?);
         w.set_cursor_visible(true);
         Some((w, r))
@@ -1171,21 +1324,31 @@ impl App {
                 self.input.x = false;
                 self.input.mouse_left = false;
                 self.input.mouse_right = false;
+                self.alt = false;
                 if !self.paused {
                     self.toggle_pause();
                     self.notify("paused: the window lost the focus");
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.screen != Screen::Play => self.menu_click(),
-            WindowEvent::MouseInput { .. } if self.screen != Screen::Play => {}
-            WindowEvent::MouseInput { .. } if !self.mouse_buttons || self.raw.is_some() => {}
             WindowEvent::MouseInput { state, button, .. } => {
-                let button = match button {
+                let which = match button {
                     MouseButton::Left => Button::MouseLeft,
                     MouseButton::Right => Button::MouseRight,
                     _ => return,
                 };
-                self.winit_event(InputKind::Button { button, down: state == ElementState::Pressed });
+                let down = state == ElementState::Pressed;
+                // The button state follows the hardware on every screen (a release while a menu is up must not be
+                // lost). With the raw input thread that thread reports the buttons.
+                if self.raw.is_none() {
+                    self.winit_event(InputKind::Button { button: which, down });
+                }
+                if down && which == Button::MouseLeft && self.screen != Screen::Play {
+                    // The click that chooses something is down already: what the choice starts goes on with it held.
+                    if self.mouse_buttons && self.play && self.replay.is_none() {
+                        self.input.mouse_left = true;
+                    }
+                    self.menu_click();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {

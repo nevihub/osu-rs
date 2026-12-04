@@ -444,6 +444,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.scene.clear();
         self.shell.menu.build(&mut self.scene, w, h);
         self.images.pump(&mut self.shell.menu, self.lib, r);
+        if let Some(n) = self.shell.notice.as_ref() {
+            n.draw(&mut self.scene, w as f32, h as f32);
+        }
         if let Err(e) = r.render(&self.scene) {
             eprintln!("render error: {e}");
             self.exit = Some(MenuExit::Quit);

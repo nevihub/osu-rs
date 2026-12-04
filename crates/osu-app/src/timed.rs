@@ -48,6 +48,11 @@ pub const MOVE_MERGE_MS: f64 = 0.5;
 #[derive(Clone, Copy, Debug)]
 pub struct Feeder {
     fed_to: f64,
+    /// Buttons that were already down when the judge started again (restart, seek, resume): the judge is told
+    /// they are up until the player lets go, so a held button is held, not a new press. Z, X, left, right.
+    masked: [bool; 4],
+    /// Where the two mouse buttons really are, also while they are switched off for hitting.
+    mouse_hw: [bool; 2],
 }
 
 impl Default for Feeder {
@@ -58,7 +63,33 @@ impl Default for Feeder {
 
 impl Feeder {
     pub const fn new() -> Self {
-        Self { fed_to: f64::NEG_INFINITY }
+        Self { fed_to: f64::NEG_INFINITY, masked: [false; 4], mouse_hw: [false; 2] }
+    }
+
+    /// The judge starts again (restart, seek, resume, a rebuilt map) while `input` has buttons down: they count as
+    /// held from before, not as presses, until the player lets go of them.
+    pub fn hold_through(&mut self, input: &InputFrame) {
+        self.masked = [input.z, input.x, input.mouse_left, input.mouse_right];
+    }
+
+    /// Where the mouse buttons really are (left, right), whether or not they hit.
+    pub fn mouse_hardware(&self) -> [bool; 2] {
+        self.mouse_hw
+    }
+
+    /// `input` as the judge is to see it: the hardware state without the buttons held through a restart. A button
+    /// that is up again is no longer held through.
+    fn judged(&mut self, input: &InputFrame) -> InputFrame {
+        let down = [input.z, input.x, input.mouse_left, input.mouse_right];
+        for (m, d) in self.masked.iter_mut().zip(down) {
+            *m &= d;
+        }
+        let mut v = *input;
+        v.z &= !self.masked[0];
+        v.x &= !self.masked[1];
+        v.mouse_left &= !self.masked[2];
+        v.mouse_right &= !self.masked[3];
+        v
     }
 
     /// The judge was reset or moved to another time: earlier times are fine again.
@@ -79,6 +110,11 @@ impl Feeder {
         let before = *input;
         match ev.kind {
             InputKind::Button { button, down } => {
+                match button {
+                    Button::MouseLeft => self.mouse_hw[0] = down,
+                    Button::MouseRight => self.mouse_hw[1] = down,
+                    _ => {}
+                }
                 let slot = match button {
                     Button::Z => &mut input.z,
                     Button::X => &mut input.x,
@@ -99,7 +135,7 @@ impl Feeder {
                 input.mouse_seen = true;
             }
         }
-        let after = *input;
+        let (before, after) = (self.judged(&before), self.judged(input));
         if self.fed_to.is_finite() && t - self.fed_to > STEP_GAP_MS {
             // The long way up to `t` is walked with the input as it was before the event.
             judge.input(t, &before);
@@ -152,7 +188,8 @@ impl Feeder {
 
     /// A frame pass at map time `t` with the current input.
     pub fn frame(&mut self, judge: &mut dyn Judging, input: &InputFrame, t: f64) {
-        judge.frame(t, input);
+        let view = self.judged(input);
+        judge.frame(t, &view);
         self.fed_to = self.fed_to.max(t);
     }
 }
