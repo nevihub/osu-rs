@@ -96,6 +96,38 @@ Sets marked delete-pending in lazer are left out. `length_ms` and `bpm` are the 
 
 `settings` holds only a fixed list of keys from `game.ini` (cursor size and rotation, beatmap skins/colours/hitsounds, combo colour normalisation, dim, blur, hit lighting, HUD, key overlay, score display, hitsound positional level, UI scale). The file also holds a login token; nothing outside the list is read into the output.
 
+## offsets shape
+
+```jsonc
+{
+  "schema": 1, "lazer_version": "...",
+  "global_audio_offset_ms": 0,                 // game.ini AudioOffset (OsuSetting.AudioOffset; default 0, range -500..500)
+  "global_audio_offset_source": "game.ini AudioOffset",   // or "default (key not in game.ini)"
+  "adjust_beatmap_offset_automatically": false,// game.ini AutomaticallyAdjustBeatmapOffset
+  "audio_use_experimental_wasapi": true,       // framework.ini AudioUseExperimentalWasapi (lazer's own default is true, OsuGame.cs:1061)
+  "platform_offset_ms_windows": -10,           // FramedBeatmapClock.updatePlatformOffset: 15, plus -25 with experimental WASAPI
+  "beatmap_count": 0, "beatmaps_with_user_settings": 0,   // every ruleset, not only osu!standard
+  "online_offset_available": false,            // false: this client.realm has no BeatmapSetInfo.OnlineOffset yet (realm schema < 53)
+  "beatmap_user_offsets_ms": { "<difficulty md5>": 12.1 },   // BeatmapInfo.UserSettings.Offset, non-zero only; md5 = library-index "md5"
+  "set_online_offsets_ms": { "<difficulty md5>": 0 }         // BeatmapSetInfo.OnlineOffset of the difficulty's set, non-zero only
+}
+```
+
+`game.ini` and `framework.ini` are only read, and only the three keys above are looked at (`game.ini` also holds a login token). How lazer applies them: `osu.Game/Beatmaps/FramedBeatmapClock.cs` (chain built in the constructor, lines 85-96; values bound in `LoadComplete`, 113-131; platform offset 146-173; `TotalAppliedOffset` 185-199; `Seek` 234) and `osu.Game/Screens/Play/OffsetCorrectionClock.cs` (global, online and platform offsets are multiplied by the track rate). A positive value moves the gameplay clock forward: hit objects appear earlier relative to the audio.
+
+## decode-head shape
+
+`decode-head` creates the stream the way `TrackBass` does: `Bass.CreateStream` with `Decode | Prescan` (16-bit, no float flag), then `BassFx.TempoCreate(Decode | FxFreeSource)` with TrackBass's tempo attributes, then `BassFx.ReverseCreate(5, Default | FxFreeSource | Decode)` with direction forward (TrackBass sets it in `setDirection`; the reverse stream starts out reversed). `--chain full` (default) reads that last stream, the one TrackBass plays; `--chain raw` reads the plain decode stream. The two differ by 1 to 14 steps of 16 bits on a few samples (the tempo stream's float round trip) and never in timing (PROVEN, 22 files). The "no sound" device is used (`Bass.Init(0)`): nothing is played. `--seek-ms T` does what `TrackBass.seekInternal` does (`ChannelSeconds2Bytes`, `ChannelSetPosition`) before reading; BASS lands on `round(T * rate / 1000)` frames (PROVEN, 3 positions). Differences from TrackBass: the file is read from memory instead of through file callbacks, and BASS's mixer (resampling to the mixer's rate) is not in the chain.
+
+```jsonc
+{ "schema": 1, "file": "", "bass_version": "2.4.18.3", "flags": "", "chain": "full",
+  "sample_rate": 44100, "channels": 2, "bitrate_kbps": 0,
+  "length_bytes": 0, "length_frames": 0, "length_ms": 0.0,   // BASS's length of the whole file (with its own gapless trimming)
+  "seek_ms": 700, "seek_frame": 30870,                        // only with --seek-ms
+  "frames": 4000, "first_nonzero_frame": 392,                 // -1: none in the frames read
+  "samples": [ 0, 0, ... ] }                                  // 16-bit, interleaved, frames * channels values
+```
+
 ## Safety rule
 
 `client.realm` is the user's real game data. The tool copies that one file to a temp folder and opens the copy in Realm's dynamic, read-only mode (no schema declared, no migration). It never opens the original and never opens anything writable. If the read-only open fails, the command stops with an error.

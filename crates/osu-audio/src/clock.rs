@@ -32,6 +32,17 @@ impl TimeSource {
         (Self::Fake(Arc::clone(&nanos)), nanos)
     }
 
+    /// Signed nanoseconds from the source's origin to `at`. `None` on the fake source, which has no `Instant`s.
+    pub fn ns_at(&self, at: Instant) -> Option<i128> {
+        match self {
+            Self::Real { origin } => Some(match at.checked_duration_since(*origin) {
+                Some(d) => d.as_nanos() as i128,
+                None => -(origin.duration_since(at).as_nanos() as i128),
+            }),
+            Self::Fake(_) => None,
+        }
+    }
+
     #[inline]
     pub fn now_ns(&self) -> u64 {
         match self {
@@ -293,6 +304,25 @@ impl Clock {
     }
 }
 
+impl Clock {
+    /// Position in the music, in milliseconds, at the earlier instant `at` (an `Instant` taken on any thread).
+    ///
+    /// Evaluates the current playback line at `at` and nothing more: no monotonic floor, so for an instant
+    /// before a seek or a rate change it follows the new line backwards. Meant for stamping input that
+    /// arrived a little before it is looked at. With the fake test clock (no `Instant`s) it is [`Clock::now_ms`].
+    pub fn now_ms_at(&self, at: Instant) -> f64 {
+        let snap = self.shared.active_snapshot();
+        match self.shared.time.ns_at(at) {
+            Some(ns) if snap.playing => {
+                let dt_ns = ns - snap.anchor_time_ns as i128;
+                snap.anchor_map_ms + (dt_ns as f64 / 1_000_000.0) * snap.effective_rate
+            }
+            Some(_) => snap.anchor_map_ms,
+            None => self.now_ms(),
+        }
+    }
+}
+
 // Compile-time check that Clock is Send + Sync + Clone.
 const _: () = {
     fn assert_traits<T: Send + Sync + Clone>() {}
@@ -447,6 +477,24 @@ mod tests {
             min_seen >= 5_000.0,
             "negative dt observed during concurrent snapshot update: min_seen = {min_seen}"
         );
+    }
+
+    #[test]
+    fn now_ms_at_follows_the_playback_line_for_real_instants() {
+        let shared = Arc::new(ClockShared::new(TimeSource::real()));
+        let clock = Clock::new(Arc::clone(&shared));
+        let start = Instant::now();
+        let anchor = shared.time.now_ns();
+        shared.reset_floor_for_seek(1);
+        shared.ctrl_slot.write(ClockSnapshot { epoch: 1, seek_epoch: 1, anchor_map_ms: 1000.0, anchor_time_ns: anchor, effective_rate: 1.5, playing: true });
+        let at = start + Duration::from_millis(100);
+        let a = clock.now_ms_at(at);
+        let at_ns = shared.time.ns_at(at).unwrap();
+        let expect = 1000.0 + ((at_ns - anchor as i128) as f64 / 1e6) * 1.5;
+        assert!((a - expect).abs() < 1e-6, "{a} vs {expect}");
+        // 10 ms earlier reads 15 ms of music earlier (rate 1.5).
+        let earlier = clock.now_ms_at(at - Duration::from_millis(10));
+        assert!((a - earlier - 15.0).abs() < 1e-6, "{a} {earlier}");
     }
 
     #[test]

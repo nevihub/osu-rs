@@ -15,6 +15,8 @@ namespace LazerOracle
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
               library-index [--data <lazer data folder>] -o <out.json>
               skin-index    [--data <lazer data folder>] -o <out.json>
+              offsets       [--data <lazer data folder>] -o <out.json>
+              decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
             Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.
@@ -59,7 +61,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -129,6 +131,22 @@ namespace LazerOracle
 
                     SkinIndexCommand.Run(options.GetValueOrDefault("--data"), outPath());
                     return 0;
+
+                case "offsets":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("offsets takes no positional argument.");
+
+                    OffsetsCommand.Run(options.GetValueOrDefault("--data"), outPath());
+                    return 0;
+
+                case "decode-head":
+                {
+                    int frames = options.TryGetValue("--frames", out string? f) ? int.Parse(f, System.Globalization.CultureInfo.InvariantCulture) : 44100;
+                    double? seek = options.TryGetValue("--seek-ms", out string? sk) ? double.Parse(sk, System.Globalization.CultureInfo.InvariantCulture) : null;
+
+                    DecodeHeadCommand.Run(onePositional("audio file"), frames, options.GetValueOrDefault("--chain") ?? "full", seek, outPath());
+                    return 0;
+                }
 
                 default:
                     throw new ArgumentException($"Unknown command {command}.\n{usage}");

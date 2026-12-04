@@ -165,6 +165,24 @@ pub enum StreamError {
     Other(String),
 }
 
+/// A stretch of a track decoded by [`AudioEngine::decode_music_segment`], ready for [`AudioEngine::install_music`].
+pub struct DecodedMusic {
+    audio: crate::decode::DecodedAudio,
+    starts_at_ms: f64,
+}
+
+impl DecodedMusic {
+    /// Where in the track the first decoded frame is, in ms.
+    pub fn starts_at_ms(&self) -> f64 {
+        self.starts_at_ms
+    }
+
+    /// Length of the decoded stretch in ms.
+    pub fn duration_ms(&self) -> f64 {
+        self.audio.duration_ms
+    }
+}
+
 /// Metadata returned when loading music into memory.
 #[derive(Clone, Copy, Debug)]
 pub struct MusicInfo {
@@ -501,6 +519,30 @@ impl AudioEngine {
     /// as the active music buffer (paused at `0.0` ms).
     pub fn load_music(&self, bytes: Vec<u8>) -> Result<MusicInfo, AudioError> {
         let decoded = decode_audio_bytes(bytes, self.cfg.gapless)?;
+        self.install_decoded(decoded)
+    }
+
+    /// Decodes a stretch of a track without an engine, on any thread: from `start_ms` (the container is seeked
+    /// first, so the part before it is not decoded) for at most `max_ms`. `cancel` is asked between packets; when it
+    /// says true the decode stops with an error. Install the result with [`AudioEngine::install_music`].
+    pub fn decode_music_segment(
+        bytes: Vec<u8>,
+        gapless: bool,
+        start_ms: f64,
+        max_ms: f64,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<DecodedMusic, AudioError> {
+        let (audio, starts_at_ms) = crate::decode::decode_audio_range(bytes, gapless, Some(start_ms), Some(max_ms), cancel)?;
+        Ok(DecodedMusic { audio, starts_at_ms })
+    }
+
+    /// Installs a decoded segment as the active music buffer (paused at `0.0` ms, which is the segment's first
+    /// frame: [`DecodedMusic::starts_at_ms`] says where in the track that is).
+    pub fn install_music(&self, music: DecodedMusic) -> Result<MusicInfo, AudioError> {
+        self.install_decoded(music.audio)
+    }
+
+    fn install_decoded(&self, decoded: crate::decode::DecodedAudio) -> Result<MusicInfo, AudioError> {
         let info = MusicInfo {
             sample_rate: decoded.sample_rate,
             channels: decoded.source_channels,
@@ -1553,6 +1595,23 @@ mod tests {
 
     fn ramp_ms(v: f32) -> f64 {
         f64::from(v) * 4.0e6 / 44.1
+    }
+
+    #[test]
+    fn a_segment_is_decoded_from_its_own_start_and_plays_from_there() {
+        let bytes = ramp_wav(20);
+        let seg = AudioEngine::decode_music_segment(bytes.clone(), true, 10_000.0, 2_000.0, &|| false).expect("segment");
+        assert!((seg.duration_ms() - 2_000.0).abs() < 200.0, "about 2 s decoded, got {}", seg.duration_ms());
+        assert!((seg.starts_at_ms() - 10_000.0).abs() < 250.0, "starts near 10 s, got {}", seg.starts_at_ms());
+        // The audio really is from there: the ramp's value at the first frame says which millisecond it is.
+        let first = seg.audio.samples[0];
+        assert!((ramp_ms(first) - seg.starts_at_ms()).abs() < 1.0, "first frame is at {} ms, said {}", ramp_ms(first), seg.starts_at_ms());
+        // A stop request ends the decode.
+        assert!(AudioEngine::decode_music_segment(bytes.clone(), true, 0.0, 2_000.0, &|| true).is_err());
+        // The whole track still loads as before.
+        let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(0));
+        let info = engine.load_music(bytes).expect("loads");
+        assert!((info.duration_ms - 20_000.0).abs() < 1.0);
     }
 
     /// Frequency of a signal from its rising zero crossings (left channel of interleaved stereo).

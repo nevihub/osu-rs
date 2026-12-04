@@ -7,17 +7,33 @@
 //!   `track.delay = 528 + 1 + (trim >> 12)` (`symphonia-bundle-mp3-0.6.1/src/demuxer.rs:432-480, 851-859`).
 //! - When `gapless` is `true`, `MpaDecoder::decode_inner` trims leading delay
 //!   and trailing padding frames (`symphonia-bundle-mp3-0.6.1/src/decoder.rs:130-132`).
+//!
+//! Where BASS (what osu!lazer plays through) and symphonia differ, and what this module does about it
+//! (PROVEN on 22 library songs, see `tests` below and the oracle's `decode-head`): BASS always drops the 529
+//! frame decoder delay of an MP3, plus the encoder delay when a LAME/Lavf/Lavc
+//! tag gives one. symphonia drops 529 + encoder delay only when the tag carries a LAME extension; a file with no
+//! Xing/Info tag, or a tag without the extension, keeps the 529 frames. With `gapless` on, this module drops the
+//! missing frames itself so that frame 0 is the same sample in both. Positions in [`decode_audio_range`] follow
+//! the same coordinates (frame 0 = BASS position 0).
 
 use std::io::Cursor;
 
+use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
+use symphonia::core::units::Time;
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::AudioError;
+
+/// MP3 decoder delay in frames: the synthesis filterbank's 528 + 1 (LAME's `DECDELAY`). BASS always removes it.
+const MP3_DECODER_DELAY: u32 = 529;
+
+/// How far before a requested start a segment decode begins, to let the decoder settle (see `decode_audio_range`).
+const SEEK_PREROLL_MS: f64 = 250.0;
 
 /// Decoded interleaved stereo `f32` PCM audio held fully in memory.
 pub(crate) struct DecodedAudio {
@@ -37,6 +53,20 @@ pub(crate) struct DecodedAudio {
 
 /// Decodes MP3, OGG Vorbis, or WAV bytes fully into interleaved stereo `f32` PCM.
 pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<DecodedAudio, AudioError> {
+    decode_audio_range(bytes, gapless, None, None, &|| false).map(|(d, _)| d)
+}
+
+/// Decodes a stretch of the track: from `start_ms` (the container is seeked first, so the part before it is not
+/// decoded; with the coarse seek it can start a little earlier or later) for `max_ms` (`None`: to the end).
+/// Returns the audio and the millisecond the first returned frame is at. `cancel` is asked between packets and
+/// ends the decode with an error when it says true.
+pub(crate) fn decode_audio_range(
+    bytes: Vec<u8>,
+    gapless: bool,
+    start_ms: Option<f64>,
+    max_ms: Option<f64>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(DecodedAudio, f64), AudioError> {
     if bytes.is_empty() {
         return Err(AudioError::Decode("empty audio buffer".into()));
     }
@@ -67,6 +97,13 @@ pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decode
         (track.id, params, track.delay)
     };
 
+    // Frames symphonia leaves in front of what BASS plays (see the module comment). Only MP3, only with gapless on.
+    let extra_trim = if gapless && audio_params.codec == CODEC_ID_MP3 {
+        MP3_DECODER_DELAY.saturating_sub(encoder_delay_frames.unwrap_or(0)) as usize
+    } else {
+        0
+    };
+
     let decoder_opts = AudioDecoderOptions::default().gapless(gapless);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&audio_params, &decoder_opts)
@@ -82,7 +119,37 @@ pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decode
     let mut stereo_samples: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();
 
+    let mut started_at_ms = 0.0;
+    // Output frames to drop at the front, and the frame number (BASS position) of the first one that is kept.
+    // Worked out at the first packet that really decodes (see `start_known` below).
+    let mut skip_frames = extra_trim;
+    let wanted_start_ms = start_ms.filter(|s| *s > 0.0);
+    if let Some(start) = wanted_start_ms
+        && start > SEEK_PREROLL_MS
+        && let Some(time) = Time::try_from_secs_f64((start - SEEK_PREROLL_MS) / 1000.0)
+    {
+        // Seek to a little before `start`: a decoder that begins in the middle of an MP3 has no bit reservoir and no
+        // overlap from the frames before, so its first ~2 frames are wrong (measured: up to 800 frames after the
+        // wanted position were off by more than 16/32768 when the seek landed 1.6 frames early). The preroll is
+        // decoded and dropped. Accurate, not Coarse: the MP3 reader's coarse seek guesses a byte position from the
+        // average bit rate and labels it with a guessed time, which for VBR files was off by -26496 .. +20736
+        // frames on the Xing VBR songs tried; Accurate walks the frame headers, so the label is exact (a header
+        // scan of the part before `start`, 5 ms). A container that cannot seek leaves the position alone: the
+        // decode then starts at the beginning and the front is dropped.
+        if format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(track_id) }).is_ok() {
+            decoder.reset();
+        }
+    }
+    let mut max_frames: Option<usize> = None;
+    let mut start_known = false;
+
     loop {
+        if cancel() {
+            return Err(AudioError::Decode("cancelled".into()));
+        }
+        if max_frames.is_some_and(|m| stereo_samples.len() / 2 >= m) {
+            break;
+        }
         let packet = match format.next_packet() {
             Ok(Some(pkt)) => pkt,
             Ok(None) => break,
@@ -128,6 +195,25 @@ pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decode
         if sample_rate == 0 {
             sample_rate = spec.rate();
         }
+        if !start_known {
+            // Symphonia frame `ts` has 0 at its own first kept frame; BASS position is `ts - extra_trim`.
+            // The first packet that decodes can come after the one the seek landed on (an MP3 frame needs the bit
+            // reservoir of the ones before it), so its own `pts` is used, not the seek result.
+            start_known = true;
+            let rate = f64::from(sample_rate.max(1));
+            let first_ts = packet.pts.get() + if gapless { packet.trim_start.get() as i64 } else { 0 };
+            let first_bass = first_ts - extra_trim as i64;
+            // BASS lands on round(seconds * rate) (ChannelSeconds2Bytes then ChannelSetPosition; PROVEN: 3 positions).
+            let target = wanted_start_ms.map_or(0, |ms| (ms * rate / 1000.0).round() as i64);
+            if gapless || wanted_start_ms.is_some() {
+                skip_frames = (target.max(0) - first_bass).max(0) as usize;
+                started_at_ms = (first_bass + skip_frames as i64) as f64 * 1000.0 / rate;
+            } else {
+                // gapless off, from the start: everything the decoder makes, the way the file is.
+                skip_frames = 0;
+            }
+            max_frames = max_ms.map(|m| (m / 1000.0 * rate) as usize + skip_frames);
+        }
         let ch = decoded.num_planes();
         if source_channels == 0 {
             source_channels = ch as u16;
@@ -162,17 +248,27 @@ pub(crate) fn decode_audio_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decode
         return Err(AudioError::Decode("could not determine sample rate".into()));
     }
 
+    if let Some(start) = wanted_start_ms
+        && stereo_samples.len() / 2 <= skip_frames
+    {
+        return Err(AudioError::Decode(format!("start {start} ms is beyond the end of the track")));
+    }
+    stereo_samples.drain(..(skip_frames * 2).min(stereo_samples.len()));
+
     let frames = stereo_samples.len() / 2;
     let duration_ms = (frames as f64 / f64::from(sample_rate)) * 1000.0;
 
-    Ok(DecodedAudio {
-        samples: stereo_samples,
-        sample_rate,
-        source_channels: source_channels.max(1),
-        frames,
-        duration_ms,
-        encoder_delay_frames,
-    })
+    Ok((
+        DecodedAudio {
+            samples: stereo_samples,
+            sample_rate,
+            source_channels: source_channels.max(1),
+            frames,
+            duration_ms,
+            encoder_delay_frames,
+        },
+        started_at_ms,
+    ))
 }
 
 /// Resamples interleaved stereo `f32` PCM offline to `target_rate` using linear
@@ -253,4 +349,164 @@ pub(crate) fn decode_sample_bytes(bytes: Vec<u8>, gapless: bool) -> Result<Decod
         return Ok(silent_audio(44_100));
     }
     decode_audio_bytes(bytes, gapless)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Fixtures in `tests/data`: a 1 s tone with an onset at 20 ms, encoded by ffmpeg/LAME three ways, and what BASS
+    // (osu-framework's TrackBass chain) decodes from each, made by the oracle:
+    //   ffmpeg -f lavfi -i "aevalsrc=...:s=44100:d=1.0" -c:a libmp3lame -b:a 128k -write_xing 1 gap_info_cbr.mp3
+    //   ffmpeg ...                                       -c:a libmp3lame -q:a 4                  gap_xing_vbr.mp3
+    //   ffmpeg ...                                       -c:a libmp3lame -b:a 128k -write_xing 0 gap_no_tag.mp3
+    //   lazer-oracle decode-head <mp3> --frames 4000 -o <name>.bass_head.json
+    //   lazer-oracle decode-head <mp3> --frames 3000 --seek-ms 700 -o <name>.bass_seek700.json
+    // The `.bass_*.json` files are 16-bit samples from BASS 2.4.18.3 (the oracle's `decode-head`).
+
+    const NAMES: [&str; 3] = ["gap_info_cbr", "gap_xing_vbr", "gap_no_tag"];
+    /// What the 16-bit quantisation and the decoders' rounding allow (observed: at most 13 on real songs).
+    const TOLERANCE_LSB: f32 = 24.0;
+
+    fn data(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    /// `(length_frames, samples)` of an oracle `decode-head` file.
+    fn bass(name: &str) -> (usize, Vec<i16>) {
+        let text = String::from_utf8(data(name)).unwrap();
+        let number_after = |key: &str| -> usize {
+            let at = text.find(key).unwrap_or_else(|| panic!("{key} missing in {name}")) + key.len();
+            text[at..].split([',', '}']).next().unwrap().trim().parse().unwrap()
+        };
+        let from = text.find("\"samples\":[").expect("samples") + "\"samples\":[".len();
+        let to = from + text[from..].find(']').expect("end of samples");
+        let samples = text[from..to].split(',').map(|v| v.trim().parse::<i16>().unwrap()).collect();
+        (number_after("\"length_frames\":"), samples)
+    }
+
+    /// Largest difference, in 16-bit steps, between our float frames and BASS's samples over `bass.len()` values.
+    fn max_diff(ours: &[f32], bass: &[i16]) -> f32 {
+        assert!(ours.len() >= bass.len(), "we decoded {} values, BASS golden has {}", ours.len(), bass.len());
+        ours.iter().zip(bass).map(|(o, b)| (o * 32768.0).clamp(-32768.0, 32767.0).round() - f32::from(*b)).fold(0.0, |m, d: f32| m.max(d.abs()))
+    }
+
+    #[test]
+    fn gapless_head_and_length_match_bass() {
+        for name in NAMES {
+            let (bass_frames, golden) = bass(&format!("{name}.bass_head.json"));
+            let ours = decode_audio_bytes(data(&format!("{name}.mp3")), true).unwrap();
+            assert_eq!(ours.frames, bass_frames, "{name}: frame count");
+            let diff = max_diff(&ours.samples, &golden);
+            assert!(diff <= TOLERANCE_LSB, "{name}: first {} frames differ by up to {diff} steps from BASS", golden.len() / 2);
+        }
+    }
+
+    #[test]
+    fn gapless_off_keeps_the_frames_bass_drops() {
+        // The LAME tag says 576 encoder delay (+529 decoder delay = 1105); the untagged file keeps only the 529
+        // decoder delay frames that BASS drops all the same.
+        for (name, expected) in [("gap_info_cbr", 1105), ("gap_xing_vbr", 1105), ("gap_no_tag", 529)] {
+            let on = decode_audio_bytes(data(&format!("{name}.mp3")), true).unwrap();
+            let off = decode_audio_bytes(data(&format!("{name}.mp3")), false).unwrap();
+            // Same audio, `expected` frames later (the end padding differs too, so only the front is compared).
+            assert!(off.frames >= on.frames + expected, "{name}");
+            assert_eq!(&off.samples[expected * 2..expected * 2 + 8000], &on.samples[..8000], "{name}");
+        }
+    }
+
+    #[test]
+    fn segment_starts_on_the_sample_bass_seeks_to() {
+        // 700 ms is past SEEK_PREROLL_MS, so the container really is seeked (to 450 ms) and 250 ms are dropped.
+        for name in NAMES {
+            let (_, golden) = bass(&format!("{name}.bass_seek700.json"));
+            let (seg, at) = decode_audio_range(data(&format!("{name}.mp3")), true, Some(700.0), Some(100.0), &|| false).unwrap();
+            let bass_frame = (700.0_f64 * 44.1).round() as usize; // BASS: seek_frame 30870 for 700 ms
+            assert_eq!((at * 44.1).round() as usize, bass_frame, "{name}: starts_at_ms {at}");
+            let diff = max_diff(&seg.samples, &golden);
+            assert!(diff <= TOLERANCE_LSB, "{name}: first {} frames after the seek differ by up to {diff} steps from BASS", golden.len() / 2);
+
+            // And it is the same sample as a full decode has there.
+            let full = decode_audio_bytes(data(&format!("{name}.mp3")), true).unwrap();
+            let at_frame = bass_frame * 2;
+            assert_eq!(&seg.samples[..6000], &full.samples[at_frame..at_frame + 6000], "{name}: segment equals the full decode");
+        }
+    }
+
+    #[test]
+    fn segment_from_near_the_start_is_trimmed_the_same_way() {
+        // Below the preroll no seek happens: the front is trimmed to the wanted frame.
+        let full = decode_audio_bytes(data("gap_no_tag.mp3"), true).unwrap();
+        let (seg, at) = decode_audio_range(data("gap_no_tag.mp3"), true, Some(100.0), Some(50.0), &|| false).unwrap();
+        assert_eq!((at * 44.1).round() as usize, 4410);
+        assert_eq!(&seg.samples[..4000], &full.samples[4410 * 2..4410 * 2 + 4000]);
+    }
+
+    #[test]
+    fn start_beyond_the_end_is_an_error() {
+        let r = decode_audio_range(data("gap_info_cbr.mp3"), true, Some(5000.0), Some(100.0), &|| false);
+        assert!(matches!(r, Err(AudioError::Decode(m)) if m.contains("beyond the end")));
+    }
+
+    /// Measurement helper, not a check: `OSU_DECODE_LIST` is a text file of `name<TAB>path` lines, `OSU_DECODE_OUT`
+    /// a folder. For each file it writes the first `OSU_DECODE_FRAMES` frames (default 60000) of our output for
+    /// gapless on and off as raw little-endian `f32` (`<name>.<g|ng>.f32`) and `<name>.<g|ng>.meta`
+    /// (`rate total_frames encoder_delay`). Run: `cargo test -p osu-audio --release dump_heads -- --ignored`.
+    #[test]
+    #[ignore = "measurement helper, needs OSU_DECODE_LIST and OSU_DECODE_OUT"]
+    fn dump_heads() {
+        let list = std::env::var("OSU_DECODE_LIST").expect("OSU_DECODE_LIST");
+        let out = std::path::PathBuf::from(std::env::var("OSU_DECODE_OUT").expect("OSU_DECODE_OUT"));
+        let frames: usize = std::env::var("OSU_DECODE_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+        std::fs::create_dir_all(&out).unwrap();
+        for line in std::fs::read_to_string(list).unwrap().lines() {
+            let Some((name, path)) = line.split_once('\t') else { continue };
+            let bytes = std::fs::read(path).unwrap();
+            for (tag, gapless) in [("g", true), ("ng", false)] {
+                let d = decode_audio_bytes(bytes.clone(), gapless).unwrap();
+                let n = d.frames.min(frames) * 2;
+                let raw: Vec<u8> = d.samples[..n].iter().flat_map(|s| s.to_le_bytes()).collect();
+                std::fs::write(out.join(format!("{name}.{tag}.f32")), raw).unwrap();
+                std::fs::write(
+                    out.join(format!("{name}.{tag}.meta")),
+                    format!("{} {} {}", d.sample_rate, d.frames, d.encoder_delay_frames.map_or(-1, i64::from)),
+                )
+                .unwrap();
+                if !gapless {
+                    continue;
+                }
+                // Seeks (`OSU_DECODE_SEEKS`, ms, comma separated): the full decode from the seek frame, and a
+                // segment decode started at the seek time, each for 20000 frames. `.meta`: `started_at_ms frames`.
+                for t in std::env::var("OSU_DECODE_SEEKS").unwrap_or_default().split(',').filter(|t| !t.is_empty()) {
+                    let ms: f64 = t.parse().unwrap();
+                    let fr0 = (ms * f64::from(d.sample_rate) / 1000.0).floor() as usize;
+                    let lo = (fr0 * 2).min(d.samples.len());
+                    let hi = ((fr0 + 20_000) * 2).min(d.samples.len());
+                    let raw: Vec<u8> = d.samples[lo..hi].iter().flat_map(|s| s.to_le_bytes()).collect();
+                    std::fs::write(out.join(format!("{name}.seek{t}.full.f32")), raw).unwrap();
+                    let clock = std::time::Instant::now();
+                    let Ok((seg, at)) = decode_audio_range(bytes.clone(), true, Some(ms), Some(1000.0), &|| false) else {
+                        eprintln!("SEEK {name} T={t} beyond the end ({} frames)", d.frames);
+                        continue;
+                    };
+                    let took = clock.elapsed();
+                    let raw: Vec<u8> = seg.samples.iter().take(40_000).flat_map(|s| s.to_le_bytes()).collect();
+                    std::fs::write(out.join(format!("{name}.seek{t}.seg.f32")), raw).unwrap();
+                    std::fs::write(out.join(format!("{name}.seek{t}.seg.meta")), format!("{at} {}", seg.frames)).unwrap();
+                    // Where does the segment really start? Find its frames 4000..4200 in the full decode (exact match).
+                    let claimed = (at * f64::from(d.sample_rate) / 1000.0).round() as i64;
+                    let probe = &seg.samples[8000..8400];
+                    let mut found = None;
+                    for g in (claimed - 40_000).max(0)..claimed + 40_000 {
+                        let a = (g as usize + 4000) * 2;
+                        if a + 400 <= d.samples.len() && d.samples[a..a + 400] == *probe {
+                            found = Some(g);
+                            break;
+                        }
+                    }
+                    eprintln!("SEEK {name} T={t} claimed_start_frame={claimed} true_start_frame={found:?} delta={:?} took={took:?}", found.map(|f| f - claimed));
+                }
+            }
+        }
+    }
 }
