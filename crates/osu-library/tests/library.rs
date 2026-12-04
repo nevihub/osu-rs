@@ -351,3 +351,22 @@ fn imported_sets_carry_their_preview_point() {
         assert_eq!(lib.sets()[id.0].difficulties[0].preview_time_ms, want, "{name}");
     }
 }
+
+#[test]
+fn a_relative_files_root_is_relative_to_the_index_folder() {
+    // A portable pack: `pack/library/index.json` with `"files_root": "files"` reads from `pack/library/files`.
+    let tmp = tempfile::tempdir().unwrap();
+    let lib_dir = tmp.path().join("library");
+    let h = fake_hash(0x12);
+    put_store(&lib_dir.join("files"), &h, b"osu file format v14 packed");
+    let index = serde_json::json!({
+        "schema": 1, "files_root": "files",
+        "sets": [{"online_id": 1, "title": "T", "artist": "A", "creator": "C", "files": {"a.osu": h},
+            "difficulties": [{"difficulty_name":"N","md5":"m","osu_sha256":h,"audio_file":"x.mp3","background_file":"","length_ms":0,"bpm":0,"star_rating":null}]}]
+    });
+    let index_path = lib_dir.join("index.json");
+    std::fs::write(&index_path, index.to_string()).unwrap();
+    let lib = Library::open(Some(&index_path), &tmp.path().join("songs")).unwrap();
+    let hit = lib.search("T")[0];
+    assert_eq!(lib.read_osu(hit).unwrap(), b"osu file format v14 packed");
+}

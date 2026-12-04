@@ -121,7 +121,9 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
         })
         .collect();
     let collections = index.collections.into_iter().map(|c| Collection { name: c.name, md5s: c.md5s }).collect();
-    Ok(Loaded { root: index.files_root, sets, collections })
+    // A relative root (a portable pack) is relative to the index file's folder.
+    let root = if index.files_root.is_relative() { path.parent().unwrap_or(Path::new(".")).join(&index.files_root) } else { index.files_root };
+    Ok(Loaded { root, sets, collections })
 }
 
 /// Lazer stores a file with sha256 `h` at `<root>/<h[0]>/<h[0..2]>/<h>`.

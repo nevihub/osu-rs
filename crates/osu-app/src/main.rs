@@ -31,7 +31,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: args::Args) -> Result<(), String> {
+fn run(mut args: args::Args) -> Result<(), String> {
+    // `.osz` files dropped on the exe (or named alone): import them into the songs folder, then open the song menu.
+    let dropped = !args.words.is_empty()
+        && args.words.iter().all(|w| {
+            let p = std::path::Path::new(w);
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osz")) && p.is_file()
+        });
+    if dropped && args.osz.is_none() && args.osu.is_none() {
+        let mut lib = loader::open_library(&args)?;
+        for w in std::mem::take(&mut args.words) {
+            lib.import_osz(std::path::Path::new(&w)).map_err(|e| format!("cannot import {w}: {e}"))?;
+        }
+    }
     if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.
         osu_app::ui_assets::warm_up();

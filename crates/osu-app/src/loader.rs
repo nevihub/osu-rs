@@ -32,7 +32,11 @@ fn songs_dir() -> PathBuf {
 pub fn open_library(args: &Args) -> Result<Library, String> {
     let index = match &args.index {
         Some(p) => p.clone(),
-        None => crate::paths::library_index()?,
+        None => match crate::paths::library_index() {
+            Ok(p) => p,
+            // No lazer index (a PC without lazer): only the songs folder, filled by dropped `.osz` files.
+            Err(_) => return Library::open(None, &songs_dir()).map_err(|e| format!("cannot open the songs folder: {e}")),
+        },
     };
     Library::open(Some(&index), &songs_dir()).map_err(|e| format!("cannot open library ({}): {e}", index.display()))
 }

@@ -214,7 +214,12 @@ impl SkinIndex {
         }
         Ok(SkinIndex {
             lazer_version: raw.lazer_version,
-            files_root: raw.files_root,
+            // A relative root (a portable pack) is relative to the index file's folder.
+            files_root: if raw.files_root.is_relative() {
+                path.parent().unwrap_or(Path::new(".")).join(&raw.files_root)
+            } else {
+                raw.files_root
+            },
             selected_skin_id: raw.selected_skin_id,
             selected_skin_found: raw.selected_skin_found,
             settings: raw.settings,
