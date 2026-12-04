@@ -17,6 +17,7 @@ mod menu;
 mod look;
 mod model;
 mod options;
+mod scores;
 mod text;
 
 pub use colour::{star_colour, star_text_colour};
@@ -27,4 +28,5 @@ pub use look::set_override as set_skin_picture;
 pub use model::{GroupMode, SortMode};
 pub use options::{Override, PlayOptions};
 pub use ui::{Img, Ui, Weight};
+pub use scores::ScoreRow;
 pub use text::{Fonts, REPLACEMENT};

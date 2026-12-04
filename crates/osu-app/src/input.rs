@@ -269,6 +269,11 @@ pub trait Judging {
         None
     }
 
+    /// The numbers as they stand now, even before every object is judged (a failed play's score); `None` in watch mode.
+    fn snapshot(&self) -> Option<Summary> {
+        None
+    }
+
     /// With `true` the play fails for real when lazer's health reaches the fail condition (see
     /// [`Judging::is_failed`]); by default it only notes the moment ([`Judging::would_fail`]).
     fn set_enforce_fail(&mut self, _enforce: bool) {}

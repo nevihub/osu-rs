@@ -1,0 +1,485 @@
+//! Local scores, like stable's "Local Ranking": every finished play is saved, the song select lists the best ones.
+//!
+//! File: `%APPDATA%\osu-rs\scores\scores-v1.log` (never anything under `%APPDATA%\osu`, which is lazer's and read-only).
+//! It is append-only text, one play per line: `<crc32 of the JSON, 8 hex digits> <JSON>\n`. A play is one `write`
+//! of a whole line, so a crash leaves at most a torn last line, which fails its checksum and is skipped when the file
+//! is read; the next save starts on a fresh line even then. Each JSON has `"v": 1`; a line with another version, a bad
+//! checksum or bad JSON is skipped and counted, never fatal. Hit errors are one flat array `[time_ms, error_in_tenths_of_ms, ...]`.
+//!
+//! lazer saves a score on a pass and on a fail; stable's local ranking lists only passes. Both are stored here
+//! (`passed`), the song select shows the passes.
+// shortcut: no classic (stable-style) score: lazer derives it from the standardised score and the map's object counts
+// (`ScoreProcessor.ComputeScore` with the classic mode), which the judge does not expose. Add it when a screen needs it.
+
+use osu_menu::ScoreRow;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// The name shown on every row: a fixed word, nothing is read from the PC.
+pub const PLAYER: &str = "Player";
+const FORMAT: u64 = 1;
+
+/// One saved play.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreRecord {
+    /// MD5 of the `.osu` file (lowercase hex): the key of a difficulty.
+    pub md5: String,
+    /// The online set id, when the library knows it (display only).
+    pub set_id: Option<u64>,
+    /// "Artist - Title [Difficulty]".
+    pub title: String,
+    pub difficulty: String,
+    /// When the play ended, ms since 1970 UTC.
+    pub date_ms: i64,
+    /// lazer's standardised score (`ScoreProcessor.TotalScore`, mods multiplier applied).
+    pub score: u64,
+    /// 0..1.
+    pub accuracy: f64,
+    pub max_combo: u32,
+    pub great: u32,
+    pub ok: u32,
+    pub meh: u32,
+    pub miss: u32,
+    pub tick_hit: u32,
+    pub tick_miss: u32,
+    pub tail_hit: u32,
+    pub tail_miss: u32,
+    /// Mod codes (`HD`, `DT`...), the speed mods included.
+    pub mods: Vec<String>,
+    /// The play speed.
+    pub rate: f64,
+    /// Offsets in force (see `offsets.rs`): platform + global (x rate), the map's own, and the run's extra.
+    pub offset_fixed_ms: f64,
+    pub offset_beatmap_ms: f64,
+    pub offset_extra_ms: f64,
+    /// lazer's health did not reach the fail condition.
+    pub passed: bool,
+    /// `X`, `XH`, `S`, `SH`, `A`, `B`, `C`, `D`, or `F` for a fail.
+    pub rank: String,
+    pub unstable_rate: Option<f64>,
+    /// (object time ms, hit error ms) in the order judged. Saved to 0.1 ms.
+    pub hit_errors: Vec<(i64, f64)>,
+}
+
+/// The grade of a play.
+///
+/// lazer: ScoreProcessor.RankFromScore (cutoffs 1 / .95 / .9 / .8 / .7), OsuScoreProcessor.RankFromScore (a miss caps S at A)
+/// and ModHidden.AdjustRank (silver X and S); a failed play is `ScoreProcessor.FailScore`'s F.
+pub fn grade(accuracy: f64, misses: u32, hidden: bool, failed: bool) -> &'static str {
+    if failed {
+        return "F";
+    }
+    crate::screens::rank_of(accuracy, misses, hidden)
+}
+
+/// CRC-32 (the zip one) of `data`.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+impl ScoreRecord {
+    /// The line that goes in the file (no trailing newline).
+    pub fn to_line(&self) -> String {
+        let mut hits = Vec::with_capacity(self.hit_errors.len() * 2);
+        for (t, e) in &self.hit_errors {
+            hits.push(*t);
+            hits.push((e * 10.0).round() as i64);
+        }
+        let doc = json!({
+            "v": FORMAT,
+            "md5": self.md5,
+            "set_id": self.set_id,
+            "title": self.title,
+            "difficulty": self.difficulty,
+            "date_ms": self.date_ms,
+            "score": self.score,
+            "accuracy": self.accuracy,
+            "max_combo": self.max_combo,
+            "great": self.great, "ok": self.ok, "meh": self.meh, "miss": self.miss,
+            "tick_hit": self.tick_hit, "tick_miss": self.tick_miss,
+            "tail_hit": self.tail_hit, "tail_miss": self.tail_miss,
+            "mods": self.mods,
+            "rate": self.rate,
+            "offset_fixed_ms": self.offset_fixed_ms,
+            "offset_beatmap_ms": self.offset_beatmap_ms,
+            "offset_extra_ms": self.offset_extra_ms,
+            "passed": self.passed,
+            "rank": self.rank,
+            "unstable_rate": self.unstable_rate,
+            "hits": hits,
+        });
+        let text = doc.to_string();
+        format!("{:08x} {text}", crc32(text.as_bytes()))
+    }
+
+    /// The play a line holds; `None` for a line that is torn, has a wrong checksum or version, or lacks a field.
+    pub fn from_line(line: &str) -> Option<ScoreRecord> {
+        let line = line.trim_end_matches(['\r', '\n']);
+        let (sum, text) = line.split_once(' ')?;
+        if sum.len() != 8 || u32::from_str_radix(sum, 16).ok()? != crc32(text.as_bytes()) {
+            return None;
+        }
+        let d: Value = serde_json::from_str(text).ok()?;
+        if d.get("v")?.as_u64()? != FORMAT {
+            return None;
+        }
+        let s = |k: &str| d.get(k)?.as_str().map(str::to_string);
+        let f = |k: &str| d.get(k)?.as_f64().filter(|v| v.is_finite());
+        let n = |k: &str| d.get(k)?.as_u64().and_then(|v| u32::try_from(v).ok());
+        let flat = d.get("hits")?.as_array()?;
+        if flat.len() % 2 != 0 {
+            return None;
+        }
+        let mut hit_errors = Vec::with_capacity(flat.len() / 2);
+        for p in flat.chunks_exact(2) {
+            hit_errors.push((p[0].as_i64()?, p[1].as_i64()? as f64 / 10.0));
+        }
+        Some(ScoreRecord {
+            md5: s("md5")?.to_ascii_lowercase(),
+            set_id: d.get("set_id").and_then(Value::as_u64),
+            title: s("title")?,
+            difficulty: s("difficulty")?,
+            date_ms: d.get("date_ms")?.as_i64()?,
+            score: d.get("score")?.as_u64()?,
+            accuracy: f("accuracy")?,
+            max_combo: n("max_combo")?,
+            great: n("great")?,
+            ok: n("ok")?,
+            meh: n("meh")?,
+            miss: n("miss")?,
+            tick_hit: n("tick_hit")?,
+            tick_miss: n("tick_miss")?,
+            tail_hit: n("tail_hit")?,
+            tail_miss: n("tail_miss")?,
+            mods: d.get("mods")?.as_array()?.iter().map(|m| m.as_str().map(str::to_string)).collect::<Option<_>>()?,
+            rate: f("rate")?,
+            offset_fixed_ms: f("offset_fixed_ms")?,
+            offset_beatmap_ms: f("offset_beatmap_ms")?,
+            offset_extra_ms: f("offset_extra_ms")?,
+            passed: d.get("passed")?.as_bool()?,
+            rank: s("rank")?,
+            unstable_rate: d.get("unstable_rate").and_then(Value::as_f64),
+            hit_errors,
+        })
+    }
+
+    /// Mod codes joined without spaces, the speed rate included when it is not a plain DT or HT.
+    fn mods_label(&self) -> String {
+        self.mods.concat()
+    }
+
+    /// The row the song select shows for this play.
+    pub fn row(&self) -> ScoreRow {
+        ScoreRow {
+            rank: self.rank.clone(),
+            name: PLAYER.to_string(),
+            score: self.score,
+            combo: self.max_combo,
+            accuracy: self.accuracy,
+            mods: self.mods_label(),
+            date_ms: self.date_ms,
+        }
+    }
+}
+
+/// Best first: higher score, then the earlier play (stable lists by score; the older of two equal scores stays on top).
+fn better(a: &ScoreRecord, b: &ScoreRecord) -> std::cmp::Ordering {
+    b.score.cmp(&a.score).then(a.date_ms.cmp(&b.date_ms))
+}
+
+/// All saved plays, read from the file once and kept in memory.
+#[derive(Debug, Default)]
+pub struct ScoreStore {
+    path: Option<PathBuf>,
+    records: Vec<ScoreRecord>,
+    /// Lines of the file that could not be read (a torn write, another version).
+    pub skipped: usize,
+}
+
+impl ScoreStore {
+    /// `%APPDATA%\osu-rs\scores\scores-v1.log`.
+    pub fn default_path() -> Option<PathBuf> {
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("scores").join("scores-v1.log"))
+    }
+
+    /// Reads the file at `path` (none yet: an empty store that will create it). Lines that cannot be read are skipped.
+    pub fn open(path: Option<PathBuf>) -> Self {
+        let mut records = Vec::new();
+        let mut skipped = 0;
+        if let Some(p) = &path
+            && let Ok(bytes) = std::fs::read(p)
+        {
+            // Bytes, not a string: a torn write may cut a character in half.
+            for raw in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                match std::str::from_utf8(raw).ok().and_then(ScoreRecord::from_line) {
+                    Some(r) => records.push(r),
+                    None => skipped += 1,
+                }
+            }
+        }
+        if skipped > 0 {
+            eprintln!("scores: {skipped} unreadable line(s) in the score file were skipped");
+        }
+        Self { path, records, skipped }
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// Saves one play: appended to the file as a single write, then kept in memory.
+    pub fn add(&mut self, rec: ScoreRecord) -> Result<(), String> {
+        if let Some(path) = &self.path {
+            append_line(path, &rec.to_line())?;
+        }
+        self.records.push(rec);
+        Ok(())
+    }
+
+    /// The plays of one difficulty, best first. `passed_only` leaves out fails (what stable lists).
+    pub fn for_map(&self, md5: &str, passed_only: bool) -> Vec<&ScoreRecord> {
+        let md5 = md5.to_ascii_lowercase();
+        let mut v: Vec<&ScoreRecord> = self.records.iter().filter(|r| r.md5 == md5 && (!passed_only || r.passed)).collect();
+        v.sort_by(|a, b| better(a, b));
+        v
+    }
+
+    /// The best passed play of a difficulty.
+    pub fn best(&self, md5: &str) -> Option<&ScoreRecord> {
+        self.for_map(md5, true).into_iter().next()
+    }
+}
+
+/// Appends `line` and a newline in one write. A file that does not end in a newline (a torn last line) gets one first,
+/// so the new play never glues onto the torn one.
+fn append_line(path: &Path, line: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let torn = std::fs::read(path).map(|b| !b.is_empty() && b.last() != Some(&b'\n')).unwrap_or(false);
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut data = String::with_capacity(line.len() + 2);
+    if torn {
+        data.push('\n');
+    }
+    data.push_str(line);
+    data.push('\n');
+    f.write_all(data.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    f.sync_all().map_err(|e| format!("cannot flush {}: {e}", path.display()))
+}
+
+// ---- the store of this process ----
+
+static STORE: OnceLock<Mutex<ScoreStore>> = OnceLock::new();
+static VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn store() -> &'static Mutex<ScoreStore> {
+    STORE.get_or_init(|| Mutex::new(ScoreStore::open(ScoreStore::default_path())))
+}
+
+/// Changes whenever a play is saved: a screen showing scores reloads them when it differs from what it has.
+pub fn version() -> u64 {
+    VERSION.load(Ordering::Acquire)
+}
+
+/// Saves a play. An error is returned for the caller to tell the player; the play stays in memory either way.
+pub fn record(rec: ScoreRecord) -> Result<(), String> {
+    let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
+    let r = g.add(rec);
+    VERSION.fetch_add(1, Ordering::Release);
+    r
+}
+
+/// The best passed score of a difficulty so far.
+pub fn best_score(md5: &str) -> Option<u64> {
+    store().lock().ok()?.best(md5).map(|r| r.score)
+}
+
+/// The rows the song select lists for a difficulty (passes only), best first.
+pub fn rows_for(md5: &str) -> Vec<ScoreRow> {
+    store().lock().map(|g| g.for_map(md5, true).into_iter().map(ScoreRecord::row).collect()).unwrap_or_default()
+}
+
+/// Now, ms since 1970 UTC.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn sample(md5: &str, score: u64, date_ms: i64, passed: bool) -> ScoreRecord {
+        ScoreRecord {
+            md5: md5.into(),
+            set_id: Some(123),
+            title: "Artist - Title [Insane]".into(),
+            difficulty: "Insane".into(),
+            date_ms,
+            score,
+            accuracy: 0.9731,
+            max_combo: 345,
+            great: 300,
+            ok: 12,
+            meh: 3,
+            miss: 1,
+            tick_hit: 40,
+            tick_miss: 2,
+            tail_hit: 20,
+            tail_miss: 1,
+            mods: vec!["HD".into(), "DT".into()],
+            rate: 1.5,
+            offset_fixed_ms: -10.0,
+            offset_beatmap_ms: 12.1,
+            offset_extra_ms: 0.0,
+            passed,
+            rank: grade(0.9731, 1, true, !passed).into(),
+            unstable_rate: Some(95.25),
+            hit_errors: vec![(1000, -3.5), (1200, 4.0), (1500, 0.0)],
+        }
+    }
+
+    fn temp_path(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("scores").join(name);
+        (dir, p)
+    }
+
+    #[test]
+    fn a_play_survives_save_and_load() {
+        let (_d, p) = temp_path("scores-v1.log");
+        let mut s = ScoreStore::open(Some(p.clone()));
+        assert!(s.is_empty());
+        let a = sample("aaaa", 900_000, 1_000, true);
+        let mut b = sample("bbbb", 500_000, 2_000, false);
+        b.set_id = None;
+        b.unstable_rate = None;
+        b.title = "Zażółć \"quotes\" and \\ and [brackets] \u{1F3B5}".into();
+        s.add(a.clone()).unwrap();
+        s.add(b.clone()).unwrap();
+        let again = ScoreStore::open(Some(p));
+        assert_eq!(again.skipped, 0);
+        assert_eq!(again.records, vec![a, b]);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_skipped_and_the_next_save_starts_clean() {
+        let (_d, p) = temp_path("scores-v1.log");
+        let mut s = ScoreStore::open(Some(p.clone()));
+        s.add(sample("aaaa", 100, 1, true)).unwrap();
+        s.add(sample("aaaa", 200, 2, true)).unwrap();
+        // Cut the file in the middle of the second line.
+        let bytes = std::fs::read(&p).unwrap();
+        let first_end = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+        std::fs::write(&p, &bytes[..first_end + 40]).unwrap();
+        let mut s = ScoreStore::open(Some(p.clone()));
+        assert_eq!((s.len(), s.skipped), (1, 1));
+        s.add(sample("aaaa", 300, 3, true)).unwrap();
+        let s = ScoreStore::open(Some(p));
+        let scores: Vec<u64> = s.records.iter().map(|r| r.score).collect();
+        assert_eq!(scores, vec![100, 300]);
+        assert_eq!(s.skipped, 1, "the torn line is still there, the new play is not glued to it");
+    }
+
+    #[test]
+    fn damage_in_the_middle_loses_only_that_play() {
+        let (_d, p) = temp_path("scores-v1.log");
+        let mut s = ScoreStore::open(Some(p.clone()));
+        for (i, sc) in [10u64, 20, 30].iter().enumerate() {
+            s.add(sample("aaaa", *sc, i as i64, true)).unwrap();
+        }
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        // Flip a digit of the second play's score: the checksum no longer fits.
+        let at = text.match_indices("\"score\":20").next().unwrap().0 + "\"score\":2".len();
+        text.replace_range(at..at + 1, "7");
+        std::fs::write(&p, text).unwrap();
+        let s = ScoreStore::open(Some(p));
+        assert_eq!(s.records.iter().map(|r| r.score).collect::<Vec<_>>(), vec![10, 30]);
+        assert_eq!(s.skipped, 1);
+    }
+
+    #[test]
+    fn garbage_and_other_versions_are_not_fatal() {
+        let (_d, p) = temp_path("scores-v1.log");
+        let good = sample("aaaa", 5, 1, true).to_line();
+        let future = {
+            let text = r#"{"v":2,"md5":"aaaa"}"#;
+            format!("{:08x} {text}", crc32(text.as_bytes()))
+        };
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("not a score\n\n{future}\n\u{0}\u{0}\n{good}\n12345678 {{}}\n")).unwrap();
+        let s = ScoreStore::open(Some(p));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s.skipped, 4);
+    }
+
+    #[test]
+    fn best_first_by_score_then_the_older() {
+        let mut s = ScoreStore::default();
+        s.add(sample("aaaa", 500, 30, true)).unwrap();
+        s.add(sample("aaaa", 900, 20, true)).unwrap();
+        s.add(sample("aaaa", 500, 10, true)).unwrap();
+        s.add(sample("aaaa", 999, 40, false)).unwrap();
+        s.add(sample("bbbb", 1000, 50, true)).unwrap();
+        let all: Vec<(u64, i64)> = s.for_map("AAAA", false).iter().map(|r| (r.score, r.date_ms)).collect();
+        assert_eq!(all, vec![(999, 40), (900, 20), (500, 10), (500, 30)]);
+        let passed: Vec<u64> = s.for_map("aaaa", true).iter().map(|r| r.score).collect();
+        assert_eq!(passed, vec![900, 500, 500]);
+        assert_eq!(s.best("aaaa").map(|r| r.score), Some(900), "a fail is never the best");
+        assert!(s.best("cccc").is_none());
+    }
+
+    #[test]
+    fn the_row_shows_what_stable_shows() {
+        let r = sample("aaaa", 1_234_567, 7, true).row();
+        assert_eq!((r.name.as_str(), r.score, r.combo, r.mods.as_str(), r.rank.as_str()), ("Player", 1_234_567, 345, "HDDT", "A"));
+    }
+
+    // lazer: ScoreProcessor.RankFromScore, OsuScoreProcessor.RankFromScore, ModHidden.AdjustRank, ScoreProcessor.FailScore.
+    #[test]
+    fn grades_follow_lazers_cutoffs() {
+        let g = |acc, miss, hd| grade(acc, miss, hd, false);
+        // Cutoffs are inclusive from above: 1 is X (an exact comparison), .95 .9 .8 .7 the others.
+        assert_eq!(g(1.0, 0, false), "X");
+        assert_eq!(g(0.999_999, 0, false), "S");
+        assert_eq!(g(0.95, 0, false), "S");
+        assert_eq!(g(0.949_999, 0, false), "A");
+        assert_eq!(g(0.9, 0, false), "A");
+        assert_eq!(g(0.899_999, 0, false), "B");
+        assert_eq!(g(0.8, 0, false), "B");
+        assert_eq!(g(0.799_999, 0, false), "C");
+        assert_eq!(g(0.7, 0, false), "C");
+        assert_eq!(g(0.699_999, 0, false), "D");
+        assert_eq!(g(0.0, 5, false), "D");
+        // A miss caps S at A (OsuScoreProcessor); below S a miss changes nothing.
+        assert_eq!(g(0.99, 1, false), "A");
+        assert_eq!(g(0.92, 1, false), "A");
+        assert_eq!(g(0.85, 4, false), "B");
+        // Hidden turns X and S silver and nothing else.
+        assert_eq!(g(1.0, 0, true), "XH");
+        assert_eq!(g(0.97, 0, true), "SH");
+        assert_eq!(g(0.97, 1, true), "A");
+        assert_eq!(g(0.85, 0, true), "B");
+        // A failed play is F whatever its accuracy.
+        assert_eq!(grade(0.99, 0, false, true), "F");
+    }
+
+    #[test]
+    fn crc32_matches_the_standard_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+}

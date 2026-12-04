@@ -366,6 +366,9 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     next_frame: Instant,
     /// Frames drawn, the time frame() took in total and at worst (ms), and the worst gap between two frames.
     frame_stats: (u32, f64, f64, f64),
+    /// The difficulty and score-file version the local ranking panel was last filled for.
+    scores_seen: (Option<DifficultyRef>, u64),
+    lib: Arc<Library>,
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
@@ -390,6 +393,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             fps_cap: args.fps_cap.filter(|c| *c > 0.0),
             next_frame: now,
             frame_stats: (0, 0.0, 0.0, 0.0),
+            scores_seen: (None, 0),
+            lib: Arc::clone(lib),
         }
     }
 
@@ -486,6 +491,19 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    /// Fills the local ranking panel when the selection or the saved scores changed.
+    fn sync_scores(&mut self) {
+        let Some(d) = self.shell.menu.selection() else { return };
+        let ver = crate::scores::version();
+        if self.scores_seen == (Some(d), ver) {
+            return;
+        }
+        self.scores_seen = (Some(d), ver);
+        let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
+        let rows = md5.map(|m| crate::scores::rows_for(&m)).unwrap_or_default();
+        self.shell.menu.set_scores(d, rows);
+    }
+
     fn frame_inner(&mut self) {
         let script_done = self.script_at >= self.script.len();
         if let Some(limit) = self.args.exit_after
@@ -518,6 +536,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let next = self.shell.update(dt);
         self.after(next);
         self.preview.tick();
+        self.sync_scores();
         let Some(r) = self.renderer.as_mut() else { return };
         // Minimised or hidden: nothing can be drawn.
         let Some(image) = image.filter(osu_render::Frame::is_drawable) else { return };

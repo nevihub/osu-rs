@@ -464,6 +464,11 @@ impl Judging for PlayMode {
         if !self.judge.all_judged() || self.last_time < self.end_time {
             return None;
         }
+        self.snapshot()
+    }
+
+    /// The numbers as they stand now, finished or not (a failed play saves its score this way).
+    fn snapshot(&self) -> Option<Summary> {
         let s = self.judge.score();
         let n = f64::from(self.err_count);
         let (early_ms, late_ms) = crate::input::early_late(&self.err_series);

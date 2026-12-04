@@ -158,6 +158,7 @@ fn main() {
             mods: vec!["hidden"],
             attempts: Some((3, Some(0.97))),
             background: bg,
+            new_best: false,
         };
         scene.clear();
         osu_app::screens::draw_results(&mut scene, &ui, &v, &rv, false);

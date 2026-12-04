@@ -217,6 +217,8 @@ impl Menu<'_> {
         let empty = self.groups.is_empty();
         let (dropdown, bm_menu, draw_cursor) = (self.dropdown, self.bm_menu, self.draw_cursor);
 
+        // The rows of the local ranking count only for the difficulty they were made for.
+        let scores: &[crate::scores::ScoreRow] = self.scores.as_ref().filter(|(d, _)| Some(*d) == sel_d).map_or(&[], |(_, r)| r.as_slice());
         let (query, ignored) = (self.query.as_str(), self.crit.ignored.as_slice());
         let mut p = Painter { scene, fonts: &mut self.fonts, pics: &mut self.pic_cache, sf: look::fonts(), k: g.k, tmp: String::new() };
         if backdrop {
@@ -239,7 +241,7 @@ impl Menu<'_> {
         draw_scroll(&mut p, &g, scroll, max_scroll);
         draw_search(&mut p, &g, query, caret_on, counts, total, scanning, ignored);
         draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse, group, mouse);
-        draw_ranking(&mut p, &g);
+        draw_ranking(&mut p, &g, scores);
         draw_bottom(&mut p, &g, &opts, mouse, focus);
         draw_dropdowns(&mut p, &g, dropdown, sort, group, mouse);
         if bm_menu {
@@ -554,14 +556,16 @@ fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>) {
     }
 }
 
-/// The "Global Ranking" box and the empty list under it: this client has no online scores, so it shows stable's own
-/// "No records set!" picture.
-fn draw_ranking(p: &mut Painter, g: &Geo) {
+/// The "Local Ranking" box and the list under it: the saved scores of the selected difficulty, best first. With none,
+/// stable's own "No records set!" picture.
+// shortcut: stable's own row look was not measured (no screenshot of a played map's ranking list); the rows are a guess
+// from memory, and there is no scrolling past the rows that fit. Measure when a stable screenshot with scores exists.
+fn draw_ranking(p: &mut Painter, g: &Geo, scores: &[crate::scores::ScoreRow]) {
     let s = g.s;
     let r = g.ranking_box();
     p.rect(r.x, r.y, r.w, r.h, rgb8(235, 240, 250));
     p.rect(r.x + 1.0 * s, r.y + 1.0 * s, r.w - 2.0 * s, r.h - 2.0 * s, BLACK);
-    p.st(r.x + 7.0 * s, r.y + 24.0 * s, 19, WHITE, Align::Left, Weight::Light, "Global Ranking", r.w - 60.0 * s);
+    p.st(r.x + 7.0 * s, r.y + 24.0 * s, 19, WHITE, Align::Left, Weight::Light, "Local Ranking", r.w - 60.0 * s);
     p.scene.chevron([r.x + r.w - 24.0 * s, r.y + r.h / 2.0 - 2.0 * s], std::f32::consts::FRAC_PI_2, 13.0 * s, 4.0 * s, WHITE, Blend::Alpha);
     // The chat button next to it: stable draws a speech bubbles icon in a bordered box.
     let c = Rect { x: 467.0 * s, y: 167.0 * s, w: 30.0 * s, h: 30.0 * s };
@@ -572,10 +576,34 @@ fn draw_ranking(p: &mut Painter, g: &Geo) {
         Some(ic) => p.scene.stable_text(ic, 17, p.k, [c.x + c.w / 2.0, c.y + 21.0 * s], WHITE, Align::Center, "\u{f086}"),
         None => p.st(c.x + c.w / 2.0, c.y + 21.0 * s, 16, WHITE, Align::Center, Weight::Bold, "...", c.w),
     }
-    // No online records.
-    if p.pic("selection-norecords", 14.0 * s, 226.0 * s, 1.0, WHITE).is_none() {
-        p.st(20.0 * s, 260.0 * s, 20, [0.4, 0.8, 1.0, 1.0], Align::Left, Weight::Light, "No records set!", 400.0 * s);
+    if scores.is_empty() {
+        if p.pic("selection-norecords", 14.0 * s, 226.0 * s, 1.0, WHITE).is_none() {
+            p.st(20.0 * s, 260.0 * s, 20, [0.4, 0.8, 1.0, 1.0], Align::Left, Weight::Light, "No records set!", 400.0 * s);
+        }
+        return;
     }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let (top, pitch, h) = (r.y + r.h + 9.0 * s, 64.0 * s, 60.0 * s);
+    let fit = (((g.bottom_bar_y - 8.0 * s) - top) / pitch).floor().max(0.0) as usize;
+    for (i, row) in scores.iter().take(fit).enumerate() {
+        let y = top + i as f32 * pitch;
+        // The rank letter of the first row lights it, as stable tints the best row.
+        p.rect(r.x, y, r.w, h, [0.0, 0.0, 0.0, 0.62]);
+        p.rect(r.x, y, 4.0 * s, h, if i == 0 { rgb8(255, 204, 34) } else { rgb8(60, 110, 200) });
+        p.st(r.x + 14.0 * s, y + 38.0 * s, 15, [1.0, 1.0, 1.0, 0.55], Align::Left, Weight::Bold, &format!("#{}", i + 1), 40.0 * s);
+        let icon = format!("ranking-{}-small", row.rank);
+        if p.pic(&icon, r.x + 58.0 * s, y + 14.0 * s, 1.0, WHITE).is_none() {
+            p.st(r.x + 58.0 * s, y + 38.0 * s, 22, WHITE, Align::Left, Weight::Bold, &row.rank, 50.0 * s);
+        }
+        let tx = r.x + 128.0 * s;
+        p.st(tx, y + 22.0 * s, 15, WHITE, Align::Left, Weight::Bold, &row.name, 140.0 * s);
+        p.st(tx, y + 42.0 * s, 13, WHITE, Align::Left, Weight::Regular, &format!("Score: {}", crate::scores::thousands(row.score)), 200.0 * s);
+        p.st(tx, y + 56.0 * s, 11, [1.0, 1.0, 1.0, 0.75], Align::Left, Weight::Regular, &format!("{}x   {:.2}%", row.combo, row.accuracy * 100.0), 200.0 * s);
+        let rx = r.x + r.w - 10.0 * s;
+        p.st(rx, y + 22.0 * s, 14, rgb8(255, 204, 34), Align::Right, Weight::Bold, &row.mods, 110.0 * s);
+        p.st(rx, y + 56.0 * s, 11, [1.0, 1.0, 1.0, 0.6], Align::Right, Weight::Regular, &crate::scores::ago(now, row.date_ms), 110.0 * s);
+    }
+    // shortcut: a click on a row does nothing yet (stable opens the replay; replays are not built); wire it when they are.
 }
 
 fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mouse: Option<[f32; 2]>, focus: Override) {

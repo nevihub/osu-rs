@@ -68,6 +68,7 @@ fn main() {
             mods: vec![],
             attempts: Some((3, Some(0.97))),
             background: None,
+            new_best: false,
         };
         screens::draw_results(&mut scene, &ui, &v, &rv, false);
         save(&mut r, &scene, &dir, &format!("results-{h}.png"));

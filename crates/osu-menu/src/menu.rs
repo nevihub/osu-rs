@@ -8,6 +8,7 @@ use crate::ui::{Img, Ui};
 use crate::header::{parse_header, Header};
 use crate::model::{Group, GroupMode, HeaderCache, HeaderDef, Model, SortMode};
 use crate::options::{Override, PlayOptions};
+use crate::scores::ScoreRow;
 use crate::text::Fonts;
 use osu_library::{DifficultyRef, Library, SetId};
 use std::collections::HashMap;
@@ -140,6 +141,8 @@ pub struct Menu<'a> {
     /// The options overlay is open, and how far it has faded in (0..1).
     pub(crate) overlay: bool,
     pub(crate) overlay_t: f32,
+    /// The local ranking panel: the difficulty the rows belong to and the rows, best first (see [`Menu::set_scores`]).
+    pub(crate) scores: Option<(DifficultyRef, Vec<ScoreRow>)>,
     rng: u64,
 }
 
@@ -238,6 +241,7 @@ impl<'a> Menu<'a> {
             images: Images::default(),
             overlay: false,
             overlay_t: 0.0,
+            scores: None,
             rng: 0x9E37_79B9_7F4A_7C15,
         };
         m.refilter(true);
@@ -345,6 +349,16 @@ impl<'a> Menu<'a> {
                 }
             })
             .collect()
+    }
+
+    /// The difficulty whose local scores the panel holds (`None`: none given yet).
+    pub fn scores_for(&self) -> Option<DifficultyRef> {
+        self.scores.as_ref().map(|(d, _)| *d)
+    }
+
+    /// Gives the local ranking panel the scores of `d`, best first. The panel shows them only while `d` is selected.
+    pub fn set_scores(&mut self, d: DifficultyRef, rows: Vec<ScoreRow>) {
+        self.scores = Some((d, rows));
     }
 
     /// Sets the clock the date groups (Today, Last week, ...) measure from, in milliseconds since 1970. It starts at the

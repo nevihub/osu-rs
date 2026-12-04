@@ -148,6 +148,17 @@ pub(crate) struct App {
     /// The skin failed to load at `attach`: it must not be remembered as chosen.
     skin_failed: bool,
     result_shown: bool,
+    /// Name of the difficulty and the set's online id, for the saved score.
+    diff_name: String,
+    set_id: Option<u64>,
+    /// This play counts as a score: a full play from the start with no autoplay, replay, seek, loop or changed difficulty.
+    scorable: bool,
+    /// What `scorable` is after an instant restart.
+    scorable_base: bool,
+    /// The score of this play is saved already.
+    score_saved: bool,
+    /// The finished play beat the best score saved before it (shown on the results screen).
+    new_best: bool,
     title: String,
     assets: Assets,
     legacy: Option<crate::legacy::Legacy>,
@@ -356,6 +367,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     };
     play_mode.set_enforce_fail(args.fail);
     play_mode.set_section(section.range());
+    let scorable = !args.auto && replay.is_none() && first <= lead_in && section.range().is_none();
     let (mods, mouse_buttons) = (args.mods, !args.no_mouse_buttons);
     let mut judge: Box<dyn Judging> = Box::new(play_mode);
     audio.set_rate(rate);
@@ -430,6 +442,12 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         prewarm,
         skin_failed: false,
         result_shown: false,
+        diff_name: loaded.difficulty,
+        set_id: loaded.set_id,
+        scorable,
+        scorable_base: scorable,
+        score_saved: false,
+        new_best: false,
         title: loaded.title,
         assets: Assets::default(),
         legacy: None,
@@ -586,6 +604,9 @@ impl App {
         self.trail.clear();
         self.result_shown = false;
         self.result = None;
+        self.scorable = self.scorable_base;
+        self.score_saved = false;
+        self.new_best = false;
         self.screen = Screen::Play;
         self.fail_at = None;
         self.stats.expect_jump = true;
@@ -633,6 +654,8 @@ impl App {
         self.drain_input();
         self.audio_seek(self.offsets.audio_time(t, self.rate));
         self.judge.seek(t);
+        // Objects before `t` were skipped: what follows is practice, not a score.
+        self.scorable = false;
         self.feeder.reset();
         self.feeder.hold_through(&self.input);
         if let Some(r) = self.replay.as_mut() {
@@ -648,6 +671,66 @@ impl App {
         self.seek_to(self.map_time() + delta);
     }
 
+    /// Saves this play to the local scores (see [`crate::scores`]), once, if it counts as a score. A play that beat the
+    /// best saved before it sets `new_best`. A failed save is told to the player.
+    fn save_score(&mut self, sm: &crate::input::Summary, failed: bool) {
+        if !self.scorable || self.score_saved || self.args.exit_after.is_some() || !self.args.play_keys.is_empty() {
+            // Scripted test runs leave no scores.
+            return;
+        }
+        self.score_saved = true;
+        let rec = self.score_record(sm, failed);
+        let previous = crate::scores::best_score(&rec.md5);
+        self.new_best = !failed && previous.is_some_and(|p| rec.score > p);
+        match crate::scores::record(rec) {
+            Ok(()) => println!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
+            Err(e) => {
+                eprintln!("osu-app: {e}");
+                self.notify(format!("score not saved: {e}"));
+            }
+        }
+    }
+
+    fn score_record(&self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
+        let mut mods: Vec<String> = self.mods.codes().into_iter().map(str::to_string).collect();
+        for (name, v) in [("CS", self.mods.overrides.cs), ("AR", self.mods.overrides.ar), ("OD", self.mods.overrides.od), ("HP", self.mods.overrides.hp)] {
+            if let Some(v) = v {
+                mods.push(format!("{name}{v:.1}"));
+            }
+        }
+        if !failed && sm.would_fail_ms.is_some() {
+            mods.push("NF".to_string());
+        }
+        let hidden = self.mods.hidden;
+        crate::scores::ScoreRecord {
+            md5: self.md5.clone(),
+            set_id: self.set_id,
+            title: self.title.clone(),
+            difficulty: self.diff_name.clone(),
+            date_ms: crate::scores::now_ms(),
+            score: sm.total_score,
+            accuracy: sm.accuracy,
+            max_combo: sm.max_combo,
+            great: sm.great,
+            ok: sm.ok,
+            meh: sm.meh,
+            miss: sm.miss,
+            tick_hit: sm.tick_hit,
+            tick_miss: sm.tick_miss,
+            tail_hit: sm.tail_hit,
+            tail_miss: sm.tail_miss,
+            mods,
+            rate: self.rate,
+            offset_fixed_ms: self.offsets.fixed_ms,
+            offset_beatmap_ms: self.offsets.beatmap_ms,
+            offset_extra_ms: self.offsets.extra_ms,
+            passed: !failed,
+            rank: crate::scores::grade(sm.accuracy, sm.miss, hidden, failed).to_string(),
+            unstable_rate: sm.unstable_rate,
+            hit_errors: sm.hit_errors.iter().map(|h| (h.time_ms.round() as i64, h.error_ms)).collect(),
+        }
+    }
+
     fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((std::sync::Arc::<str>::from(text.into()), Instant::now()));
     }
@@ -656,6 +739,7 @@ impl App {
         self.rate = rate.clamp(MIN_RATE, MAX_RATE);
         // Rounds away the drift of repeated 0.05 additions.
         self.rate = (self.rate * 100.0).round() / 100.0;
+        self.scorable = false;
         self.audio.set_rate(self.rate);
         self.judge.set_rate(self.rate);
         self.stats.expect_jump = true;
@@ -754,6 +838,7 @@ impl App {
     /// Puts a rebuilt map in place of the playing one, keeping the song position.
     fn install_map(&mut self, mods: Mods, map: PlayableBeatmap) {
         let t = self.map_time().max(self.lead_in);
+        self.scorable = false;
         // The old judge's loops stop first.
         self.judge.set_paused(true);
         self.play_sounds();
@@ -1096,6 +1181,9 @@ impl App {
             self.judge.set_paused(true);
             self.play_sounds();
             println!("failed at {:.1} s (judgement {}); R restarts", at / 1000.0, self.judge.would_fail().map_or(0, |f| f.judgement));
+            if let Some(sm) = self.judge.snapshot() {
+                self.save_score(&sm, true);
+            }
             self.screen = Screen::Fail;
             self.sel = 0;
             if let Some(w) = &self.window {
@@ -1123,6 +1211,9 @@ impl App {
         {
             self.result_shown = true;
             s.print(&self.title);
+            // Without `--fail` a play cannot fail, like stable's NoFail: a play whose health would have run out is kept as a
+            // pass marked NF (stable lists NoFail plays in its local ranking).
+            self.save_score(&s, false);
             self.result = Some(s);
             self.screen = Screen::Results;
             if let Some(w) = &self.window {
@@ -1188,6 +1279,7 @@ impl App {
                     mods,
                     attempts: (self.section.attempts > 0).then_some((self.section.attempts, self.section.best.map(|b| b.accuracy))),
                     background: self.background,
+                    new_best: self.new_best,
                 };
                 let back = crate::screens::back_rect(&v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);

@@ -217,6 +217,8 @@ pub struct ResultView<'a> {
     /// Section loop: attempts so far and the best accuracy.
     pub attempts: Option<(u32, Option<f64>)>,
     pub background: Option<Img>,
+    /// This play beat the best score saved before it.
+    pub new_best: bool,
 }
 
 pub fn back_rect(v: &View) -> Rect {
@@ -276,6 +278,11 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
     crisp(scene, [v.x(14.0), v.y(158.0)], [846.0 * s, 98.0 * s], rgb8(227, 204, 164));
     ui.text(scene, v.x(26.0), v.y(208.0), 84.0 * s, [1.0, 1.0, 1.0, 0.4], Align::Left, W::Light, "Score");
     shadowed(scene, ui, v.x(256.0), v.y(210.0), 130.0 * s, WHITE, Align::Left, W::Bold, &format!("{:08}", sm.total_score), 3.0 * s);
+    // shortcut: stable's own mark for a new best was not seen (no screenshot); a small gold line on the score box stands
+    // in. Replace it when a stable results screenshot of a beaten best exists.
+    if r.new_best {
+        ui.text(scene, v.x(844.0), v.y(178.0), 30.0 * s, rgb8(255, 204, 34), Align::Right, W::Bold, "New personal best!");
+    }
     // The blue panel with the counts.
     let (px, py, pw, ph) = (v.x(14.0), v.y(278.0), 846.0 * s, 562.0 * s);
     for i in 0..28 {
