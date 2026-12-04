@@ -64,6 +64,24 @@ pub struct SpinnerLook {
     pub progress: f32,
     /// 0 idle .. 1 being spun.
     pub tracking: f32,
+    /// lazer: `DrawableSpinner.SpinsPerMinute` (see `spm::SpmCalculator`).
+    pub spm: f64,
+    /// lazer: `DrawableSpinner.completedFullSpins`.
+    pub completed_spins: i32,
+    /// The latest time `completed_spins` changed to a state that shows a bonus (`CurrentBonusScore > 0`), if ever.
+    pub bonus: Option<SpinnerBonus>,
+}
+
+/// One update of the spinner's bonus counter: `completedFullSpins` changed and `CurrentBonusScore` was above 0
+/// (lazer: LegacySpinner's `completedSpins.BindValueChanged`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpinnerBonus {
+    /// Map time of the change.
+    pub time_ms: f64,
+    /// `DrawableSpinner.CurrentBonusScore` then (the number shown).
+    pub score: i32,
+    /// `CurrentBonusScore == MaximumBonusScore`.
+    pub max: bool,
 }
 
 /// One hit with its timing error, for the hit error bar. `error_ms` is early (negative) or late (positive).

@@ -7,9 +7,10 @@
 
 use crate::anim::{self, FollowEvent};
 use crate::input::{
-    Follow, HitErrorMark, HitSample, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerLook, Summary,
+    Follow, HitErrorMark, HitSample, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerBonus, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
+use crate::spm::SpmCalculator;
 use crate::sounds::{Director, SoundPlan, TimedSound};
 use osu_core::{HitObjectKind, NestedKind as CoreNested, PlayableBeatmap, Vec2};
 use osu_judge::{FailInfo, HitResult, Judge, Judgement, NestedKind};
@@ -17,6 +18,24 @@ use std::sync::Arc;
 
 /// Base of lazer's frame-rate independent smoothing of the spinner disc (`Interpolation.Damp`), per ms.
 const SPINNER_DAMP: f64 = 0.985;
+
+/// A spinner's display state between frames.
+#[derive(Clone, Default)]
+struct SpinnerState {
+    spm: SpmCalculator,
+    /// The `completedFullSpins` last seen.
+    completed_spins: i32,
+    /// The latest change of it that showed a bonus.
+    bonus: Option<SpinnerBonus>,
+}
+
+impl SpinnerState {
+    fn reset(&mut self) {
+        self.spm.reset();
+        self.completed_spins = 0;
+        self.bonus = None;
+    }
+}
 
 pub struct PlayMode {
     map: Arc<PlayableBeatmap>,
@@ -33,6 +52,8 @@ pub struct PlayMode {
     tracked: Vec<bool>,
     /// Smoothed 0..1 "is being spun" of each spinner.
     spin: Vec<f32>,
+    /// What the spinner's displays need from its updates (lazer: `SpinnerSpmCalculator`, `completedFullSpins`).
+    spinner_state: Vec<SpinnerState>,
     /// Slider and spinner indices, ascending by start time.
     sliders: Vec<u32>,
     spinners: Vec<u32>,
@@ -123,6 +144,7 @@ impl PlayMode {
             follow,
             tracked: vec![false; n],
             spin: vec![0.0; n],
+            spinner_state: vec![SpinnerState::default(); n],
             sliders,
             spinners,
             longest_slider,
@@ -169,6 +191,7 @@ impl PlayMode {
         self.follow.iter_mut().for_each(Vec::clear);
         self.tracked.iter_mut().for_each(|t| *t = false);
         self.spin.iter_mut().for_each(|s| *s = 0.0);
+        self.spinner_state.iter_mut().for_each(SpinnerState::reset);
         self.marks.clear();
         self.sound_out.clear();
         self.raised.clear();
@@ -334,6 +357,23 @@ impl PlayMode {
             let i = i as usize;
             let on = self.judge.spinner_view(i).is_some_and(|v| v.spinning);
             self.spin[i] += (if on { 1.0 } else { 0.0 } - self.spin[i]) * k;
+            // lazer: DrawableSpinner.UpdateAfterChildren: the rate sees the rotation until the end time, then the
+            // bonus score follows the completed spins.
+            // shortcut: sampled once per frame, not at each 1/60 s catch-up pass of the judge; only matters when
+            // frames are over 17 ms apart. Upgrade when a stalled frame's rate reading matters.
+            if let Some(v) = self.judge.spinner_view(i) {
+                let st = &mut self.spinner_state[i];
+                if time <= objs[i].end_time {
+                    st.spm.set_rotation(time, v.total_rotation);
+                }
+                if v.completed_spins != st.completed_spins {
+                    st.completed_spins = v.completed_spins;
+                    // lazer: LegacySpinner: nothing changes on screen unless the bonus score is above 0.
+                    if v.bonus_score > 0 {
+                        st.bonus = Some(SpinnerBonus { time_ms: time, score: v.bonus_score, max: v.bonus_score == v.max_bonus_score });
+                    }
+                }
+            }
         }
         self.last_time = self.last_time.max(time);
     }
@@ -404,7 +444,15 @@ impl Judging for PlayMode {
 
     fn spinner(&self, index: usize) -> Option<SpinnerLook> {
         let v = self.judge.spinner_view(index)?;
-        Some(SpinnerLook { rotation: v.rotation.to_radians(), progress: v.progress.clamp(0.0, 1.0), tracking: self.spin[index] })
+        let st = &self.spinner_state[index];
+        Some(SpinnerLook {
+            rotation: v.rotation.to_radians(),
+            progress: v.progress.clamp(0.0, 1.0),
+            tracking: self.spin[index],
+            spm: st.spm.result(),
+            completed_spins: v.completed_spins,
+            bonus: st.bonus,
+        })
     }
 
     fn stats(&self, _time_ms: f64) -> HudStats {

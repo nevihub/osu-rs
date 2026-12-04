@@ -11,7 +11,7 @@
 
 use crate::anim::{self, Approach, Fate, FollowEvent};
 use crate::hidden;
-use crate::input::{Follow, HitErrorMark, Judging};
+use crate::input::{Follow, HitErrorMark, Judging, SpinnerBonus};
 use crate::legacy::{self, Legacy, PieceArgs, SpinnerArgs};
 use crate::skin::{self, Assets, CirclePiece, Judgement, SpinnerPiece, SLIDER_BORDER_FRACTION};
 use crate::visible::VisibleIndex;
@@ -426,13 +426,14 @@ impl Playfield {
             return;
         }
         let (disc, centre) = anim::spinner_scales(t, o.start_time, o.end_time, o.time_preempt);
-        let (rotation, progress, tracking) = match ctx.judge.spinner(i) {
-            Some(l) => (f64::from(l.rotation), f64::from(l.progress), f64::from(l.tracking)),
+        let (rotation, progress, tracking, spm, bonus) = match ctx.judge.spinner(i) {
+            Some(l) => (f64::from(l.rotation), f64::from(l.progress), f64::from(l.tracking), l.spm, l.bonus),
             None => {
                 let (rotation, progress) = spinner_state(o, sp, t);
+                let (spm, bonus) = auto_spinner_readout(o, sp, t);
                 // lazer: ArgonSpinnerDisc tracking interpolation (Interpolation.Damp, base 0.985 per ms), always
                 // on for the auto spinner once it has started.
-                (rotation, progress, if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) })
+                (rotation, progress, if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) }, spm, bonus)
             }
         };
         if let Some(l) = ctx.legacy {
@@ -446,6 +447,8 @@ impl Playfield {
                 seed: i as u32,
                 index: i,
                 hide_approach: self.map.mods.hidden,
+                spm,
+                bonus,
             };
             l.spinner(scene, &a);
             return;
@@ -925,6 +928,29 @@ pub fn spinner_state(o: &HitObject, sp: &Spinner, t: f64) -> (f64, f64) {
     let revs = (t.clamp(o.start_time, o.end_time) - o.start_time) * rate;
     let progress = if sp.spins_required == 0 { 1.0 } else { (revs / sp.spins_required as f64).min(1.0) };
     (revs * std::f64::consts::TAU, progress)
+}
+
+/// The rpm panel number and bonus counter event of the stand-in auto spinner (`spinner_state`), for painters with no
+/// judge. It spins at a constant rate, so lazer's rate reading (`SpinnerSpmCalculator`) is that rate from the first
+/// sample on, and each completed spin is one change of `completedFullSpins`.
+/// `// shortcut:` as `spinner_state`: the real play (`PlayMode`) feeds the actual calculator and the judge's counts.
+pub fn auto_spinner_readout(o: &HitObject, sp: &Spinner, t: f64) -> (f64, Option<SpinnerBonus>) {
+    let dur = (o.end_time - o.start_time).max(1.0);
+    let rate = (sp.spins_required.max(1) as f64 / (0.7 * dur)).min(MAX_SPIN_REV_PER_MS);
+    let spm = if t > o.start_time { rate * 60_000.0 } else { 0.0 };
+    if sp.ticks.is_empty() {
+        return (spm, None);
+    }
+    let completed = ((t.clamp(o.start_time, o.end_time) - o.start_time) * rate) as i32;
+    // lazer: DrawableSpinner.CurrentBonusScore and MaximumBonusScore.
+    let per_tick = osu_judge::HitResult::LargeBonus.base_score() as i32;
+    let score = per_tick * (completed - sp.spins_required_for_bonus()).clamp(0, sp.maximum_bonus_spins.max(0));
+    let bonus = (score > 0).then(|| SpinnerBonus {
+        time_ms: o.start_time + f64::from(completed) / rate,
+        score,
+        max: score == per_tick * sp.maximum_bonus_spins,
+    });
+    (spm, bonus)
 }
 
 #[cfg(test)]

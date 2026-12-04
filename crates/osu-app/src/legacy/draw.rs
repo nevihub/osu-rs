@@ -5,6 +5,7 @@
 
 use super::{CircleSet, Img, JudgeSet, Legacy};
 use crate::anim::{out_quad, progress, Approach, FollowEvent};
+use crate::input::SpinnerBonus;
 use osu_render::{Blend, Color, Scene, SliderId};
 
 /// How long the hit lighting lasts: 200 ms in, 200 ms hold, 1000 ms out.
@@ -443,6 +444,10 @@ pub struct SpinnerArgs {
     pub index: usize,
     /// Hidden hides the spinner's approach circle.
     pub hide_approach: bool,
+    /// lazer: `DrawableSpinner.SpinsPerMinute`, the number on the rpm panel.
+    pub spm: f64,
+    /// The latest change of the completed spins that shows a bonus (the counter above the `spin` picture).
+    pub bonus: Option<SpinnerBonus>,
 }
 
 impl Legacy {
@@ -527,16 +532,35 @@ impl Legacy {
             let k = SCALE * 1.86 + (SCALE * 0.1 - SCALE * 1.86) * progress(a.t, a.start, a.end - a.start) as f32;
             ap.draw_k(scene, at(320.0, Y_CENTRE), k, 0.0, white, Blend::Alpha);
         }
+        // lazer: LegacySpinner.bonusCounter (the score font, centred at Y = SPINNER_TOP_OFFSET + 299), behind the
+        // rpm panel. Each change of the completed spins that leaves a bonus score above 0 sets the text and restarts
+        // the animation: the maximum one is scaled 1.4 to 1.8 over 1000 ms and fades over 500 ms (both Out), a
+        // lower one is scaled 2 x to 1.28 x the sprite scale over 800 ms and fades over 800 ms (both Out).
+        if let (Some(font), Some(b)) = (&self.hud.score, a.bonus) {
+            let e = a.t - b.time_ms;
+            if e >= 0.0 {
+                let (scale, alpha) = if b.max {
+                    (1.4 + (1.8 - 1.4) * out_quad(progress(e, 0.0, 1000.0)) as f32, 1.0 - out_quad(progress(e, 0.0, 500.0)) as f32)
+                } else {
+                    (SCALE * 2.0 + (SCALE * 1.28 - SCALE * 2.0) * out_quad(progress(e, 0.0, 800.0)) as f32, 1.0 - out_quad(progress(e, 0.0, 800.0)) as f32)
+                };
+                if alpha > 0.0 {
+                    let mut buf = [0u8; 12];
+                    let text = digits(b.score.max(0) as u32, &mut buf);
+                    scene.sprite_text(font, at(320.0, TOP + 299.0), [0.5, 0.5], scale, [1.0, 1.0, 1.0, fade * alpha], Blend::Alpha, text);
+                }
+            }
+        }
         // The rpm panel slides in from 50 units below over `fade_in` (Out).
         let slide = 50.0 * (1.0 - out_quad(progress(a.t, a.start - a.fade_in, a.fade_in)) as f32);
         if let Some(r) = &s.rpm {
             let c = at(233.0 + r.size[0] * SCALE / 2.0, 445.0 + slide + r.size[1] * SCALE / 2.0);
             r.draw_k(scene, c, SCALE, 0.0, white, Blend::Alpha);
         }
-        if let (Some(font), spm) = (&self.hud.score, self.spm_at(a.t, a.rotation)) {
+        if let Some(font) = &self.hud.score {
             let mut buf = [0u8; 12];
-            // Origin top right at (400, 448); scale 0.625 * 0.9.
-            scene.sprite_text(font, at(400.0, 448.0 + slide), [1.0, 0.0], SCALE * 0.9, white, Blend::Alpha, digits(spm, &mut buf));
+            // Origin top right at (400, 448); scale 0.625 * 0.9. lazer: `Math.Truncate(spm).ToString("#0")`.
+            scene.sprite_text(font, at(400.0, 448.0 + slide), [1.0, 0.0], SCALE * 0.9, white, Blend::Alpha, digits(a.spm.trunc() as u32, &mut buf));
         }
         if let Some(sp) = &s.spin {
             let k = progress(a.t, a.start - a.fade_in / 2.0, a.fade_in / 2.0) as f32 * (1.0 - progress(a.t, a.end - 400.0f64.min(a.end - a.start), 400.0f64.min(a.end - a.start)) as f32);
@@ -567,24 +591,6 @@ impl Legacy {
         }
         self.spinner_clear.set((index, t));
         t
-    }
-
-    /// Spins per minute shown on the rpm panel. // shortcut: the change of the disc rotation since the last
-    /// frame, smoothed; lazer's `SpinnerRotationTracker` smooths it differently. Upgrade when it matters.
-    fn spm_at(&self, t: f64, rotation: f32) -> u32 {
-        let (t0, r0, v0) = self.spm.get();
-        if t < t0 || t - t0 > 500.0 {
-            self.spm.set((t, rotation, 0.0));
-            return 0;
-        }
-        if t - t0 < 1.0 {
-            return v0 as u32;
-        }
-        let turns = f64::from((rotation - r0).abs()) / std::f64::consts::TAU;
-        let inst = (turns / (t - t0) * 60_000.0) as f32;
-        let v = v0 + (inst - v0) * 0.1;
-        self.spm.set((t, rotation, v));
-        v as u32
     }
 }
 

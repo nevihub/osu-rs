@@ -184,8 +184,6 @@ pub struct Legacy {
     pub cursor_state: std::cell::Cell<(f64, f32, bool)>,
     /// The spinner whose `clear` picture is up and when it first showed: `(index, map time)`.
     pub(crate) spinner_clear: std::cell::Cell<(usize, f64)>,
-    /// Spins per minute estimate: `(map time, disc rotation then, spm)`.
-    pub(crate) spm: std::cell::Cell<(f64, f32, f32)>,
 }
 
 impl Legacy {

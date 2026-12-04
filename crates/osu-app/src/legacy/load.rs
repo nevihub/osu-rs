@@ -440,7 +440,6 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
         hud,
         cursor_state: std::cell::Cell::new((f64::NEG_INFINITY, 1.0, false)),
         spinner_clear: std::cell::Cell::new((usize::MAX, 0.0)),
-        spm: std::cell::Cell::new((f64::NEG_INFINITY, 0.0, 0.0)),
     })
 }
 

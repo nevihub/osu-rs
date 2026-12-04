@@ -74,8 +74,11 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         crate::legacy::Selection::Argon => None,
     };
     let map = Arc::new(loaded.map.clone());
+    // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
+    // without a replay the pictures come from the judge-less `WatchMode`.
     let mut replay = match &args.replay {
         Some(p) => Some(load_replay(p, &map)?),
+        None if args.auto => Some(crate::autoplay::replay(&map)),
         None => None,
     };
     let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&loaded.map)) };
@@ -142,7 +145,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             window: [w as f32, h as f32],
             offset_ms: 0.0,
             offset_age_ms: None,
-            auto: replay.is_none(),
+            auto: args.auto || replay.is_none(),
             debug: false,
             practice: PracticeView {
                 loop_a: section.a(),

@@ -208,6 +208,11 @@ pub struct SpinnerView {
     pub progress_unclamped: f32,
     /// lazer: `DrawableSpinner.completedFullSpins`.
     pub completed_spins: i32,
+    /// lazer: `DrawableSpinner.CurrentBonusScore`: the bonus score the completed spins past `SpinsRequiredForBonus`
+    /// have earned (each is a `LargeBonus` tick, 50), for display.
+    pub bonus_score: i32,
+    /// lazer: `DrawableSpinner.MaximumBonusScore`.
+    pub max_bonus_score: i32,
     /// Whether the spinner is being spun right now.
     pub spinning: bool,
     /// Signed rotation of the cursor around the spinner centre since the start, in degrees (positive is
@@ -488,11 +493,16 @@ impl Judge {
         let o = &self.st.objs[index];
         let s = o.spinner.as_ref()?;
         let HitObjectKind::Spinner(sp) = &self.map.objects[index].kind else { return None };
+        // lazer: DrawableSpinner.score_per_tick = OsuScoreProcessor.GetBaseScoreForResult(LargeBonus).
+        let score_per_tick = HitResult::LargeBonus.base_score() as i32;
         Some(SpinnerView {
             total_rotation: s.history.total_rotation(),
             progress: spinner_progress(s.history.total_rotation(), sp.spins_required),
             progress_unclamped: spinner_progress_unclamped(s.history.total_rotation(), sp.spins_required),
             completed_spins: s.completed_full_spins,
+            // lazer: DrawableSpinner.CurrentBonusScore and MaximumBonusScore.
+            bonus_score: score_per_tick * (s.completed_full_spins - sp.spins_required_for_bonus()).clamp(0, sp.maximum_bonus_spins.max(0)),
+            max_bonus_score: score_per_tick * sp.maximum_bonus_spins,
             spinning: s.tracking,
             rotation: s.history.total_accumulated_rotation,
         })
