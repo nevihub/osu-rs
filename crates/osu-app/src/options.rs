@@ -73,6 +73,7 @@ pub enum Field {
     KeyRight,
     RawInput,
     HitLighting,
+    LightenBreaks,
     OpenFolder,
     ClearCache,
 }
@@ -106,7 +107,7 @@ const SECTIONS: &[SectionDef] = &[
             ("DETAIL SETTINGS", &[(Field::HitLighting, Kind::Check, "Hit lighting", "next play")]),
         ],
     ),
-    ("GAMEPLAY", 2, &[("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", "")])]),
+    ("GAMEPLAY", 2, &[("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", ""), (Field::LightenBreaks, Kind::Check, "Lighten playfield during breaks", "")])]),
     (
         "AUDIO",
         3,
@@ -626,6 +627,7 @@ impl Options {
                     match it.field {
                         Field::Exclusive => settings::update(|s| s.exclusive_audio = !s.exclusive_audio),
                         Field::HitLighting => settings::update(|s| s.hit_lighting = !s.hit_lighting),
+                        Field::LightenBreaks => settings::update(|s| s.lighten_during_breaks = !s.lighten_during_breaks),
                         _ => settings::update(|s| s.raw_input = !s.raw_input),
                     };
                 }
@@ -892,6 +894,7 @@ impl Options {
                 let on = match it.field {
                     Field::Exclusive => set.exclusive_audio,
                     Field::HitLighting => set.hit_lighting,
+                    Field::LightenBreaks => set.lighten_during_breaks,
                     _ => set.raw_input,
                 };
                 let fill = if on { PINK } else { [0.0; 4] };
@@ -1003,7 +1006,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::OpenFolder, Field::ClearCache] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }

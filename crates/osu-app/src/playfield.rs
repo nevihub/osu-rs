@@ -78,6 +78,8 @@ pub struct Playfield {
     pub errors: Vec<HitErrorMark>,
     /// Opacity of the legacy kiai flash of this frame (`anim::kiai_flash`).
     kiai: f32,
+    /// The background's fading brightness (lightening during breaks).
+    pub break_dim: crate::break_dim::BreakDim,
 }
 
 impl Playfield {
@@ -127,7 +129,7 @@ impl Playfield {
         let index = VisibleIndex::new(&map.objects);
         let slider_id_base = NEXT_SLIDER_ID.fetch_add(map.objects.len() as u64 + 1, Ordering::Relaxed);
         let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
-        Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0 }
+        Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default() }
     }
 
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.

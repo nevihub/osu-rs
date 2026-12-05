@@ -25,13 +25,15 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     // quad is drawn for it, see `Renderer::set_clear_color`).
     scene.set_window_space(true);
     // hook (options/overlay): with the background dim below 100 % the map's picture shows, darkened by the dim.
-    let dim = crate::settings::dim();
-    if dim < 0.999
+    // lazer: UserDimContainer (the dim, lightened by 0.3 in break time, fades over 800 ms OutQuint).
+    let break_time = crate::break_dim::is_break_time(pf.in_break(t), t, pf.first_hit_ms(), pf.end_ms());
+    let dim = crate::break_dim::dim_level(crate::settings::dim(), crate::settings::lighten_during_breaks(), break_time);
+    let bright = pf.break_dim.brightness(t, dim);
+    if bright > 0.001
         && let Some(bg) = crate::hub::background()
     {
         let k = (info.window[0] / bg.size[0]).max(info.window[1] / bg.size[1]);
-        let t = 1.0 - dim;
-        scene.image(bg.id, [info.window[0] / 2.0, info.window[1] / 2.0], [bg.size[0] * k, bg.size[1] * k], 0.0, [t, t, t, 1.0], osu_render::Blend::Alpha);
+        scene.image(bg.id, [info.window[0] / 2.0, info.window[1] / 2.0], [bg.size[0] * k, bg.size[1] * k], 0.0, [bright, bright, bright, 1.0], osu_render::Blend::Alpha);
     }
     scene.set_window_space(false);
     pf.build_scene(scene, t, ctx);
@@ -76,9 +78,11 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
 fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, spew: (bool, bool)) {
     let layout = Layout::for_window(info.window[0], info.window[1]);
     let at = |p: [f32; 2]| layout.to_screen(p);
+    // Window pixels per playfield unit: the cursor, its trail and its particles are drawn in the playfield's scale.
+    let unit = layout.scale;
     scene.set_window_space(true);
     let pos = if input.mouse_seen {
-        l.cursor_trail(scene, trail.points().map(|(pt, p)| (t - pt, at(p))));
+        l.cursor_trail(scene, unit, trail.points().map(|(pt, p)| (t - pt, at(p))));
         input.cursor
     } else {
         // shortcut: auto cursor, with a trail sampled from its own past positions.
@@ -86,16 +90,32 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
             let age = k as f64 * TRAIL_STEP_MS;
             (age, at(auto_cursor(pf, t - age)))
         });
-        l.cursor_trail(scene, pts);
+        l.cursor_trail(scene, unit, pts);
         auto_cursor(pf, t)
     };
     // lazer: LegacyCursorParticles: `star2` stars from the cursor in breaks and while a kiai slider or spinner is tracked.
     if l.star.is_some() {
         let mut stars = trail.stars();
+        stars.set_unit(unit);
         stars.update(t, at(pos), input.z || input.mouse_left, input.x || input.mouse_right, spew.0, spew.1);
-        l.cursor_stars(scene, stars.alive(t));
+        l.cursor_stars(scene, unit, stars.alive(t));
     }
     let map_scale = pf.map.objects.first().map_or(0.5, |o| o.scale);
-    l.cursor(scene, at(pos), t, input.any_button(), map_scale);
+    l.cursor(scene, at(pos), t, input.any_button(), map_scale, unit);
     scene.set_window_space(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use osu_render::Layout;
+
+    /// The legacy cursor, its trail and particles are drawn at the playfield's scale: 1.6 * min(w/1024, h/768).
+    /// lazer: OsuPlayfieldAdjustmentContainer (the cursor is a child of the playfield).
+    #[test]
+    fn cursor_unit_is_the_playfield_scale() {
+        let u = Layout::for_window(1920.0, 1080.0).scale;
+        assert!((u - 1.6 * 1080.0 / 768.0).abs() < 1e-4, "{u}");
+        let u = Layout::for_window(1024.0, 768.0).scale;
+        assert!((u - 1.6).abs() < 1e-4, "{u}");
+    }
 }

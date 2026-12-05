@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod autoplay;
+pub mod break_dim;
 pub mod app;
 pub mod args;
 pub mod console;

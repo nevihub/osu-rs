@@ -1221,7 +1221,7 @@ impl App {
             }
         }
         if self.background_bytes.is_some()
-            && crate::settings::dim() < 0.999
+            && crate::settings::background_wanted()
             && let Some(mut r) = self.renderer.take()
         {
             self.upload_background(&mut r);
@@ -1389,7 +1389,7 @@ impl App {
 impl App {
     /// Decodes and uploads the map's picture when the background dim shows it (below 100 %) and it is not up yet.
     fn upload_background(&mut self, r: &mut Renderer) {
-        if self.background_bytes.is_none() || crate::settings::dim() >= 0.999 {
+        if self.background_bytes.is_none() || !crate::settings::background_wanted() {
             return;
         }
         let Some(bytes) = self.background_bytes.take() else { return };

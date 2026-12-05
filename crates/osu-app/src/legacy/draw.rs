@@ -601,9 +601,12 @@ fn hash01(seed: u32) -> f32 {
 impl Legacy {
     /// lazer: LegacyCursor (the `cursor` picture, rotating once per 10 s when `CursorRotate`, 1.3 times larger
     /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space.
-    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], t: f64, pressed: bool, map_scale: f32) {
+    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], t: f64, pressed: bool, map_scale: f32, unit: f32) {
         let Some(c) = &self.cursor else { return };
-        let size = self.cursor_size * if self.auto_cursor_size { map_scale / 0.5 } else { 1.0 };
+        // lazer: the cursor sits in the playfield (Playfield.Cursor), so its picture, already shrunk by
+        // STABLE_MAGIC_SCALE_FACTOR, is drawn at the playfield's scale `unit` (OsuPlayfieldAdjustmentContainer: 1.6 *
+        // min(w/1024, h/768)) times the cursor size.
+        let size = self.cursor_size * unit * if self.auto_cursor_size { 1.8 * map_scale } else { 1.0 };
         // Expand: ScaleTo(1) then ScaleTo(1.3, 100, Out) on press; ScaleTo(1, 100, Out) on release.
         let (t0, from, was) = self.cursor_state.get();
         let target = if pressed { 1.3 } else { 1.0 };
@@ -635,11 +638,11 @@ impl Legacy {
 
     /// lazer: LegacyCursorParticles: each `star2` particle, additive, tinted by `StarBreakAdditive`.
     /// `stars` are `(position in window pixels, scale, angle, alpha)`.
-    pub fn cursor_stars(&self, scene: &mut Scene, stars: impl Iterator<Item = ([f32; 2], f32, f32, f32)>) {
+    pub fn cursor_stars(&self, scene: &mut Scene, unit: f32, stars: impl Iterator<Item = ([f32; 2], f32, f32, f32)>) {
         let Some(img) = &self.star else { return };
         let c = self.star_colour;
         for (pos, scale, angle, alpha) in stars {
-            img.draw_k(scene, pos, scale, angle, [c[0], c[1], c[2], alpha], Blend::Additive);
+            img.draw_k(scene, pos, scale * unit, angle, [c[0], c[1], c[2], alpha], Blend::Additive);
         }
     }
 
@@ -659,12 +662,12 @@ impl Legacy {
     /// lazer: LegacyCursorTrail. A stamp of the `cursortrail` picture for each trail point of the last 150 ms (separate
     /// stamps, normal blending) or 500 ms (smooth trail, additive).
     /// `points` are `(age in ms, position in window space)`.
-    pub fn cursor_trail(&self, scene: &mut Scene, points: impl Iterator<Item = (f64, [f32; 2])>) {
+    pub fn cursor_trail(&self, scene: &mut Scene, unit: f32, points: impl Iterator<Item = (f64, [f32; 2])>) {
         let Some(c) = &self.cursor else { return };
         let Some(tr) = &c.trail else { return };
         let life = if c.trail_disjoint { 150.0 } else { 500.0 };
         let blend = if c.trail_disjoint { Blend::Alpha } else { Blend::Additive };
-        let size = self.cursor_size;
+        let size = self.cursor_size * unit;
         for (age, p) in points {
             if !(0.0..life).contains(&age) {
                 continue;

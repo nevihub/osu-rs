@@ -111,6 +111,8 @@ pub struct Stars {
     velocity: [f32; 2],
     last_t: f64,
     rng: u32,
+    /// Window pixels per playfield unit: lazer's particles live in the playfield, whose scale is `Layout::scale`.
+    unit: f32,
 }
 
 impl Default for Stars {
@@ -124,6 +126,7 @@ impl Default for Stars {
             velocity: [0.0; 2],
             last_t: f64::NEG_INFINITY,
             rng: 0x2545_F491,
+            unit: 1.0,
         }
     }
 }
@@ -132,6 +135,11 @@ impl Stars {
     const MIN_DURATION: f32 = 300.0;
     const MAX_DURATION: f32 = 1000.0;
     const GRAVITY: f32 = 240.0;
+
+    /// Window pixels per playfield unit (the velocities and gravity below are in playfield units per second).
+    pub fn set_unit(&mut self, unit: f32) {
+        self.unit = unit;
+    }
 
     /// Forget every particle; keeps the rings' memory so a restart allocates nothing.
     pub fn clear(&mut self) {
@@ -256,6 +264,7 @@ impl Stars {
             Spew::Omni => [self.random(-460.0, 460.0), self.random(-160.0, 160.0)],
             Spew::None => [0.0, 0.0],
         };
+        v = [v[0] * self.unit, v[1] * self.unit];
         v[0] += self.velocity[0] * 40.0;
         v[1] += self.velocity[1] * 40.0;
         Star { start, pos, velocity: v, duration, start_angle, end_angle, end_scale }
@@ -274,7 +283,7 @@ impl Stars {
             if alpha <= 0.0 {
                 return None;
             }
-            let gravity = Self::GRAVITY * p.duration / Self::MAX_DURATION * progress;
+            let gravity = Self::GRAVITY * self.unit * p.duration / Self::MAX_DURATION * progress;
             let k = since / Self::MAX_DURATION;
             let pos = [p.pos[0] + p.velocity[0] * k, p.pos[1] + (p.velocity[1] + gravity) * k];
             let scale = 1.0 + (p.end_scale - 1.0) * progress;

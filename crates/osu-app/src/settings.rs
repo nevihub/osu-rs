@@ -11,7 +11,7 @@ use crate::args::Args;
 use crate::sounds::AudioSettings;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// What limits the frame rate.
@@ -115,6 +115,8 @@ pub struct Settings {
     pub display: DisplayMode,
     /// The glow behind each hit judgement (lazer: `HitLighting`, default on; stable: Graphics > Detail settings).
     pub hit_lighting: bool,
+    /// The background gets 30 % lighter in breaks (lazer: `LightenDuringBreaks`, default on).
+    pub lighten_during_breaks: bool,
 }
 
 impl Default for Settings {
@@ -135,6 +137,7 @@ impl Default for Settings {
             // Like the real osu!: the whole screen, no border.
             display: DisplayMode::Borderless,
             hit_lighting: true,
+            lighten_during_breaks: true,
         }
     }
 }
@@ -166,6 +169,7 @@ impl Settings {
             "raw_input": self.raw_input,
             "display_mode": self.display.name(),
             "hit_lighting": self.hit_lighting,
+            "lighten_during_breaks": self.lighten_during_breaks,
         })
     }
 
@@ -218,6 +222,9 @@ impl Settings {
         if let Some(b) = v.get("hit_lighting").and_then(Value::as_bool) {
             s.hit_lighting = b;
         }
+        if let Some(b) = v.get("lighten_during_breaks").and_then(Value::as_bool) {
+            s.lighten_during_breaks = b;
+        }
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
         }
@@ -269,7 +276,7 @@ fn lazer_skin_name() -> Option<String> {
 
 /// Our settings with the values lazer has for them. Reads only these keys: `VolumeUniversal`, `VolumeMusic`,
 /// `VolumeEffect`, `HitsoundVolume` (through [`AudioSettings`]), `FrameSync`, `WindowMode` (framework.ini),
-/// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting` (game.ini) and the selected skin's name.
+/// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting`, `LightenDuringBreaks` (game.ini) and the selected skin's name.
 pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     let (framework, game) = (read("framework.ini"), read("game.ini"));
@@ -287,6 +294,9 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     }
     if let Some(v) = ini_value(&game, "HitLighting") {
         s.hit_lighting = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = ini_value(&game, "LightenDuringBreaks") {
+        s.lighten_during_breaks = v.eq_ignore_ascii_case("true");
     }
     match ini_value(&framework, "FrameSync") {
         // lazer: `VSync`, `Limit2x`, `Limit4x`, `Limit8x` (multiples of the refresh rate), `Unlimited`.
@@ -320,11 +330,13 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
         match serde_json::from_str::<Value>(&text) {
             Ok(v) => {
                 let mut base = Settings::default();
-                if v.get("hit_lighting").is_none()
+                if (v.get("hit_lighting").is_none() || v.get("lighten_during_breaks").is_none())
                     && let Some(d) = lazer_dir.filter(|d| d.is_dir())
                 {
                     // Written before the setting existed: lazer's value, read only.
-                    base.hit_lighting = seed_from_lazer(d, None).hit_lighting;
+                    let seeded = seed_from_lazer(d, None);
+                    base.hit_lighting = seeded.hit_lighting;
+                    base.lighten_during_breaks = seeded.lighten_during_breaks;
                 }
                 return Settings::from_json(&v, &base);
             }
@@ -362,6 +374,9 @@ static SCAN_RIGHT: AtomicU16 = AtomicU16::new(0x2D);
 /// The background dim as f32 bits (1.0): read every frame by the play's scene, so it is lock-free.
 static DIM: AtomicU32 = AtomicU32::new(0x3F80_0000);
 
+/// `lighten_during_breaks` as an atomic: read every frame.
+static LIGHTEN: AtomicBool = AtomicBool::new(true);
+
 fn cell() -> &'static Mutex<Settings> {
     CURRENT.get_or_init(|| {
         let s = match file_path() {
@@ -371,6 +386,7 @@ fn cell() -> &'static Mutex<Settings> {
         SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
         SCAN_RIGHT.store(s.key_right.scan, Ordering::Relaxed);
         DIM.store(s.dim.to_bits(), Ordering::Relaxed);
+        LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
         Mutex::new(s)
     })
 }
@@ -422,6 +438,7 @@ pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
     SCAN_LEFT.store(g.key_left.scan, Ordering::Relaxed);
     SCAN_RIGHT.store(g.key_right.scan, Ordering::Relaxed);
     DIM.store(g.dim.to_bits(), Ordering::Relaxed);
+    LIGHTEN.store(g.lighten_during_breaks, Ordering::Relaxed);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     if let Some(p) = file_path()
         && let Err(e) = save_to(&p, &g)
@@ -435,6 +452,17 @@ pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
 pub fn dim() -> f32 {
     let _ = cell();
     f32::from_bits(DIM.load(Ordering::Relaxed))
+}
+
+/// Whether the background is lightened in breaks (lazer: `LightenDuringBreaks`).
+pub fn lighten_during_breaks() -> bool {
+    let _ = cell();
+    LIGHTEN.load(Ordering::Relaxed)
+}
+
+/// Whether the map's picture can show at some time of a play: below 100 % dim, or lightened in breaks.
+pub fn background_wanted() -> bool {
+    dim() < 0.999 || lighten_during_breaks()
 }
 
 /// The scan code of the left key (Z unless rebound). Lock-free: the raw input thread reads it.
@@ -522,7 +550,7 @@ mod tests {
     fn seeds_from_lazer_files_and_writes_our_own() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("framework.ini"), "VolumeUniversal = 0.2\nVolumeMusic = 0.28\nVolumeEffect = 1.0\nFrameSync = VSync\nWindowMode = Fullscreen\n").unwrap();
-        std::fs::write(dir.path().join("game.ini"), "AudioOffset = -5.5\nGameplayCursorSize = 0.69\nDimLevel = 0.8\nToken = SECRET\n").unwrap();
+        std::fs::write(dir.path().join("game.ini"), "AudioOffset = -5.5\nGameplayCursorSize = 0.69\nDimLevel = 0.8\nLightenDuringBreaks = False\nToken = SECRET\n").unwrap();
         let out = tempfile::tempdir().unwrap();
         let file = out.path().join("sub").join("settings.json");
         let s = load_from(&file, Some(dir.path()));
@@ -530,12 +558,28 @@ mod tests {
         assert_eq!(s.offset_ms, -5.5);
         assert_eq!(s.cursor_size, 0.69);
         assert_eq!(s.dim, 0.8);
+        assert!(!s.lighten_during_breaks);
         assert_eq!(s.frame_limit, FrameLimit::VSync);
         assert_eq!(s.display, DisplayMode::Borderless);
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("SECRET"));
         // The second load reads our file, not lazer's.
         assert_eq!(load_from(&file, None), s);
+    }
+
+    #[test]
+    fn a_file_without_the_lighten_key_takes_lazers_value() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("game.ini"), "LightenDuringBreaks = False\n").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        std::fs::write(&file, r#"{"background_dim": 0.5}"#).unwrap();
+        let s = load_from(&file, Some(dir.path()));
+        assert!(!s.lighten_during_breaks);
+        assert_eq!(s.dim, 0.5);
+        // A file that has the key keeps its own value.
+        std::fs::write(&file, r#"{"lighten_during_breaks": true}"#).unwrap();
+        assert!(load_from(&file, Some(dir.path())).lighten_during_breaks);
     }
 
     #[test]
