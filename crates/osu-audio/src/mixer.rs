@@ -468,6 +468,12 @@ impl Mixer {
         transport
     }
 
+    /// The output delay changed for good (the backend queues a different amount): the next callbacks measure the
+    /// steady latency again instead of keeping the old one.
+    pub fn relock_latency(&mut self) {
+        self.steady_latency = SteadyLatency::new();
+    }
+
     /// Renders `out.len() / channels` frames into `out` and updates the shared clock.
     pub fn render<T: SizedSample + FromSample<f32>>(
         &mut self,
@@ -612,8 +618,11 @@ impl Mixer {
                     base_segment_frames + done as u64,
                     bus,
                 );
-                for x in bus.iter_mut() {
-                    *x *= music_gain;
+                // `x * 1.0 == x`: a full-volume music bus needs no pass over the samples.
+                if music_gain != 1.0 {
+                    for x in bus.iter_mut() {
+                        *x *= music_gain;
+                    }
                 }
             } else {
                 bus.fill(0.0);
@@ -640,13 +649,19 @@ impl Mixer {
                 player.render_add(slot, sample, bus, n, sfx_gain, self.device_rate);
             }
 
-            for (k, src) in bus.chunks_exact(2).enumerate() {
-                let frame = &mut out[(done + k) * channels..(done + k + 1) * channels];
-                let l = src[0].clamp(-1.0, 1.0);
-                let r = src[1].clamp(-1.0, 1.0);
-                match channels {
-                    1 => frame[0] = T::from_sample((l + r) * 0.5),
-                    _ => {
+            let dst = &mut out[done * channels..(done + n) * channels];
+            if channels == 2 {
+                for (frame, src) in dst.chunks_exact_mut(2).zip(bus.chunks_exact(2)) {
+                    frame[0] = T::from_sample(src[0].clamp(-1.0, 1.0));
+                    frame[1] = T::from_sample(src[1].clamp(-1.0, 1.0));
+                }
+            } else {
+                for (frame, src) in dst.chunks_exact_mut(channels).zip(bus.chunks_exact(2)) {
+                    let l = src[0].clamp(-1.0, 1.0);
+                    let r = src[1].clamp(-1.0, 1.0);
+                    if channels == 1 {
+                        frame[0] = T::from_sample((l + r) * 0.5);
+                    } else {
                         frame[0] = T::from_sample(l);
                         frame[1] = T::from_sample(r);
                         for s in &mut frame[2..] {
@@ -717,5 +732,83 @@ mod tests {
         tx.push(Cmd::Pause { epoch: 5, map_ms: 1.0 }).unwrap();
         let tr = m.drain_commands(31).expect("a transport");
         assert!(!tr.playing && tr.reset_processor);
+    }
+
+    fn test_music(frames: usize) -> Arc<MusicBuffer> {
+        let mut data = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / 48_000.0 * std::f32::consts::TAU;
+            data.push(0.3 * (t * 440.0).sin());
+            data.push(0.3 * (t * 660.0).sin());
+        }
+        let buf = MusicBuffer::new(14, frames / (1 << 14) + 2, 48_000);
+        let mut w = crate::stream::ChunkWriter::new(&buf, Some(0));
+        w.write(0, &data);
+        w.finish(true);
+        buf
+    }
+
+    fn playing_mixer(speed_mode: SpeedMode, direct: bool) -> (Mixer, Producer<Cmd>) {
+        let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
+        let (mut tx, rx) = RingBuffer::new(16);
+        let (g_tx, _g_rx) = RingBuffer::new(16);
+        let mut m = Mixer::new(
+            rx,
+            g_tx,
+            shared.clock.clone(),
+            shared.stats.clone(),
+            shared.volumes.clone(),
+            shared.triggers.clone(),
+            shared.loops.clone(),
+            48_000,
+            2,
+            0.0,
+            speed_mode,
+            false,
+        );
+        let music = test_music(48_000 * 60);
+        tx.push(Cmd::SetMusic { music, epoch: 1, seek_epoch: 0, at_time_ns: 0 }).unwrap();
+        if !direct {
+            let p = crate::resample::StretchSpeedProcessor::new(48_000).with_direct_disabled();
+            tx.push(Cmd::SetSpeedProcessor { epoch: 2, at_time_ns: 0, map_ms: 0.0, processor: Box::new(p) }).unwrap();
+        }
+        tx.push(Cmd::Play { epoch: 3, at_time_ns: 0, map_ms: 0.0 }).unwrap();
+        // The queue is dropped with the sender; `drain_commands` has to see the commands first.
+        let mut out = vec![0.0f32; 256];
+        m.render(&mut out, Duration::from_millis(5));
+        (m, tx)
+    }
+
+    /// Rough cost of one 128-frame callback at 1.0 speed (run with `--ignored --nocapture`; set
+    /// `CARGO_PROFILE_DEV_OPT_LEVEL=3` for a number closer to the release build).
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_render_128_frames_at_unit_speed() {
+        for (label, mode, direct) in [
+            ("stretcher, direct path off", SpeedMode::PreservePitch, false),
+            ("stretcher, direct path on ", SpeedMode::PreservePitch, true),
+            ("resample mode             ", SpeedMode::Resample, true),
+        ] {
+            let (mut m, mut tx) = playing_mixer(mode, direct);
+            let mut out = vec![0.0f32; 128 * 2];
+            // 60 s of music is 22 500 callbacks: every timed run starts from the top.
+            let calls = 20_000u32;
+            let mut best = f64::MAX;
+            for round in 0..6u64 {
+                tx.push(Cmd::Seek { epoch: 10 + round, seek_epoch: round + 1, at_time_ns: 0, map_ms: 0.0 }).unwrap();
+                m.render(&mut out, Duration::from_millis(5));
+                for _ in 0..1000 {
+                    m.render(&mut out, Duration::from_millis(5));
+                }
+                let t0 = std::time::Instant::now();
+                for _ in 0..calls - 2000 {
+                    m.render(&mut out, Duration::from_millis(5));
+                }
+                assert!(out.iter().any(|x| x.abs() > 0.01), "the music is not playing");
+                std::hint::black_box(&out);
+                best = best.min(t0.elapsed().as_secs_f64() / f64::from(calls - 2000) * 1e6);
+            }
+            eprintln!("{label}: {best:.3} us per 128-frame callback ({:.3}% of 2667 us)", best / 2666.7 * 100.0);
+        }
     }
 }

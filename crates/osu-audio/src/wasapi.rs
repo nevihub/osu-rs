@@ -14,7 +14,7 @@ use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -75,6 +75,96 @@ const SPEAKER_STEREO: u32 = 0x3;
 const LOSS_NONE: u8 = 0;
 const LOSS_DEVICE_LOST: u8 = 1;
 const LOSS_DEFAULT_CHANGED: u8 = 2;
+
+/// Wake-ups after `Start` that are not judged: the first ones find the pre-roll and the first writes in flight.
+const FILL_WARMUP_WAKEUPS: u32 = 8;
+
+/// How full the shared-mode endpoint buffer is kept.
+///
+/// In event-driven shared mode the audio engine takes one `period` of frames from the endpoint buffer per tick and
+/// signals the event. The sound written at a wake-up reaches the engine after everything already queued, so each
+/// queued frame is delay. Filling the whole buffer at every wake-up (the old behaviour) keeps `buffer - period`
+/// frames queued for nothing; this keeps `margin` frames beyond the one period the next tick takes.
+///
+/// How late a wake-up may be before a tick finds too little: one period when `margin < period` (the next tick
+/// takes the period just queued, so the write must come before the tick after), two when the margin is a period
+/// or more, as it is with the old full buffer. A margin between those adds nothing, so there is one step: a
+/// wake-up that finds fewer than `margin` frames left (the engine took more than one period since the last write:
+/// a wake-up was a period late, the buffer ran or nearly ran dry) switches to the old full buffer for good.
+/// The worst case is the old behaviour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SharedFill {
+    period: u32,
+    buffer: u32,
+    margin: u32,
+    wakeups: u32,
+}
+
+impl SharedFill {
+    /// `period` and `buffer` in frames. The first margin is a quarter period (at least 16 frames; no more than the
+    /// buffer has room for).
+    pub(crate) fn new(period: u32, buffer: u32) -> Self {
+        let period = period.max(1);
+        let buffer = buffer.max(period);
+        let margin = (period / 4).max(16).min(buffer - period);
+        Self { period, buffer, margin, wakeups: 0 }
+    }
+
+    /// The old behaviour: queue the whole buffer (for the on-device comparison test).
+    #[cfg(test)]
+    pub(crate) fn full(period: u32, buffer: u32) -> Self {
+        let mut f = Self::new(period, buffer);
+        f.margin = f.max_margin();
+        f
+    }
+
+    fn max_margin(&self) -> u32 {
+        self.buffer - self.period
+    }
+
+    /// Frames that should be queued once a wake-up has written.
+    pub(crate) fn target(&self) -> u32 {
+        self.period + self.margin
+    }
+
+    pub(crate) fn margin(&self) -> u32 {
+        self.margin
+    }
+
+    /// A wake-up that found `padding` frames queued. Returns how many frames to write and whether the margin
+    /// just grew (the delay changes by the growth, so the clock's latency estimate has to be taken again).
+    pub(crate) fn on_wake(&mut self, padding: u32) -> (u32, bool) {
+        self.wakeups = self.wakeups.saturating_add(1);
+        let mut grew = false;
+        if self.wakeups > FILL_WARMUP_WAKEUPS && padding < self.margin && self.margin < self.max_margin() {
+            self.margin = self.max_margin();
+            grew = true;
+        }
+        let frames = self.target().saturating_sub(padding).min(self.buffer.saturating_sub(padding));
+        (frames, grew)
+    }
+}
+
+/// What the shared-mode render loop saw, for the tests that run on a real device.
+pub(crate) struct FillDiag {
+    pub wakeups: AtomicU32,
+    pub min_padding: AtomicU32,
+    pub max_padding: AtomicU32,
+    pub margin_grows: AtomicU32,
+    pub margin: AtomicU32,
+}
+
+/// Test switch: fill the whole buffer like before (set before opening the stream).
+#[cfg(test)]
+pub(crate) static TEST_FULL_FILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) static FILL_DIAG: FillDiag = FillDiag {
+    wakeups: AtomicU32::new(0),
+    min_padding: AtomicU32::new(u32::MAX),
+    max_padding: AtomicU32::new(0),
+    margin_grows: AtomicU32::new(0),
+    margin: AtomicU32::new(0),
+};
 
 /// Which WASAPI mode the caller asked [`open_wasapi`] to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1437,6 +1527,16 @@ fn run_wasapi_thread<F>(
     // - Shared mode pre-fills 1 period (clamped to `buffer_frames`) so playback starts glitch-free
     //   without overfilling a larger shared ring buffer.
     let mut frames_written: u64 = 0;
+    let mut fill = SharedFill::new(init.period_frames, init.buffer_frames);
+    #[cfg(test)]
+    if TEST_FULL_FILL.load(Ordering::Relaxed) {
+        fill = SharedFill::full(init.period_frames, init.buffer_frames);
+    }
+    FILL_DIAG.wakeups.store(0, Ordering::Relaxed);
+    FILL_DIAG.min_padding.store(u32::MAX, Ordering::Relaxed);
+    FILL_DIAG.max_padding.store(0, Ordering::Relaxed);
+    FILL_DIAG.margin_grows.store(0, Ordering::Relaxed);
+    FILL_DIAG.margin.store(fill.margin(), Ordering::Relaxed);
     let preroll_frames = if init.exclusive {
         init.buffer_frames
     } else {
@@ -1540,7 +1640,19 @@ fn run_wasapi_thread<F>(
         } else {
             // SAFETY: `audio_client` is active in shared mode.
             match unsafe { init.audio_client.GetCurrentPadding() } {
-                Ok(pad) => (init.buffer_frames.saturating_sub(pad), pad),
+                Ok(pad) => {
+                    let (frames, grew) = fill.on_wake(pad);
+                    FILL_DIAG.wakeups.fetch_add(1, Ordering::Relaxed);
+                    FILL_DIAG.min_padding.fetch_min(pad, Ordering::Relaxed);
+                    FILL_DIAG.max_padding.fetch_max(pad, Ordering::Relaxed);
+                    if grew {
+                        FILL_DIAG.margin_grows.fetch_add(1, Ordering::Relaxed);
+                        FILL_DIAG.margin.store(fill.margin(), Ordering::Relaxed);
+                        // The delay grew with the margin: let the clock measure it again.
+                        mixer.relock_latency();
+                    }
+                    (frames, pad)
+                }
                 Err(e) => {
                     exit_error = Some(map_runtime_hresult("GetCurrentPadding", e));
                     break;
@@ -1625,6 +1737,172 @@ fn map_runtime_hresult(op: &str, err: windows::core::Error) -> StreamError {
 mod tests {
     use super::*;
 
+
+    /// Simulates the engine: one tick per period takes `period` frames from the queue (an underrun when it holds
+    /// fewer), then the loop wakes `late` frames' time after the tick and writes what `SharedFill` asks.
+    fn simulate(fill: &mut SharedFill, period: u32, ticks: u32, late: impl Fn(u32) -> u32) -> (u32, u32) {
+        let mut queued = fill.target();
+        let (mut underruns, mut min_wake_padding) = (0u32, u32::MAX);
+        for tick in 0..ticks {
+            // The engine's tick.
+            if queued < period {
+                underruns += 1;
+                queued = 0;
+            } else {
+                queued -= period;
+            }
+            // Wake-ups later than a period miss the next tick(s) before writing.
+            let mut missed = late(tick) / period;
+            while missed > 0 {
+                if queued < period {
+                    underruns += 1;
+                    queued = 0;
+                } else {
+                    queued -= period;
+                }
+                missed -= 1;
+            }
+            min_wake_padding = min_wake_padding.min(queued);
+            let (frames, _) = fill.on_wake(queued);
+            queued += frames;
+        }
+        (underruns, min_wake_padding)
+    }
+
+    #[test]
+    fn shared_fill_steady_state_queues_one_period_plus_margin() {
+        let mut f = SharedFill::new(128, 280);
+        assert_eq!((f.margin(), f.target()), (32, 160));
+        let (underruns, min_pad) = simulate(&mut f, 128, 5000, |_| 0);
+        assert_eq!(underruns, 0);
+        assert_eq!(min_pad, 32, "steady state leaves exactly the margin queued at a wake-up");
+        assert_eq!(f.margin(), 32, "no growth without a late wake-up");
+        // Every steady write is one period.
+        let mut g = SharedFill::new(128, 280);
+        for _ in 0..20 {
+            g.on_wake(32);
+        }
+        assert_eq!(g.on_wake(32), (128, false));
+    }
+
+    #[test]
+    fn shared_fill_queues_less_than_the_old_full_buffer() {
+        // Old behaviour: wake-up finds buffer - period queued, 152 frames. New: 32.
+        let f = SharedFill::new(128, 280);
+        assert!(f.target() - 128 < 280 - 128);
+    }
+
+    #[test]
+    fn shared_fill_ignores_the_warm_up_wakeups() {
+        let mut f = SharedFill::new(128, 280);
+        for _ in 0..FILL_WARMUP_WAKEUPS {
+            let (_, grew) = f.on_wake(0);
+            assert!(!grew);
+        }
+        assert_eq!(f.margin(), 32);
+        let (frames, grew) = f.on_wake(0);
+        assert!(grew, "an empty buffer after warm-up is a missed period");
+        assert_eq!(f.margin(), 152, "back to the old full buffer");
+        assert_eq!(frames, 280, "refills the whole buffer");
+    }
+
+    #[test]
+    fn shared_fill_grows_after_a_late_wakeup_and_never_past_the_buffer() {
+        let mut f = SharedFill::new(128, 280);
+        // A wake-up 1.5 periods late, now and then.
+        let (underruns, _) = simulate(&mut f, 128, 2000, |t| if t % 50 == 49 { 192 } else { 0 });
+        assert_eq!(underruns, 1, "only the first late wake-up cannot be predicted; the full buffer rides out the rest");
+        assert!(f.margin() > 32, "margin did not grow");
+        assert!(f.margin() <= 280 - 128);
+        assert!(f.target() <= 280);
+        // Grown to the whole buffer, nothing can be written past it.
+        for _ in 0..50 {
+            let (frames, _) = f.on_wake(0);
+            assert!(frames <= 280);
+        }
+        let (frames, grew) = f.on_wake(10);
+        assert!(!grew);
+        assert_eq!(f.target(), 280);
+        assert!(frames <= 270);
+    }
+
+    #[test]
+    fn shared_fill_with_a_full_margin_acts_like_the_old_loop() {
+        // 128-frame period in a 280-frame buffer: margin 152 fills the buffer.
+        let f = SharedFill::full(128, 280);
+        assert_eq!(f.target(), 280);
+        // Buffer no bigger than a period: no room for a margin, so it fills the buffer.
+        let mut g = SharedFill::new(480, 480);
+        assert_eq!(g.target(), 480);
+        assert_eq!(g.on_wake(0), (480, false));
+        assert_eq!(g.on_wake(100), (380, false));
+    }
+
+    /// On the real default output device (muted: no music, no sounds): what the shared-mode loop queues and the
+    /// output delay the clock uses, with the old full-buffer fill and with the new one. Run with
+    /// `cargo test -p osu-audio --lib fill_on_real_device -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "opens the real audio device (silent)"]
+    fn fill_on_real_device() {
+        use crate::{AudioConfig, AudioEngine};
+        // Last two rounds: every core spins, to see whether late wake-ups make the margin grow.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut spinners = Vec::new();
+        for (round, full) in [true, false, true, false, true, false].into_iter().enumerate() {
+            if round == 4 {
+                for _ in 0..thread::available_parallelism().map_or(8, |n| n.get()) {
+                    let stop = Arc::clone(&stop);
+                    spinners.push(thread::spawn(move || {
+                        let mut x = 1u64;
+                        while !stop.load(Ordering::Relaxed) {
+                            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                        }
+                    }));
+                }
+            }
+            TEST_FULL_FILL.store(full, Ordering::Relaxed);
+            let engine = match AudioEngine::new(AudioConfig::default()) {
+                Ok(e) => e,
+                Err(e) => {
+                    println!("no audio device: {e}");
+                    return;
+                }
+            };
+            engine.set_volumes(0.0, 0.0, 0.0);
+            engine.play();
+            std::thread::sleep(std::time::Duration::from_millis(4000));
+            let st = engine.stats();
+            let rate = f64::from(st.sample_rate);
+            println!(
+                "{} fill: path {:?}, period {} / buffer {} frames; wake-ups {}, queued at wake-up min {} max {} frames ({:.2}..{:.2} ms), margin grows {}, margin {}; output_delay_ms {:.3}, max callback gap {:.3} ms, stream_error {:?}",
+                match (full, round >= 4) {
+                    (true, false) => "old full-buffer",
+                    (false, false) => "new",
+                    (true, true) => "old full-buffer (all cores busy)",
+                    (false, true) => "new (all cores busy)",
+                },
+                st.output_path,
+                st.period_frames,
+                st.buffer_frames,
+                FILL_DIAG.wakeups.load(Ordering::Relaxed),
+                FILL_DIAG.min_padding.load(Ordering::Relaxed),
+                FILL_DIAG.max_padding.load(Ordering::Relaxed),
+                f64::from(FILL_DIAG.min_padding.load(Ordering::Relaxed)) / rate * 1000.0,
+                f64::from(FILL_DIAG.max_padding.load(Ordering::Relaxed)) / rate * 1000.0,
+                FILL_DIAG.margin_grows.load(Ordering::Relaxed),
+                FILL_DIAG.margin.load(Ordering::Relaxed),
+                st.output_delay_ms,
+                st.max_callback_gap_ms,
+                st.stream_error,
+            );
+            drop(engine);
+        }
+        stop.store(true, Ordering::Relaxed);
+        for t in spinners {
+            let _ = t.join();
+        }
+        TEST_FULL_FILL.store(false, Ordering::Relaxed);
+    }
 
     /// Diagnostic test (run manually with `-- --ignored --nocapture`) that prints
     /// raw WASAPI latency/period/padding/clock numbers on the host audio device.

@@ -105,6 +105,67 @@ fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
     )
 }
 
+/// Catmull-Rom weights for the four taps `y0..y3` at fractional position `t` (the same cubic as
+/// [`catmull_rom`], expanded per tap so a block with a constant `t` computes them once).
+#[inline]
+fn catmull_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        0.5 * (-t + 2.0 * t2 - t3),
+        0.5 * (2.0 - 5.0 * t2 + 3.0 * t3),
+        0.5 * (t + 4.0 * t2 - 3.0 * t3),
+        0.5 * (t3 - t2),
+    ]
+}
+
+/// Renders `out.len() / 2` consecutive frames of `music` when the music rate equals the device rate and the
+/// playback speed is exactly 1: output frame `k` is the music at `base_ms + (first_index + k) * ms_per_frame`,
+/// the position [`read_music`] would be asked for, but the fractional position is worked out once for the block
+/// (it is the same for every frame of it) instead of once per frame. The two agree to about 1e-8 (the per-frame
+/// position carries f64 rounding noise in its fraction).
+///
+/// Falls back to [`read_music`] per frame wherever the block is not entirely inside the decoded track.
+fn read_block_unit_step(music: &MusicBuffer, base_ms: f64, first_index: u64, ms_per_frame: f64, out: &mut [f32]) {
+    let n = out.len() / 2;
+    let rate = music.sample_rate();
+    let raw0 = base_ms + first_index as f64 * ms_per_frame;
+    let pos0 = raw0 * (f64::from(rate) / 1000.0);
+    let slow = |out: &mut [f32]| {
+        for (k, f) in out.chunks_exact_mut(2).enumerate() {
+            let raw_ms = base_ms + (first_index + k as u64) as f64 * ms_per_frame;
+            let (l, r) = read_music(music, raw_ms);
+            f[0] = l;
+            f[1] = r;
+        }
+    };
+    if rate == 0 || !(1.0..1.0e12).contains(&pos0) {
+        slow(out);
+        return;
+    }
+    let idx0 = pos0.floor() as usize;
+    // Every frame of the block must be a real track frame (past the end, `read_music` gives silence).
+    if idx0.saturating_add(n) > music.end_frame() {
+        slow(out);
+        return;
+    }
+    let w = catmull_weights((pos0 - idx0 as f64) as f32);
+    for (k, f) in out.chunks_exact_mut(2).enumerate() {
+        let first = idx0 - 1 + k;
+        if let Some(s) = music.window4(first) {
+            f[0] = w[0] * s[0] + w[1] * s[2] + w[2] * s[4] + w[3] * s[6];
+            f[1] = w[0] * s[1] + w[1] * s[3] + w[2] * s[5] + w[3] * s[7];
+        } else {
+            let a = music.frame(first as isize);
+            let b = music.frame(first as isize + 1);
+            let c = music.frame(first as isize + 2);
+            let d = music.frame(first as isize + 3);
+            f[0] = w[0] * a.0 + w[1] * b.0 + w[2] * c.0 + w[3] * d.0;
+            f[1] = w[0] * a.1 + w[1] * b.1 + w[2] * c.1 + w[3] * d.1;
+        }
+    }
+}
+
 /// Cubic Catmull-Rom resampler (pitch shifts with playback rate).
 pub(crate) struct ResamplingSpeedProcessor;
 
@@ -132,6 +193,10 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
         out: &mut [f32],
     ) {
         let ms_per_device_frame = (1000.0 / f64::from(device_rate)) * rate;
+        if rate == 1.0 && music.sample_rate() == device_rate {
+            read_block_unit_step(music, segment_start_ms, first_frame, ms_per_device_frame, out);
+            return;
+        }
         for (k, f) in out.chunks_exact_mut(2).enumerate() {
             let raw_ms = segment_start_ms + (first_frame + k as u64) as f64 * ms_per_device_frame;
             let (l, r) = read_music(music, raw_ms);
@@ -158,14 +223,33 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
 /// so a drum hit is heard where the clock says. The sustained sound wanders around
 /// that line by the splice search (a few ms), which is inaudible and unmeasurable
 /// by ear, while a hit off the line would be heard as a timing error.
+///
+/// Direct mode: at an exact 1.0 speed, with the music at the device rate, the stretcher passes its input through
+/// unchanged and its clock is `frames delivered`. The processor then skips the stretcher and reads the music
+/// itself ([`read_block_unit_step`]); the output and the clock are the same as the stretcher's. It enters direct
+/// mode on a fresh stream at 1.0, and again once the stretcher has run at 1.0 long enough that everything it had
+/// pending (splices, taken-out hits) has been played; it leaves it, with no seam, when the speed changes (see
+/// `leave_direct`).
 pub(crate) struct StretchSpeedProcessor {
     stretcher: Stretcher,
-    /// Raw music position of input frame 0 of the current stream.
+    /// Raw music position of input frame 0 of the current stretcher stream.
     start_raw_ms: f64,
     /// Next input frame (device rate, since `restart`) to hand the stretcher.
     in_next: u64,
-    /// Output frames rendered since `restart`.
+    /// Output frames rendered by the stretcher since its last reset.
     out_total: u64,
+    /// Fast path allowed (off only in tests that compare against the stretcher).
+    direct_enabled: bool,
+    /// Direct mode may start again on a stream that has been through other speeds (off only in tests).
+    direct_reentry: bool,
+    /// Direct mode: the music is read straight, the stretcher is idle.
+    direct: bool,
+    /// Raw music position of direct frame 0.
+    direct_start_raw_ms: f64,
+    /// Output frames delivered in direct mode.
+    direct_frames: u64,
+    /// Output frames the stretcher delivered in a row at an exact 1.0 speed.
+    exact_run: u64,
 }
 
 impl StretchSpeedProcessor {
@@ -176,32 +260,54 @@ impl StretchSpeedProcessor {
             start_raw_ms: 0.0,
             in_next: 0,
             out_total: 0,
+            direct_enabled: true,
+            direct_reentry: true,
+            direct: false,
+            direct_start_raw_ms: 0.0,
+            direct_frames: 0,
+            exact_run: 0,
         }
     }
-}
 
-impl SpeedProcessor for StretchSpeedProcessor {
-    fn restart(&mut self, start_raw_ms: f64) {
+    /// Frames at an exact 1.0 after which nothing the stretcher held from an earlier speed is left to play.
+    fn settle_frames(&self) -> u64 {
+        (2 * self.stretcher.latency_frames() + self.stretcher.hop_frames()) as u64
+    }
+
+    /// Whether the stretcher stream can be handed over to direct mode now (speed is exactly 1.0, music at the
+    /// device rate). Returns the raw music position of the next output frame.
+    fn direct_entry(&self, device_rate: u32) -> Option<f64> {
+        let ms_per_in = 1000.0 / f64::from(device_rate);
+        if self.out_total == 0 {
+            // Fresh stream: the next output frame is input frame 0.
+            return Some(self.start_raw_ms);
+        }
+        let hop = self.stretcher.hop_frames() as u64;
+        let at_hop_edge = self.out_total.is_multiple_of(hop);
+        let src = self.stretcher.source_position();
+        // At a hop edge in steady 1.0, the clock (`straight + 1`) and the audio position (`source_position`) agree.
+        let steady = (self.stretcher.straight_position() + 1.0 - src).abs() < 1e-6;
+        if self.direct_reentry && self.exact_run >= self.settle_frames() && at_hop_edge && steady {
+            Some(self.start_raw_ms + src * ms_per_in)
+        } else {
+            None
+        }
+    }
+
+    /// Back to the stretcher: a new stream that starts at the music position direct mode reached, so the
+    /// sound goes on sample for sample and the clock goes on from the same position.
+    fn leave_direct(&mut self, device_rate: u32) {
+        let ms_per_in = 1000.0 / f64::from(device_rate);
+        self.direct = false;
         self.stretcher.reset();
-        self.start_raw_ms = start_raw_ms;
+        self.start_raw_ms = self.direct_start_raw_ms + self.direct_frames as f64 * ms_per_in;
         self.in_next = 0;
         self.out_total = 0;
+        self.exact_run = 0;
     }
 
-    fn keeps_stream_on_rate_change(&self) -> bool {
-        true
-    }
-
-    fn render(
-        &mut self,
-        music: &MusicBuffer,
-        device_rate: u32,
-        rate: f64,
-        _segment_start_ms: f64,
-        _first_frame: u64,
-        out: &mut [f32],
-    ) {
-        self.stretcher.set_rate(rate);
+    /// Runs the stretcher for `out` (whole frames) at the speed `rate`.
+    fn render_stretched(&mut self, music: &MusicBuffer, device_rate: u32, rate: f64, out: &mut [f32]) {
         let ms_per_in = 1000.0 / f64::from(device_rate);
         let start = self.start_raw_ms;
         let in_next = &mut self.in_next;
@@ -218,8 +324,69 @@ impl SpeedProcessor for StretchSpeedProcessor {
             *in_next += n as u64;
             n
         };
+        self.stretcher.set_rate(rate);
         self.stretcher.process(&mut read, out);
         self.out_total += (out.len() / 2) as u64;
+    }
+}
+
+#[cfg(test)]
+impl StretchSpeedProcessor {
+    /// Turns the direct path off, to compare against (or time) the plain stretcher.
+    pub(crate) fn with_direct_disabled(mut self) -> Self {
+        self.direct_enabled = false;
+        self
+    }
+}
+
+impl SpeedProcessor for StretchSpeedProcessor {
+    fn restart(&mut self, start_raw_ms: f64) {
+        self.stretcher.reset();
+        self.start_raw_ms = start_raw_ms;
+        self.in_next = 0;
+        self.out_total = 0;
+        self.direct = false;
+        self.direct_frames = 0;
+        self.exact_run = 0;
+    }
+
+    fn keeps_stream_on_rate_change(&self) -> bool {
+        true
+    }
+
+    fn render(
+        &mut self,
+        music: &MusicBuffer,
+        device_rate: u32,
+        rate: f64,
+        _segment_start_ms: f64,
+        _first_frame: u64,
+        out: &mut [f32],
+    ) {
+        let exact = (rate - 1.0).abs() < 1e-9;
+        let direct_ok = self.direct_enabled && exact && music.sample_rate() == device_rate;
+        if direct_ok && !self.direct
+            && let Some(raw_ms) = self.direct_entry(device_rate)
+        {
+            self.direct = true;
+                self.direct_start_raw_ms = raw_ms;
+            self.direct_frames = 0;
+        }
+        if self.direct && !direct_ok {
+            self.leave_direct(device_rate);
+        }
+        if self.direct {
+            let ms_per_in = 1000.0 / f64::from(device_rate);
+            read_block_unit_step(music, self.direct_start_raw_ms, self.direct_frames, ms_per_in, out);
+            self.direct_frames += (out.len() / 2) as u64;
+            return;
+        }
+        self.render_stretched(music, device_rate, rate, out);
+        if exact {
+            self.exact_run += (out.len() / 2) as u64;
+        } else {
+            self.exact_run = 0;
+        }
     }
 
     fn written_raw_ms(
@@ -229,6 +396,9 @@ impl SpeedProcessor for StretchSpeedProcessor {
         device_rate: u32,
         rate: f64,
     ) -> f64 {
+        if self.direct {
+            return self.direct_start_raw_ms + (self.direct_frames as f64 / f64::from(device_rate)) * 1000.0;
+        }
         // Straight position of the last delivered frame, plus one frame of the
         // current slope for the next frame to be written.
         let pos = if self.out_total == 0 {
@@ -245,5 +415,201 @@ pub(crate) fn make_speed_processor(mode: SpeedMode, device_rate: u32) -> Box<dyn
     match mode {
         SpeedMode::Resample => Box::new(ResamplingSpeedProcessor::new()),
         SpeedMode::PreservePitch => Box::new(StretchSpeedProcessor::new(device_rate)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::ChunkWriter;
+    use std::sync::Arc;
+
+    const DEV: u32 = 48_000;
+
+    /// Deterministic test music: two tones, a little noise and a sharp decaying burst every 0.4 s (so the
+    /// stretcher's hit detection has something to take out when the speed is not 1).
+    fn signal(frames: usize) -> Vec<f32> {
+        let mut seed = 12345u32;
+        let mut out = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = ((seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * 0.02;
+            let t = i as f32 / DEV as f32;
+            let into_burst = i % 19_200;
+            let burst = if into_burst < 2400 { noise * 160.0 * (-(into_burst as f32) / 400.0).exp() } else { 0.0 };
+            let l = 0.3 * (t * 440.0 * std::f32::consts::TAU).sin() + noise + burst;
+            let r = 0.25 * (t * 660.0 * std::f32::consts::TAU).sin() - noise + burst;
+            out.push(l);
+            out.push(r);
+        }
+        out
+    }
+
+    fn music(rate: u32, shift: u32, data: &[f32]) -> Arc<MusicBuffer> {
+        let buf = MusicBuffer::new(shift, data.len() / 2 / (1 << shift) + 4, rate);
+        let mut w = ChunkWriter::new(&buf, Some(0));
+        w.write(0, data);
+        w.finish(true);
+        buf
+    }
+
+    fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    /// At 1.0 the fast path gives what the stretcher gives, and the same clock.
+    #[test]
+    fn stretch_direct_equals_stretcher_at_unit_speed() {
+        let data = signal(DEV as usize * 4);
+        let m = music(DEV, 10, &data);
+        for start in [1234.5678, 0.0, -50.0, 3500.25] {
+            let mut a = StretchSpeedProcessor::new(DEV);
+            let mut b = StretchSpeedProcessor::new(DEV);
+            b.direct_enabled = false;
+            a.restart(start);
+            b.restart(start);
+            let mut worst = 0.0f32;
+            let mut oa = vec![0.0f32; 4096];
+            let mut ob = vec![0.0f32; 4096];
+            // Odd block sizes, including ones that cross the 1024-frame chunk edges and the end of the music.
+            for &n in [128usize, 128, 480, 37, 1000, 2048, 1, 333, 128].iter().cycle().take(180) {
+                a.render(&m, DEV, 1.0, 0.0, 0, &mut oa[..n * 2]);
+                b.render(&m, DEV, 1.0, 0.0, 0, &mut ob[..n * 2]);
+                worst = worst.max(max_diff(&oa[..n * 2], &ob[..n * 2]));
+                let (ca, cb) = (a.written_raw_ms(0.0, 0, DEV, 1.0), b.written_raw_ms(0.0, 0, DEV, 1.0));
+                assert!((ca - cb).abs() < 1e-6, "clock differs: direct {ca} stretcher {cb}");
+            }
+            assert!(a.direct && !b.direct);
+            assert!(worst < 1e-5, "start {start}: direct differs from the stretcher by {worst}");
+        }
+    }
+
+    /// The resampler's fast path (rate 1, equal sample rates) equals its per-frame path.
+    #[test]
+    fn resampler_unit_step_equals_per_frame_path() {
+        let data = signal(DEV as usize * 2);
+        let m = music(DEV, 10, &data);
+        let mut p = ResamplingSpeedProcessor::new();
+        let mut fast = vec![0.0f32; 1000];
+        for (seg_start, first) in [(0.0, 0u64), (777.7, 1234), (-20.0, 0), (1990.0, 500)] {
+            for blk in 0..40u64 {
+                let first_frame = first + blk * 500;
+                p.render(&m, DEV, 1.0, seg_start, first_frame, &mut fast);
+                let ms = 1000.0 / f64::from(DEV);
+                let mut slow = vec![0.0f32; 1000];
+                for (k, f) in slow.chunks_exact_mut(2).enumerate() {
+                    let (l, r) = read_music(&m, seg_start + (first_frame + k as u64) as f64 * ms);
+                    f[0] = l;
+                    f[1] = r;
+                }
+                assert!(max_diff(&fast, &slow) < 1e-5, "block {blk} from {seg_start}");
+            }
+        }
+    }
+
+    /// Music at another rate than the device keeps the general path.
+    #[test]
+    fn unequal_rates_do_not_take_the_fast_path() {
+        let data = signal(44_100 * 2);
+        let m = music(44_100, 10, &data);
+        let mut p = StretchSpeedProcessor::new(DEV);
+        p.restart(0.0);
+        let mut out = vec![0.0f32; 512];
+        p.render(&m, DEV, 1.0, 0.0, 0, &mut out);
+        assert!(!p.direct);
+    }
+
+    /// After a trip through other speeds, handing the stream to direct mode changes nothing: a twin that stays on
+    /// the stretcher produces the same sound and the same clock from then on (music with sharp hits, which the
+    /// stretcher takes out at other speeds, so anything it still held from them would show).
+    #[test]
+    fn direct_reentry_is_invisible() {
+        let data = signal(DEV as usize * 6);
+        let m = music(DEV, 10, &data);
+        let mut a = StretchSpeedProcessor::new(DEV);
+        let mut b = StretchSpeedProcessor::new(DEV);
+        b.direct_reentry = false;
+        a.restart(250.0);
+        b.restart(250.0);
+        let mut oa = vec![0.0f32; 480 * 2];
+        let mut ob = vec![0.0f32; 480 * 2];
+        let plan: [(f64, usize); 5] = [(1.0, 20), (0.75, 120), (1.5, 120), (1.0, 100), (1.0, 100)];
+        let mut worst = 0.0f32;
+        let mut compared = 0;
+        for &(rate, blocks) in &plan {
+            for _ in 0..blocks {
+                a.render(&m, DEV, rate, 0.0, 0, &mut oa);
+                b.render(&m, DEV, rate, 0.0, 0, &mut ob);
+                if a.direct && rate == 1.0 && b.out_total > 0 {
+                    worst = worst.max(max_diff(&oa, &ob));
+                    compared += 1;
+                    let (ca, cb) = (a.written_raw_ms(0.0, 0, DEV, rate), b.written_raw_ms(0.0, 0, DEV, rate));
+                    assert!((ca - cb).abs() < 1e-6, "clock differs: direct {ca} stretcher {cb}");
+                }
+            }
+        }
+        assert!(compared > 20, "direct mode never came back ({compared} blocks compared)");
+        assert!(worst < 1e-5, "direct differs from the stretcher by {worst}");
+    }
+
+    /// 1.0 -> 0.8 -> 1.0 -> 1.25 -> 1.0 -> 0.8 -> 1.0: no jump in the sound, the clock keeps its pace, and direct
+    /// mode comes back once the stretcher has settled at 1.0.
+    #[test]
+    fn rate_changes_to_and_from_unit_speed_are_seamless() {
+        // A pure tone, so any seam shows as a step far above the tone's own slope.
+        let frames = DEV as usize * 8;
+        let mut data = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = 0.5 * (i as f32 / DEV as f32 * 440.0 * std::f32::consts::TAU).sin();
+            data.push(v);
+            data.push(v);
+        }
+        let m = music(DEV, 10, &data);
+        let slope = 0.5 * std::f32::consts::TAU * 440.0 / DEV as f32;
+        for enabled in [true, false] {
+            let mut p = StretchSpeedProcessor::new(DEV);
+            p.direct_enabled = enabled;
+            p.restart(100.0);
+            let mut out = vec![0.0f32; 480 * 2];
+            let mut prev = (0.0f32, 0.0f32);
+            let mut worst = 0.0f32;
+            let mut worst_clock = 0.0f64;
+            let mut re_entered = false;
+            let mut was_direct_at_first = false;
+            let plan: [(f64, usize); 7] =
+                [(1.0, 100), (0.8, 150), (1.0, 150), (1.25, 100), (1.0, 150), (0.8, 50), (1.0, 150)];
+            for (step, &(rate, blocks)) in plan.iter().enumerate() {
+                for b in 0..blocks {
+                    let before = p.written_raw_ms(0.0, 0, DEV, rate);
+                    p.render(&m, DEV, rate, 0.0, 0, &mut out);
+                    let after = p.written_raw_ms(0.0, 0, DEV, rate);
+                    for f in out.chunks_exact(2) {
+                        worst = worst.max((f[0] - prev.0).abs()).max((f[1] - prev.1).abs());
+                        prev = (f[0], f[1]);
+                    }
+                    // The clock moves by the music time this block covers (a rate change may slew it a little).
+                    let expect = 480.0 * rate / f64::from(DEV) * 1000.0;
+                    worst_clock = worst_clock.max((after - before - expect).abs());
+                    let tol = if b < 4 { 2.5 } else { 0.01 };
+                    assert!(
+                        (after - before - expect).abs() < tol,
+                        "enabled {enabled} step {step} block {b}: clock moved {} ms, expected {expect}",
+                        after - before
+                    );
+                    if step == 0 && b == 99 {
+                        was_direct_at_first = p.direct;
+                    }
+                    if step == 2 && b == 149 {
+                        re_entered = p.direct;
+                    }
+                }
+            }
+            eprintln!("enabled {enabled}: worst sample step {worst} (tone slope {slope}), worst clock error {worst_clock} ms");
+            assert!(worst < slope * 2.0 + 0.002, "enabled {enabled}: step of {worst} in the sound (tone slope {slope})");
+            if enabled {
+                assert!(was_direct_at_first, "fresh stream at 1.0 should be direct");
+                assert!(re_entered, "direct mode did not come back after settling at 1.0");
+            }
+        }
     }
 }
