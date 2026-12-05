@@ -2,6 +2,8 @@
 //! scene emission and the loud failures of what is not ported. (Geometry, flow, autosize, colour, transforms and lifetime
 //! against lazer's framework are in `framework_fixtures.rs`.)
 
+mod common;
+
 use osu_render::Scene;
 use osu_ui::*;
 
@@ -43,10 +45,10 @@ fn positional_queue_is_topmost_first_and_respects_masking() {
     tree.set_masking(masked, true);
     let back = tree.add(masked, Kind::Box);
     tree.set_size(back, v2(100.0, 100.0));
-    tree.set_handle_positional_input(back, true);
+    tree.set_input(back, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     let front = tree.add(masked, Kind::Box);
     tree.set_size(front, v2(100.0, 100.0));
-    tree.set_handle_positional_input(front, true);
+    tree.set_input(front, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     tree.update();
     let mut queue = Vec::new();
     tree.positional_input_queue(v2(10.0, 10.0), &mut queue);
@@ -98,23 +100,38 @@ fn box_emits_one_rotated_rectangle_in_window_pixels() {
     tree.update();
     let mut scene = Scene::new();
     let stats = Emitter::new().emit(&tree, &mut scene, EmitOptions { strict: true });
-    assert_eq!((scene.len(), stats.boxes), (1, 1));
+    assert_eq!((scene.len(), stats.quads), (1, 1));
 }
 
 #[test]
-#[should_panic(expected = "per-corner colour gradient")]
-fn strict_emit_stops_at_a_gradient() {
+fn a_gradient_is_four_vertex_colours() {
     let mut tree = Tree::new();
     let root = tree.root();
     let b = tree.add(root, Kind::Box);
     tree.set_size(b, v2(30.0, 40.0));
     tree.set_colour(b, ColourInfo::gradient_horizontal(SrgbColour(Color4::WHITE), SrgbColour(Color4::BLACK)));
     tree.update();
+    let mut rec = common::Recorder::default();
+    Emitter::new().emit_cached_to(&tree, &mut rec);
+    assert_eq!(rec.0.len(), 1);
+    assert!(rec.0[0].contains("tl: [1.0, 1.0, 1.0, 1.0]") && rec.0[0].contains("tr: [0.0, 0.0, 0.0, 1.0]"), "{}", rec.0[0]);
     Emitter::new().emit(&tree, &mut Scene::new(), EmitOptions { strict: true });
 }
 
 #[test]
-fn lenient_emit_counts_what_it_could_not_draw() {
+#[should_panic(expected = "only Mixture and Additive exist")]
+fn strict_emit_stops_at_a_blending_the_scene_lacks() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let b = tree.add(root, Kind::Box);
+    tree.set_size(b, v2(30.0, 40.0));
+    tree.set_blending(b, BlendingParameters::NONE);
+    tree.update();
+    Emitter::new().emit(&tree, &mut Scene::new(), EmitOptions { strict: true });
+}
+
+#[test]
+fn masking_edge_effects_and_shear_are_drawn_not_approximated() {
     let mut tree = Tree::new();
     let root = tree.root();
     let c = tree.add(root, Kind::Container);
@@ -125,8 +142,11 @@ fn lenient_emit_counts_what_it_could_not_draw() {
     tree.set_size(b, v2(30.0, 40.0));
     tree.set_shear(b, v2(0.3, 0.0));
     tree.update();
-    let stats = Emitter::new().emit(&tree, &mut Scene::new(), EmitOptions::default());
-    assert_eq!((stats.masking_unclipped, stats.edge_effects_skipped, stats.sheared_as_bounds), (1, 1, 1));
+    let mut rec = common::Recorder::default();
+    let stats = Emitter::new().emit_cached_to(&tree, &mut rec);
+    assert_eq!((stats.masks, stats.edge_effects, stats.quads, stats.blend_approximated), (1, 1, 1, 0));
+    assert_eq!(rec.0.len(), 3, "mask, quad, unmask: {:?}", rec.0);
+    assert!(rec.0[0].starts_with("mask ") && rec.0[2] == "unmask");
 }
 
 #[test]
@@ -143,7 +163,7 @@ fn dump_has_the_oracle_line_shape() {
     let root = tree.root();
     tree.set_size(root, v2(100.0, 100.0));
     let t = tree.add(root, Kind::Text);
-    tree.set_text(t, "hi \"there\"", 20.0);
+    tree.set_text(t, "hi \"there\"");
     tree.update();
     let mut lines = Vec::new();
     dump::dump(&tree, root, &mut lines);

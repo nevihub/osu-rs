@@ -26,7 +26,7 @@ fn depth_change_reorders_the_walk_and_keeps_the_caches() {
     common::assert_caches_and_emit(&tree, "after");
     let mut rec = common::Recorder::default();
     Emitter::new().emit_cached_to(&tree, &mut rec);
-    assert!(rec.0[0].contains("[25.0, 5.0]"), "the box at x = 20 draws first now: {:?}", rec.0);
+    assert!(rec.0[0].contains("tl: [20.0, 0.0]"), "the box at x = 20 draws first now: {:?}", rec.0);
 }
 
 #[test]
@@ -40,14 +40,14 @@ fn emit_without_update_still_draws_the_current_properties() {
     assert!(!tree.is_refreshed(), "a setter leaves a refresh pending");
     let mut scene = Scene::new();
     let stats = Emitter::new().emit(&tree, &mut scene, EmitOptions::default());
-    assert_eq!((stats.boxes, scene.len()), (1, 1));
+    assert_eq!((stats.quads, scene.len()), (1, 1));
     // the fallback computes from the properties: the same commands as after a refresh
     let (mut slow, mut fast) = (common::Recorder::default(), common::Recorder::default());
     Emitter::new().emit_reference_to(&tree, &mut slow, EmitOptions::default());
     tree.refresh();
     Emitter::new().emit_cached_to(&tree, &mut fast);
     assert_eq!(slow.0, fast.0);
-    assert!(slow.0[0].contains("[105.0, 5.0]"), "{:?}", slow.0);
+    assert!(slow.0[0].contains("tl: [100.0, 0.0]"), "{:?}", slow.0);
 }
 
 #[test]

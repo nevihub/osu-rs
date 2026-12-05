@@ -6,7 +6,8 @@
 //! - `Node::di` (`Drawable.DrawInfo`): the node's own position, scale, rotation, shear, origin, anchor, margin and size, the
 //!   parent's size and padding, and the parent's `DrawInfo`. A change flags the node and every alive descendant (`inv_di`).
 //! - `Node::ci` (`Drawable.DrawColourInfo`): colour, alpha and blending of the node and all ancestors (`inv_ci`).
-//! - `Hot::rec`: what a leaf draws (see `emit.rs`), derived from `di`, `ci`, draw size and text.
+//! - `Hot::rec`: what a leaf draws (see `emit.rs`), derived from `di`, `ci`, draw size and text; `Node::cmask`: what a masking
+//!   composite hands to the renderer (masking, border, edge effect), derived from the same.
 //!
 //! Invariant: if a node is flagged, every alive descendant is flagged too (flags are set on the way down, and a node is only
 //! cleaned after its parent). A node that is not alive or not present is left flagged and is cleaned when it comes back
@@ -18,6 +19,7 @@
 //! which tests compare against.
 
 use crate::colour::DrawColourInfo;
+use crate::emit::{composite_masking, leaf_rec, text_parts_into, Rec};
 use crate::math::*;
 use crate::node::*;
 use crate::tree::Tree;
@@ -28,36 +30,8 @@ pub(crate) const INV_CI: u8 = 2;
 pub(crate) const INV_GEO: u8 = 4;
 pub(crate) const INV_ALL: u8 = INV_DI | INV_CI | INV_GEO;
 
-pub(crate) const REC_NONE: u8 = 0;
-pub(crate) const REC_BOX: u8 = 1;
-pub(crate) const REC_TEXT: u8 = 2;
-/// `Rec::flags`: the colour was a gradient, drawn as its mean.
-pub(crate) const REC_GRADIENT: u8 = 1;
-/// `Rec::flags`: the quad is sheared (or text is rotated), drawn as its bounds.
-pub(crate) const REC_SHEARED: u8 = 2;
-
 /// `Hot::cflags` of a container.
 pub(crate) const CF_MASKING: u8 = 1;
-pub(crate) const CF_EDGE: u8 = 2;
-
-/// What one leaf draws, ready to push into a scene.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct Rec {
-    pub kind: u8,
-    pub additive: bool,
-    pub flags: u8,
-    /// Box: centre. Text: top-left.
-    pub p: [f32; 2],
-    /// Box: size.
-    pub s: [f32; 2],
-    /// Box: angle in radians. Text: font size in pixels.
-    pub x: f32,
-    pub colour: [f32; 4],
-}
-
-impl Rec {
-    pub const NONE: Rec = Rec { kind: REC_NONE, additive: false, flags: 0, p: [0.0; 2], s: [0.0; 2], x: 0.0, colour: [0.0; 4] };
-}
 
 /// The per-node data the frame loops read, kept apart from the big `Node` so the loops walk dense memory.
 #[derive(Clone, Copy)]
@@ -68,12 +42,14 @@ pub(crate) struct Hot {
     pub present: bool,
     pub leaf: bool,
     pub cflags: u8,
+    /// The leaf's blending could not be drawn exactly (see `EmitStats::blend_approximated`).
+    pub approx: bool,
     pub rec: Rec,
 }
 
 impl Hot {
     pub fn new(leaf: bool) -> Hot {
-        Hot { busy: 0, present: true, leaf, cflags: 0, rec: Rec::NONE }
+        Hot { busy: 0, present: true, leaf, cflags: 0, approx: false, rec: Rec::None }
     }
 }
 
@@ -175,6 +151,9 @@ impl Tree {
             self.inv_di(c);
             if self.nodes[c.0 as usize].relative_size_axes != Axes::NONE {
                 self.inv_size(c);
+                // the invalidation comes from the parent: a SpriteText lays its characters out again when it is next read (its
+                // own size write then tells the parent; nothing tells the parent before)
+                self.mark_text_from_parent(c);
             }
         }
     }
@@ -233,7 +212,7 @@ impl Tree {
     /// Keeps `Hot::cflags` (what the walk counts for a container) in step.
     pub(crate) fn sync_cflags(&mut self, id: NodeId) {
         let n = &self.nodes[id.0 as usize];
-        let f = (if n.masking { CF_MASKING } else { 0 }) | (if n.edge_effect.kind != EdgeEffectType::None { CF_EDGE } else { 0 });
+        let f = if n.masking { CF_MASKING } else { 0 };
         self.hot[id.0 as usize].cflags = f;
     }
 
@@ -267,6 +246,7 @@ impl Tree {
     /// Brings every cached value (`DrawInfo`, `DrawColourInfo`, leaf records) up to date. `Tree::update` calls this; call it
     /// after changing properties without an update if the tree is then emitted.
     pub fn refresh(&mut self) {
+        self.flush_text();
         if self.reference {
             self.force_inv(NodeId(0));
         }
@@ -334,24 +314,43 @@ impl Tree {
         };
         self.nodes[id.0 as usize].inv = 0;
         if self.hot[id.0 as usize].leaf {
-            let mut rec = self.hot[id.0 as usize].rec;
-            if di_stale || inv & INV_GEO != 0 || rec.kind == REC_NONE {
-                crate::emit::rec_geometry(self, id, &di, &mut rec, false);
+            if di_stale || ci_stale || inv & INV_GEO != 0 {
+                self.refresh_leaf(id, &di, &ci, di_stale || inv & INV_GEO != 0);
             }
-            if ci_stale || rec.kind == REC_NONE {
-                crate::emit::rec_colour(self, id, &ci, &mut rec, false);
+        } else {
+            if di_stale || ci_stale || inv & INV_GEO != 0 {
+                let m = composite_masking(self, id, &di, &ci);
+                let slot = &mut self.nodes[id.0 as usize].cmask;
+                match (m, slot.as_deref_mut()) {
+                    (Some(m), Some(old)) => *old = m,
+                    (Some(m), None) => *slot = Some(Box::new(m)),
+                    (None, _) => *slot = None,
+                }
             }
-            self.hot[id.0 as usize].rec = rec;
-        } else if di_stale || ci_stale {
-            let mut i = 0;
-            while i < self.nodes[id.0 as usize].alive.len() {
-                let c = self.nodes[id.0 as usize].alive[i];
-                i += 1;
-                if self.hot[c.0 as usize].present {
-                    self.compute(c, &di, &ci);
+            if di_stale || ci_stale {
+                let mut i = 0;
+                while i < self.nodes[id.0 as usize].alive.len() {
+                    let c = self.nodes[id.0 as usize].alive[i];
+                    i += 1;
+                    if self.hot[c.0 as usize].present {
+                        self.compute(c, &di, &ci);
+                    }
                 }
             }
         }
+    }
+
+    /// A leaf's record (and a text leaf's glyph quads, when the geometry changed) from fresh `DrawInfo` and `DrawColourInfo`.
+    fn refresh_leaf(&mut self, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo, geometry: bool) {
+        if self.nodes[id.0 as usize].kind == Kind::Text && geometry {
+            let mut parts = std::mem::take(&mut self.nodes[id.0 as usize].parts);
+            text_parts_into(&self.nodes[id.0 as usize].text.as_deref().expect("text state").characters, di, &mut parts);
+            self.nodes[id.0 as usize].parts = parts;
+        }
+        let mut approx = false;
+        let rec = leaf_rec(self, id, di, ci, false, &mut approx);
+        self.hot[id.0 as usize].rec = rec;
+        self.hot[id.0 as usize].approx = approx;
     }
 
     /// Test hook: every drawn node's cached `DrawInfo`, `DrawColourInfo` and leaf record equals what is computed from the
@@ -406,13 +405,23 @@ impl Tree {
             return Err(format!("node {id:?} {:?}: cached presence is wrong", n.name));
         }
         if self.hot[id.0 as usize].leaf {
-            let mut rec = Rec::NONE;
-            crate::emit::rec_geometry(self, id, &di, &mut rec, false);
-            crate::emit::rec_colour(self, id, &ci, &mut rec, false);
-            if format!("{rec:?}") != format!("{:?}", self.hot[id.0 as usize].rec) {
+            let mut approx = false;
+            let rec = leaf_rec(self, id, &di, &ci, false, &mut approx);
+            if format!("{rec:?}") != format!("{:?}", self.hot[id.0 as usize].rec) || approx != self.hot[id.0 as usize].approx {
                 return Err(format!("node {id:?} {:?}: cached record {:?} != {:?}", n.name, self.hot[id.0 as usize].rec, rec));
             }
+            if n.kind == Kind::Text {
+                let mut parts = Vec::new();
+                text_parts_into(&n.text.as_deref().expect("text state").characters, &di, &mut parts);
+                if format!("{parts:?}") != format!("{:?}", n.parts) {
+                    return Err(format!("node {id:?} {:?}: cached glyph quads differ", n.name));
+                }
+            }
         } else {
+            let m = composite_masking(self, id, &di, &ci);
+            if format!("{m:?}") != format!("{:?}", n.cmask.as_deref()) {
+                return Err(format!("node {id:?} {:?}: cached masking record {:?} != {:?}", n.name, n.cmask, m));
+            }
             for c in &n.alive {
                 if self.nodes[c.0 as usize].is_present() {
                     self.check_node(*c, &di, &ci)?;

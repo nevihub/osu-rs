@@ -106,7 +106,7 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
     s.push_str(",\"z\":");
     fv(s, n.depth);
 
-    let q = Quad::from_rect(tree.draw_rectangle(id)).mul(&di.matrix);
+    let q = tree.screen_space_draw_quad_with(id, di);
     s.push_str(",\"quad\":[");
     for (i, p) in [q.tl, q.tr, q.br, q.bl].iter().enumerate() {
         if i > 0 {
@@ -168,6 +168,17 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
                 colour(s, &n.border_colour);
             }
         }
+        if n.edge_effect.kind != EdgeEffectType::None {
+            let e = &n.edge_effect;
+            let _ = write!(s, ",\"edge_effect\":{{\"type\":\"{}\",\"radius\":", if e.kind == EdgeEffectType::Shadow { "Shadow" } else { "Glow" });
+            fv(s, e.radius);
+            s.push_str(",\"roundness\":");
+            fv(s, e.roundness);
+            vec(s, "offset", e.offset);
+            s.push_str(",\"colour\":");
+            srgb(s, e.colour);
+            let _ = write!(s, ",\"hollow\":{}}}", e.hollow);
+        }
         if n.padding != MarginPadding::ZERO {
             s.push_str(",\"padding\":[");
             for (i, v) in [n.padding.top, n.padding.right, n.padding.bottom, n.padding.left].iter().enumerate() {
@@ -179,9 +190,67 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
             s.push(']');
         }
     }
-    if n.kind == Kind::Text {
+    if let Some(t) = n.text.as_deref() {
         s.push_str(",\"text\":");
-        json_str(s, &n.text);
+        json_str(s, &t.text);
+        s.push_str(",\"font\":{\"family\":");
+        json_str(s, t.font.family.as_deref().unwrap_or(""));
+        s.push_str(",\"weight\":");
+        json_str(s, t.font.weight.as_deref().unwrap_or(""));
+        s.push_str(",\"size\":");
+        fv(s, t.font.size);
+        if t.font.italics {
+            s.push_str(",\"italics\":true");
+        }
+        if t.font.fixed_width {
+            s.push_str(",\"fixed_width\":true");
+        }
+        s.push('}');
+        if t.shadow {
+            s.push_str(",\"shadow\":{\"offset\":[");
+            fv(s, t.shadow_offset.x);
+            s.push(',');
+            fv(s, t.shadow_offset.y);
+            s.push_str("],\"colour\":");
+            srgb(s, t.shadow_colour);
+            s.push('}');
+        }
+        if t.spacing != Vec2::ZERO {
+            vec(s, "spacing", t.spacing);
+        }
+        if t.allow_multiline {
+            s.push_str(",\"multiline\":true");
+        }
+        if t.truncate {
+            s.push_str(",\"truncate\":true");
+        }
+    } else if matches!(n.kind, Kind::Box | Kind::Sprite) {
+        let default_state = SpriteState::default();
+        let sp = n.sprite.as_deref().unwrap_or(&default_state);
+        match (&sp.texture, n.kind) {
+            (Some(t), _) => {
+                s.push_str(",\"texture\":{\"name\":");
+                json_str(s, t.name());
+                if !t.store().is_empty() {
+                    s.push_str(",\"store\":");
+                    json_str(s, t.store());
+                }
+                let _ = write!(s, ",\"width\":{},\"height\":{},\"scale_adjust\":", t.width(), t.height());
+                fv(s, t.scale_adjust());
+                s.push('}');
+            }
+            (None, Kind::Box) => s.push_str(",\"texture\":{\"name\":\"\",\"width\":1,\"height\":1,\"scale_adjust\":1}"),
+            _ => {}
+        }
+        let r = crate::emit::draw_texture_rectangle(sp, tree.draw_size(id));
+        s.push_str(",\"texture_rect\":[");
+        for (i, v) in [r.x, r.y, r.w, r.h].iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            fv(s, *v);
+        }
+        s.push(']');
     }
     s.push('}');
 }

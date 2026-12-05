@@ -1,22 +1,26 @@
-//! The per-frame walk that turns the tree into `osu_render::Scene` commands (window pixels, drawn in tree order).
+//! The per-frame walk that turns the tree into `osu_render::Scene` commands (window pixels, drawn in tree order), through the
+//! framework's own drawing contract: `DrawQuad` for sprites and boxes, masking with edge effects for masking composites, glyph quads
+//! for text.
 //!
-//! framework: osu.Framework/Graphics/Containers/CompositeDrawable.cs CompositeDrawable.UpdateSubTree / BuildDrawNodeTree (what is drawn,
-//! in which order); Drawable.DrawColourInfo for the colour. Nothing here allocates once the `Scene` has grown to its working size.
+//! framework: osu.Framework/Graphics/Containers/CompositeDrawable.cs CompositeDrawable.BuildDrawNodeTree (what is drawn, in which order),
+//! CompositeDrawable.DrawNode.cs (masking and edge effect), Sprites/SpriteDrawNode.cs (`Blit`), Sprites/SpriteText.DrawNode.cs
+//! (`Draw`, `updateScreenSpaceCharacters`); Drawable.DrawColourInfo for the colour. Nothing here allocates once the `Scene` has grown to
+//! its working size.
 //!
 //! `Emitter::emit` draws from the caches `Tree::refresh` keeps (`cache.rs`): a walk over the alive, present nodes that pushes each
 //! leaf's ready record. `Emitter::emit_reference` computes everything from the properties as the framework does; the two draw the
 //! same (tests compare them command for command).
 //!
-//! What `Scene` can not draw yet (proposals for osu-render are in the crate's report): clipping to a rounded rectangle (masking),
-//! border, edge effects (shadow, glow), per-corner colour gradients and sheared quads. In strict mode (`EmitOptions::strict`) the
-//! walk stops with `todo!` on the first such drawable; otherwise it draws the nearest thing and counts the loss in `EmitStats`.
+//! Not drawn: `BufferedContainer` (no such node), blending other than `Mixture` and `Additive` (the `Scene` has these two); in
+//! strict mode (`EmitOptions::strict`) the walk stops with `todo!` there, otherwise it draws with `Mixture` and counts the loss.
 
 use crate::cache::*;
-use crate::colour::{BlendFactor, DrawColourInfo};
+use crate::colour::{BlendFactor, BlendingParameters, ColourInfo, DrawColourInfo};
 use crate::math::*;
 use crate::node::*;
+use crate::text::TextBuilderGlyph;
 use crate::tree::Tree;
-use osu_render::{Align, Blend, Scene};
+use osu_render::{Blend, CompositeMasking, Corners, EdgeEffectKind, Scene, SpriteTextPart, UiQuad, UiTexture};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmitOptions {
@@ -27,108 +31,264 @@ pub struct EmitOptions {
 /// What one walk drew and what it could not draw exactly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EmitStats {
-    pub boxes: u32,
+    /// `Box` and `Sprite` quads.
+    pub quads: u32,
+    /// `SpriteText` runs.
     pub texts: u32,
     pub containers_visited: u32,
-    /// Containers with `Masking` whose clip is not applied (and rounded corners / border not drawn).
-    pub masking_unclipped: u32,
-    pub edge_effects_skipped: u32,
-    pub gradients_flattened: u32,
-    pub sheared_as_bounds: u32,
+    /// Masking composites (a `PushMaskingInfo` each).
+    pub masks: u32,
+    /// Masking composites with an edge effect.
+    pub edge_effects: u32,
+    /// Leaves whose blending is neither `Mixture` nor `Additive`, drawn with `Mixture`.
+    pub blend_approximated: u32,
 }
 
 /// Where an emit walk puts what it draws. `Scene` goes through `SceneSink`; tests record the calls.
 pub trait Sink {
-    /// `Scene::pill` of an unrounded, borderless box: centre, size, angle in radians, colour (r, g, b, a), additive blending.
-    fn pill(&mut self, center: [f32; 2], size: [f32; 2], angle: f32, colour: [f32; 4], additive: bool);
-    /// `Scene::text` left-aligned, `pos` the top-left of the line.
-    fn text(&mut self, pos: [f32; 2], size: f32, colour: [f32; 4], s: &str);
+    /// `IRenderer.DrawQuad` of a sprite or box.
+    fn quad(&mut self, q: &UiQuad);
+    /// `CompositeDrawableDrawNode.Draw` up to the children: edge effect, then `PushMaskingInfo`.
+    fn begin_masking(&mut self, c: &CompositeMasking);
+    /// `PopMaskingInfo` after the children.
+    fn end_masking(&mut self);
+    /// `SpriteTextDrawNode.Draw`: the glyph quads of one run, in front of their shadow if there is one.
+    fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend);
 }
 
 struct SceneSink<'a>(&'a mut Scene);
 
 impl Sink for SceneSink<'_> {
     #[inline]
-    fn pill(&mut self, center: [f32; 2], size: [f32; 2], angle: f32, colour: [f32; 4], additive: bool) {
-        self.0.pill(center, size, angle, 0.0, colour, 0.0, [0.0; 4], 0.0, 0.0, if additive { Blend::Additive } else { Blend::Alpha });
+    fn quad(&mut self, q: &UiQuad) {
+        self.0.ui_quad(q);
     }
     #[inline]
-    fn text(&mut self, pos: [f32; 2], size: f32, colour: [f32; 4], s: &str) {
-        self.0.text(pos, size, colour, Align::Left, s);
+    fn begin_masking(&mut self, c: &CompositeMasking) {
+        self.0.composite_masking_begin(c);
+    }
+    #[inline]
+    fn end_masking(&mut self) {
+        self.0.composite_masking_end();
+    }
+    #[inline]
+    fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend) {
+        self.0.ui_sprite_text(parts, colour, shadow, blend);
     }
 }
 
-/// A leaf's geometry part of its record: framework `Drawable.DrawRectangle` through `DrawInfo.Matrix`.
-/// In strict mode the walk stops with `todo!` at what the `Scene` can not draw.
-pub(crate) fn rec_geometry(tree: &Tree, id: NodeId, di: &DrawInfo, rec: &mut Rec, strict: bool) {
+/// `ColourInfo` as the `Scene`'s four vertex colours (`ColourInfo.*.SRGB`).
+pub(crate) fn corners(c: &ColourInfo) -> Corners<[f32; 4]> {
+    Corners { tl: c.tl.0.to_array(), tr: c.tr.0.to_array(), bl: c.bl.0.to_array(), br: c.br.0.to_array() }
+}
+
+/// What a leaf draws, ready to push into a scene.
+pub(crate) fn blend_of(b: &BlendingParameters, strict: bool, name: &str) -> (Blend, bool) {
+    if b.destination == BlendFactor::One {
+        (Blend::Additive, false)
+    } else if b.destination == BlendFactor::OneMinusSrcAlpha {
+        (Blend::Alpha, false)
+    } else {
+        if strict {
+            todo!("osu-render: blending {b:?} (only Mixture and Additive exist) on node {name:?}");
+        }
+        (Blend::Alpha, true)
+    }
+}
+
+fn quad_corners(q: &Quad) -> Corners<[f32; 2]> {
+    Corners { tl: [q.tl.x, q.tl.y], tr: [q.tr.x, q.tr.y], bl: [q.bl.x, q.bl.y], br: [q.br.x, q.br.y] }
+}
+
+/// `Quad.AABB`
+pub(crate) fn quad_aabb(q: &Quad) -> [i32; 4] {
+    let min_x = q.tl.x.min(q.tr.x).min(q.bl.x).min(q.br.x).floor() as i32;
+    let min_y = q.tl.y.min(q.tr.y).min(q.bl.y).min(q.br.y).floor() as i32;
+    let max_x = q.tl.x.max(q.tr.x).max(q.bl.x).max(q.br.x).ceil() as i32;
+    let max_y = q.tl.y.max(q.tr.y).max(q.bl.y).max(q.br.y).ceil() as i32;
+    [min_x, min_y, max_x - min_x, max_y - min_y]
+}
+
+/// What a text leaf hands to `Sink::text` besides the glyph quads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextRec {
+    pub colour: Corners<[f32; 4]>,
+    pub shadow: Option<(Corners<[f32; 4]>, [f32; 2])>,
+    pub blend: Blend,
+}
+
+/// A leaf's record: what it draws, or nothing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rec {
+    /// Draws nothing (no texture, an empty rectangle, or not computed yet).
+    None,
+    Quad(UiQuad),
+    Text(TextRec),
+}
+
+/// framework: Sprite.DrawTextureRectangle
+pub(crate) fn draw_texture_rectangle(sp: &SpriteState, draw_size: Vec2) -> RectF {
+    let mut r = sp.texture_rectangle;
+    if sp.texture_relative_size_axes != Axes::NONE {
+        if sp.texture_relative_size_axes.has(Axes::X) {
+            r.x *= draw_size.x;
+            r.w *= draw_size.x;
+        }
+        if sp.texture_relative_size_axes.has(Axes::Y) {
+            r.y *= draw_size.y;
+            r.h *= draw_size.y;
+        }
+    }
+    r
+}
+
+/// framework: RectangleF.RelativeIn
+fn relative_in(a: RectF, other: RectF) -> RectF {
+    let (sx, sy) = (a.w / other.w, a.h / other.h);
+    RectF::new((a.x - other.x) / other.w, (a.y - other.y) / other.h, sx, sy)
+}
+
+/// framework: SpriteDrawNode.Blit through `RendererExtensions.DrawQuad` for a `Sprite` or a `Box`.
+pub(crate) fn sprite_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo, strict: bool, approx: &mut bool) -> Rec {
     let n = tree.node(id);
-    let q = Quad::from_rect(tree.draw_rectangle(id)).mul(&di.matrix);
-    let (e1, e2) = (q.tr - q.tl, q.bl - q.tl);
-    let (l1, l2) = ((e1.x * e1.x + e1.y * e1.y).sqrt(), (e2.x * e2.x + e2.y * e2.y).sqrt());
-    let dot = e1.x * e2.x + e1.y * e2.y;
-    let rectangular = dot.abs() <= 1e-4 * (l1 * l2).max(1.0);
-    rec.flags &= !REC_SHEARED;
-    match n.kind {
-        Kind::Box => {
-            rec.kind = REC_BOX;
-            if rectangular {
-                let center = (q.tl + q.br) * 0.5;
-                rec.p = [center.x, center.y];
-                rec.s = [l1, l2];
-                rec.x = e1.y.atan2(e1.x);
-            } else {
-                if strict {
-                    todo!("osu-render: sheared quad on node {:?}", n.name);
-                }
-                rec.flags |= REC_SHEARED;
-                let b = q.aabb_float();
-                rec.p = [b.x + b.w / 2.0, b.y + b.h / 2.0];
-                rec.s = [b.w, b.h];
-                rec.x = 0.0;
-            }
-        }
-        Kind::Text => {
-            rec.kind = REC_TEXT;
-            if !rectangular || e1.y.abs() > 1e-4 {
-                if strict {
-                    todo!("osu-render: rotated or sheared text on node {:?}", n.name);
-                }
-                rec.flags |= REC_SHEARED;
-            }
-            rec.p = [q.tl.x, q.tl.y];
-            rec.x = n.font_size * n.scale.y;
-        }
+    let default_state = SpriteState::default();
+    let sp = n.sprite.as_deref().unwrap_or(&default_state);
+    let (texture, white) = match (&sp.texture, n.kind) {
+        (Some(t), _) => (UiTexture::Image(t.image()), false),
+        (None, Kind::Box) => (UiTexture::White, true),
+        // `Texture?.Available != true`: nothing is drawn
+        (None, _) => return Rec::None,
+    };
+    let draw_size = tree.draw_size(id);
+    let draw_rect = RectF::new(0.0, 0.0, draw_size.x, draw_size.y);
+    if draw_rect.w == 0.0 || draw_rect.h == 0.0 {
+        return Rec::None;
+    }
+    // InflationAmount, ComputeScreenSpaceDrawQuad
+    let (inflation, quad) = if sp.edge_smoothness == Vec2::ZERO {
+        (Vec2::ZERO, Quad::from_rect(draw_rect).mul(&di.matrix))
+    } else {
+        let s = di.inverse.extract_scale();
+        let infl = v2(s[0], s[1]) * sp.edge_smoothness;
+        (infl, Quad::from_rect(draw_rect.inflate(infl)).mul(&di.matrix))
+    };
+    // TextureCoords = DrawRectangle.RelativeIn(DrawTextureRectangle) * (DisplayWidth, DisplayHeight), then Texture.GetTextureRect
+    let mut coords = relative_in(draw_rect, draw_texture_rectangle(sp, draw_size));
+    if let Some(t) = &sp.texture {
+        let (dw, dh) = (t.display_width(), t.display_height());
+        coords = RectF::new(coords.x * dw, coords.y * dh, coords.w * dw, coords.h * dh);
+        let (fx, fy) = (t.scale_adjust() / t.width() as f32, t.scale_adjust() / t.height() as f32);
+        coords = RectF::new(coords.x * fx, coords.y * fy, coords.w * fx, coords.h * fy);
+    }
+    let (blend, approximated) = blend_of(&ci.blending, strict, &n.name);
+    *approx |= approximated;
+    let mut q = UiQuad::new(texture, quad_corners(&quad), corners(&ci.colour));
+    q.texture_coords = if white && coords == RectF::new(0.0, 0.0, 1.0, 1.0) { None } else { Some([coords.x, coords.y, coords.w, coords.h]) };
+    q.inflation_percentage = [inflation.x / draw_rect.w, inflation.y / draw_rect.h];
+    q.blend = blend;
+    Rec::Quad(q)
+}
+
+/// framework: SpriteText.DrawNode.cs `updateScreenSpaceCharacters`: the characters' quads in screen space.
+pub(crate) fn text_parts_into(chars: &[TextBuilderGlyph], di: &DrawInfo, out: &mut Vec<SpriteTextPart>) {
+    out.clear();
+    let s = di.inverse.extract_scale();
+    let inflation = v2(s[0], s[1]);
+    for c in chars {
+        let Some(texture) = c.glyph.texture else { continue };
+        let r = c.draw_rectangle;
+        out.push(SpriteTextPart {
+            quad: quad_corners(&Quad::from_rect(r.inflate(inflation)).mul(&di.matrix)),
+            inflation_percentage: [if r.w == 0.0 { 0.0 } else { inflation.x / r.w }, if r.h == 0.0 { 0.0 } else { inflation.y / r.h }],
+            texture,
+        });
+    }
+}
+
+/// framework: SpriteText.DrawNode.cs `Draw`: the colours, the shadow and the blending of a run.
+pub(crate) fn text_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo, strict: bool, approx: &mut bool) -> TextRec {
+    let n = tree.node(id);
+    let st = n.text.as_deref().expect("a text node has text state");
+    let (blend, approximated) = blend_of(&ci.blending, strict, &n.name);
+    *approx |= approximated;
+    let shadow = if st.shadow {
+        // adjust shadow alpha based on highest component intensity to avoid muddy display of darker text
+        let avg = if ci.colour.has_single_colour {
+            ci.colour.tl.0.to_array()
+        } else {
+            let (a, b, c, d) = (ci.colour.tl.to_vector(), ci.colour.tr.to_vector(), ci.colour.bl.to_vector(), ci.colour.br.to_vector());
+            [(a[0] + b[0] + c[0] + d[0]) / 4.0, (a[1] + b[1] + c[1] + d[1]) / 4.0, (a[2] + b[2] + c[2] + d[2]) / 4.0, (a[3] + b[3] + c[3] + d[3]) / 4.0]
+        };
+        let shadow_alpha = avg[0].max(avg[1]).max(avg[2]).powi(2);
+        let mut c = ci.colour;
+        c.apply_child(ColourInfo::from_color4(st.shadow_colour).multiply_alpha(shadow_alpha));
+        // premultipliedShadowOffset = ToScreenSpace(shadowOffset * Font.Size) - ToScreenSpace(Vector2.Zero)
+        let o = di.matrix.transform(st.shadow_offset * st.font.size) - di.matrix.transform(Vec2::ZERO);
+        Some((corners(&c), [o.x, o.y]))
+    } else {
+        None
+    };
+    TextRec { colour: corners(&ci.colour), shadow, blend }
+}
+
+/// A leaf's record from the properties.
+pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo, strict: bool, approx: &mut bool) -> Rec {
+    match tree.node(id).kind {
+        Kind::Box | Kind::Sprite => sprite_rec(tree, id, di, ci, strict, approx),
+        Kind::Text => Rec::Text(text_rec(tree, id, di, ci, strict, approx)),
         Kind::Container | Kind::FillFlow => unreachable!("composites are walked, not drawn"),
     }
 }
 
-/// A leaf's colour part of its record: `Drawable.DrawColourInfo`.
-pub(crate) fn rec_colour(tree: &Tree, id: NodeId, ci: &DrawColourInfo, rec: &mut Rec, strict: bool) {
-    rec.flags &= !REC_GRADIENT;
-    rec.colour = if ci.colour.has_single_colour {
-        ci.colour.tl.0.to_array()
-    } else {
-        if strict {
-            todo!("osu-render: per-corner colour gradient on node {:?}", tree.node(id).name);
-        }
-        rec.flags |= REC_GRADIENT;
-        let (a, b, c, d) = (ci.colour.tl.0, ci.colour.tr.0, ci.colour.bl.0, ci.colour.br.0);
-        [(a.r + b.r + c.r + d.r) / 4.0, (a.g + b.g + c.g + d.g) / 4.0, (a.b + b.b + c.b + d.b) / 4.0, (a.a + b.a + c.a + d.a) / 4.0]
-    };
-    rec.additive = ci.blending.destination == BlendFactor::One;
+/// framework: CompositeDrawableDrawNode.ApplyState (what `Scene::composite_masking_begin` takes). `None` when the composite does not
+/// mask. Panics as the framework does when an edge effect or a border is set without masking.
+pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo) -> Option<CompositeMasking> {
+    let n = tree.node(id);
+    if !n.masking {
+        assert!(!(n.border_thickness != 0.0 || n.edge_effect.kind != EdgeEffectType::None), "Can not have border effects/edge effects if masking is disabled.");
+        return None;
+    }
+    let ds = tree.draw_size(id);
+    let rect = RectF::new(0.0, 0.0, ds.x, ds.y);
+    let e = &n.edge_effect;
+    Some(CompositeMasking {
+        draw_rectangle: [rect.x, rect.y, rect.w, rect.h],
+        matrix: di.matrix.r,
+        matrix_inverse: di.inverse.r,
+        screen_space_aabb: quad_aabb(&Quad::from_rect(rect).mul(&di.matrix)),
+        corner_radius: n.corner_radius,
+        corner_exponent: n.corner_exponent,
+        border_thickness: n.border_thickness,
+        border_colour: corners(&n.border_colour),
+        masking_smoothness: n.masking_smoothness,
+        edge_effect: osu_render::EdgeEffect {
+            kind: match e.kind {
+                EdgeEffectType::None => EdgeEffectKind::None,
+                EdgeEffectType::Shadow => EdgeEffectKind::Shadow,
+                EdgeEffectType::Glow => EdgeEffectKind::Glow,
+            },
+            colour: e.colour.to_array(),
+            offset: [e.offset.x, e.offset.y],
+            roundness: e.roundness,
+            radius: e.radius,
+            hollow: e.hollow,
+        },
+        draw_colour: corners(&ci.colour),
+    })
 }
 
-#[inline]
-fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut EmitStats) {
-    if rec.kind == REC_BOX {
-        stats.boxes += 1;
-        sink.pill(rec.p, rec.s, rec.x, rec.colour, rec.additive);
-    } else {
-        stats.texts += 1;
-        sink.text(rec.p, rec.x, rec.colour, &tree.node(id).text);
+fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats) {
+    match rec {
+        Rec::None => {}
+        Rec::Quad(q) => {
+            stats.quads += 1;
+            sink.quad(q);
+        }
+        Rec::Text(t) => {
+            stats.texts += 1;
+            sink.text(&node.parts, t.colour, t.shadow, t.blend);
+        }
     }
-    stats.gradients_flattened += (rec.flags & REC_GRADIENT) as u32;
-    stats.sheared_as_bounds += ((rec.flags & REC_SHEARED) >> 1) as u32;
 }
 
 #[derive(Default)]
@@ -141,7 +301,7 @@ impl Emitter {
         Emitter::default()
     }
 
-    /// Appends the tree's drawing to `scene` (which the caller clears per frame). The scene is left in playfield space.
+    /// Appends the tree's drawing to `scene` (which the caller clears per frame). Everything is in window pixels.
     ///
     /// Draws from the tree's caches (a walk over the alive, present nodes; no geometry is computed), so `Tree::update` (or
     /// `Tree::refresh`) must have run since the last property change. If it has not, or in strict mode, this falls back to
@@ -150,18 +310,12 @@ impl Emitter {
         if options.strict || !tree.is_refreshed() {
             return self.emit_reference(tree, scene, options);
         }
-        scene.set_window_space(true);
-        let stats = self.emit_cached_to(tree, &mut SceneSink(scene));
-        scene.set_window_space(false);
-        stats
+        self.emit_cached_to(tree, &mut SceneSink(scene))
     }
 
     /// As `emit`, but computes every quad and colour from the properties as the framework does, without any cache.
     pub fn emit_reference(&mut self, tree: &Tree, scene: &mut Scene, options: EmitOptions) -> EmitStats {
-        scene.set_window_space(true);
-        let stats = self.emit_reference_to(tree, &mut SceneSink(scene), options);
-        scene.set_window_space(false);
-        stats
+        self.emit_reference_to(tree, &mut SceneSink(scene), options)
     }
 
     /// `emit` into any `Sink` (test hook).
@@ -191,19 +345,11 @@ impl Emitter {
     fn walk_composite<S: Sink>(&mut self, tree: &Tree, sink: &mut S, o: EmitOptions, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo) {
         let n = tree.node(id);
         self.stats.containers_visited += 1;
-        if n.masking && (n.corner_radius > 0.0 || n.border_thickness > 0.0) {
-            if o.strict {
-                todo!("osu-render: clip to a rounded rectangle and draw a border (Masking, CornerRadius, BorderThickness) on node {:?}", n.name);
-            }
-            self.stats.masking_unclipped += 1;
-        } else if n.masking {
-            self.stats.masking_unclipped += 1;
-        }
-        if n.edge_effect.kind != EdgeEffectType::None {
-            if o.strict {
-                todo!("osu-render: edge effect (shadow/glow) on node {:?}", n.name);
-            }
-            self.stats.edge_effects_skipped += 1;
+        let mask = composite_masking(tree, id, di, ci);
+        if let Some(m) = &mask {
+            self.stats.masks += 1;
+            self.stats.edge_effects += (m.edge_effect.kind != EdgeEffectKind::None) as u32;
+            sink.begin_masking(m);
         }
         for c in &n.alive {
             let child = tree.node(*c);
@@ -215,29 +361,52 @@ impl Emitter {
             if child.kind.is_composite() {
                 self.walk_composite(tree, sink, o, *c, &cdi, &cci);
             } else {
-                let mut rec = Rec::NONE;
-                rec_geometry(tree, *c, &cdi, &mut rec, o.strict);
-                rec_colour(tree, *c, &cci, &mut rec, o.strict);
-                put(sink, tree, *c, &rec, &mut self.stats);
+                let mut approx = false;
+                let mut scratch = Vec::new();
+                if child.kind == Kind::Text {
+                    text_parts_into(&child.text.as_deref().expect("text state").characters, &cdi, &mut scratch);
+                }
+                let rec = leaf_rec(tree, *c, &cdi, &cci, o.strict, &mut approx);
+                self.stats.blend_approximated += approx as u32;
+                // `put` draws a text node's own parts; the reference walk has computed them fresh into `scratch`
+                match &rec {
+                    Rec::Text(t) => {
+                        self.stats.texts += 1;
+                        sink.text(&scratch, t.colour, t.shadow, t.blend);
+                    }
+                    other => put(sink, child, other, &mut self.stats),
+                }
             }
+        }
+        if mask.is_some() {
+            sink.end_masking();
         }
     }
 }
 
 fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats) {
     stats.containers_visited += 1;
-    let cf = tree.hot[id.0 as usize].cflags;
-    stats.masking_unclipped += (cf & CF_MASKING) as u32;
-    stats.edge_effects_skipped += ((cf & CF_EDGE) >> 1) as u32;
-    for c in &tree.node(id).alive {
+    let masking = tree.hot[id.0 as usize].cflags & CF_MASKING != 0;
+    let node = tree.node(id);
+    if masking {
+        let m = node.cmask.as_deref().expect("a drawn masking composite has its masking record");
+        stats.masks += 1;
+        stats.edge_effects += (m.edge_effect.kind != EdgeEffectKind::None) as u32;
+        sink.begin_masking(m);
+    }
+    for c in &node.alive {
         let h = &tree.hot[c.0 as usize];
         if !h.present {
             continue;
         }
         if h.leaf {
-            put(sink, tree, *c, &h.rec, stats);
+            put(sink, tree.node(*c), &h.rec, stats);
+            stats.blend_approximated += h.approx as u32;
         } else {
             walk_cached(tree, sink, *c, stats);
         }
+    }
+    if masking {
+        sink.end_masking();
     }
 }

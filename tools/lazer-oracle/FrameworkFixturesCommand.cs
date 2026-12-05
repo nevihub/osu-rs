@@ -8,11 +8,23 @@ using osu.Framework;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Effects;
 using osu.Framework.Graphics.Shapes;
+using osu.Framework.Graphics.Sprites;
+using osu.Framework.Graphics.Textures;
 using osu.Framework.Graphics.Transforms;
+using osu.Framework.Input;
+using osu.Framework.Input.Bindings;
+using osu.Framework.Input.Events;
+using osu.Framework.Input.Handlers;
+using osu.Framework.Input.StateChanges;
+using osu.Framework.IO.Stores;
 using osu.Framework.Platform;
 using osu.Framework.Timing;
+using osu.Game.Graphics;
+using osu.Game.Resources;
 using osuTK;
+using osuTK.Input;
 
 namespace LazerOracle
 {
@@ -23,7 +35,14 @@ namespace LazerOracle
     /// Spec: crates/osu-ui/tests/fixtures/framework.json (<c>fixtures[]</c>: name, samples (ms, any order), tree, optional rewind, optional probes).
     /// Output: <c>{schema, kind:"ui-framework", framework_version, spec, fixtures:[{name, samples:[{time, nodes:[ui-tree lines], hits?:[[pre-order index of each
     /// drawable whose ReceivePositionalInputAt(probe) is true]]}]}]}</c>.
-    /// No osu.Game screen is involved: this is osu-framework alone.
+    /// No osu.Game screen is involved: this is osu-framework alone (plus lazer's fonts and textures, which the game's resource store gets).
+    /// Extra spec for the lazer-drawing fixtures: node types <c>Sprite</c> (<c>texture</c>: a lookup name in the textures store, <c>texture_rectangle</c>,
+    /// <c>texture_relative_size_axes</c>, <c>edge_smoothness</c>) and <c>SpriteText</c> (<c>text</c>, <c>font</c> {typeface, weight, size, italics,
+    /// fixed_width}, <c>shadow</c>, <c>shadow_colour</c>, <c>shadow_offset</c>, <c>spacing</c>, <c>multiline</c>, <c>truncate</c>, <c>ellipsis</c>,
+    /// <c>use_full_glyph_height</c>, <c>max_width</c>, <c>width</c>, <c>height</c>, <c>padding</c>); containers take <c>edge_effect</c> and
+    /// <c>masking_smoothness</c>. Input fixtures (<c>"input": true</c>, <c>inputs</c>: one list of scripted inputs per sample) make the root an
+    /// InputManager; a node with <c>probe</c> logs every event it is offered (<c>events</c> of the sample, <c>state</c>: focused / hovered / dragged), a
+    /// <c>KeyBindingContainer</c> node has <c>key_bindings</c>.
     /// </summary>
     public static class FrameworkFixturesCommand
     {
@@ -74,6 +93,199 @@ namespace LazerOracle
             public override bool RemoveCompletedTransforms => false;
         }
 
+
+        // ---- input fixtures ----
+
+        /// <summary>The trace of the events probes were offered since the last sample.</summary>
+        private static readonly List<string> events = new List<string>();
+
+        private enum TestAction
+        {
+            Action0,
+            Action1,
+            Action2,
+            Action3,
+        }
+
+        /// <summary>What a probe handles and takes part in (the fixture spec's <c>probe</c>).</summary>
+        private sealed class ProbeConfig
+        {
+            public readonly HashSet<string> Handles = new HashSet<string>();
+            public bool Positional = true, NonPositional = true, RequestsFocus, AcceptsFocus, ChangeFocusOnClick = true, DragBlocksClick = true, KeyBindingHandler;
+
+            public static ProbeConfig Parse(JsonElement e)
+            {
+                var c = new ProbeConfig();
+                if (e.TryGetProperty("handles", out var h)) foreach (var x in h.EnumerateArray()) c.Handles.Add(x.GetString()!);
+                if (e.TryGetProperty("positional", out var p)) c.Positional = p.GetBoolean();
+                if (e.TryGetProperty("non_positional", out var np)) c.NonPositional = np.GetBoolean();
+                if (e.TryGetProperty("requests_focus", out var rf)) c.RequestsFocus = rf.GetBoolean();
+                if (e.TryGetProperty("accepts_focus", out var af)) c.AcceptsFocus = af.GetBoolean();
+                if (e.TryGetProperty("change_focus_on_click", out var cf)) c.ChangeFocusOnClick = cf.GetBoolean();
+                if (e.TryGetProperty("drag_blocks_click", out var db)) c.DragBlocksClick = db.GetBoolean();
+                if (e.TryGetProperty("key_binding_handler", out var kb)) c.KeyBindingHandler = kb.GetBoolean();
+                return c;
+            }
+        }
+
+        private static string num(float v) => JsonSerializer.Serialize((double)v);
+
+        private static string vs(Vector2 v) => "[" + num(v.X) + "," + num(v.Y) + "]";
+
+        private static string nameOf(Drawable? d) => d == null ? "null" : JsonOut.Str(d.Name);
+
+        /// <summary>One trace entry; <c>blocking</c> events return whether the probe is configured to handle them, the others report false.</summary>
+        private static bool log(Drawable d, ProbeConfig c, string ev, bool blocking, string details)
+        {
+            bool handled = blocking && c.Handles.Contains(ev);
+            events.Add("{\"kind\":\"event\",\"target\":" + JsonOut.Str(d.Name) + ",\"event\":\"" + ev + "\",\"handled\":" + (handled ? "true" : "false") + details + "}");
+            return handled;
+        }
+
+        private static string pos(UIEvent e) => ",\"pos\":" + vs(e.ScreenSpaceMousePosition);
+
+        private static string btn(MouseButtonEvent e) => ",\"button\":\"" + e.Button + "\"" + pos(e) + ",\"down_pos\":" + vs(e.ScreenSpaceMouseDownPosition);
+
+        private static class Probes
+        {
+            public static bool MouseMove(Drawable d, ProbeConfig c, MouseMoveEvent e) => log(d, c, "MouseMove", true, pos(e) + ",\"last\":" + vs(e.ScreenSpaceLastMousePosition));
+            public static bool Hover(Drawable d, ProbeConfig c, HoverEvent e) => log(d, c, "Hover", true, pos(e));
+            public static void HoverLost(Drawable d, ProbeConfig c, HoverLostEvent e) => log(d, c, "HoverLost", false, pos(e));
+            public static bool MouseDown(Drawable d, ProbeConfig c, MouseDownEvent e) => log(d, c, "MouseDown", true, btn(e));
+            public static void MouseUp(Drawable d, ProbeConfig c, MouseUpEvent e) => log(d, c, "MouseUp", false, btn(e));
+            public static bool Click(Drawable d, ProbeConfig c, ClickEvent e) => log(d, c, "Click", true, btn(e));
+            public static bool DoubleClick(Drawable d, ProbeConfig c, DoubleClickEvent e) => log(d, c, "DoubleClick", true, btn(e));
+            public static bool DragStart(Drawable d, ProbeConfig c, DragStartEvent e) => log(d, c, "DragStart", true, btn(e));
+            public static void Drag(Drawable d, ProbeConfig c, DragEvent e) => log(d, c, "Drag", false, btn(e) + ",\"last\":" + vs(e.ScreenSpaceLastMousePosition));
+            public static void DragEnd(Drawable d, ProbeConfig c, DragEndEvent e) => log(d, c, "DragEnd", false, btn(e));
+            public static bool Scroll(Drawable d, ProbeConfig c, ScrollEvent e) => log(d, c, "Scroll", true, ",\"delta\":" + vs(e.ScrollDelta) + ",\"precise\":" + (e.IsPrecise ? "true" : "false"));
+            public static void Focus(Drawable d, ProbeConfig c, FocusEvent e) => log(d, c, "Focus", false, ",\"other\":" + nameOf(e.PreviouslyFocused));
+            public static void FocusLost(Drawable d, ProbeConfig c, FocusLostEvent e) => log(d, c, "FocusLost", false, ",\"other\":" + nameOf(e.NextFocused));
+            public static bool KeyDown(Drawable d, ProbeConfig c, KeyDownEvent e) => log(d, c, "KeyDown", true, ",\"key\":\"" + e.Key + "\",\"repeat\":" + (e.Repeat ? "true" : "false"));
+            public static void KeyUp(Drawable d, ProbeConfig c, KeyUpEvent e) => log(d, c, "KeyUp", false, ",\"key\":\"" + e.Key + "\"");
+
+            public static bool Pressed(Drawable d, ProbeConfig c, KeyBindingPressEvent<TestAction> e) =>
+                c.KeyBindingHandler && log(d, c, "KeyBindingPress", true, ",\"action\":" + (int)e.Action + ",\"repeat\":" + (e.Repeat ? "true" : "false"));
+
+            public static void Released(Drawable d, ProbeConfig c, KeyBindingReleaseEvent<TestAction> e)
+            {
+                if (c.KeyBindingHandler)
+                    log(d, c, "KeyBindingRelease", false, ",\"action\":" + (int)e.Action);
+            }
+
+            public static bool BindingScroll(Drawable d, ProbeConfig c, KeyBindingScrollEvent<TestAction> e) =>
+                c.KeyBindingHandler && log(d, c, "KeyBindingScroll", true, ",\"action\":" + (int)e.Action + ",\"amount\":" + num(e.ScrollAmount) + ",\"precise\":" + (e.IsPrecise ? "true" : "false"));
+        }
+
+        private sealed partial class ProbeBox : Box, IKeyBindingHandler<TestAction>, IScrollBindingHandler<TestAction>
+        {
+            private readonly ProbeConfig c;
+
+            public ProbeBox(ProbeConfig c) => this.c = c;
+
+            public override bool HandlePositionalInput => c.Positional;
+            public override bool HandleNonPositionalInput => c.NonPositional;
+            public override bool RequestsFocus => c.RequestsFocus;
+            public override bool AcceptsFocus => c.AcceptsFocus;
+            public override bool ChangeFocusOnClick => c.ChangeFocusOnClick;
+            public override bool DragBlocksClick => c.DragBlocksClick;
+
+            protected override bool OnMouseMove(MouseMoveEvent e) => Probes.MouseMove(this, c, e);
+            protected override bool OnHover(HoverEvent e) => Probes.Hover(this, c, e);
+            protected override void OnHoverLost(HoverLostEvent e) => Probes.HoverLost(this, c, e);
+            protected override bool OnMouseDown(MouseDownEvent e) => Probes.MouseDown(this, c, e);
+            protected override void OnMouseUp(MouseUpEvent e) => Probes.MouseUp(this, c, e);
+            protected override bool OnClick(ClickEvent e) => Probes.Click(this, c, e);
+            protected override bool OnDoubleClick(DoubleClickEvent e) => Probes.DoubleClick(this, c, e);
+            protected override bool OnDragStart(DragStartEvent e) => Probes.DragStart(this, c, e);
+            protected override void OnDrag(DragEvent e) => Probes.Drag(this, c, e);
+            protected override void OnDragEnd(DragEndEvent e) => Probes.DragEnd(this, c, e);
+            protected override bool OnScroll(ScrollEvent e) => Probes.Scroll(this, c, e);
+            protected override void OnFocus(FocusEvent e) => Probes.Focus(this, c, e);
+            protected override void OnFocusLost(FocusLostEvent e) => Probes.FocusLost(this, c, e);
+            protected override bool OnKeyDown(KeyDownEvent e) => Probes.KeyDown(this, c, e);
+            protected override void OnKeyUp(KeyUpEvent e) => Probes.KeyUp(this, c, e);
+            public bool OnPressed(KeyBindingPressEvent<TestAction> e) => Probes.Pressed(this, c, e);
+            public void OnReleased(KeyBindingReleaseEvent<TestAction> e) => Probes.Released(this, c, e);
+            public bool OnScroll(KeyBindingScrollEvent<TestAction> e) => Probes.BindingScroll(this, c, e);
+        }
+
+        private sealed partial class ProbeContainer : Container, IKeyBindingHandler<TestAction>, IScrollBindingHandler<TestAction>
+        {
+            private readonly ProbeConfig c;
+
+            public ProbeContainer(ProbeConfig c) => this.c = c;
+
+            public override bool HandlePositionalInput => c.Positional;
+            public override bool HandleNonPositionalInput => c.NonPositional;
+            public override bool RequestsFocus => c.RequestsFocus;
+            public override bool AcceptsFocus => c.AcceptsFocus;
+            public override bool ChangeFocusOnClick => c.ChangeFocusOnClick;
+            public override bool DragBlocksClick => c.DragBlocksClick;
+
+            protected override bool OnMouseMove(MouseMoveEvent e) => Probes.MouseMove(this, c, e);
+            protected override bool OnHover(HoverEvent e) => Probes.Hover(this, c, e);
+            protected override void OnHoverLost(HoverLostEvent e) => Probes.HoverLost(this, c, e);
+            protected override bool OnMouseDown(MouseDownEvent e) => Probes.MouseDown(this, c, e);
+            protected override void OnMouseUp(MouseUpEvent e) => Probes.MouseUp(this, c, e);
+            protected override bool OnClick(ClickEvent e) => Probes.Click(this, c, e);
+            protected override bool OnDoubleClick(DoubleClickEvent e) => Probes.DoubleClick(this, c, e);
+            protected override bool OnDragStart(DragStartEvent e) => Probes.DragStart(this, c, e);
+            protected override void OnDrag(DragEvent e) => Probes.Drag(this, c, e);
+            protected override void OnDragEnd(DragEndEvent e) => Probes.DragEnd(this, c, e);
+            protected override bool OnScroll(ScrollEvent e) => Probes.Scroll(this, c, e);
+            protected override void OnFocus(FocusEvent e) => Probes.Focus(this, c, e);
+            protected override void OnFocusLost(FocusLostEvent e) => Probes.FocusLost(this, c, e);
+            protected override bool OnKeyDown(KeyDownEvent e) => Probes.KeyDown(this, c, e);
+            protected override void OnKeyUp(KeyUpEvent e) => Probes.KeyUp(this, c, e);
+            public bool OnPressed(KeyBindingPressEvent<TestAction> e) => Probes.Pressed(this, c, e);
+            public void OnReleased(KeyBindingReleaseEvent<TestAction> e) => Probes.Released(this, c, e);
+            public bool OnScroll(KeyBindingScrollEvent<TestAction> e) => Probes.BindingScroll(this, c, e);
+        }
+
+        private sealed partial class ProbeBindingContainer : KeyBindingContainer<TestAction>
+        {
+            private readonly List<KeyBinding> bindings = new List<KeyBinding>();
+            private readonly bool handleRepeats;
+
+            public ProbeBindingContainer(JsonElement spec)
+                : base(
+                    spec.TryGetProperty("simultaneous", out var sm) ? Enum.Parse<SimultaneousBindingMode>(sm.GetString()!) : SimultaneousBindingMode.None,
+                    spec.TryGetProperty("matching", out var mm) ? Enum.Parse<KeyCombinationMatchingMode>(mm.GetString()!) : KeyCombinationMatchingMode.Any)
+            {
+                handleRepeats = !spec.TryGetProperty("handle_repeats", out var hr) || hr.GetBoolean();
+
+                foreach (var b in spec.GetProperty("bindings").EnumerateArray())
+                {
+                    var keys = b.GetProperty("keys").EnumerateArray().Select(k => Enum.Parse<InputKey>(k.GetString()!)).ToArray();
+                    bindings.Add(new KeyBinding(new KeyCombination(keys), (TestAction)b.GetProperty("action").GetInt32()));
+                }
+            }
+
+            public override IEnumerable<IKeyBinding> DefaultKeyBindings => bindings;
+
+            protected override bool HandleRepeats => handleRepeats;
+        }
+
+        /// <summary>The root of an input fixture: an InputManager fed by the script instead of a device.</summary>
+        private sealed partial class ScriptInputManager : CustomInputManager
+        {
+            public readonly ScriptHandler Handler = new ScriptHandler();
+
+            protected override void LoadComplete()
+            {
+                base.LoadComplete();
+                AddHandler(Handler);
+            }
+        }
+
+        private sealed class ScriptHandler : InputHandler
+        {
+            public override bool IsActive => true;
+
+            public void Enqueue(IInput input) => PendingInputs.Enqueue(input);
+        }
+
         private sealed partial class FixtureGame : osu.Framework.Game
         {
             private readonly JsonElement[] fixtures;
@@ -89,10 +301,27 @@ namespace LazerOracle
             private int sampleIndex;
             private readonly List<string> sampleJson = new List<string>();
             private readonly List<(Drawable, JsonElement)> built = new List<(Drawable, JsonElement)>();
+            private ScriptInputManager? inputManager;
+            private JsonElement[] inputs = Array.Empty<JsonElement>();
 
             public FixtureGame(JsonElement[] fixtures)
             {
                 this.fixtures = fixtures;
+            }
+
+            protected override void LoadComplete()
+            {
+                base.LoadComplete();
+
+                // lazer's own resources (fonts, textures), as OsuGameBase adds them
+                Resources.AddStore(new DllResourceStore(OsuResources.ResourceAssembly));
+                AddFont(Resources, @"Fonts/Torus/Torus-Regular");
+                AddFont(Resources, @"Fonts/Torus/Torus-Light");
+                AddFont(Resources, @"Fonts/Torus/Torus-SemiBold");
+                AddFont(Resources, @"Fonts/Torus/Torus-Bold");
+                AddFont(Resources, @"Fonts/Venera/Venera-Light");
+                AddFont(Resources, @"Fonts/Venera/Venera-Bold");
+                AddFont(Resources, @"Fonts/Venera/Venera-Black");
             }
 
             protected override void Update()
@@ -132,9 +361,13 @@ namespace LazerOracle
                         sampleIndex = 0;
                         sampleJson.Clear();
                         built.Clear();
+                        events.Clear();
                         manual = new ManualClock { CurrentTime = 0, Rate = 1, IsRunning = true };
                         framed = new FramedClock(manual);
-                        root = (Container)build(fx.GetProperty("tree"), rewind, true);
+                        bool input = fx.TryGetProperty("input", out var inp) && inp.GetBoolean();
+                        inputs = input && fx.TryGetProperty("inputs", out var ins) ? ins.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
+                        root = (Container)build(fx.GetProperty("tree"), rewind, true, input);
+                        inputManager = root as ScriptInputManager;
                         root.Clock = framed;
                         Add(root);
                         phase = 1;
@@ -152,12 +385,51 @@ namespace LazerOracle
 
                         phase = 2;
                         manual!.CurrentTime = samples[0];
+                        events.Clear();
+                        enqueueInputs(0);
                         break;
 
                     case 2:
                         manual!.CurrentTime = samples[sampleIndex];
+                        enqueueInputs(sampleIndex);
                         break;
                 }
+            }
+
+            private void enqueueInputs(int sample)
+            {
+                if (inputManager == null || sample >= inputs.Length)
+                    return;
+
+                foreach (JsonElement op in inputs[sample].EnumerateArray())
+                {
+                    switch (op.GetProperty("op").GetString())
+                    {
+                        case "move": inputManager.Handler.Enqueue(new MousePositionAbsoluteInput { Position = vec(op.GetProperty("pos")) }); break;
+                        case "down": inputManager.Handler.Enqueue(new MouseButtonInput(Enum.Parse<MouseButton>(op.GetProperty("button").GetString()!), true)); break;
+                        case "up": inputManager.Handler.Enqueue(new MouseButtonInput(Enum.Parse<MouseButton>(op.GetProperty("button").GetString()!), false)); break;
+                        case "key_down": inputManager.Handler.Enqueue(new KeyboardKeyInput(Enum.Parse<Key>(op.GetProperty("key").GetString()!), true)); break;
+                        case "key_up": inputManager.Handler.Enqueue(new KeyboardKeyInput(Enum.Parse<Key>(op.GetProperty("key").GetString()!), false)); break;
+
+                        case "scroll":
+                            inputManager.Handler.Enqueue(new MouseScrollRelativeInput { Delta = vec(op.GetProperty("delta")), IsPrecise = op.TryGetProperty("precise", out var pr) && pr.GetBoolean() });
+                            break;
+
+                        default: throw new ArgumentException("unknown input op " + op);
+                    }
+                }
+            }
+
+            private string inputSampleJson()
+            {
+                if (inputManager == null)
+                    return "";
+
+                string nm(Drawable? d) => d == null ? "null" : JsonOut.Str(d.Name);
+                var sb = new StringBuilder(",\"events\":[").Append(string.Join(",", events)).Append("],\"state\":{\"focused\":").Append(nm(inputManager.FocusedDrawable));
+                sb.Append(",\"hovered\":[").Append(string.Join(",", inputManager.HoveredDrawables.Select(h => nm(h)))).Append("],\"dragged\":").Append(nm(inputManager.DraggedDrawable)).Append('}');
+                events.Clear();
+                return sb.ToString();
             }
 
             protected override void UpdateAfterChildren()
@@ -170,8 +442,9 @@ namespace LazerOracle
                 try
                 {
                     var lines = new List<string>();
+                    TextureNames.Rebuild(new[] { ("resources", Textures) });
                     UiTreeDump.Dump(root!, 1000, false, lines);
-                    sampleJson.Add("{\"time\":" + JsonSerializer.Serialize(samples[sampleIndex]) + ",\"nodes\":[" + string.Join(",", lines) + "]" + hits(fixtures[index]) + "}");
+                    sampleJson.Add("{\"time\":" + JsonSerializer.Serialize(samples[sampleIndex]) + ",\"nodes\":[" + string.Join(",", lines) + "]" + hits(fixtures[index]) + inputSampleJson() + "}");
                     sampleIndex++;
 
                     if (sampleIndex >= samples.Length)
@@ -264,16 +537,24 @@ namespace LazerOracle
 
             private static double dur(JsonElement st) => st.TryGetProperty("duration", out var e) ? e.GetDouble() : 0;
 
-            private Drawable build(JsonElement s, bool rewind, bool isRoot)
+            private Drawable build(JsonElement s, bool rewind, bool isRoot, bool input = false)
             {
                 string type = s.GetProperty("type").GetString()!;
+                ProbeConfig? probe = s.TryGetProperty("probe", out var pb) ? ProbeConfig.Parse(pb) : null;
                 Drawable d = type switch
                 {
-                    "Container" => isRoot && rewind ? new RewindContainer() : new Container(),
-                    "Box" => new Box(),
+                    "Container" => isRoot && input ? new ScriptInputManager() : isRoot && rewind ? new RewindContainer() : probe != null ? new ProbeContainer(probe) : new Container(),
+                    "Box" => probe != null ? new ProbeBox(probe) : new Box(),
+                    "Sprite" => new Sprite(),
+                    "SpriteText" => new SpriteText(),
                     "FillFlowContainer" => new FillFlowContainer(),
+                    "KeyBindingContainer" => new ProbeBindingContainer(s.GetProperty("key_bindings")),
                     _ => throw new ArgumentException($"unknown drawable type {type}"),
                 };
+
+                // an InputManager is born relatively sized: the spec's own size is what counts
+                if (d is ScriptInputManager)
+                    d.RelativeSizeAxes = Axes.None;
 
                 // Relative axes first: setting them converts Size/Position, and before a Size is set that conversion has nothing to convert.
                 if (s.TryGetProperty("relative_size_axes", out var rsa)) d.RelativeSizeAxes = Enum.Parse<Axes>(rsa.GetString()!);
@@ -283,6 +564,8 @@ namespace LazerOracle
 
                 if (s.TryGetProperty("name", out var nm)) d.Name = nm.GetString()!;
                 if (s.TryGetProperty("size", out var sz)) d.Size = vec(sz);
+                if (s.TryGetProperty("width", out var wd)) d.Width = f(wd);
+                if (s.TryGetProperty("height", out var hg)) d.Height = f(hg);
                 if (s.TryGetProperty("position", out var pos)) d.Position = vec(pos);
                 if (s.TryGetProperty("anchor", out var an)) d.Anchor = Enum.Parse<Anchor>(an.GetString()!);
                 if (s.TryGetProperty("origin", out var og)) d.Origin = Enum.Parse<Anchor>(og.GetString()!);
@@ -311,6 +594,39 @@ namespace LazerOracle
                     };
                 }
 
+                if (d is Sprite sprite)
+                {
+                    if (s.TryGetProperty("texture_relative_size_axes", out var tra)) sprite.TextureRelativeSizeAxes = Enum.Parse<Axes>(tra.GetString()!);
+                    if (s.TryGetProperty("texture_rectangle", out var trc)) sprite.TextureRectangle = new osu.Framework.Graphics.Primitives.RectangleF(f(trc[0]), f(trc[1]), f(trc[2]), f(trc[3]));
+                    if (s.TryGetProperty("edge_smoothness", out var es)) sprite.EdgeSmoothness = vec(es);
+                    if (s.TryGetProperty("texture", out var tx)) sprite.Texture = Textures.Get(tx.GetString()!) ?? throw new ArgumentException("no texture " + tx.GetString());
+                }
+
+                if (d is SpriteText st)
+                {
+                    if (s.TryGetProperty("font", out var fo))
+                    {
+                        st.Font = OsuFont.GetFont(
+                            fo.TryGetProperty("typeface", out var tf) ? Enum.Parse<Typeface>(tf.GetString()!) : Typeface.Torus,
+                            fo.TryGetProperty("size", out var fs) ? f(fs) : OsuFont.DEFAULT_FONT_SIZE,
+                            fo.TryGetProperty("weight", out var fw) ? Enum.Parse<FontWeight>(fw.GetString()!) : FontWeight.Medium,
+                            fo.TryGetProperty("italics", out var fi) && fi.GetBoolean(),
+                            fo.TryGetProperty("fixed_width", out var ff) && ff.GetBoolean());
+                    }
+
+                    if (s.TryGetProperty("text", out var tt)) st.Text = tt.GetString()!;
+                    if (s.TryGetProperty("shadow", out var shd)) st.Shadow = shd.GetBoolean();
+                    if (s.TryGetProperty("shadow_colour", out var shc)) st.ShadowColour = c4(shc);
+                    if (s.TryGetProperty("shadow_offset", out var sho)) st.ShadowOffset = vec(sho);
+                    if (s.TryGetProperty("spacing", out var spg)) st.Spacing = vec(spg);
+                    if (s.TryGetProperty("multiline", out var ml)) st.AllowMultiline = ml.GetBoolean();
+                    if (s.TryGetProperty("truncate", out var tr)) st.Truncate = tr.GetBoolean();
+                    if (s.TryGetProperty("ellipsis", out var el)) st.EllipsisString = el.GetString()!;
+                    if (s.TryGetProperty("use_full_glyph_height", out var ufh)) st.UseFullGlyphHeight = ufh.GetBoolean();
+                    if (s.TryGetProperty("max_width", out var mxw)) st.MaxWidth = f(mxw);
+                    if (s.TryGetProperty("padding", out var stp)) st.Padding = mp(stp);
+                }
+
                 if (d is Container<Drawable> c)
                 {
                     if (s.TryGetProperty("padding", out var pd)) c.Padding = mp(pd);
@@ -321,6 +637,21 @@ namespace LazerOracle
                     if (s.TryGetProperty("corner_exponent", out var ce)) c.CornerExponent = f(ce);
                     if (s.TryGetProperty("border_thickness", out var bt)) c.BorderThickness = f(bt);
                     if (s.TryGetProperty("border_colour", out var bc)) c.BorderColour = colour(bc);
+                    if (s.TryGetProperty("masking_smoothness", out var msm)) c.MaskingSmoothness = f(msm);
+
+                    if (s.TryGetProperty("edge_effect", out var ee))
+                    {
+                        c.EdgeEffect = new EdgeEffectParameters
+                        {
+                            Type = Enum.Parse<EdgeEffectType>(ee.GetProperty("type").GetString()!),
+                            Radius = f(ee.GetProperty("radius")),
+                            Roundness = ee.TryGetProperty("roundness", out var ero) ? f(ero) : 0,
+                            Offset = ee.TryGetProperty("offset", out var eof) ? vec(eof) : Vector2.Zero,
+                            Colour = ee.TryGetProperty("colour", out var eco) ? c4(eco) : Colour4.Black,
+                            Hollow = ee.TryGetProperty("hollow", out var eho) && eho.GetBoolean(),
+                        };
+                    }
+
                     if (s.TryGetProperty("auto_size_axes", out var asa)) c.AutoSizeAxes = Enum.Parse<Axes>(asa.GetString()!);
 
                     if (d is FillFlowContainer ff)

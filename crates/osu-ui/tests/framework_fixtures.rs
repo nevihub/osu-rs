@@ -2,12 +2,20 @@
 //! (`reference/golden/ui-framework/framework.json`, written by `lazer-oracle framework-fixtures`): quads within 1e-3 px,
 //! alpha and colours within 1e-3 (the task allows 1/255), same present / alive / blending, same tree shape.
 //! Without the golden file the test prints why and passes (golden files are not in git; see reference/golden/SCHEMA.md).
+//!
+//! The fixtures also cover what lazer's drawing needs: `SpriteText` (Torus fonts from `.assets/lazer`), `Sprite` textures, masking with
+//! edge effects, and input (`"input": true`: scripted mouse / key inputs, the events every probe drawable is offered in order, and
+//! who is focused / hovered / dragged after each frame). Geometry within 1e-3 px, colours within 1e-3, event order exact.
 
 mod common;
 
+use osu_ui::input::*;
 use osu_ui::*;
 use serde_json::Value as Json;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 fn root_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -47,11 +55,47 @@ fn str_of<'a>(v: &'a Json, key: &str) -> Option<&'a str> {
     v.get(key).map(|x| x.as_str().unwrap_or_else(|| panic!("{key} must be a string")))
 }
 
+fn rect(v: &Json) -> RectF {
+    RectF::new(num(&v[0]), num(&v[1]), num(&v[2]), num(&v[3]))
+}
+
+/// What the builder needs besides the tree.
+struct Ctx {
+    textures: TextureStore,
+    list: Vec<(NodeId, Json)>,
+}
+
+fn font_of(f: &Json) -> FontUsage {
+    let typeface = match str_of(f, "typeface").unwrap_or("Torus") {
+        "Torus" => Typeface::Torus,
+        "Venera" => Typeface::Venera,
+        other => panic!("unknown typeface {other}"),
+    };
+    let weight = match str_of(f, "weight").unwrap_or("Medium") {
+        "Light" => FontWeight::Light,
+        "Regular" => FontWeight::Regular,
+        "Medium" => FontWeight::Medium,
+        "SemiBold" => FontWeight::SemiBold,
+        "Bold" => FontWeight::Bold,
+        "Black" => FontWeight::Black,
+        other => panic!("unknown weight {other}"),
+    };
+    OsuFont::get_font(
+        typeface,
+        f.get("size").map(num).unwrap_or(OsuFont::DEFAULT_FONT_SIZE),
+        weight,
+        f.get("italics").and_then(|v| v.as_bool()).unwrap_or(false),
+        f.get("fixed_width").and_then(|v| v.as_bool()).unwrap_or(false),
+    )
+}
+
 /// Builds the spec node `s` as a child of `parent` (or onto the tree's root when `parent` is `None`) in the order the oracle sets properties.
-fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, list: &mut Vec<(NodeId, Json)>) -> NodeId {
+fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, ctx: &mut Ctx) -> NodeId {
     let kind = match str_of(s, "type").expect("type") {
-        "Container" => Kind::Container,
+        "Container" | "KeyBindingContainer" => Kind::Container,
         "Box" => Kind::Box,
+        "Sprite" => Kind::Sprite,
+        "SpriteText" => Kind::Text,
         "FillFlowContainer" => Kind::FillFlow,
         other => panic!("unknown type {other}"),
     };
@@ -69,6 +113,17 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, list: 
 
     if let Some(v) = str_of(s, "relative_size_axes") {
         tree.set_relative_size_axes(id, Axes::parse(v));
+        // The oracle builds a drawable before it has a parent: setting the axes converts its size by a factor of 1 (a Box is 1 x 1
+        // from the start), while here the parent already exists and converts by its size.
+        if kind == Kind::Box && s.get("size").is_none() {
+            let axes = Axes::parse(v);
+            if axes.has(Axes::X) && s.get("width").is_none() {
+                tree.set_width(id, 1.0);
+            }
+            if axes.has(Axes::Y) && s.get("height").is_none() {
+                tree.set_height(id, 1.0);
+            }
+        }
     }
     if let Some(v) = str_of(s, "relative_position_axes") {
         tree.set_relative_position_axes(id, Axes::parse(v));
@@ -84,6 +139,12 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, list: 
     }
     if let Some(v) = s.get("size") {
         tree.set_size(id, vec2(v));
+    }
+    if let Some(v) = s.get("width") {
+        tree.set_width(id, num(v));
+    }
+    if let Some(v) = s.get("height") {
+        tree.set_height(id, num(v));
     }
     if let Some(v) = s.get("position") {
         tree.set_position(id, vec2(v));
@@ -142,6 +203,60 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, list: 
         );
     }
 
+    if kind == Kind::Sprite || kind == Kind::Box {
+        if let Some(v) = str_of(s, "texture_relative_size_axes") {
+            tree.set_texture_relative_size_axes(id, Axes::parse(v));
+        }
+        if let Some(v) = s.get("texture_rectangle") {
+            tree.set_texture_rectangle(id, rect(v));
+        }
+        if let Some(v) = s.get("edge_smoothness") {
+            tree.set_edge_smoothness(id, vec2(v));
+        }
+        if let Some(v) = str_of(s, "texture") {
+            let t = ctx.textures.get(v).unwrap_or_else(|| panic!("texture {v} is missing in .assets/lazer"));
+            tree.set_texture(id, Some(t));
+        }
+    }
+    if kind == Kind::Text {
+        if let Some(f) = s.get("font") {
+            tree.set_font(id, font_of(f));
+        }
+        if let Some(v) = str_of(s, "text") {
+            tree.set_text(id, v);
+        }
+        if let Some(v) = s.get("shadow") {
+            tree.set_shadow(id, v.as_bool().expect("bool"));
+        }
+        if let Some(v) = s.get("shadow_colour") {
+            tree.set_shadow_colour(id, c4(v));
+        }
+        if let Some(v) = s.get("shadow_offset") {
+            tree.set_shadow_offset(id, vec2(v));
+        }
+        if let Some(v) = s.get("spacing") {
+            tree.set_spacing(id, vec2(v));
+        }
+        if let Some(v) = s.get("multiline") {
+            tree.set_allow_multiline(id, v.as_bool().expect("bool"));
+        }
+        if let Some(v) = s.get("truncate") {
+            tree.set_truncate(id, v.as_bool().expect("bool"));
+        }
+        if let Some(v) = str_of(s, "ellipsis") {
+            tree.set_ellipsis_string(id, v);
+        }
+        if let Some(v) = s.get("use_full_glyph_height") {
+            tree.set_use_full_glyph_height(id, v.as_bool().expect("bool"));
+        }
+        if let Some(v) = s.get("max_width") {
+            tree.set_max_width(id, num(v));
+        }
+        if let Some(v) = s.get("padding") {
+            tree.set_padding(id, margin(v));
+        }
+    }
+
     if kind.is_composite() {
         if let Some(v) = s.get("padding") {
             tree.set_padding(id, margin(v));
@@ -167,6 +282,26 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, list: 
         if let Some(v) = s.get("border_colour") {
             tree.set_border_colour(id, colour(v));
         }
+        if let Some(v) = s.get("masking_smoothness") {
+            tree.set_masking_smoothness(id, num(v));
+        }
+        if let Some(e) = s.get("edge_effect") {
+            tree.set_edge_effect(
+                id,
+                EdgeEffect {
+                    kind: match str_of(e, "type").expect("edge effect type") {
+                        "Shadow" => EdgeEffectType::Shadow,
+                        "Glow" => EdgeEffectType::Glow,
+                        other => panic!("unknown edge effect {other}"),
+                    },
+                    radius: num(&e["radius"]),
+                    roundness: e.get("roundness").map(num).unwrap_or(0.0),
+                    offset: e.get("offset").map(vec2).unwrap_or(Vec2::ZERO),
+                    colour: e.get("colour").map(c4).unwrap_or(Color4::BLACK),
+                    hollow: e.get("hollow").and_then(|h| h.as_bool()).unwrap_or(false),
+                },
+            );
+        }
         if let Some(v) = str_of(s, "auto_size_axes") {
             tree.set_auto_size_axes(id, Axes::parse(v));
         }
@@ -183,11 +318,11 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, list: 
         }
         if let Some(kids) = s.get("children") {
             for k in kids.as_array().expect("children array") {
-                build(tree, Some(id), k, rewind, list);
+                build(tree, Some(id), k, rewind, ctx);
             }
         }
     }
-    list.push((id, s.clone()));
+    ctx.list.push((id, s.clone()));
     id
 }
 
@@ -293,21 +428,80 @@ fn compare_colour(out: &mut Vec<String>, what: &str, ours: &Json, golden: &Json)
     }
 }
 
-fn compare_node(out: &mut Vec<String>, ours: &Json, golden: &Json) {
-    for key in ["path", "type", "name", "present", "alive", "blending", "anchor", "origin"] {
-        // the oracle's rewinding root is a subclass of Container; the type name is the only difference
-        let golden_value = if key == "type" && golden.get(key).and_then(|t| t.as_str()) == Some("RewindContainer") { Some(&ours["type"]) } else { golden.get(key) };
-        if ours.get(key) != golden_value {
-            out.push(format!("{key}: ours {} golden {}", ours.get(key).unwrap_or(&Json::Null), golden.get(key).unwrap_or(&Json::Null)));
+/// The oracle's subclasses of Container / Box that exist only to host the fixture (rewinding root, input root, probes).
+fn our_type(golden_type: &str) -> &str {
+    match golden_type {
+        "RewindContainer" | "ScriptInputManager" | "ProbeContainer" | "ProbeBindingContainer" => "Container",
+        "ProbeBox" => "Box",
+        other => other,
+    }
+}
+
+/// Deep comparison: numbers within `tol`, strings / bools exact, objects by key, arrays by position.
+fn json_close(out: &mut Vec<String>, what: &str, ours: &Json, golden: &Json, tol: f32) {
+    match (ours, golden) {
+        (Json::Number(_), Json::Number(_)) => {
+            if !close(num(ours), num(golden), tol) {
+                out.push(format!("{what}: ours {ours} golden {golden}"));
+            }
+        }
+        (Json::Array(a), Json::Array(b)) => {
+            if a.len() != b.len() {
+                out.push(format!("{what}: ours {ours} golden {golden}"));
+                return;
+            }
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                json_close(out, &format!("{what}[{i}]"), x, y, tol);
+            }
+        }
+        (Json::Object(a), Json::Object(b)) => {
+            for (k, v) in a {
+                match b.get(k) {
+                    Some(g) => json_close(out, &format!("{what}.{k}"), v, g, tol),
+                    None => out.push(format!("{what}.{k}: ours {v} golden missing")),
+                }
+            }
+            for (k, g) in b {
+                if !a.contains_key(k) {
+                    out.push(format!("{what}.{k}: ours missing golden {g}"));
+                }
+            }
+        }
+        _ => {
+            if ours != golden {
+                out.push(format!("{what}: ours {ours} golden {golden}"));
+            }
         }
     }
-    compare_floats(out, "alpha", &ours["alpha"], &golden["alpha"], TOL_COLOUR);
-    compare_floats(out, "z", &ours["z"], &golden["z"], 0.0);
-    compare_floats(out, "quad", &ours["quad"], &golden["quad"], TOL_PX);
-    compare_floats(out, "draw_size", &ours["draw_size"], &golden["draw_size"], TOL_PX);
-    compare_floats(out, "position", &ours["position"], &golden["position"], TOL_PX);
-    compare_floats(out, "size", &ours["size"], &golden["size"], TOL_PX);
-    compare_colour(out, "draw_colour", &ours["draw_colour"], &golden["draw_colour"]);
+}
+
+fn compare_node(out: &mut Vec<String>, ours: &Json, golden: &Json) {
+    let (Some(o), Some(g)) = (ours.as_object(), golden.as_object()) else {
+        out.push(format!("node is not an object: ours {ours} golden {golden}"));
+        return;
+    };
+    for (k, gv) in g {
+        // the framework's LoadState: the tree here has no load phase (what is alive is loaded)
+        if k == "load_state" {
+            continue;
+        }
+        match o.get(k) {
+            None => out.push(format!("{k}: ours missing golden {gv}")),
+            Some(ov) if k == "type" => {
+                if ov.as_str() != gv.as_str().map(our_type) {
+                    out.push(format!("type: ours {ov} golden {gv}"));
+                }
+            }
+            Some(ov) if k == "z" => compare_floats(out, "z", ov, gv, 0.0),
+            Some(ov) if k == "draw_colour" => compare_colour(out, "draw_colour", ov, gv),
+            Some(ov) => json_close(out, k, ov, gv, TOL_PX),
+        }
+    }
+    for k in o.keys() {
+        if !g.contains_key(k) {
+            out.push(format!("{k}: ours {} golden missing", o[k]));
+        }
+    }
 }
 
 fn preorder(tree: &Tree, id: NodeId, out: &mut Vec<NodeId>) {
@@ -317,23 +511,134 @@ fn preorder(tree: &Tree, id: NodeId, out: &mut Vec<NodeId>) {
     }
 }
 
+fn lazer_assets() -> PathBuf {
+    root_dir().join("../../.assets/lazer")
+}
+
+/// The trace entry as the oracle writes it: `{"kind","target","event","handled", details...}`.
+fn trace_json(t: &TraceEvent) -> Json {
+    let mut s = format!("{{\"kind\":{},\"target\":{},\"event\":{},\"handled\":{}", Json::String(t.kind.clone()), Json::String(t.target.clone()), Json::String(t.event.clone()), t.handled);
+    for (k, v) in &t.details {
+        s.push_str(&format!(",\"{k}\":{v}"));
+    }
+    s.push('}');
+    serde_json::from_str(&s).unwrap_or_else(|e| panic!("bad trace {s}: {e}"))
+}
+
+fn input_of(op: &Json) -> Input {
+    let button = || MouseButton::parse(str_of(op, "button").expect("button"));
+    match str_of(op, "op").expect("op") {
+        "move" => Input::MouseMove(vec2(&op["pos"])),
+        "down" => Input::MouseButton(button(), true),
+        "up" => Input::MouseButton(button(), false),
+        "key_down" => Input::Key(Key::parse(str_of(op, "key").expect("key")), true),
+        "key_up" => Input::Key(Key::parse(str_of(op, "key").expect("key")), false),
+        "scroll" => Input::Scroll { delta: vec2(&op["delta"]), precise: op.get("precise").and_then(|p| p.as_bool()).unwrap_or(false) },
+        other => panic!("unknown input op {other}"),
+    }
+}
+
+fn key_binding_set(k: &Json) -> KeyBindingSet {
+    let bindings = k["bindings"]
+        .as_array()
+        .expect("bindings")
+        .iter()
+        .map(|b| {
+            let keys: Vec<InputKey> = b["keys"].as_array().expect("keys").iter().map(|x| InputKey::parse(x.as_str().expect("key name"))).collect();
+            KeyBinding::new(&keys, b["action"].as_u64().expect("action") as u32)
+        })
+        .collect();
+    let simultaneous = match str_of(k, "simultaneous").unwrap_or("None") {
+        "None" => SimultaneousBindingMode::None,
+        "Unique" => SimultaneousBindingMode::Unique,
+        "All" => SimultaneousBindingMode::All,
+        other => panic!("unknown simultaneous mode {other}"),
+    };
+    let matching = match str_of(k, "matching").unwrap_or("Any") {
+        "Any" => KeyCombinationMatchingMode::Any,
+        "Exact" => KeyCombinationMatchingMode::Exact,
+        "Modifiers" => KeyCombinationMatchingMode::Modifiers,
+        other => panic!("unknown matching mode {other}"),
+    };
+    let mut set = KeyBindingSet::new(bindings, simultaneous, matching);
+    set.handle_repeats = k.get("handle_repeats").and_then(|h| h.as_bool()).unwrap_or(true);
+    set
+}
+
+/// Gives the drawables of the spec their probe behaviour: input properties plus a handler that answers `true` for the events it handles.
+fn attach_probes(tree: &mut Tree, manager: &mut InputManager, list: &[(NodeId, Json)]) {
+    for (id, s) in list {
+        if let Some(k) = s.get("key_bindings") {
+            tree.set_key_bindings(*id, Some(key_binding_set(k)));
+        }
+        let Some(p) = s.get("probe") else { continue };
+        let flag = |name: &str, default: bool| p.get(name).and_then(|v| v.as_bool()).unwrap_or(default);
+        tree.set_input(
+            *id,
+            InputProps {
+                handle_positional_input: flag("positional", true),
+                handle_non_positional_input: flag("non_positional", true),
+                key_binding_handler: flag("key_binding_handler", false),
+                requests_focus: flag("requests_focus", false),
+                accepts_focus: flag("accepts_focus", false),
+                change_focus_on_click: flag("change_focus_on_click", true),
+                drag_blocks_click: flag("drag_blocks_click", true),
+                ..InputProps::DEFAULT
+            },
+        );
+        let handles: HashSet<String> = p.get("handles").and_then(|h| h.as_array()).map(|a| a.iter().map(|x| x.as_str().expect("event name").to_string()).collect()).unwrap_or_default();
+        manager.set_handler(*id, Box::new(move |_, _, ev| handles.contains(ev.kind.name())));
+    }
+}
+
+fn name_json(tree: &Tree, n: Option<NodeId>) -> Json {
+    match n {
+        Some(n) => Json::String(tree.node(n).name.clone()),
+        None => Json::Null,
+    }
+}
+
 fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     let rewind = spec.get("rewind").and_then(|r| r.as_bool()).unwrap_or(false);
+    let input = spec.get("input").and_then(|r| r.as_bool()).unwrap_or(false);
     let mut tree = Tree::new();
     tree.set_reference_mode(reference);
-    let mut list = Vec::new();
-    let root = tree.root();
-    build(&mut tree, None, &spec["tree"], rewind, &mut list);
+    if let Some(f) = common::fonts() {
+        tree.set_fonts(f);
+    }
+    let mut ctx = Ctx { textures: TextureStore::new(lazer_assets(), "resources", 2.0), list: Vec::new() };
+    build(&mut tree, None, &spec["tree"], rewind, &mut ctx);
+    let list = std::mem::take(&mut ctx.list);
     for (id, s) in &list {
         if let Some(t) = s.get("transforms") {
             apply_transforms(&mut tree, *id, t);
         }
     }
-    let _ = root;
+
+    let mut manager = InputManager::new();
+    let trace: Rc<RefCell<Vec<Json>>> = Rc::new(RefCell::new(Vec::new()));
+    if input {
+        attach_probes(&mut tree, &mut manager, &list);
+        let sink = trace.clone();
+        manager.set_sink(move |t| {
+            if t.kind == "event" {
+                sink.borrow_mut().push(trace_json(t));
+            }
+        });
+        // the oracle's tree has been through some frames at time 0 before the first sample
+        tree.set_clock_time(ClockId(0), 0.0);
+        tree.update();
+    }
+    let inputs: Vec<&Json> = spec.get("inputs").and_then(|i| i.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+
     let mut result = Vec::new();
-    for t in spec["samples"].as_array().expect("samples") {
+    for (si, t) in spec["samples"].as_array().expect("samples").iter().enumerate() {
         let time = t.as_f64().expect("number");
         tree.set_clock_time(ClockId(0), time);
+        if input {
+            let ins: Vec<Input> = inputs.get(si).map(|l| l.as_array().expect("input list").iter().map(input_of).collect()).unwrap_or_default();
+            manager.update(&mut tree, time, &ins);
+        }
         tree.update();
         if !reference {
             common::assert_caches_and_emit(&tree, &format!("{} t={time}", spec["name"].as_str().unwrap_or("?")));
@@ -351,6 +656,11 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
                 serde_json::json!(hit)
             }).collect();
             sample["hits"] = Json::Array(hits);
+        }
+        if input {
+            sample["events"] = Json::Array(std::mem::take(&mut *trace.borrow_mut()));
+            let hovered: Vec<Json> = manager.hovered().iter().map(|h| name_json(&tree, Some(*h))).collect();
+            sample["state"] = serde_json::json!({ "focused": name_json(&tree, manager.focused()), "hovered": hovered, "dragged": name_json(&tree, manager.dragged()) });
         }
         result.push(sample);
     }
@@ -374,6 +684,7 @@ fn framework_fixtures_match_oracle() {
     let only = std::env::var("OSU_UI_FIXTURE").ok();
     let mut report = Vec::new();
     let mut compared = 0usize;
+    let mut event_checks = 0usize;
     for (s, g) in specs.iter().zip(goldens) {
         let name = s["name"].as_str().expect("name");
         assert_eq!(g["name"].as_str(), Some(name), "fixture order differs: re-run the oracle");
@@ -394,6 +705,16 @@ fn framework_fixtures_match_oracle() {
             if o.get("hits") != gs.get("hits") {
                 fixture_errors.push(format!("t={time}: positional hits ours {} golden {}", o.get("hits").unwrap_or(&Json::Null), gs.get("hits").unwrap_or(&Json::Null)));
             }
+            for key in ["events", "state"] {
+                if gs.get(key).is_some() || o.get(key).is_some() {
+                    let mut errs = Vec::new();
+                    json_close(&mut errs, key, o.get(key).unwrap_or(&Json::Null), gs.get(key).unwrap_or(&Json::Null), TOL_PX);
+                    event_checks += gs.get(key).and_then(|v| v.as_array()).map_or(0, |a| a.len());
+                    for e in errs {
+                        fixture_errors.push(format!("t={time} {e}"));
+                    }
+                }
+            }
             for (a, b) in on.iter().zip(gn) {
                 compared += 1;
                 let mut errs = Vec::new();
@@ -410,7 +731,7 @@ fn framework_fixtures_match_oracle() {
         }
     }
     assert!(report.is_empty(), "{} of {} fixtures differ from the oracle ({} nodes compared):\n{}", report.len(), specs.len(), compared, report.join("\n"));
-    eprintln!("framework fixtures: {} fixtures, {} node snapshots match the oracle", specs.len(), compared);
+    eprintln!("framework fixtures: {} fixtures, {} node snapshots and {} input events match the oracle", specs.len(), compared, event_checks);
 }
 
 /// The fast tree (caches, work lists, invalidation) gives exactly the same snapshots as reference mode (everything every frame).

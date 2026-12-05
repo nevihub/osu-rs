@@ -2,8 +2,12 @@
 //! Write properties through the `Tree` setters (they keep framework's side effects); fields are public to read.
 
 use crate::colour::{BlendingParameters, Color4, ColourInfo, DrawColourInfo};
-use crate::math::{Anchor, Axes, DrawInfo, FillMode, MarginPadding, Vec2};
+use crate::input::KeyBindingSet;
+use crate::math::{Anchor, Axes, DrawInfo, FillMode, MarginPadding, RectF, Vec2};
+use crate::text::TextState;
+use crate::texture::Texture;
 use crate::transform::Tracker;
+use osu_render::{CompositeMasking, SpriteTextPart};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(pub u32);
@@ -12,11 +16,13 @@ pub struct NodeId(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ClockId(pub u32);
 
-/// What a node is. Containers have children and padding; `Box` is a filled rectangle (a `Sprite` with the white pixel).
+/// What a node is. Containers have children and padding; `Box` is a filled rectangle (a `Sprite` with the white pixel), `Sprite`
+/// draws a texture, `Text` is a `SpriteText`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Container,
     Box,
+    Sprite,
     FillFlow,
     Text,
 }
@@ -31,6 +37,7 @@ impl Kind {
         match self {
             Kind::Container => "Container",
             Kind::Box => "Box",
+            Kind::Sprite => "Sprite",
             Kind::FillFlow => "FillFlowContainer",
             Kind::Text => "SpriteText",
         }
@@ -79,6 +86,59 @@ impl Default for EdgeEffect {
     fn default() -> Self {
         EdgeEffect { kind: EdgeEffectType::None, radius: 0.0, roundness: 0.0, offset: Vec2::ZERO, colour: Color4::new(0.0, 0.0, 0.0, 0.0), hollow: false }
     }
+}
+
+/// The properties of a `Sprite` (and of a `Box`, whose texture is the white pixel).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteState {
+    /// `Sprite.Texture`; `None` on a `Box` is the white pixel, on a `Sprite` it draws nothing.
+    pub texture: Option<Texture>,
+    /// `Sprite.TextureRectangle`
+    pub texture_rectangle: RectF,
+    /// `Sprite.TextureRelativeSizeAxes`
+    pub texture_relative_size_axes: Axes,
+    /// `Sprite.EdgeSmoothness`
+    pub edge_smoothness: Vec2,
+}
+
+impl Default for SpriteState {
+    fn default() -> Self {
+        SpriteState { texture: None, texture_rectangle: RectF::new(0.0, 0.0, 1.0, 1.0), texture_relative_size_axes: Axes::BOTH, edge_smoothness: Vec2::ZERO }
+    }
+}
+
+/// What the input managers read from a node: which events it takes part in and its input state.
+/// framework: Drawable.HandlePositionalInput, HandleNonPositionalInput, RequestsFocus, AcceptsFocus, ChangeFocusOnClick, DragBlocksClick,
+/// IsHovered, HasFocus, IsDragged. The framework derives the two `Handle*` flags from which `On...` methods a class overrides; here the
+/// caller says.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InputProps {
+    pub handle_positional_input: bool,
+    pub handle_non_positional_input: bool,
+    /// The drawable implements `IKeyBindingHandler<T>`: key binding containers above it offer it their actions.
+    pub key_binding_handler: bool,
+    pub requests_focus: bool,
+    pub accepts_focus: bool,
+    pub change_focus_on_click: bool,
+    pub drag_blocks_click: bool,
+    pub is_hovered: bool,
+    pub has_focus: bool,
+    pub is_dragged: bool,
+}
+
+impl InputProps {
+    pub const DEFAULT: InputProps = InputProps {
+        handle_positional_input: false,
+        handle_non_positional_input: false,
+        key_binding_handler: false,
+        requests_focus: false,
+        accepts_focus: false,
+        change_focus_on_click: true,
+        drag_blocks_click: true,
+        is_hovered: false,
+        has_focus: false,
+        is_dragged: false,
+    };
 }
 
 pub struct Node {
@@ -145,11 +205,13 @@ pub struct Node {
     /// `FlowContainer.layoutChildren[this]`, kept on the child.
     pub layout_position: f32,
 
-    // Text
-    pub text: String,
-    pub font_size: f32,
-
-    pub handle_positional_input: bool,
+    /// `Sprite` / `Box` state; absent means the defaults.
+    pub sprite: Option<Box<SpriteState>>,
+    /// `SpriteText` state (always present on `Kind::Text`).
+    pub text: Option<Box<TextState>>,
+    pub input: InputProps,
+    /// A `KeyBindingContainer`'s bindings (`input.rs`).
+    pub key_bindings: Option<Box<KeyBindingSet>>,
 
     // transforms
     pub trackers: Vec<Tracker>,
@@ -176,6 +238,10 @@ pub struct Node {
     pub(crate) timed_children: u32,
     /// This node itself has per-frame work (transforms, timed children, pending layout), counted in `Hot::busy` up the chain.
     pub(crate) own_busy: bool,
+    /// What a masking composite hands to `Scene::composite_masking_begin`, valid while the node's `INV_*` flags are clear.
+    pub(crate) cmask: Option<Box<CompositeMasking>>,
+    /// The glyph quads of a `Kind::Text` node (reused between frames).
+    pub(crate) parts: Vec<SpriteTextPart>,
 }
 
 impl Node {
@@ -192,7 +258,7 @@ impl Node {
             loaded: false,
             depth: 0.0,
             position: Vec2::ZERO,
-            size: Vec2::ZERO,
+            size: if kind == Kind::Box { Vec2::ONE } else { Vec2::ZERO },
             relative_position_axes: Axes::NONE,
             relative_size_axes: Axes::NONE,
             fill_mode: FillMode::Stretch,
@@ -230,9 +296,10 @@ impl Node {
             maximum_size: Vec2::ZERO,
             layout_duration: 0.0,
             layout_position: 0.0,
-            text: String::new(),
-            font_size: 20.0,
-            handle_positional_input: false,
+            sprite: None,
+            text: if kind == Kind::Text { Some(Box::default()) } else { None },
+            input: InputProps::DEFAULT,
+            key_bindings: None,
             trackers: Vec::new(),
             transform_delay: 0.0,
             last_update_transforms_time: 0.0,
@@ -246,6 +313,8 @@ impl Node {
             life_dirty: false,
             timed_children: 0,
             own_busy: false,
+            cmask: None,
+            parts: Vec::new(),
         }
     }
 
@@ -255,7 +324,9 @@ impl Node {
     }
 
     /// `Drawable.IsPresent`
+    /// A `SpriteText` is only present while it has text (`SpriteText.IsPresent`).
     pub fn is_present(&self) -> bool {
-        self.always_present || (self.alpha > 0.0001 && self.scale.x != 0.0 && self.scale.y != 0.0)
+        self.always_present
+            || (self.alpha > 0.0001 && self.scale.x != 0.0 && self.scale.y != 0.0 && self.text.as_ref().is_none_or(|t| !t.text.is_empty()))
     }
 }

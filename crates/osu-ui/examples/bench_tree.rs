@@ -103,6 +103,54 @@ fn build_flow(tree: &mut Tree, every: usize, scaling: bool) -> usize {
     tree.node_count()
 }
 
+/// The lazer fonts (`.assets/lazer`, from the repository root): the text cases are skipped without them.
+fn lazer_fonts() -> Option<osu_render::FontStore> {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let mut store = osu_render::FontStore::new(100.0);
+    for w in ["Regular", "Light", "SemiBold", "Bold"] {
+        store.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).ok()?;
+    }
+    Some(store)
+}
+
+const WORDS: [&str; 8] = ["Hello", "osu!lazer", "Typography", "Score 1234567", "Accuracy 98.45%", "The quick brown fox", "x1234", "Combo"];
+
+/// 300 labels in 10 vertical auto-sized flows of 30 rows, each a SpriteText of 12 to 24 px in one of four weights; every `every`-th label
+/// fades in a loop (its text stays put); with `shadow`, every label has a shadow.
+fn build_labels(tree: &mut Tree, fonts: osu_render::FontStore, every: usize, shadow: bool) -> usize {
+    tree.set_fonts(fonts);
+    let root = tree.root();
+    tree.set_size(root, v2(1920.0, 1080.0));
+    let mut k = 0usize;
+    for col in 0..10 {
+        let flow = tree.add(root, Kind::FillFlow);
+        tree.set_position(flow, v2(col as f32 * 190.0, 0.0));
+        tree.set_direction(flow, FillDirection::Vertical);
+        tree.set_auto_size_axes(flow, Axes::BOTH);
+        for row in 0..30 {
+            let t = tree.add(flow, Kind::Text);
+            let weight = [FontWeight::Regular, FontWeight::Light, FontWeight::SemiBold, FontWeight::Bold][(row + col) % 4];
+            tree.set_font(t, OsuFont::get_font(Typeface::Torus, 12.0 + (row % 4) as f32 * 4.0, weight, false, false));
+            tree.set_text(t, WORDS[(row * 3 + col) % WORDS.len()]);
+            tree.set_shadow(t, shadow);
+            if every != 0 && k.is_multiple_of(every) {
+                animate(tree, t, k, 1);
+            }
+            k += 1;
+        }
+    }
+    tree.node_count()
+}
+
+/// The text of every `every`-th label changes each frame (a counter): the characters are laid out again.
+fn relabel(tree: &mut Tree, frame: usize, labels: &[NodeId], every: usize) {
+    for (i, id) in labels.iter().enumerate() {
+        if i.is_multiple_of(every) {
+            tree.set_text(*id, &format!("Score {}", frame * 7 + i));
+        }
+    }
+}
+
 struct Result {
     n: usize,
     update: f64,
@@ -111,13 +159,19 @@ struct Result {
 }
 
 fn run(build: impl FnOnce(&mut Tree) -> usize) -> Result {
+    run_with(build, |_, _| {})
+}
+
+/// As `run`, with `tick(tree, frame)` before each frame's update (a change a screen makes: a counter, a title).
+fn run_with(build: impl FnOnce(&mut Tree) -> usize, mut tick: impl FnMut(&mut Tree, usize)) -> Result {
     let mut tree = Tree::new();
     let n = build(&mut tree);
     let mut scene = Scene::new();
     let mut emitter = Emitter::new();
     let mut time = 0.0;
-    for _ in 0..60 {
+    for f in 0..60 {
         time += 16.0;
+        tick(&mut tree, f);
         tree.set_clock_time(ClockId(0), time);
         tree.update();
         scene.clear();
@@ -125,8 +179,9 @@ fn run(build: impl FnOnce(&mut Tree) -> usize) -> Result {
     }
     let frames = 3000;
     let (mut t_update, mut t_emit) = (0.0f64, 0.0f64);
-    for _ in 0..frames {
+    for f in 0..frames {
         time += 16.0;
+        tick(&mut tree, f + 60);
         tree.set_clock_time(ClockId(0), time);
         let a = Instant::now();
         tree.update();
@@ -156,6 +211,28 @@ fn main() {
     row("flow of 300, 10% fading (layout stays valid)", run(|t| build_flow(t, 10, false)));
     row("flow of 300, 10% scaling (layout each frame)", run(|t| build_flow(t, 10, true)));
 
+    if lazer_fonts().is_some() {
+        let fonts = || lazer_fonts().expect("fonts");
+        row("300 labels, static", run(|t| build_labels(t, fonts(), 0, false)));
+        row("300 labels with shadow, static", run(|t| build_labels(t, fonts(), 0, true)));
+        row("300 labels, 10% fading", run(|t| build_labels(t, fonts(), 10, false)));
+        let mut ids: Vec<NodeId> = Vec::new();
+        row(
+            "300 labels, 10% change their text each frame",
+            run_with(
+                |t| build_labels(t, fonts(), 0, false),
+                |t, f| {
+                    if ids.is_empty() {
+                        ids = (0..t.node_count()).map(|i| NodeId(i as u32)).filter(|id| t.node(*id).kind == Kind::Text).collect();
+                    }
+                    relabel(t, f, &ids, 10)
+                },
+            ),
+        );
+    } else {
+        println!("(text cases skipped: .assets/lazer has no fonts)");
+    }
+
     // what the cached walk itself costs, without the Scene (the rest of "emit" is `Scene::pill`, which takes a cos and a sin per box)
     let mut tree = Tree::new();
     build_panels(&mut tree, 0);
@@ -173,8 +250,12 @@ struct Count(f32);
 
 impl Sink for Count {
     #[inline]
-    fn pill(&mut self, c: [f32; 2], s: [f32; 2], a: f32, col: [f32; 4], _additive: bool) {
-        self.0 += c[0] + s[1] + a + col[3];
+    fn quad(&mut self, q: &osu_render::UiQuad) {
+        self.0 += q.quad.tl[0] + q.quad.br[1] + q.colour.tl[3];
     }
-    fn text(&mut self, _p: [f32; 2], _s: f32, _c: [f32; 4], _t: &str) {}
+    fn begin_masking(&mut self, _c: &osu_render::CompositeMasking) {}
+    fn end_masking(&mut self) {}
+    fn text(&mut self, parts: &[osu_render::SpriteTextPart], _c: osu_render::Corners<[f32; 4]>, _s: Option<(osu_render::Corners<[f32; 4]>, [f32; 2])>, _b: osu_render::Blend) {
+        self.0 += parts.len() as f32;
+    }
 }

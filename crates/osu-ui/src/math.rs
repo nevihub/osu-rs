@@ -43,6 +43,12 @@ impl Vec2 {
     pub fn component_max(a: Vec2, b: Vec2) -> Vec2 {
         v2(a.x.max(b.x), a.y.max(b.y))
     }
+
+    /// framework: Vector2Extensions.Distance
+    pub fn distance(self, o: Vec2) -> f32 {
+        let (dx, dy) = (self.x - o.x, self.y - o.y);
+        (dx * dx + dy * dy).sqrt()
+    }
 }
 
 impl Add for Vec2 {
@@ -321,6 +327,12 @@ impl Matrix3 {
     /// framework: osu.Framework/Extensions/MatrixExtensions/MatrixExtensions.cs Vector2Extensions.Transform
     pub fn transform(&self, p: Vec2) -> Vec2 {
         v2(self.r[0][0] * p.x + self.r[1][0] * p.y + self.r[2][0], self.r[0][1] * p.x + self.r[1][1] * p.y + self.r[2][1])
+    }
+
+    /// osuTK `Matrix3.ExtractScale`: the lengths of the three row vectors.
+    pub fn extract_scale(&self) -> [f32; 3] {
+        let len = |r: &[f32; 3]| (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+        [len(&self.r[0]), len(&self.r[1]), len(&self.r[2])]
     }
 
     /// osuTK `Matrix3.Mult`: products summed in double, rounded once per element.

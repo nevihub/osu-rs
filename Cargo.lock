@@ -1619,7 +1619,9 @@ version = "0.1.0"
 name = "osu-ui"
 version = "0.1.0"
 dependencies = [
+ "image",
  "osu-render",
+ "pollster",
  "serde_json",
 ]
 

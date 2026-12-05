@@ -111,7 +111,7 @@ fn add_node(p: &mut Pair, rng: &mut Rng, parent: NodeId, pinfo: Info, depth: usi
     p.both(|t| {
         t.set_name(ids, &name);
         if kind == Kind::Text {
-            t.set_text(ids, &text, 14.0);
+            t.set_text(ids, &text);
         }
         if auto {
             t.set_auto_size_axes(ids, axes_auto);
@@ -159,11 +159,15 @@ fn add_node(p: &mut Pair, rng: &mut Rng, parent: NodeId, pinfo: Info, depth: usi
     ids
 }
 
+fn rng_fixed(size: f32) -> bool {
+    size > 20.0
+}
+
 fn random_op(p: &mut Pair, rng: &mut Rng, time: f64) {
     let live = p.live();
     let (id, info) = live[rng.below(live.len())];
     let is_root = id == p.fast.root();
-    let pick = rng.below(26);
+    let pick = rng.below(30);
     if std::env::var("OSU_UI_FUZZ_LOG").is_ok() {
         eprintln!("  op {pick} on {id:?} {:?} parent {:?}", info.kind, p.fast.node(id).parent);
     }
@@ -295,9 +299,28 @@ fn random_op(p: &mut Pair, rng: &mut Rng, time: f64) {
             p.both(|t| t.set_remove_completed_transforms(id, v));
         }
         25 if info.kind == Kind::Text => {
-            let s = format!("w{}", rng.below(100));
-            let fs = 14.0 + rng.below(3) as f32;
-            p.both(|t| t.set_text(id, &s, fs));
+            let s = format!("w{} quick brown fox", rng.below(100));
+            p.both(|t| t.set_text(id, &s));
+        }
+        26 if info.kind == Kind::Text => {
+            let fs = 14.0 + rng.below(3) as f32 * 4.0;
+            let w = [FontWeight::Regular, FontWeight::Bold][rng.below(2)];
+            p.both(|t| t.set_font(id, OsuFont::get_font(Typeface::Torus, fs, w, false, rng_fixed(fs))));
+        }
+        27 if info.kind == Kind::Text => {
+            let v = rng.chance(50);
+            p.both(|t| t.set_shadow(id, v));
+        }
+        28 if info.kind == Kind::Text => {
+            let v = rng.v2(0.0, 4.0);
+            p.both(|t| t.set_spacing(id, v));
+        }
+        29 if info.kind.is_composite() => {
+            let (m, r) = (rng.chance(60), rng.f(0.0, 12.0));
+            p.both(|t| {
+                t.set_masking(id, m);
+                t.set_corner_radius(id, r);
+            });
         }
         _ => {}
     }
@@ -307,6 +330,10 @@ fn run(seed: u64, frames: usize) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut p = Pair { fast: Tree::new(), refr: Tree::new(), infos: Vec::new() };
     p.refr.set_reference_mode(true);
+    if let (Some(a), Some(b)) = (common::fonts(), common::fonts()) {
+        p.fast.set_fonts(a);
+        p.refr.set_fonts(b);
+    }
     let root = p.fast.root();
     p.both(|t| t.set_size(root, v2(800.0, 600.0)));
     let root_info = Info { kind: Kind::Container, auto: false, in_flow: false, in_auto: false };

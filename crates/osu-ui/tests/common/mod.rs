@@ -3,18 +3,38 @@
 
 #![allow(dead_code)]
 
+use osu_render::{Blend, CompositeMasking, Corners, FontStore, SpriteTextPart, UiQuad};
 use osu_ui::*;
 
 #[derive(Default)]
 pub struct Recorder(pub Vec<String>);
 
 impl Sink for Recorder {
-    fn pill(&mut self, center: [f32; 2], size: [f32; 2], angle: f32, colour: [f32; 4], additive: bool) {
-        self.0.push(format!("pill {center:?} {size:?} {angle:?} {colour:?} {additive}"));
+    fn quad(&mut self, q: &UiQuad) {
+        self.0.push(format!("quad {q:?}"));
     }
-    fn text(&mut self, pos: [f32; 2], size: f32, colour: [f32; 4], s: &str) {
-        self.0.push(format!("text {pos:?} {size:?} {colour:?} {s:?}"));
+    fn begin_masking(&mut self, c: &CompositeMasking) {
+        self.0.push(format!("mask {c:?}"));
     }
+    fn end_masking(&mut self) {
+        self.0.push("unmask".to_string());
+    }
+    fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend) {
+        self.0.push(format!("text {parts:?} {colour:?} {shadow:?} {blend:?}"));
+    }
+}
+
+/// The lazer fonts the tests lay text out with (`.assets/lazer`, gitignored): `None` when this checkout does not have them.
+pub fn fonts() -> Option<FontStore> {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let mut store = FontStore::new(100.0);
+    for w in ["Regular", "Light", "SemiBold", "Bold"] {
+        store.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).ok()?;
+    }
+    for w in ["Light", "Bold", "Black"] {
+        store.add_font_files(&dir, &format!("Fonts.Venera.Venera-{w}")).ok()?;
+    }
+    Some(store)
 }
 
 /// The tree's caches are consistent with its properties, and the cached emit equals the reference emit command for command.

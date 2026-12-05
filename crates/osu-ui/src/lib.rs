@@ -16,8 +16,11 @@ pub mod colour;
 pub mod dump;
 pub mod easing;
 pub mod emit;
+pub mod input;
 pub mod math;
 pub mod node;
+pub mod text;
+pub mod texture;
 pub mod transform;
 pub mod tree;
 
@@ -27,4 +30,6 @@ pub use emit::{EmitOptions, EmitStats, Emitter, Sink};
 pub use math::*;
 pub use node::*;
 pub use transform::{Member, Op, SeqId, Value};
+pub use text::{FontUsage, FontWeight, OsuFont, TextBuilderGlyph, Typeface};
+pub use texture::{Texture, TextureStore};
 pub use tree::Tree;

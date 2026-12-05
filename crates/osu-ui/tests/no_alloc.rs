@@ -116,3 +116,74 @@ fn update_and_emit_do_not_allocate_in_steady_state() {
     });
     assert_eq!(calls, 0, "a steady-state frame touched the heap {calls} times over 120 frames");
 }
+
+/// Text and sprites: 90 labels (some with shadows, some fading in loops, in flows under masking panels) and 40 textured sprites that
+/// rotate. Once laid out, a frame must not touch the heap either.
+#[test]
+fn text_and_sprites_do_not_allocate_in_steady_state() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let mut fonts = osu_render::FontStore::new(100.0);
+    for w in ["Regular", "Light", "SemiBold", "Bold"] {
+        if fonts.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).is_err() {
+            eprintln!("SKIPPED: .assets/lazer has no fonts");
+            return;
+        }
+    }
+    let mut textures = TextureStore::new(&dir, "resources", 2.0);
+    let disc = textures.get("Gameplay/osu/disc").expect("disc texture");
+
+    let mut tree = Tree::new();
+    tree.set_fonts(fonts);
+    let root = tree.root();
+    tree.set_size(root, v2(1920.0, 1080.0));
+    for p in 0..9 {
+        let panel = tree.add(root, Kind::FillFlow);
+        tree.set_position(panel, v2((p % 3) as f32 * 600.0, (p / 3) as f32 * 340.0));
+        tree.set_size(panel, v2(560.0, 300.0));
+        tree.set_masking(panel, true);
+        tree.set_corner_radius(panel, 12.0);
+        tree.set_direction(panel, FillDirection::Vertical);
+        for i in 0..10 {
+            let t = tree.add(panel, Kind::Text);
+            tree.set_font(t, OsuFont::get_font(Typeface::Torus, 14.0 + (i % 3) as f32 * 4.0, FontWeight::Regular, false, false));
+            tree.set_text(t, "Score 1234567 and some more words to draw");
+            tree.set_shadow(t, i % 2 == 0);
+            if i % 3 == 0 {
+                let s = tree.apply_op(t, Op::FadeTo { alpha: 0.4, duration: 400.0, easing: Easing::InOutSine });
+                let s = tree.seq_then(s, 0.0);
+                let s = tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: 300.0, easing: Easing::OutQuint });
+                tree.seq_loop(s, 100.0);
+            }
+        }
+    }
+    for i in 0..40 {
+        let sp = tree.add(root, Kind::Sprite);
+        tree.set_texture(sp, Some(disc.clone()));
+        tree.set_position(sp, v2(10.0 + (i % 20) as f32 * 90.0, 1000.0 + (i / 20) as f32 * 40.0));
+        tree.set_origin(sp, Anchor::CENTRE);
+        tree.apply_op(sp, Op::RotateTo { rotation: 90.0, duration: 200.0, easing: Easing::None });
+    }
+
+    let mut scene = Scene::new();
+    let mut emitter = Emitter::new();
+    let mut time = 0.0;
+    for _ in 0..30 {
+        time += 16.0;
+        tree.set_clock_time(ClockId(0), time);
+        tree.update();
+        scene.clear();
+        emitter.emit(&tree, &mut scene, EmitOptions::default());
+    }
+    assert!(scene.len() > 1000, "the scene should hold the glyphs and sprites, has {}", scene.len());
+
+    let ((), calls) = count(|| {
+        for _ in 0..120 {
+            time += 16.0;
+            tree.set_clock_time(ClockId(0), time);
+            tree.update();
+            scene.clear();
+            emitter.emit(&tree, &mut scene, EmitOptions::default());
+        }
+    });
+    assert_eq!(calls, 0, "a steady-state text and sprite frame touched the heap {calls} times over 120 frames");
+}

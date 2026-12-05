@@ -5101,6 +5101,5778 @@
     ],
     "name": "root"
    }
+  },
+  {
+   "name": "text-kerning-sizes",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "SpriteText",
+      "name": "k0-0",
+      "text": "Hello, osu!",
+      "font": {
+       "typeface": "Torus",
+       "size": 12,
+       "weight": "Light"
+      },
+      "position": [
+       4,
+       4
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k0-1",
+      "text": "Hello, osu!",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       4,
+       21.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k0-2",
+      "text": "Hello, osu!",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "SemiBold"
+      },
+      "position": [
+       4,
+       43.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k0-3",
+      "text": "Hello, osu!",
+      "font": {
+       "typeface": "Torus",
+       "size": 32,
+       "weight": "Bold"
+      },
+      "position": [
+       4,
+       70.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k0-4",
+      "text": "Hello, osu!",
+      "font": {
+       "typeface": "Torus",
+       "size": 48,
+       "weight": "Regular"
+      },
+      "position": [
+       4,
+       112.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k1-0",
+      "text": "AVATAR To We WAVE Yo",
+      "font": {
+       "typeface": "Torus",
+       "size": 12,
+       "weight": "Light"
+      },
+      "position": [
+       4,
+       174.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k1-1",
+      "text": "AVATAR To We WAVE Yo",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       4,
+       191.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k1-2",
+      "text": "AVATAR To We WAVE Yo",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "SemiBold"
+      },
+      "position": [
+       4,
+       213.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k1-3",
+      "text": "AVATAR To We WAVE Yo",
+      "font": {
+       "typeface": "Torus",
+       "size": 32,
+       "weight": "Bold"
+      },
+      "position": [
+       4,
+       240.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k2-0",
+      "text": "Typography fi fl ffi fj",
+      "font": {
+       "typeface": "Torus",
+       "size": 12,
+       "weight": "Light"
+      },
+      "position": [
+       4,
+       282.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k2-1",
+      "text": "Typography fi fl ffi fj",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       4,
+       299.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k2-2",
+      "text": "Typography fi fl ffi fj",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "SemiBold"
+      },
+      "position": [
+       4,
+       321.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k2-3",
+      "text": "Typography fi fl ffi fj",
+      "font": {
+       "typeface": "Torus",
+       "size": 32,
+       "weight": "Bold"
+      },
+      "position": [
+       4,
+       348.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k3-0",
+      "text": "The quick brown fox jumps over 0123456789",
+      "font": {
+       "typeface": "Torus",
+       "size": 12,
+       "weight": "Light"
+      },
+      "position": [
+       4,
+       390.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k3-1",
+      "text": "The quick brown fox jumps over 0123456789",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       4,
+       407.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k3-2",
+      "text": "The quick brown fox jumps over 0123456789",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "SemiBold"
+      },
+      "position": [
+       4,
+       429.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k3-3",
+      "text": "The quick brown fox jumps over 0123456789",
+      "font": {
+       "typeface": "Torus",
+       "size": 32,
+       "weight": "Bold"
+      },
+      "position": [
+       4,
+       456.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k4-0",
+      "text": "Vv Ww Yy Tt Ff Pp (1) [2] {3}",
+      "font": {
+       "typeface": "Torus",
+       "size": 12,
+       "weight": "Light"
+      },
+      "position": [
+       4,
+       498.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k4-1",
+      "text": "Vv Ww Yy Tt Ff Pp (1) [2] {3}",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       4,
+       515.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k4-2",
+      "text": "Vv Ww Yy Tt Ff Pp (1) [2] {3}",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "SemiBold"
+      },
+      "position": [
+       4,
+       537.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "k4-3",
+      "text": "Vv Ww Yy Tt Ff Pp (1) [2] {3}",
+      "font": {
+       "typeface": "Torus",
+       "size": 32,
+       "weight": "Bold"
+      },
+      "position": [
+       4,
+       564.0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "venera",
+      "text": "SCORE 1234567 ACCURACY",
+      "font": {
+       "typeface": "Venera",
+       "size": 24,
+       "weight": "Bold"
+      },
+      "position": [
+       420,
+       8
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "venera-light",
+      "text": "Venera Light 98.45%",
+      "font": {
+       "typeface": "Venera",
+       "size": 20,
+       "weight": "Light"
+      },
+      "position": [
+       420,
+       50
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "venera-black",
+      "text": "BLACK x1234",
+      "font": {
+       "typeface": "Venera",
+       "size": 28,
+       "weight": "Black"
+      },
+      "position": [
+       420,
+       90
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "default-font",
+      "text": "No font set (default size 16)",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       420,
+       140
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "no-text",
+      "position": [
+       420,
+       170
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "italic",
+      "text": "Italic flag text",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "Regular",
+       "italics": true
+      },
+      "position": [
+       420,
+       200
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "text-options",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "SpriteText",
+      "name": "spacing",
+      "text": "Spaced text",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       10
+      ],
+      "spacing": [
+       4,
+       0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "spacing-neg",
+      "text": "Tight text",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       50
+      ],
+      "spacing": [
+       -2,
+       0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "fixed-width",
+      "text": "Fixed 1111 0000 8888",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular",
+       "fixed_width": true
+      },
+      "position": [
+       10,
+       90
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "fixed-width-font",
+      "text": "Fixed 1111 0000 8888",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular",
+       "fixed_width": true
+      },
+      "position": [
+       10,
+       130
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "full-height",
+      "text": "Ay,gq| full height",
+      "font": {
+       "typeface": "Torus",
+       "size": 28,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       170
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "no-full-height",
+      "text": "Ay,gq| trimmed height",
+      "font": {
+       "typeface": "Torus",
+       "size": 28,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       210
+      ],
+      "use_full_glyph_height": false
+     },
+     {
+      "type": "SpriteText",
+      "name": "shadow",
+      "text": "Shadow text",
+      "font": {
+       "typeface": "Torus",
+       "size": 28,
+       "weight": "Bold"
+      },
+      "position": [
+       10,
+       260
+      ],
+      "shadow": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "shadow-custom",
+      "text": "Shadow custom",
+      "font": {
+       "typeface": "Torus",
+       "size": 28,
+       "weight": "Bold"
+      },
+      "position": [
+       10,
+       300
+      ],
+      "shadow": true,
+      "shadow_colour": [
+       1,
+       0,
+       0,
+       0.5
+      ],
+      "shadow_offset": [
+       0.1,
+       0.1
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "padded",
+      "text": "Padded",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       350
+      ],
+      "padding": [
+       4,
+       8,
+       12,
+       16
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "wide",
+      "text": "Wide box",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "Regular"
+      },
+      "position": [
+       300,
+       10
+      ],
+      "size": [
+       200,
+       40
+      ],
+      "anchor": "TopLeft"
+     },
+     {
+      "type": "SpriteText",
+      "name": "wide-width-only",
+      "text": "Width only",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "Regular"
+      },
+      "position": [
+       300,
+       60
+      ],
+      "width": 150
+     },
+     {
+      "type": "SpriteText",
+      "name": "max-width",
+      "text": "Max width truncated by the limit",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "Regular"
+      },
+      "position": [
+       300,
+       100
+      ],
+      "max_width": 120
+     },
+     {
+      "type": "SpriteText",
+      "name": "rotated",
+      "text": "Rotated 20",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       350,
+       200
+      ],
+      "rotation": 20
+     },
+     {
+      "type": "SpriteText",
+      "name": "sheared",
+      "text": "Sheared",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       350,
+       260
+      ],
+      "shear": [
+       0.3,
+       0
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "scaled",
+      "text": "Scaled 1.5",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       350,
+       300
+      ],
+      "scale": [
+       1.5,
+       1.5
+      ],
+      "colour": [
+       0.2,
+       0.8,
+       0.4,
+       1
+      ],
+      "alpha": 0.8
+     },
+     {
+      "type": "SpriteText",
+      "name": "gradient",
+      "text": "Gradient text",
+      "font": {
+       "typeface": "Torus",
+       "size": 28,
+       "weight": "Bold"
+      },
+      "position": [
+       350,
+       360
+      ],
+      "colour": {
+       "horizontal": [
+        [
+         1,
+         0,
+         0,
+         1
+        ],
+        [
+         0,
+         0,
+         1,
+         1
+        ]
+       ]
+      }
+     },
+     {
+      "type": "SpriteText",
+      "name": "centre",
+      "text": "Centre origin",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       0,
+       0
+      ],
+      "anchor": "Centre",
+      "origin": "Centre"
+     },
+     {
+      "type": "SpriteText",
+      "name": "bottom-right",
+      "text": "BR",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       -10,
+       -10
+      ],
+      "anchor": "BottomRight",
+      "origin": "BottomRight",
+      "shadow": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "text-multiline-truncate",
+   "samples": [
+    0,
+    50,
+    100,
+    150
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "SpriteText",
+      "name": "ml",
+      "text": "A long line of text that must wrap at the width of the box.\nSecond paragraph after a newline, which wraps as well.",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       10
+      ],
+      "width": 240,
+      "multiline": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "ml-width",
+      "text": "Wrapping with only a width set and the height left automatic",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       270,
+       10
+      ],
+      "width": 200,
+      "multiline": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "ml-spacing",
+      "text": "Wrapped text with spacing between letters and lines",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       500,
+       10
+      ],
+      "width": 220,
+      "multiline": true,
+      "spacing": [
+       2,
+       6
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "single-newline",
+      "text": "Line one\nline two (single line mode)",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       160
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "trunc",
+      "text": "This text is truncated with an ellipsis",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       200
+      ],
+      "width": 150,
+      "truncate": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "trunc-custom",
+      "text": "This text is truncated with a custom ellipsis",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       230
+      ],
+      "width": 200,
+      "truncate": true,
+      "ellipsis": "~"
+     },
+     {
+      "type": "SpriteText",
+      "name": "trunc-fits",
+      "text": "Short",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       260
+      ],
+      "width": 150,
+      "truncate": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "trunc-tiny",
+      "text": "Tiny box truncation",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       290
+      ],
+      "width": 12,
+      "truncate": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "ml-bold-wide",
+      "text": "Bold multiline text wraps differently because the glyphs are wider than the regular ones do.",
+      "font": {
+       "typeface": "Torus",
+       "size": 20,
+       "weight": "Bold"
+      },
+      "position": [
+       10,
+       330
+      ],
+      "width": 330,
+      "multiline": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "ml-shadow",
+      "text": "Shadowed multiline text in a narrow column",
+      "font": {
+       "typeface": "Torus",
+       "size": 18,
+       "weight": "SemiBold"
+      },
+      "position": [
+       400,
+       330
+      ],
+      "width": 120,
+      "multiline": true,
+      "shadow": true
+     },
+     {
+      "type": "SpriteText",
+      "name": "ml-padded",
+      "text": "Padded multiline text with all the paddings set",
+      "font": {
+       "typeface": "Torus",
+       "size": 16,
+       "weight": "Regular"
+      },
+      "position": [
+       560,
+       330
+      ],
+      "width": 200,
+      "multiline": true,
+      "padding": [
+       5,
+       6,
+       7,
+       8
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "rel-parent",
+      "position": [
+       10,
+       450
+      ],
+      "size": [
+       250,
+       100
+      ],
+      "auto_size_axes": "Y",
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "rel-text",
+        "text": "Relative width multiline text under a resizing parent which wraps again and again.",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ],
+        "multiline": true,
+        "relative_size_axes": "X",
+        "width": 1
+       }
+      ],
+      "transforms": [
+       {
+        "op": "ResizeWidthTo",
+        "value": 120,
+        "duration": 100
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "rel-parent2",
+      "position": [
+       400,
+       450
+      ],
+      "size": [
+       300,
+       40
+      ],
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "rel-trunc",
+        "text": "Relative truncated text under a resizing parent",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ],
+        "truncate": true,
+        "relative_size_axes": "X",
+        "width": 1
+       }
+      ],
+      "transforms": [
+       {
+        "op": "ResizeWidthTo",
+        "value": 100,
+        "duration": 100
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "text-autosize",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "auto-both",
+      "position": [
+       10,
+       10
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "t",
+        "text": "Auto sized container",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-padded",
+      "position": [
+       10,
+       60
+      ],
+      "auto_size_axes": "Both",
+      "padding": [
+       4,
+       8,
+       4,
+       8
+      ],
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "t",
+        "text": "With padding",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Bold"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "t2",
+        "text": "second",
+        "font": {
+         "typeface": "Torus",
+         "size": 14,
+         "weight": "Light"
+        },
+        "position": [
+         30,
+         24
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "flow-v",
+      "position": [
+       10,
+       130
+      ],
+      "auto_size_axes": "Both",
+      "direction": "Vertical",
+      "spacing": [
+       0,
+       4
+      ],
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "a",
+        "text": "Vertical flow first",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "b",
+        "text": "second line is longer than the first one",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Light"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "c",
+        "text": "III",
+        "font": {
+         "typeface": "Torus",
+         "size": 28,
+         "weight": "Bold"
+        },
+        "position": [
+         0,
+         0
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "flow-h",
+      "position": [
+       10,
+       280
+      ],
+      "size": [
+       380,
+       0
+      ],
+      "auto_size_axes": "Y",
+      "direction": "Full",
+      "spacing": [
+       6,
+       4
+      ],
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "w0",
+        "text": "alpha",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w1",
+        "text": "beta",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w2",
+        "text": "gamma",
+        "font": {
+         "typeface": "Torus",
+         "size": 24,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w3",
+        "text": "delta",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w4",
+        "text": "epsilon",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w5",
+        "text": "zeta",
+        "font": {
+         "typeface": "Torus",
+         "size": 24,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w6",
+        "text": "eta",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w7",
+        "text": "theta",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w8",
+        "text": "iota",
+        "font": {
+         "typeface": "Torus",
+         "size": 24,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w9",
+        "text": "kappa",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w10",
+        "text": "lambda",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "w11",
+        "text": "mu",
+        "font": {
+         "typeface": "Torus",
+         "size": 24,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-empty",
+      "position": [
+       420,
+       10
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "e",
+        "text": "",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-fade",
+      "position": [
+       420,
+       60
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "f",
+        "text": "Fades in",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ],
+        "alpha": 0,
+        "transforms": [
+         {
+          "op": "FadeIn",
+          "duration": 100
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-child-rel",
+      "position": [
+       420,
+       120
+      ],
+      "auto_size_axes": "X",
+      "size": [
+       0,
+       60
+      ],
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "r",
+        "text": "Text in an auto width container",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         0
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "underline",
+        "relative_size_axes": "X",
+        "size": [
+         1,
+         2
+        ],
+        "anchor": "BottomLeft",
+        "origin": "BottomLeft",
+        "colour": [
+         1,
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "centre-text",
+      "position": [
+       420,
+       220
+      ],
+      "size": [
+       300,
+       60
+      ],
+      "masking": true,
+      "corner_radius": 10,
+      "children": [
+       {
+        "type": "Box",
+        "name": "bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.2,
+         0.2,
+         0.5,
+         1
+        ]
+       },
+       {
+        "type": "SpriteText",
+        "name": "c",
+        "text": "Centred in a masked panel",
+        "font": {
+         "typeface": "Torus",
+         "size": 22,
+         "weight": "SemiBold"
+        },
+        "position": [
+         0,
+         0
+        ],
+        "anchor": "Centre",
+        "origin": "Centre",
+        "shadow": true
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "text-glyph-fallback",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "SpriteText",
+      "name": "cjk",
+      "text": "Kanji 日本語 テスト",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       10
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "accents",
+      "text": "éñüß ÀÉÎÕÜ çåø",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       50
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "symbols",
+      "text": "™ © ® € £ ¥ — – … • ° ± × ÷",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       90
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "emoji",
+      "text": "Emoji 😀 and ok",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       130
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "newline-ml",
+      "text": "a\nb\n\nc",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       170
+      ],
+      "multiline": true,
+      "width": 300
+     },
+     {
+      "type": "SpriteText",
+      "name": "tabs",
+      "text": "tab\there",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       270
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "spaces",
+      "text": "   leading and trailing   ",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       310
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "private",
+      "text": "Private  use",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "position": [
+       10,
+       350
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "venera-lower",
+      "text": "venera lower case 123",
+      "font": {
+       "typeface": "Venera",
+       "size": 24,
+       "weight": "Bold"
+      },
+      "position": [
+       10,
+       390
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "bold-cjk",
+      "text": "漢字",
+      "font": {
+       "typeface": "Torus",
+       "size": 40,
+       "weight": "Bold"
+      },
+      "position": [
+       10,
+       430
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "sprite-textures",
+   "samples": [
+    0,
+    50,
+    100
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Sprite",
+      "name": "natural",
+      "position": [
+       10,
+       10
+      ],
+      "texture": "Cursor/menu-cursor"
+     },
+     {
+      "type": "Sprite",
+      "name": "natural-disc",
+      "position": [
+       100,
+       10
+      ],
+      "texture": "Gameplay/osu/disc"
+     },
+     {
+      "type": "Sprite",
+      "name": "approach",
+      "position": [
+       380,
+       10
+      ],
+      "texture": "Gameplay/osu/approachcircle"
+     },
+     {
+      "type": "Sprite",
+      "name": "number",
+      "position": [
+       10,
+       240
+      ],
+      "texture": "Gameplay/osu/number"
+     },
+     {
+      "type": "Sprite",
+      "name": "glow-1px-wide",
+      "position": [
+       200,
+       240
+      ],
+      "texture": "Gameplay/osu/spinner-glow"
+     },
+     {
+      "type": "Sprite",
+      "name": "explicit-size",
+      "position": [
+       260,
+       240
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       60,
+       30
+      ]
+     },
+     {
+      "type": "Sprite",
+      "name": "width-only",
+      "position": [
+       330,
+       240
+      ],
+      "texture": "Gameplay/osu/disc",
+      "width": 40
+     },
+     {
+      "type": "Sprite",
+      "name": "scaled-colour",
+      "position": [
+       400,
+       240
+      ],
+      "texture": "Cursor/menu-cursor",
+      "scale": [
+       0.5,
+       2
+      ],
+      "colour": [
+       1,
+       0.5,
+       0,
+       0.7
+      ]
+     },
+     {
+      "type": "Sprite",
+      "name": "additive",
+      "position": [
+       440,
+       240
+      ],
+      "texture": "Cursor/menu-cursor-additive",
+      "blending": "additive"
+     },
+     {
+      "type": "Sprite",
+      "name": "rot-shear",
+      "position": [
+       520,
+       240
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       80,
+       80
+      ],
+      "rotation": 30,
+      "shear": [
+       0.2,
+       0.1
+      ],
+      "anchor": "TopLeft",
+      "origin": "Centre"
+     },
+     {
+      "type": "Sprite",
+      "name": "gradient",
+      "position": [
+       620,
+       240
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       100,
+       100
+      ],
+      "colour": {
+       "vertical": [
+        [
+         1,
+         0,
+         0,
+         1
+        ],
+        [
+         0,
+         0,
+         1,
+         0.5
+        ]
+       ]
+      }
+     },
+     {
+      "type": "Sprite",
+      "name": "textureless",
+      "position": [
+       10,
+       400
+      ],
+      "size": [
+       50,
+       50
+      ],
+      "colour": [
+       0,
+       1,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Sprite",
+      "name": "textureless-natural",
+      "position": [
+       70,
+       400
+      ]
+     },
+     {
+      "type": "Sprite",
+      "name": "smooth",
+      "position": [
+       130,
+       400
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       60,
+       60
+      ],
+      "edge_smoothness": [
+       1,
+       1
+      ]
+     },
+     {
+      "type": "Sprite",
+      "name": "rect-abs",
+      "position": [
+       200,
+       400
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       60,
+       60
+      ],
+      "texture_rectangle": [
+       20,
+       30,
+       100,
+       80
+      ],
+      "texture_relative_size_axes": "None"
+     },
+     {
+      "type": "Sprite",
+      "name": "rect-rel",
+      "position": [
+       270,
+       400
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       60,
+       60
+      ],
+      "texture_rectangle": [
+       0.5,
+       0,
+       0.5,
+       0.5
+      ],
+      "texture_relative_size_axes": "Both"
+     },
+     {
+      "type": "Sprite",
+      "name": "rect-rel-x",
+      "position": [
+       340,
+       400
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       60,
+       60
+      ],
+      "texture_rectangle": [
+       0.25,
+       0,
+       0.5,
+       100
+      ],
+      "texture_relative_size_axes": "X"
+     },
+     {
+      "type": "Sprite",
+      "name": "rect-outside",
+      "position": [
+       410,
+       400
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       60,
+       60
+      ],
+      "texture_rectangle": [
+       -20,
+       -20,
+       300,
+       300
+      ],
+      "texture_relative_size_axes": "None"
+     },
+     {
+      "type": "Sprite",
+      "name": "fade-in",
+      "position": [
+       480,
+       400
+      ],
+      "texture": "Gameplay/osu/disc",
+      "size": [
+       50,
+       50
+      ],
+      "alpha": 0,
+      "transforms": [
+       {
+        "op": "FadeTo",
+        "value": 1,
+        "duration": 100
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "sprite-fill-modes",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     620
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "cell-Stretch-cursor",
+      "position": [
+       10,
+       10
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Stretch-cursor",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Cursor/menu-cursor",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Stretch",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Stretch-disc",
+      "position": [
+       10,
+       200
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Stretch-disc",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/disc",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Stretch",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Stretch-approach",
+      "position": [
+       10,
+       390
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Stretch-approach",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/approachcircle",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Stretch",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Fit-cursor",
+      "position": [
+       260,
+       10
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Fit-cursor",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Cursor/menu-cursor",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fit",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Fit-disc",
+      "position": [
+       260,
+       200
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Fit-disc",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/disc",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fit",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Fit-approach",
+      "position": [
+       260,
+       390
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Fit-approach",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/approachcircle",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fit",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Fill-cursor",
+      "position": [
+       510,
+       10
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Fill-cursor",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Cursor/menu-cursor",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fill",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Fill-disc",
+      "position": [
+       510,
+       200
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Fill-disc",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/disc",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fill",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "cell-Fill-approach",
+      "position": [
+       510,
+       390
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-Fill-approach",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/approachcircle",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fill",
+        "anchor": "Centre",
+        "origin": "Centre"
+       }
+      ]
+     },
+     {
+      "type": "Sprite",
+      "name": "ratio",
+      "position": [
+       20,
+       550
+      ],
+      "texture": "Gameplay/osu/disc",
+      "relative_size_axes": "X",
+      "size": [
+       0.1,
+       1
+      ],
+      "fill_mode": "Fit",
+      "fill_aspect_ratio": 2.0
+     },
+     {
+      "type": "Container",
+      "name": "cell-fillmode-ratio",
+      "position": [
+       300,
+       560
+      ],
+      "size": [
+       200,
+       40
+      ],
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "fill-ratio",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/disc",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "fill_mode": "Fill",
+        "fill_aspect_ratio": 3.0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "masking-effects",
+   "samples": [
+    0,
+    100
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "plain",
+      "position": [
+       10,
+       10
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "plain-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "radius",
+      "position": [
+       130,
+       10
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "radius-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 20
+     },
+     {
+      "type": "Container",
+      "name": "radius-exp",
+      "position": [
+       250,
+       10
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "radius-exp-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 30,
+      "corner_exponent": 5
+     },
+     {
+      "type": "Container",
+      "name": "radius-exp1",
+      "position": [
+       370,
+       10
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "radius-exp1-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 30,
+      "corner_exponent": 1
+     },
+     {
+      "type": "Container",
+      "name": "border",
+      "position": [
+       490,
+       10
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "border-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 16,
+      "border_thickness": 6,
+      "border_colour": [
+       1,
+       0,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "border-grad",
+      "position": [
+       610,
+       10
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "border-grad-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 16,
+      "border_thickness": 4,
+      "border_colour": {
+       "horizontal": [
+        [
+         1,
+         1,
+         0,
+         1
+        ],
+        [
+         0,
+         1,
+         1,
+         1
+        ]
+       ]
+      }
+     },
+     {
+      "type": "Container",
+      "name": "smooth",
+      "position": [
+       10,
+       120
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "smooth-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 20,
+      "masking_smoothness": 6
+     },
+     {
+      "type": "Container",
+      "name": "shadow",
+      "position": [
+       130,
+       120
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "shadow-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 10,
+      "edge_effect": {
+       "type": "Shadow",
+       "radius": 12,
+       "colour": [
+        0,
+        0,
+        0,
+        0.5
+       ],
+       "offset": [
+        4,
+        6
+       ]
+      }
+     },
+     {
+      "type": "Container",
+      "name": "glow",
+      "position": [
+       250,
+       120
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "glow-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 10,
+      "edge_effect": {
+       "type": "Glow",
+       "radius": 14,
+       "colour": [
+        1,
+        0.8,
+        0,
+        0.8
+       ]
+      }
+     },
+     {
+      "type": "Container",
+      "name": "shadow-hollow",
+      "position": [
+       370,
+       120
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "shadow-hollow-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 10,
+      "edge_effect": {
+       "type": "Shadow",
+       "radius": 10,
+       "colour": [
+        0,
+        0,
+        0,
+        0.6
+       ],
+       "hollow": true
+      }
+     },
+     {
+      "type": "Container",
+      "name": "shadow-round",
+      "position": [
+       490,
+       120
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "shadow-round-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 10,
+      "edge_effect": {
+       "type": "Shadow",
+       "radius": 10,
+       "roundness": 8,
+       "colour": [
+        0.2,
+        0,
+        0.5,
+        0.8
+       ],
+       "offset": [
+        -3,
+        3
+       ]
+      }
+     },
+     {
+      "type": "Container",
+      "name": "nomask-radius",
+      "position": [
+       610,
+       120
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": false,
+      "children": [
+       {
+        "type": "Box",
+        "name": "nomask-radius-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 10
+     },
+     {
+      "type": "Container",
+      "name": "clip-child",
+      "position": [
+       10,
+       240
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "big",
+        "position": [
+         -20,
+         -20
+        ],
+        "size": [
+         140,
+         120
+        ],
+        "colour": [
+         0.9,
+         0.2,
+         0.2,
+         1
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "small",
+        "position": [
+         40,
+         30
+        ],
+        "size": [
+         40,
+         30
+        ],
+        "colour": [
+         1,
+         1,
+         1,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 25
+     },
+     {
+      "type": "Container",
+      "name": "rot",
+      "position": [
+       210,
+       280
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "rot-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 14,
+      "rotation": 25,
+      "border_thickness": 3,
+      "border_colour": [
+       1,
+       1,
+       1,
+       1
+      ],
+      "origin": "Centre"
+     },
+     {
+      "type": "Container",
+      "name": "shear",
+      "position": [
+       350,
+       280
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "shear-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 14,
+      "shear": [
+       0.3,
+       0.1
+      ],
+      "origin": "Centre"
+     },
+     {
+      "type": "Container",
+      "name": "nested",
+      "position": [
+       430,
+       240
+      ],
+      "size": [
+       140,
+       100
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "nb",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.1,
+         0.4,
+         0.2,
+         1
+        ]
+       },
+       {
+        "type": "Container",
+        "name": "inner",
+        "position": [
+         30,
+         20
+        ],
+        "size": [
+         140,
+         70
+        ],
+        "masking": true,
+        "children": [
+         {
+          "type": "Box",
+          "name": "ib",
+          "relative_size_axes": "Both",
+          "colour": [
+           1,
+           1,
+           1,
+           1
+          ]
+         }
+        ],
+        "corner_radius": 20,
+        "border_thickness": 3,
+        "border_colour": [
+         1,
+         0.5,
+         0,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 30
+     },
+     {
+      "type": "Container",
+      "name": "nested-rot",
+      "position": [
+       620,
+       240
+      ],
+      "size": [
+       130,
+       100
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "nrb",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.6,
+         0.1,
+         0.6,
+         1
+        ]
+       },
+       {
+        "type": "Container",
+        "name": "nr-inner",
+        "position": [
+         20,
+         20
+        ],
+        "size": [
+         130,
+         60
+        ],
+        "masking": true,
+        "children": [
+         {
+          "type": "Box",
+          "name": "nrib",
+          "relative_size_axes": "Both",
+          "colour": [
+           1,
+           1,
+           0,
+           1
+          ]
+         }
+        ],
+        "corner_radius": 12,
+        "rotation": 30
+       }
+      ],
+      "corner_radius": 20,
+      "rotation": -15
+     },
+     {
+      "type": "Container",
+      "name": "fade-mask",
+      "position": [
+       10,
+       380
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "fade-mask-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 20,
+      "alpha": 0.5,
+      "colour": [
+       1,
+       0.5,
+       0.5,
+       1
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "scaled-mask",
+      "position": [
+       130,
+       380
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "scaled-mask-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 20,
+      "scale": [
+       1.5,
+       0.75
+      ],
+      "border_thickness": 4,
+      "border_colour": [
+       1,
+       1,
+       1,
+       1
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "additive-mask",
+      "position": [
+       250,
+       380
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "additive-mask-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 20,
+      "blending": "additive"
+     },
+     {
+      "type": "Container",
+      "name": "sprite-in-mask",
+      "position": [
+       370,
+       380
+      ],
+      "size": [
+       100,
+       80
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Sprite",
+        "name": "s",
+        "position": [
+         0,
+         0
+        ],
+        "texture": "Gameplay/osu/disc",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 30
+     },
+     {
+      "type": "Container",
+      "name": "text-in-mask",
+      "position": [
+       490,
+       380
+      ],
+      "size": [
+       100,
+       40
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "mt",
+        "text": "Clipped text overflow",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "Regular"
+        },
+        "position": [
+         0,
+         6
+        ]
+       }
+      ],
+      "corner_radius": 12
+     },
+     {
+      "type": "Container",
+      "name": "auto-mask",
+      "position": [
+       610,
+       380
+      ],
+      "size": [
+       0,
+       0
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "SpriteText",
+        "name": "at",
+        "text": "Auto",
+        "font": {
+         "typeface": "Torus",
+         "size": 24,
+         "weight": "Bold"
+        },
+        "position": [
+         0,
+         0
+        ],
+        "shadow": true
+       }
+      ],
+      "auto_size_axes": "Both",
+      "corner_radius": 12
+     },
+     {
+      "type": "Container",
+      "name": "zero-radius-border",
+      "position": [
+       10,
+       500
+      ],
+      "size": [
+       100,
+       60
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "zero-radius-border-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "border_thickness": 5,
+      "border_colour": [
+       1,
+       1,
+       1,
+       1
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "border-no-radius-exp",
+      "position": [
+       130,
+       500
+      ],
+      "size": [
+       100,
+       60
+      ],
+      "masking": true,
+      "children": [
+       {
+        "type": "Box",
+        "name": "border-no-radius-exp-bg",
+        "relative_size_axes": "Both",
+        "colour": [
+         0.3,
+         0.5,
+         0.9,
+         1
+        ]
+       }
+      ],
+      "corner_radius": 10,
+      "corner_exponent": 3,
+      "border_thickness": 2,
+      "border_colour": [
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    ]
+   },
+   "probes": [
+    [
+     15,
+     15
+    ],
+    [
+     120,
+     90
+    ],
+    [
+     140,
+     25
+    ],
+    [
+     229,
+     11
+    ],
+    [
+     160,
+     160
+    ],
+    [
+     510,
+     100
+    ],
+    [
+     60,
+     270
+    ],
+    [
+     105,
+     330
+    ],
+    [
+     200,
+     280
+    ],
+    [
+     330,
+     300
+    ],
+    [
+     490,
+     265
+    ],
+    [
+     500,
+     60
+    ],
+    [
+     630,
+     340
+    ],
+    [
+     750,
+     345
+    ]
+   ]
+  },
+  {
+   "name": "input-hover-click",
+   "samples": [
+    0,
+    100,
+    200,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300,
+    1400,
+    1500,
+    1600,
+    1650,
+    2100,
+    2200,
+    2300,
+    2400,
+    2500,
+    2600
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "panel",
+      "position": [
+       50,
+       50
+      ],
+      "size": [
+       300,
+       300
+      ],
+      "probe": {
+       "handles": [
+        "Hover",
+        "MouseDown",
+        "Click",
+        "MouseUp"
+       ]
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "button",
+        "position": [
+         20,
+         20
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "Hover",
+          "Click"
+         ]
+        }
+       },
+       {
+        "type": "Box",
+        "name": "passive",
+        "position": [
+         150,
+         20
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": []
+        }
+       },
+       {
+        "type": "Box",
+        "name": "scroller",
+        "position": [
+         20,
+         150
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "Scroll",
+          "MouseMove"
+         ]
+        }
+       },
+       {
+        "type": "Box",
+        "name": "outside",
+        "position": [
+         280,
+         280
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "Hover",
+          "Click"
+         ]
+        }
+       }
+      ],
+      "masking": true,
+      "corner_radius": 30
+     },
+     {
+      "type": "Box",
+      "name": "under",
+      "position": [
+       400,
+       50
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Hover",
+        "Click"
+       ]
+      }
+     },
+     {
+      "type": "Box",
+      "name": "over",
+      "position": [
+       450,
+       100
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Hover"
+       ]
+      }
+     },
+     {
+      "type": "Box",
+      "name": "dbl",
+      "position": [
+       400,
+       300
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Click",
+        "DoubleClick"
+       ]
+      }
+     },
+     {
+      "type": "Box",
+      "name": "nonpos",
+      "position": [
+       600,
+       50
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Click"
+       ],
+       "positional": false
+      }
+     },
+     {
+      "type": "Box",
+      "name": "hidden",
+      "position": [
+       600,
+       200
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Hover",
+        "Click"
+       ]
+      },
+      "alpha": 0
+     }
+    ]
+   },
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "move",
+      "pos": [
+       52,
+       52
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       200,
+       200
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       80,
+       80
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       270,
+       100
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       100,
+       230
+      ]
+     },
+     {
+      "op": "move",
+      "pos": [
+       105,
+       235
+      ]
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       -2
+      ],
+      "precise": false
+     },
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": true
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       340,
+       340
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       390,
+       390
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       80,
+       80
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       200,
+       200
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "down",
+      "button": "Right"
+     },
+     {
+      "op": "up",
+      "button": "Right"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       420,
+       70
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       470,
+       120
+      ]
+     }
+    ],
+    [
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       430,
+       330
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       430,
+       330
+      ]
+     }
+    ],
+    [
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       620,
+       70
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       620,
+       220
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       700,
+       500
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       -5,
+       -5
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "input-drag-focus",
+   "samples": [
+    0,
+    100,
+    200,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300,
+    1400,
+    1500,
+    1600,
+    1700,
+    1800,
+    1900,
+    2000,
+    2100,
+    2200,
+    2300,
+    2400,
+    2500,
+    2600
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "dragger",
+      "position": [
+       100,
+       100
+      ],
+      "size": [
+       200,
+       200
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "MouseDown",
+        "DragStart",
+        "Click",
+        "MouseUp"
+       ],
+       "accepts_focus": true
+      }
+     },
+     {
+      "type": "Box",
+      "name": "dragger2",
+      "position": [
+       350,
+       100
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "MouseDown",
+        "DragStart",
+        "Click"
+       ],
+       "drag_blocks_click": false
+      }
+     },
+     {
+      "type": "Box",
+      "name": "focus1",
+      "position": [
+       500,
+       100
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "MouseDown",
+        "Click",
+        "KeyDown"
+       ],
+       "accepts_focus": true
+      }
+     },
+     {
+      "type": "Box",
+      "name": "focus2",
+      "position": [
+       620,
+       100
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Click",
+        "KeyDown"
+       ],
+       "accepts_focus": true,
+       "change_focus_on_click": false
+      }
+     },
+     {
+      "type": "Box",
+      "name": "noaccept",
+      "position": [
+       500,
+       250
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "Click"
+       ]
+      }
+     },
+     {
+      "type": "Box",
+      "name": "requester",
+      "position": [
+       620,
+       250
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "KeyDown"
+       ],
+       "requests_focus": true,
+       "accepts_focus": true
+      },
+      "lifetime_start": 1600
+     }
+    ]
+   },
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "move",
+      "pos": [
+       150,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       155,
+       150
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       175,
+       150
+      ]
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       200,
+       220
+      ]
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       380,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       420,
+       160
+      ]
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       550,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     },
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       670,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "B"
+     },
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       550,
+       300
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       150,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "Space"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "Space"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       700,
+       700
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Right"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       760,
+       700
+      ]
+     },
+     {
+      "op": "up",
+      "button": "Right"
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "C"
+     },
+     {
+      "op": "key_up",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       100,
+       500
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "D"
+     },
+     {
+      "op": "key_up",
+      "key": "D"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       550,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "E"
+     },
+     {
+      "op": "key_up",
+      "key": "E"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "input-keys",
+   "samples": [
+    0,
+    100,
+    200,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300,
+    1400,
+    1500,
+    1600,
+    1700,
+    1800,
+    1900,
+    2000
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "k1",
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "KeyDown"
+       ],
+       "positional": false
+      }
+     },
+     {
+      "type": "Box",
+      "name": "k2",
+      "position": [
+       20,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [],
+       "positional": false
+      }
+     },
+     {
+      "type": "Box",
+      "name": "k3",
+      "position": [
+       40,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "KeyDown"
+       ],
+       "positional": false,
+       "requests_focus": true,
+       "accepts_focus": true
+      },
+      "lifetime_start": 50
+     },
+     {
+      "type": "Container",
+      "name": "k4",
+      "position": [
+       60,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "probe": {
+       "handles": [
+        "KeyDown"
+       ],
+       "positional": false
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "k4c",
+        "position": [
+         0,
+         0
+        ],
+        "size": [
+         5,
+         5
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyDown",
+          "Hover"
+         ],
+         "positional": false
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "B"
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "LShift"
+     },
+     {
+      "op": "key_down",
+      "key": "C"
+     }
+    ],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "LShift"
+     },
+     {
+      "op": "key_up",
+      "key": "C"
+     }
+    ],
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "Escape"
+     },
+     {
+      "op": "key_up",
+      "key": "Escape"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "input-key-bindings-none-any",
+   "samples": [
+    0,
+    100,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300,
+    1400,
+    1500,
+    1600,
+    1700,
+    1800,
+    1900,
+    2000,
+    2100,
+    2200,
+    2300,
+    2400,
+    2500,
+    2700,
+    2800,
+    2900,
+    3000,
+    3100
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "KeyBindingContainer",
+      "name": "kb",
+      "relative_size_axes": "Both",
+      "key_bindings": {
+       "bindings": [
+        {
+         "keys": [
+          "Control",
+          "A"
+         ],
+         "action": 0
+        },
+        {
+         "keys": [
+          "A"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "Shift",
+          "A"
+         ],
+         "action": 2
+        },
+        {
+         "keys": [
+          "MouseLeft"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "Control",
+          "MouseLeft"
+         ],
+         "action": 0
+        },
+        {
+         "keys": [
+          "MouseWheelUp"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "MouseWheelDown"
+         ],
+         "action": 2
+        },
+        {
+         "keys": [
+          "Control",
+          "MouseWheelUp"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "Space"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "B",
+          "C"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "Shift"
+         ],
+         "action": 2
+        }
+       ],
+       "simultaneous": "None",
+       "matching": "Any",
+       "handle_repeats": true
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "h-back",
+        "position": [
+         100,
+         100
+        ],
+        "size": [
+         300,
+         300
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress",
+          "KeyBindingScroll"
+         ],
+         "key_binding_handler": true,
+         "non_positional": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "h-front",
+        "position": [
+         200,
+         200
+        ],
+        "size": [
+         300,
+         300
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress"
+         ],
+         "key_binding_handler": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "h-pass",
+        "position": [
+         450,
+         50
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [],
+         "key_binding_handler": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "plain-click",
+        "position": [
+         600,
+         100
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "Click"
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LShift"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LShift"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       300,
+       300
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     },
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": false
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       -1
+      ],
+      "precise": false
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": true
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "B"
+     },
+     {
+      "op": "key_down",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "Space"
+     }
+    ],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "Space"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       650,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "input-key-bindings-all-exact",
+   "samples": [
+    0,
+    100,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300,
+    1400,
+    1500,
+    1600,
+    1700,
+    1800,
+    1900,
+    2000,
+    2100,
+    2200,
+    2300,
+    2400,
+    2500,
+    2700,
+    2800,
+    2900,
+    3000,
+    3100
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "KeyBindingContainer",
+      "name": "kb",
+      "relative_size_axes": "Both",
+      "key_bindings": {
+       "bindings": [
+        {
+         "keys": [
+          "Control",
+          "A"
+         ],
+         "action": 0
+        },
+        {
+         "keys": [
+          "A"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "Shift",
+          "A"
+         ],
+         "action": 2
+        },
+        {
+         "keys": [
+          "MouseLeft"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "Control",
+          "MouseLeft"
+         ],
+         "action": 0
+        },
+        {
+         "keys": [
+          "MouseWheelUp"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "MouseWheelDown"
+         ],
+         "action": 2
+        },
+        {
+         "keys": [
+          "Control",
+          "MouseWheelUp"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "Space"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "B",
+          "C"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "Shift"
+         ],
+         "action": 2
+        }
+       ],
+       "simultaneous": "All",
+       "matching": "Exact",
+       "handle_repeats": true
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "h-back",
+        "position": [
+         100,
+         100
+        ],
+        "size": [
+         300,
+         300
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress",
+          "KeyBindingScroll"
+         ],
+         "key_binding_handler": true,
+         "non_positional": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "h-front",
+        "position": [
+         200,
+         200
+        ],
+        "size": [
+         300,
+         300
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress"
+         ],
+         "key_binding_handler": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "h-pass",
+        "position": [
+         450,
+         50
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [],
+         "key_binding_handler": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "plain-click",
+        "position": [
+         600,
+         100
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "Click"
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LShift"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LShift"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       300,
+       300
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     },
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": false
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       -1
+      ],
+      "precise": false
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": true
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "B"
+     },
+     {
+      "op": "key_down",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "Space"
+     }
+    ],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "Space"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       650,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "input-key-bindings-unique-modifiers",
+   "samples": [
+    0,
+    100,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000,
+    1100,
+    1200,
+    1300,
+    1400,
+    1500,
+    1600,
+    1700,
+    1800,
+    1900,
+    2000,
+    2100,
+    2200,
+    2300,
+    2400,
+    2500,
+    2700,
+    2800,
+    2900,
+    3000,
+    3100
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "KeyBindingContainer",
+      "name": "kb",
+      "relative_size_axes": "Both",
+      "key_bindings": {
+       "bindings": [
+        {
+         "keys": [
+          "Control",
+          "A"
+         ],
+         "action": 0
+        },
+        {
+         "keys": [
+          "A"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "Shift",
+          "A"
+         ],
+         "action": 2
+        },
+        {
+         "keys": [
+          "MouseLeft"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "Control",
+          "MouseLeft"
+         ],
+         "action": 0
+        },
+        {
+         "keys": [
+          "MouseWheelUp"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "MouseWheelDown"
+         ],
+         "action": 2
+        },
+        {
+         "keys": [
+          "Control",
+          "MouseWheelUp"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "Space"
+         ],
+         "action": 3
+        },
+        {
+         "keys": [
+          "B",
+          "C"
+         ],
+         "action": 1
+        },
+        {
+         "keys": [
+          "Shift"
+         ],
+         "action": 2
+        }
+       ],
+       "simultaneous": "Unique",
+       "matching": "Modifiers",
+       "handle_repeats": false
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "h-back",
+        "position": [
+         100,
+         100
+        ],
+        "size": [
+         300,
+         300
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress",
+          "KeyBindingScroll"
+         ],
+         "key_binding_handler": true,
+         "non_positional": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "h-front",
+        "position": [
+         200,
+         200
+        ],
+        "size": [
+         300,
+         300
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress"
+         ],
+         "key_binding_handler": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "h-pass",
+        "position": [
+         450,
+         50
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [],
+         "key_binding_handler": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "plain-click",
+        "position": [
+         600,
+         100
+        ],
+        "size": [
+         100,
+         100
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "Click"
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LShift"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LShift"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       300,
+       300
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     }
+    ],
+    [
+     {
+      "op": "up",
+      "button": "Left"
+     },
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": false
+     }
+    ],
+    [
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       -1
+      ],
+      "precise": false
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "LControl"
+     },
+     {
+      "op": "scroll",
+      "delta": [
+       0,
+       1
+      ],
+      "precise": true
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "LControl"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "B"
+     },
+     {
+      "op": "key_down",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "C"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ],
+    [
+     {
+      "op": "key_down",
+      "key": "Space"
+     }
+    ],
+    [],
+    [],
+    [],
+    [
+     {
+      "op": "key_up",
+      "key": "Space"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       650,
+       150
+      ]
+     },
+     {
+      "op": "down",
+      "button": "Left"
+     },
+     {
+      "op": "up",
+      "button": "Left"
+     }
+    ]
+   ]
   }
  ]
 }

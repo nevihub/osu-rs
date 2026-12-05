@@ -8,10 +8,13 @@
 //! framework also computes once per frame: flow positions and autosize results, written during `update`.
 
 use crate::cache::*;
-use crate::colour::{BlendingParameters, ColourInfo, DrawColourInfo};
+use crate::colour::{BlendingParameters, Color4, ColourInfo, DrawColourInfo};
 use crate::math::*;
 use crate::node::*;
+use crate::text::{BuilderMode, FontUsage, TextBuilder, TextBuilderOptions, TextState, DEFAULT_NEVER_FIXED_WIDTH};
+use crate::texture::Texture;
 use crate::transform::{Member, Seq, SeqEvent, Value};
+use osu_render::FontStore;
 
 pub struct Tree {
     pub(crate) nodes: Vec<Node>,
@@ -39,6 +42,12 @@ pub struct Tree {
     flow_layout: Vec<Vec2>,
     flow_rows: Vec<usize>,
     flow_row_offsets: Vec<f32>,
+    /// The glyph store `SpriteText` lays out with (`SpriteText.store`); text is not laid out while there is none.
+    pub(crate) fonts: Option<FontStore>,
+    /// Text nodes whose layout is stale (`SpriteText.charactersCache`), laid out by `flush_text`.
+    pub(crate) text_pending: Vec<NodeId>,
+    /// `flush_text` is writing a text node's own size: that must not mark the layout stale again.
+    pub(crate) in_text_flush: bool,
 }
 
 impl Default for Tree {
@@ -73,6 +82,9 @@ impl Tree {
             flow_layout: Vec::new(),
             flow_rows: Vec::new(),
             flow_row_offsets: Vec::new(),
+            fonts: None,
+            text_pending: Vec::new(),
+            in_text_flush: false,
         }
     }
 
@@ -164,6 +176,11 @@ impl Tree {
             NodeId(self.nodes.len() as u32 - 1)
         };
         self.add_internal(parent, id);
+        if kind == Kind::Text {
+            // SpriteText.IsPresent: not while the text is empty
+            self.hot[id.0 as usize].present = false;
+            self.mark_text(id);
+        }
         self.unloaded.push(id);
         // the next update decides whether the new child is alive; a flow or auto-sized parent lays out again
         self.set_life_dirty(parent);
@@ -308,6 +325,28 @@ impl Tree {
         assert!(v.is_finite(), "Size must be finite, but is {v:?}.");
         let n = self.n(id);
         assert!(n.auto_size_axes.0 & 3 == 0, "The Size of a CompositeDrawable with AutoSizeAxes can not be set manually.");
+        if let Some(t) = n.text.as_deref_mut() {
+            // SpriteText.Size: Width and Height, each an explicit size
+            let (w, h) = (t.explicit_width != Some(v.x), t.explicit_height != Some(v.y));
+            if w {
+                t.explicit_width = Some(v.x);
+            }
+            if h {
+                t.explicit_height = Some(v.y);
+            }
+            let mut size = n.size;
+            if w {
+                size.x = v.x;
+            }
+            if h {
+                size.y = v.y;
+            }
+            self.write_size(id, size);
+            if w || h {
+                self.mark_text(id);
+            }
+            return;
+        }
         self.write_size(id, v);
     }
     pub fn set_width(&mut self, id: NodeId, w: f32) {
@@ -315,6 +354,16 @@ impl Tree {
         let n = self.n(id);
         assert!(!n.auto_size_axes.has(Axes::X), "The width of a CompositeDrawable with AutoSizeAxes can not be set manually.");
         let v = v2(w, n.size.y);
+        if let Some(t) = n.text.as_deref_mut() {
+            // SpriteText.Width: the width stays as set
+            if t.explicit_width == Some(w) {
+                return;
+            }
+            t.explicit_width = Some(w);
+            self.write_size(id, v);
+            self.mark_text(id);
+            return;
+        }
         self.write_size(id, v);
     }
     pub fn set_height(&mut self, id: NodeId, h: f32) {
@@ -322,6 +371,15 @@ impl Tree {
         let n = self.n(id);
         assert!(!n.auto_size_axes.has(Axes::Y), "The height of a CompositeDrawable with AutoSizeAxes can not be set manually.");
         let v = v2(n.size.x, h);
+        if let Some(t) = n.text.as_deref_mut() {
+            if t.explicit_height == Some(h) {
+                return;
+            }
+            t.explicit_height = Some(h);
+            self.write_size(id, v);
+            self.mark_text(id);
+            return;
+        }
         self.write_size(id, v);
     }
 
@@ -496,6 +554,16 @@ impl Tree {
     }
     pub fn set_padding(&mut self, id: NodeId, p: MarginPadding) {
         assert!(p.is_finite());
+        if self.nodes[id.0 as usize].kind == Kind::Text {
+            // SpriteText.Padding: space the characters keep from the sides
+            let t = self.n(id).text.as_deref_mut().expect("text state");
+            if t.padding == p {
+                return;
+            }
+            t.padding = p;
+            self.mark_text(id);
+            return;
+        }
         assert!(self.nodes[id.0 as usize].kind.is_composite(), "only containers have padding");
         let n = self.n(id);
         if n.padding == p {
@@ -578,6 +646,7 @@ impl Tree {
     pub fn set_masking(&mut self, id: NodeId, m: bool) {
         self.n(id).masking = m;
         self.sync_cflags(id);
+        self.inv_geo(id);
     }
     pub fn set_corner_radius(&mut self, id: NodeId, r: f32) {
         let n = self.n(id);
@@ -585,25 +654,31 @@ impl Tree {
             return;
         }
         n.corner_radius = r;
+        self.inv_geo(id);
         // CompositeDrawable.BoundingBox grows with the radius
         self.child_changed(id, None);
     }
     pub fn set_corner_exponent(&mut self, id: NodeId, e: f32) {
         assert!(e > 0.0 && e <= 10.0, "CornerExponent may not be <=0 or >10 for numerical correctness.");
         self.n(id).corner_exponent = e;
+        self.inv_geo(id);
     }
     pub fn set_masking_smoothness(&mut self, id: NodeId, s: f32) {
         self.n(id).masking_smoothness = s.max(0.01);
+        self.inv_geo(id);
     }
     pub fn set_border_thickness(&mut self, id: NodeId, t: f32) {
         self.n(id).border_thickness = t;
+        self.inv_geo(id);
     }
     pub fn set_border_colour(&mut self, id: NodeId, c: ColourInfo) {
         self.n(id).border_colour = c;
+        self.inv_geo(id);
     }
     pub fn set_edge_effect(&mut self, id: NodeId, e: EdgeEffect) {
         self.n(id).edge_effect = e;
         self.sync_cflags(id);
+        self.inv_geo(id);
     }
     pub fn set_relative_child_size(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite() && v.x != 0.0 && v.y != 0.0, "RelativeChildSize must be finite and non-zero, but is {v:?}.");
@@ -634,6 +709,16 @@ impl Tree {
         self.mark_layout(id);
     }
     pub fn set_spacing(&mut self, id: NodeId, s: Vec2) {
+        if self.nodes[id.0 as usize].kind == Kind::Text {
+            // SpriteText.Spacing: space between characters
+            let t = self.n(id).text.as_deref_mut().expect("text state");
+            if t.spacing == s {
+                return;
+            }
+            t.spacing = s;
+            self.mark_text(id);
+            return;
+        }
         let n = self.n(id);
         if n.spacing == s {
             return;
@@ -665,19 +750,301 @@ impl Tree {
             self.mark_layout(p);
         }
     }
-    pub fn set_text(&mut self, id: NodeId, text: &str, font_size: f32) {
-        let n = self.n(id);
-        if n.text == text && n.font_size == font_size {
+    // ---- SpriteText ----
+
+    /// The glyph store `SpriteText` lays out with (`SpriteText.store`, the `FontStore` of the game). Text is laid out once there
+    /// is one; changing it lays every text out again.
+    pub fn set_fonts(&mut self, fonts: FontStore) {
+        self.fonts = Some(fonts);
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].text.is_some() {
+                self.mark_text(NodeId(i as u32));
+            }
+        }
+    }
+
+    pub fn fonts(&self) -> Option<&FontStore> {
+        self.fonts.as_ref()
+    }
+
+    /// `SpriteText.charactersCache.Invalidate()` + `InvalidateTextBuilder()`: the next flush lays the text out again.
+    pub(crate) fn mark_text(&mut self, id: NodeId) {
+        if self.in_text_flush {
             return;
         }
-        n.text.clear();
-        n.text.push_str(text);
-        n.font_size = font_size;
+        let n = &mut self.nodes[id.0 as usize];
+        let Some(t) = n.text.as_deref_mut() else { return };
+        // a SpriteText's size comes from its characters, so everything that reads it comes after the layout
+        if !t.dirty {
+            t.dirty = true;
+            self.text_pending.push(id);
+        }
+        self.inv_geo(id);
+        self.child_changed(id, None);
+    }
+
+    /// `charactersCache.Invalidate()` by an `InvalidationSource.Parent` invalidation (`DrawSize` / `Presence`): only the cache. Nothing
+    /// tells the parent: its auto size / flow layout see the new size once the text is read and writes it.
+    pub(crate) fn mark_text_from_parent(&mut self, id: NodeId) {
+        if self.in_text_flush {
+            return;
+        }
+        let Some(t) = self.nodes[id.0 as usize].text.as_deref_mut() else { return };
+        if !t.dirty {
+            t.dirty = true;
+            self.text_pending.push(id);
+        }
+    }
+
+    fn text_mut(&mut self, id: NodeId) -> &mut TextState {
+        self.nodes[id.0 as usize].text.as_deref_mut().expect("not a SpriteText")
+    }
+
+    /// `SpriteText.Text = ...`
+    pub fn set_text(&mut self, id: NodeId, text: &str) {
+        let t = self.text_mut(id);
+        if t.text == text {
+            return;
+        }
+        t.text.clear();
+        t.text.push_str(text);
+        self.mark_text(id);
+        self.sync_present(id);
+    }
+    /// `SpriteText.Font = ...`
+    pub fn set_font(&mut self, id: NodeId, font: FontUsage) {
+        self.text_mut(id).font = font;
+        self.mark_text(id);
+    }
+    pub fn set_allow_multiline(&mut self, id: NodeId, v: bool) {
+        let t = self.text_mut(id);
+        if t.allow_multiline == v {
+            return;
+        }
+        if v {
+            t.truncate = false;
+        }
+        t.allow_multiline = v;
+        self.mark_text(id);
+    }
+    pub fn set_truncate(&mut self, id: NodeId, v: bool) {
+        let t = self.text_mut(id);
+        if t.truncate == v {
+            return;
+        }
+        if v {
+            t.allow_multiline = false;
+        }
+        t.truncate = v;
+        self.mark_text(id);
+    }
+    pub fn set_ellipsis_string(&mut self, id: NodeId, v: &str) {
+        let t = self.text_mut(id);
+        if t.ellipsis_string == v {
+            return;
+        }
+        t.ellipsis_string = v.to_string();
+        self.mark_text(id);
+    }
+    pub fn set_use_full_glyph_height(&mut self, id: NodeId, v: bool) {
+        let t = self.text_mut(id);
+        if t.use_full_glyph_height == v {
+            return;
+        }
+        t.use_full_glyph_height = v;
+        self.mark_text(id);
+    }
+    pub fn set_max_width(&mut self, id: NodeId, v: f32) {
+        let t = self.text_mut(id);
+        if t.max_width == v {
+            return;
+        }
+        t.max_width = v;
+        self.mark_text(id);
+    }
+    /// `SpriteText.Shadow`: only the draw node changes.
+    pub fn set_shadow(&mut self, id: NodeId, v: bool) {
+        let t = self.text_mut(id);
+        if t.shadow == v {
+            return;
+        }
+        t.shadow = v;
         self.inv_geo(id);
     }
-    pub fn set_handle_positional_input(&mut self, id: NodeId, v: bool) {
-        self.n(id).handle_positional_input = v;
+    pub fn set_shadow_colour(&mut self, id: NodeId, c: Color4) {
+        let t = self.text_mut(id);
+        if t.shadow_colour == c {
+            return;
+        }
+        t.shadow_colour = c;
+        self.inv_geo(id);
     }
+    /// `SpriteText.ShadowOffset` (in units of the font size)
+    pub fn set_shadow_offset(&mut self, id: NodeId, o: Vec2) {
+        let t = self.text_mut(id);
+        if t.shadow_offset == o {
+            return;
+        }
+        t.shadow_offset = o;
+        // invalidate(true): the characters are computed again
+        self.mark_text(id);
+    }
+    /// `SpriteText.FixedWidthExcludeCharacters`, `FallbackCharacter`, `FixedWidthReferenceCharacter` (virtual properties
+    /// of the framework, overridden by subclasses): `None` keeps the defaults.
+    pub fn set_text_characters(&mut self, id: NodeId, fixed_width_exclude: Option<Vec<char>>, fallback: char, fixed_width_reference: char) {
+        let t = self.text_mut(id);
+        t.fixed_width_exclude = fixed_width_exclude;
+        t.fallback_character = fallback;
+        t.fixed_width_reference_character = fixed_width_reference;
+        self.mark_text(id);
+    }
+
+    /// A flow layout or an auto size is about to read its children: the texts among them lay out first (`SpriteText.Size` computes the
+    /// characters when it is read).
+    pub(crate) fn flush_text_children(&mut self, id: NodeId) {
+        if self.text_pending.is_empty() || self.fonts.is_none() {
+            return;
+        }
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            i += 1;
+            if self.nodes[c.0 as usize].text.as_deref().is_some_and(|t| t.dirty) {
+                self.in_text_flush = true;
+                self.layout_text(c);
+                self.in_text_flush = false;
+            }
+        }
+    }
+
+    /// Lays out every text whose layout is stale (the framework does it when the size or the characters are read: the draw pass reads
+    /// them all after each frame).
+    pub fn flush_text(&mut self) {
+        if self.text_pending.is_empty() || self.fonts.is_none() {
+            return;
+        }
+        let mut list = std::mem::take(&mut self.text_pending);
+        self.in_text_flush = true;
+        for id in list.drain(..) {
+            if self.nodes.get(id.0 as usize).is_some_and(|n| n.text.as_deref().is_some_and(|t| t.dirty)) {
+                self.layout_text(id);
+            }
+        }
+        self.in_text_flush = false;
+        self.text_pending = list;
+    }
+
+    /// framework: SpriteText.computeCharacters (+ CreateTextBuilder)
+    fn layout_text(&mut self, id: NodeId) {
+        let mut fonts = self.fonts.take().expect("fonts");
+        let n = &self.nodes[id.0 as usize];
+        let t = n.text.as_deref().expect("text state");
+        let requires_w = t.explicit_width.is_none() && !n.relative_size_axes.has(Axes::X);
+        let requires_h = t.explicit_height.is_none() && !n.relative_size_axes.has(Axes::Y);
+        let max_width = if requires_w {
+            t.max_width
+        } else {
+            self.apply_relative_axes(id, n.relative_size_axes, v2(t.max_width.min(n.size.x), n.size.y), n.fill_mode).x - t.padding.right
+        };
+        let opts = TextBuilderOptions {
+            font: t.font.clone(),
+            max_width,
+            use_font_size_as_height: t.use_full_glyph_height,
+            start_offset: v2(t.padding.left, t.padding.top),
+            spacing: t.spacing,
+            never_fixed_width: t.fixed_width_exclude.clone().unwrap_or_else(|| DEFAULT_NEVER_FIXED_WIDTH.to_vec()),
+            fallback_character: t.fallback_character,
+            fixed_width_reference_character: t.fixed_width_reference_character,
+            mode: if t.allow_multiline {
+                BuilderMode::Multiline
+            } else if t.truncate {
+                BuilderMode::Truncating(t.ellipsis_string.clone())
+            } else {
+                BuilderMode::Single
+            },
+        };
+        let text = t.text.clone();
+        let (pad_right, pad_bottom, t_max) = (t.padding.right, t.padding.bottom, t.max_width);
+        let mut chars = Vec::new();
+        let (mut bounds, mut truncated, mut base) = (Vec2::ZERO, false, Some(0.0));
+        if !text.is_empty() {
+            let mut b = TextBuilder::new(&mut fonts, opts);
+            b.add_text(&text);
+            bounds = b.bounds;
+            truncated = b.is_truncated;
+            base = b.try_line_base_height();
+            chars = std::mem::take(&mut b.characters);
+        }
+        self.fonts = Some(fonts);
+        let n = &mut self.nodes[id.0 as usize];
+        let mut size = n.size;
+        if requires_w {
+            size.x = bounds.x + pad_right;
+        }
+        if requires_h {
+            size.y = bounds.y + pad_bottom;
+        }
+        size.x = size.x.min(t_max);
+        let t = n.text.as_deref_mut().expect("text state");
+        t.characters = chars;
+        t.is_truncated = truncated;
+        t.line_base_height = base;
+        t.dirty = false;
+        self.write_size(id, size);
+        self.inv_geo(id);
+    }
+
+    // ---- Sprite ----
+
+    fn sprite_mut(&mut self, id: NodeId) -> &mut SpriteState {
+        let n = &mut self.nodes[id.0 as usize];
+        assert!(matches!(n.kind, Kind::Sprite | Kind::Box), "not a Sprite");
+        n.sprite.get_or_insert_with(Default::default)
+    }
+
+    /// `Sprite.Texture = ...`: also sets `FillAspectRatio`, and the size when it is still zero.
+    pub fn set_texture(&mut self, id: NodeId, texture: Option<Texture>) {
+        let sp = self.sprite_mut(id);
+        if sp.texture == texture {
+            return;
+        }
+        sp.texture = texture.clone();
+        let (rel, rect) = (sp.texture_relative_size_axes, sp.texture_rectangle);
+        let width = if rel.has(Axes::X) { texture.as_ref().map_or(1.0, |t| t.width() as f32) / rect.w } else { rect.w };
+        let height = if rel.has(Axes::Y) { texture.as_ref().map_or(1.0, |t| t.height() as f32) / rect.h } else { rect.h };
+        self.set_fill_aspect_ratio(id, width / height);
+        self.inv_geo(id);
+        if self.nodes[id.0 as usize].size == Vec2::ZERO {
+            let size = texture.as_ref().map_or(Vec2::ZERO, |t| v2(t.display_width(), t.display_height()));
+            self.set_size(id, size);
+        }
+    }
+    pub fn set_texture_rectangle(&mut self, id: NodeId, r: RectF) {
+        let sp = self.sprite_mut(id);
+        if sp.texture_rectangle == r {
+            return;
+        }
+        sp.texture_rectangle = r;
+        self.inv_geo(id);
+    }
+    pub fn set_texture_relative_size_axes(&mut self, id: NodeId, a: Axes) {
+        let sp = self.sprite_mut(id);
+        if sp.texture_relative_size_axes == a {
+            return;
+        }
+        sp.texture_relative_size_axes = a;
+        self.inv_geo(id);
+    }
+    pub fn set_edge_smoothness(&mut self, id: NodeId, e: Vec2) {
+        assert!(e.x <= 3.0 && e.y <= 3.0, "May not smooth more than 3 or will leak neighboring textures in atlas. Tried to smooth by ({}, {}).", e.x, e.y);
+        let sp = self.sprite_mut(id);
+        if sp.edge_smoothness == e {
+            return;
+        }
+        sp.edge_smoothness = e;
+        self.inv_geo(id);
+    }
+
     /// `RemoveCompletedTransforms` of this node (as an overridden property); children added later inherit it.
     pub fn set_remove_completed_transforms(&mut self, id: NodeId, v: bool) {
         let was = self.nodes[id.0 as usize].remove_completed_transforms;
@@ -987,7 +1354,20 @@ impl Tree {
 
     /// framework: Drawable.ScreenSpaceDrawQuad
     pub fn screen_space_draw_quad(&self, id: NodeId) -> Quad {
-        Quad::from_rect(self.draw_rectangle(id)).mul(&self.draw_info(id).matrix)
+        self.screen_space_draw_quad_with(id, &self.draw_info(id))
+    }
+
+    /// `screen_space_draw_quad` with the node's `DrawInfo` already at hand.
+    pub fn screen_space_draw_quad_with(&self, id: NodeId, di: &DrawInfo) -> Quad {
+        let rect = self.draw_rectangle(id);
+        // framework: Sprite.ComputeScreenSpaceDrawQuad (the smoothed edge is part of the quad)
+        match self.nodes[id.0 as usize].sprite.as_deref() {
+            Some(sp) if sp.edge_smoothness != Vec2::ZERO => {
+                let s = di.inverse.extract_scale();
+                Quad::from_rect(rect.inflate(v2(s[0], s[1]) * sp.edge_smoothness)).mul(&di.matrix)
+            }
+            _ => Quad::from_rect(rect).mul(&di.matrix),
+        }
     }
 
     /// The local-to-parent matrix of `ToParentSpace` (the framework multiplies `DrawInfo.Matrix` by the parent's inverse; this
@@ -1068,34 +1448,6 @@ impl Tree {
     /// framework: Drawable.ReceivePositionalInputAt (the default: `Contains`)
     pub fn receive_positional_input_at(&self, id: NodeId, screen: Vec2) -> bool {
         self.contains(id, screen)
-    }
-
-    /// framework: Drawable/CompositeDrawable.BuildPositionalInputQueue. Fills `queue` with the drawables that handle positional
-    /// input and contain `screen`, topmost first (the order input is offered in). Reuse `queue` to avoid allocation.
-    pub fn positional_input_queue(&self, screen: Vec2, queue: &mut Vec<NodeId>) {
-        queue.clear();
-        self.build_positional_queue(NodeId(0), screen, queue);
-        queue.reverse();
-    }
-
-    fn build_positional_queue(&self, id: NodeId, screen: Vec2, queue: &mut Vec<NodeId>) -> bool {
-        let n = &self.nodes[id.0 as usize];
-        if !n.is_present() {
-            return false;
-        }
-        if n.handle_positional_input && self.receive_positional_input_at(id, screen) {
-            queue.push(id);
-        }
-        if n.kind.is_composite() {
-            // ReceivePositionalInputAtSubTree: !Masking || ReceivePositionalInputAt
-            if n.masking && !self.receive_positional_input_at(id, screen) {
-                return false;
-            }
-            for c in &n.alive {
-                self.build_positional_queue(*c, screen, queue);
-            }
-        }
-        true
     }
 
     // ---- per-frame update ----
@@ -1186,7 +1538,14 @@ impl Tree {
             }
         }
 
-        // UpdateAfterChildren
+        // UpdateAfterChildren: the layout and the auto size read the children's sizes, which lays their texts out (only when they run:
+        // a text whose layout went stale by its parent's size is not read otherwise, and so does not tell the parent)
+        {
+            let n = &self.nodes[id.0 as usize];
+            if n.layout_dirty || n.autosize_dirty {
+                self.flush_text_children(id);
+            }
+        }
         if self.nodes[id.0 as usize].kind == Kind::FillFlow && (self.nodes[id.0 as usize].layout_dirty || self.reference) {
             self.perform_layout(id);
             // Validated after the layout, so the positions it writes do not invalidate it again. They do invalidate the
