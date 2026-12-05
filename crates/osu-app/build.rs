@@ -3,12 +3,18 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
-    // The commit the exe was built from (for the diagnostics log); "unknown" outside a git checkout.
-    let git = std::process::Command::new("git").args(["rev-parse", "--short=10", "HEAD"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into());
+    // The commit the exe was built from (for the diagnostics log); "unknown" outside a git checkout. Release builds only:
+    // in dev and test builds a changing hash would rebuild osu-app and all its tests after every commit.
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let git = if !release {
+        "dev".to_string()
+    } else {
+        std::process::Command::new("git").args(["rev-parse", "--short=10", "HEAD"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into())
+    };
     println!("cargo:rustc-env=OSU_RS_GIT={git}");
     // A new commit changes HEAD (a worktree keeps its own HEAD file; `--git-path` finds it).
     // HEAD itself only names the branch; `logs/HEAD` grows with every commit and checkout.
-    for path in ["HEAD", "logs/HEAD"] {
+    for path in ["HEAD", "logs/HEAD"].into_iter().filter(|_| release) {
         if let Some(o) = std::process::Command::new("git").args(["rev-parse", "--git-path", path]).output().ok().filter(|o| o.status.success()) {
             println!("cargo:rerun-if-changed={}", String::from_utf8_lossy(&o.stdout).trim());
         }

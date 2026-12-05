@@ -50,15 +50,14 @@ The orchestrator is the only session on a top model. Helper agents run on Sonnet
 Windows. .NET 10 lives in the project: `.tools/dotnet/dotnet.exe`.
 
 ```sh
-cargo build -p <crate>
-cargo test -p <crate>
-cargo clippy -p <crate> --all-targets -- -D warnings
+cargo clippy -p <crate> --all-targets -- -D warnings   # while working, and once at the end
+cargo test -p <crate> --lib --bins --tests             # once at the end
 ```
 
-While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w6`, a free one picked by the orchestrator. Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's folder once its work is merged; V: is 128 GB and fills up.
+While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w6`, a free one picked by the orchestrator. Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's build folder and its worktree (`git worktree remove`) once its work is merged; V: is 128 GB and fills up.
 
-Iterate with `cargo check -p <crate>`; build and test once at the end.
+Iterate with clippy, not `cargo check` or `cargo build`: clippy and check share one build of the dependencies, and test and build share the other, so mixing more than these two commands compiles everything twice. `cargo test` proves the build, so no separate `cargo build`. `--lib --bins --tests` skips linking the examples (osu-app has 7); clippy `--all-targets` still type-checks them.
 
 ## Done
 
-Build, tests and clippy pass for your crate, and your report shows the real output of each, what is unfinished, and any proposal for another folder.
+Clippy and tests pass for your crate, and your report shows the real output of each, what is unfinished, and any proposal for another folder.
