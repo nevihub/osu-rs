@@ -40,6 +40,11 @@ impl Texture {
         Some(Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string() })))
     }
 
+    /// A texture over a picture that is registered already (a font glyph's bitmap), `width` x `height` pixels big.
+    pub fn from_image(name: &str, store: &str, image: UiImage, width: u32, height: u32, scale_adjust: f32) -> Texture {
+        Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string() }))
+    }
+
     pub fn image(&self) -> UiImage {
         self.0.image
     }

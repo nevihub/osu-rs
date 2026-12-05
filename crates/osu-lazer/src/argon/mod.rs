@@ -9,7 +9,7 @@ pub mod samples;
 pub mod scene;
 pub mod skin;
 
-pub use circle::{DrawableHitCircle, HitResult};
+pub use circle::{CircleInit, DrawableHitCircle, HitResult};
 pub use main_circle_piece::ArmedState;
 pub use scene::{HitCircleScene, Stage};
 pub use skin::ArgonSkin;

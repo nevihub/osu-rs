@@ -29,6 +29,8 @@ pub enum Kind {
     Grid,
     /// lazer's `TrianglesV2` (`triangles.rs`).
     Triangles,
+    /// osu-framework's `Path` (a slider body's `DrawableSliderPath`, `path.rs`).
+    Path,
 }
 
 impl Kind {
@@ -46,6 +48,7 @@ impl Kind {
             Kind::Text => "SpriteText",
             Kind::Grid => "GridContainer",
             Kind::Triangles => "TrianglesV2",
+            Kind::Path => "Path",
         }
     }
 }
@@ -105,11 +108,13 @@ pub struct SpriteState {
     pub texture_relative_size_axes: Axes,
     /// `Sprite.EdgeSmoothness`
     pub edge_smoothness: Vec2,
+    /// A `SpriteIcon`: the texture is scaled to fit the draw rectangle and centred in it (`SpriteIconDrawNode.ApplyState`).
+    pub icon: bool,
 }
 
 impl Default for SpriteState {
     fn default() -> Self {
-        SpriteState { texture: None, texture_rectangle: RectF::new(0.0, 0.0, 1.0, 1.0), texture_relative_size_axes: Axes::BOTH, edge_smoothness: Vec2::ZERO }
+        SpriteState { texture: None, texture_rectangle: RectF::new(0.0, 0.0, 1.0, 1.0), texture_relative_size_axes: Axes::BOTH, edge_smoothness: Vec2::ZERO, icon: false }
     }
 }
 
@@ -185,6 +190,8 @@ pub struct Node {
     pub child_id: u64,
     pub next_child_id: u64,
     pub is_alive: bool,
+    /// Has been alive at some time (the framework runs `LoadComplete` on the first `UpdateSubTree`, which only an alive child gets).
+    pub ever_alive: bool,
     /// Set by the first `Tree::update` after the node was added (`Drawable.LoadState == Loaded`).
     pub loaded: bool,
     pub depth: f32,
@@ -250,6 +257,8 @@ pub struct Node {
     pub grid_cell: bool,
     /// A `TrianglesV2`'s properties and particles (`triangles.rs`).
     pub triangles: Option<Box<crate::triangles::TrianglesState>>,
+    /// A `Path`'s vertices and drawing parameters (`path.rs`).
+    pub path: Option<Box<crate::path::PathState>>,
     /// `TextFlowContainer.InnerFlow`: the text layout of a `FillFlow` (`textflow.rs`).
     pub text_flow: Option<Box<crate::textflow::TextFlowState>>,
     /// `TextFlowContainer.NewLineContainer`: `Some(IndicatesNewParagraph)`.
@@ -299,6 +308,7 @@ impl Node {
             child_id: 0,
             next_child_id: 0,
             is_alive: false,
+            ever_alive: false,
             loaded: false,
             depth: 0.0,
             position: Vec2::ZERO,
@@ -347,6 +357,7 @@ impl Node {
             grid: None,
             grid_cell: false,
             triangles: None,
+            path: None,
             text_flow: None,
             new_line: None,
             trackers: Vec::new(),

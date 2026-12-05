@@ -14,6 +14,7 @@ pub mod colour;
 pub mod cursor;
 pub mod hover;
 pub mod overlay;
+pub mod playfield;
 pub mod report;
 pub mod rng;
 pub mod selection;

@@ -17,6 +17,14 @@ pub const PLAYFIELD_BASE_SIZE: (f32, f32) = (512.0, 384.0);
 /// The ancestors of the `HitObjectContainer` for a window of `width` x `height` (the root node's size), and the container itself.
 pub struct Stage {
     pub hit_object_container: NodeId,
+    /// `OsuPlayfield`'s other layers, in its order: `SmokeContainer`, spinner proxies, `FollowPointRenderer`, `JudgementContainer`,
+    /// the layer above the hit objects and the approach circle proxies.
+    pub smoke: NodeId,
+    pub spinner_proxies: NodeId,
+    pub follow_points: NodeId,
+    pub judgement_layer: NodeId,
+    pub judgement_above: NodeId,
+    pub approach_proxies: NodeId,
     pub playfield: NodeId,
     pub scaling_container: NodeId,
 }
@@ -62,11 +70,24 @@ impl Stage {
         tree.set_origin(playfield, Anchor::CENTRE);
         tree.set_relative_size_axes(playfield, Axes::BOTH);
 
-        let hoc = tree.add(playfield, Kind::Container);
-        tree.set_type_name(hoc, "HitObjectContainer");
-        tree.set_relative_size_axes(hoc, Axes::BOTH);
+        // OsuPlayfield.InternalChildren: borderContainer, Smoke, spinnerProxies, FollowPoints, judgementLayer, HitObjectContainer,
+        // judgementAboveHitObjectLayer, approachCircles (all relative to the playfield)
+        let layer = |tree: &mut Tree, name: &'static str| {
+            let n = tree.add(playfield, Kind::Container);
+            tree.set_type_name(n, name);
+            tree.set_relative_size_axes(n, Axes::BOTH);
+            n
+        };
+        layer(tree, "Container");
+        let smoke = layer(tree, "SmokeContainer");
+        let spinner_proxies = layer(tree, "ProxyContainer");
+        let follow_points = layer(tree, "FollowPointRenderer");
+        let judgement_layer = layer(tree, "JudgementContainer");
+        let hoc = layer(tree, "HitObjectContainer");
+        let judgement_above = layer(tree, "Container");
+        let approach_proxies = layer(tree, "ProxyContainer");
 
-        let mut stage = Stage { hit_object_container: hoc, playfield, scaling_container: scaling };
+        let mut stage = Stage { hit_object_container: hoc, smoke, spinner_proxies, follow_points, judgement_layer, judgement_above, approach_proxies, playfield, scaling_container: scaling };
         stage.update_scaling(tree, fit);
         stage
     }

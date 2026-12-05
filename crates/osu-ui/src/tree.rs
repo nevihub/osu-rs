@@ -61,6 +61,7 @@ impl Tree {
     pub fn new() -> Tree {
         let mut root = Node::new(Kind::Container);
         root.is_alive = true;
+        root.ever_alive = true;
         Tree {
             nodes: vec![root],
             hot: vec![Hot::new(false)],
@@ -102,6 +103,11 @@ impl Tree {
 
     pub fn node_count(&self) -> usize {
         self.nodes.len() - self.free.len()
+    }
+
+    /// The number of node slots (live and free): `NodeId(0..slot_count())` are valid ids for `node`, for walks over the whole tree.
+    pub fn slot_count(&self) -> usize {
+        self.nodes.len()
     }
 
     // ---- clocks ----
@@ -1034,6 +1040,15 @@ impl Tree {
             self.set_size(id, size);
         }
     }
+    /// Makes this sprite a `SpriteIcon` (its texture is fitted and centred in the draw rectangle).
+    pub fn set_sprite_icon(&mut self, id: NodeId, icon: bool) {
+        let sp = self.sprite_mut(id);
+        if sp.icon == icon {
+            return;
+        }
+        sp.icon = icon;
+        self.inv_geo(id);
+    }
     pub fn set_texture_rectangle(&mut self, id: NodeId, r: RectF) {
         let sp = self.sprite_mut(id);
         if sp.texture_rectangle == r {
@@ -1603,6 +1618,7 @@ impl Tree {
             if should_be_alive {
                 if !child.is_alive {
                     self.nodes[c.0 as usize].is_alive = true;
+                    self.nodes[c.0 as usize].ever_alive = true;
                     self.insert_alive(id, c);
                     // nothing cached about the subtree can be trusted: it was not kept in step while it was not alive
                     self.force_inv(c);

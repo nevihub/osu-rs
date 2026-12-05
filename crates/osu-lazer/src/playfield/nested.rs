@@ -1,0 +1,464 @@
+//! The nested drawables of a slider: `DrawableSliderTail`, `DrawableSliderRepeat` (with the Argon reverse arrow) and
+//! `DrawableSliderTick` (with the Argon score point).
+//!
+//! lazer: osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSliderTail.cs, DrawableSliderRepeat.cs, DrawableSliderTick.cs,
+//! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonReverseArrow.cs, ArgonSliderScorePoint.cs.
+
+use super::dho::{apply_dim, apply_repeat_fade_in, base_initial, result_name, run_update_state, StateHooks, Timing};
+use super::PlayfieldAssets;
+use crate::argon::colour::darken;
+use crate::argon::fx::{fade_out, scale_to};
+use crate::argon::main_circle_piece::OUTER_GRADIENT_SIZE;
+use crate::argon::pieces::{add_circle, add_circular_container, update_circulars, OBJECT_DIMENSIONS};
+use crate::argon::samples::add_samples;
+use crate::argon::ArmedState;
+use osu_core::{HitSample, NestedKind, Slider, SliderNested};
+use osu_judge::HitResult as JResult;
+use osu_ui::node::HitObjectInfo;
+use osu_ui::{v2, Anchor, Axes, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree};
+
+/// `DrawableSliderTick.ANIM_DURATION`
+const TICK_ANIM_DURATION: f64 = 150.0;
+/// `DrawableSliderTick.DEFAULT_TICK_SIZE`
+const DEFAULT_TICK_SIZE: f32 = 16.0;
+/// `ArgonSliderScorePoint.SIZE`
+const SCORE_POINT_SIZE: f32 = 12.0;
+
+/// One nested drawable of a slider.
+pub struct Nested {
+    pub kind: NestedKind,
+    /// index into `Slider::nested`
+    pub index: usize,
+    pub root: NodeId,
+    pub scale_container: NodeId,
+    /// `CirclePiece` (a tail's or repeat's empty `SkinnableDrawable`)
+    pub circle_piece: Option<NodeId>,
+    /// `Arrow` (a repeat's `SkinnableDrawable` holding the `ArgonReverseArrow`)
+    pub arrow: Option<NodeId>,
+    arrow_main: Option<NodeId>,
+    arrow_side: Option<NodeId>,
+    arrow_icon: Option<NodeId>,
+    arrow_root: Option<NodeId>,
+    circulars: Vec<NodeId>,
+
+    pub nested: SliderNested,
+    span_duration: f64,
+    /// the slider's `TimePreempt` (`ApplyRepeatFadeIn` delays by a third of it)
+    slider_preempt: f64,
+    hit_animations: bool,
+    combo_index: i32,
+    index_in_combo: i32,
+    pub state: ArmedState,
+    pub result: Option<JResult>,
+    /// `Result.TimeAbsolute`
+    pub abs_time: Option<f64>,
+    /// the rotation the reverse arrow has, and whether it has one yet (`hasRotation`)
+    arrow_rotation: f32,
+    has_rotation: bool,
+    timing: Timing,
+    animation_start: f64,
+}
+
+impl Nested {
+    /// `DrawableSliderTail`/`Repeat`/`Tick` created, applied and loaded under `parent` (a container of the slider), at the current time of
+    /// the clock. `depth` orders it among its siblings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(
+        tree: &mut Tree,
+        parent: NodeId,
+        index: usize,
+        n: &SliderNested,
+        slider: &Slider,
+        samples: &[HitSample],
+        combo_index: i32,
+        index_in_combo: i32,
+        scale: f32,
+        slider_preempt: f64,
+        accent: Color4,
+        hit_animations: bool,
+        assets: &PlayfieldAssets,
+        depth: f32,
+    ) -> Nested {
+        let type_name = match n.kind {
+            NestedKind::Tail => "DrawableSliderTail",
+            NestedKind::Repeat => "DrawableSliderRepeat",
+            NestedKind::Tick => "DrawableSliderTick",
+            NestedKind::Head => panic!("the slider head is a DrawableHitCircle"),
+        };
+        let centre = |tree: &mut Tree, id: NodeId| {
+            tree.set_anchor(id, Anchor::CENTRE);
+            tree.set_origin(id, Anchor::CENTRE);
+        };
+        let root = tree.add_with_depth(parent, Kind::Container, depth);
+        tree.set_type_name(root, type_name);
+        tree.set_remove_completed_transforms(root, false);
+        add_samples(tree, root, samples);
+        // DrawableOsuHitObject.load
+        tree.set_alpha(root, 0.0);
+        tree.set_origin(root, Anchor::CENTRE);
+        tree.set_size(root, OBJECT_DIMENSIONS);
+
+        let mut circulars = Vec::new();
+        let mut me = Nested {
+            kind: n.kind,
+            index,
+            root,
+            scale_container: root,
+            circle_piece: None,
+            arrow: None,
+            arrow_main: None,
+            arrow_side: None,
+            arrow_icon: None,
+            arrow_root: None,
+            circulars: Vec::new(),
+            nested: *n,
+            span_duration: slider.span_duration,
+            slider_preempt,
+            hit_animations,
+            combo_index,
+            index_in_combo,
+            state: ArmedState::Idle,
+            result: None,
+            abs_time: None,
+            arrow_rotation: 0.0,
+            has_rotation: false,
+            timing: Timing { start_time: n.start_time, time_preempt: n.time_preempt, empty_windows: false },
+            animation_start: n.start_time - n.time_preempt,
+        };
+
+        match n.kind {
+            NestedKind::Tail | NestedKind::Repeat => {
+                let sc = tree.add(root, Kind::Container);
+                centre(tree, sc);
+                // `CirclePiece = new SkinnableDrawable(SliderTailHitCircle, _ => Empty())`: nothing in the Argon skin
+                let cp = tree.add(sc, Kind::Container);
+                tree.set_type_name(cp, "SkinnableDrawable");
+                centre(tree, cp);
+                let empty = tree.add(cp, Kind::Container);
+                tree.set_type_name(empty, "EmptyDrawable");
+                centre(tree, empty);
+                tree.set_relative_size_axes(cp, Axes::BOTH);
+                me.circle_piece = Some(cp);
+                if n.kind == NestedKind::Repeat {
+                    let arrow = tree.add(sc, Kind::Container);
+                    tree.set_type_name(arrow, "SkinnableDrawable");
+                    centre(tree, arrow);
+                    // ArgonReverseArrow
+                    let ar = tree.add(arrow, Kind::Container);
+                    tree.set_type_name(ar, "ArgonReverseArrow");
+                    centre(tree, ar);
+                    let main = tree.add(ar, Kind::Container);
+                    centre(tree, main);
+                    let c = add_circle(tree, main, &mut circulars);
+                    tree.set_size(c, v2(40.0, 20.0));
+                    centre(tree, c);
+                    tree.set_colour(c, ColourInfo::from_color4(Color4::WHITE));
+                    let icon = tree.add(main, Kind::Sprite);
+                    tree.set_type_name(icon, "SpriteIcon");
+                    tree.set_sprite_icon(icon, true);
+                    tree.set_texture(icon, Some(assets.angle_double_right.clone()));
+                    tree.set_size(icon, v2(16.0, 16.0));
+                    centre(tree, icon);
+                    tree.set_colour(icon, ColourInfo::from_color4(darken(accent, 4.0)));
+                    tree.set_relative_size_axes(main, Axes::BOTH);
+                    let side = tree.add(ar, Kind::Sprite);
+                    centre(tree, side);
+                    tree.set_texture(side, Some(assets.repeat_edge_piece.clone()));
+                    tree.set_size(side, v2(OUTER_GRADIENT_SIZE, OUTER_GRADIENT_SIZE));
+                    tree.set_size(ar, OBJECT_DIMENSIONS);
+                    tree.set_relative_size_axes(arrow, Axes::BOTH);
+                    me.arrow = Some(arrow);
+                    me.arrow_root = Some(ar);
+                    me.arrow_main = Some(main);
+                    me.arrow_side = Some(side);
+                    me.arrow_icon = Some(icon);
+                }
+                tree.set_relative_size_axes(cp, Axes::BOTH);
+                tree.set_relative_size_axes(sc, Axes::BOTH);
+                me.scale_container = sc;
+            }
+            NestedKind::Tick => {
+                // scaleContainer = new SkinnableDrawable(SliderScorePoint): the Argon score point
+                let sc = tree.add(root, Kind::Container);
+                tree.set_type_name(sc, "SkinnableDrawable");
+                centre(tree, sc);
+                let p = add_circular_container(tree, sc, &mut circulars);
+                tree.set_type_name(p, "ArgonSliderScorePoint");
+                tree.set_origin(p, Anchor::CENTRE);
+                tree.set_size(p, v2(SCORE_POINT_SIZE, SCORE_POINT_SIZE));
+                tree.set_border_thickness(p, 3.0);
+                tree.set_border_colour(p, ColourInfo::from_color4(accent));
+                let b = tree.add(p, Kind::Box);
+                tree.set_always_present(b, true);
+                tree.set_alpha(b, 0.0);
+                tree.set_relative_size_axes(b, Axes::BOTH);
+                let _ = DEFAULT_TICK_SIZE;
+                me.scale_container = sc;
+            }
+            NestedKind::Head => unreachable!(),
+        }
+        me.circulars = circulars;
+
+        // ScaleBindable -> scaleContainer.Scale
+        tree.set_scale(me.scale_container, v2(scale, scale));
+
+        // OnApply: positions
+        match n.kind {
+            NestedKind::Tail => {
+                let p = slider.position_at(if n.span_index % 2 == 0 { 1.0 } else { 0.0 });
+                tree.set_position(root, v2(p.x, p.y));
+            }
+            NestedKind::Tick | NestedKind::Repeat => {}
+            NestedKind::Head => unreachable!(),
+        }
+
+        // DrawableHitObject.OnApply: LifetimeStart
+        tree.set_lifetime(root, n.start_time - n.time_preempt, f64::MAX);
+        tree.set_hit_object(root, Some(me.info()));
+        me.update_state(tree, ArmedState::Idle, true);
+        me
+    }
+
+    fn info(&self) -> HitObjectInfo {
+        HitObjectInfo {
+            kind: match self.kind {
+                NestedKind::Tail => "SliderTailCircle",
+                NestedKind::Repeat => "SliderRepeat",
+                NestedKind::Tick => "SliderTick",
+                NestedKind::Head => "SliderHeadCircle",
+            },
+            start_time: self.nested.start_time,
+            combo_index: self.combo_index,
+            index_in_combo: self.index_in_combo,
+            state: self.state.name(),
+            result: result_name(self.result),
+        }
+    }
+
+    /// lazer: DrawableHitObject.HitStateUpdateTime
+    pub fn hit_state_update_time(&self) -> f64 {
+        self.abs_time.unwrap_or(self.nested.start_time)
+    }
+
+    pub fn is_hit(&self) -> bool {
+        self.result.is_some_and(|r| r.is_hit())
+    }
+
+    /// lazer: DrawableHitObject.ApplyResult followed by `updateStateFromResult`.
+    pub fn apply_result(&mut self, tree: &mut Tree, result: JResult, abs_time: f64) {
+        assert!(self.result.is_none(), "Cannot apply result on a hitobject that already has a result.");
+        // lazer: DrawableHitObject.UpdateAfterChildren judges after the children's `Update`: the reverse arrow of the pass that judges
+        // its repeat still animates as before the hit (PROVEN: linear.osu, repeat at 6213 ms, `main` scale frozen one pass later).
+        if self.kind == NestedKind::Repeat {
+            let now = tree.time_of(self.root);
+            self.update_arrow(tree, now);
+        }
+        self.result = Some(result);
+        self.abs_time = Some(abs_time);
+        let s = if result.is_hit() { ArmedState::Hit } else { ArmedState::Miss };
+        self.update_state(tree, s, false);
+    }
+
+    pub fn update_state(&mut self, tree: &mut Tree, new_state: ArmedState, force: bool) {
+        if self.state == new_state && !force {
+            return;
+        }
+        let t = self.timing;
+        let hit_time = self.hit_state_update_time();
+        run_update_state(tree, self.root, &t, hit_time, new_state, self);
+    }
+
+    pub fn update_circulars(&self, tree: &mut Tree) {
+        update_circulars(tree, &self.circulars);
+    }
+
+    /// lazer: DrawableSliderRepeat.UpdateSnakingPosition and ArgonReverseArrow.Update. `curve` is `CurrentCurve`; `elapsed` the
+    /// frame time of the clock (`Clock.ElapsedFrameTime`).
+    pub fn update_snaking_position(&mut self, tree: &mut Tree, start: osu_core::Vec2, end: osu_core::Vec2, curve: &[osu_ui::Vec2], now: f64, elapsed: f64) {
+        assert!(self.kind == NestedKind::Repeat);
+        if self.is_hit() {
+            self.update_arrow(tree, now);
+            return;
+        }
+        let is_repeat_at_end = self.nested.span_index % 2 == 0;
+        let pos = if is_repeat_at_end { end } else { start };
+        let pos = v2(pos.x, pos.y);
+        tree.set_position(self.root, pos);
+        if curve.len() >= 2 {
+            let search_start: isize = if is_repeat_at_end { curve.len() as isize - 1 } else { 0 };
+            let direction: isize = if is_repeat_at_end { -1 } else { 1 };
+            let mut aim = osu_ui::Vec2::ZERO;
+            let mut i = search_start;
+            while i >= 0 && (i as usize) < curve.len() {
+                let c = curve[i as usize];
+                // Precision.AlmostEquals(Vector2, Vector2): both components within 1e-3
+                if (c.x - pos.x).abs() <= 1e-3 && (c.y - pos.y).abs() <= 1e-3 {
+                    i += direction;
+                    continue;
+                }
+                aim = c;
+                break;
+            }
+            let mut aim_rotation = (aim.y - pos.y).atan2(aim.x - pos.x).to_degrees();
+            while (aim_rotation - self.arrow_rotation).abs() > 180.0 {
+                aim_rotation += if aim_rotation < self.arrow_rotation { 360.0 } else { -360.0 };
+            }
+            if !self.has_rotation {
+                self.arrow_rotation = aim_rotation;
+                self.has_rotation = true;
+            } else {
+                // Interpolation.ValueAt(Math.Clamp(ElapsedFrameTime, 0, 100), Rotation, aimRotation, 0, 50, Easing.OutQuint)
+                let e = elapsed.clamp(0.0, 100.0);
+                let t = Easing::OutQuint.apply(((e - 0.0) / 50.0).clamp(-1e300, 1e300));
+                let r = self.arrow_rotation;
+                self.arrow_rotation = (r as f64 + (aim_rotation as f64 - r as f64) * t) as f32;
+            }
+            tree.set_rotation(self.arrow.expect("repeat arrow"), self.arrow_rotation);
+        }
+        self.update_arrow(tree, now);
+    }
+
+    /// lazer: ArgonReverseArrow.Update
+    fn update_arrow(&mut self, tree: &mut Tree, now: f64) {
+        let (Some(root), Some(main), Some(side)) = (self.arrow_root, self.arrow_main, self.arrow_side) else { return };
+        if now >= self.hit_state_update_time() && self.state == ArmedState::Hit {
+            let anim = 300f64.min(self.span_duration);
+            let t = Easing::Out.apply(((now - self.hit_state_update_time()) / anim).clamp(0.0, 1.0));
+            let s = (1.0 + (1.5 - 1.0) * t) as f32;
+            tree.set_scale(root, v2(s, s));
+            return;
+        }
+        tree.set_scale(root, v2(1.0, 1.0));
+        const MOVE_DISTANCE: f64 = -12.0;
+        const SCALE_AMOUNT: f64 = 1.3;
+        const MOVE_OUT: f64 = 35.0;
+        const MOVE_IN: f64 = 250.0;
+        const TOTAL: f64 = 300.0;
+        let t = (now - self.animation_start) % TOTAL;
+        let lerp = |a: f64, b: f64, t0: f64, t1: f64| -> f64 {
+            let p = Easing::Out.apply(((t - t0) / (t1 - t0)).clamp(0.0, 1.0));
+            a + (b - a) * p
+        };
+        let (s, x) = if t < MOVE_OUT {
+            (lerp(1.0, SCALE_AMOUNT, 0.0, MOVE_OUT), lerp(0.0, MOVE_DISTANCE, 0.0, MOVE_OUT))
+        } else {
+            (lerp(SCALE_AMOUNT, 1.0, MOVE_OUT, MOVE_OUT + MOVE_IN), lerp(MOVE_DISTANCE, 0.0, MOVE_OUT, MOVE_OUT + MOVE_IN))
+        };
+        tree.set_scale(main, v2(s as f32, s as f32));
+        tree.set_x(side, x as f32);
+    }
+
+    /// `DrawableSlider.applyDimToDrawableHitObject` for this (tail) object, at the clock's current time.
+    pub fn redim(&self, tree: &mut Tree) {
+        apply_dim(tree, self.root, self.slider_preempt);
+    }
+
+    pub fn icon(&self) -> Option<NodeId> {
+        self.arrow_icon
+    }
+}
+
+impl StateHooks for Nested {
+    fn clear(&mut self, tree: &mut Tree) {
+        super::dho::clear_all(tree, self.root);
+    }
+
+    fn initial(&mut self, tree: &mut Tree) {
+        match self.kind {
+            NestedKind::Tail => {
+                base_initial(tree, self.root);
+                apply_repeat_fade_in(tree, self.circle_piece.unwrap(), self.nested.time_fade_in, true, self.nested.span_index, self.span_duration, self.slider_preempt);
+            }
+            NestedKind::Repeat => {
+                base_initial(tree, self.root);
+                apply_repeat_fade_in(tree, self.circle_piece.unwrap(), self.nested.time_fade_in, true, self.nested.span_index, self.span_duration, self.slider_preempt);
+                apply_repeat_fade_in(tree, self.arrow.unwrap(), 150.0, true, self.nested.span_index, self.span_duration, self.slider_preempt);
+            }
+            NestedKind::Tick => {
+                // this.FadeOut().FadeIn(ANIM_DURATION); this.ScaleTo(0.5f).ScaleTo(1f, ANIM_DURATION * 4, Easing.OutElasticHalf)
+                let s = fade_out(tree, self.root, 0.0, Easing::None);
+                tree.seq_append_op(s, Op::FadeIn { duration: TICK_ANIM_DURATION, easing: Easing::None });
+                let s = scale_to(tree, self.root, v2(0.5, 0.5), 0.0, Easing::None);
+                tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: TICK_ANIM_DURATION * 4.0, easing: Easing::OutElasticHalf });
+            }
+            NestedKind::Head => unreachable!(),
+        }
+    }
+
+    fn start(&mut self, _tree: &mut Tree) {}
+
+    fn hit(&mut self, tree: &mut Tree, state: ArmedState) {
+        let preempt = self.nested.time_preempt;
+        match self.kind {
+            NestedKind::Tail => match state {
+                ArmedState::Idle => {
+                    let s = tree.delay(self.root, preempt);
+                    tree.seq_append_op(s, Op::FadeOut { duration: 500.0, easing: Easing::None });
+                }
+                ArmedState::Miss => {
+                    fade_out(tree, self.root, 100.0, Easing::None);
+                }
+                ArmedState::Hit => {
+                    if !self.hit_animations {
+                        fade_out(tree, self.root, 60.0, Easing::Out);
+                    } else {
+                        // todo: temporary / arbitrary
+                        let s = tree.delay(self.root, 800.0);
+                        tree.seq_append_op(s, Op::FadeOut { duration: 0.0, easing: Easing::None });
+                    }
+                }
+            },
+            NestedKind::Repeat => {
+                let anim = 300f64.min(self.span_duration);
+                match state {
+                    ArmedState::Idle => {
+                        let s = tree.delay(self.root, preempt);
+                        tree.seq_append_op(s, Op::FadeOut { duration: 0.0, easing: Easing::None });
+                    }
+                    ArmedState::Miss => {
+                        fade_out(tree, self.root, anim, Easing::None);
+                    }
+                    ArmedState::Hit => {
+                        fade_out(tree, self.root, anim, Easing::Out);
+                    }
+                }
+            }
+            NestedKind::Tick => match state {
+                ArmedState::Idle => {
+                    let s = tree.delay(self.root, preempt);
+                    tree.seq_append_op(s, Op::FadeOut { duration: 0.0, easing: Easing::None });
+                }
+                ArmedState::Miss => {
+                    fade_out(tree, self.root, TICK_ANIM_DURATION, Easing::OutQuint);
+                }
+                ArmedState::Hit => {
+                    fade_out(tree, self.root, TICK_ANIM_DURATION, Easing::OutQuint);
+                    // this.ScaleTo(Scale * 1.5f, ANIM_DURATION, Easing.Out): `Scale` is the node's own scale (1)
+                    let k = tree.node(self.root).scale.x * 1.5;
+                    scale_to(tree, self.root, v2(k, k), TICK_ANIM_DURATION, Easing::Out);
+                }
+            },
+            NestedKind::Head => unreachable!(),
+        }
+    }
+
+    fn commit(&mut self, tree: &mut Tree, state: ArmedState) {
+        self.state = state;
+        // DrawableHitObject.IsPresent: an Idle object counts as present once its lifetime has begun (it has: it is created then)
+        // shortcut: written as AlwaysPresent (a zero-alpha quad is emitted), when osu-ui has the conditional presence.
+        tree.set_always_present(self.root, state == ArmedState::Idle);
+        tree.set_hit_object(self.root, Some(self.info()));
+    }
+
+    fn custom(&mut self, tree: &mut Tree, _hit_time: f64, _state: ArmedState) {
+        // DrawableSlider.DimmablePieces holds the tail (a DHO): `applyDimToDrawableHitObject` runs after each of its state updates
+        if self.kind == NestedKind::Tail {
+            apply_dim(tree, self.root, self.slider_preempt);
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: &Nested) {
+    let _ = Anchor::CENTRE;
+}

@@ -1,0 +1,140 @@
+//! osu-framework's `Path` (the base of lazer's `DrawableSliderPath`): vertices and a path radius, drawn as a thick polyline.
+//!
+//! framework: osu.Framework/Graphics/Lines/Path.cs (`Vertices`, `PathRadius`, `vertexBounds`, `PositionInBoundingBox`),
+//! osu.Framework/Graphics/Lines/SmoothPath.cs (the 1D colour texture), osu.Game.Rulesets.Osu/Skinning/Default/DrawableSliderPath.cs.
+//!
+//! What the node keeps: the vertices as lazer sets them (what the oracle dumps as `path_vertices`), the radius, and the colours of
+//! the 1D texture (`ColourAt`: the border colour up to `border_portion` of the radius from the edge, the body colour inside). The
+//! node's `Size` is set by its owner, as `SnakingSliderBody` does (it fixes the size of the finished path).
+//!
+//! Drawing goes through `osu-render`'s slider mesh (`Scene::slider_body`), which shades each pixel once from the centre line, as
+//! lazer's `PathPrepass` does. A snaking path draws the same full polyline with a visible range (`range`, fractions of its length)
+//! instead of building a new mesh per frame: `full` is the full vertex list, `id` names it for the renderer's mesh cache.
+//! The colours here are the texture's as lazer builds it with a draw colour of white; the node's draw colour multiplies them
+//! (`Path.DrawColourInfo` is white and the buffered node is drawn with the real colour, so the result is the same product).
+//!
+//! shortcut: the 1D colour texture is analytic (a hard border/body switch plus the renderer's own edge coverage), where lazer
+//! samples `2 * radius` texels with `aa_portion` 0.02; compare by pixels and tighten when they differ.
+
+use crate::math::*;
+use crate::node::*;
+use crate::tree::Tree;
+use crate::colour::Color4;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct PathState {
+    /// `Path.Vertices`
+    pub vertices: Vec<Vec2>,
+    /// `Path.PathRadius`
+    pub path_radius: f32,
+    /// the texture colour for positions up to `border_portion` (`DrawableSliderPath.ColourAt`)
+    pub border_colour: Color4,
+    /// the texture colour inside the border
+    pub body_colour: Color4,
+    /// `CalculatedBorderPortion`
+    pub border_portion: f32,
+    /// the polyline to draw (the whole path), in the same coordinates as `vertices`
+    pub full: Option<Arc<[Vec2]>>,
+    /// the visible part of `full` as fractions of its length
+    pub range: [f32; 2],
+    /// the renderer's mesh id of `full`
+    pub id: u64,
+}
+
+impl Default for PathState {
+    fn default() -> Self {
+        PathState {
+            vertices: Vec::new(),
+            path_radius: 10.0,
+            border_colour: Color4::WHITE,
+            body_colour: Color4::WHITE,
+            border_portion: 0.0,
+            full: None,
+            range: [0.0, 1.0],
+            id: 0,
+        }
+    }
+}
+
+impl PathState {
+    /// framework: Path.vertexBounds (the box always includes the origin).
+    pub fn vertex_bounds(&self) -> RectF {
+        if self.vertices.is_empty() {
+            return RectF::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for v in &self.vertices {
+            min_x = min_x.min(v.x - self.path_radius);
+            min_y = min_y.min(v.y - self.path_radius);
+            max_x = max_x.max(v.x + self.path_radius);
+            max_y = max_y.max(v.y + self.path_radius);
+        }
+        RectF::new(min_x, min_y, max_x - min_x, max_y - min_y)
+    }
+
+    /// framework: Path.PositionInBoundingBox
+    pub fn position_in_bounding_box(&self, pos: Vec2) -> Vec2 {
+        let b = self.vertex_bounds();
+        pos - v2(b.x, b.y)
+    }
+}
+
+impl Tree {
+    fn path_state(&mut self, id: NodeId) -> &mut PathState {
+        let n = &mut self.nodes[id.0 as usize];
+        assert!(n.kind == Kind::Path, "not a Path");
+        n.path.get_or_insert_with(Default::default)
+    }
+
+    /// `Path.Vertices = ...`
+    pub fn set_path_vertices(&mut self, id: NodeId, vertices: &[Vec2]) {
+        let p = self.path_state(id);
+        p.vertices.clear();
+        p.vertices.extend_from_slice(vertices);
+        self.inv_geo(id);
+    }
+
+    /// `Path.PathRadius = ...`
+    pub fn set_path_radius(&mut self, id: NodeId, radius: f32) {
+        let p = self.path_state(id);
+        if p.path_radius == radius {
+            return;
+        }
+        p.path_radius = radius;
+        self.inv_geo(id);
+    }
+
+    /// The colours `ColourAt` gives: the border up to `border_portion`, the body inside.
+    pub fn set_path_colours(&mut self, id: NodeId, border: Color4, body: Color4, border_portion: f32) {
+        let p = self.path_state(id);
+        if p.border_colour == border && p.body_colour == body && p.border_portion == border_portion {
+            return;
+        }
+        p.border_colour = border;
+        p.body_colour = body;
+        p.border_portion = border_portion;
+        self.inv_geo(id);
+    }
+
+    /// The polyline the renderer draws and the visible part of it (see the module docs).
+    pub fn set_path_render(&mut self, id: NodeId, full: Arc<[Vec2]>, id_for_mesh: u64) {
+        let p = self.path_state(id);
+        p.full = Some(full);
+        p.id = id_for_mesh;
+        self.inv_geo(id);
+    }
+
+    pub fn set_path_range(&mut self, id: NodeId, start: f32, end: f32) {
+        let p = self.path_state(id);
+        if p.range == [start, end] {
+            return;
+        }
+        p.range = [start, end];
+        self.inv_geo(id);
+    }
+
+    pub fn path(&self, id: NodeId) -> Option<&PathState> {
+        self.nodes[id.0 as usize].path.as_deref()
+    }
+}

@@ -9,6 +9,7 @@ publish.workspace = true
 osu-ui = { path = "../osu-ui" }
 osu-render = { path = "../osu-render" }
 osu-core = { path = "../osu-core" }
+osu-judge = { path = "../osu-judge" }
 serde_json = "1.0.154"
 
 [dev-dependencies]

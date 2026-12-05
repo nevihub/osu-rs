@@ -18,6 +18,22 @@ pub fn dump(tree: &Tree, root: NodeId, lines: &mut Vec<String>) {
     walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, &state, lines);
 }
 
+/// The load state of the framework's loading as far as `LoadComplete` goes: a node that was never alive, or sits under one that was
+/// never alive, has been loaded (`Ready`) but no `UpdateSubTree` has reached it, so it says `Ready`; any other node `Loaded`.
+pub fn lifetime_state(tree: &Tree, id: NodeId) -> (&'static str, bool) {
+    let mut at = Some(id);
+    let mut loaded = true;
+    while let Some(n) = at {
+        let node = tree.node(n);
+        if !node.ever_alive {
+            loaded = false;
+            break;
+        }
+        at = node.parent;
+    }
+    (if loaded { "Loaded" } else { "Ready" }, tree.node(id).is_alive)
+}
+
 /// Like `dump`, for the subtree of an inner node: the path of `root` is `0`, its geometry and colour come from its real ancestors.
 /// `state` gives each node's `load_state` and `alive`.
 pub fn dump_node(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<String>) {
@@ -159,7 +175,13 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
         let _ = write!(s, ",\"fill_mode\":\"{}\"", n.fill_mode.name());
     }
     s.push_str(",\"draw_colour\":");
-    colour(s, &ci.colour);
+    if n.kind == Kind::Path {
+        // framework: a `Path` is drawn into a frame buffer with the real colour applied when the buffer is drawn; its own
+        // `DrawColourInfo` is white (PROVEN by the oracle's `DrawableSliderPath` nodes)
+        colour(s, &crate::colour::ColourInfo::WHITE);
+    } else {
+        colour(s, &ci.colour);
+    }
     if !n.colour.has_single_colour || n.colour.tl.0 != crate::colour::Color4::WHITE {
         s.push_str(",\"colour\":");
         colour(s, &n.colour);
@@ -241,6 +263,8 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
         if t.truncate {
             s.push_str(",\"truncate\":true");
         }
+    } else if matches!(n.kind, Kind::Box | Kind::Sprite) && n.sprite.as_deref().is_some_and(|sp| sp.icon) {
+        // a SpriteIcon is not a Sprite: the oracle writes no texture
     } else if matches!(n.kind, Kind::Box | Kind::Sprite) {
         let default_state = SpriteState::default();
         let sp = n.sprite.as_deref().unwrap_or(&default_state);
@@ -266,6 +290,20 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
                 s.push(',');
             }
             fv(s, *v);
+        }
+        s.push(']');
+    }
+    if let Some(p) = n.path.as_deref() {
+        s.push_str(",\"path_radius\":");
+        fv(s, p.path_radius);
+        s.push_str(",\"path_vertices\":[");
+        for (i, v) in p.vertices.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            fv(s, v.x);
+            s.push(',');
+            fv(s, v.y);
         }
         s.push(']');
     }

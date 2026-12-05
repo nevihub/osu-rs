@@ -100,10 +100,32 @@ pub struct DrawableHitCircle {
     windows: Option<HitWindows>,
     hit_animations: bool,
 
+    kind: &'static str,
     state: ArmedState,
     result: HitResult,
     /// `JudgementResult.RawTime`
     raw_time: Option<f64>,
+}
+
+/// What a `DrawableHitCircle` takes from its hit object: a hit circle itself, or the head circle of a slider
+/// (lazer: `DrawableSliderHead`, whose `CirclePieceComponent` is `SliderHeadHitCircle` and whose `UpdatePosition` does nothing).
+pub struct CircleInit<'a> {
+    /// `HitObject` type name in the oracle's `hit_object` field: `HitCircle` or `SliderHeadCircle`.
+    pub kind: &'static str,
+    /// The class name the oracle writes: `DrawableHitCircle` or `DrawableSliderHead`.
+    pub type_name: &'static str,
+    pub start_time: f64,
+    pub time_preempt: f64,
+    pub time_fade_in: f64,
+    pub combo_index: i32,
+    pub index_in_combo: i32,
+    pub windows: Option<HitWindows>,
+    /// `StackedPosition`; `None` for a slider head (always drawn at 0, 0).
+    pub position: Option<osu_core::Vec2>,
+    pub scale: f32,
+    pub samples: &'a [osu_core::HitSample],
+    /// `ArgonMainCirclePiece(withOuterFill)`: true for a hit circle, false for a slider head.
+    pub outer_fill: bool,
 }
 
 impl DrawableHitCircle {
@@ -111,18 +133,37 @@ impl DrawableHitCircle {
     /// `depth` orders it among its siblings (`HitObjectContainer.Compare`).
     pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, depth: f32) -> DrawableHitCircle {
         assert!(matches!(obj.kind, HitObjectKind::Circle), "DrawableHitCircle is for hit circles");
+        let init = CircleInit {
+            kind: "HitCircle",
+            type_name: "DrawableHitCircle",
+            start_time: obj.start_time,
+            time_preempt: obj.time_preempt,
+            time_fade_in: obj.time_fade_in,
+            combo_index: obj.combo_index,
+            index_in_combo: obj.index_in_combo,
+            windows: obj.hit_windows,
+            position: Some(obj.stacked_position()),
+            scale: obj.scale,
+            samples: &obj.samples,
+            outer_fill: true,
+        };
+        Self::add_with(tree, parent, &init, skin, depth)
+    }
+
+    /// `add` for any object a hit circle drawable represents.
+    pub fn add_with(tree: &mut Tree, parent: NodeId, obj: &CircleInit, skin: &ArgonSkin, depth: f32) -> DrawableHitCircle {
         let centre = |tree: &mut Tree, n: NodeId| {
             tree.set_anchor(n, Anchor::CENTRE);
             tree.set_origin(n, Anchor::CENTRE);
         };
 
         let root = tree.add_with_depth(parent, Kind::Container, depth);
-        tree.set_type_name(root, "DrawableHitCircle");
+        tree.set_type_name(root, obj.type_name);
         // PoolableDrawableWithLifetime.RemoveCompletedTransforms => false
         tree.set_remove_completed_transforms(root, false);
 
         // DrawableHitObject.load: `Samples = new PausableSkinnableSound`
-        let samples = add_samples(tree, root, &obj.samples);
+        let samples = add_samples(tree, root, obj.samples);
         // DrawableOsuHitObject.load
         tree.set_alpha(root, 0.0);
 
@@ -142,7 +183,7 @@ impl DrawableHitCircle {
         let circle_piece = tree.add(shake_container, Kind::Container);
         tree.set_type_name(circle_piece, "SkinnableDrawable");
         centre(tree, circle_piece);
-        let mut piece = ArgonMainCirclePiece::add(tree, circle_piece, true, skin.hit_lighting, &mut circulars);
+        let mut piece = ArgonMainCirclePiece::add(tree, circle_piece, obj.outer_fill, skin.hit_lighting, &mut circulars);
         tree.set_relative_size_axes(circle_piece, Axes::BOTH);
         let approach_circle = tree.add(shake_container, Kind::Container);
         tree.set_type_name(approach_circle, "ProxyableSkinnableDrawable");
@@ -159,8 +200,9 @@ impl DrawableHitCircle {
         tree.set_size(root, OBJECT_DIMENSIONS);
 
         // PositionBindable / StackHeightBindable -> UpdatePosition; ScaleBindable -> scaleContainer.Scale
-        let p = obj.stacked_position();
-        tree.set_position(root, v2(p.x, p.y));
+        if let Some(p) = obj.position {
+            tree.set_position(root, v2(p.x, p.y));
+        }
         tree.set_scale(scale_container, v2(obj.scale, obj.scale));
 
         // DrawableHitObject.OnApply: LifetimeStart = StartTime - InitialLifetimeOffset (the approach circle follows, see `set_lifetime`)
@@ -170,7 +212,7 @@ impl DrawableHitCircle {
 
         // DrawableHitObject.LoadComplete: UpdateComboColour (a bindable flow that reaches the pieces), then updateStateFromResult
         let accent = accent_colour(&skin.combo_colours, obj.combo_index, skin.combo_colour_normalisation);
-        tree.set_hit_object(root, Some(HitObjectInfo { kind: "HitCircle", start_time: obj.start_time, combo_index: obj.combo_index, index_in_combo: obj.index_in_combo, state: "Idle", result: "None" }));
+        tree.set_hit_object(root, Some(HitObjectInfo { kind: obj.kind, start_time: obj.start_time, combo_index: obj.combo_index, index_in_combo: obj.index_in_combo, state: "Idle", result: "None" }));
         piece.set_index_in_combo(tree, obj.index_in_combo);
         piece.set_accent_colour(tree, accent);
         tree.set_colour(approach_sprite, ColourInfo::from_color4(disallow_zero_alpha(accent)));
@@ -191,8 +233,9 @@ impl DrawableHitCircle {
             time_fade_in: obj.time_fade_in,
             combo_index: obj.combo_index,
             index_in_combo: obj.index_in_combo,
-            windows: obj.hit_windows,
+            windows: obj.windows,
             hit_animations: skin.hit_animations,
+            kind: obj.kind,
             state: ArmedState::Idle,
             result: HitResult::None,
             raw_time: None,
@@ -277,7 +320,7 @@ impl DrawableHitCircle {
         tree.set_hit_object(
             self.root,
             Some(HitObjectInfo {
-                kind: "HitCircle",
+                kind: self.kind,
                 start_time: self.start_time,
                 combo_index: self.combo_index,
                 index_in_combo: self.index_in_combo,

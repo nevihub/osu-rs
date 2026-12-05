@@ -20,7 +20,7 @@ use crate::math::*;
 use crate::node::*;
 use crate::text::TextBuilderGlyph;
 use crate::tree::Tree;
-use osu_render::{Blend, CompositeMasking, Corners, EdgeEffectKind, Scene, SpriteTextPart, UiQuad, UiTexture};
+use osu_render::{Blend, CompositeMasking, Corners, EdgeEffectKind, Layout, Scene, SliderId, SpriteTextPart, UiQuad, UiTexture};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmitOptions {
@@ -54,9 +54,30 @@ pub trait Sink {
     fn end_masking(&mut self);
     /// `SpriteTextDrawNode.Draw`: the glyph quads of one run, in front of their shadow if there is one.
     fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend);
+    /// A `Path` (a slider body): drawn by the renderer's slider mesh. Tests that record calls may ignore it.
+    fn path(&mut self, _p: &PathDraw) {}
 }
 
-struct SceneSink<'a>(&'a mut Scene);
+/// What a `Path` leaf hands to `Sink::path`.
+pub struct PathDraw<'a> {
+    /// the renderer's mesh id of `full` (changes with the window's layout in `SceneSink`)
+    pub id: u64,
+    /// the whole polyline in the path's vertex coordinates
+    pub full: &'a [Vec2],
+    /// the path's `vertexBounds.TopLeft`: a vertex's place in the node is `vertex - origin`
+    pub origin: Vec2,
+    pub matrix: Matrix3,
+    pub layout: Layout,
+    pub radius: f32,
+    pub border: [f32; 4],
+    pub body: [f32; 4],
+    pub border_portion: f32,
+    /// the node's draw colour (single colour: the top-left one)
+    pub colour: [f32; 4],
+    pub range: [f32; 2],
+}
+
+struct SceneSink<'a>(&'a mut Scene, &'a mut Vec<[f32; 2]>);
 
 impl Sink for SceneSink<'_> {
     #[inline]
@@ -74,6 +95,24 @@ impl Sink for SceneSink<'_> {
     #[inline]
     fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend) {
         self.0.ui_sprite_text(parts, colour, shadow, blend);
+    }
+    fn path(&mut self, p: &PathDraw) {
+        // the node's vertices to the renderer's playfield space (window pixels through the node's matrix, then the layout's inverse)
+        self.1.clear();
+        for v in p.full {
+            let s = p.matrix.transform(*v - p.origin);
+            self.1.push(p.layout.to_playfield([s.x, s.y]));
+        }
+        let o = p.matrix.transform(Vec2::ZERO);
+        let ex = p.matrix.transform(v2(1.0, 0.0));
+        let unit = ((ex.x - o.x) * (ex.x - o.x) + (ex.y - o.y) * (ex.y - o.y)).sqrt();
+        let radius = p.radius * unit / p.layout.scale;
+        let c = p.colour;
+        let tint = |t: [f32; 4]| [t[0] * c[0], t[1] * c[1], t[2] * c[2], t[3]];
+        let alpha = c[3];
+        // one mesh per slider and layout
+        let id = p.id ^ (u64::from(p.layout.scale.to_bits()) << 32) ^ u64::from(p.layout.offset[0].to_bits()) ^ (u64::from(p.layout.offset[1].to_bits()) << 16);
+        self.0.slider_body(SliderId(id), self.1, radius, tint(p.border), tint(p.body), p.border_portion, alpha, p.range[0], p.range[1]);
     }
 }
 
@@ -126,6 +165,14 @@ pub(crate) enum Rec {
     Text(TextRec),
     /// A `TrianglesV2`: its quads are the node's own (`TrianglesState::quads`).
     Triangles,
+    /// A `Path`: its vertices are the node's own; this is what the cache keeps of the draw matrix and colour.
+    Path(PathRec),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PathRec {
+    pub matrix: Matrix3,
+    pub colour: [f32; 4],
 }
 
 /// framework: Sprite.DrawTextureRectangle
@@ -165,6 +212,19 @@ pub(crate) fn sprite_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColour
     let draw_rect = RectF::new(0.0, 0.0, draw_size.x, draw_size.y);
     if draw_rect.w == 0.0 || draw_rect.h == 0.0 {
         return Rec::None;
+    }
+    if sp.icon {
+        // framework: SpriteIcon.SpriteIconDrawNode.ApplyState: scale the texture to fit the draw rectangle, centred in it
+        let t = sp.texture.as_ref().expect("an icon has its texture");
+        let scale = (draw_rect.w / t.width() as f32).min(draw_rect.h / t.height() as f32);
+        let (w, h) = (t.width() as f32 * scale, t.height() as f32 * scale);
+        let fitted = RectF::new((draw_rect.w - w) * 0.5, (draw_rect.h - h) * 0.5, w, h);
+        let quad = Quad::from_rect(fitted).mul(&di.matrix);
+        let (blend, approximated) = blend_of(&ci.blending, strict, &n.name);
+        *approx |= approximated;
+        let mut q = UiQuad::new(UiTexture::Image(t.image()), quad_corners(&quad), corners(&ci.colour));
+        q.blend = blend;
+        return Rec::Quad(q);
     }
     // InflationAmount, ComputeScreenSpaceDrawQuad
     let (inflation, quad) = if sp.edge_smoothness == Vec2::ZERO {
@@ -239,6 +299,7 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
         Kind::Box | Kind::Sprite => sprite_rec(tree, id, di, ci, strict, approx),
         Kind::Text => Rec::Text(text_rec(tree, id, di, ci, strict, approx)),
         Kind::Triangles => Rec::Triangles,
+        Kind::Path => Rec::Path(PathRec { matrix: di.matrix, colour: ci.colour.tl.0.to_array() }),
         Kind::Container | Kind::FillFlow | Kind::Grid => unreachable!("composites are walked, not drawn"),
     }
 }
@@ -280,7 +341,7 @@ pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &Dra
     })
 }
 
-fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats) {
+fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats, layout: Layout) {
     match rec {
         Rec::None => {}
         Rec::Quad(q) => {
@@ -290,6 +351,28 @@ fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats) {
         Rec::Text(t) => {
             stats.texts += 1;
             sink.text(&node.parts, t.colour, t.shadow, t.blend);
+        }
+        Rec::Path(r) => {
+            if let Some(p) = node.path.as_deref() {
+                let Some(full) = p.full.as_deref() else { return };
+                if full.is_empty() {
+                    return;
+                }
+                stats.quads += 1;
+                sink.path(&PathDraw {
+                    id: p.id,
+                    full,
+                    origin: v2(p.vertex_bounds().x, p.vertex_bounds().y),
+                    matrix: r.matrix,
+                    layout,
+                    radius: p.path_radius,
+                    border: p.border_colour.to_array(),
+                    body: p.body_colour.to_array(),
+                    border_portion: p.border_portion,
+                    colour: r.colour,
+                    range: p.range,
+                });
+            }
         }
         Rec::Triangles => {
             if let Some(st) = node.triangles.as_deref() {
@@ -305,6 +388,16 @@ fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats) {
 #[derive(Default)]
 pub struct Emitter {
     stats: EmitStats,
+    /// the renderer's playfield layout for the root's size (where a `Path` goes)
+    layout: Option<Layout>,
+    /// vertex scratch of `SceneSink::path`
+    scratch: Vec<[f32; 2]>,
+}
+
+/// The renderer's layout for a window of the root node's size.
+fn layout_of(tree: &Tree) -> Layout {
+    let s = tree.node(tree.root()).size;
+    Layout::for_window(s.x, s.y)
 }
 
 impl Emitter {
@@ -321,12 +414,18 @@ impl Emitter {
         if options.strict || !tree.is_refreshed() {
             return self.emit_reference(tree, scene, options);
         }
-        self.emit_cached_to(tree, &mut SceneSink(scene))
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let stats = self.emit_cached_to(tree, &mut SceneSink(scene, &mut scratch));
+        self.scratch = scratch;
+        stats
     }
 
     /// As `emit`, but computes every quad and colour from the properties as the framework does, without any cache.
     pub fn emit_reference(&mut self, tree: &Tree, scene: &mut Scene, options: EmitOptions) -> EmitStats {
-        self.emit_reference_to(tree, &mut SceneSink(scene), options)
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let stats = self.emit_reference_to(tree, &mut SceneSink(scene, &mut scratch), options);
+        self.scratch = scratch;
+        stats
     }
 
     /// `emit` into any `Sink` (test hook).
@@ -334,7 +433,7 @@ impl Emitter {
         let mut stats = EmitStats::default();
         let root = tree.root();
         if tree.hot[root.0 as usize].present {
-            walk_cached(tree, sink, root, &mut stats);
+            walk_cached(tree, sink, root, &mut stats, layout_of(tree));
         }
         self.stats = stats;
         stats
@@ -343,6 +442,7 @@ impl Emitter {
     /// `emit_reference` into any `Sink` (test hook).
     pub fn emit_reference_to<S: Sink>(&mut self, tree: &Tree, sink: &mut S, options: EmitOptions) -> EmitStats {
         self.stats = EmitStats::default();
+        self.layout = Some(layout_of(tree));
         let root = tree.root();
         let n = tree.node(root);
         let di = tree.child_draw_info(root, &DrawInfo::IDENTITY);
@@ -395,7 +495,7 @@ impl Emitter {
                         self.stats.texts += 1;
                         sink.text(&scratch, t.colour, t.shadow, t.blend);
                     }
-                    other => put(sink, child, other, &mut self.stats),
+                    other => put(sink, child, other, &mut self.stats, self.layout.expect("layout set by the walk start")),
                 }
             }
         }
@@ -405,7 +505,7 @@ impl Emitter {
     }
 }
 
-fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats) {
+fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats, layout: Layout) {
     stats.containers_visited += 1;
     let masking = tree.hot[id.0 as usize].cflags & CF_MASKING != 0;
     let node = tree.node(id);
@@ -421,10 +521,10 @@ fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitS
             continue;
         }
         if h.leaf {
-            put(sink, tree.node(*c), &h.rec, stats);
+            put(sink, tree.node(*c), &h.rec, stats, layout);
             stats.blend_approximated += h.approx as u32;
         } else {
-            walk_cached(tree, sink, *c, stats);
+            walk_cached(tree, sink, *c, stats, layout);
         }
     }
     if masking {
