@@ -14,9 +14,11 @@ mod import;
 mod lazer;
 mod osu_header;
 mod stable;
+mod stars;
 
 pub use cache::default_cache_dir;
 pub use error::LibraryError;
+pub use stars::{star_cache_file, StarUpdate, StarWorker};
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 
 use std::sync::OnceLock;
@@ -220,6 +222,9 @@ impl Library {
                     stable_sets += 1;
                 }
             }
+        }
+        if let Some(dir) = cache_dir {
+            stars::fill_from_cache(&mut sets, dir);
         }
         Ok(Library {
             stable_sets,
