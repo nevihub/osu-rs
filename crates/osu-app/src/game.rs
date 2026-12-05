@@ -206,7 +206,7 @@ impl Game<'_, '_, '_> {
                     // Alt+Enter: windowed and fullscreen, as in stable.
                     if pressed && !ke.repeat {
                         let full = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
-                        let next = if full { DisplayMode::Windowed } else { DisplayMode::Borderless };
+                        let next = if full { DisplayMode::Windowed } else { DisplayMode::Fullscreen };
                         if let Some(w) = &self.window {
                             w.set_fullscreen(fullscreen_of(next, w));
                         }

@@ -135,7 +135,9 @@ impl Default for Settings {
             exclusive_audio: false,
             raw_input: true,
             // Like the real osu!: the whole screen, no border.
-            display: DisplayMode::Borderless,
+            // Exclusive, as stable: the frame skips the desktop compositor (PresentMon 2026-12-05, Vulkan, 280 Hz:
+            // 0.27 ms present to display, against 7.8 ms borderless).
+            display: DisplayMode::Fullscreen,
             hit_lighting: true,
             lighten_during_breaks: true,
         }
@@ -306,8 +308,8 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
         None => {}
     }
     match ini_value(&framework, "WindowMode") {
-        // lazer's `Fullscreen` (and `Borderless`) become our borderless fullscreen: see the report on exclusive mode.
-        Some("Fullscreen") | Some("Borderless") => s.display = DisplayMode::Borderless,
+        Some("Fullscreen") => s.display = DisplayMode::Fullscreen,
+        Some("Borderless") => s.display = DisplayMode::Borderless,
         Some("Windowed") => s.display = DisplayMode::Windowed,
         _ => {}
     }
@@ -573,7 +575,7 @@ mod tests {
         assert_eq!(s.dim, 0.8);
         assert!(!s.lighten_during_breaks);
         assert_eq!(s.frame_limit, FrameLimit::VSync);
-        assert_eq!(s.display, DisplayMode::Borderless);
+        assert_eq!(s.display, DisplayMode::Fullscreen);
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("SECRET"));
         // The second load reads our file, not lazer's.

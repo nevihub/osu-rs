@@ -7,7 +7,7 @@ Updated 2026-12-04 (night). Rules: `AGENTS.md`. Versions: `reference/upstream.lo
 - The look copies osu! **stable** one-to-one (the user's choice; personal build, not redistributed). Stable fonts and art are read from the user's stable install into `.assets/` (gitignored), never committed.
 - The top-model session orchestrates. Helpers run on Sonnet 5.5 (never Fable). Gemini 4 Neon only for audits and a little speed work.
 - HR+EZ together is refused, as in lazer (user confirmed).
-- Opens borderless fullscreen like the real game; `--windowed` for tests.
+- Opens in exclusive fullscreen like stable (user, 2026-12-05: 0.27 ms vs 7.8 ms present to display); borderless stays an option; `--windowed` for tests.
 - Break background fade follows lazer (800 ms OutQuint, -0.3 dim, ends 140 ms early), not stable's slower curve (user, 2026-12-04).
 
 ## Proven against lazer (oracle files in `reference/golden`, hash-locked in `reference/golden.lock`, 169 files)
