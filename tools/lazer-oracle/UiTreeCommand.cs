@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -553,6 +553,9 @@ namespace LazerOracle
 
                     case "main-menu":
                     case "main-menu-top":
+                    case "main-menu-play":
+                    case "main-menu-logo":
+                    case "main-menu-logo-top":
                     {
                         // lazer's MainMenu screen (ButtonSystem, logo, tips, side flashes) in the game base, with the pieces OsuGame would provide
                         var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
@@ -579,11 +582,25 @@ namespace LazerOracle
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
                         RootDescription = "MainMenu screen (ButtonSystem in its first state: the logo alone)";
 
-                        if (target == "main-menu-top")
+                        if (target == "main-menu-top" || target == "main-menu-logo-top")
                         {
                             // what a click on the logo does: ButtonSystem.State = TopLevel (play, edit, browse, settings, exit)
                             RootDescription = "MainMenu screen, ButtonSystem set to TopLevel at t=0 (as after a click on the logo)";
                             onStart = () => ((osu.Game.Screens.Menu.ButtonSystem)typeof(osu.Game.Screens.Menu.MainMenu).GetField("Buttons", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(screen)!).State = osu.Game.Screens.Menu.ButtonSystemState.TopLevel;
+                        }
+
+                        if (target == "main-menu-play")
+                        {
+                            // the Play submenu (solo, multi, playlists, daily challenge): what a click on "play" in the top level does, at t=0
+                            RootDescription = "MainMenu screen, ButtonSystem set to Play at t=0 (as after clicking the logo and then \"play\")";
+                            onStart = () => ((osu.Game.Screens.Menu.ButtonSystem)typeof(osu.Game.Screens.Menu.MainMenu).GetField("Buttons", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(screen)!).State = osu.Game.Screens.Menu.ButtonSystemState.Play;
+                        }
+
+                        if (target == "main-menu-logo" || target == "main-menu-logo-top")
+                        {
+                            // the OsuLogo lives in the game's logo container, not under the screen: dump it itself
+                            dumpRoot = () => logo;
+                            RootDescription = target == "main-menu-logo" ? "OsuLogo with the MainMenu screen in its first state (logo alone, centred)" : "OsuLogo with ButtonSystem set to TopLevel at t=0 (the logo tracks the button row)";
                         }
 
                         deferredPush = () => stack.Push(screen);

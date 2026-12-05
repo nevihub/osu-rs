@@ -16,6 +16,7 @@ pub mod colour;
 pub mod cursor;
 pub mod hover;
 pub mod hud;
+pub mod main_menu;
 pub mod overlay;
 pub mod playfield;
 pub mod report;

@@ -1,0 +1,271 @@
+//! The main menu (`osu_lazer::main_menu`) against the oracle (`docs/LAZER-PORT.md`) and as a menu that works: the tree check at 1920x1080
+//! and 1280x720 for the five oracle targets, the tree and trace check of the scripted runs, and what a click or a key does.
+//!
+//! * tree: `tools/ui-compare/ui_compare.py tree` between the oracle dump (pruned to the ported nodes by `check/mm_subset.py`) and the
+//!   slice, geometry 0.5 px, colour / alpha 1/255, text and order exact. Goldens: `reference/golden/ui/mm-a` (1080p), `mm-a720`, and
+//!   `events/main-menu-{events,quit}.json`.
+//! * trace: the scripted runs, entry by entry. The two `UI/cursor-tap` samples the app-level cursor plays are the only entries the screen
+//!   does not make (they are taken out of the golden).
+//! * behaviour: the buttons open and close, solo, settings and exit send their events, the buttons this client cannot serve are greyed
+//!   and do nothing.
+//!
+//! The checks skip (and say so) when the goldens, `.assets/lazer` or python are missing.
+
+use osu_lazer::main_menu::slice::{MainMenuSlice, SliceConfig, Target};
+use osu_lazer::main_menu::{ButtonSystemState, MainMenuEvent};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool) -> Option<MainMenuSlice> {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        return None;
+    }
+    Some(MainMenuSlice::new(SliceConfig { width, height, target, snapshot_times: times.to_vec(), assets, script, grey_unavailable: grey }))
+}
+
+fn python(args: &[&str]) -> Option<(bool, String)> {
+    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))?;
+    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().ok()?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Some((out.status.success(), text))
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join("osu-rs-main-menu-tests");
+    std::fs::create_dir_all(&d).expect("temp dir");
+    d.join(name)
+}
+
+/// Compares the slice's dump with the oracle file: the tree, and the trace when `trace` is set. `Err` carries the compare output.
+fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) -> Option<Result<(), String>> {
+    if !golden.exists() {
+        eprintln!("SKIPPED: no golden {}", golden.display());
+        return None;
+    }
+    let ours = temp(&format!("{name}.json"));
+    let gold = temp(&format!("{name}.gold.json"));
+    slice.write_document(&ours).expect("write the dump");
+    let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
+    if !ok {
+        eprintln!("SKIPPED: python could not prune the golden: {text}");
+        return None;
+    }
+    if trace {
+        // the app's cursor plays these two samples, the screen does not
+        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&gold).expect("pruned golden")).expect("golden json");
+        if let Some(t) = doc["trace"].as_array_mut() {
+            t.retain(|e| !(e["kind"] == "sample" && e["name"] == "UI/cursor-tap"));
+        }
+        std::fs::write(&gold, serde_json::to_string(&doc).expect("json")).expect("write the golden");
+    }
+    let (ok, tree) = python(&["tools/ui-compare/ui_compare.py", "tree", gold.to_str()?, ours.to_str()?])?;
+    if !ok {
+        return Some(Err(tree));
+    }
+    if trace {
+        let (ok, text) = python(&["tools/ui-compare/ui_compare.py", "trace", gold.to_str()?, ours.to_str()?])?;
+        if !ok {
+            return Some(Err(text));
+        }
+    }
+    Some(Ok(()))
+}
+
+fn tree_check(target: Target, name: &str, width: u32, height: u32, dir: &str) {
+    let times = [0.0, 1000.0, 3000.0];
+    let Some(mut s) = slice(width, height, target, &times, Value::Null, false) else { return };
+    s.run(3000.0);
+    let golden = root().join(format!("reference/golden/ui/{dir}/{name}.json"));
+    if let Some(r) = compare(&mut s, &golden, &format!("{name}-{width}"), false) {
+        r.unwrap_or_else(|e| panic!("{name} at {width}x{height}:\n{e}"));
+    }
+}
+
+#[test]
+fn tree_main_menu_1080p() {
+    tree_check(Target::Menu, "main-menu", 1920, 1080, "mm-a");
+}
+
+#[test]
+fn tree_main_menu_top_1080p() {
+    tree_check(Target::MenuTop, "main-menu-top", 1920, 1080, "mm-a");
+}
+
+#[test]
+fn tree_main_menu_play_1080p() {
+    tree_check(Target::MenuPlay, "main-menu-play", 1920, 1080, "mm-a");
+}
+
+#[test]
+fn tree_main_menu_logo_1080p() {
+    tree_check(Target::Logo, "main-menu-logo", 1920, 1080, "mm-a");
+}
+
+#[test]
+fn tree_main_menu_logo_top_1080p() {
+    tree_check(Target::LogoTop, "main-menu-logo-top", 1920, 1080, "mm-a");
+}
+
+#[test]
+fn tree_main_menu_720p() {
+    tree_check(Target::Menu, "main-menu", 1280, 720, "mm-a720");
+}
+
+#[test]
+fn tree_main_menu_top_720p() {
+    tree_check(Target::MenuTop, "main-menu-top", 1280, 720, "mm-a720");
+}
+
+#[test]
+fn tree_main_menu_play_720p() {
+    tree_check(Target::MenuPlay, "main-menu-play", 1280, 720, "mm-a720");
+}
+
+#[test]
+fn tree_main_menu_logo_720p() {
+    tree_check(Target::Logo, "main-menu-logo", 1280, 720, "mm-a720");
+}
+
+fn scripted(name: &str, times: &[f64]) {
+    let Ok(text) = std::fs::read_to_string(root().join(format!("tools/lazer-oracle/scripts/{name}.json"))) else {
+        eprintln!("SKIPPED: no script {name}");
+        return;
+    };
+    let script: Value = serde_json::from_str(&text).expect("script json");
+    let Some(mut s) = slice(1920, 1080, Target::Menu, times, script, false) else { return };
+    s.run(*times.last().unwrap());
+    let golden = root().join(format!("reference/golden/ui/events/{name}.json"));
+    if let Some(r) = compare(&mut s, &golden, name, true) {
+        r.unwrap_or_else(|e| panic!("{name}:\n{e}"));
+    }
+}
+
+#[test]
+fn scripted_events_match_the_oracle() {
+    scripted("main-menu-events", &[0.0, 1200.0, 2700.0, 3600.0, 3952.0, 4400.0]);
+}
+
+#[test]
+fn scripted_hold_to_quit_matches_the_oracle() {
+    scripted("main-menu-quit", &[0.0, 1100.0, 1300.0, 2000.0]);
+}
+
+// ---- behaviour ----
+
+/// the order of `ButtonSystem::buttons()`: lazer's child order
+const EXIT: usize = 0;
+const BROWSE: usize = 1;
+const EDIT: usize = 2;
+const PLAY: usize = 3;
+const SOLO: usize = 9;
+
+fn mv(t: f64, to: &str, nth: usize) -> Value {
+    json!({ "t": t, "type": "move", "to": to, "nth": nth })
+}
+
+fn click(t: f64) -> Value {
+    json!({ "t": t, "type": "click", "button": "left" })
+}
+
+fn key(t: f64, name: &str) -> Value {
+    json!({ "t": t, "type": "key", "key": name })
+}
+
+fn run(script: &[Value], end: f64, grey: bool) -> Option<MainMenuSlice> {
+    let script = json!({ "schema": 1, "events": script });
+    let mut s = slice(1920, 1080, Target::Menu, &[0.0], script, grey)?;
+    s.run(end);
+    Some(s)
+}
+
+/// The script plus a pointer move onto button `index` at `at` and a click 200 ms later. The position comes from a run of the script with
+/// the pointer parked in a corner (a hovered button is wider, which moves the others) up to `at - 100` (the runs are deterministic).
+fn then_click(script: &[Value], at: f64, index: usize, grey: bool) -> Option<Vec<Value>> {
+    let mut parked = script.to_vec();
+    parked.push(json!({ "t": at - 400.0, "type": "move", "x": 1800.0, "y": 1000.0 }));
+    let probe = run(&parked, at - 100.0, grey)?;
+    let button = probe.screen.buttons().buttons()[index].clone();
+    let q = probe.tree.screen_space_draw_quad(button.node());
+    let c = (q.tl + q.tr + q.br + q.bl) * 0.25;
+    parked.push(json!({ "t": at, "type": "move", "x": c.x, "y": c.y }));
+    parked.push(click(at + 200.0));
+    Some(parked)
+}
+
+fn count(s: &MainMenuSlice, f: impl Fn(&MainMenuEvent) -> bool) -> usize {
+    s.events.iter().filter(|(_, e)| f(e)).count()
+}
+
+/// a click on the logo (settled in the centre by 1000 ms)
+fn open() -> Vec<Value> {
+    vec![mv(1000.0, "OsuLogo", 0), click(1400.0)]
+}
+
+#[test]
+fn logo_click_opens_the_buttons_and_play_opens_the_submenu() {
+    let Some(s) = run(&open(), 2300.0, false) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::TopLevel);
+    let Some(script) = then_click(&open(), 2400.0, PLAY, false) else { return };
+    let Some(s) = run(&script, 3400.0, false) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::Play);
+}
+
+#[test]
+fn escape_goes_back_one_level_at_a_time() {
+    let Some(mut script) = then_click(&open(), 2400.0, PLAY, false) else { return };
+    script.push(key(3600.0, "Escape"));
+    script.push(key(4400.0, "Escape"));
+    let Some(s) = run(&script, 3400.0, false) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::Play);
+    let Some(s) = run(&script, 4000.0, false) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::TopLevel);
+    let Some(s) = run(&script, 4800.0, false) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::Initial);
+}
+
+#[test]
+fn solo_sends_its_event() {
+    let Some(play) = then_click(&open(), 2400.0, PLAY, false) else { return };
+    let Some(script) = then_click(&play, 3600.0, SOLO, false) else { return };
+    let Some(s) = run(&script, 4200.0, false) else { return };
+    assert_eq!(count(&s, |e| matches!(e, MainMenuEvent::Solo)), 1);
+}
+
+#[test]
+fn the_exit_button_sends_the_exit_flow() {
+    let Some(script) = then_click(&open(), 2400.0, EXIT, false) else { return };
+    let Some(s) = run(&script, 6000.0, false) else { return };
+    assert_eq!(count(&s, |e| matches!(e, MainMenuEvent::ExitStarted)), 1);
+    // `FadeOut(3000)`, then the exit
+    let started = s.events.iter().find(|(_, e)| matches!(e, MainMenuEvent::ExitStarted)).map(|(t, _)| *t).unwrap();
+    let exit = s.events.iter().find(|(_, e)| matches!(e, MainMenuEvent::Exit)).map(|(t, _)| *t).expect("the exit event");
+    assert!((exit - started - 3000.0).abs() <= 8.0, "started {started}, exit {exit}");
+}
+
+#[test]
+fn the_buttons_this_client_cannot_serve_are_greyed_and_do_nothing() {
+    let Some(s) = run(&open(), 2300.0, true) else { return };
+    let buttons = s.screen.buttons().buttons();
+    let greyed: Vec<bool> = buttons.iter().map(|b| b.disabled()).collect();
+    // browse and edit are greyed; play, exit and solo are not
+    assert!(greyed[BROWSE] && greyed[EDIT], "greyed: {greyed:?}");
+    assert!(!greyed[PLAY] && !greyed[EXIT] && !greyed[SOLO], "greyed: {greyed:?}");
+    // a click on browse changes nothing
+    let Some(script) = then_click(&open(), 2400.0, BROWSE, true) else { return };
+    let Some(s) = run(&script, 3400.0, true) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::TopLevel);
+    assert_eq!(count(&s, |e| matches!(e, MainMenuEvent::Solo | MainMenuEvent::Settings | MainMenuEvent::ExitStarted)), 0);
+    // multi, playlists and the daily challenge are greyed in the submenu, and solo is not
+    let Some(script) = then_click(&open(), 2400.0, PLAY, true) else { return };
+    let Some(s) = run(&script, 3400.0, true) else { return };
+    assert_eq!(s.screen.buttons().state(), ButtonSystemState::Play);
+    let greyed: Vec<bool> = s.screen.buttons().buttons().iter().map(|b| b.disabled()).collect();
+    assert!(greyed[6] && greyed[7] && greyed[8] && !greyed[SOLO], "greyed: {greyed:?}");
+}

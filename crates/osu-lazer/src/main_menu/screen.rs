@@ -1,0 +1,384 @@
+//! `MainMenu`: the screen that holds the button system, the logo's place, the side flashes and the hold-to-exit overlay.
+//!
+//! lazer: osu.Game/Screens/Menu/MainMenu.cs MainMenu (load, OnEntering, LogoArriving, LogoSuspending, OnSuspending, OnResuming, OnExiting)
+//!
+//! Not ported (nodes absent, listed in the report): `SongTicker`, `KiaiMenuFountains`, `MenuTipDisplay`, `OnlineMenuBanner` (its
+//! visibility changes are still reported to the trace), `SupporterDisplay`, `MainMenuSeasonalLighting` (an `EmptyDrawable` here),
+//! `ConfirmExitDialog` (an event asks the app to show it), the intro sequence, the login overlay and the mobile disclaimer.
+//!
+//! The screen is headless: it changes the tree and tells the app what to do through [`MainMenuEvent`]s.
+
+use super::beat::BeatSource;
+use super::button::ButtonSystemState;
+use super::button_system::{ButtonSystem, MenuConfig, FADE_OUT_DURATION};
+use super::events::{Assets, MainMenuEvent, Outbox};
+use super::logo::OsuLogo;
+use super::misc::{add_scroll_adjusts_volume, HoldToExit, Parallax, SideFlashes};
+use crate::report::{Pending, Reporter};
+use osu_ui::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// `MainMenu.FADE_IN_DURATION`
+pub const FADE_IN_DURATION: f64 = 300.0;
+/// `GameIdleTracker(6000)`: the time without input after which the buttons return to the logo.
+pub const IDLE_TIMEOUT: f64 = 6000.0;
+
+/// How the app wants the screen built.
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenConfig {
+    pub menu: MenuConfig,
+    /// The game has a dialog overlay (`dialogOverlay != null`): an exit that was not a full hold or a click on the exit button asks for
+    /// confirmation first (`ConfirmExitDialog`).
+    pub has_dialog_overlay: bool,
+    /// `OsuSetting.UIHoldActivationDelay` (ms)
+    pub hold_activation_delay: f64,
+    /// Return to the logo after this long without input (`GameIdleTracker`); `None` for no idle tracker.
+    pub idle_timeout: Option<f64>,
+}
+
+impl Default for ScreenConfig {
+    fn default() -> ScreenConfig {
+        ScreenConfig { menu: MenuConfig::default(), has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(IDLE_TIMEOUT) }
+    }
+}
+
+struct Inner {
+    root: NodeId,
+    parallax: Parallax,
+    logo_target: NodeId,
+    buttons: ButtonSystem,
+    side: SideFlashes,
+    hold: HoldToExit,
+    logo: OsuLogo,
+    out: Outbox,
+    config: ScreenConfig,
+    banner_visible: Cell<bool>,
+    exit_confirmed_via_dialog: Cell<bool>,
+    exit_confirmed_via_hold_or_click: Cell<bool>,
+    confirm_pending: Cell<bool>,
+    /// the time the exit fade started
+    exiting: Cell<Option<f64>>,
+    exit_sent: Cell<bool>,
+    last_activity: Cell<f64>,
+    is_idle: Cell<bool>,
+    last_time: Cell<Option<f64>>,
+    /// the side flashes' delayed fade-in on resume
+    side_fade_in_at: Cell<Option<f64>>,
+    /// reports made outside a handler, until the host flushes them
+    pending: RefCell<Pending>,
+}
+
+/// The main menu screen in the tree. Cloning gives another handle to the same screen.
+#[derive(Clone)]
+pub struct MainMenuScreen(Rc<Inner>);
+
+impl MainMenuScreen {
+    /// `new MainMenu()` loaded into `parent` (the screen stack's place). `logo` is the game's logo, which lives in its own container above
+    /// the screens (`logo_container` of `OsuGame`); `out` is the outbox the logo was made with (the screen and the logo play their samples
+    /// through it).
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, logo: OsuLogo, assets: &mut Assets, out: &Outbox, config: ScreenConfig) -> MainMenuScreen {
+        let out = out.clone();
+        let root = tree.add(parent, Kind::Container);
+        tree.set_type_name(root, "MainMenu");
+        tree.set_relative_size_axes(root, Axes::BOTH);
+        tree.set_size(root, v2(1.0, 1.0));
+        tree.set_anchor(root, Anchor::CENTRE);
+        tree.set_origin(root, Anchor::CENTRE);
+
+        // `if (host.CanExit) AddInternal(holdToExitGameOverlay = ...)`
+        let hold = HoldToExit::new(tree, input, root, &out, config.hold_activation_delay);
+        // `SeasonalUIConfig.ENABLED ? new MainMenuSeasonalLighting() : Empty()`
+        let empty = tree.add(root, Kind::Container);
+        tree.set_type_name(empty, "EmptyDrawable");
+        add_scroll_adjusts_volume(tree, input, root, &out);
+        let parallax = Parallax::new(tree, root, 0.01);
+        let buttons = ButtonSystem::new(tree, input, parallax.content, assets, &out, config.menu);
+        let logo_target = tree.add(root, Kind::Container);
+        tree.set_relative_size_axes(logo_target, Axes::BOTH);
+        tree.set_size(logo_target, v2(1.0, 1.0));
+        let side = SideFlashes::new(tree, root);
+        // shortcut: no SongTicker, KiaiMenuFountains, bottom elements (tips, online banner) and SupporterDisplay nodes; upgrade when ported
+        // `holdToExitGameOverlay?.CreateProxy()`
+        tree.create_proxy(root, hold.node());
+
+        let inner = Rc::new(Inner {
+            root,
+            parallax,
+            logo_target,
+            buttons,
+            side,
+            hold,
+            logo,
+            out,
+            config,
+            banner_visible: Cell::new(false),
+            exit_confirmed_via_dialog: Cell::new(false),
+            exit_confirmed_via_hold_or_click: Cell::new(false),
+            confirm_pending: Cell::new(false),
+            exiting: Cell::new(None),
+            exit_sent: Cell::new(false),
+            last_activity: Cell::new(0.0),
+            is_idle: Cell::new(false),
+            last_time: Cell::new(None),
+            side_fade_in_at: Cell::new(None),
+            pending: RefCell::new(Pending::default()),
+        });
+        let screen = MainMenuScreen(inner);
+        screen.wire();
+        screen
+    }
+
+    pub fn node(&self) -> NodeId {
+        self.0.root
+    }
+
+    pub fn buttons(&self) -> &ButtonSystem {
+        &self.0.buttons
+    }
+
+    pub fn logo(&self) -> &OsuLogo {
+        &self.0.logo
+    }
+
+    pub fn side_flashes(&self) -> &SideFlashes {
+        &self.0.side
+    }
+
+    pub fn hold(&self) -> &HoldToExit {
+        &self.0.hold
+    }
+
+    pub fn parallax(&self) -> &Parallax {
+        &self.0.parallax
+    }
+
+    /// The events for the app since the last call.
+    pub fn take_events(&self) -> Vec<MainMenuEvent> {
+        self.0.out.take()
+    }
+
+    /// The trace entries the screen made outside any handler (samples, state changes), to pass to the input manager.
+    pub fn take_reports(&self) -> Pending {
+        std::mem::take(&mut *self.0.pending.borrow_mut())
+    }
+
+    fn wire(&self) {
+        let i = &self.0;
+        // `Buttons.StateChanged += state => ...`
+        let weak = Rc::downgrade(&self.0);
+        i.buttons.set_state_changed(Rc::new(move |_tree, rep, state| {
+            let Some(inner) = weak.upgrade() else { return };
+            let visible = !matches!(state, ButtonSystemState::Initial | ButtonSystemState::Exit);
+            // ApplyToBackground(b => b.FadeColour(Gray(baseDim [* 0.8]), 500, OutSine))
+            inner.out.push(MainMenuEvent::ButtonSystemState(state));
+            // `onlineMenuBanner.State.Value = ...`: reported when the visibility changes
+            if inner.banner_visible.get() != visible {
+                inner.banner_visible.set(visible);
+                let literal = r#"{"type":"OnlineMenuBanner","path":"0.8.1","ancestors":["FillFlowContainer","MainMenu","OsuScreenStack"]}"#;
+                rep.report("overlay", if visible { "visible" } else { "hidden" }, &[("literal", literal.to_string())]);
+            }
+        }));
+        // `OnSolo = loadSongSelect`: `this.Push(new SoloSongSelect())` suspends this screen
+        let weak = Rc::downgrade(&self.0);
+        i.buttons.set_on_solo(Rc::new(move |tree, rep| {
+            let Some(inner) = weak.upgrade() else { return };
+            let screen = MainMenuScreen(inner);
+            screen.0.out.push(MainMenuEvent::Solo);
+            screen.suspend(tree, rep);
+        }));
+    }
+
+    /// lazer: MainMenu.OnEntering and LogoArriving (not resuming)
+    pub fn enter(&self, tree: &mut Tree, time: f64) {
+        let i = &self.0;
+        // Buttons.FadeInFromZero(500)
+        tree.apply_op(i.buttons.node(), Op::FadeInFromZero { duration: 500.0, easing: Easing::None });
+        // `applyArrivingDefaults`: `logo.AppendAnimatingAction(() => LogoArriving(...), true)`, which is scheduled on the logo
+        let buttons = i.buttons.clone();
+        let logo = i.logo.clone();
+        let logo_target = i.logo_target;
+        i.logo.schedule(time, move |tree, rep| {
+            // LogoArriving
+            buttons.set_osu_logo(tree, Some(logo.clone()), rep);
+            let ln = logo.node();
+            tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: 100.0, easing: Easing::OutQuint });
+            tree.apply_op(ln, Op::FadeIn { duration: 100.0, easing: Easing::OutQuint });
+            // logoProxy = logo.ProxyToContainer(logoTarget)
+            tree.create_proxy(logo_target, ln);
+            // the click of the logo is wrapped by `onLogoClick`: the mobile disclaimer and the login overlay (not in this client)
+        });
+    }
+
+    /// The oracle's frames before time 0 (the clock frozen): the logo runs what was scheduled on it (`LogoArriving`).
+    pub fn preroll(&self, tree: &mut Tree, src: &BeatSource, rep: &mut dyn Reporter, time: f64) {
+        self.0.logo.update(tree, src, rep, time, 1.0);
+    }
+
+    /// lazer: MainMenu.OnSuspending and LogoSuspending: another screen is pushed on top of this one.
+    pub fn suspend(&self, tree: &mut Tree, rep: &mut dyn Reporter) {
+        let i = &self.0;
+        // LogoSuspending
+        let ln = i.logo.node();
+        let s = tree.apply_op(ln, Op::FadeOut { duration: 300.0, easing: Easing::InSine });
+        tree.seq_append_op(s, Op::ScaleTo { scale: v2(0.2, 0.2), duration: 300.0, easing: Easing::InSine });
+        let buttons = i.buttons.clone();
+        let done = move |tree: &mut Tree, _: NodeId| {
+            let mut p = Pending::default();
+            buttons.set_osu_logo(tree, None, &mut p);
+        };
+        let done = Rc::new(RefCell::new(Some(done)));
+        let d1 = done.clone();
+        tree.seq_on_complete(s, move |t, n| {
+            if let Some(f) = d1.borrow_mut().take() {
+                f(t, n)
+            }
+        });
+        let d2 = done;
+        tree.seq_on_abort(s, move |t, n| {
+            if let Some(f) = d2.borrow_mut().take() {
+                f(t, n)
+            }
+        });
+        // OnSuspending
+        i.buttons.set_state(tree, rep, ButtonSystemState::EnteringMode);
+        tree.apply_op(i.root, Op::FadeOut { duration: FADE_OUT_DURATION, easing: Easing::InSine });
+        tree.apply_op(i.parallax.root, Op::MoveTo { position: v2(-800.0, 0.0), duration: FADE_OUT_DURATION, easing: Easing::InSine });
+        tree.apply_op(i.side.node(), Op::FadeOut { duration: 64.0, easing: Easing::OutQuint });
+        // bottomElementsFlow, supporterDisplay: not ported
+        // samplePlaybackDisabled.Value = true: the app stops the kiai fountain samples (there are none here)
+    }
+
+    /// lazer: MainMenu.LogoArriving (resuming) and OnResuming: the pushed screen exited.
+    pub fn resume(&self, tree: &mut Tree, rep: &mut dyn Reporter, time: f64) {
+        let i = &self.0;
+        let ln = i.logo.node();
+        i.buttons.set_osu_logo(tree, Some(i.logo.clone()), rep);
+        tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: 100.0, easing: Easing::OutQuint });
+        tree.apply_op(ln, Op::FadeIn { duration: 100.0, easing: Easing::OutQuint });
+        i.buttons.set_state(tree, rep, ButtonSystemState::TopLevel);
+        tree.apply_op(i.root, Op::FadeIn { duration: FADE_IN_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(i.parallax.root, Op::MoveTo { position: Vec2::ZERO, duration: FADE_IN_DURATION, easing: Easing::OutQuint });
+        // sideFlashes.Delay(FADE_IN_DURATION).FadeIn(64, InQuint)
+        i.side_fade_in_at.set(Some(time + FADE_IN_DURATION));
+        // OnResuming: Ensures any playing `ButtonSystem` samples are stopped when returning to MainMenu
+        i.buttons.stop_sample_playback();
+        i.out.play(rep, "Menu/reappear-swoosh", 1.0);
+        // ApplyToBackground(Next), EnsurePlayingSomething, ShowNextTip, the bottom elements: app side or not ported
+    }
+
+    /// `host.SuspendToBackground` is not used: Back is handled by the hold overlay. Mouse or key activity (any input): resets the idle timer.
+    pub fn note_activity(&self, time: f64) {
+        let i = &self.0;
+        i.last_activity.set(time);
+        i.is_idle.set(false);
+    }
+
+    /// `MainMenu.OnExiting`: the exit request of the exit button or of a full hold.
+    fn request_exit(&self, tree: &mut Tree, rep: &mut dyn Reporter, via_hold_or_click: bool, time: f64) {
+        let i = &self.0;
+        i.exit_confirmed_via_hold_or_click.set(via_hold_or_click);
+        // `notifications.HasOngoingOperations` is false: this client has no notifications
+        let requires = i.config.has_dialog_overlay && !i.exit_confirmed_via_dialog.get() && !via_hold_or_click;
+        if requires {
+            if !i.confirm_pending.get() {
+                i.confirm_pending.set(true);
+                i.out.push(MainMenuEvent::ExitConfirmRequested);
+            }
+            // else: `exitDialog.Flash()` (the dialog is the app's)
+            return;
+        }
+        self.begin_exit(tree, rep, time);
+    }
+
+    fn begin_exit(&self, tree: &mut Tree, rep: &mut dyn Reporter, time: f64) {
+        let i = &self.0;
+        if i.exiting.get().is_some() {
+            return;
+        }
+        i.buttons.set_state(tree, rep, ButtonSystemState::Exit);
+        // OverlayActivationMode.Value = Disabled; songTicker.Hide() (not ported)
+        tree.apply_op(i.root, Op::FadeOut { duration: 3000.0, easing: Easing::None });
+        // the screen left the stack: `ScreenStack.ShouldBeConsideredForInput` no longer offers input to anything under it
+        let cur = tree.node(i.root).input;
+        tree.set_input(i.root, InputProps { propagate_input: false, ..cur });
+        i.exiting.set(Some(time));
+        i.out.push(MainMenuEvent::ExitStarted);
+    }
+
+    /// The app showed `ConfirmExitDialog` and the player accepted it (`exitConfirmedViaDialog = true; this.Exit()`).
+    pub fn exit_confirmed(&self, tree: &mut Tree, rep: &mut dyn Reporter, time: f64) {
+        let i = &self.0;
+        i.confirm_pending.set(false);
+        i.exit_confirmed_via_dialog.set(true);
+        self.request_exit(tree, rep, i.exit_confirmed_via_hold_or_click.get(), time);
+    }
+
+    /// The player cancelled `ConfirmExitDialog` (`holdToExitGameOverlay.Abort()`).
+    pub fn exit_cancelled(&self, time: f64) {
+        let i = &self.0;
+        i.confirm_pending.set(false);
+        i.hold.abort(time);
+    }
+
+    /// One frame, before `Tree::update`. `mouse` is the pointer's screen position (the parallax), `dt` the frame time.
+    pub fn update(&self, tree: &mut Tree, src: &BeatSource, rep: &mut dyn Reporter, mouse: Option<Vec2>, time: f64, dt: f64) {
+        let i = &self.0;
+        let first = i.last_time.get().is_none();
+        i.last_time.set(Some(time));
+        if first {
+            i.last_activity.set(time);
+        }
+        let rate = 1.0;
+        i.parallax.update(tree, mouse, dt);
+        i.hold.update(tree, time);
+        if i.hold.take_fired() {
+            // `exitConfirmedViaHoldOrClick = holdDelay.Value > 0; this.Exit()`
+            self.request_exit(tree, rep, i.config.hold_activation_delay > 0.0, time);
+        }
+        i.buttons.update(tree, src, time, rate);
+        for mouse_click in i.buttons.take_exit_requests() {
+            // `OnExit = e => { exitConfirmedViaHoldOrClick = e is MouseEvent; this.Exit(); }`
+            self.request_exit(tree, rep, mouse_click, time);
+        }
+        i.logo.update(tree, src, rep, time, rate);
+        i.side.update(tree, src, time, rate);
+        if let Some(at) = i.side_fade_in_at.get()
+            && time >= at
+        {
+            i.side_fade_in_at.set(None);
+            tree.apply_op(i.side.node(), Op::FadeIn { duration: 64.0, easing: Easing::InQuint });
+        }
+        if let Some(timeout) = i.config.idle_timeout
+            && !i.is_idle.get()
+            && time - i.last_activity.get() >= timeout
+        {
+            // `isIdle.ValueChanged`: true
+            i.is_idle.set(true);
+            i.buttons.on_idle(tree, rep);
+        }
+        if let Some(start) = i.exiting.get()
+            && !i.exit_sent.get()
+            && time >= start + 3000.0
+        {
+            i.exit_sent.set(true);
+            i.out.push(MainMenuEvent::Exit);
+        }
+    }
+
+    /// After `Tree::update`: the logo follows its facade (`LogoTrackingContainer.UpdateAfterChildren`). True if the logo moved, so the
+    /// caller runs the tree update once more (lazer updates the logo's container after the screen stack, in the same frame).
+    pub fn update_after_children(&self, tree: &mut Tree, time: f64) -> bool {
+        self.0.buttons.update_after_children(tree, time)
+    }
+
+    /// Call first in every frame, before the frame's input is handled (delayed tasks the input schedules count from this time).
+    pub fn begin_frame(&self, time: f64) {
+        self.0.buttons.begin_frame(time);
+    }
+
+    /// After the last `Tree::update` of the frame: the live properties lazer reads from the final layout (the button flow's origin, the logo's input flag).
+    pub fn finish_frame(&self, tree: &mut Tree) {
+        self.0.buttons.finish_frame(tree);
+    }
+}
