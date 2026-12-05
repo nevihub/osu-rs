@@ -34,13 +34,14 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 
 - Local scores, spinner SPM and bonus, hit lighting setting, legacy HUD in lazer units, laptop pack (`tools/make-pack.py`, x86-64-v3 build, `Documents/osu-rs-laptop.zip`).
 - Head-to-head 2026-12-04, Auto, Megalovania [Gaster Blaster], 1080p, quiet-ish PC, no PresentMon: first content ours ~0.3 s vs lazer ~2.5 s; gameplay working set 314 MB vs 875 MB; CPU 45% vs 104% of a core (lazer uncapped ~876 fps; our cap not matched). Harness: scratch `h2h.ps1` (lazer copy at V:/lazer-bench, sign-in removed).
+- Offset keys as stable (Plus/Minus 5 ms, Alt 1 ms); library-index has lazer's PreviewTime; Argon HUD in lazer UI units.
 - Stable side by side (repeat_sliders map, Aristia(Edit)+trail, `--skin <folder>`): cursor and trail now playfield-scaled like lazer (match stable); lighten during breaks added.
 
 ## Running / next, in order
-2. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
-3. Our private memory in play is 803 MB vs 314 MB working set: find what reserves it.
-4. Frame times / input delay vs lazer and Vulkan vs DX12 need PresentMon (admin or Performance Log Users).
-5. Small: results curve scale (stable results screen captured is an Auto play), Argon HUD unscaled.
+1. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
+2. Private memory: ~490 MB is NVIDIA driver heap from wgpu's default `MemoryHints::Performance`. `MemoryUsage` (patch `.tools/memory-hint.patch`, osu-render) cut private bytes 724->493 MB with the same average frame time, but worst frames were 8.6/43 ms vs 4.9/4.3 ms in 2 rounds: A/B more rounds (or PresentMon) before adopting.
+3. Frame times / input delay vs lazer, Vulkan vs DX12: PresentMon 2.6.1 is in `.tools/presentmon`. The user is in Performance Log Users, but the desktop session (signed in 2026-11-28) predates it: needs a real sign-out, or an elevated task.
+4. Results curve scale: open one of the user's replays from `C:\Games\osu!\Data` in stable (copy to scratch, `osu!.exe <file.osr>`) and F12 the results screen. Needs a connected session (sound device).
 
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.
