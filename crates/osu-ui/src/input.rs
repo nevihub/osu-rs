@@ -1490,7 +1490,7 @@ impl Tree {
     pub fn positional_input_queue(&self, screen: Vec2, queue: &mut Vec<NodeId>) {
         queue.clear();
         for c in &self.node(self.root()).alive {
-            if self.node(*c).loaded {
+            if self.node(*c).loaded() {
                 self.build_positional_queue(*c, screen, queue);
             }
         }
@@ -1511,7 +1511,7 @@ impl Tree {
                 return false;
             }
             for c in &n.alive {
-                if self.node(*c).loaded {
+                if self.node(*c).loaded() {
                     self.build_positional_queue(*c, screen, queue);
                 }
             }
@@ -1529,7 +1529,7 @@ impl Tree {
     /// The children of `id`, as `InputManager.buildNonPositionalInputQueue` visits them (back to front, not reversed).
     pub(crate) fn build_non_positional_children(&self, id: NodeId, queue: &mut Vec<NodeId>) {
         for c in &self.node(id).alive {
-            if self.node(*c).loaded {
+            if self.node(*c).loaded() {
                 self.build_non_positional(*c, queue);
             }
         }

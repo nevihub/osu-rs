@@ -14,8 +14,15 @@ pub type StateFn<'a> = &'a dyn Fn(NodeId) -> (&'static str, bool);
 
 /// Appends one JSON line per drawable under `root` to `lines`.
 pub fn dump(tree: &Tree, root: NodeId, lines: &mut Vec<String>) {
-    let state = |id: NodeId| ("Loaded", tree.node(id).is_alive);
-    walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, &state, lines);
+    let state = |id: NodeId| (tree.node(id).load_state.name(), tree.node(id).is_alive);
+    walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, &state, false, lines);
+}
+
+/// Like `dump`, but a node whose cached `DrawInfo` / `DrawColourInfo` is valid says the cached value, which is what the framework
+/// answers when read (`Tree::read_all` first). Use it to compare with oracle output; `dump` always computes fresh.
+pub fn dump_cached(tree: &Tree, root: NodeId, lines: &mut Vec<String>) {
+    let state = |id: NodeId| (tree.node(id).load_state.name(), tree.node(id).is_alive);
+    walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, &state, true, lines);
 }
 
 /// The load state of the framework's loading as far as `LoadComplete` goes: a node that was never alive, or sits under one that was
@@ -41,19 +48,20 @@ pub fn dump_node(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<Stri
         Some(p) => (tree.draw_info(p), tree.draw_colour_info(p)),
         None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
     };
-    walk(tree, root, "0".to_string(), 0, &di, &ci, state, lines);
+    walk(tree, root, "0".to_string(), 0, &di, &ci, state, false, lines);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, state: StateFn, lines: &mut Vec<String>) {
+fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, state: StateFn, cached: bool, lines: &mut Vec<String>) {
     let n = tree.node(id);
-    let di = tree.child_draw_info(id, parent_di);
-    let ci = tree.child_draw_colour_info(id, parent_ci, parent_di, &di);
+    // what the tree has cached is what the framework would answer (see `Tree::read_all`); a node whose cache is stale computes it
+    let di = if cached && n.inv & crate::cache::INV_DI == 0 { n.di } else { tree.child_draw_info(id, parent_di) };
+    let ci = if cached && n.inv & crate::cache::INV_CI == 0 { n.ci } else { tree.child_draw_colour_info(id, parent_ci, parent_di, &di) };
     let mut s = String::with_capacity(512);
     node_json(tree, id, &path, depth, &di, &ci, state(id), &mut s);
     lines.push(s);
     for (i, c) in n.children.iter().enumerate() {
-        walk(tree, *c, format!("{path}.{i}"), depth + 1, &di, &ci, state, lines);
+        walk(tree, *c, format!("{path}.{i}"), depth + 1, &di, &ci, state, cached, lines);
     }
 }
 

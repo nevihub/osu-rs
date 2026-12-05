@@ -56,6 +56,29 @@ impl Kind {
     }
 }
 
+/// framework: osu.Framework/Graphics/LoadState.cs. `Drawable.LoadState`: `NotLoaded` until `Load` (a drawable attached to a loaded
+/// parent is loaded at once; a detached one on `Tree::load_now`), `Ready` once loaded (it can be added to a parent and its
+/// invalidations count), `Loaded` once `UpdateSubTree` first reached it (`LoadComplete` ran). `Loading` (inside `Load`) is not
+/// observable here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
+pub enum LoadState {
+    #[default]
+    NotLoaded,
+    Ready,
+    Loaded,
+}
+
+impl LoadState {
+    /// The name the oracle's dump writes as `load_state`.
+    pub fn name(self) -> &'static str {
+        match self {
+            LoadState::NotLoaded => "NotLoaded",
+            LoadState::Ready => "Ready",
+            LoadState::Loaded => "Loaded",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FillDirection {
     #[default]
@@ -220,6 +243,27 @@ impl InputProps {
     };
 }
 
+/// An owner-supplied `ReceivePositionalInputAt` (`Tree::register_hit_fn`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct HitFnId(pub u32);
+
+/// What a node's `ReceivePositionalInputAt` does (the C# method is overridden per class; here the node says which).
+/// `InputProps::receive_positional_everywhere` is checked first.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum HitTest {
+    /// `Drawable.ReceivePositionalInputAt`: `Contains(screenSpacePos)` (a masking container's rounded corners count).
+    #[default]
+    Contains,
+    /// `return other.ReceivePositionalInputAt(pos)`: the answer of another node (lazer's `Panel` with no item: `TopLevelContent`).
+    Delegate(NodeId),
+    /// `target.DrawRectangle.Inflate(margin).Contains(target.ToLocalSpace(pos))`: a rectangle grown by a margin, of `target` (the
+    /// node itself when `None`). lazer's `Panel.ReceivePositionalInputAt` (`TopLevelContent`, the carousel's input lenience above and
+    /// below) and `BeatmapLeaderboardScore.ReceivePositionalInputAt`.
+    Inflated { target: Option<NodeId>, margin: MarginPadding },
+    /// A function the owner registered (`Tree::register_hit_fn`), given the tree, the node and the screen position.
+    Custom(HitFnId),
+}
+
 /// The semantic identity of a `DrawableHitObject` (what the oracle writes as `hit_object`), for matching nodes across implementations.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitObjectInfo {
@@ -255,8 +299,16 @@ pub struct Node {
     pub remove_when_not_alive: bool,
     /// Has been alive at some time (the framework runs `LoadComplete` on the first `UpdateSubTree`, which only an alive child gets).
     pub ever_alive: bool,
-    /// Set by the first `Tree::update` after the node was added (`Drawable.LoadState == Loaded`).
-    pub loaded: bool,
+    /// `Drawable.LoadState`. A node added under a loaded parent is `Ready` from the next `Tree::update` (or `Tree::load_now`) and
+    /// `Loaded` once an update frame reaches it (alive, parent loaded and present). A subtree built with `Tree::new_detached` is
+    /// `NotLoaded` until `Tree::load_now` or until it is attached to a loaded parent.
+    pub load_state: LoadState,
+    /// `PoolableDrawable`: the pool this node belongs to (`Tree::create_pool`), 0 for none. See `pool.rs`.
+    pub pool: u32,
+    /// `PoolableDrawable.IsInUse`
+    pub in_use: bool,
+    /// `PoolableDrawable.waitingForPrepare`: present until the next update has run `PrepareForUse`.
+    pub waiting_prepare: bool,
     pub depth: f32,
     /// This node is a `ProxyDrawable` of the given drawable (`Drawable.CreateProxy`, see `proxy.rs`): it draws that drawable's
     /// subtree where it stands, and is never present itself (`ProxyDrawable.IsPresent` is false).
@@ -320,6 +372,8 @@ pub struct Node {
     /// `SpriteText` state (always present on `Kind::Text`).
     pub text: Option<Box<TextState>>,
     pub input: InputProps,
+    /// `ReceivePositionalInputAt`, see `HitTest`.
+    pub hit_test: HitTest,
     /// A `KeyBindingContainer`'s bindings (`input.rs`).
     pub key_bindings: Option<Box<KeyBindingSet>>,
     /// A `GridContainer`'s dimensions and cells (`grid.rs`).
@@ -385,7 +439,10 @@ impl Node {
             is_alive: false,
             remove_when_not_alive: true,
             ever_alive: false,
-            loaded: false,
+            load_state: LoadState::NotLoaded,
+            pool: 0,
+            in_use: false,
+            waiting_prepare: false,
             depth: 0.0,
             position: Vec2::ZERO,
             size: if kind == Kind::Box { Vec2::ONE } else { Vec2::ZERO },
@@ -430,6 +487,7 @@ impl Node {
             sprite: None,
             text: if kind == Kind::Text { Some(Box::default()) } else { None },
             input: InputProps::DEFAULT,
+            hit_test: HitTest::Contains,
             key_bindings: None,
             grid: None,
             grid_cell: false,
@@ -464,11 +522,17 @@ impl Node {
         self.relative_position_axes | self.relative_size_axes | self.bypass_auto_size_additional
     }
 
-    /// `Drawable.IsPresent`
+    /// `Drawable.LoadState == Loaded`
+    pub fn loaded(&self) -> bool {
+        self.load_state == LoadState::Loaded
+    }
+
+    /// `Drawable.IsPresent` (`PoolableDrawable.IsPresent`: also while it waits for `PrepareForUse`).
     /// A `SpriteText` is only present while it has text (`SpriteText.IsPresent`).
     pub fn is_present(&self) -> bool {
         self.proxy_of.is_none()
             && (self.always_present
+            || self.waiting_prepare
             || (self.alpha > 0.0001 && self.scale.x != 0.0 && self.scale.y != 0.0 && self.text.as_ref().is_none_or(|t| !t.text.is_empty())))
     }
 }

@@ -216,6 +216,7 @@ impl Tree {
         }
         self.hot[id.0 as usize].present = now;
         if now {
+            self.load_dirty = true;
             // while not present the subtree was skipped by `refresh`
             self.force_inv(id);
         }
@@ -235,10 +236,14 @@ impl Tree {
         n.trackers.iter().any(|t| !t.transforms.is_empty()) || (!n.remove_completed_transforms && !n.trackers.is_empty())
     }
 
+    pub(crate) fn wants_busy(n: &Node) -> bool {
+        Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty || n.waiting_prepare
+    }
+
     /// Recomputes whether `id` itself has per-frame work and, if that changed, adjusts the counts up the chain.
     pub(crate) fn sync_busy(&mut self, id: NodeId) {
         let n = &self.nodes[id.0 as usize];
-        let want = Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty;
+        let want = Self::wants_busy(n);
         if want != n.own_busy {
             self.nodes[id.0 as usize].own_busy = want;
             self.busy_adjust(id, if want { 1 } else { -1 });
@@ -371,6 +376,68 @@ impl Tree {
         self.hot[id.0 as usize].approx = approx;
     }
 
+    /// What a dump does in the framework: it reads every drawable's `Size`, `DrawInfo` and `DrawColourInfo`, and a read validates what it
+    /// computed. A node the update does not reach (not alive, or under a node that is not present) is therefore as it was when it was
+    /// first read, until something invalidates it: invalidations reach alive children only, and flow layouts and auto sizes are
+    /// only computed by an update (an auto size also when its `Size` is read, which is what this does for the ones still pending).
+    /// Call it after `update` before `dump` to reproduce what the oracle's dump shows for such nodes; a node that is alive and present
+    /// is not changed by it. (osu-framework: `CompositeDrawable.Size/Width/Height` getters, `Drawable.DrawInfo` / `DrawColourInfo`
+    /// layout members. PROVEN by the `load-state-*` fixtures.)
+    pub fn read_all(&mut self) {
+        self.refresh();
+        self.settle_sizes(NodeId(0), true);
+        // an auto size that changed here changes what is drawn
+        self.refresh();
+        self.read_geometry(NodeId(0), DrawInfo::IDENTITY, DrawColourInfo::ROOT);
+    }
+
+    /// `CompositeDrawable.updateChildrenSizeDependencies` (what reading `Size` does) for every auto-sized node the update did not reach
+    /// (it, or an ancestor, is not alive or not present) and whose auto size is stale, children first. The nodes the update did reach
+    /// keep what it computed (in the framework they are valid, here a text laid out at the end of the frame can leave them marked).
+    fn settle_sizes(&mut self, id: NodeId, parent_maintained: bool) {
+        let n = &self.nodes[id.0 as usize];
+        let maintained = parent_maintained && n.is_alive && self.hot[id.0 as usize].present;
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            i += 1;
+            self.settle_sizes(c, maintained);
+        }
+        if !maintained && self.nodes[id.0 as usize].autosize_dirty && self.nodes[id.0 as usize].kind.is_composite() {
+            self.update_auto_size(id);
+            self.nodes[id.0 as usize].autosize_dirty = false;
+            self.sync_busy(id);
+        }
+    }
+
+    fn read_geometry(&mut self, id: NodeId, pdi: DrawInfo, pci: DrawColourInfo) {
+        let inv = self.nodes[id.0 as usize].inv;
+        let di_stale = inv & INV_DI != 0;
+        let di = if di_stale {
+            let di = self.child_draw_info(id, &pdi);
+            self.nodes[id.0 as usize].di = di;
+            di
+        } else {
+            self.nodes[id.0 as usize].di
+        };
+        let ci_stale = inv & INV_CI != 0 || (di_stale && !pci.colour.has_single_colour);
+        let ci = if ci_stale {
+            let ci = self.child_draw_colour_info(id, &pci, &pdi, &di);
+            self.nodes[id.0 as usize].ci = ci;
+            ci
+        } else {
+            self.nodes[id.0 as usize].ci
+        };
+        // the leaf record and the glyph quads (INV_GEO) are not part of what a dump reads, and are left to `refresh`
+        self.nodes[id.0 as usize].inv &= !(INV_DI | INV_CI);
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            i += 1;
+            self.read_geometry(c, di, ci);
+        }
+    }
+
     /// Test hook: every drawn node's cached `DrawInfo`, `DrawColourInfo` and leaf record equals what is computed from the
     /// properties from scratch (bit for bit). Call after `update`.
     pub fn check_caches(&self) -> Result<(), String> {
@@ -388,7 +455,7 @@ impl Tree {
     /// `Hot::busy` is the node's own work plus its children's, and the own work is what `sync_busy` would decide.
     fn check_busy(&self, id: NodeId) -> Result<u32, String> {
         let n = &self.nodes[id.0 as usize];
-        let want = Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty;
+        let want = Self::wants_busy(n);
         if want != n.own_busy {
             return Err(format!("node {id:?} {:?}: own work is {want}, but own_busy is {}", n.name, n.own_busy));
         }

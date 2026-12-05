@@ -9,6 +9,7 @@ using osu.Framework.Graphics;
 using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Effects;
+using osu.Framework.Graphics.Pooling;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Graphics.Textures;
@@ -271,6 +272,53 @@ namespace LazerOracle
             protected override bool Prioritised => prioritised;
         }
 
+        // ---- lifecycle fixtures: ReceivePositionalInputAt overrides and pools ----
+
+        /// <summary>A container whose ReceivePositionalInputAt is overridden the way lazer's Panel and BeatmapLeaderboardScore do (spec <c>hit</c>).</summary>
+        private sealed partial class HitContainer : Container
+        {
+            /// <summary>"inflate": the DrawRectangle of the target (this when null) grown by Margin; "delegate": the target's own answer.</summary>
+            public string Mode = "inflate";
+
+            public string? TargetName;
+            public Drawable? Target;
+            public MarginPadding Margin;
+
+            public override bool ReceivePositionalInputAt(Vector2 screenSpacePos)
+            {
+                if (Mode == "delegate")
+                    return Target!.ReceivePositionalInputAt(screenSpacePos);
+
+                var t = Target ?? this;
+                return t.DrawRectangle.Inflate(Margin).Contains(t.ToLocalSpace(screenSpacePos));
+            }
+        }
+
+        private sealed partial class FixturePoolable : PoolableDrawable
+        {
+            public Action<Drawable>? Prepare;
+            public Action<Drawable>? Free;
+
+            public void SetChild(Drawable d) => InternalChild = d;
+
+            protected override void PrepareForUse() => Prepare?.Invoke(this);
+
+            protected override void FreeAfterUse() => Free?.Invoke(this);
+        }
+
+        private sealed partial class FixturePool : DrawablePool<FixturePoolable>
+        {
+            private readonly Func<FixturePoolable> create;
+
+            public FixturePool(int initialSize, int? maximumSize, Func<FixturePoolable> create)
+                : base(initialSize, maximumSize)
+            {
+                this.create = create;
+            }
+
+            protected override FixturePoolable CreateNewDrawable() => create();
+        }
+
         /// <summary>The root of an input fixture: an InputManager fed by the script instead of a device.</summary>
         private sealed partial class ScriptInputManager : CustomInputManager
         {
@@ -307,6 +355,10 @@ namespace LazerOracle
             private readonly List<(Drawable, JsonElement)> built = new List<(Drawable, JsonElement)>();
             private ScriptInputManager? inputManager;
             private JsonElement[] inputs = Array.Empty<JsonElement>();
+            private readonly Dictionary<string, Drawable> byName = new Dictionary<string, Drawable>();
+            private readonly Dictionary<string, FixturePool> pools = new Dictionary<string, FixturePool>();
+            private JsonElement[] ops = Array.Empty<JsonElement>();
+            private JsonElement[] late = Array.Empty<JsonElement>();
 
             public FixtureGame(JsonElement[] fixtures)
             {
@@ -370,7 +422,24 @@ namespace LazerOracle
                         framed = new FramedClock(manual);
                         bool input = fx.TryGetProperty("input", out var inp) && inp.GetBoolean();
                         inputs = input && fx.TryGetProperty("inputs", out var ins) ? ins.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
+                        byName.Clear();
+                        pools.Clear();
+                        ops = fx.TryGetProperty("ops", out var opsEl) ? opsEl.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
+                        late = fx.TryGetProperty("late", out var lateEl) ? lateEl.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
                         root = (Container)build(fx.GetProperty("tree"), rewind, true, input);
+
+                        foreach (var (d, spec) in built)
+                        {
+                            if (spec.TryGetProperty("name", out var bn) && !byName.ContainsKey(bn.GetString()!))
+                                byName[bn.GetString()!] = d;
+                        }
+
+                        foreach (var (d, _) in built)
+                        {
+                            if (d is HitContainer hc && hc.TargetName != null)
+                                hc.Target = byName[hc.TargetName];
+                        }
+
                         inputManager = root as ScriptInputManager;
                         root.Clock = framed;
                         Add(root);
@@ -383,21 +452,128 @@ namespace LazerOracle
                         if (root!.LoadState < LoadState.Loaded)
                             break;
 
-                        foreach (var (d, spec) in built)
+                        foreach (var (d, spec) in built.ToArray())
                             if (spec.TryGetProperty("transforms", out var tf))
                                 applyTransforms(d, tf);
+
+                        // children added after the tree has loaded (the container is Ready or Loaded: the child is loaded at once, alive at the container's next life check)
+                        foreach (JsonElement l in late)
+                        {
+                            var parent = (Container<Drawable>)byName[l.GetProperty("parent").GetString()!];
+
+                            foreach (JsonElement k in l.GetProperty("children").EnumerateArray())
+                            {
+                                var added = build(k, false, false);
+                                if (k.TryGetProperty("name", out var ln))
+                                    byName[ln.GetString()!] = added;
+                                parent.Add(added);
+                            }
+                        }
 
                         phase = 2;
                         manual!.CurrentTime = samples[0];
                         events.Clear();
                         enqueueInputs(0);
+                        runOps(0);
                         break;
 
                     case 2:
                         manual!.CurrentTime = samples[sampleIndex];
                         enqueueInputs(sampleIndex);
+                        if (sampleIndex > 0)
+                            runOps(sampleIndex);
                         break;
                 }
+            }
+
+            /// <summary>The scripted structure changes of a sample (spec <c>ops</c>), done before the frame of that sample.</summary>
+            private void runOps(int sample)
+            {
+                if (sample >= ops.Length)
+                    return;
+
+                foreach (JsonElement op in ops[sample].EnumerateArray())
+                {
+                    switch (op.GetProperty("op").GetString())
+                    {
+                        case "detach":
+                        {
+                            var d = byName[op.GetProperty("node").GetString()!];
+                            ((Container<Drawable>)d.Parent!).Remove(d, false);
+                            break;
+                        }
+
+                        case "attach":
+                            ((Container<Drawable>)byName[op.GetProperty("parent").GetString()!]).Add(byName[op.GetProperty("node").GetString()!]);
+                            break;
+
+                        case "pool_get":
+                        {
+                            var p = pools[op.GetProperty("pool").GetString()!].Get(x =>
+                            {
+                                if (op.TryGetProperty("setup", out var su))
+                                    applyProps(x, su);
+                            });
+
+                            byName[op.GetProperty("as").GetString()!] = p;
+
+                            if (op.TryGetProperty("parent", out var pp))
+                                ((Container<Drawable>)byName[pp.GetString()!]).Add(p);
+                            break;
+                        }
+
+                        case "return":
+                            ((PoolableDrawable)byName[op.GetProperty("node").GetString()!]).Return();
+                            break;
+
+                        case "set":
+                            applyProps(byName[op.GetProperty("node").GetString()!], op);
+                            break;
+
+                        default: throw new ArgumentException("unknown op " + op);
+                    }
+                }
+            }
+
+            /// <summary>A few properties set from a spec (<c>setup</c> of a pool Get, <c>prepare</c> / <c>free</c> of a pool, the <c>set</c> op).</summary>
+            private static void applyProps(Drawable d, JsonElement s)
+            {
+                if (s.TryGetProperty("name", out var nm)) d.Name = nm.GetString()!;
+                if (s.TryGetProperty("alpha", out var al)) d.Alpha = f(al);
+                if (s.TryGetProperty("x", out var x)) d.X = f(x);
+                if (s.TryGetProperty("y", out var y)) d.Y = f(y);
+                if (s.TryGetProperty("position", out var pos)) d.Position = vec(pos);
+                if (s.TryGetProperty("rotation", out var ro)) d.Rotation = f(ro);
+                if (s.TryGetProperty("scale", out var sc)) d.Scale = vec(sc);
+                if (s.TryGetProperty("size", out var sz)) d.Size = vec(sz);
+                if (s.TryGetProperty("lifetime_start", out var ls)) d.LifetimeStart = ls.GetDouble();
+                if (s.TryGetProperty("lifetime_end", out var le)) d.LifetimeEnd = le.GetDouble();
+            }
+
+            /// <summary>Spec <c>DrawablePool</c>: <c>initial</c>, <c>max</c>, <c>name</c>, <c>instance_name</c> (each instance is named that plus its number), <c>template</c> (the one child of every
+            /// instance), <c>prepare</c> and <c>free</c> (properties set in PrepareForUse / FreeAfterUse).</summary>
+            private Drawable buildPool(JsonElement s, bool rewind)
+            {
+                string baseName = s.TryGetProperty("instance_name", out var inn) ? inn.GetString()! : "pooled";
+                int counter = 0;
+                JsonElement template = s.GetProperty("template");
+                JsonElement? prepare = s.TryGetProperty("prepare", out var pr) ? pr : null;
+                JsonElement? free = s.TryGetProperty("free", out var fr) ? fr : null;
+
+                var pool = new FixturePool(s.GetProperty("initial").GetInt32(), s.TryGetProperty("max", out var mx) ? mx.GetInt32() : null, () =>
+                {
+                    var p = new FixturePoolable { Name = baseName + counter++ };
+                    int before = built.Count;
+                    p.SetChild(build(template, rewind, false));
+                    built.RemoveRange(before, built.Count - before);
+                    if (prepare != null) p.Prepare = d => applyProps(d, prepare.Value);
+                    if (free != null) p.Free = d => applyProps(d, free.Value);
+                    return p;
+                });
+
+                if (s.TryGetProperty("name", out var nm)) pool.Name = nm.GetString()!;
+                pools[pool.Name] = pool;
+                return pool;
             }
 
             private void enqueueInputs(int sample)
@@ -537,6 +713,16 @@ namespace LazerOracle
                 throw new ArgumentException("colour must be [r,g,b,a] or {horizontal|vertical:[c1,c2]}");
             }
 
+            private static EdgeEffectParameters edgeEffect(JsonElement ee) => new EdgeEffectParameters
+            {
+                Type = Enum.Parse<EdgeEffectType>(ee.GetProperty("type").GetString()!),
+                Radius = f(ee.GetProperty("radius")),
+                Roundness = ee.TryGetProperty("roundness", out var ero) ? f(ero) : 0,
+                Offset = ee.TryGetProperty("offset", out var eof) ? vec(eof) : Vector2.Zero,
+                Colour = ee.TryGetProperty("colour", out var eco) ? c4(eco) : Colour4.Black,
+                Hollow = ee.TryGetProperty("hollow", out var eho) && eho.GetBoolean(),
+            };
+
             private static Easing easing(JsonElement st) => st.TryGetProperty("easing", out var e) ? Enum.Parse<Easing>(e.GetString()!) : Easing.None;
 
             private static double dur(JsonElement st) => st.TryGetProperty("duration", out var e) ? e.GetDouble() : 0;
@@ -576,6 +762,14 @@ namespace LazerOracle
             private Drawable build(JsonElement s, bool rewind, bool isRoot, bool input = false)
             {
                 string type = s.GetProperty("type").GetString()!;
+
+                if (type == "DrawablePool")
+                {
+                    var pool = buildPool(s, rewind);
+                    built.Add((pool, s));
+                    return pool;
+                }
+
                 ProbeConfig? probe = s.TryGetProperty("probe", out var pb) ? ProbeConfig.Parse(pb) : null;
                 Drawable d = type switch
                 {
@@ -583,6 +777,7 @@ namespace LazerOracle
                     "Box" => probe != null ? new ProbeBox(probe) : new Box(),
                     "Sprite" => new Sprite(),
                     "SpriteText" => new SpriteText(),
+                    "HitContainer" => new HitContainer(),
                     "FillFlowContainer" => new FillFlowContainer(),
                     "GridContainer" => new GridContainer(),
                     "TextFlowContainer" => new TextFlowContainer(),
@@ -642,6 +837,14 @@ namespace LazerOracle
 
                 if (d is SpriteText st)
                     configureText(st, s);
+
+                if (d is HitContainer hit)
+                {
+                    JsonElement h = s.GetProperty("hit");
+                    hit.Mode = h.GetProperty("mode").GetString()!;
+                    if (h.TryGetProperty("target", out var ht)) hit.TargetName = ht.GetString();
+                    if (h.TryGetProperty("margin", out var hm)) hit.Margin = mp(hm);
+                }
 
                 if (d is GridContainer grid)
                 {
@@ -798,6 +1001,19 @@ namespace LazerOracle
                         // transforms whose member is not on Drawable: typed on the concrete container, so they cannot join a chain (first step, alone)
                         case "PaddingTo":
                             ((Container)target).TransformTo(nameof(Container.Padding), mp(st.GetProperty("value")), dur(st), easing(st));
+                            break;
+
+                        // CompositeDrawable edge effect transforms: typed on the concrete container, first step, alone
+                        case "FadeEdgeEffectTo":
+                            ((Container)target).FadeEdgeEffectTo(f(st.GetProperty("value")), dur(st), easing(st));
+                            break;
+
+                        case "FadeEdgeEffectColourTo":
+                            ((Container)target).FadeEdgeEffectTo(c4(st.GetProperty("value")), dur(st), easing(st));
+                            break;
+
+                        case "TweenEdgeEffectTo":
+                            ((Container)target).TweenEdgeEffectTo(edgeEffect(st.GetProperty("value")), dur(st), easing(st));
                             break;
 
                         case "SpacingTo":

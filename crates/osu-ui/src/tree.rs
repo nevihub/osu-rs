@@ -16,6 +16,9 @@ use crate::texture::Texture;
 use crate::transform::{Member, Seq, SeqEvent, Value};
 use osu_render::FontStore;
 
+/// A `HitTest::Custom` function.
+type HitFn = Box<dyn Fn(&Tree, NodeId, Vec2) -> bool>;
+
 pub struct Tree {
     pub(crate) nodes: Vec<Node>,
     free: Vec<u32>,
@@ -31,7 +34,15 @@ pub struct Tree {
     pub(crate) next_uid: u64,
     pub(crate) events: Vec<SeqEvent>,
     /// Nodes added since the last update (their `load` is pending).
-    unloaded: Vec<NodeId>,
+    pub(crate) unloaded: Vec<NodeId>,
+    /// `Ready` nodes that no update frame has reached yet (`Loaded` is pending), see `settle_loaded`.
+    pub(crate) pending_loaded: Vec<NodeId>,
+    /// `settle_loaded` has something new to look at: a node became `Ready`, alive or present, or was attached.
+    pub(crate) load_dirty: bool,
+    /// `HitTest::Custom` functions.
+    hit_fns: Vec<HitFn>,
+    /// Object pools (`pool.rs`).
+    pub(crate) pools: Vec<crate::pool::PoolData>,
     /// The hot, dense per-node data (`cache.rs`), indexed like `nodes`.
     pub(crate) hot: Vec<Hot>,
     /// Flagged nodes whose parent was clean when they were flagged: where `refresh` starts.
@@ -82,6 +93,10 @@ impl Tree {
             reference: false,
             clock_prev: vec![0.0],
             unloaded: vec![NodeId(0)],
+            pending_loaded: Vec::new(),
+            load_dirty: false,
+            pools: Vec::new(),
+            hit_fns: Vec::new(),
             free: Vec::new(),
             clocks: vec![0.0],
             seqs: Vec::new(),
@@ -157,7 +172,7 @@ impl Tree {
         }
     }
 
-    fn set_life_dirty(&mut self, id: NodeId) {
+    pub(crate) fn set_life_dirty(&mut self, id: NodeId) {
         let n = self.n(id);
         if !n.life_dirty {
             n.life_dirty = true;
@@ -188,10 +203,23 @@ impl Tree {
     /// As `add`, with a `Depth` (higher depth draws earlier, behind).
     pub fn add_with_depth(&mut self, parent: NodeId, kind: Kind, depth: f32) -> NodeId {
         assert!(self.nodes[parent.0 as usize].kind.is_composite(), "only containers have children");
+        let id = self.alloc_node(kind, depth);
+        self.add_internal(parent, id);
+        self.init_kind(id);
+        self.unloaded.push(id);
+        // the next update decides whether the new child is alive; a flow or auto-sized parent lays out again
+        self.set_life_dirty(parent);
+        self.mark_layout(parent);
+        self.mark_autosize(parent);
+        id
+    }
+
+    /// A new node of `kind` in a free slot, with no parent.
+    pub(crate) fn alloc_node(&mut self, kind: Kind, depth: f32) -> NodeId {
         let mut node = Node::new(kind);
         node.depth = depth;
         let hot = Hot::new(!kind.is_composite());
-        let id = if let Some(i) = self.free.pop() {
+        if let Some(i) = self.free.pop() {
             self.nodes[i as usize] = node;
             self.hot[i as usize] = hot;
             NodeId(i)
@@ -199,8 +227,12 @@ impl Tree {
             self.nodes.push(node);
             self.hot.push(hot);
             NodeId(self.nodes.len() as u32 - 1)
-        };
-        self.add_internal(parent, id);
+        }
+    }
+
+    /// What a new node of its kind needs besides its fields.
+    pub(crate) fn init_kind(&mut self, id: NodeId) {
+        let kind = self.nodes[id.0 as usize].kind;
         if kind == Kind::Text {
             // SpriteText.IsPresent: not while the text is empty
             self.hot[id.0 as usize].present = false;
@@ -211,15 +243,9 @@ impl Tree {
             // TrianglesV2.Update runs every frame while present
             self.sync_busy(id);
         }
-        self.unloaded.push(id);
-        // the next update decides whether the new child is alive; a flow or auto-sized parent lays out again
-        self.set_life_dirty(parent);
-        self.mark_layout(parent);
-        self.mark_autosize(parent);
-        id
     }
 
-    fn add_internal(&mut self, parent: NodeId, child: NodeId) {
+    pub(crate) fn add_internal(&mut self, parent: NodeId, child: NodeId) {
         let p = &mut self.nodes[parent.0 as usize];
         p.next_child_id += 1;
         let child_id = p.next_child_id;
@@ -238,6 +264,7 @@ impl Tree {
     }
 
     /// `CompositeDrawable.RemoveInternal`: removes `child` and everything under it.
+    /// A pooled drawable is detached instead (`PoolableDrawable` is never disposed by a removal; it goes back to its pool).
     pub fn remove(&mut self, child: NodeId) {
         let parent = self.nodes[child.0 as usize].parent.expect("the root can not be removed");
         let p = &mut self.nodes[parent.0 as usize];
@@ -247,23 +274,38 @@ impl Tree {
     }
 
     /// `child` has just left `parent`'s lists: take its work out of the parent chain's counts, mark the parent for layout
-    /// and free the subtree.
-    fn release_child(&mut self, parent: NodeId, child: NodeId) {
+    /// and free the subtree (a pooled one goes back to its pool).
+    pub(crate) fn release_child(&mut self, parent: NodeId, child: NodeId) {
+        self.unlink(parent, child);
+        if self.nodes[child.0 as usize].pool != 0 {
+            self.after_unlink_pooled(child);
+        } else {
+            self.free_subtree(child);
+        }
+    }
+
+    /// The bookkeeping of a child that left its parent's `children` and `alive` lists (`RemoveInternal`: `Parent = null`,
+    /// `IsAlive = false`); the subtree stays as it is.
+    pub(crate) fn unlink(&mut self, parent: NodeId, child: NodeId) {
         let b = self.hot[child.0 as usize].busy;
         if b != 0 {
             self.busy_adjust(parent, (b as i32).wrapping_neg());
         }
-        let c = &self.nodes[child.0 as usize];
-        if c.lifetime_start != f64::MIN || c.lifetime_end != f64::MAX {
+        let c = &mut self.nodes[child.0 as usize];
+        let timed = c.lifetime_start != f64::MIN || c.lifetime_end != f64::MAX;
+        c.parent = None;
+        c.child_id = 0;
+        c.is_alive = false;
+        if timed {
             self.nodes[parent.0 as usize].timed_children -= 1;
             self.sync_busy(parent);
         }
+        self.size_epoch += 1;
         self.mark_layout(parent);
         self.mark_autosize(parent);
-        self.free_subtree(child);
     }
 
-    fn free_subtree(&mut self, id: NodeId) {
+    pub(crate) fn free_subtree(&mut self, id: NodeId) {
         let kids = std::mem::take(&mut self.nodes[id.0 as usize].children);
         for k in kids {
             self.free_subtree(k);
@@ -723,6 +765,10 @@ impl Tree {
         self.inv_geo(id);
     }
     pub fn set_edge_effect(&mut self, id: NodeId, e: EdgeEffect) {
+        // CompositeDrawable.EdgeEffect: `if (edgeEffect.Equals(value)) return;`
+        if self.nodes[id.0 as usize].edge_effect == e {
+            return;
+        }
         self.n(id).edge_effect = e;
         self.sync_cflags(id);
         self.inv_geo(id);
@@ -1254,6 +1300,7 @@ impl Tree {
             // SpriteText.Spacing lives in the text state, FillFlowContainer.Spacing on the node
             Member::Spacing => Value::V2(n.text.as_deref().map_or(n.spacing, |t| t.spacing)),
             Member::BorderColour => Value::Colour(n.border_colour),
+            Member::EdgeEffect => Value::EdgeEffect(n.edge_effect),
         }
     }
 
@@ -1276,6 +1323,7 @@ impl Tree {
             (Member::RelativeChildOffset, Value::V2(x)) => self.set_relative_child_offset(id, x),
             (Member::Spacing, Value::V2(x)) => self.set_spacing(id, x),
             (Member::BorderColour, Value::Colour(c)) => self.set_border_colour(id, c),
+            (Member::EdgeEffect, Value::EdgeEffect(e)) => self.set_edge_effect(id, e),
             (m, v) => panic!("transform member {m:?} can not take {v:?}"),
         }
     }
@@ -1620,9 +1668,32 @@ impl Tree {
         self.draw_rectangle(id).shrink(c_radius).distance_exponentiated(local, n.corner_exponent) <= c_radius.powf(n.corner_exponent)
     }
 
-    /// framework: Drawable.ReceivePositionalInputAt (the default: `Contains`)
+    /// framework: Drawable.ReceivePositionalInputAt (the default: `Contains`; a node's `HitTest` stands for an override)
     pub fn receive_positional_input_at(&self, id: NodeId, screen: Vec2) -> bool {
-        self.nodes[id.0 as usize].input.receive_positional_everywhere || self.contains(id, screen)
+        let n = &self.nodes[id.0 as usize];
+        if n.input.receive_positional_everywhere {
+            return true;
+        }
+        match n.hit_test {
+            HitTest::Contains => self.contains(id, screen),
+            HitTest::Delegate(other) => self.receive_positional_input_at(other, screen),
+            HitTest::Inflated { target, margin } => {
+                let t = target.unwrap_or(id);
+                self.draw_rectangle(t).inflate_mp(margin).contains(self.to_local_space(t, screen))
+            }
+            HitTest::Custom(f) => (self.hit_fns[f.0 as usize])(self, id, screen),
+        }
+    }
+
+    /// Sets what `ReceivePositionalInputAt` does for `id` (the default is `Contains`). Cheap: call it whenever the margin changes.
+    pub fn set_hit_test(&mut self, id: NodeId, hit_test: HitTest) {
+        self.n(id).hit_test = hit_test;
+    }
+
+    /// Registers an owner-supplied `ReceivePositionalInputAt` for `HitTest::Custom`.
+    pub fn register_hit_fn(&mut self, f: impl Fn(&Tree, NodeId, Vec2) -> bool + 'static) -> HitFnId {
+        self.hit_fns.push(Box::new(f));
+        HitFnId(self.hit_fns.len() as u32 - 1)
     }
 
     // ---- per-frame update ----
@@ -1645,19 +1716,45 @@ impl Tree {
         if self.hot[0].busy > 0 || self.reference {
             self.update_subtree(NodeId(0), ClockId(0));
         }
+        self.settle_loaded();
         self.sweep_sequences();
         self.clock_prev.clear();
         self.clock_prev.extend_from_slice(&self.clocks);
         self.refresh();
     }
 
-    /// Loading a composite decides which of its children are alive, whether or not the composite itself is ever updated
-    /// (framework: CompositeDrawable.load / LoadComplete -> checkChildrenLife).
+    /// The load of a node added since the last update, if it can be loaded: it is attached to a loaded parent (or is the root).
+    /// A node inside a detached, unloaded subtree waits for `load_now` or for the subtree to be attached.
     fn load_node(&mut self, id: NodeId) {
-        if self.nodes[id.0 as usize].loaded {
+        let n = &self.nodes[id.0 as usize];
+        if n.load_state != LoadState::NotLoaded {
             return;
         }
-        self.nodes[id.0 as usize].loaded = true;
+        match n.parent {
+            Some(p) if self.nodes[p.0 as usize].load_state == LoadState::NotLoaded => return,
+            None if id != NodeId(0) => return,
+            _ => {}
+        }
+        self.load_subtree(id);
+    }
+
+    /// framework: `Drawable.Load` of a subtree: the node and every child, whether alive or not (`CompositeDrawable.load` loads all
+    /// children aggressively), become `Ready`; each composite then decides which of its children are alive
+    /// (`LoadAsyncComplete` -> `CheckChildrenLife`), children before their parent. Nothing else about a node is touched: it is
+    /// `Loaded` (`LoadComplete`) only once an update frame reaches it.
+    pub(crate) fn load_subtree(&mut self, id: NodeId) {
+        if self.nodes[id.0 as usize].load_state != LoadState::NotLoaded {
+            return;
+        }
+        self.nodes[id.0 as usize].load_state = LoadState::Ready;
+        self.pending_loaded.push(id);
+        self.load_dirty = true;
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            self.load_subtree(c);
+            i += 1;
+        }
         if self.nodes[id.0 as usize].kind.is_composite() {
             let clock = self.clock_of(id);
             self.update_children_life(id, clock);
@@ -1676,6 +1773,53 @@ impl Tree {
         }
     }
 
+    /// `Drawable.UpdateSubTree` -> `loadComplete`: a `Ready` node becomes `Loaded` when an update frame reaches it, which takes an alive
+    /// node (the root always) whose parent is `Loaded` and present (`CompositeDrawable.UpdateSubTree` goes on to the children only while
+    /// it is present). A node that is not alive, or that has a non-present ancestor, stays `Ready` (STRONG: read in `Drawable.UpdateSubTree`
+    /// and `CompositeDrawable.UpdateSubTree`; PROVEN for the shapes of the `load-state` fixtures).
+    fn settle_loaded(&mut self) {
+        if !self.load_dirty || self.pending_loaded.is_empty() {
+            self.load_dirty = false;
+            return;
+        }
+        self.load_dirty = false;
+        let mut i = 0;
+        while i < self.pending_loaded.len() {
+            let id = self.pending_loaded[i];
+            i += 1;
+            let n = &self.nodes[id.0 as usize];
+            if n.load_state != LoadState::Ready {
+                continue;
+            }
+            let reached = match n.parent {
+                None => id == NodeId(0),
+                Some(p) => n.is_alive && self.nodes[p.0 as usize].load_state == LoadState::Loaded && self.nodes[p.0 as usize].is_present(),
+            };
+            if reached {
+                self.make_loaded(id);
+            }
+        }
+        // anything still `Ready` is waiting for its ancestors
+        let nodes = &self.nodes;
+        self.pending_loaded.retain(|id| nodes[id.0 as usize].load_state == LoadState::Ready);
+    }
+
+    /// `loadComplete` of `id`, then of every alive child of it while it is present.
+    fn make_loaded(&mut self, id: NodeId) {
+        self.nodes[id.0 as usize].load_state = LoadState::Loaded;
+        if !self.nodes[id.0 as usize].is_present() {
+            return;
+        }
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].alive.len() {
+            let c = self.nodes[id.0 as usize].alive[i];
+            i += 1;
+            if self.nodes[c.0 as usize].load_state == LoadState::Ready {
+                self.make_loaded(c);
+            }
+        }
+    }
+
     fn update_subtree(&mut self, id: NodeId, inherited: ClockId) {
         let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
         let time = self.clocks[clock.0 as usize];
@@ -1688,6 +1832,10 @@ impl Tree {
             self.process_events(&mut events);
             self.events = events;
             self.sync_busy(id);
+        }
+        // PoolableDrawable.Update: PrepareForUse runs on the first update after `Get`
+        if self.nodes[id.0 as usize].waiting_prepare {
+            self.run_prepare_for_use(id);
         }
         // Update() of a plain drawable does nothing; a non-present drawable returns here.
         if self.nodes[id.0 as usize].kind == Kind::Triangles && self.nodes[id.0 as usize].is_present() {
@@ -1761,6 +1909,7 @@ impl Tree {
                 if !child.is_alive {
                     self.nodes[c.0 as usize].is_alive = true;
                     self.nodes[c.0 as usize].ever_alive = true;
+                    self.load_dirty = true;
                     self.insert_alive(id, c);
                     // nothing cached about the subtree can be trusted: it was not kept in step while it was not alive
                     self.force_inv(c);
@@ -1790,7 +1939,7 @@ impl Tree {
     }
 
     /// framework: CompositeDrawable.updateAutoSize / computeAutoSize
-    fn update_auto_size(&mut self, id: NodeId) {
+    pub(crate) fn update_auto_size(&mut self, id: NodeId) {
         if self.nodes[id.0 as usize].auto_size_axes == Axes::NONE {
             return;
         }

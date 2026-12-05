@@ -22,6 +22,7 @@ pub mod input;
 pub mod math;
 pub mod node;
 pub mod path;
+pub mod pool;
 pub mod proxy;
 pub mod segmented;
 pub mod shader;
@@ -34,6 +35,7 @@ pub mod tree;
 
 pub use colour::{BlendingParameters, Color4, ColourInfo, SrgbColour};
 pub use easing::Easing;
+pub use pool::{PoolConfig, PoolCreate, PoolHook, PoolId};
 pub use grid::{Dimension, GridSizeMode};
 pub use input::*;
 pub use textflow::{split_words, TextFlow, TextFlowState};

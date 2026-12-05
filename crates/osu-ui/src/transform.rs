@@ -9,10 +9,10 @@
 //! `RemoveCompletedTransforms = false`. A `TransformSequence` is a handle (`SeqId`) that is valid until the next
 //! `Tree::update`: chain calls on it in the same frame.
 
-use crate::colour::{lerp_colour_info, ColourInfo};
+use crate::colour::{lerp_color4, lerp_colour_info, Color4, ColourInfo};
 use crate::easing::Easing;
 use crate::math::{almost_equals_f64, v2, MarginPadding, Vec2};
-use crate::node::NodeId;
+use crate::node::{EdgeEffect, NodeId};
 use crate::tree::Tree;
 
 /// A transformable member of a drawable (the C# `TargetMember` names).
@@ -36,9 +36,11 @@ pub enum Member {
     Spacing,
     /// `CompositeDrawable.BorderColour` (`TransformTo(nameof(BorderColour), ...)`).
     BorderColour,
+    /// `CompositeDrawable.EdgeEffect` (`TweenEdgeEffectTo` / `FadeEdgeEffectTo`: `TransformTo(nameof(EdgeEffect), ...)`).
+    EdgeEffect,
 }
 
-const MEMBER_COUNT: usize = 17;
+const MEMBER_COUNT: usize = 18;
 
 impl Member {
     fn index(self) -> usize {
@@ -64,6 +66,7 @@ pub enum Value {
     V2(Vec2),
     Colour(ColourInfo),
     Margin(MarginPadding),
+    EdgeEffect(EdgeEffect),
 }
 
 impl Value {
@@ -73,6 +76,7 @@ impl Value {
             Value::V2(v) => v.is_finite(),
             Value::Colour(_) => true,
             Value::Margin(m) => m.is_finite(),
+            Value::EdgeEffect(e) => e.radius.is_finite() && e.roundness.is_finite() && e.offset.is_finite(),
         }
     }
 }
@@ -135,6 +139,15 @@ impl Transform {
                 top: lerp_f32(time, a.top, b.top, st, et, ease),
                 right: lerp_f32(time, a.right, b.right, st, et, ease),
                 bottom: lerp_f32(time, a.bottom, b.bottom, st, et, ease),
+            }),
+            // framework: Interpolation GenericInterpolation.ValueAt(EdgeEffectParameters): Type and Hollow stay the start's
+            (Value::EdgeEffect(a), Value::EdgeEffect(b)) => Value::EdgeEffect(EdgeEffect {
+                kind: a.kind,
+                hollow: a.hollow,
+                colour: lerp_color4(time, a.colour, b.colour, st, et, ease),
+                offset: lerp_vec2(time, a.offset, b.offset, st, et, ease),
+                radius: lerp_f32(time, a.radius, b.radius, st, et, ease),
+                roundness: lerp_f32(time, a.roundness, b.roundness, st, et, ease),
             }),
             _ => unreachable!("transform start and end value types differ"),
         }
@@ -492,6 +505,12 @@ pub enum Op {
     PaddingTo { padding: MarginPadding, duration: f64, easing: Easing },
     MarginTo { margin: MarginPadding, duration: f64, easing: Easing },
     SpacingTo { spacing: Vec2, duration: f64, easing: Easing },
+    /// `FadeEdgeEffectTo(float)`: the colour's alpha, the other parameters as they are when the call is made.
+    FadeEdgeEffectTo { alpha: f32, duration: f64, easing: Easing },
+    /// `FadeEdgeEffectTo(Color4)`
+    FadeEdgeEffectColourTo { colour: Color4, duration: f64, easing: Easing },
+    /// `TweenEdgeEffectTo`
+    TweenEdgeEffectTo { effect: EdgeEffect, duration: f64, easing: Easing },
     Expire { calculate_lifetime_start: bool },
 }
 
@@ -826,6 +845,18 @@ impl Tree {
             Op::PaddingTo { padding, duration, easing } => self.transform_to(node, Member::Padding, Value::Margin(padding), duration, easing),
             Op::MarginTo { margin, duration, easing } => self.transform_to(node, Member::Margin, Value::Margin(margin), duration, easing),
             Op::SpacingTo { spacing, duration, easing } => self.transform_to(node, Member::Spacing, Value::V2(spacing), duration, easing),
+            // framework: CompositeDrawable.FadeEdgeEffectTo / TransformableExtensions.FadeEdgeEffectTo read the current EdgeEffect
+            Op::FadeEdgeEffectTo { alpha, duration, easing } => {
+                let mut e = self.nodes[node.0 as usize].edge_effect;
+                e.colour.a = alpha;
+                self.transform_to(node, Member::EdgeEffect, Value::EdgeEffect(e), duration, easing)
+            }
+            Op::FadeEdgeEffectColourTo { colour, duration, easing } => {
+                let mut e = self.nodes[node.0 as usize].edge_effect;
+                e.colour = colour;
+                self.transform_to(node, Member::EdgeEffect, Value::EdgeEffect(e), duration, easing)
+            }
+            Op::TweenEdgeEffectTo { effect, duration, easing } => self.transform_to(node, Member::EdgeEffect, Value::EdgeEffect(effect), duration, easing),
             Op::Expire { calculate_lifetime_start } => {
                 // Drawable.Expire is not a transform: it acts at the sequence's current delay. As a drawable-level call it starts an empty sequence.
                 let s = self.new_seq(node);

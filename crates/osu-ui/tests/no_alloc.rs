@@ -187,3 +187,84 @@ fn text_and_sprites_do_not_allocate_in_steady_state() {
     });
     assert_eq!(calls, 0, "a steady-state text and sprite frame touched the heap {calls} times over 120 frames");
 }
+
+/// A pool of panels (a masked container with a flow of boxes, one looping on alpha) that are got, attached under a host and returned when
+/// their lifetime ends, one per frame; a subtree is also detached and attached again every frame. In steady state a whole frame (get,
+/// attach, update, expiry and return, emit) must not touch the heap.
+#[test]
+fn pool_get_and_return_do_not_allocate_in_steady_state() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(1920.0, 1080.0));
+    let host = tree.add(root, Kind::Container);
+    let kept = tree.add(root, Kind::Container);
+    let pool = tree.create_pool(PoolConfig {
+        initial_size: 12,
+        maximum_size: None,
+        create: Box::new(|tree: &mut Tree| {
+            let panel = tree.new_detached(Kind::Container);
+            tree.set_size(panel, v2(300.0, 60.0));
+            tree.set_masking(panel, true);
+            let flow = tree.add(panel, Kind::FillFlow);
+            tree.set_size(flow, v2(300.0, 60.0));
+            tree.set_spacing(flow, v2(2.0, 2.0));
+            for i in 0..6 {
+                let b = tree.add(flow, Kind::Box);
+                tree.set_size(b, v2(20.0 + i as f32 * 4.0, 14.0));
+                if i == 0 {
+                    let s = tree.apply_op(b, Op::FadeTo { alpha: 0.4, duration: 400.0, easing: Easing::InOutSine });
+                    let s = tree.seq_then(s, 0.0);
+                    let s = tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: 300.0, easing: Easing::OutQuint });
+                    tree.seq_loop(s, 100.0);
+                }
+            }
+            panel
+        }),
+        prepare_for_use: Some(Box::new(|tree: &mut Tree, id: NodeId| tree.set_alpha(id, 0.9))),
+        free_after_use: Some(Box::new(|tree: &mut Tree, id: NodeId| tree.set_x(id, 0.0))),
+    });
+    // a subtree that is taken out and put back every frame
+    let moved = tree.add(kept, Kind::Container);
+    for _ in 0..8 {
+        let b = tree.add(moved, Kind::Box);
+        tree.set_size(b, v2(10.0, 10.0));
+    }
+
+    let mut scene = Scene::new();
+    let mut emitter = Emitter::new();
+    let mut time = 0.0;
+    let mut frame = |tree: &mut Tree, time: &mut f64, scene: &mut Scene, n: usize| {
+        *time += 16.0;
+        tree.set_clock_time(ClockId(0), *time);
+        let end = *time + 80.0;
+        let p = tree.pool_get(pool, |tree, id| {
+            tree.set_lifetime(id, f64::MIN, end);
+            tree.set_position(id, v2((n % 6) as f32 * 310.0, (n % 5) as f32 * 70.0));
+        });
+        tree.attach(host, p);
+        tree.detach(moved);
+        tree.attach(kept, moved);
+        tree.update();
+        scene.clear();
+        emitter.emit(tree, scene, EmitOptions::default());
+    };
+    for n in 0..60 {
+        frame(&mut tree, &mut time, &mut scene, n);
+    }
+    assert!(scene.len() > 20, "the scene should hold the panels, has {}", scene.len());
+    assert!(
+        tree.pool_in_use(pool) > 2 && tree.pool_available(pool) > 0,
+        "panels come and go: {} in use, {} free",
+        tree.pool_in_use(pool),
+        tree.pool_available(pool)
+    );
+    let size_before = tree.pool_size(pool);
+
+    let ((), calls) = count(|| {
+        for n in 60..180 {
+            frame(&mut tree, &mut time, &mut scene, n);
+        }
+    });
+    assert_eq!(calls, 0, "a steady-state frame with pool get and return touched the heap {calls} times over 120 frames");
+    assert_eq!(tree.pool_size(pool), size_before, "the pool did not need to grow");
+}

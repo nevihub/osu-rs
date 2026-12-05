@@ -13,7 +13,7 @@ use osu_ui::input::*;
 use osu_ui::*;
 use serde_json::Value as Json;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -63,6 +63,71 @@ fn rect(v: &Json) -> RectF {
 struct Ctx {
     textures: TextureStore,
     list: Vec<(NodeId, Json)>,
+    /// `DrawablePool` nodes of the spec by name.
+    pools: HashMap<String, PoolId>,
+}
+
+fn new_ctx() -> Ctx {
+    Ctx { textures: TextureStore::new(lazer_assets(), "resources", 2.0), list: Vec::new(), pools: HashMap::new() }
+}
+
+/// A few properties from a spec (`setup` of a pool get, `prepare` and `free` of a pool, the `set` op), as the oracle's `applyProps`.
+fn apply_props(tree: &mut Tree, id: NodeId, s: &Json) {
+    if let Some(v) = str_of(s, "name") {
+        tree.set_name(id, v);
+    }
+    if let Some(v) = s.get("alpha") {
+        tree.set_alpha(id, num(v));
+    }
+    if let Some(v) = s.get("x") {
+        tree.set_x(id, num(v));
+    }
+    if let Some(v) = s.get("y") {
+        tree.set_y(id, num(v));
+    }
+    if let Some(v) = s.get("position") {
+        tree.set_position(id, vec2(v));
+    }
+    if let Some(v) = s.get("rotation") {
+        tree.set_rotation(id, num(v));
+    }
+    if let Some(v) = s.get("scale") {
+        tree.set_scale(id, vec2(v));
+    }
+    if let Some(v) = s.get("size") {
+        tree.set_size(id, vec2(v));
+    }
+    if s.get("lifetime_start").is_some() || s.get("lifetime_end").is_some() {
+        let n = tree.node(id);
+        let start = s.get("lifetime_start").map(|v| v.as_f64().expect("number")).unwrap_or(n.lifetime_start);
+        let end = s.get("lifetime_end").map(|v| v.as_f64().expect("number")).unwrap_or(n.lifetime_end);
+        tree.set_lifetime(id, start, end);
+    }
+}
+
+/// The oracle's `DrawablePool` of a spec: `initial` instances of a poolable holding the `template`, named `instance_name` + a counter.
+fn make_pool(tree: &mut Tree, s: &Json) -> PoolId {
+    let template = s["template"].clone();
+    let base = str_of(s, "instance_name").unwrap_or("pooled").to_string();
+    let mut counter = 0;
+    let hook = |key: &str| -> Option<PoolHook> {
+        let props = s.get(key)?.clone();
+        Some(Box::new(move |tree: &mut Tree, id: NodeId| apply_props(tree, id, &props)))
+    };
+    let config = PoolConfig {
+        initial_size: s["initial"].as_u64().expect("initial") as usize,
+        maximum_size: s.get("max").map(|m| m.as_u64().expect("max") as usize),
+        create: Box::new(move |tree: &mut Tree| {
+            let id = tree.new_detached(Kind::Container);
+            tree.set_name(id, &format!("{base}{counter}"));
+            counter += 1;
+            build_in(tree, Place::Child(id), &template, false, &mut new_ctx());
+            id
+        }),
+        prepare_for_use: hook("prepare"),
+        free_after_use: hook("free"),
+    };
+    tree.create_pool(config)
 }
 
 fn font_of(f: &Json) -> FontUsage {
@@ -102,7 +167,7 @@ enum Place {
 
 fn kind_of(s: &Json) -> Kind {
     match str_of(s, "type").expect("type") {
-        "Container" | "KeyBindingContainer" | "TextFlowContainer" => Kind::Container,
+        "Container" | "KeyBindingContainer" | "TextFlowContainer" | "HitContainer" | "DrawablePool" => Kind::Container,
         "Box" => Kind::Box,
         "Sprite" => Kind::Sprite,
         "SpriteText" => Kind::Text,
@@ -182,6 +247,13 @@ fn build_in(tree: &mut Tree, place: Place, s: &Json, rewind: bool, ctx: &mut Ctx
         Place::Child(p) => tree.add_with_depth(p, kind, depth),
         Place::Slot(id) => id,
     };
+    // a `DrawablePool` is a node of its own in the oracle's tree (it has no children of its own)
+    if str_of(s, "type") == Some("DrawablePool") {
+        let pool = make_pool(tree, s);
+        if let Some(n) = str_of(s, "name") {
+            ctx.pools.insert(n.to_string(), pool);
+        }
+    }
     // `new TextFlowContainer()`: the outer container gets its InnerFlow
     let text_flow = (str_of(s, "type") == Some("TextFlowContainer")).then(|| tree.make_text_flow(id, "TextFlowContainer"));
 
@@ -423,6 +495,24 @@ fn op_of(st: &Json) -> Op {
         "PaddingTo" => Op::PaddingTo { padding: margin(value()), duration, easing },
         "MarginTo" => Op::MarginTo { margin: margin(value()), duration, easing },
         "SpacingTo" => Op::SpacingTo { spacing: vec2(value()), duration, easing },
+        "FadeEdgeEffectTo" => Op::FadeEdgeEffectTo { alpha: num(value()), duration, easing },
+        "FadeEdgeEffectColourTo" => Op::FadeEdgeEffectColourTo { colour: c4(value()), duration, easing },
+        "TweenEdgeEffectTo" => {
+            let e = value();
+            let effect = EdgeEffect {
+                kind: match str_of(e, "type").expect("edge effect type") {
+                    "Shadow" => EdgeEffectType::Shadow,
+                    "Glow" => EdgeEffectType::Glow,
+                    other => panic!("unknown edge effect {other}"),
+                },
+                radius: num(&e["radius"]),
+                roundness: e.get("roundness").map(num).unwrap_or(0.0),
+                offset: e.get("offset").map(vec2).unwrap_or(Vec2::ZERO),
+                colour: e.get("colour").map(c4).unwrap_or(Color4::BLACK),
+                hollow: e.get("hollow").and_then(|h| h.as_bool()).unwrap_or(false),
+            };
+            Op::TweenEdgeEffectTo { effect, duration, easing }
+        }
         other => panic!("unknown op {other}"),
     }
 }
@@ -508,7 +598,7 @@ fn compare_colour(out: &mut Vec<String>, what: &str, ours: &Json, golden: &Json)
 /// The oracle's subclasses of Container / Box that exist only to host the fixture (rewinding root, input root, probes).
 fn our_type(golden_type: &str) -> &str {
     match golden_type {
-        "RewindContainer" | "ScriptInputManager" | "ProbeContainer" | "ProbeBindingContainer" => "Container",
+        "RewindContainer" | "ScriptInputManager" | "ProbeContainer" | "ProbeBindingContainer" | "HitContainer" | "FixturePool" | "FixturePoolable" => "Container",
         "ProbeBox" => "Box",
         other => other,
     }
@@ -552,14 +642,14 @@ fn json_close(out: &mut Vec<String>, what: &str, ours: &Json, golden: &Json, tol
     }
 }
 
-fn compare_node(out: &mut Vec<String>, ours: &Json, golden: &Json) {
+fn compare_node(out: &mut Vec<String>, ours: &Json, golden: &Json, check_load_state: bool) {
     let (Some(o), Some(g)) = (ours.as_object(), golden.as_object()) else {
         out.push(format!("node is not an object: ours {ours} golden {golden}"));
         return;
     };
     for (k, gv) in g {
-        // the framework's LoadState: the tree here has no load phase (what is alive is loaded)
-        if k == "load_state" {
+        // the framework's LoadState is compared where the spec asks for it (the lifecycle fixtures)
+        if k == "load_state" && !check_load_state {
             continue;
         }
         match o.get(k) {
@@ -676,6 +766,36 @@ fn name_json(tree: &Tree, n: Option<NodeId>) -> Json {
     }
 }
 
+/// What `run_fixture` needs to find nodes by name: the spec's names, then the handles `pool_get` gave.
+fn find(names: &HashMap<String, NodeId>, name: &str) -> NodeId {
+    *names.get(name).unwrap_or_else(|| panic!("no node named {name}"))
+}
+
+fn run_ops(tree: &mut Tree, ctx: &Ctx, names: &mut HashMap<String, NodeId>, ops: &Json) {
+    for op in ops.as_array().expect("ops list") {
+        match str_of(op, "op").expect("op") {
+            "detach" => tree.detach(find(names, str_of(op, "node").expect("node"))),
+            "attach" => tree.attach(find(names, str_of(op, "parent").expect("parent")), find(names, str_of(op, "node").expect("node"))),
+            "pool_get" => {
+                let pool = ctx.pools[str_of(op, "pool").expect("pool")];
+                let setup = op.get("setup").cloned();
+                let id = tree.pool_get(pool, |tree, id| {
+                    if let Some(s) = &setup {
+                        apply_props(tree, id, s);
+                    }
+                });
+                names.insert(str_of(op, "as").expect("as").to_string(), id);
+                if let Some(p) = str_of(op, "parent") {
+                    tree.attach(find(names, p), id);
+                }
+            }
+            "return" => tree.pool_return(find(names, str_of(op, "node").expect("node"))),
+            "set" => apply_props(tree, find(names, str_of(op, "node").expect("node")), op),
+            other => panic!("unknown op {other}"),
+        }
+    }
+}
+
 fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     let rewind = spec.get("rewind").and_then(|r| r.as_bool()).unwrap_or(false);
     let input = spec.get("input").and_then(|r| r.as_bool()).unwrap_or(false);
@@ -684,14 +804,50 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     if let Some(f) = common::fonts() {
         tree.set_fonts(f);
     }
-    let mut ctx = Ctx { textures: TextureStore::new(lazer_assets(), "resources", 2.0), list: Vec::new() };
+    let mut ctx = new_ctx();
     build(&mut tree, None, &spec["tree"], rewind, &mut ctx);
     let list = std::mem::take(&mut ctx.list);
+    let mut names: HashMap<String, NodeId> = HashMap::new();
+    for (id, s) in &list {
+        if let Some(n) = str_of(s, "name") {
+            names.entry(n.to_string()).or_insert(*id);
+        }
+    }
+    // `ReceivePositionalInputAt` overrides, once every name exists
+    for (id, s) in &list {
+        if str_of(s, "type") != Some("HitContainer") {
+            continue;
+        }
+        let h = &s["hit"];
+        let target = str_of(h, "target").map(|t| find(&names, t));
+        let hit_test = match str_of(h, "mode").expect("hit mode") {
+            "inflate" => HitTest::Inflated { target, margin: h.get("margin").map(margin).unwrap_or(MarginPadding::ZERO) },
+            "delegate" => HitTest::Delegate(target.expect("delegate target")),
+            other => panic!("unknown hit mode {other}"),
+        };
+        tree.set_hit_test(*id, hit_test);
+    }
     for (id, s) in &list {
         if let Some(t) = s.get("transforms") {
             apply_transforms(&mut tree, *id, t);
         }
     }
+    // the oracle's tree has been through a frame at time 0 before it adds children late and runs the scripted structure changes
+    let preload = spec.get("preload").and_then(|p| p.as_bool()).unwrap_or(false);
+    if preload {
+        tree.set_clock_time(ClockId(0), 0.0);
+        tree.update();
+        for l in spec.get("late").and_then(|l| l.as_array()).into_iter().flatten() {
+            let parent = find(&names, str_of(l, "parent").expect("late parent"));
+            for k in l["children"].as_array().expect("late children") {
+                let id = build(&mut tree, Some(parent), k, false, &mut ctx);
+                if let Some(n) = str_of(k, "name") {
+                    names.insert(n.to_string(), id);
+                }
+            }
+        }
+    }
+    let ops: Vec<Json> = spec.get("ops").and_then(|o| o.as_array()).cloned().unwrap_or_default();
 
     let mut manager = InputManager::new();
     let trace: Rc<RefCell<Vec<Json>>> = Rc::new(RefCell::new(Vec::new()));
@@ -713,6 +869,9 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     for (si, t) in spec["samples"].as_array().expect("samples").iter().enumerate() {
         let time = t.as_f64().expect("number");
         tree.set_clock_time(ClockId(0), time);
+        if let Some(o) = ops.get(si) {
+            run_ops(&mut tree, &ctx, &mut names, o);
+        }
         if input {
             let ins: Vec<Input> = inputs.get(si).map(|l| l.as_array().expect("input list").iter().map(input_of).collect()).unwrap_or_default();
             manager.update(&mut tree, time, &ins);
@@ -721,8 +880,10 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
         if !reference {
             common::assert_caches_and_emit(&tree, &format!("{} t={time}", spec["name"].as_str().unwrap_or("?")));
         }
+        // the oracle's dump reads every drawable
+        tree.read_all();
         let mut lines = Vec::new();
-        dump::dump(&tree, tree.root(), &mut lines);
+        dump::dump_cached(&tree, tree.root(), &mut lines);
         let nodes: Vec<Json> = lines.iter().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad dump line {l}: {e}"))).collect();
         let mut sample = serde_json::json!({ "time": time, "nodes": nodes });
         if let Some(probes) = spec.get("probes") {
@@ -745,19 +906,21 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     result
 }
 
-#[test]
-fn framework_fixtures_match_oracle() {
-    let spec_path = root_dir().join("tests/fixtures/framework.json");
-    let golden_path = root_dir().join("../../reference/golden/ui-framework/framework.json");
+/// The spec files and their goldens (made by `lazer-oracle framework-fixtures <spec> -o <golden>`). The lifecycle file also compares `load_state`.
+const FILES: [(&str, &str, bool); 2] = [("framework.json", "framework.json", false), ("framework_lifecycle.json", "framework_lifecycle.json", true)];
+
+fn compare_file(spec_file: &str, golden_file: &str, check_load_state: bool) {
+    let spec_path = root_dir().join("tests/fixtures").join(spec_file);
+    let golden_path = root_dir().join("../../reference/golden/ui-framework").join(golden_file);
     if !golden_path.exists() {
-        eprintln!("SKIPPED framework_fixtures_match_oracle: {} is missing. Make it with: lazer-oracle framework-fixtures crates/osu-ui/tests/fixtures/framework.json -o reference/golden/ui-framework/framework.json", golden_path.display());
+        eprintln!("SKIPPED framework_fixtures_match_oracle ({spec_file}): {} is missing. Make it with: lazer-oracle framework-fixtures crates/osu-ui/tests/fixtures/{spec_file} -o reference/golden/ui-framework/{golden_file}", golden_path.display());
         return;
     }
     let spec: Json = serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("read spec")).expect("parse spec");
     let golden: Json = serde_json::from_str(&std::fs::read_to_string(&golden_path).expect("read golden")).expect("parse golden");
     let specs = spec["fixtures"].as_array().expect("fixtures");
     let goldens = golden["fixtures"].as_array().expect("golden fixtures");
-    assert_eq!(specs.len(), goldens.len(), "the golden file was made from another spec: re-run the oracle");
+    assert_eq!(specs.len(), goldens.len(), "{golden_file}: the golden file was made from another spec: re-run the oracle");
 
     let only = std::env::var("OSU_UI_FIXTURE").ok();
     let mut report = Vec::new();
@@ -796,7 +959,7 @@ fn framework_fixtures_match_oracle() {
             for (a, b) in on.iter().zip(gn) {
                 compared += 1;
                 let mut errs = Vec::new();
-                compare_node(&mut errs, a, b);
+                compare_node(&mut errs, a, b, check_load_state);
                 for e in errs {
                     fixture_errors.push(format!("t={time} {} ({}): {e}", b["path"].as_str().unwrap_or("?"), b["name"].as_str().unwrap_or("")));
                 }
@@ -808,17 +971,33 @@ fn framework_fixtures_match_oracle() {
             report.push(format!("fixture {name}: {total} mismatches, first:\n    {}", fixture_errors.join("\n    ")));
         }
     }
-    assert!(report.is_empty(), "{} of {} fixtures differ from the oracle ({} nodes compared):\n{}", report.len(), specs.len(), compared, report.join("\n"));
-    eprintln!("framework fixtures: {} fixtures, {} node snapshots and {} input events match the oracle", specs.len(), compared, event_checks);
+    assert!(report.is_empty(), "{} of {} fixtures of {spec_file} differ from the oracle ({} nodes compared):\n{}", report.len(), specs.len(), compared, report.join("\n"));
+    eprintln!("{spec_file}: {} fixtures, {} node snapshots and {} input events match the oracle", specs.len(), compared, event_checks);
+}
+
+#[test]
+fn framework_fixtures_match_oracle() {
+    let (spec, golden, load_state) = FILES[0];
+    compare_file(spec, golden, load_state);
+}
+
+/// Detach and re-attach, pools, `ReceivePositionalInputAt` overrides, edge effect transforms and the load state, with `load_state`
+/// compared as well.
+#[test]
+fn lifecycle_fixtures_match_oracle() {
+    let (spec, golden, load_state) = FILES[1];
+    compare_file(spec, golden, load_state);
 }
 
 /// The fast tree (caches, work lists, invalidation) gives exactly the same snapshots as reference mode (everything every frame).
 #[test]
 fn fixtures_are_identical_in_reference_mode() {
-    let spec_path = root_dir().join("tests/fixtures/framework.json");
-    let spec: Json = serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("read spec")).expect("parse spec");
-    for s in spec["fixtures"].as_array().expect("fixtures") {
-        let (fast, reference) = (run_fixture(s, false), run_fixture(s, true));
-        assert_eq!(fast, reference, "fixture {}: fast and reference mode differ", s["name"]);
+    for (file, _, _) in FILES {
+        let spec_path = root_dir().join("tests/fixtures").join(file);
+        let spec: Json = serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("read spec")).expect("parse spec");
+        for s in spec["fixtures"].as_array().expect("fixtures") {
+            let (fast, reference) = (run_fixture(s, false), run_fixture(s, true));
+            assert_eq!(fast, reference, "fixture {}: fast and reference mode differ", s["name"]);
+        }
     }
 }
