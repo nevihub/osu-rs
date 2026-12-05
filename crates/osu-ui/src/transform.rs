@@ -529,6 +529,7 @@ impl Tree {
         }
         self.process_events(&mut events);
         self.events = events;
+        self.sync_busy(node);
     }
 
     /// framework: Transformable.updateTransforms
@@ -571,6 +572,7 @@ impl Tree {
         }
         self.process_events(&mut events);
         self.events = events;
+        self.sync_busy(node);
     }
 
     /// framework: Transformable.FinishTransforms
@@ -605,18 +607,24 @@ impl Tree {
                 }
             }
         }
+        self.sync_busy(node);
     }
 
     /// framework: Transformable.RemoveTransform
     fn remove_transform_uid(&mut self, node: NodeId, uid: u64) -> Option<Transform> {
+        let mut found = None;
         for tr in self.nodes[node.0 as usize].trackers.iter_mut() {
             if let Some(p) = tr.transforms.iter().position(|t| t.uid == uid) {
                 let t = tr.transforms.remove(p);
                 tr.reset_last_applied();
-                return Some(t);
+                found = Some(t);
+                break;
             }
         }
-        None
+        if found.is_some() {
+            self.sync_busy(node);
+        }
+        found
     }
 
     fn modify_transform(&mut self, node: NodeId, uid: u64, f: impl FnOnce(&mut Transform)) {
@@ -655,7 +663,7 @@ impl Tree {
     fn new_seq(&mut self, origin: NodeId) -> SeqId {
         let start = self.transform_start_time(origin);
         let seq = Seq { origin, transforms: Vec::new(), has_completed: true, start_time: start, current_time: start, last: None, last_end_time: start, on_complete: None, on_abort: None };
-        self.seq_dirty = true;
+        self.seq_created += 1;
         if let Some(i) = self.free_seqs.pop() {
             self.seqs[i as usize] = Some(seq);
             SeqId(i)
@@ -827,7 +835,8 @@ impl Tree {
 
     /// framework: Drawable.Expire
     pub fn expire(&mut self, node: NodeId, calculate_lifetime_start: bool) {
-        self.nodes[node.0 as usize].lifetime_end = self.latest_transform_end_time(node);
+        let end = self.latest_transform_end_time(node);
+        let mut start = self.nodes[node.0 as usize].lifetime_start;
         if calculate_lifetime_start {
             let mut min = f64::MAX;
             for tr in &self.nodes[node.0 as usize].trackers {
@@ -837,8 +846,9 @@ impl Tree {
                     }
                 }
             }
-            self.nodes[node.0 as usize].lifetime_start = if min < i32::MAX as f64 { min } else { i32::MIN as f64 };
+            start = if min < i32::MAX as f64 { min } else { i32::MIN as f64 };
         }
+        self.set_lifetime(node, start, end);
     }
 
     /// `drawable.Delay(delay)`: a new sequence offset by `delay`.
@@ -1042,11 +1052,13 @@ impl Tree {
     }
 
     /// Frees the sequences no transform refers to any more (called at the end of `update`). Handles become invalid.
+    /// Looks at every node's transforms, so it only runs once as many sequences have been created since the last sweep as were
+    /// alive after it (the cost per created sequence stays constant).
     pub(crate) fn sweep_sequences(&mut self) {
-        if !self.seq_dirty {
+        if self.seq_created < self.seq_sweep_at {
             return;
         }
-        self.seq_dirty = false;
+        self.seq_created = 0;
         let mut live = std::mem::take(&mut self.seq_live);
         live.clear();
         live.resize(self.seqs.len(), false);
@@ -1065,8 +1077,7 @@ impl Tree {
                 self.free_seqs.push(i as u32);
             }
         }
-        // sequences kept alive by transforms stay allocated, so the next sweep must look again
-        self.seq_dirty = self.seqs.iter().any(|s| s.is_some());
+        self.seq_sweep_at = (self.seqs.iter().filter(|s| s.is_some()).count() as u32).max(64);
         self.seq_live = live;
     }
 }

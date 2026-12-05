@@ -1,8 +1,8 @@
 //! One drawable of the tree. A node is a `Drawable`, and for containers also a `CompositeDrawable` / `FillFlowContainer`.
 //! Write properties through the `Tree` setters (they keep framework's side effects); fields are public to read.
 
-use crate::colour::{BlendingParameters, Color4, ColourInfo};
-use crate::math::{Anchor, Axes, FillMode, MarginPadding, Vec2};
+use crate::colour::{BlendingParameters, Color4, ColourInfo, DrawColourInfo};
+use crate::math::{Anchor, Axes, DrawInfo, FillMode, MarginPadding, Vec2};
 use crate::transform::Tracker;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -158,6 +158,24 @@ pub struct Node {
     /// `Transformable.RemoveCompletedTransforms`: inherited from the parent when added, unless `remove_completed_overridden`.
     pub remove_completed_transforms: bool,
     pub remove_completed_overridden: bool,
+
+    // invalidation caches and per-frame work bookkeeping (see `cache.rs`)
+    /// `INV_*` bits of `cache.rs`: which cached values below are stale.
+    pub(crate) inv: u8,
+    /// `Drawable.DrawInfo`, valid while `INV_DI` is clear.
+    pub(crate) di: DrawInfo,
+    /// `Drawable.DrawColourInfo`, valid while `INV_CI` is clear.
+    pub(crate) ci: DrawColourInfo,
+    /// `FlowContainer.layout` is invalid: the next update lays the children out again.
+    pub(crate) layout_dirty: bool,
+    /// `CompositeDrawable.childrenSizeDependencies` is invalid: the next update computes the auto size again.
+    pub(crate) autosize_dirty: bool,
+    /// Children were added: the next update checks their life.
+    pub(crate) life_dirty: bool,
+    /// How many children have a lifetime other than the default (their life is checked every frame).
+    pub(crate) timed_children: u32,
+    /// This node itself has per-frame work (transforms, timed children, pending layout), counted in `Hot::busy` up the chain.
+    pub(crate) own_busy: bool,
 }
 
 impl Node {
@@ -220,6 +238,14 @@ impl Node {
             last_update_transforms_time: 0.0,
             remove_completed_transforms: true,
             remove_completed_overridden: false,
+            inv: crate::cache::INV_ALL,
+            di: DrawInfo::IDENTITY,
+            ci: DrawColourInfo::ROOT,
+            layout_dirty: false,
+            autosize_dirty: false,
+            life_dirty: false,
+            timed_children: 0,
+            own_busy: false,
         }
     }
 

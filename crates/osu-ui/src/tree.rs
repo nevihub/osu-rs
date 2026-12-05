@@ -2,10 +2,12 @@
 //!
 //! framework: osu.Framework/Graphics/{Drawable, Containers/CompositeDrawable, Containers/FillFlowContainer}.cs
 //!
-//! Geometry is computed on demand from the properties (no invalidation caches): `DrawSize`, `DrawInfo`,
-//! `ScreenSpaceDrawQuad` always reflect the current properties. The only state that lags is what the framework
-//! also computes once per frame: flow positions and autosize results, written during `update`.
+//! The public geometry accessors (`draw_size`, `draw_info`, `screen_space_draw_quad`, ...) compute from the properties on demand
+//! and always reflect them. What a frame needs (`DrawInfo`, `DrawColourInfo`, what each leaf draws) is cached and recomputed
+//! only when invalidated (`cache.rs`); the setters here do the invalidating. The only state that lags the properties is what the
+//! framework also computes once per frame: flow positions and autosize results, written during `update`.
 
+use crate::cache::*;
 use crate::colour::{BlendingParameters, ColourInfo, DrawColourInfo};
 use crate::math::*;
 use crate::node::*;
@@ -17,11 +19,21 @@ pub struct Tree {
     clocks: Vec<f64>,
     pub(crate) seqs: Vec<Option<Seq>>,
     pub(crate) free_seqs: Vec<u32>,
-    pub(crate) seq_dirty: bool,
+    /// Sequences created since the last sweep, and how many make the next sweep worthwhile.
+    pub(crate) seq_created: u32,
+    pub(crate) seq_sweep_at: u32,
     pub(crate) seq_live: Vec<bool>,
     pub(crate) next_uid: u64,
     pub(crate) events: Vec<SeqEvent>,
-    needs_load: bool,
+    /// Nodes added since the last update (their `load` is pending).
+    unloaded: Vec<NodeId>,
+    /// The hot, dense per-node data (`cache.rs`), indexed like `nodes`.
+    pub(crate) hot: Vec<Hot>,
+    /// Flagged nodes whose parent was clean when they were flagged: where `refresh` starts.
+    pub(crate) dirty_roots: Vec<NodeId>,
+    pub(crate) reference: bool,
+    /// Each clock's time at the end of the previous update.
+    clock_prev: Vec<f64>,
     flow_children: Vec<NodeId>,
     flow_positions: Vec<Vec2>,
     flow_layout: Vec<Vec2>,
@@ -42,15 +54,20 @@ impl Tree {
         root.is_alive = true;
         Tree {
             nodes: vec![root],
+            hot: vec![Hot::new(false)],
+            dirty_roots: vec![NodeId(0)],
+            reference: false,
+            clock_prev: vec![0.0],
+            unloaded: vec![NodeId(0)],
             free: Vec::new(),
             clocks: vec![0.0],
             seqs: Vec::new(),
             free_seqs: Vec::new(),
-            seq_dirty: false,
+            seq_created: 0,
+            seq_sweep_at: 64,
             seq_live: Vec::new(),
             next_uid: 0,
             events: Vec::new(),
-            needs_load: true,
             flow_children: Vec::new(),
             flow_positions: Vec::new(),
             flow_layout: Vec::new(),
@@ -79,6 +96,7 @@ impl Tree {
 
     pub fn add_clock(&mut self, time: f64) -> ClockId {
         self.clocks.push(time);
+        self.clock_prev.push(time);
         ClockId(self.clocks.len() as u32 - 1)
     }
 
@@ -93,6 +111,21 @@ impl Tree {
     /// `Drawable.Clock = ...`: the node and its descendants (without a clock of their own) use this clock.
     pub fn set_clock(&mut self, id: NodeId, clock: Option<ClockId>) {
         self.n(id).clock = clock;
+        // the life of this node's children and of this node itself is judged by the clock
+        if self.nodes[id.0 as usize].kind.is_composite() {
+            self.set_life_dirty(id);
+        }
+        if let Some(p) = self.nodes[id.0 as usize].parent {
+            self.set_life_dirty(p);
+        }
+    }
+
+    fn set_life_dirty(&mut self, id: NodeId) {
+        let n = self.n(id);
+        if !n.life_dirty {
+            n.life_dirty = true;
+            self.sync_busy(id);
+        }
     }
 
     /// `Time.Current` of a node: the time of its own clock, else of the nearest ancestor with one, else clock 0.
@@ -120,15 +153,22 @@ impl Tree {
         assert!(self.nodes[parent.0 as usize].kind.is_composite(), "only containers have children");
         let mut node = Node::new(kind);
         node.depth = depth;
+        let hot = Hot::new(!kind.is_composite());
         let id = if let Some(i) = self.free.pop() {
             self.nodes[i as usize] = node;
+            self.hot[i as usize] = hot;
             NodeId(i)
         } else {
             self.nodes.push(node);
+            self.hot.push(hot);
             NodeId(self.nodes.len() as u32 - 1)
         };
         self.add_internal(parent, id);
-        self.needs_load = true;
+        self.unloaded.push(id);
+        // the next update decides whether the new child is alive; a flow or auto-sized parent lays out again
+        self.set_life_dirty(parent);
+        self.mark_layout(parent);
+        self.mark_autosize(parent);
         id
     }
 
@@ -155,6 +195,23 @@ impl Tree {
         let p = &mut self.nodes[parent.0 as usize];
         p.children.retain(|c| *c != child);
         p.alive.retain(|c| *c != child);
+        self.release_child(parent, child);
+    }
+
+    /// `child` has just left `parent`'s lists: take its work out of the parent chain's counts, mark the parent for layout
+    /// and free the subtree.
+    fn release_child(&mut self, parent: NodeId, child: NodeId) {
+        let b = self.hot[child.0 as usize].busy;
+        if b != 0 {
+            self.busy_adjust(parent, (b as i32).wrapping_neg());
+        }
+        let c = &self.nodes[child.0 as usize];
+        if c.lifetime_start != f64::MIN || c.lifetime_end != f64::MAX {
+            self.nodes[parent.0 as usize].timed_children -= 1;
+            self.sync_busy(parent);
+        }
+        self.mark_layout(parent);
+        self.mark_autosize(parent);
         self.free_subtree(child);
     }
 
@@ -164,6 +221,9 @@ impl Tree {
             self.free_subtree(k);
         }
         self.nodes[id.0 as usize] = Node::new(Kind::Container);
+        let mut h = Hot::new(false);
+        h.present = false;
+        self.hot[id.0 as usize] = h;
         self.free.push(id.0);
     }
 
@@ -181,6 +241,7 @@ impl Tree {
         if was_alive {
             self.insert_alive(parent, child);
         }
+        self.mark_layout(parent);
     }
 
     fn cmp_key(&self, id: NodeId) -> (f32, u64) {
@@ -205,7 +266,7 @@ impl Tree {
         self.nodes[parent.0 as usize].alive.insert(pos, child);
     }
 
-    // ---- property setters (framework property semantics) ----
+    // ---- property setters (framework property semantics; each also invalidates what depends on the property, `cache.rs`) ----
 
     pub fn set_name(&mut self, id: NodeId, name: &str) {
         self.n(id).name = name.to_string();
@@ -213,34 +274,67 @@ impl Tree {
 
     pub fn set_position(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite(), "Position must be finite, but is {v:?}.");
-        self.n(id).position = v;
+        let n = self.n(id);
+        if n.position == v {
+            return;
+        }
+        let axes = (n.position.x != v.x) as u8 | (((n.position.y != v.y) as u8) << 1);
+        n.position = v;
+        self.inv_di(id);
+        self.child_changed(id, Some(Axes(axes)));
     }
     pub fn set_x(&mut self, id: NodeId, x: f32) {
         assert!(x.is_finite(), "X must be finite, but is {x}.");
-        self.n(id).position.x = x;
+        let n = self.n(id);
+        if n.position.x == x {
+            return;
+        }
+        n.position.x = x;
+        self.inv_di(id);
+        self.child_changed(id, Some(Axes::X));
     }
     pub fn set_y(&mut self, id: NodeId, y: f32) {
         assert!(y.is_finite(), "Y must be finite, but is {y}.");
-        self.n(id).position.y = y;
+        let n = self.n(id);
+        if n.position.y == y {
+            return;
+        }
+        n.position.y = y;
+        self.inv_di(id);
+        self.child_changed(id, Some(Axes::Y));
     }
 
     pub fn set_size(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite(), "Size must be finite, but is {v:?}.");
         let n = self.n(id);
         assert!(n.auto_size_axes.0 & 3 == 0, "The Size of a CompositeDrawable with AutoSizeAxes can not be set manually.");
-        n.size = v;
+        self.write_size(id, v);
     }
     pub fn set_width(&mut self, id: NodeId, w: f32) {
         assert!(w.is_finite(), "Width must be finite, but is {w}.");
         let n = self.n(id);
         assert!(!n.auto_size_axes.has(Axes::X), "The width of a CompositeDrawable with AutoSizeAxes can not be set manually.");
-        n.size.x = w;
+        let v = v2(w, n.size.y);
+        self.write_size(id, v);
     }
     pub fn set_height(&mut self, id: NodeId, h: f32) {
         assert!(h.is_finite(), "Height must be finite, but is {h}.");
         let n = self.n(id);
         assert!(!n.auto_size_axes.has(Axes::Y), "The height of a CompositeDrawable with AutoSizeAxes can not be set manually.");
-        n.size.y = h;
+        let v = v2(n.size.x, h);
+        self.write_size(id, v);
+    }
+
+    /// `Drawable.Size = ...` (also what auto size writes): the invalidation of a size change.
+    pub(crate) fn write_size(&mut self, id: NodeId, v: Vec2) {
+        let n = self.n(id);
+        if n.size == v {
+            return;
+        }
+        let axes = (n.size.x != v.x) as u8 | (((n.size.y != v.y) as u8) << 1);
+        n.size = v;
+        self.inv_size(id);
+        self.child_changed(id, Some(Axes(axes)));
     }
 
     /// framework: Drawable.RelativeSizeAxes (the size is converted so the drawable keeps its size)
@@ -275,6 +369,8 @@ impl Tree {
         if value.has(Axes::Y) && n.size.y == 0.0 {
             n.size.y = 1.0;
         }
+        self.inv_size(id);
+        self.child_changed(id, None);
     }
 
     /// framework: Drawable.RelativePositionAxes
@@ -296,30 +392,69 @@ impl Tree {
             n.position.y *= conv.y;
         }
         n.relative_position_axes = value;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
 
     pub fn set_fill_mode(&mut self, id: NodeId, m: FillMode) {
-        self.n(id).fill_mode = m;
+        let n = self.n(id);
+        if n.fill_mode == m {
+            return;
+        }
+        n.fill_mode = m;
+        self.inv_size(id);
+        self.child_changed(id, None);
     }
     pub fn set_fill_aspect_ratio(&mut self, id: NodeId, r: f32) {
         assert!(r.is_finite() && r != 0.0, "FillAspectRatio must be finite and non-zero");
-        self.n(id).fill_aspect_ratio = r;
+        let n = self.n(id);
+        if n.fill_aspect_ratio == r {
+            return;
+        }
+        n.fill_aspect_ratio = r;
+        self.inv_size(id);
+        self.child_changed(id, None);
     }
     pub fn set_scale(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite());
-        self.n(id).scale = v;
+        let n = self.n(id);
+        if n.scale == v {
+            return;
+        }
+        n.scale = v;
+        self.inv_di(id);
+        self.sync_present(id);
+        self.child_changed(id, None);
     }
     pub fn set_shear(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite());
-        self.n(id).shear = v;
+        let n = self.n(id);
+        if n.shear == v {
+            return;
+        }
+        n.shear = v;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     pub fn set_rotation(&mut self, id: NodeId, r: f32) {
         assert!(r.is_finite());
-        self.n(id).rotation = r;
+        let n = self.n(id);
+        if n.rotation == r {
+            return;
+        }
+        n.rotation = r;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     pub fn set_origin(&mut self, id: NodeId, a: Anchor) {
         assert!(a.0 != 0, "Cannot set origin to 0.");
-        self.n(id).origin = a;
+        let n = self.n(id);
+        if n.origin == a {
+            return;
+        }
+        n.origin = a;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     /// `OriginPosition = ...`: a custom origin in the drawable's own units.
     pub fn set_origin_position(&mut self, id: NodeId, v: Vec2) {
@@ -327,10 +462,18 @@ impl Tree {
         let n = self.n(id);
         n.custom_origin = v;
         n.origin = Anchor::CUSTOM;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     pub fn set_anchor(&mut self, id: NodeId, a: Anchor) {
         assert!(a.0 != 0, "Cannot set anchor to 0.");
-        self.n(id).anchor = a;
+        let n = self.n(id);
+        if n.anchor == a {
+            return;
+        }
+        n.anchor = a;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     /// `RelativeAnchorPosition = ...`: a custom anchor as a fraction of the parent's child size.
     pub fn set_relative_anchor_position(&mut self, id: NodeId, v: Vec2) {
@@ -338,35 +481,90 @@ impl Tree {
         let n = self.n(id);
         n.custom_relative_anchor = v;
         n.anchor = Anchor::CUSTOM;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     pub fn set_margin(&mut self, id: NodeId, m: MarginPadding) {
         assert!(m.is_finite());
-        self.n(id).margin = m;
+        let n = self.n(id);
+        if n.margin == m {
+            return;
+        }
+        n.margin = m;
+        self.inv_di(id);
+        self.child_changed(id, None);
     }
     pub fn set_padding(&mut self, id: NodeId, p: MarginPadding) {
         assert!(p.is_finite());
         assert!(self.nodes[id.0 as usize].kind.is_composite(), "only containers have padding");
-        self.n(id).padding = p;
+        let n = self.n(id);
+        if n.padding == p {
+            return;
+        }
+        n.padding = p;
+        self.inv_children_space(id);
+        self.mark_layout(id);
+        self.mark_autosize(id);
     }
     pub fn set_colour(&mut self, id: NodeId, c: ColourInfo) {
-        self.n(id).colour = c;
+        let n = self.n(id);
+        if n.colour == c {
+            return;
+        }
+        n.colour = c;
+        self.inv_ci(id);
     }
     pub fn set_alpha(&mut self, id: NodeId, a: f32) {
-        self.n(id).alpha = a;
+        let n = self.n(id);
+        if n.alpha == a {
+            return;
+        }
+        n.alpha = a;
+        self.inv_ci(id);
+        self.sync_present(id);
     }
     pub fn set_always_present(&mut self, id: NodeId, v: bool) {
-        self.n(id).always_present = v;
+        let n = self.n(id);
+        if n.always_present == v {
+            return;
+        }
+        n.always_present = v;
+        self.sync_present(id);
     }
     pub fn set_blending(&mut self, id: NodeId, b: BlendingParameters) {
-        self.n(id).blending = b;
+        let n = self.n(id);
+        if n.blending == b {
+            return;
+        }
+        n.blending = b;
+        self.inv_ci(id);
     }
     pub fn set_lifetime(&mut self, id: NodeId, start: f64, end: f64) {
         let n = self.n(id);
+        let was_timed = n.lifetime_start != f64::MIN || n.lifetime_end != f64::MAX;
         n.lifetime_start = start;
         n.lifetime_end = end;
+        let is_timed = start != f64::MIN || end != f64::MAX;
+        if let Some(p) = self.nodes[id.0 as usize].parent {
+            if was_timed != is_timed {
+                let pn = &mut self.nodes[p.0 as usize];
+                if is_timed {
+                    pn.timed_children += 1;
+                } else {
+                    pn.timed_children -= 1;
+                }
+            }
+            // the parent judges the new lifetime at the next update
+            self.set_life_dirty(p);
+        }
     }
     pub fn set_bypass_auto_size_axes(&mut self, id: NodeId, a: Axes) {
-        self.n(id).bypass_auto_size_additional = a;
+        let n = self.n(id);
+        if n.bypass_auto_size_additional == a {
+            return;
+        }
+        n.bypass_auto_size_additional = a;
+        self.child_changed(id, None);
     }
     /// `AutoSizeAxes = ...`
     pub fn set_auto_size_axes(&mut self, id: NodeId, a: Axes) {
@@ -374,12 +572,21 @@ impl Tree {
         assert!(n.kind.is_composite());
         assert!(n.relative_size_axes.0 & a.0 == 0, "No axis can be relatively sized and automatically sized at the same time.");
         n.auto_size_axes = a;
+        self.mark_autosize(id);
+        self.mark_layout(id);
     }
     pub fn set_masking(&mut self, id: NodeId, m: bool) {
         self.n(id).masking = m;
+        self.sync_cflags(id);
     }
     pub fn set_corner_radius(&mut self, id: NodeId, r: f32) {
-        self.n(id).corner_radius = r;
+        let n = self.n(id);
+        if n.corner_radius == r {
+            return;
+        }
+        n.corner_radius = r;
+        // CompositeDrawable.BoundingBox grows with the radius
+        self.child_changed(id, None);
     }
     pub fn set_corner_exponent(&mut self, id: NodeId, e: f32) {
         assert!(e > 0.0 && e <= 10.0, "CornerExponent may not be <=0 or >10 for numerical correctness.");
@@ -396,23 +603,51 @@ impl Tree {
     }
     pub fn set_edge_effect(&mut self, id: NodeId, e: EdgeEffect) {
         self.n(id).edge_effect = e;
+        self.sync_cflags(id);
     }
     pub fn set_relative_child_size(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite() && v.x != 0.0 && v.y != 0.0, "RelativeChildSize must be finite and non-zero, but is {v:?}.");
-        self.n(id).relative_child_size = v;
+        let n = self.n(id);
+        if n.relative_child_size == v {
+            return;
+        }
+        n.relative_child_size = v;
+        self.inv_children_space(id);
+        self.mark_layout(id);
     }
     pub fn set_relative_child_offset(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite());
-        self.n(id).relative_child_offset = v;
+        let n = self.n(id);
+        if n.relative_child_offset == v {
+            return;
+        }
+        n.relative_child_offset = v;
+        self.inv_children_space(id);
+        self.mark_layout(id);
     }
     pub fn set_direction(&mut self, id: NodeId, d: FillDirection) {
-        self.n(id).direction = d;
+        let n = self.n(id);
+        if n.direction == d {
+            return;
+        }
+        n.direction = d;
+        self.mark_layout(id);
     }
     pub fn set_spacing(&mut self, id: NodeId, s: Vec2) {
-        self.n(id).spacing = s;
+        let n = self.n(id);
+        if n.spacing == s {
+            return;
+        }
+        n.spacing = s;
+        self.mark_layout(id);
     }
     pub fn set_maximum_size(&mut self, id: NodeId, s: Vec2) {
-        self.n(id).maximum_size = s;
+        let n = self.n(id);
+        if n.maximum_size == s {
+            return;
+        }
+        n.maximum_size = s;
+        self.mark_layout(id);
     }
     /// `FlowContainer.LayoutDuration`: animated layout is not ported.
     pub fn set_layout_duration(&mut self, id: NodeId, d: f32) {
@@ -421,21 +656,53 @@ impl Tree {
     }
     /// `FlowContainer.SetLayoutPosition`
     pub fn set_layout_position(&mut self, id: NodeId, v: f32) {
-        self.n(id).layout_position = v;
+        let n = self.n(id);
+        if n.layout_position == v {
+            return;
+        }
+        n.layout_position = v;
+        if let Some(p) = self.nodes[id.0 as usize].parent {
+            self.mark_layout(p);
+        }
     }
     pub fn set_text(&mut self, id: NodeId, text: &str, font_size: f32) {
         let n = self.n(id);
-        n.text = text.to_string();
+        if n.text == text && n.font_size == font_size {
+            return;
+        }
+        n.text.clear();
+        n.text.push_str(text);
         n.font_size = font_size;
+        self.inv_geo(id);
     }
     pub fn set_handle_positional_input(&mut self, id: NodeId, v: bool) {
         self.n(id).handle_positional_input = v;
     }
     /// `RemoveCompletedTransforms` of this node (as an overridden property); children added later inherit it.
     pub fn set_remove_completed_transforms(&mut self, id: NodeId, v: bool) {
+        let was = self.nodes[id.0 as usize].remove_completed_transforms;
+        if was && !v {
+            // The node may have been skipped as idle: its last update time is the previous frame's, as if it had been updated.
+            let prev = self.clock_prev[self.clock_of(id).0 as usize];
+            self.n(id).last_update_transforms_time = prev;
+        }
         let n = self.n(id);
         n.remove_completed_transforms = v;
         n.remove_completed_overridden = true;
+        self.sync_busy(id);
+    }
+
+    /// The clock `id` runs on: its own, else the nearest ancestor's, else clock 0.
+    pub(crate) fn clock_of(&self, id: NodeId) -> ClockId {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let n = &self.nodes[c.0 as usize];
+            if let Some(clock) = n.clock {
+                return clock;
+            }
+            cur = n.parent;
+        }
+        ClockId(0)
     }
 
     // ---- reading and writing the members transforms act on ----
@@ -834,35 +1101,55 @@ impl Tree {
     // ---- per-frame update ----
 
     /// One frame: transforms, lifetimes, flow layout and autosize, in the framework's order
-    /// (`Drawable.UpdateSubTree` / `CompositeDrawable.UpdateSubTree`). Set the clocks' times first.
+    /// (`Drawable.UpdateSubTree` / `CompositeDrawable.UpdateSubTree`), then `refresh` of the geometry and colour caches.
+    /// Set the clocks' times first. Only subtrees with something to do are entered (`cache.rs`).
     pub fn update(&mut self) {
-        if self.needs_load {
-            self.needs_load = false;
-            self.load_subtree(NodeId(0), ClockId(0));
+        if !self.unloaded.is_empty() {
+            let mut list = std::mem::take(&mut self.unloaded);
+            // parents are always added before their children, so this is parents first
+            for id in list.drain(..) {
+                self.load_node(id);
+            }
+            self.unloaded = list;
         }
-        self.update_subtree(NodeId(0), ClockId(0));
+        if self.reference {
+            self.reference_load(NodeId(0), ClockId(0));
+        }
+        if self.hot[0].busy > 0 || self.reference {
+            self.update_subtree(NodeId(0), ClockId(0));
+        }
         self.sweep_sequences();
+        self.clock_prev.clear();
+        self.clock_prev.extend_from_slice(&self.clocks);
+        self.refresh();
     }
 
     /// Loading a composite decides which of its children are alive, whether or not the composite itself is ever updated
     /// (framework: CompositeDrawable.load / LoadComplete -> checkChildrenLife).
-    fn load_subtree(&mut self, id: NodeId, inherited: ClockId) {
-        let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
-        if !self.nodes[id.0 as usize].loaded {
-            self.nodes[id.0 as usize].loaded = true;
-            if self.nodes[id.0 as usize].kind.is_composite() {
-                self.update_children_life(id, clock);
-            }
+    fn load_node(&mut self, id: NodeId) {
+        if self.nodes[id.0 as usize].loaded {
+            return;
         }
+        self.nodes[id.0 as usize].loaded = true;
+        if self.nodes[id.0 as usize].kind.is_composite() {
+            let clock = self.clock_of(id);
+            self.update_children_life(id, clock);
+        }
+    }
+
+    /// Reference mode: the load of every node, depth first as before the work lists existed.
+    fn reference_load(&mut self, id: NodeId, inherited: ClockId) {
+        let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
+        self.load_node(id);
         let mut i = 0;
         while i < self.nodes[id.0 as usize].children.len() {
             let c = self.nodes[id.0 as usize].children[i];
-            self.load_subtree(c, clock);
+            self.reference_load(c, clock);
             i += 1;
         }
     }
 
-    fn update_subtree(&mut self, id: NodeId, inherited: ClockId) -> bool {
+    fn update_subtree(&mut self, id: NodeId, inherited: ClockId) {
         let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
         let time = self.clocks[clock.0 as usize];
 
@@ -873,36 +1160,51 @@ impl Tree {
             self.update_transforms_at(id, time, false, &mut events);
             self.process_events(&mut events);
             self.events = events;
+            self.sync_busy(id);
         }
         // Update() of a plain drawable does nothing; a non-present drawable returns here.
         if !self.nodes[id.0 as usize].kind.is_composite() {
-            return true;
+            return;
         }
 
         // CompositeDrawable.UpdateSubTree: children's life is updated even when we are invisible
-        self.update_children_life(id, clock);
+        if self.nodes[id.0 as usize].timed_children > 0 || self.nodes[id.0 as usize].life_dirty || self.reference {
+            self.nodes[id.0 as usize].life_dirty = false;
+            self.update_children_life(id, clock);
+            self.sync_busy(id);
+        }
         if !self.nodes[id.0 as usize].is_present() {
-            return false;
+            return;
         }
 
         let mut i = 0;
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
-            self.update_subtree(c, clock);
             i += 1;
+            if self.reference || self.hot[c.0 as usize].busy > 0 {
+                self.update_subtree(c, clock);
+            }
         }
 
         // UpdateAfterChildren
-        if self.nodes[id.0 as usize].kind == Kind::FillFlow {
+        if self.nodes[id.0 as usize].kind == Kind::FillFlow && (self.nodes[id.0 as usize].layout_dirty || self.reference) {
             self.perform_layout(id);
+            // Validated after the layout, so the positions it writes do not invalidate it again. They do invalidate the
+            // auto size (as in the framework), which is computed next.
+            self.nodes[id.0 as usize].layout_dirty = false;
+            self.sync_busy(id);
         }
         // updateChildrenSizeDependencies
-        self.update_auto_size(id);
-        true
+        if self.nodes[id.0 as usize].autosize_dirty || self.reference {
+            self.update_auto_size(id);
+            self.nodes[id.0 as usize].autosize_dirty = false;
+            self.sync_busy(id);
+        }
     }
 
     /// framework: CompositeDrawable.CheckChildrenLife
     fn update_children_life(&mut self, id: NodeId, clock: ClockId) {
+        let mut changed = false;
         let mut i = 0;
         while i < self.nodes[id.0 as usize].children.len() {
             let c = self.nodes[id.0 as usize].children[i];
@@ -913,6 +1215,9 @@ impl Tree {
                 if !child.is_alive {
                     self.nodes[c.0 as usize].is_alive = true;
                     self.insert_alive(id, c);
+                    // nothing cached about the subtree can be trusted: it was not kept in step while it was not alive
+                    self.force_inv(c);
+                    changed = true;
                 }
             } else {
                 // Drawable.RemoveWhenNotAlive => Parent == null || Time.Current > LifetimeStart
@@ -920,23 +1225,35 @@ impl Tree {
                 if child.is_alive || remove_when_not_alive {
                     self.nodes[id.0 as usize].alive.retain(|a| *a != c);
                     self.nodes[c.0 as usize].is_alive = false;
+                    changed = true;
                     if remove_when_not_alive {
                         self.nodes[id.0 as usize].children.remove(i);
-                        self.free_subtree(c);
+                        self.release_child(id, c);
                         continue;
                     }
                 }
             }
             i += 1;
         }
+        if changed {
+            // FlowContainer.UpdateChildrenLife -> InvalidateLayout; the auto size follows the alive children
+            self.mark_layout(id);
+            self.mark_autosize(id);
+        }
     }
 
     /// framework: CompositeDrawable.updateAutoSize / computeAutoSize
     fn update_auto_size(&mut self, id: NodeId) {
-        let axes = self.nodes[id.0 as usize].auto_size_axes;
-        if axes == Axes::NONE {
+        if self.nodes[id.0 as usize].auto_size_axes == Axes::NONE {
             return;
         }
+        let new_size = self.compute_auto_size(id);
+        self.write_size(id, new_size);
+    }
+
+    /// framework: CompositeDrawable.computeAutoSize: the size the children ask for (nothing is written).
+    pub(crate) fn compute_auto_size(&mut self, id: NodeId) -> Vec2 {
+        let axes = self.nodes[id.0 as usize].auto_size_axes;
         assert!(self.nodes[id.0 as usize].auto_size_duration == 0.0, "todo!(AutoSizeDuration > 0: AutoSizeTransform is not ported)");
         // computeAutoSize runs with zero padding and margin
         let original_padding = self.nodes[id.0 as usize].padding;
@@ -971,9 +1288,43 @@ impl Tree {
         self.nodes[id.0 as usize].margin = original_margin;
 
         let b = max_bound + original_padding.total();
-        let n = &mut self.nodes[id.0 as usize];
-        let new_size = v2(if axes.has(Axes::X) { b.x } else { n.size.x }, if axes.has(Axes::Y) { b.y } else { n.size.y });
-        n.size = new_size;
+        let n = &self.nodes[id.0 as usize];
+        v2(if axes.has(Axes::X) { b.x } else { n.size.x }, if axes.has(Axes::Y) { b.y } else { n.size.y })
+    }
+
+    /// Test hook: every drawn container whose layout is not pending is at rest: its auto size and its flow positions are what a
+    /// new computation gives (within `tol` px). A pending layout is allowed to differ.
+    pub fn check_layouts(&mut self, tol: f32) -> Result<(), String> {
+        let mut stack = vec![NodeId(0)];
+        while let Some(id) = stack.pop() {
+            let n = &self.nodes[id.0 as usize];
+            if !n.kind.is_composite() || !n.is_present() {
+                continue;
+            }
+            stack.extend(n.alive.iter().copied());
+            if n.auto_size_axes != Axes::NONE && !n.autosize_dirty {
+                let (old, name) = (n.size, n.name.clone());
+                let new = self.compute_auto_size(id);
+                if (old.x - new.x).abs() > tol || (old.y - new.y).abs() > tol {
+                    return Err(format!("auto size of {id:?} {name:?} is stale: {old:?}, a new computation gives {new:?}"));
+                }
+            }
+            let n = &self.nodes[id.0 as usize];
+            if n.kind == Kind::FillFlow && !n.layout_dirty && !n.children.is_empty() {
+                let name = n.name.clone();
+                let mut children = Vec::new();
+                let mut positions = Vec::new();
+                self.flowing_children(id, &mut children);
+                self.compute_layout_positions(id, &children, &mut positions);
+                for (c, p) in children.iter().zip(&positions) {
+                    let have = self.nodes[c.0 as usize].position;
+                    if (have.x - p.x).abs() > tol || (have.y - p.y).abs() > tol {
+                        return Err(format!("flow layout of {id:?} {name:?} is stale: child {c:?} is at {have:?}, a new layout gives {p:?}"));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // ---- FillFlowContainer ----

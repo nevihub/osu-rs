@@ -3,6 +3,8 @@
 //! alpha and colours within 1e-3 (the task allows 1/255), same present / alive / blending, same tree shape.
 //! Without the golden file the test prints why and passes (golden files are not in git; see reference/golden/SCHEMA.md).
 
+mod common;
+
 use osu_ui::*;
 use serde_json::Value as Json;
 use std::path::PathBuf;
@@ -315,9 +317,10 @@ fn preorder(tree: &Tree, id: NodeId, out: &mut Vec<NodeId>) {
     }
 }
 
-fn run_fixture(spec: &Json) -> Vec<Json> {
+fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     let rewind = spec.get("rewind").and_then(|r| r.as_bool()).unwrap_or(false);
     let mut tree = Tree::new();
+    tree.set_reference_mode(reference);
     let mut list = Vec::new();
     let root = tree.root();
     build(&mut tree, None, &spec["tree"], rewind, &mut list);
@@ -332,6 +335,9 @@ fn run_fixture(spec: &Json) -> Vec<Json> {
         let time = t.as_f64().expect("number");
         tree.set_clock_time(ClockId(0), time);
         tree.update();
+        if !reference {
+            common::assert_caches_and_emit(&tree, &format!("{} t={time}", spec["name"].as_str().unwrap_or("?")));
+        }
         let mut lines = Vec::new();
         dump::dump(&tree, tree.root(), &mut lines);
         let nodes: Vec<Json> = lines.iter().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad dump line {l}: {e}"))).collect();
@@ -374,7 +380,7 @@ fn framework_fixtures_match_oracle() {
         if only.as_deref().is_some_and(|o| o != name) {
             continue;
         }
-        let ours = run_fixture(s);
+        let ours = run_fixture(s, false);
         let gold = g["samples"].as_array().expect("golden samples");
         assert_eq!(ours.len(), gold.len(), "{name}: sample count");
         let mut fixture_errors: Vec<String> = Vec::new();
@@ -405,4 +411,15 @@ fn framework_fixtures_match_oracle() {
     }
     assert!(report.is_empty(), "{} of {} fixtures differ from the oracle ({} nodes compared):\n{}", report.len(), specs.len(), compared, report.join("\n"));
     eprintln!("framework fixtures: {} fixtures, {} node snapshots match the oracle", specs.len(), compared);
+}
+
+/// The fast tree (caches, work lists, invalidation) gives exactly the same snapshots as reference mode (everything every frame).
+#[test]
+fn fixtures_are_identical_in_reference_mode() {
+    let spec_path = root_dir().join("tests/fixtures/framework.json");
+    let spec: Json = serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("read spec")).expect("parse spec");
+    for s in spec["fixtures"].as_array().expect("fixtures") {
+        let (fast, reference) = (run_fixture(s, false), run_fixture(s, true));
+        assert_eq!(fast, reference, "fixture {}: fast and reference mode differ", s["name"]);
+    }
 }

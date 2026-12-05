@@ -4,8 +4,14 @@
 //! - `math`, `colour`, `easing`: value types and curves.
 //! - `node`, `tree`: the scene graph, its properties, per-frame update (lifetime, transforms, flow layout, autosize) and geometry.
 //! - `transform`: `TransformSequence` semantics (Delay, Then, Loop, rewinding on backwards clock seeks).
-//! - `emit`: tree -> `osu_render::Scene`. `dump`: tree -> the oracle's `ui-tree` JSON lines.
+//! - `cache`: the invalidation model (flags set by the property setters, caches of `DrawInfo`, `DrawColourInfo` and what each leaf
+//!   draws, work counts that let `Tree::update` skip idle subtrees). `Tree::update` ends with `Tree::refresh`.
+//! - `emit`: tree -> `osu_render::Scene`, from the caches. `dump`: tree -> the oracle's `ui-tree` JSON lines (from the properties).
+//!
+//! Frame cost (`cargo run --release -p osu-ui --example bench_tree`): proportional to what changed. The public geometry accessors
+//! (`draw_info`, `draw_size`, `screen_space_draw_quad`, ...) still compute from the properties on demand and are not for hot loops.
 
+pub(crate) mod cache;
 pub mod colour;
 pub mod dump;
 pub mod easing;
@@ -17,7 +23,7 @@ pub mod tree;
 
 pub use colour::{BlendingParameters, Color4, ColourInfo, SrgbColour};
 pub use easing::Easing;
-pub use emit::{EmitOptions, EmitStats, Emitter};
+pub use emit::{EmitOptions, EmitStats, Emitter, Sink};
 pub use math::*;
 pub use node::*;
 pub use transform::{Member, Op, SeqId, Value};
