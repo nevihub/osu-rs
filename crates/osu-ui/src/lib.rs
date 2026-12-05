@@ -22,6 +22,7 @@ pub mod input;
 pub mod math;
 pub mod node;
 pub mod path;
+pub mod proxy;
 pub mod shader;
 pub mod text;
 pub mod texture;

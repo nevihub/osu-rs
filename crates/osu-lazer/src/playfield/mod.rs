@@ -9,18 +9,24 @@
 //! transforms and the objects' `Update` / `UpdateAfterChildren` work.
 
 pub mod capture;
+pub mod cursor;
 pub mod dho;
+pub mod follow_points;
+pub mod judgement;
 pub mod nested;
-pub mod replay;
 pub mod slider;
 pub mod spinner;
 
 use crate::argon::circle::HitResult as CircleResult;
+use crate::argon::colour::accent_colour;
 use crate::argon::{ArgonSkin, DrawableHitCircle, Stage};
 use osu_core::{HitObject, HitObjectKind, NestedKind as CoreNested};
 use osu_judge::{HitResult as JResult, Judge, Judgement};
 use osu_render::FontStore;
 use osu_ui::{ClockId, NodeId, Texture, TextureStore, Tree};
+use cursor::Cursor;
+use follow_points::FollowPointRenderer;
+use judgement::{Judged, Judgements};
 use slider::DrawableSlider;
 use spinner::DrawableSpinner;
 use std::path::Path;
@@ -33,6 +39,8 @@ pub struct PlayfieldAssets {
     pub angle_double_right: Texture,
     /// `Gameplay/osu/repeat-edge-piece`
     pub repeat_edge_piece: Texture,
+    /// `FontAwesome.Solid.ChevronRight` (the Argon follow point)
+    pub chevron_right: Texture,
 }
 
 impl PlayfieldAssets {
@@ -58,6 +66,7 @@ impl PlayfieldAssets {
         Ok(PlayfieldAssets {
             angle_right: glyph("FontAwesome-Solid/angle-right", '\u{f105}')?,
             angle_double_right: glyph("FontAwesome-Solid/angle-double-right", '\u{f101}')?,
+            chevron_right: glyph("FontAwesome-Solid/chevron-right", osu_ui::icons::fa::CHEVRON_RIGHT)?,
             repeat_edge_piece: textures.get("Gameplay/osu/repeat-edge-piece").ok_or("Gameplay/osu/repeat-edge-piece missing in .assets/lazer")?,
         })
     }
@@ -76,6 +85,7 @@ enum Slot {
 /// The playfield: layers, objects and the per-frame work.
 pub struct Playfield {
     pub stage: Stage,
+    follow_points: FollowPointRenderer,
     skin: ArgonSkin,
     assets: PlayfieldAssets,
     clock: ClockId,
@@ -94,13 +104,29 @@ pub struct Playfield {
     structure_pass: u64,
     /// path rebuilds of sliders that are gone
     dead_rebuilds: u64,
+    /// each object's `ProxyDrawable` in the approach circle or spinner layer (lazer: `OsuPlayfield.onDrawableHitObjectLoaded`)
+    proxies: Vec<Option<NodeId>>,
+    /// the judgements on screen (lazer: `OsuPlayfield.judgementLayer` and `judgementAboveHitObjectLayer`)
+    judgements: Judgements,
+    /// results raised in this pass whose judgement is added when the pass's hit objects are done (`OsuPlayfield.onNewResult` runs in
+    /// their update, after the judgement layer's)
+    queued: Vec<Judged>,
+    cursor: Cursor,
 }
 
 impl Playfield {
     pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, objects: &[HitObject], skin: ArgonSkin, assets: PlayfieldAssets) -> Playfield {
         let stage = Stage::new(tree, parent);
+        let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone());
         let slots = objects.iter().map(|_| Slot::Pending).collect();
-        Playfield { stage, skin, assets, clock, objects: objects.to_vec(), slots, time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0 }
+        // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
+        let cursor = Cursor::add(tree, stage.playfield);
+        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor }
+    }
+
+    /// The replay's input of the pass (the cursor's position and keys), at the clock's time: the input phase of the frame.
+    pub fn set_input(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool) {
+        self.cursor.set_input(tree, x, y, left, right);
     }
 
     pub fn objects(&self) -> &[HitObject] {
@@ -113,8 +139,8 @@ impl Playfield {
         self.structure_pass + 1 >= self.pass
     }
 
-    /// How many times the sliders' body paths were rebuilt so far. A rebuild calls `SliderPath::path_to_progress`, which returns a new
-    /// `Vec` (PROPOSAL for osu-core: a `_into(&mut Vec)` variant), so a pass with a rebuild allocates.
+    /// How many times the sliders' body paths were rebuilt so far. A rebuild calls `SliderPath::path_to_progress_into` on a reused buffer
+    /// and does not allocate in steady state; the count shows how often it ran.
     pub fn path_rebuilds(&self) -> u64 {
         self.slots.iter().map(|s| if let Slot::Slider(s) = s { s.path_rebuilds() } else { 0 }).sum::<u64>() + self.dead_rebuilds
     }
@@ -144,14 +170,27 @@ impl Playfield {
                     self.born[i] = self.pass;
                     self.structure_pass = self.pass;
                     *slot = match &o.kind {
-                        HitObjectKind::Circle => Slot::Circle(Box::new(DrawableHitCircle::add(tree, container, o, &self.skin, depth))),
+                        HitObjectKind::Circle => {
+                            let c = DrawableHitCircle::add(tree, container, o, &self.skin, depth);
+                            // lazer: OsuPlayfield.onDrawableHitObjectLoaded: `approachCircles.Add(hitCircle.ProxiedLayer.CreateProxy())`
+                            self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, c.approach_circle));
+                            Slot::Circle(Box::new(c))
+                        }
                         HitObjectKind::Slider(_) => {
                             // DrawablePool<DrawableSlider>.Get: a finished slider's drawable is reused when there is one
                             let recycled = self.free_sliders > 0;
                             self.free_sliders = self.free_sliders.saturating_sub(1);
-                            Slot::Slider(Box::new(DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, i as u64 + 1, recycled)))
+                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, i as u64 + 1, recycled);
+                            // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
+                            self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, s.head.approach_circle));
+                            Slot::Slider(Box::new(s))
                         }
-                        HitObjectKind::Spinner(_) => Slot::Spinner(Box::new(DrawableSpinner::add(tree, container, o, &self.skin, depth))),
+                        HitObjectKind::Spinner(_) => {
+                            let s = DrawableSpinner::add(tree, container, o, &self.skin, depth);
+                            // lazer: `spinnerProxies.Add(drawable.CreateProxy())`
+                            self.proxies[i] = Some(tree.create_proxy(self.stage.spinner_proxies, s.root));
+                            Slot::Spinner(Box::new(s))
+                        }
                     };
                 }
             }
@@ -186,12 +225,58 @@ impl Playfield {
         }
     }
 
+    /// lazer: OsuPlayfield.onNewResult: the judgement of a displayed result.
+    fn show_judgement(&mut self, j: &Judgement) {
+        let o = &self.objects[j.index];
+        // judgementPooler.Get returns null for a result without a pool
+        if !judgement::is_pooled(j.result) {
+            return;
+        }
+        let (position, time) = match (&o.kind, j.nested_index) {
+            // DrawableSlider.DisplayResult is `ClassicSliderBehaviour`
+            (HitObjectKind::Slider(_), None) => return,
+            // DrawableSpinnerTick.DisplayResult is false
+            (HitObjectKind::Spinner(_), Some(_)) => return,
+            (HitObjectKind::Slider(sl), Some(k)) => (sl.nested[k].position + o.stack_offset(), sl.nested[k].start_time + j.time_offset),
+            (_, _) => (o.stacked_position(), o.end_time + j.time_offset),
+        };
+        let accent = accent_colour(&self.skin.combo_colours, o.combo_index, self.skin.combo_colour_normalisation);
+        let judged = Judged { result: j.result, time, position, scale: o.scale, accent };
+        self.queued.push(judged);
+    }
+
+    fn is_slider_head(&self, j: &Judgement) -> bool {
+        match (&self.objects[j.index].kind, j.nested_index) {
+            (HitObjectKind::Slider(sl), Some(k)) => sl.nested[k].kind == CoreNested::Head,
+            _ => false,
+        }
+    }
+
+    /// Adds the judgements of the results queued in this pass.
+    fn flush_judgements(&mut self, tree: &mut Tree) {
+        for judged in std::mem::take(&mut self.queued) {
+            self.judgements.show(tree, self.stage.judgement_layer, self.stage.judgement_above, self.pass, &judged);
+        }
+    }
+
     /// One pass at the clock's time. The caller has called `set_clock`; `judgements` are what `judge.update` raised in this pass.
     /// Runs the part of the frame that is the update thread's: after this, `finish_frame`, then emit.
     pub fn begin_frame(&mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement]) {
         let time = self.time;
         let elapsed = if self.last_time == f64::MIN { 0.0 } else { time - self.last_time };
+        // lazer: the judgement layer's update, which loads the judgements added in the pass before, comes before the hit objects'
+        // A press that hits a circle or a slider head is a result of the input phase, before the frame's update: its judgement is loaded in
+        // this very update. Every other result comes from a hit object's `Update`, after the layer's.
+        for j in judgements {
+            if j.result != JResult::Miss && (matches!(self.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j)) {
+                self.show_judgement(j);
+            }
+        }
+        self.flush_judgements(tree);
+        self.judgements.start_pending(tree);
         self.create_due(tree);
+        // lazer: PooledDrawableWithLifetimeContainer.CheckChildrenLife of the `FollowPointRenderer`, at the start of its update
+        self.follow_points.update(tree, &self.objects, time);
         // lazer: SliderInputManager.PostProcessHeadJudgement: a head that is hit in the input phase of a pass updates the tracking at
         // once, so the slider's `Update` of this very pass already sees it (a position-driven change only reaches it a pass later).
         for j in judgements {
@@ -219,6 +304,10 @@ impl Playfield {
                 continue;
             }
             self.apply_judgement(tree, j);
+            let input_phase = j.result != JResult::Miss && (matches!(self.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j));
+            if !input_phase {
+                self.show_judgement(j);
+            }
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             match slot {
@@ -232,10 +321,15 @@ impl Playfield {
             }
         }
         tree.update();
+        self.judgements.prune(tree);
+        self.flush_judgements(tree);
         for (i, slot) in self.slots.iter_mut().enumerate() {
             match slot {
                 Slot::Circle(c) => {
                     if tree.node(c.root).type_name != Some("DrawableHitCircle") {
+                        if let Some(p) = self.proxies[i].take() {
+                            tree.remove(p);
+                        }
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
                         continue;
@@ -244,6 +338,9 @@ impl Playfield {
                 }
                 Slot::Slider(s) => {
                     if tree.node(s.root).type_name != Some("DrawableSlider") {
+                        if let Some(p) = self.proxies[i].take() {
+                            tree.remove(p);
+                        }
                         self.dead_rebuilds += s.path_rebuilds();
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
@@ -254,6 +351,9 @@ impl Playfield {
                 }
                 Slot::Spinner(s) => {
                     if tree.node(s.root).type_name != Some("DrawableSpinner") {
+                        if let Some(p) = self.proxies[i].take() {
+                            tree.remove(p);
+                        }
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
                         continue;
@@ -266,6 +366,13 @@ impl Playfield {
             }
             let _ = i;
         }
+        // lazer: a spinner's results come from `CheckForResult` in `UpdateAfterChildren`, after the tree's update
+        for j in judgements {
+            if self.objects[j.index].is_spinner() {
+                self.show_judgement(j);
+            }
+        }
+        self.flush_judgements(tree);
         for (i, tracking) in self.seen_tracking.iter_mut().enumerate() {
             if let Some(t) = judge.slider_tracking(i) {
                 *tracking = t;
@@ -290,6 +397,8 @@ impl Playfield {
         }
         // SpriteText.Size computes the characters when it is read (the draw and anything that reads a size afterwards): a text that changed in
         // `UpdateAfterChildren` is laid out here
+        self.judgements.update_circulars(tree, self.pass);
+        self.cursor.update_circulars(tree);
         tree.flush_text();
         tree.refresh();
     }

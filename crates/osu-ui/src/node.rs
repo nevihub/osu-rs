@@ -224,6 +224,11 @@ pub struct Node {
     /// Set by the first `Tree::update` after the node was added (`Drawable.LoadState == Loaded`).
     pub loaded: bool,
     pub depth: f32,
+    /// This node is a `ProxyDrawable` of the given drawable (`Drawable.CreateProxy`, see `proxy.rs`): it draws that drawable's
+    /// subtree where it stands, and is never present itself (`ProxyDrawable.IsPresent` is false).
+    pub proxy_of: Option<NodeId>,
+    /// `Drawable.HasProxy`: this node is drawn by its proxy, not where it stands.
+    pub proxied: bool,
 
     pub position: Vec2,
     pub size: Vec2,
@@ -412,6 +417,8 @@ impl Node {
             own_busy: false,
             cmask: None,
             parts: Vec::new(),
+            proxy_of: None,
+            proxied: false,
         }
     }
 
@@ -423,7 +430,8 @@ impl Node {
     /// `Drawable.IsPresent`
     /// A `SpriteText` is only present while it has text (`SpriteText.IsPresent`).
     pub fn is_present(&self) -> bool {
-        self.always_present
-            || (self.alpha > 0.0001 && self.scale.x != 0.0 && self.scale.y != 0.0 && self.text.as_ref().is_none_or(|t| !t.text.is_empty()))
+        self.proxy_of.is_none()
+            && (self.always_present
+            || (self.alpha > 0.0001 && self.scale.x != 0.0 && self.scale.y != 0.0 && self.text.as_ref().is_none_or(|t| !t.text.is_empty())))
     }
 }

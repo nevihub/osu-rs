@@ -6,7 +6,7 @@ use crate::input::InputFrame;
 use crate::lazer_field::LazerField;
 use crate::lazer_hud::LazerHud;
 use crate::legacy::Legacy;
-use crate::playfield::{DrawCtx, Pieces, Playfield};
+use crate::playfield::{DrawCtx, Playfield};
 use crate::skin;
 use osu_render::{Layout, Scene};
 
@@ -50,18 +50,19 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     }
     scene.set_window_space(false);
     crate::drawlog::space(crate::drawlog::Space::Playfield);
-    match field.filter(|f| f.is_built()) {
+    // lazer's playfield draws its own follow points, judgements and cursor (osu-lazer src/playfield).
+    let field_drawn = match field.filter(|f| f.is_built()) {
         Some(f) => {
-            // shortcut: follow points and judgements are still the legacy painter's (osu-lazer has no port of them yet), the
-            // judgements over the objects and not in lazer's layers; upgrade when osu-lazer has them.
-            pf.build_pieces(scene, t, ctx, Pieces::FollowPoints);
             f.draw(scene);
             crate::drawlog::space(crate::drawlog::Space::Playfield);
-            pf.build_pieces(scene, t, ctx, Pieces::Judgements);
+            true
         }
-        None => pf.build_scene(scene, t, ctx),
-    }
-    if ctx.legacy.is_none() {
+        None => {
+            pf.build_scene(scene, t, ctx);
+            false
+        }
+    };
+    if ctx.legacy.is_none() && !field_drawn {
         if input.mouse_seen {
             trail.draw(scene, t, input.cursor);
             skin::cursor(scene, input.cursor);

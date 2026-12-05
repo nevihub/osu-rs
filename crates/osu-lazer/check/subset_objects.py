@@ -1,26 +1,53 @@
-"""Prunes an oracle `ui-tree` dump to the subtrees of its present DrawableHitCircle / DrawableSlider / DrawableSpinner nodes (what
-`playfield_check` writes for ours; a nested hit object stays inside its slider's subtree).
+"""Prunes an oracle `ui-tree` dump to what `playfield_check` writes for ours: the subtrees of its present DrawableHitCircle /
+DrawableSlider / DrawableSpinner nodes (a nested hit object stays inside its slider's subtree) and the playfield's follow point and
+judgement layers and the cursor (the FollowPointRenderer, JudgementContainer and OsuCursorContainer subtrees of the OsuPlayfield; the
+cursor's paths start with `cursor`, since its index among the playfield's children is not ours).
 
 Run isolated:  python -I crates/osu-lazer/check/subset_objects.py <oracle dump.json> <out.json>
 
-Keeps every field of the dump and of each snapshot; replaces `nodes` with the nodes of the circle subtrees (in the dump's order) and
-`node_count` with their number, and notes the source in `root`. A circle that is not present is left out with its subtree, as the
-oracle's `--only-present` leaves out every node that is not present.
+Keeps every field of the dump and of each snapshot; replaces `nodes` with the kept nodes (in the dump's order) and `node_count` with
+their number, and notes the source in `root`. A hit object that is not present is left out with its subtree, as the oracle's
+`--only-present` leaves out every node that is not present. The paths of the layer nodes are rewritten relative to the
+OsuPlayfield node (`pf.3.2`), the same as `osu_lazer::playfield::capture::object_lines` does for ours, since the comparison keys
+such nodes by path and the playfield sits deeper in lazer's player tree than in ours. Hit object nodes keep their paths (the
+comparison keys them by class, type and start time).
 """
 import json
 import sys
 
+HIT_OBJECT_TYPES = ("DrawableHitCircle", "DrawableSlider", "DrawableSpinner")
+LAYER_TYPES = ("FollowPointRenderer", "JudgementContainer", "OsuCursorContainer")
 
-def circle_nodes(nodes):
+
+def in_tree(path, root):
+    return path == root or path.startswith(root + ".")
+
+
+def kept_nodes(nodes):
     out = []
     root = None
+    playfield = None
+    layer = None
+    cursor = False
     for n in nodes:
         path = n["path"]
-        if n["type"] in ("DrawableHitCircle", "DrawableSlider", "DrawableSpinner") and n.get("hit_object") is not None and (root is None or not path.startswith(root + ".")):
+        if playfield is None and n["type"] == "OsuPlayfield":
+            playfield = path
+        if layer is not None and not in_tree(path, layer):
+            layer = None
+        if layer is None and root is None and n["type"] in LAYER_TYPES and playfield is not None and path.startswith(playfield + "."):
+            layer = path
+            cursor = n["type"] == "OsuCursorContainer"
+        if layer is not None:
+            n = dict(n)
+            n["path"] = ("cursor" + path[len(layer):]) if cursor else ("pf" + path[len(playfield):])
+            out.append(n)
+            continue
+        if n["type"] in HIT_OBJECT_TYPES and n.get("hit_object") is not None and (root is None or not path.startswith(root + ".")):
             root = path if n.get("present") else None
         elif root is not None and not path.startswith(root + "."):
             root = None
-        if root is not None and (path == root or path.startswith(root + ".")):
+        if root is not None and in_tree(path, root):
             out.append(n)
     return out
 
@@ -32,9 +59,9 @@ def main(argv):
     with open(argv[1], encoding="utf-8") as f:
         d = json.load(f)
     for s in d["snapshots"]:
-        s["nodes"] = circle_nodes(s["nodes"])
+        s["nodes"] = kept_nodes(s["nodes"])
         s["node_count"] = len(s["nodes"])
-    d["root"] = "hit object subtrees of: " + str(d.get("root", ""))
+    d["root"] = "hit object subtrees and playfield layers of: " + str(d.get("root", ""))
     import os
     os.makedirs(os.path.dirname(os.path.abspath(argv[2])), exist_ok=True)
     with open(argv[2], "w", encoding="utf-8") as f:

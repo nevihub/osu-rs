@@ -33,6 +33,10 @@ pub(crate) const INV_ALL: u8 = INV_DI | INV_CI | INV_GEO;
 
 /// `Hot::cflags` of a container.
 pub(crate) const CF_MASKING: u8 = 1;
+/// `Hot::cflags` of any node: it has a proxy (`Node::proxied`), so it is not drawn where it stands.
+pub(crate) const CF_PROXIED: u8 = 2;
+/// `Hot::cflags` of any node: it is a `ProxyDrawable` (`Node::proxy_of`).
+pub(crate) const CF_PROXY: u8 = 4;
 
 /// The per-node data the frame loops read, kept apart from the big `Node` so the loops walk dense memory.
 #[derive(Clone, Copy)]
@@ -219,7 +223,7 @@ impl Tree {
     /// Keeps `Hot::cflags` (what the walk counts for a container) in step.
     pub(crate) fn sync_cflags(&mut self, id: NodeId) {
         let n = &self.nodes[id.0 as usize];
-        let f = if n.masking { CF_MASKING } else { 0 };
+        let f = (if n.masking { CF_MASKING } else { 0 }) | (if n.proxied { CF_PROXIED } else { 0 }) | (if n.proxy_of.is_some() { CF_PROXY } else { 0 });
         self.hot[id.0 as usize].cflags = f;
     }
 

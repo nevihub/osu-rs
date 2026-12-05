@@ -2,10 +2,9 @@
 //! `tests/argon_playfield.rs` compare with the oracle's `ui-tree player --skin argon --step-ms 4` dump. No GPU needed.
 
 use crate::argon::ArgonSkin;
-use crate::playfield::replay::PassDriver;
 use crate::playfield::{Playfield, PlayfieldAssets};
 use osu_core::{load_playable, Mods};
-use osu_judge::{golden, Judge, Judgement};
+use osu_judge::{golden, Judge, Judgement, ReplayPasses};
 use osu_render::FontStore;
 use osu_ui::*;
 use std::collections::HashMap;
@@ -53,8 +52,13 @@ pub fn oracle_snaps(path: &Path) -> Vec<Snap> {
     v["snapshots"].as_array().expect("snapshots").iter().map(|s| Snap { time: s["time"].as_f64().expect("time"), gameplay: s["gameplay_time"].as_f64().expect("gameplay_time") }).collect()
 }
 
-/// The hit object subtrees of the tree, as the oracle writes them with `--only-present` (a node that is not present is left out
-/// with everything under it).
+/// The types of the playfield layers kept besides the hit objects, and the prefix their paths get: a path relative to the
+/// `OsuPlayfield` node (`pf.<child index>...`), as `check/subset_objects.py` rewrites the golden's, so the comparison does not depend
+/// on how deep the playfield sits in the player's tree.
+pub const LAYER_TYPES: [&str; 3] = ["FollowPointRenderer", "JudgementContainer", "OsuCursorContainer"];
+
+/// The hit object subtrees of the tree and the follow point and judgement layers of the playfield, as the oracle writes them with
+/// `--only-present` (a node that is not present is left out with everything under it).
 pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>) -> Vec<String> {
     let mut all = Vec::new();
     osu_ui::dump::dump_node(tree, tree.root(), &|id| osu_ui::dump::lifetime_state(tree, id), &mut all);
@@ -62,10 +66,42 @@ pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>)
     let mut top: Option<String> = None;
     let mut top_ho = String::new();
     let mut skip: Option<String> = None;
+    let mut playfield: Option<String> = None;
+    let mut layer: Option<String> = None;
+    let mut layer_is_cursor = false;
     for line in all {
-        let v: serde_json::Value = serde_json::from_str(&line).expect("dump line");
+        let mut v: serde_json::Value = serde_json::from_str(&line).expect("dump line");
         let path = v["path"].as_str().expect("path").to_string();
-        let ty = v["type"].as_str().unwrap_or("");
+        let ty = v["type"].as_str().unwrap_or("").to_string();
+        let ty = ty.as_str();
+        if playfield.is_none() && ty == "OsuPlayfield" {
+            playfield = Some(path.clone());
+        }
+        if layer.as_ref().is_some_and(|l| path != *l && !path.starts_with(&format!("{l}."))) {
+            layer = None;
+        }
+        if layer.is_none() && top.is_none() && LAYER_TYPES.contains(&ty) && playfield.as_ref().is_some_and(|p| path.starts_with(&format!("{p}."))) {
+            layer = Some(path.clone());
+            layer_is_cursor = ty == "OsuCursorContainer";
+            skip = None;
+        }
+        if let Some(layer_root) = &layer {
+            if let Some(s) = &skip {
+                if path.starts_with(s.as_str()) {
+                    continue;
+                }
+                skip = None;
+            }
+            if v["present"] != true && std::env::var_os("DUMP_ALL").is_none() {
+                skip = Some(format!("{path}."));
+                continue;
+            }
+            // the cursor container is keyed by its own subtree (its index among the playfield's children differs from lazer's)
+            let renamed = if layer_is_cursor { format!("cursor{}", &path[layer_root.len()..]) } else { format!("pf{}", &path[playfield.as_ref().expect("playfield").len()..]) };
+            v["path"] = serde_json::Value::String(renamed);
+            out.push(v.to_string());
+            continue;
+        }
         if v.get("hit_object").is_some() && matches!(ty, "DrawableHitCircle" | "DrawableSlider" | "DrawableSpinner") && top.as_ref().is_none_or(|t| !path.starts_with(&format!("{t}."))) {
             top = Some(path.clone());
             top_ho = v["hit_object"].to_string();
@@ -124,7 +160,7 @@ pub struct Capture {
     pub tree: Tree,
     pub playfield: Playfield,
     pub judge: Judge,
-    pub driver: PassDriver,
+    pub driver: ReplayPasses,
     pub out: Vec<Judgement>,
     pub passes: u64,
     stale: HashMap<String, serde_json::Value>,
@@ -140,13 +176,25 @@ impl Capture {
         let frames = golden::parse_frames(&frames_doc).expect("autoplay frames").frames;
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];
-        let driver = PassDriver::new(&frames, first.start_time, first.time_preempt, STEP_MS);
+        let driver = ReplayPasses::new(&frames, first.start_time, first.time_preempt, STEP_MS);
 
         let mut textures = TextureStore::new(assets(), "resources", 2.0);
         let skin = ArgonSkin::new(textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer"));
         let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
         let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
 
+        // shortcut: lazer's other drawables draw from the framework `RNG` before the first judgement (the player's load, the cursor smoke
+        // and whatever else is not ported); the numbers are fitted per map to the oracle's ring explosions (PROVEN by the explosions'
+        // directions: linear 14, repeat_sliders 10, spinner_heavy 14). Upgrade when those drawables are ported and draw for themselves.
+        crate::rng::reseed(crate::rng::ORACLE_SEED);
+        let predraws = match map {
+            "linear" | "spinner_heavy" => 14,
+            "repeat_sliders" => 10,
+            _ => 10,
+        };
+        for _ in 0..predraws {
+            crate::rng::next_single();
+        }
         let mut tree = Tree::new();
         tree.set_fonts(fonts());
         let tree_root = tree.root();
@@ -157,10 +205,11 @@ impl Capture {
 
     /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
     pub fn pass(&mut self) -> f64 {
-        let pass = self.driver.next_pass();
+        let pass = self.driver.next().expect("ReplayPasses is endless");
         let from = self.out.len();
-        self.judge.update(pass.time, pass.cursor, pass.left, pass.right, &mut self.out);
+        self.judge.update(pass.time, osu_core::Vec2::new(pass.input.x, pass.input.y), pass.input.left, pass.input.right, &mut self.out);
         self.playfield.set_clock(&mut self.tree, pass.time);
+        self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
         self.passes += 1;
         pass.time

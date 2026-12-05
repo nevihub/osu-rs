@@ -29,6 +29,7 @@ pub struct Parts {
     approach_circle: Texture,
     angle_right: Texture,
     angle_double_right: Texture,
+    chevron_right: Texture,
     repeat_edge_piece: Texture,
 }
 
@@ -46,7 +47,8 @@ impl Parts {
         let mut icons = IconStore::load(assets)?;
         let angle_right = icons.solid(fa::ANGLE_RIGHT).ok_or("FontAwesome-Solid has no angle-right")?;
         let angle_double_right = icons.solid(fa::ANGLE_DOUBLE_RIGHT).ok_or("FontAwesome-Solid has no angle-double-right")?;
-        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, repeat_edge_piece })
+        let chevron_right = icons.solid(fa::CHEVRON_RIGHT).ok_or("FontAwesome-Solid has no chevron-right")?;
+        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece })
     }
 }
 
@@ -56,6 +58,18 @@ pub struct FieldView<'a> {
     /// Map time (ms): the gameplay clock.
     pub t: f64,
     pub window: [f32; 2],
+    /// The cursor in playfield coordinates (osu! pixels) and the two hit actions, for lazer's cursor.
+    pub cursor: [f32; 2],
+    pub left: bool,
+    pub right: bool,
+}
+
+impl FieldView<'_> {
+    /// The cursor and keys of a play: the mouse once it moved over the window, else the auto cursor.
+    pub fn input_of(pf: &crate::playfield::Playfield, t: f64, input: &crate::input::InputFrame) -> ([f32; 2], bool, bool) {
+        let at = if input.mouse_seen { input.cursor } else { crate::cursor::auto_cursor(pf, t) };
+        (at, input.z || input.mouse_left, input.x || input.mouse_right)
+    }
 }
 
 /// Whether a play draws lazer's playfield: Presentation=Lazer, the Argon skin and no file skin loaded, and no Hidden (not ported).
@@ -84,6 +98,7 @@ pub struct LazerField {
     approach_circle: Texture,
     angle_right: Texture,
     angle_double_right: Texture,
+    chevron_right: Texture,
     repeat_edge_piece: Texture,
     size: [f32; 2],
     built: Option<Built>,
@@ -103,13 +118,13 @@ impl LazerField {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerField {
-        let Parts { fonts, approach_circle, angle_right, angle_double_right, repeat_edge_piece } = parts;
+        let Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, repeat_edge_piece, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0 }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0 }
     }
 
     /// A new play: the playfield of the last play goes, the next `update` builds this play's.
@@ -177,6 +192,7 @@ impl LazerField {
             raised.retain(|r| !b.left_out[r.index] && v.t >= v.objects[r.index].start_time - v.objects[r.index].time_preempt);
             self.applied += raised.len() as u64;
             b.playfield.set_clock(&mut self.tree, v.t);
+            b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
             b.playfield.begin_frame(&mut self.tree, j, &raised);
             b.playfield.finish_frame(&mut self.tree);
         }
@@ -213,7 +229,7 @@ impl LazerField {
         let root = self.tree.root();
         let host = container(&mut self.tree, root);
         let skin = ArgonSkin::new(self.approach_circle.clone());
-        let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone() };
+        let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone() };
         let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets);
         self.builds += 1;
         self.built = Some(Built { host, playfield, epoch, left_out });

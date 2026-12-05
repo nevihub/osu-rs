@@ -95,6 +95,12 @@ impl Tree {
         self.inv_geo(id);
     }
 
+    /// Makes room for `n` vertices, so later `set_path_vertices` calls up to that length do not allocate.
+    pub fn reserve_path_vertices(&mut self, id: NodeId, n: usize) {
+        let p = self.path_state(id);
+        p.vertices.reserve(n.saturating_sub(p.vertices.len()));
+    }
+
     /// `Path.PathRadius = ...`
     pub fn set_path_radius(&mut self, id: NodeId, radius: f32) {
         let p = self.path_state(id);

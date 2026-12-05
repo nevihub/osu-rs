@@ -52,7 +52,7 @@ fn info(t: f64, window: [f32; 2]) -> HudInfo {
 const WINDOW: [f32; 2] = [1280.0, 720.0];
 
 fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &PlayableBeatmap, t: f64) {
-    f.update(play, &FieldView { objects: &map.objects, t, window: WINDOW });
+    f.update(play, &FieldView { objects: &map.objects, t, window: WINDOW, cursor: [256.0, 192.0], left: false, right: false });
 }
 
 /// The hit object subtrees of the field's tree, as the oracle dump has them.
@@ -186,7 +186,10 @@ fn seek_and_retry_give_the_tree_of_a_fresh_play_at_that_time() {
         for _ in 0..40 {
             replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
             fresh_replay.advance(t, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
+            // the judgement pieces draw from lazer's shared RNG.Random: both fields see the same numbers
+            osu_lazer::rng::reseed(t as i32);
             field_at(&mut field, &mut play, &map, t);
+            osu_lazer::rng::reseed(t as i32);
             field_at(&mut fresh, &mut fresh_play, &map, t);
             t += 16.0;
         }
@@ -213,7 +216,9 @@ fn seek_and_retry_give_the_tree_of_a_fresh_play_at_that_time() {
         t += 16.0;
         replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
         fresh_replay.advance(t, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
+        osu_lazer::rng::reseed(t as i32);
         field_at(&mut field, &mut play, &map, t);
+        osu_lazer::rng::reseed(t as i32);
         field_at(&mut fresh, &mut fresh_play, &map, t);
     }
     let (a, b) = (dump(&field), dump(&fresh));
@@ -230,8 +235,8 @@ fn a_resize_and_a_new_play_build_again() {
     field.begin_play();
     let mut play = PlayMode::new(Arc::clone(&map));
     let t = map.objects[0].start_time - 300.0;
-    field.update(&mut play, &FieldView { objects: &map.objects, t, window: [1280.0, 720.0] });
-    field.update(&mut play, &FieldView { objects: &map.objects, t: t + 16.0, window: [1920.0, 1080.0] });
+    field.update(&mut play, &FieldView { objects: &map.objects, t, window: [1280.0, 720.0], cursor: [256.0, 192.0], left: false, right: false });
+    field.update(&mut play, &FieldView { objects: &map.objects, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false });
     assert_eq!(field.builds(), 2);
     let nodes = field.tree().node_count();
     field.begin_play();

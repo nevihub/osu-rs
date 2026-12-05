@@ -2,14 +2,13 @@
 //! created or removed, no judgement raised) must not touch the heap. Same method as `circle_no_alloc.rs`: a counting global allocator
 //! counts every allocation, reallocation and free on the thread that armed it. The test plays `repeat_sliders.osu` with the autoplay on
 //! the oracle's 4 ms clock; every pass is measured alone and a pass counts as steady when the judge raised nothing in it and the tree
-//! has the same number of nodes, of alive nodes and of drawn nodes before and after, no object was created or removed and no slider body rebuilt its path (a node appearing
-//! or going away builds transforms and may allocate; `SliderPath::path_to_progress` returns a new `Vec`, so a path rebuild allocates: PROPOSAL for
-//! osu-core, an `_into` variant; the number of such passes is printed).
+//! has the same number of nodes, of alive nodes and of drawn nodes before and after, and no object was created or removed (a node appearing
+//! or going away builds transforms and may allocate). A slider body rebuilding its path (`path_to_progress_into` on a reused buffer) does
+//! not exclude a pass; the number of such passes is printed.
 
 use osu_core::{load_playable, Mods};
-use osu_judge::{golden, Judge, Judgement};
+use osu_judge::{golden, Judge, Judgement, ReplayPasses};
 use osu_lazer::argon::ArgonSkin;
-use osu_lazer::playfield::replay::PassDriver;
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -100,7 +99,7 @@ fn steady_state_passes_do_not_allocate() {
     let frames = golden::parse_frames(&doc).expect("frames").frames;
     let mut judge = Judge::new(Arc::clone(&playable));
     let first = &playable.objects[0];
-    let mut driver = PassDriver::new(&frames, first.start_time, first.time_preempt, 4.0);
+    let mut driver = ReplayPasses::new(&frames, first.start_time, first.time_preempt, 4.0);
 
     let mut tree = Tree::new();
     tree.set_fonts(fonts);
@@ -117,7 +116,7 @@ fn steady_state_passes_do_not_allocate() {
     let mut rebuild_passes = 0usize;
     let mut by_stage = [0usize; 3];
     loop {
-        let pass = driver.next_pass();
+        let pass = driver.next().expect("endless");
         if pass.time > 12000.0 {
             break;
         }
@@ -126,7 +125,7 @@ fn steady_state_passes_do_not_allocate() {
         let alive = alive_nodes(&tree);
         let from = out.len();
         // the judge is osu-judge's (headless rules, own tests); the playfield's work is what must stay off the heap
-        judge.update(pass.time, pass.cursor, pass.left, pass.right, &mut out);
+        judge.update(pass.time, osu_core::Vec2::new(pass.input.x, pass.input.y), pass.input.left, pass.input.right, &mut out);
         playfield.set_clock(&mut tree, pass.time);
         if pass.time > 3000.0 && std::env::var_os("ALLOC_TRACE").is_some() {
             KEPT.lock().expect("kept").clear();
@@ -137,7 +136,7 @@ fn steady_state_passes_do_not_allocate() {
         gpu.clear();
         let (_, c_emit) = count(|| emitter.emit(&tree, &mut gpu, EmitOptions::default()));
         let calls = c_begin + c_finish + c_emit;
-        let quiet = out.len() == from && tree.node_count() == nodes && !playfield.structure_changed() && playfield.path_rebuilds() == rebuilds && alive_nodes(&tree) == alive;
+        let quiet = out.len() == from && tree.node_count() == nodes && !playfield.structure_changed() && alive_nodes(&tree) == alive;
         // the first passes fill the scratch buffers of the tree, the emitter and the scene
         if playfield.path_rebuilds() != rebuilds {
             rebuild_passes += 1;
@@ -165,7 +164,7 @@ fn steady_state_passes_do_not_allocate() {
             by_stage[2] += usize::from(c_emit > 0);
         }
     }
-    eprintln!("{steady} steady passes, {busy} busy ({rebuild_passes} of them with a slider path rebuild); {dirty} steady passes touched the heap (worst {worst} calls); passes by stage (begin_frame, finish_frame, emit): {by_stage:?}");
+    eprintln!("{steady} steady passes, {busy} busy, {rebuild_passes} passes with a slider path rebuild; {dirty} steady passes touched the heap (worst {worst} calls); passes by stage (begin_frame, finish_frame, emit): {by_stage:?}");
     assert!(steady > 500, "too few steady passes ({steady}) to prove anything");
     assert_eq!(dirty, 0, "{dirty} of {steady} steady passes touched the heap (worst {worst} calls)");
 }

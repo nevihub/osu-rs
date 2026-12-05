@@ -538,43 +538,58 @@ impl Emitter {
         }
         for c in &n.alive {
             let child = tree.node(*c);
-            if !child.is_present() {
+            if let Some(original) = child.proxy_of {
+                // lazer: ProxyDrawNode draws the original's draw node here (see `proxy.rs`)
+                if tree.proxy_original_drawn(original) {
+                    let odi = tree.draw_info(original);
+                    let oci = tree.draw_colour_info(original);
+                    self.walk_child(tree, sink, o, original, &odi, &oci);
+                }
+                continue;
+            }
+            if !child.is_present() || child.proxied {
                 continue;
             }
             let cdi = tree.child_draw_info(*c, di);
             let cci = tree.child_draw_colour_info(*c, ci, di, &cdi);
-            if child.kind.is_composite() {
-                self.walk_composite(tree, sink, o, *c, &cdi, &cci);
-            } else {
-                let mut approx = false;
-                let mut scratch = Vec::new();
-                if child.kind == Kind::Text {
-                    text_parts_into(&child.text.as_deref().expect("text state").characters, &cdi, &mut scratch);
-                }
-                let rec = leaf_rec(tree, *c, &cdi, &cci, o.strict, &mut approx);
-                if child.kind == Kind::Triangles {
-                    let mut quads = Vec::new();
-                    crate::triangles::triangle_quads_into(tree, *c, &cdi, &cci, o.strict, &mut approx, &mut quads);
-                    for q in &quads {
-                        self.stats.quads += 1;
-                        sink.quad(q);
-                    }
-                    self.stats.blend_approximated += approx as u32;
-                    continue;
-                }
-                self.stats.blend_approximated += approx as u32;
-                // `put` draws a text node's own parts; the reference walk has computed them fresh into `scratch`
-                match &rec {
-                    Rec::Text(t) => {
-                        self.stats.texts += 1;
-                        sink.text(&scratch, t.colour, t.shadow, t.blend);
-                    }
-                    other => put(sink, *c, child, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
-                }
-            }
+            self.walk_child(tree, sink, o, *c, &cdi, &cci);
         }
         if mask.is_some() {
             sink.end_masking();
+        }
+    }
+
+    /// One drawn child of `walk_composite` (or the original of a proxy), with its own `DrawInfo` and `DrawColourInfo`.
+    fn walk_child<S: Sink>(&mut self, tree: &Tree, sink: &mut S, o: EmitOptions, c: NodeId, cdi: &DrawInfo, cci: &DrawColourInfo) {
+        let child = tree.node(c);
+        if child.kind.is_composite() {
+            self.walk_composite(tree, sink, o, c, cdi, cci);
+            return;
+        }
+        let mut approx = false;
+        let mut scratch = Vec::new();
+        if child.kind == Kind::Text {
+            text_parts_into(&child.text.as_deref().expect("text state").characters, cdi, &mut scratch);
+        }
+        let rec = leaf_rec(tree, c, cdi, cci, o.strict, &mut approx);
+        if child.kind == Kind::Triangles {
+            let mut quads = Vec::new();
+            crate::triangles::triangle_quads_into(tree, c, cdi, cci, o.strict, &mut approx, &mut quads);
+            for q in &quads {
+                self.stats.quads += 1;
+                sink.quad(q);
+            }
+            self.stats.blend_approximated += approx as u32;
+            return;
+        }
+        self.stats.blend_approximated += approx as u32;
+        // `put` draws a text node's own parts; the reference walk has computed them fresh into `scratch`
+        match &rec {
+            Rec::Text(t) => {
+                self.stats.texts += 1;
+                sink.text(&scratch, t.colour, t.shadow, t.blend);
+            }
+            other => put(sink, c, child, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
         }
     }
 }
@@ -591,7 +606,22 @@ fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitS
     }
     for c in &node.alive {
         let h = &tree.hot[c.0 as usize];
-        if !h.present {
+        if h.cflags & CF_PROXY != 0 {
+            // lazer: ProxyDrawNode draws the original's draw node here (see `proxy.rs`)
+            if let Some(original) = tree.node(*c).proxy_of
+                && tree.proxy_original_drawn(original)
+            {
+                let oh = &tree.hot[original.0 as usize];
+                if oh.leaf {
+                    put(sink, original, tree.node(original), &oh.rec, stats, layout, shaders);
+                    stats.blend_approximated += oh.approx as u32;
+                } else {
+                    walk_cached(tree, sink, original, stats, layout, shaders);
+                }
+            }
+            continue;
+        }
+        if !h.present || h.cflags & CF_PROXIED != 0 {
             continue;
         }
         if h.leaf {

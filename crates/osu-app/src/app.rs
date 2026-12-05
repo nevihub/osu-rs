@@ -1477,7 +1477,8 @@ impl App {
         };
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, t, window: info.window });
+            let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, t, window: info.window, cursor, left, right });
             self.stats.d.field_update.record_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {

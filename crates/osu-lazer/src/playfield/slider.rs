@@ -38,6 +38,8 @@ struct Body {
     full: Arc<[Vec2]>,
     /// `CurrentCurve`
     current: Vec<Vec2>,
+    /// the buffer `path_to_progress_into` fills (osu-core's vector type), kept between rebuilds
+    scratch: Vec<osu_core::Vec2>,
     snaked_position: Vec2,
     path_offset: Vec2,
     size: Vec2,
@@ -95,7 +97,7 @@ pub struct DrawableSlider {
     timing: Timing,
     /// the layout's relative anchor position was set for the current size
     anchors_valid: bool,
-    /// how often the body's path was rebuilt (`SliderPath.GetPathToProgress` allocates its vertex list, see `path_rebuilds`)
+    /// how often the body's path was rebuilt (see `path_rebuilds`)
     rebuilds: u64,
 }
 
@@ -139,14 +141,12 @@ impl DrawableSlider {
         let path = tree.add(body_node, Kind::Path);
         tree.set_type_name(path, "DrawableSliderPath");
         // `tailContainer.CreateProxy()`: lazer draws the tail here, under the ticks and repeats. The oracle dump leaves the proxy out
-        // (it is not present), so this keeps the child index and draws nothing.
-        // shortcut: osu-ui has no proxy drawables yet, the tail is drawn above the repeats, where its container is.
+        // (it is not present), so this keeps the child index; linked to the tail container below.
         let tail_proxy = tree.add(shake, Kind::Container);
-        tree.set_type_name(tail_proxy, "ProxyDrawable");
-        tree.set_alpha(tail_proxy, 0.0);
         let tick_container = tree.add(shake, Kind::Container);
         let repeat_container = tree.add(shake, Kind::Container);
         let tail_container = tree.add(shake, Kind::Container);
+        tree.link_proxy(tail_proxy, tail_container);
         let head_container = tree.add(root, Kind::Container);
         let overlay = tree.add(root, Kind::Container);
         for c in [shake, tick_container, repeat_container, tail_container, head_container, overlay] {
@@ -257,6 +257,7 @@ impl DrawableSlider {
             path,
             full: Arc::from(Vec::<Vec2>::new()),
             current: Vec::new(),
+            scratch: Vec::new(),
             snaked_position: Vec2::ZERO,
             path_offset: Vec2::ZERO,
             size: Vec2::ZERO,
@@ -341,6 +342,10 @@ impl DrawableSlider {
         let calc: Vec<Vec2> = self.slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
         b.full = Arc::from(calc.clone());
         b.current = calc.clone();
+        // a partial path has at most the calculated path's vertices plus the two cut ends: reserve once so a rebuild never grows
+        b.current.reserve(4);
+        b.scratch.reserve(calc.len() + 4);
+        tree.reserve_path_vertices(b.path, calc.len() + 4);
         tree.set_path_vertices(b.path, &calc);
         tree.set_path_render(b.path, b.full.clone(), mesh_id);
         let bounds = tree.path(b.path).expect("path").vertex_bounds();
@@ -367,10 +372,11 @@ impl DrawableSlider {
         b.snaked_start = Some(p0);
         b.snaked_end = Some(p1);
         self.rebuilds += 1;
-        let partial: Vec<Vec2> = self.slider.path.path_to_progress(p0, p1).iter().map(|p| v2(p.x, p.y)).collect();
-        tree.set_path_vertices(b.path, &partial);
+        self.slider.path.path_to_progress_into(&mut b.scratch, p0, p1);
+        b.current.clear();
+        b.current.extend(b.scratch.iter().map(|p| v2(p.x, p.y)));
+        tree.set_path_vertices(b.path, &b.current);
         tree.set_path_range(b.path, p0 as f32, p1 as f32);
-        b.current = partial;
         // Path.Position = snakedPosition - Path.PositionInBoundingBox(Vector2.Zero)
         let tl = tree.path(b.path).expect("path").vertex_bounds();
         let pos = b.snaked_position - (v2(0.0, 0.0) - v2(tl.x, tl.y));

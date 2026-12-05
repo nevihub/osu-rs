@@ -339,14 +339,25 @@ impl Nested {
                 let r = self.arrow_rotation;
                 self.arrow_rotation = (r as f64 + (aim_rotation as f64 - r as f64) * t) as f32;
             }
-            tree.set_rotation(self.arrow.expect("repeat arrow"), self.arrow_rotation);
+            if self.arrow_exists(tree) {
+                tree.set_rotation(self.arrow.expect("repeat arrow"), self.arrow_rotation);
+            }
         }
         self.update_arrow(tree, now);
+    }
+
+    /// Whether the reverse arrow's nodes are still in the tree. The tree frees a node whose lifetime has ended, and its id is then
+    /// handed to the next node added, so a freed arrow must not be written to again.
+    fn arrow_exists(&self, tree: &Tree) -> bool {
+        self.arrow_root.is_some_and(|ar| tree.node(ar).type_name == Some("ArgonReverseArrow"))
     }
 
     /// lazer: ArgonReverseArrow.Update
     fn update_arrow(&mut self, tree: &mut Tree, now: f64) {
         let (Some(root), Some(main), Some(side)) = (self.arrow_root, self.arrow_main, self.arrow_side) else { return };
+        if !self.arrow_exists(tree) {
+            return;
+        }
         if now >= self.hit_state_update_time() && self.state == ArmedState::Hit {
             let anim = 300f64.min(self.span_duration);
             let t = Easing::Out.apply(((now - self.hit_state_update_time()) / anim).clamp(0.0, 1.0));
