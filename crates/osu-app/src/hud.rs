@@ -3,6 +3,9 @@
 //! left, song progress along the bottom, a hit error bar on each side. A small debug read-out sits in the
 //! top left corner.
 //!
+//! Everything here is laid out in lazer UI units and scaled by `ui_scale` = min(w / 1024, h / 768) (the HUD sits
+//! under OsuGame's DrawSizePreservingFillContainer), so it keeps its look at any window size.
+//!
 //! Not drawn: the key counter and the wedge behind the score counter.
 
 use crate::hud_anim::format_score;
@@ -75,6 +78,49 @@ const GLYPH_SPACING: f32 = -2.0;
 /// Height of the label line above a counter's digits (NumberContainer.Y with the label shown).
 const LABEL_HEIGHT: f32 = 12.0;
 
+/// Window pixels per lazer UI unit for the Argon HUD: the same rule as the legacy HUD.
+/// lazer: the HUD sits under OsuGame's ScalingContainer (DrawSizePreservingFillContainer, 1024 x 768, `Minimum`).
+pub fn ui_scale(w: f32, h: f32) -> f32 {
+    crate::legacy::hud::hud_scale(w, h)
+}
+
+/// A scene seen in lazer UI units: every position and length given is multiplied by `u` (window pixels per unit).
+struct U<'a> {
+    scene: &'a mut Scene,
+    u: f32,
+}
+
+impl U<'_> {
+    fn v(&self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] * self.u, p[1] * self.u]
+    }
+    fn rect(&mut self, pos: [f32; 2], size: [f32; 2], color: Color) {
+        self.scene.rect(self.v(pos), self.v(size), color);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn pill(&mut self, c: [f32; 2], size: [f32; 2], corner: f32, fill: Color, border: f32, border_color: Color, blend: Blend) {
+        self.scene.pill(self.v(c), self.v(size), 0.0, corner * self.u, fill, border * self.u, border_color, 0.0, 0.0, blend);
+    }
+    fn disc(&mut self, c: [f32; 2], r: f32, color: Color) {
+        self.scene.disc(self.v(c), r * self.u, color, color, Blend::Alpha);
+    }
+    fn glow(&mut self, c: [f32; 2], r: f32, reach: f32, color: Color, blend: Blend) {
+        self.scene.glow(self.v(c), r * self.u, reach * self.u, color, blend);
+    }
+    fn chevron(&mut self, c: [f32; 2], angle: f32, height: f32, thick: f32, color: Color) {
+        self.scene.chevron(self.v(c), angle, height * self.u, thick * self.u, color, Blend::Alpha);
+    }
+    fn sprite(&mut self, id: osu_render::SpriteId, src: [f32; 4], center: [f32; 2], size: [f32; 2], color: Color) {
+        self.scene.sprite(id, src, self.v(center), self.v(size), 0.0, color, Blend::Alpha);
+    }
+    fn text(&mut self, assets: &Assets, pos: [f32; 2], size: f32, color: Color, align: Align, s: &str) {
+        skin::text(self.scene, assets, self.v(pos), size * self.u, 0.0, color, align, s);
+    }
+    fn plain_text(&mut self, pos: [f32; 2], size: f32, color: Color, align: Align, s: &str) {
+        self.scene.text(self.v(pos), size * self.u, color, align, s);
+    }
+}
+
 fn glyph_size(font: &CounterFont, c: char) -> Option<[f32; 2]> {
     font.glyph(c).map(|s| [s.size[0] * GLYPH_SCALE, s.size[1] * GLYPH_SCALE])
 }
@@ -86,7 +132,7 @@ fn counter_width(font: &CounterFont, s: &str) -> f32 {
 
 /// Draws `s` in the counter font with its top-left corner at `pos`. With `wire` it draws the wireframe cell
 /// at that opacity for every character instead of the character itself (a dot stays a dot).
-fn counter_text(scene: &mut Scene, font: &CounterFont, pos: [f32; 2], scale: f32, s: &str, color: Color, wire: Option<f32>) {
+fn counter_text(scene: &mut U, font: &CounterFont, pos: [f32; 2], scale: f32, s: &str, color: Color, wire: Option<f32>) {
     let mut x = pos[0];
     for c in s.chars() {
         let Some(g) = glyph_size(font, c) else { continue };
@@ -96,10 +142,10 @@ fn counter_text(scene: &mut Scene, font: &CounterFont, pos: [f32; 2], scale: f32
             let w = if c == '.' { font.glyph('.') } else { font.glyph('#') };
             if let Some(w) = w {
                 let col = [color[0], color[1], color[2], color[3] * a];
-                scene.sprite(w.id, [0.0, 0.0, w.size[0], w.size[1]], center, size, 0.0, col, Blend::Alpha);
+                scene.sprite(w.id, [0.0, 0.0, w.size[0], w.size[1]], center, size, col);
             }
         } else if let Some(sp) = font.glyph(c) {
-            scene.sprite(sp.id, [0.0, 0.0, sp.size[0], sp.size[1]], center, size, 0.0, color, Blend::Alpha);
+            scene.sprite(sp.id, [0.0, 0.0, sp.size[0], sp.size[1]], center, size, color);
         }
         x += (g[0] + GLYPH_SPACING) * scale;
     }
@@ -107,7 +153,7 @@ fn counter_text(scene: &mut Scene, font: &CounterFont, pos: [f32; 2], scale: f32
 
 /// lazer: ArgonAccuracyCounter. Whole part, then the fraction at half size, then the percent sign, each
 /// behind its wireframe at 0.25 opacity. The whole part sits `LABEL_HEIGHT` lower under the label.
-fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
+fn accuracy(scene: &mut U, assets: &Assets, window_w: f32, acc: f64) {
     use std::fmt::Write;
     let mut text = TextBuf::<16>::new();
     let _ = write!(text, "{:.2}", (acc * 100.0).clamp(0.0, 100.0));
@@ -119,14 +165,14 @@ fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
     let Some(font) = assets.counter.as_ref() else {
         let mut with_percent = TextBuf::<20>::new();
         let _ = write!(with_percent, "{}%", text.as_str());
-        scene.text([right, top + 4.0], 32.0, WHITE, Align::Right, with_percent.as_str());
+        scene.plain_text([right, top + 4.0], 32.0, WHITE, Align::Right, with_percent.as_str());
         return;
     };
     let w_whole = counter_width(font, "###");
     let w_frac = counter_width(font, ".##") * 0.5;
     let w_pct = counter_width(font, "#");
     let left = right - (w_whole + w_frac + w_pct);
-    skin::text(scene, assets, [left + 2.5, top], 12.0, 0.0, BLUE0, Align::Left, "ACCURACY");
+    scene.text(assets, [left + 2.5, top], 12.0, BLUE0, Align::Left, "ACCURACY");
     // The whole part is right-aligned in its box.
     let off = w_whole - counter_width(font, whole);
     counter_text(scene, font, [left, top + LABEL_HEIGHT], 1.0, "###", WHITE, Some(0.25));
@@ -139,7 +185,7 @@ fn accuracy(scene: &mut Scene, assets: &Assets, window_w: f32, acc: f64) {
 
 /// lazer: ArgonComboCounter at scale 1.3, bottom left at (36, height - 66). The count is followed by an
 /// `x`; the wireframe has one cell per character. Not drawn: the pulse on a combo change.
-fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
+fn combo(scene: &mut U, assets: &Assets, window_h: f32, combo: u32) {
     use std::fmt::Write;
     const SCALE: f32 = 1.3;
     let mut text = TextBuf::<16>::new();
@@ -148,26 +194,26 @@ fn combo(scene: &mut Scene, assets: &Assets, window_h: f32, combo: u32) {
     let left = 36.0;
     let height = (LABEL_HEIGHT + 30.0) * SCALE;
     let top = window_h - 66.0 - height;
-    skin::text(scene, assets, [left + 2.5 * SCALE, top], 12.0 * SCALE, 0.0, BLUE0, Align::Left, "COMBO");
+    scene.text(assets, [left + 2.5 * SCALE, top], 12.0 * SCALE, BLUE0, Align::Left, "COMBO");
     match assets.counter.as_ref() {
         Some(font) => {
             let digits_top = top + LABEL_HEIGHT * SCALE;
             counter_text(scene, font, [left, digits_top], SCALE, wire, WHITE, Some(0.25));
             counter_text(scene, font, [left, digits_top], SCALE, text, WHITE, None);
         }
-        None => scene.text([left, top + LABEL_HEIGHT * SCALE], 36.0, WHITE, Align::Left, text),
+        None => scene.plain_text([left, top + LABEL_HEIGHT * SCALE], 36.0, WHITE, Align::Left, text),
     }
 }
 
 /// lazer: ArgonScoreCounter in the main HUD: no label, right edge at x 250, y 50, the wireframe behind the digits
 /// (at least six), the number rolling over 250 ms. Not drawn: the wedge pieces behind it.
-fn score_counter(scene: &mut Scene, assets: &Assets, t: f64, score: u64) {
+fn score_counter(scene: &mut U, assets: &Assets, t: f64, score: u64) {
     let shown = assets.hud.score.shown(t, score as i64, 250.0);
     let mut text = TextBuf::<24>::new();
     format_score(shown, 6, &mut text);
     let (right, top) = (250.0, 50.0);
     let Some(font) = assets.counter.as_ref() else {
-        scene.text([right, top], 32.0, WHITE, Align::Right, text.as_str());
+        scene.plain_text([right, top], 32.0, WHITE, Align::Right, text.as_str());
         return;
     };
     let wire = crate::textbuf::wire(text.len());
@@ -181,11 +227,11 @@ fn score_counter(scene: &mut Scene, assets: &Assets, t: f64, score: u64) {
 /// to the left of the bar is the `BoxElement` of the main HUD.
 /// // shortcut: the bar is a straight pill and the glow a soft disc; lazer draws the path with its own shader
 /// (`ArgonBarPath`), which is not in the source tree here (LEAD for its exact shape). Upgrade with the shader's code.
-fn health_bar(scene: &mut Scene, assets: &Assets, t: f64, st: &HudStats) {
+fn health_bar(scene: &mut U, assets: &Assets, t: f64, st: &HudStats) {
     let a = assets.hud.health.argon(t, st.health, st.last_miss_ms);
     let (x0, len, cy, r) = (60.0f32, 280.0f32, 30.0f32, 10.0f32);
     let track = [0.08, 0.09, 0.13, 0.55];
-    scene.pill([x0 + len / 2.0, cy], [len + 2.0 * r - 2.0, 2.0 * r], 0.0, r, track, 1.5, [1.0, 1.0, 1.0, 0.18], 0.0, 0.0, Blend::Alpha);
+    scene.pill([x0 + len / 2.0, cy], [len + 2.0 * r - 2.0, 2.0 * r], r, track, 1.5, [1.0, 1.0, 1.0, 0.18], Blend::Alpha);
     scene.rect([0.0, cy - 1.5], [45.0, 3.0], WHITE);
     let end = |f: f64| x0 + len * f.clamp(0.0, 1.0) as f32;
     if a.glow > a.main + 0.002 {
@@ -193,12 +239,12 @@ fn health_bar(scene: &mut Scene, assets: &Assets, t: f64, st: &HudStats) {
         // From white-blue to the red of lazer's miss colours.
         let k = a.miss;
         let col = [1.0, 1.0 - 0.64 * k, 1.0 - 0.64 * k, 0.55 + 0.35 * k];
-        scene.pill([(x1 + x2) / 2.0, cy], [(x2 - x1).max(2.0 * r), 2.0 * r], 0.0, r, col, 0.0, col, 0.0, 0.0, Blend::Additive);
+        scene.pill([(x1 + x2) / 2.0, cy], [(x2 - x1).max(2.0 * r), 2.0 * r], r, col, 0.0, col, Blend::Additive);
     }
     if a.main_alpha > 0.0 {
         let x1 = end(a.main);
         let w = (x1 - x0).max(0.0) + 2.0 * r;
-        scene.pill([x0 - r + w / 2.0, cy], [w, 2.0 * r], 0.0, r, WHITE, 0.0, WHITE, 0.0, 0.0, Blend::Additive);
+        scene.pill([x0 - r + w / 2.0, cy], [w, 2.0 * r], r, WHITE, 0.0, WHITE, Blend::Additive);
         scene.glow([x1, cy], r * 0.6, 14.0, [0.49, 0.84, 0.99, 0.5], Blend::Additive);
     }
 }
@@ -212,28 +258,28 @@ fn clock_text(buf: &mut impl std::fmt::Write, ms: f64) {
 /// window wide, 10 px above the bottom: grey track at 0.3 opacity, white-grey fill, the elapsed time at its
 /// left end and the time left at its right end, 10 px above it. Not drawn: the difficulty graph.
 #[allow(clippy::too_many_arguments)]
-fn song_progress(scene: &mut Scene, assets: &Assets, w: f32, h: f32, time_ms: f64, first: f64, last: f64, pv: &PracticeView) {
+fn song_progress(scene: &mut U, assets: &Assets, w: f32, h: f32, time_ms: f64, first: f64, last: f64, pv: &PracticeView) {
     let bar_w = w * 0.9;
     let x0 = (w - bar_w) / 2.0;
     let (bar_h, bar_bottom) = (10.0, h - 10.0);
     let bar_top = bar_bottom - bar_h;
     let progress = if last > first { ((time_ms.min(last) - first) / (last - first)).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let track = [0.2, 0.2, 0.2, 0.3];
-    scene.pill([w / 2.0, bar_top + bar_h / 2.0], [bar_w, bar_h], 0.0, 5.0, track, 0.0, track, 0.0, 0.0, Blend::Alpha);
+    scene.pill([w / 2.0, bar_top + bar_h / 2.0], [bar_w, bar_h], 5.0, track, 0.0, track, Blend::Alpha);
     if progress > 0.0 {
         let fw = (bar_w * progress).max(bar_h);
         let fill = [0.9, 0.9, 0.9, 1.0];
-        scene.pill([x0 + fw / 2.0, bar_top + bar_h / 2.0], [fw, bar_h], 0.0, 5.0, fill, 0.0, fill, 0.0, 0.0, Blend::Alpha);
+        scene.pill([x0 + fw / 2.0, bar_top + bar_h / 2.0], [fw, bar_h], 5.0, fill, 0.0, fill, Blend::Alpha);
     }
-    loop_markers(scene, assets, x0, bar_w, bar_top, bar_h, first, last, pv);
+    loop_markers_u(scene, assets, x0, bar_w, bar_top, bar_h, first, last, pv);
     let mut buf = TextBuf::<24>::new();
     // Info row: 22 px tall, its bottom 10 px above the bar.
     let text_top = bar_top - 10.0 - 22.0 + 2.0;
     clock_text(&mut buf, time_ms - first);
-    skin::text(scene, assets, [x0, text_top], 18.0, 0.0, WHITE, Align::Left, buf.as_str());
+    scene.text(assets, [x0, text_top], 18.0, WHITE, Align::Left, buf.as_str());
     Sink::clear(&mut buf);
     clock_text(&mut buf, last - time_ms);
-    skin::text(scene, assets, [x0 + bar_w, text_top], 18.0, 0.0, WHITE, Align::Right, buf.as_str());
+    scene.text(assets, [x0 + bar_w, text_top], 18.0, WHITE, Align::Right, buf.as_str());
 }
 
 const LOOP_A: Color = [0.35, 1.0, 0.5, 1.0];
@@ -243,6 +289,11 @@ const LOOP_B: Color = [1.0, 0.45, 0.4, 1.0];
 /// `bar_w` pixels from `x0`: the part between them shaded, a line and a letter at each point.
 #[allow(clippy::too_many_arguments)]
 pub fn loop_markers(scene: &mut Scene, assets: &Assets, x0: f32, bar_w: f32, bar_top: f32, bar_h: f32, first: f64, last: f64, pv: &PracticeView) {
+    loop_markers_u(&mut U { scene, u: 1.0 }, assets, x0, bar_w, bar_top, bar_h, first, last, pv);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn loop_markers_u(scene: &mut U, assets: &Assets, x0: f32, bar_w: f32, bar_top: f32, bar_h: f32, first: f64, last: f64, pv: &PracticeView) {
     if last <= first || (pv.loop_a.is_none() && pv.loop_b.is_none()) {
         return;
     }
@@ -255,7 +306,7 @@ pub fn loop_markers(scene: &mut Scene, assets: &Assets, x0: f32, bar_w: f32, bar
         let Some(t) = t else { continue };
         let x = at(t);
         scene.rect([x - 1.5, bar_top - 5.0], [3.0, bar_h + 10.0], col);
-        skin::text(scene, assets, [x, bar_top - 24.0], 14.0, 0.0, col, Align::Center, name);
+        scene.text(assets, [x, bar_top - 24.0], 14.0, col, Align::Center, name);
     }
 }
 
@@ -328,7 +379,7 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
 /// centred, 200 px tall. A 2 px colour axis (Meh, Ok and Great windows each way from the centre, early at the
 /// top), a centre marker, one 14 x 4 line per hit that grows in over 100 ms and fades over 5 s, and a
 /// chevron at the moving average of the errors. Not drawn: the early and late icons.
-fn hit_error_meter(scene: &mut Scene, w: f32, h: f32, left: bool, d: &HudData, time_ms: f64) {
+fn hit_error_meter(scene: &mut U, w: f32, h: f32, left: bool, d: &HudData, time_ms: f64) {
     let Some(win) = d.windows else { return };
     let max = win.meh.max(1.0);
     let cx = if left { 17.0 } else { w - 17.0 };
@@ -357,9 +408,9 @@ fn hit_error_meter(scene: &mut Scene, w: f32, h: f32, left: bool, d: &HudData, t
     }
     // Centre marker: a circle of the Great colour with a darker one half its size in front.
     let g = Judgement::Great.color();
-    scene.disc([cx, cy], 4.0, g, g, Blend::Alpha);
+    scene.disc([cx, cy], 4.0, g);
     let dark = skin::darken(g, 0.3);
-    scene.disc([cx, cy], 2.0, dark, dark, Blend::Alpha);
+    scene.disc([cx, cy], 2.0, dark);
 
     // Judgement lines, oldest first so the newest ends up on top.
     let pos = |err: f64| ((err / max + 1.0) / 2.0).clamp(0.0, 1.0) as f32;
@@ -381,13 +432,13 @@ fn hit_error_meter(scene: &mut Scene, w: f32, h: f32, left: bool, d: &HudData, t
         let y = cy - 100.0 + pos(m.error_ms) * 200.0;
         let col = [col[0], col[1], col[2], alpha];
         if width > 0.0 {
-            scene.pill([cx, y], [14.0 * width, 4.0], 0.0, 2.0, col, 0.0, col, 0.0, 0.0, Blend::Additive);
+            scene.pill([cx, y], [14.0 * width, 4.0], 2.0, col, 0.0, col, Blend::Additive);
         }
     }
     // Average chevron, 8 px, beside the axis, pointing at it.
     let ay = cy - 100.0 + pos(avg) * 200.0;
     let ax = if left { 6.0 } else { w - 6.0 };
-    scene.chevron([ax, ay], if left { 0.0 } else { std::f32::consts::PI }, 8.0, 2.0, WHITE, Blend::Alpha);
+    scene.chevron([ax, ay], if left { 0.0 } else { std::f32::consts::PI }, 8.0, 2.0, WHITE);
 }
 
 pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy: Option<&crate::legacy::Legacy>) {
@@ -398,13 +449,17 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
     if let Some(l) = legacy {
         l.draw_hud(scene, h, d);
     } else {
-        health_bar(scene, assets, h.time_ms, &d.stats);
-        score_counter(scene, assets, h.time_ms, d.stats.score);
-        accuracy(scene, assets, w, d.stats.accuracy);
-        combo(scene, assets, hh, d.stats.combo);
-        song_progress(scene, assets, w, hh, h.time_ms, d.first_hit_ms, d.last_hit_ms, &h.practice);
-        hit_error_meter(scene, w, hh, true, d, h.time_ms);
-        hit_error_meter(scene, w, hh, false, d, h.time_ms);
+        // Laid out in lazer UI units: the screen is (w / u, h / u) units.
+        let u = ui_scale(w, hh);
+        let (uw, uh) = (w / u, hh / u);
+        let mut s = U { scene, u };
+        health_bar(&mut s, assets, h.time_ms, &d.stats);
+        score_counter(&mut s, assets, h.time_ms, d.stats.score);
+        accuracy(&mut s, assets, uw, d.stats.accuracy);
+        combo(&mut s, assets, uh, d.stats.combo);
+        song_progress(&mut s, assets, uw, uh, h.time_ms, d.first_hit_ms, d.last_hit_ms, &h.practice);
+        hit_error_meter(&mut s, uw, uh, true, d, h.time_ms);
+        hit_error_meter(&mut s, uw, uh, false, d, h.time_ms);
     }
 
     let mut buf = TextBuf::<96>::new();
@@ -443,3 +498,18 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
 
 /// How long the offset read-out stays on screen after a change.
 const OFFSET_TOAST_MS: f64 = 1800.0;
+
+#[cfg(test)]
+mod tests {
+    use super::ui_scale;
+
+    #[test]
+    fn ui_scale_is_min_of_width_and_height_ratio() {
+        assert_eq!(ui_scale(1024.0, 768.0), 1.0);
+        assert_eq!(ui_scale(1280.0, 720.0), 720.0 / 768.0);
+        assert_eq!(ui_scale(1920.0, 1080.0), 1080.0 / 768.0);
+        assert_eq!(ui_scale(3840.0, 2160.0), 2160.0 / 768.0);
+        // Narrower than 4:3: the width limits.
+        assert_eq!(ui_scale(800.0, 1200.0), 800.0 / 1024.0);
+    }
+}
