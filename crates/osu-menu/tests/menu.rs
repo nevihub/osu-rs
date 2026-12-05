@@ -438,3 +438,37 @@ fn f2_random_and_f3_beatmap_options() {
     m.handle(Event::Key(Key::F(12)));
     assert!(m.options().speed > speed, "F12 speeds up");
 }
+
+#[test]
+fn stars_that_arrive_later_reach_filter_and_sort() {
+    use osu_library::{DifficultyRef, SetId, StarUpdate};
+    let tmp = tempfile::tempdir().unwrap();
+    // Star ratings are null in the index, as for a stable map that has not been rated yet.
+    let mut sets = Vec::new();
+    for (i, t) in ["Alpha", "Bravo"].iter().enumerate() {
+        let diffs: Vec<_> = ["Easy", "Hard"]
+            .iter()
+            .map(|n| {
+                serde_json::json!({"difficulty_name": n, "md5": format!("m{i}{n}"), "osu_sha256": format!("{:064x}", i), "audio_file": "a.mp3",
+                "background_file": "", "length_ms": 1000.0, "bpm": 120.0, "star_rating": null})
+            })
+            .collect();
+        sets.push(serde_json::json!({"online_id": i + 1, "title": t, "artist": "A", "creator": "C", "files": {}, "difficulties": diffs}));
+    }
+    let index = serde_json::json!({"schema": 1, "files_root": tmp.path().join("files"), "set_count": 2, "difficulty_count": 0, "sets": sets});
+    let p = tmp.path().join("index.json");
+    std::fs::write(&p, index.to_string()).unwrap();
+    let lib = Library::open(Some(&p), &tmp.path().join("songs")).unwrap();
+    let mut m = Menu::new(&lib);
+    type_q(&mut m, "stars>5");
+    assert_eq!(m.result_counts(), (0, 0));
+    let up = |set: usize, index: usize, md5: &str, stars: f64| StarUpdate { at: DifficultyRef { set: SetId(set), index }, md5: md5.to_string(), stars };
+    let n = m.apply_stars(&[up(1, 1, "m1Hard", 6.5), up(0, 0, "m0Easy", 2.0), up(0, 1, "wrong", 9.0)]);
+    assert_eq!(n, 2, "an update with another md5 is skipped");
+    m.update(0.25);
+    assert_eq!(m.result_counts(), (0, 0), "the list is sorted again after about a second");
+    for _ in 0..4 {
+        m.update(0.25);
+    }
+    assert_eq!(m.result_counts(), (1, 1));
+}

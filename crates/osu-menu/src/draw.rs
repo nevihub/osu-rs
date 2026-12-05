@@ -183,7 +183,7 @@ impl Menu<'_> {
                     let di = self.pool[grp.start as usize + k];
                     let d = &set.difficulties[di as usize];
                     rd.diff = d.name.as_str();
-                    rd.stars = d.star_rating;
+                    rd.stars = self.model.diff(grp.set, di).stars;
                     rd.selected = sel_d.is_some_and(|s| s.set.0 == grp.set as usize && s.index == di as usize);
                     if d.background_file.is_empty() {
                         set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("")
@@ -198,9 +198,9 @@ impl Menu<'_> {
         let rows_built = rows.len();
         let bg = self.images.background();
 
-        let info = sel_d.and_then(|d| lib.difficulty(d)).map(|(set, d)| {
+        let info = sel_d.and_then(|d| lib.difficulty(d).map(|x| (d, x))).map(|(sd_ref, (set, d))| {
             let header = sel_d.and_then(|sd| self.details.get(&sd).copied());
-            (set.title.as_str(), set.artist.as_str(), set.creator.as_str(), d.name.as_str(), d.length_ms, d.bpm, d.star_rating, header)
+            (set.title.as_str(), set.artist.as_str(), set.creator.as_str(), d.name.as_str(), d.length_ms, d.bpm, self.model.diff(sd_ref.set.0 as u32, sd_ref.index as u16).stars, header)
         });
         let opts = self.options;
         let overlay_t = self.overlay_t;

@@ -56,6 +56,10 @@ struct Game<'r, 's, 'a> {
     /// The stable scan as last shown on the menu (done, total, finished), and whether it was last told to pause.
     scan_seen: Option<(usize, usize, bool)>,
     scan_paused: bool,
+    /// Rates the stable (and unrated lazer) maps in the background; the menu takes its results.
+    stars: Option<loader::StarFeed>,
+    /// Star ratings the menu has taken (for the progress line).
+    stars_taken: usize,
 }
 
 /// Whether the system cursor shows once the options panel has closed: a play decides for itself; the menu draws its
@@ -124,6 +128,8 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         options_was_open: false,
         scan_seen: None,
         scan_paused: false,
+        stars: None,
+        stars_taken: 0,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -170,6 +176,8 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         options_was_open: false,
         scan_seen: None,
         scan_paused: false,
+        stars: loader::StarFeed::start(Arc::clone(lib)),
+        stars_taken: 0,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -186,10 +194,23 @@ impl Game<'_, '_, '_> {
             self.scan_paused = playing;
             loader::set_scan_paused(playing);
         }
+        if let Some(feed) = self.stars.as_mut() {
+            feed.set_paused(playing);
+        }
         if playing {
             return;
         }
         let Some(menu) = self.menu.as_mut() else { return };
+        if let Some(feed) = self.stars.as_mut() {
+            let got = feed.poll();
+            if !got.is_empty() {
+                let before = self.stars_taken;
+                self.stars_taken += menu.shell.menu.apply_stars(&got);
+                if before == 0 || before / 10_000 != self.stars_taken / 10_000 {
+                    println!("stars: the menu has {} star ratings from the background rater (at {:.0} ms of the run)", self.stars_taken, hub::since_start_ms());
+                }
+            }
+        }
         let seen = loader::scan_counts();
         if seen != self.scan_seen {
             self.scan_seen = seen;
@@ -201,6 +222,8 @@ impl Game<'_, '_, '_> {
             // shortcut: a second swap (none happens: one scan per run) would leak the previous library; free it if scans repeat
             let shared: &'static Arc<Library> = Box::leak(Box::new(Arc::clone(&lib)));
             menu.swap_library(Arc::clone(&lib), shared, model);
+            // The old worker stops when it is dropped; the new library gets its own.
+            self.stars = loader::StarFeed::start(Arc::clone(&lib));
             self.lib = Some(lib);
             println!("stable songs: menu now lists {} sets", shared.sets().len());
         }

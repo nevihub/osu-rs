@@ -19,7 +19,9 @@ use osu_lazer::hud::overlay::HudConfig;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
 use osu_render::{FontStore, Layout, Scene};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
+use osu_judge::HitResult;
 use std::path::Path;
+use std::sync::Arc;
 
 /// `OsuHitObject.OBJECT_RADIUS`
 const OBJECT_RADIUS: f32 = 64.0;
@@ -38,6 +40,96 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
         BuiltinHud::Argon => HudSkin::Argon,
         BuiltinHud::Triangles => HudSkin::Triangles,
     })
+}
+
+/// Live performance points of the play in progress (`osu_pp::LivePp`), fed from the judge's counts. The calculator is not
+/// `Send`, so it is built and run on a thread of its own (it decodes the map and rates its difficulty once): the frame only
+/// sends the judge's counts when an object was judged and reads the last number back, and the counter shows nothing until
+/// the calculator is ready.
+struct PpFeed {
+    tx: std::sync::mpsc::Sender<osu_pp::Judged>,
+    /// The last pp as `f64` bits; `PP_NONE` before the first.
+    out: Arc<std::sync::atomic::AtomicU64>,
+    /// Objects sent to the calculator.
+    fed: u32,
+    last: Option<f64>,
+}
+
+const PP_NONE: u64 = u64::MAX;
+
+impl PpFeed {
+    fn start(bytes: Arc<[u8]>, mods: &Mods) -> Option<Self> {
+        let m = pp_mods(mods);
+        let (tx, rx) = std::sync::mpsc::channel::<osu_pp::Judged>();
+        let out = Arc::new(std::sync::atomic::AtomicU64::new(PP_NONE));
+        let put = Arc::clone(&out);
+        std::thread::Builder::new()
+            .name("live-pp".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let Ok(mut calc) = osu_pp::LivePp::new(&bytes, &m) else { return };
+                println!("timing: live pp calculator ready in {:.1} ms (on its own thread)", started.elapsed().as_secs_f64() * 1000.0);
+                while let Ok(state) = rx.recv() {
+                    if let Some(p) = calc.next(state) {
+                        put.store(p.to_bits(), std::sync::atomic::Ordering::Release);
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { tx, out, fed: 0, last: None })
+    }
+
+    /// The pp after every object the calculator has taken so far.
+    // shortcut: a slider counts when its head is judged (the judge's Great/Ok/Meh/Miss counts are per head), where lazer's
+    // calculator counts it at its end; a practice seek starts the calculator again at the first object, so pp after a seek
+    // rates the first objects' difficulty; upgrade with a calculator that can start at an object.
+    fn update(&mut self, judge: &osu_judge::Judge) -> Option<f64> {
+        let s = judge.score();
+        let (n300, n100, n50, misses) = (s.count(HitResult::Great), s.count(HitResult::Ok), s.count(HitResult::Meh), s.count(HitResult::Miss));
+        let judged = n300 + n100 + n50 + misses;
+        if self.fed < judged {
+            let state = osu_pp::Judged {
+                max_combo: s.max_combo,
+                n300,
+                n100,
+                n50,
+                misses,
+                slider_end_hits: s.count(HitResult::SliderTailHit),
+                large_tick_hits: s.count(HitResult::LargeTickHit),
+            };
+            for _ in self.fed..judged {
+                let _ = self.tx.send(state);
+            }
+            self.fed = judged;
+        }
+        let bits = self.out.load(std::sync::atomic::Ordering::Acquire);
+        if bits != PP_NONE {
+            self.last = Some(f64::from_bits(bits));
+        }
+        self.last
+    }
+}
+
+/// The play's mods as `osu-pp` takes them (legacy bits, the rate and the overrides).
+fn pp_mods(m: &Mods) -> osu_pp::Mods {
+    let mut bits = 0;
+    if m.easy {
+        bits |= 2;
+    }
+    if m.hidden {
+        bits |= 8;
+    }
+    if m.hard_rock {
+        bits |= 16;
+    }
+    osu_pp::Mods {
+        bits,
+        clock_rate: ((m.rate - 1.0).abs() > 1e-9).then_some(m.rate),
+        ar: m.overrides.ar,
+        cs: m.overrides.cs,
+        od: m.overrides.od,
+        hp: m.overrides.hp,
+    }
 }
 
 /// What a play gives the HUD for one frame.
@@ -97,6 +189,9 @@ pub struct LazerHud {
     size: [f32; 2],
     skin: HudSkin,
     built: Option<Built>,
+    /// The map file of the play, for the live performance points (`None`: the counter shows no number).
+    map_bytes: Option<Arc<[u8]>>,
+    pp: Option<PpFeed>,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
 }
@@ -118,7 +213,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, judgements: Vec::with_capacity(64) }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, map_bytes: None, pp: None, judgements: Vec::with_capacity(64) }
     }
 
     pub fn skin(&self) -> HudSkin {
@@ -131,8 +226,19 @@ impl LazerHud {
         self.skin = skin;
     }
 
+    /// The `.osu` file of the play about to start: with it the HUD shows live performance points.
+    pub fn set_map_bytes(&mut self, bytes: Arc<[u8]>) {
+        self.map_bytes = Some(bytes);
+    }
+
+    /// The performance points counter's number now (`None` before the calculator is ready or without a map file), for tests.
+    pub fn performance_points(&self) -> Option<f64> {
+        self.pp.as_ref().and_then(|p| p.last)
+    }
+
     /// The play is over: its HUD's nodes are freed.
     pub fn end_play(&mut self) {
+        self.pp = None;
         if let Some(b) = self.built.take() {
             self.tree.remove(b.host);
         }
@@ -171,6 +277,9 @@ impl LazerHud {
             KeyState { count: (v.keys.count[1] + v.keys.count[3]) as i32, down: v.keys.down[1] || v.keys.down[3] },
             KeyState::default(),
         ];
+        if let (Some(pp), Some(j)) = (self.pp.as_mut(), judge.field_judge()) {
+            state.performance_points = pp.update(j);
+        }
         let layout = Layout::for_window(v.window[0], v.window[1]);
         let at = if v.input.mouse_seen { v.input.cursor } else { crate::cursor::auto_cursor(v.pf, v.t) };
         let p = layout.to_screen(at);
@@ -210,6 +319,7 @@ impl LazerHud {
         let layer = playfield_layer(pf, v.window);
         let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer });
         self.built = Some(Built { host, hud, epoch });
+        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods));
     }
 
     /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).

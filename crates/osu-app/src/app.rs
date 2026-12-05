@@ -1923,12 +1923,13 @@ impl App {
             }
         };
         hud.begin_play(skin);
+        hud.set_map_bytes(Arc::from(self.osu_bytes.as_slice()));
         self.lazer_hud = Some(hud);
     }
 
-    /// Presentation=Lazer with the Argon skin (and no Hidden): this play draws lazer's playfield. Its fonts and textures are loaded on
+    /// Presentation=Lazer with the Argon or Triangles skin (and no Hidden): this play draws lazer's playfield. Its fonts and textures are loaded on
     /// the first such play of the run and kept in `kit`; each play builds only its playfield.
-    // shortcut: a file skin, the Triangles skin and Hidden keep the legacy painter; upgrade when lazer's legacy and triangles
+    // shortcut: a file skin and Hidden keep the legacy painter; upgrade when lazer's legacy skin
     // playfields and OsuModHidden are ported.
     fn attach_lazer_field(&mut self, kit: &mut Kit) {
         self.lazer_field = None;
@@ -1960,6 +1961,7 @@ impl App {
                 }
             }
         };
+        field.set_skin(crate::lazer_field::skin_kind(self.args.skin.as_deref()));
         field.begin_play();
         self.lazer_field = Some(field);
     }

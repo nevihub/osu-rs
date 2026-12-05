@@ -15,6 +15,7 @@ osu-render = { path = "../osu-render" }
 osu-skin = { path = "../osu-skin" }
 osu-ui = { path = "../osu-ui" }
 osu-lazer = { path = "../osu-lazer" }
+osu-pp = { path = "../osu-pp" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 pollster = "1.0.3"
 serde_json = "1.0.154"

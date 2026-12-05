@@ -415,6 +415,19 @@ impl Model {
         Model { sets, diffs, text, names, by_stars, orders: Default::default(), coll_names: lib.collections().iter().map(|c| c.name.clone()).collect() }
     }
 
+    /// Puts a star rating that arrived after the model was built into difficulty `di` of `set`: the set's best, the
+    /// order of its difficulties and the star-sorted list of sets (made again on its next use).
+    pub fn set_stars(&mut self, set: u32, di: u16, stars: f64) {
+        let first = self.sets[set as usize].first as usize;
+        self.diffs[first + di as usize].stars = Some(stars);
+        let count = self.sets[set as usize].count as usize;
+        let diffs = &self.diffs;
+        self.by_stars[first..first + count]
+            .sort_by(|a, b| diffs[first + *a as usize].stars.unwrap_or(0.0).total_cmp(&diffs[first + *b as usize].stars.unwrap_or(0.0)));
+        self.sets[set as usize].max_stars = diffs[first..first + count].iter().fold(0.0f64, |m, d| m.max(d.stars.unwrap_or(0.0)));
+        self.orders[SortMode::Stars.index()] = None;
+    }
+
     pub fn diff(&self, set: u32, di: u16) -> &DiffInfo {
         &self.diffs[(self.sets[set as usize].first + di as u32) as usize]
     }

@@ -133,6 +133,9 @@ pub struct Menu<'a> {
     pending: Vec<DifficultyRef>,
     pending_done: usize,
     since_refilter: f32,
+    /// Star ratings arrived (see [`Menu::apply_stars`]) and the list has not been sorted with them yet.
+    stars_dirty: bool,
+    stars_wait: f32,
     pub(crate) details: HashMap<DifficultyRef, Option<Header>>,
     sel_age: f32,
     pub(crate) stats: Stats,
@@ -238,6 +241,8 @@ impl<'a> Menu<'a> {
             pending: Vec::new(),
             pending_done: 0,
             since_refilter: 0.0,
+            stars_dirty: false,
+            stars_wait: 0.0,
             details: HashMap::new(),
             sel_age: 0.0,
             stats: Stats::default(),
@@ -315,6 +320,7 @@ impl<'a> Menu<'a> {
         self.details.clear();
         self.pending.clear();
         self.pending_done = 0;
+        self.stars_dirty = false;
         self.scores = None;
         self.images.forget_pictures();
         self.sel = None;
@@ -1130,6 +1136,7 @@ impl<'a> Menu<'a> {
             self.load_detail(d);
         }
         self.scan_headers(dt);
+        self.refresh_stars(dt);
         let mut out = Vec::new();
         self.sync(&mut out);
         out
@@ -1161,6 +1168,38 @@ impl<'a> Menu<'a> {
             self.headers.entry(d).or_insert([h.ar, h.cs, h.od, h.hp]);
         }
         self.details.insert(d, h);
+    }
+
+    /// Takes star ratings worked out after the library was opened (from `osu_library::StarWorker::drain`): the text,
+    /// the star display, the star sort and the star filter use them from now on. An update whose md5 no longer
+    /// matches the library is skipped. The list is sorted again at most about once a second. Returns how many were taken.
+    pub fn apply_stars(&mut self, updates: &[osu_library::StarUpdate]) -> usize {
+        let mut n = 0;
+        for u in updates {
+            let Some((_, d)) = self.lib.difficulty(u.at) else { continue };
+            if d.md5.as_deref() != Some(u.md5.as_str()) {
+                continue;
+            }
+            self.model.set_stars(u.at.set.0 as u32, u.at.index as u16, u.stars);
+            n += 1;
+        }
+        if n > 0 && !self.stars_dirty {
+            self.stars_dirty = true;
+            self.stars_wait = 0.0;
+        }
+        n
+    }
+
+    /// Sorts the list again once star ratings have arrived and a second has passed since the first.
+    fn refresh_stars(&mut self, dt: f32) {
+        if !self.stars_dirty {
+            return;
+        }
+        self.stars_wait += dt;
+        if self.stars_wait >= 1.0 {
+            self.stars_dirty = false;
+            self.refilter(false);
+        }
     }
 
     /// Reads headers of difficulties waiting on an AR/CS/OD/HP filter.

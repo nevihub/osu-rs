@@ -260,10 +260,10 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
         };
         (index.open_entry(entry).map_err(err)?, fb)
     } else {
-        // Argon, Triangles and the 2008 skin have no image files here.
+        // Argon, Triangles and the 2008 skin have no image files here; Argon and Triangles have their own drawing (`lazer_field`, `lazer_hud`).
         return match choice {
-            Some(c) => Err(format!("--skin {c:?} is {} ({}), a built-in skin without image files; only `argon` is available", entry.name, entry.class)),
-            None => Ok(None),
+            Some(c) if builtin_of_class(&entry.class).is_none() => Err(format!("--skin {c:?} is {} ({}), a built-in skin without image files and without a layout here; only `argon` and the Triangles skin are available", entry.name, entry.class)),
+            _ => Ok(None),
         };
     };
     Ok(Some(Picked { user, fallback, index }))

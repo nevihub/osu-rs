@@ -130,3 +130,41 @@ fn the_play_keeps_judgements_for_the_hud_with_their_update_times() {
     let state = play.hud_state(t);
     assert_eq!(state.miss_count as usize, out.iter().filter(|j| j.result == osu_judge::HitResult::Miss).count());
 }
+
+/// The HUD gets live performance points once the calculator (built on a thread) is ready: an autoplay of the map shows a number.
+#[test]
+fn live_performance_points_reach_the_hud() {
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+    assert_eq!(hud.performance_points(), None);
+    let mut replay = osu_app::autoplay::replay(&map);
+    let end = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 500.0;
+    let mut t = map.objects[0].start_time - 1500.0;
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    while t <= end {
+        replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, auto: true });
+        t += 16.0;
+    }
+    // the calculator runs on its own thread: the last numbers arrive a moment after the last object
+    let mut pp = None;
+    for _ in 0..400 {
+        hud.update(&mut play, &PlayView { pf: &pf, t: end, input: &input, keys: &keys, window, mods: &mods, auto: true });
+        pp = hud.performance_points();
+        if pp.is_some_and(|p| p > 1.0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let pp = pp.expect("pp after an autoplay of the whole map");
+    assert!(pp > 1.0 && pp.is_finite(), "pp {pp}");
+    println!("autoplay of linear: {pp:.2} pp");
+}

@@ -15,6 +15,7 @@ use osu_app::playfield::{DrawCtx, Playfield};
 use osu_app::settings::Presentation;
 use osu_app::skin::Assets;
 use osu_core::{load_playable, Mods, PlayableBeatmap};
+use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::object_lines;
 use osu_render::Scene;
 use std::collections::HashMap;
@@ -76,6 +77,27 @@ fn the_skin_the_presentation_and_hidden_choose_the_playfield() {
     assert!(!choose(Presentation::Stable, false, Some("argon"), false), "Stable keeps the legacy painter");
     assert!(!choose(Presentation::Lazer, true, Some("argon"), false), "a loaded file skin keeps the legacy painter");
     assert!(!choose(Presentation::Lazer, false, Some("argon"), true), "Hidden is not ported");
+    assert!(!choose(Presentation::Lazer, true, Some("triangles"), false), "a loaded file skin keeps the legacy painter");
+}
+
+/// The Triangles skin builds lazer's playfield with the Triangles pieces: its tree is not the Argon one.
+#[test]
+fn the_triangles_skin_builds_the_triangles_playfield() {
+    let map = load("linear");
+    let t = map.objects[0].start_time;
+    let mut dumps = Vec::new();
+    for kind in [SkinKind::Argon, SkinKind::Triangles] {
+        let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+        field.set_skin(kind);
+        field.begin_play();
+        let mut play = PlayMode::new(Arc::clone(&map));
+        play.frame(t - 400.0, &InputFrame::default());
+        field_at(&mut field, &mut play, &map, t - 400.0);
+        assert!(field.is_built());
+        dumps.push(dump(&field));
+    }
+    assert!(!dumps[1].is_empty());
+    assert_ne!(dumps[0], dumps[1], "the Triangles pieces differ from the Argon ones");
 }
 
 /// A Lazer play builds lazer's playfield and draws it; without it (Stable) the legacy painter draws, as before.

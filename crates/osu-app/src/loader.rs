@@ -129,6 +129,62 @@ pub fn take_fresh_library() -> Option<(Library, osu_menu::PreparedModel)> {
     SCAN.get()?.fresh.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// The background star-rating worker of one open library (see `osu_library::StarWorker`), started on a thread of its
+/// own (listing what has to be rated reads the cache file and walks every set) and polled once per frame.
+pub struct StarFeed {
+    slot: Arc<Mutex<Option<osu_library::StarWorker>>>,
+    paused: bool,
+    seen: u64,
+}
+
+impl StarFeed {
+    /// Starts rating the difficulties of `lib` that have no star rating. `None` when there is no cache folder.
+    pub fn start(lib: Arc<Library>) -> Option<Self> {
+        // `OSU_RS_NO_STAR_WORKER` (any value) turns the rater off, to measure a run without it.
+        if std::env::var_os("OSU_RS_NO_STAR_WORKER").is_some() {
+            return None;
+        }
+        let dir = osu_library::default_cache_dir()?;
+        let slot = Arc::new(Mutex::new(None));
+        let put = Arc::clone(&slot);
+        std::thread::Builder::new()
+            .name("star-start".into())
+            .spawn(move || {
+                let w = osu_library::StarWorker::start(&lib, &dir);
+                *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
+            })
+            .ok()?;
+        Some(Self { slot, paused: false, seen: 0 })
+    }
+
+    /// No rating while a play runs (`true`).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        self.apply_pause();
+    }
+
+    fn apply_pause(&self) {
+        if let Ok(g) = self.slot.try_lock()
+            && let Some(w) = g.as_ref()
+        {
+            w.set_paused(self.paused);
+        }
+    }
+
+    /// The ratings that arrived since the last call. One atomic load when there are none.
+    pub fn poll(&mut self) -> Vec<osu_library::StarUpdate> {
+        let Ok(g) = self.slot.try_lock() else { return Vec::new() };
+        let Some(w) = g.as_ref() else { return Vec::new() };
+        w.set_paused(self.paused);
+        let gen_now = w.generation();
+        if gen_now == self.seen {
+            return Vec::new();
+        }
+        self.seen = gen_now;
+        w.drain()
+    }
+}
+
 /// Lists the matches (printing them) and returns the chosen one.
 fn choose(lib: &mut Library, args: &Args) -> Result<(DifficultyRef, SetId), String> {
     let query = args.words.join(" ");

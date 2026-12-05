@@ -15,7 +15,8 @@
 use crate::input::Judging;
 use osu_core::HitObject;
 use osu_judge::Judgement;
-use osu_lazer::argon::ArgonSkin;
+use osu_lazer::argon::{ArgonSkin, SkinKind};
+use osu_lazer::triangles::TrianglesTextures;
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene};
 use osu_ui::icons::{fa, IconStore};
@@ -31,6 +32,8 @@ pub struct Parts {
     angle_double_right: Texture,
     chevron_right: Texture,
     repeat_edge_piece: Texture,
+    /// The Triangles skin's pictures (`None` when the files are missing: that skin then cannot be drawn).
+    triangles: Option<TrianglesTextures>,
 }
 
 impl Parts {
@@ -48,7 +51,15 @@ impl Parts {
         let angle_right = icons.solid(fa::ANGLE_RIGHT).ok_or("FontAwesome-Solid has no angle-right")?;
         let angle_double_right = icons.solid(fa::ANGLE_DOUBLE_RIGHT).ok_or("FontAwesome-Solid has no angle-double-right")?;
         let chevron_right = icons.solid(fa::CHEVRON_RIGHT).ok_or("FontAwesome-Solid has no chevron-right")?;
-        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece })
+        // `OsuFont.Numeric` (the Triangles skin's hit circle numbers and judgements)
+        for w in ["Bold", "Light", "Black"] {
+            fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
+        }
+        let triangles = match (textures.get("Gameplay/osu/disc"), textures.get("Gameplay/osu/ring-glow"), icons.solid('\u{f069}')) {
+            (Some(disc), Some(ring_glow), Some(asterisk)) => Some(TrianglesTextures { disc, ring_glow, asterisk }),
+            _ => None,
+        };
+        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, triangles })
     }
 }
 
@@ -81,7 +92,15 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
         && std::env::var_os("OSU_RS_LEGACY_PLAYFIELD").is_none()
         && !legacy_skin
         && !hidden
-        && matches!(crate::legacy::builtin_hud(skin_choice), Some(crate::legacy::BuiltinHud::Argon))
+        && matches!(crate::legacy::builtin_hud(skin_choice), Some(crate::legacy::BuiltinHud::Argon | crate::legacy::BuiltinHud::Triangles))
+}
+
+/// The skin `choose` accepted: Triangles for the Triangles skin, else Argon.
+pub fn skin_kind(skin_choice: Option<&str>) -> SkinKind {
+    match crate::legacy::builtin_hud(skin_choice) {
+        Some(crate::legacy::BuiltinHud::Triangles) => SkinKind::Triangles,
+        _ => SkinKind::Argon,
+    }
 }
 
 /// What one play has built.
@@ -102,6 +121,9 @@ pub struct LazerField {
     angle_double_right: Texture,
     chevron_right: Texture,
     repeat_edge_piece: Texture,
+    triangles: Option<TrianglesTextures>,
+    /// The skin of the play in progress (see [`LazerField::set_skin`]).
+    skin: SkinKind,
     size: [f32; 2],
     built: Option<Built>,
     /// Reused each frame.
@@ -120,13 +142,18 @@ impl LazerField {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerField {
-        let Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece } = parts;
+        let Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, triangles } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0 }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0 }
+    }
+
+    /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
+    pub fn set_skin(&mut self, skin: SkinKind) {
+        self.skin = skin;
     }
 
     /// A new play: the playfield of the last play goes, the next `update` builds this play's.
@@ -230,7 +257,10 @@ impl LazerField {
             .collect();
         let root = self.tree.root();
         let host = container(&mut self.tree, root);
-        let skin = ArgonSkin::new(self.approach_circle.clone());
+        let skin = match (self.skin, &self.triangles) {
+            (SkinKind::Triangles, Some(t)) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
+            _ => ArgonSkin::new(self.approach_circle.clone()),
+        };
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone() };
         let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
         self.builds += 1;

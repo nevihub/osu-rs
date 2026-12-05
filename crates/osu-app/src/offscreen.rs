@@ -120,6 +120,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         true if replay.is_some() => {
             let dir = crate::skin::asset_dir().ok_or("lazer's playfield needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut f = crate::lazer_field::LazerField::load(&dir)?;
+            f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref()));
             f.begin_play();
             Some(f)
         }

@@ -1585,6 +1585,7 @@ dependencies = [
  "osu-lazer",
  "osu-library",
  "osu-menu",
+ "osu-pp",
  "osu-render",
  "osu-skin",
  "osu-ui",
