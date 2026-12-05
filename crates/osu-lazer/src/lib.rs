@@ -19,6 +19,7 @@ pub mod hud;
 pub mod main_menu;
 pub mod overlay;
 pub mod playfield;
+pub mod results;
 pub mod report;
 pub mod rng;
 pub mod selection;
