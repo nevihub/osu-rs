@@ -91,6 +91,8 @@ pub(crate) enum Cmd {
     Slider { id: SliderId, pts: u32, pts_len: u32, radius: f32, border: Color, body: Color, alpha: f32, border_frac: f32, start: f32, end: f32, grad: Option<Gradient> },
     Stable { font: u16, base_px: u16, scale: f32, pos: [f32; 2], color: Color, align: Align, text: u32, len: u32 },
     Text { window: bool, middle: bool, pos: [f32; 2], size: f32, color: Color, align: Align, text: u32, len: u32 },
+    /// A framework `DrawQuad` (see `ui.rs`).
+    Ui(crate::ui::UiCmd),
 }
 
 /// One frame's shapes. Keep one around and `clear()` it each frame: it reuses its memory.
@@ -102,6 +104,8 @@ pub struct Scene {
     pub(crate) slider_count: u32,
     /// Registered pictures the frame uses (renderers upload the ones they lack before building).
     pub(crate) lazy_used: Vec<u32>,
+    /// Masks, scissors and pictures of the UI quads (`ui.rs`).
+    pub(crate) ui: crate::ui::UiState,
     window: bool,
 }
 
@@ -121,6 +125,7 @@ impl Scene {
         self.points.clear();
         self.slider_count = 0;
         self.lazy_used.clear();
+        self.ui.clear();
         self.window = false;
     }
 

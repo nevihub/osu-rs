@@ -1,0 +1,275 @@
+// UI quad shader: a port of osu-framework's Texture2D vertex shader, Texture fragment shader and the masking header.
+//
+// framework: osu.Framework/Resources/Shaders/sh_Texture2D.vs, sh_Texture.fs, sh_Masking.h, sh_TextureWrapping.h,
+//            sh_Utils.h (blend), Graphics/Veldrid/VeldridIndexBuffer.cs (quad triangulation).
+//
+// One instance is one `IRenderer.DrawQuad` call: four screen-space corners, four vertex colours, texture
+// coordinates, the texture rectangle, the blend range, and the index of a masking record. The instance is expanded to
+// two triangles with the framework's index order (0 1 3, 2 3 1 over BL BR TR TL), so the colour interpolation of a
+// quad with four different corner colours is the framework's (per triangle, in the stored colour values, no
+// conversion to linear light). Output is straight alpha; the pipeline's blend state is the framework's
+// `BlendingParameters.Mixture` or `.Additive`.
+//
+// What differs from the framework: the masking position is computed per fragment from the pixel centre instead of
+// being interpolated from the vertices (the same value, the transform is affine); the scissor rectangle of the masking
+// stack is tested per fragment instead of set as a hardware scissor (same pixels, one draw call). Mipmap level
+// selection is computed by hand (`textureSampleLevel`), because the page is chosen in a branch.
+
+struct Globals {
+    vp_off: vec4<f32>, // viewport.xy, playfield offset.xy
+    misc: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> g: Globals;
+
+@group(1) @binding(0) var ui_sampler: sampler;
+@group(1) @binding(1) var ui0: texture_2d<f32>;
+@group(1) @binding(2) var ui1: texture_2d<f32>;
+@group(1) @binding(3) var ui2: texture_2d<f32>;
+@group(1) @binding(4) var ui3: texture_2d<f32>;
+@group(1) @binding(5) var ui4: texture_2d<f32>;
+@group(1) @binding(6) var ui5: texture_2d<f32>;
+@group(1) @binding(7) var ui6: texture_2d<f32>;
+@group(1) @binding(8) var ui7: texture_2d<f32>;
+
+// One masking record: the fields of the framework's global uniform block that describe the current masking info,
+// plus the scissor rectangle the masking stack ended with.
+struct Mask {
+    row0: vec4<f32>,    // g_ToMaskingSpace rows (a position is a row vector, as osuTK's Matrix3)
+    row1: vec4<f32>,
+    row2: vec4<f32>,
+    rect: vec4<f32>,    // g_MaskingRect: left, top, right, bottom
+    scissor: vec4<f32>, // x0, y0, x1, y1 in whole pixels (x1, y1 exclusive)
+    p0: vec4<f32>,      // g_CornerRadius, g_CornerExponent, g_BorderThickness (already / blend range), g_MaskingBlendRange
+    p1: vec4<f32>,      // g_AlphaExponent, g_EdgeOffset.xy, g_InnerCornerRadius
+    p2: vec4<f32>,      // g_IsMasking, g_DiscardInner, 0, 0
+    border: array<vec4<f32>, 4>, // g_BorderColour columns: top left, bottom left, top right, bottom right
+};
+@group(2) @binding(0) var<storage, read> masks: array<Mask>;
+
+const UI_PAGE_SIZE: f32 = 1024.0;
+const MAX_MIP: f32 = 3.0;
+const LOD_BIAS: f32 = -0.9;
+
+struct VIn {
+    @location(0) pa: vec4<f32>,      // bottom left, bottom right
+    @location(1) pb: vec4<f32>,      // top right, top left
+    @location(2) c_bl: vec4<f32>,
+    @location(3) c_br: vec4<f32>,
+    @location(4) c_tr: vec4<f32>,
+    @location(5) c_tl: vec4<f32>,
+    @location(6) coord: vec4<f32>,   // left, top, right, bottom of the (inflated) texture coordinates
+    @location(7) tex_rect: vec4<f32>,// left, top, right, bottom of the texture in its page
+    @location(8) misc: vec4<f32>,    // blend range xy, unused
+    @location(9) ids: vec4<u32>,     // mask index, page slot (255: white pixel), wrap S, wrap T
+};
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) colour: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) tex_rect: vec4<f32>,
+    @location(3) @interpolate(flat) blend_range: vec2<f32>,
+    @location(4) @interpolate(flat) ids: vec4<u32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
+    // Corner of each of the six vertices: 0 BL, 1 BR, 2 TR, 3 TL; triangles (BL BR TL) and (TR TL BR).
+    var order = array<u32, 6>(0u, 1u, 3u, 2u, 3u, 1u);
+    var pos: vec2<f32>;
+    var col: vec4<f32>;
+    var uv: vec2<f32>;
+    switch order[vi] {
+        case 0u: { pos = i.pa.xy; col = i.c_bl; uv = vec2<f32>(i.coord.x, i.coord.w); }
+        case 1u: { pos = i.pa.zw; col = i.c_br; uv = vec2<f32>(i.coord.z, i.coord.w); }
+        case 2u: { pos = i.pb.xy; col = i.c_tr; uv = vec2<f32>(i.coord.z, i.coord.y); }
+        default: { pos = i.pb.zw; col = i.c_tl; uv = vec2<f32>(i.coord.x, i.coord.y); }
+    }
+    var o: VOut;
+    o.clip = vec4<f32>(pos.x / g.vp_off.x * 2.0 - 1.0, 1.0 - pos.y / g.vp_off.y * 2.0, 0.0, 1.0);
+    o.colour = col;
+    o.uv = uv;
+    o.tex_rect = i.tex_rect;
+    o.blend_range = i.misc.xy;
+    o.ids = i.ids;
+    return o;
+}
+
+// framework: sh_Utils.h blend
+fn blend_colours(src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
+    let final_alpha = src.a + dst.a * (1.0 - src.a);
+    if (final_alpha == 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>((src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / final_alpha, final_alpha);
+}
+
+// framework: sh_Masking.h distanceFromRoundedRect
+fn distance_from_rounded_rect(m: Mask, masking_pos: vec2<f32>, offset: vec2<f32>, radius: f32) -> f32 {
+    let masking_position = masking_pos + offset;
+    let top_left_offset = m.rect.xy - masking_position;
+    let bottom_right_offset = masking_position - m.rect.zw;
+    var distance_from_shrunk_rect = max(bottom_right_offset + vec2<f32>(radius), top_left_offset + vec2<f32>(radius));
+    let max_dist = max(distance_from_shrunk_rect.x, distance_from_shrunk_rect.y);
+    if (max_dist <= 0.0) {
+        return max_dist;
+    }
+    distance_from_shrunk_rect = max(vec2<f32>(0.0), distance_from_shrunk_rect);
+    let e = m.p0.y;
+    return pow(pow(distance_from_shrunk_rect.x, e) + pow(distance_from_shrunk_rect.y, e), 1.0 / e);
+}
+
+// framework: sh_Masking.h distanceFromDrawingRect
+fn distance_from_drawing_rect(tex_rect: vec4<f32>, blend_range: vec2<f32>, tex_coord: vec2<f32>) -> f32 {
+    var top_left_offset = tex_rect.xy - tex_coord;
+    top_left_offset = vec2<f32>(
+        select(0.0, top_left_offset.x / blend_range.x, blend_range.x > 0.0),
+        select(0.0, top_left_offset.y / blend_range.y, blend_range.y > 0.0));
+    var bottom_right_offset = tex_coord - tex_rect.zw;
+    bottom_right_offset = vec2<f32>(
+        select(0.0, bottom_right_offset.x / blend_range.x, blend_range.x > 0.0),
+        select(0.0, bottom_right_offset.y / blend_range.y, blend_range.y > 0.0));
+    let xy_distance = max(top_left_offset, bottom_right_offset);
+    return max(xy_distance.x, xy_distance.y);
+}
+
+// framework: sh_Masking.h getBorderColour
+fn get_border_colour(m: Mask, masking_pos: vec2<f32>) -> vec4<f32> {
+    let relative_tex_coord = masking_pos / (m.rect.zw - m.rect.xy);
+    let top = mix(m.border[0], m.border[2], relative_tex_coord.x);
+    let bottom = mix(m.border[1], m.border[3], relative_tex_coord.x);
+    return mix(top, bottom, relative_tex_coord.y);
+}
+
+// framework: sh_Masking.h getRoundedColor
+fn get_rounded_color(m: Mask, masking_pos: vec2<f32>, colour: vec4<f32>, tex_rect: vec4<f32>, blend_range: vec2<f32>, texel: vec4<f32>, tex_coord: vec2<f32>) -> vec4<f32> {
+    let corner_radius = m.p0.x;
+    let border_thickness = m.p0.z;
+    let masking_blend_range = m.p0.w;
+    let alpha_exponent = m.p1.x;
+    let edge_offset = m.p1.yz;
+    let inner_corner_radius = m.p1.w;
+    let is_masking = m.p2.x > 0.5;
+    let discard_inner = m.p2.y > 0.5;
+
+    if (!is_masking && blend_range.x == 0.0 && blend_range.y == 0.0) {
+        return colour * texel;
+    }
+
+    var dist = distance_from_rounded_rect(m, masking_pos, vec2<f32>(0.0), corner_radius);
+    var alpha_factor = 1.0;
+
+    // Discard inner pixels
+    if (discard_inner) {
+        var inner_dist = dist;
+        if (!(edge_offset.x == 0.0 && edge_offset.y == 0.0 && inner_corner_radius == corner_radius)) {
+            inner_dist = distance_from_rounded_rect(m, masking_pos, edge_offset, inner_corner_radius);
+        }
+        // blend_range is set from outside in a hacky way to tell us the g_MaskingBlendRange used for the rounded
+        // corners of the edge effect container itself.
+        let inner_blend_factor = (inner_corner_radius - masking_blend_range - inner_dist) / blend_range.x;
+        if (inner_blend_factor > 1.0) {
+            return vec4<f32>(0.0);
+        }
+        alpha_factor = pow(min(1.0 - inner_blend_factor, 1.0), 1.0 / alpha_exponent);
+    }
+
+    dist = dist / masking_blend_range;
+
+    // This correction is needed to avoid fading of the alpha value for radii below 1px.
+    let radius_correction = select(max(0.0, masking_blend_range - corner_radius), masking_blend_range, corner_radius <= 0.0);
+    let fade_start = (corner_radius + radius_correction) / masking_blend_range;
+    alpha_factor = alpha_factor * min(fade_start - dist, 1.0);
+
+    if (blend_range.x > 0.0 || blend_range.y > 0.0) {
+        alpha_factor = alpha_factor * clamp(1.0 - distance_from_drawing_rect(tex_rect, blend_range, tex_coord), 0.0, 1.0);
+    }
+
+    if (alpha_factor <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    // This ends up softening glow without negatively affecting edge smoothness much.
+    alpha_factor = pow(alpha_factor, alpha_exponent);
+
+    let border_start = 1.0 + fade_start - border_thickness;
+    let colour_weight = min(border_start - dist, 1.0);
+
+    var content_colour = colour * texel;
+
+    if (colour_weight == 1.0) {
+        return vec4<f32>(content_colour.rgb, content_colour.a * alpha_factor);
+    }
+
+    var border_colour = get_border_colour(m, masking_pos);
+
+    if (colour_weight <= 0.0) {
+        return vec4<f32>(border_colour.rgb, border_colour.a * alpha_factor);
+    }
+
+    content_colour.a = content_colour.a * alpha_factor;
+    border_colour.a = border_colour.a * (1.0 - colour_weight);
+    return blend_colours(border_colour, content_colour);
+}
+
+fn sample_ui(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    switch slot {
+        case 0u: { return textureSampleLevel(ui0, ui_sampler, uv, lod); }
+        case 1u: { return textureSampleLevel(ui1, ui_sampler, uv, lod); }
+        case 2u: { return textureSampleLevel(ui2, ui_sampler, uv, lod); }
+        case 3u: { return textureSampleLevel(ui3, ui_sampler, uv, lod); }
+        case 4u: { return textureSampleLevel(ui4, ui_sampler, uv, lod); }
+        case 5u: { return textureSampleLevel(ui5, ui_sampler, uv, lod); }
+        case 6u: { return textureSampleLevel(ui6, ui_sampler, uv, lod); }
+        case 7u: { return textureSampleLevel(ui7, ui_sampler, uv, lod); }
+        default: { return vec4<f32>(1.0); } // the white pixel
+    }
+}
+
+// framework: sh_TextureWrapping.h wrap
+fn wrap1(coord: f32, mode: u32, range_min: f32, range_max: f32) -> f32 {
+    if (mode == 1u) {
+        return clamp(coord, range_min, range_max);
+    } else if (mode == 3u) {
+        let len = range_max - range_min;
+        let x = coord - range_min;
+        return (x - len * floor(x / len)) + range_min;
+    }
+    return coord;
+}
+
+@fragment
+fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+    let frag = i.clip; // the fragment position (pixel centre, window pixels)
+    // Derivatives first, while the control flow is still uniform.
+    let ddx = dpdx(i.uv);
+    let ddy = dpdy(i.uv);
+
+    let m = masks[i.ids.x];
+
+    // The scissor of the masking stack, as the hardware scissor of the framework (whole pixels).
+    let px = floor(frag.xy);
+    if (px.x < m.scissor.x || px.y < m.scissor.y || px.x >= m.scissor.z || px.y >= m.scissor.w) {
+        discard;
+    }
+
+    // v_MaskingPosition: the pixel's position in masking space.
+    let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
+    let masking_pos = mp.xy / mp.z;
+
+    let wrap_s = i.ids.z;
+    let wrap_t = i.ids.w;
+    let wrapped = vec2<f32>(
+        wrap1(i.uv.x, wrap_s, i.tex_rect.x, i.tex_rect.z),
+        wrap1(i.uv.y, wrap_t, i.tex_rect.y, i.tex_rect.w));
+
+    var texel = vec4<f32>(0.0);
+    let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
+        || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
+    if (!outside_border) {
+        let rho = max(length(ddx), length(ddy)) * UI_PAGE_SIZE;
+        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
+        texel = sample_ui(i.ids.y, wrapped, lod);
+    }
+    return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
+}

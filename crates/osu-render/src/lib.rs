@@ -12,6 +12,29 @@
 //!   a snaking slider's cap discs are drawn in the same call as its body where the index ranges touch.
 //! - Meshes stay cached until a byte budget is passed (`RenderConfig::mesh_budget_mib`), so a seek back is free.
 //! - Colours are blended in gamma space (non-sRGB framebuffer), as lazer does.
+//!
+//! # The UI API (what `osu-ui` targets)
+//!
+//! A second, lazily created pipeline draws what osu-framework's `IRenderer` draws, in **window pixels**, in the
+//! order the commands are added (UI commands and the older shapes can be mixed freely in one `Scene`):
+//!
+//! | Scene method | framework |
+//! |---|---|
+//! | `ui_quad(&UiQuad)` | `DrawQuad`: arbitrary (sheared, rotated) quad, four vertex colours, texture rect and coords, inflation, blend range, wrap modes, `Blend::Alpha` (Mixture) or `Blend::Additive` |
+//! | `push_masking(&MaskingInfo)`, `pop_masking()` | `PushMaskingInfo` / `PopMaskingInfo`: rounded rectangle with corner radius and exponent, border thickness with per-corner colour, any matrix; nested masks intersect as scissors, the innermost is evaluated per pixel |
+//! | `composite_masking_begin(&CompositeMasking)`, `composite_masking_end()` | `CompositeDrawableDrawNode` `ApplyState` + `drawEdgeEffect` + masking: `EdgeEffect` Glow or Shadow with colour, radius, roundness, offset, hollow |
+//! | `ui_sprite_text(parts, colour, shadow, blend)` | `SpriteTextDrawNode`: the glyph quads of a text run, with the optional drop shadow, inside whatever mask is active |
+//!
+//! Fonts: [`FontStore`] loads lazer's BMFont binaries (`add_font_files(dir, "Fonts.Torus.Torus-Regular")`) and gives the
+//! glyph metrics `TextBuilder` uses (advance, kerning, baseline, x/y offset, size) plus a [`UiImage`] per glyph.
+//! Textures: [`register_ui_image`] returns a [`UiImage`] (RGBA8, at most 1000 x 1000) that is packed into a 1024-pixel
+//! atlas page, padded and mipmapped like the framework's `TextureAtlas`, when a frame first draws it.
+//! Each state change (mask, edge effect, texture page) costs no draw call; a draw call is only added when the blend mode
+//! or the atlas page set changes. Filling a `Scene` and rendering it reuse their buffers, so the steady state allocates
+//! nothing in this crate.
+//!
+//! Not ported: buffered/framebuffer containers, the opaque-interior optimisation of
+//! `ConservativeScreenSpaceQuad`, hardware-identical mip generation (CPU box filter), non-BMP characters.
 
 mod bmfont;
 mod builder;
@@ -19,17 +42,23 @@ mod config;
 mod font;
 mod gpu_timer;
 mod layout;
+mod lazer_font;
 mod registry;
 mod renderer;
 mod scene;
 mod slider;
 mod text;
+mod ui;
+mod ui_atlas;
+mod ui_gpu;
 
 pub use bmfont::{BmFont, BmFontData, BmMetrics};
 pub use config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
-pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, unregister_image, set_font_fallback, text_width, FontId, LazyImage};
+pub use lazer_font::{FontError, FontStore, TexturedGlyph};
+pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, register_ui_image, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
+pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, SpriteTextPart, UiImage, UiQuad, UiTexture, Wrap};

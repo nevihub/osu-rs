@@ -49,6 +49,38 @@ pub(crate) fn image_data(i: u32) -> Option<Arc<ImageData>> {
     images().lock().ok()?.get(i as usize).cloned().flatten()
 }
 
+/// Pictures for [`Scene::ui_quad`](crate::Scene::ui_quad), kept the same way as [`register_image`]'s: each renderer packs
+/// one into its UI atlas the first time a scene draws it.
+fn ui_images() -> &'static Mutex<Vec<Option<Arc<ImageData>>>> {
+    static IMAGES: OnceLock<Mutex<Vec<Option<Arc<ImageData>>>>> = OnceLock::new();
+    IMAGES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Keeps a picture for the UI atlas (`w * h * 4` bytes of straight RGBA, the pixels of one framework texture).
+/// Returns `None` for a wrong size or a picture the atlas page cannot hold (more than 1000 pixels on a side).
+pub fn register_ui_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<crate::UiImage> {
+    if w == 0 || h == 0 || w > crate::ui_atlas::MAX_IMAGE || h > crate::ui_atlas::MAX_IMAGE || rgba.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let mut g = ui_images().lock().ok()?;
+    g.push(Some(Arc::new(ImageData { rgba, w, h })));
+    Some(crate::UiImage(g.len() as u32 - 1))
+}
+
+/// Drops the pixels of a registered UI picture. A renderer's atlas copy stays until
+/// [`Renderer::remove_ui_image`](crate::Renderer::remove_ui_image).
+pub fn unregister_ui_image(img: crate::UiImage) {
+    if let Ok(mut g) = ui_images().lock()
+        && let Some(slot) = g.get_mut(img.0 as usize)
+    {
+        *slot = None;
+    }
+}
+
+pub(crate) fn ui_image_data(i: u32) -> Option<Arc<ImageData>> {
+    ui_images().lock().ok()?.get(i as usize).cloned().flatten()
+}
+
 /// A font registered with [`register_font`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub(crate) u16);

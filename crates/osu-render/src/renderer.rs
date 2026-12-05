@@ -5,11 +5,12 @@ use crate::layout::Layout;
 use crate::scene::{Scene, SliderId, SpriteId};
 use crate::slider::{SliderInst, SliderMesh, SliderVertex};
 use crate::text::TextAtlas;
+use crate::ui_gpu::UiGpu;
 use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Width and height of an image page unless a picture needs a bigger one.
 const PAGE_SIZE: u32 = 4096; // 2048 saved ~2 MiB in the menu but moved pictures within pages (uv rounding, up to 1/255); kept at 4096 so pictures stay identical.
 
@@ -21,15 +22,15 @@ struct Globals {
 }
 
 /// A GPU buffer that grows (doubling) and never shrinks.
-struct GrowBuf {
-    buf: wgpu::Buffer,
+pub(crate) struct GrowBuf {
+    pub(crate) buf: wgpu::Buffer,
     cap: u64,
     usage: wgpu::BufferUsages,
     label: &'static str,
 }
 
 impl GrowBuf {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
         let cap = 4096;
         let buf = Self::make(device, label, usage, cap);
         Self { buf, cap, usage, label }
@@ -45,7 +46,7 @@ impl GrowBuf {
     }
 
     /// Make room for `bytes`. Returns true if the buffer was replaced (old contents are gone).
-    fn reserve(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
+    pub(crate) fn reserve(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
         self.reserve_with(device, bytes, false)
     }
 
@@ -164,6 +165,8 @@ pub struct Renderer {
     mesh_vb: GrowBuf,
     mesh_ib: GrowBuf,
     builder: FrameBuilder,
+    /// The UI quads' pipelines, atlas and buffers; made the first time a frame draws one.
+    ui_gpu: Option<UiGpu>,
     /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
     /// size is 1 MiB: measured against 256 KiB and 64 KiB with the `bench` example (a frame uploads about 160 KiB), the
     /// bigger chunk was the same or faster (fast-half mean 89 - 102 us against 96 - 108 us).
@@ -671,6 +674,7 @@ impl Renderer {
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
             builder: FrameBuilder::new(layout, atlas),
+            ui_gpu: None,
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
             queue,
@@ -824,6 +828,32 @@ impl Renderer {
         let id = self.place_image(width, height)?;
         self.write_image(id, rgba);
         Some(id)
+    }
+
+    /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks.
+    fn prepare_ui(&mut self, scene: &Scene) {
+        let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
+        for &h in &scene.ui.used {
+            if self.builder.ui_rects.get(h as usize).is_none_or(Option::is_none) {
+                ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
+            }
+        }
+    }
+
+    /// Frees the atlas copy of a UI picture (see [`register_ui_image`](crate::register_ui_image)). A scene that draws it
+    /// again while its pixels are still registered packs it again. Returns false for a picture the atlas does not hold.
+    pub fn remove_ui_image(&mut self, img: crate::UiImage) -> bool {
+        match &mut self.ui_gpu {
+            Some(ui) => ui.remove_image(&mut self.builder.ui_rects, img.0),
+            None => false,
+        }
+    }
+
+    /// Where a UI picture sits in the atlas, in pixels: (page, x, y, width, height). `None` until a frame has drawn it.
+    pub fn ui_image_place(&self, img: crate::UiImage) -> Option<(u32, u32, u32, u32, u32)> {
+        let r = self.builder.ui_rects.get(img.0 as usize)?.as_ref()?;
+        let s = crate::ui_atlas::UI_PAGE as f32;
+        Some((r.page, (r.rect[0] * s).round() as u32, (r.rect[1] * s).round() as u32, r.size[0], r.size[1]))
     }
 
     fn upload_lazy(&mut self, h: u32) {
@@ -1192,6 +1222,18 @@ impl Renderer {
             self.slider_inst_buf.reserve(&self.device, sliders.len() as u64);
             put(&self.slider_inst_buf.buf, 0, sliders);
         }
+        if let Some(ui) = &mut self.ui_gpu {
+            let quads: &[u8] = bytemuck::cast_slice(&self.builder.ui);
+            if !quads.is_empty() {
+                ui.inst_buf.reserve(&self.device, quads.len() as u64);
+                put(&ui.inst_buf.buf, 0, quads);
+                let masks: &[u8] = bytemuck::cast_slice(&self.builder.masks);
+                if ui.mask_buf.reserve(&self.device, masks.len() as u64) {
+                    ui.masks_replaced();
+                }
+                put(&ui.mask_buf.buf, 0, masks);
+            }
+        }
         written
     }
 
@@ -1250,11 +1292,21 @@ impl Renderer {
                 self.upload_lazy(h);
             }
         }
+        if scene.ui.quads > 0 {
+            self.prepare_ui(scene);
+        }
+        self.builder.window = [self.width as f32, self.height as f32];
         self.builder.build(scene, &self.queue)?;
 
         self.ensure_sets();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let uploaded = self.upload(&mut encoder);
+        // After the upload: it may have replaced the mask buffer.
+        if scene.ui.quads > 0
+            && let Some(ui) = &mut self.ui_gpu
+        {
+            ui.ensure_bind_groups(&self.device, 0);
+        }
         let mut stats = FrameStats { bytes_uploaded: uploaded, acquire_time, ..Default::default() };
         if let Some(t) = &mut self.gpu_timer {
             stats.gpu_time = t.collect(&self.device);
@@ -1289,8 +1341,10 @@ impl Renderer {
             });
             pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
             let mut cur_set = 0u32;
-            // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound
-            let mut bound = 0;
+            // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 and 4: UI quads (mixture, additive)
+            let mut bound = 0u32;
+            // The set of UI atlas pages bound to group 1 while UI batches run.
+            let mut ui_set = 0u32;
             for b in &self.builder.batches {
                 match *b {
                     Batch::Shapes { first, count, set } => {
@@ -1305,6 +1359,28 @@ impl Renderer {
                             bound = 1;
                         }
                         pass.draw(0..4, first..first + count);
+                        stats.draw_calls += 1;
+                        stats.instances += count;
+                    }
+                    Batch::Ui { first, count, set, additive } => {
+                        let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
+                        let want = 3 + additive as u32;
+                        let was_ui = bound == 3 || bound == 4;
+                        if bound != want {
+                            stats.pipeline_switches += 1;
+                            pass.set_pipeline(&ui.pipelines[additive as usize]);
+                            bound = want;
+                        }
+                        if !was_ui {
+                            pass.set_vertex_buffer(0, ui.inst_buf.buf.slice(..));
+                            pass.set_bind_group(2, ui.masks(), &[]);
+                            pass.set_bind_group(1, ui.set(set), &[]);
+                            ui_set = set;
+                        } else if ui_set != set {
+                            pass.set_bind_group(1, ui.set(set), &[]);
+                            ui_set = set;
+                        }
+                        pass.draw(0..6, first..first + count);
                         stats.draw_calls += 1;
                         stats.instances += count;
                     }

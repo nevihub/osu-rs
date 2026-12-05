@@ -1,0 +1,298 @@
+//! osu-framework fonts: BMFont binary files (`.bin`, with their `_N.png` pages), read the way the framework's
+//! `GlyphStore` and `FontStore` read them, giving the glyph metrics `TextBuilder` needs and a texture per glyph for
+//! [`Scene::ui_quad`](crate::Scene::ui_quad).
+//!
+//! framework: osu.Framework/IO/Stores/GlyphStore.cs (file names, glyph metrics, kerning, the glyph bitmap),
+//! IO/Stores/FontStore.cs (`Get(fontName, character)`: the first font whose name ends with the requested name and has
+//! the character), Text/TexturedCharacterGlyph.cs and Text/CharacterGlyph.cs (metrics scaled by `1 / ScaleAdjust`,
+//! kerning from the glyph's own font).
+//!
+//! The older `bmfont.rs` draws the stable-era menu with whole page pictures; it does not carry the per-glyph page,
+//! kerning of the framework's kind or the texture per glyph, so this is a separate reader.
+
+use crate::registry::register_ui_image;
+use crate::ui::UiImage;
+use std::collections::HashMap;
+use std::fmt;
+
+#[derive(Debug)]
+pub struct FontError(pub String);
+
+impl fmt::Display for FontError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "font: {}", self.0)
+    }
+}
+
+impl std::error::Error for FontError {}
+
+/// A glyph of a [`FontStore`], with the metrics of `TexturedCharacterGlyph` (already scaled by `1 / ScaleAdjust`: a font
+/// made at 100 pixels with the default scale adjust of 100 has metrics in units of one font size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TexturedGlyph {
+    pub character: char,
+    /// Index of the font in the store the glyph came from (its kerning table).
+    pub font: u16,
+    pub x_offset: f32,
+    pub y_offset: f32,
+    pub x_advance: f32,
+    /// `Baseline`: the font's `common.base`, scaled.
+    pub baseline: f32,
+    /// `Texture.Width * Scale`, `Texture.Height * Scale`.
+    pub width: f32,
+    pub height: f32,
+    /// `None` for a glyph without pixels (a zero-sized bitmap).
+    pub texture: Option<UiImage>,
+}
+
+impl TexturedGlyph {
+    /// framework: Text/ITexturedCharacterGlyph.cs TexturedCharacterGlyphExtensions.IsWhiteSpace
+    pub fn is_white_space(&self) -> bool {
+        self.character.is_whitespace()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RawGlyph {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    x_offset: i16,
+    y_offset: i16,
+    x_advance: i16,
+    page: u8,
+}
+
+struct PageImage {
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
+
+struct Font {
+    /// `GlyphStore.FontName`: the last path segment of the asset name, for example `Torus-Regular`.
+    name: String,
+    line_height: u16,
+    base: u16,
+    chars: HashMap<char, RawGlyph>,
+    kerning: HashMap<(char, char), i16>,
+    pages: Vec<PageImage>,
+    glyphs: HashMap<char, TexturedGlyph>,
+}
+
+fn u16_at(b: &[u8], i: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?))
+}
+fn i16_at(b: &[u8], i: usize) -> Option<i16> {
+    Some(i16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?))
+}
+fn u32_at(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
+}
+
+/// What a `.bin` holds that the framework reads: common block (line height, base, page count), characters, kerning pairs.
+struct Parsed {
+    line_height: u16,
+    base: u16,
+    page_count: u16,
+    chars: HashMap<char, RawGlyph>,
+    kerning: HashMap<(char, char), i16>,
+}
+
+/// framework: SharpFNT `BitmapFont.FromStream(s, FormatHint.Binary)` (binary format version 3: blocks 1 info, 2 common,
+/// 3 pages, 4 chars of 20 bytes, 5 kerning pairs of 10 bytes).
+fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
+    let bad = |what: &str| FontError(format!("bad BMFont binary: {what}"));
+    if bin.len() < 4 || &bin[..3] != b"BMF" {
+        return Err(bad("no BMF header"));
+    }
+    if bin[3] != 3 {
+        return Err(bad("only version 3 is read"));
+    }
+    let (mut line_height, mut base, mut page_count) = (None, None, None);
+    let (mut chars_block, mut kern_block): (&[u8], &[u8]) = (&[], &[]);
+    let mut p = 4;
+    while p + 5 <= bin.len() {
+        let kind = bin[p];
+        let len = u32_at(bin, p + 1).ok_or_else(|| bad("block size"))? as usize;
+        let block = bin.get(p + 5..p + 5 + len).ok_or_else(|| bad("block runs past the end"))?;
+        match kind {
+            2 => {
+                line_height = u16_at(block, 0);
+                base = u16_at(block, 2);
+                page_count = u16_at(block, 8);
+            }
+            4 => chars_block = block,
+            5 => kern_block = block,
+            _ => {}
+        }
+        p += 5 + len;
+    }
+    let (Some(line_height), Some(base), Some(page_count)) = (line_height, base, page_count) else { return Err(bad("no common block")) };
+    let mut chars = HashMap::new();
+    for c in chars_block.chunks_exact(20) {
+        let id = u32_at(c, 0).ok_or_else(|| bad("char"))?;
+        // A character beyond the BMP (or a lone surrogate) cannot be asked for by a C# `char`.
+        let Some(ch) = char::from_u32(id).filter(|c| (*c as u32) <= 0xFFFF) else { continue };
+        chars.insert(
+            ch,
+            RawGlyph {
+                x: u16_at(c, 4).ok_or_else(|| bad("char"))?,
+                y: u16_at(c, 6).ok_or_else(|| bad("char"))?,
+                w: u16_at(c, 8).ok_or_else(|| bad("char"))?,
+                h: u16_at(c, 10).ok_or_else(|| bad("char"))?,
+                x_offset: i16_at(c, 12).ok_or_else(|| bad("char"))?,
+                y_offset: i16_at(c, 14).ok_or_else(|| bad("char"))?,
+                x_advance: i16_at(c, 16).ok_or_else(|| bad("char"))?,
+                page: c[18],
+            },
+        );
+    }
+    let mut kerning = HashMap::new();
+    for k in kern_block.chunks_exact(10) {
+        let a = u32_at(k, 0).and_then(char::from_u32);
+        let b = u32_at(k, 4).and_then(char::from_u32);
+        if let (Some(a), Some(b), Some(amount)) = (a, b, i16_at(k, 8)) {
+            kerning.insert((a, b), amount);
+        }
+    }
+    Ok(Parsed { line_height, base, page_count, chars, kerning })
+}
+
+/// framework: GlyphStore.GetFilenameForPage: `{asset}_{page}.png`, the page number padded to the digits of the last page.
+fn page_file_name(asset: &str, page: u32, pages: u16) -> String {
+    let width = (pages.saturating_sub(1)).to_string().len();
+    format!("{asset}_{page:0width$}.png")
+}
+
+/// The fonts of a framework `FontStore`, in the order they were added.
+pub struct FontStore {
+    /// `1 / ScaleAdjust`, as the framework computes it (`float`).
+    scale: f32,
+    fonts: Vec<Font>,
+}
+
+impl FontStore {
+    /// `scale_adjust` is the store's `ScaleAdjust`: the raw pixel height of the fonts, 100 for the framework's default
+    /// and for lazer's.
+    pub fn new(scale_adjust: f32) -> Self {
+        FontStore { scale: 1.0 / scale_adjust, fonts: Vec::new() }
+    }
+
+    /// Adds a font: the `.bin` bytes and the PNG bytes of its pages in page order. `asset_name` is the asset path the
+    /// framework would be given (`Fonts/Torus/Torus-Regular`); the font's name is its last segment.
+    pub fn add_font(&mut self, asset_name: &str, bin: &[u8], page_pngs: &[&[u8]]) -> Result<(), FontError> {
+        let parsed = parse_bin(bin)?;
+        if page_pngs.len() < parsed.page_count as usize {
+            return Err(FontError(format!("{asset_name}: {} pages needed, {} given", parsed.page_count, page_pngs.len())));
+        }
+        let mut pages = Vec::new();
+        for (i, png) in page_pngs.iter().take(parsed.page_count as usize).enumerate() {
+            let img = image::load_from_memory(png).map_err(|e| FontError(format!("{asset_name}: page {i}: {e}")))?.to_rgba8();
+            let (w, h) = img.dimensions();
+            pages.push(PageImage { w, h, rgba: img.into_raw() });
+        }
+        self.fonts.push(Font {
+            name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
+            line_height: parsed.line_height,
+            base: parsed.base,
+            chars: parsed.chars,
+            kerning: parsed.kerning,
+            pages,
+            glyphs: HashMap::new(),
+        });
+        Ok(())
+    }
+
+    /// Adds a font from files named `{prefix}.bin` and `{prefix}_{page}.png` in `dir` (the layout of lazer's resources
+    /// extracted into one folder, with `Fonts.Torus.Torus-Regular` as the prefix); the font's name is the part of
+    /// `prefix` after the last `.` or `/`.
+    pub fn add_font_files(&mut self, dir: &std::path::Path, prefix: &str) -> Result<(), FontError> {
+        let read = |name: String| std::fs::read(dir.join(&name)).map_err(|e| FontError(format!("{name}: {e}")));
+        let bin = read(format!("{prefix}.bin"))?;
+        let parsed = parse_bin(&bin)?;
+        let mut pngs = Vec::new();
+        for p in 0..parsed.page_count as u32 {
+            pngs.push(read(page_file_name(prefix, p, parsed.page_count))?);
+        }
+        let refs: Vec<&[u8]> = pngs.iter().map(Vec::as_slice).collect();
+        let asset = prefix.replace('.', "/");
+        self.add_font(&asset, &bin, &refs)
+    }
+
+    /// Names of the fonts, in order.
+    pub fn font_names(&self) -> impl Iterator<Item = &str> {
+        self.fonts.iter().map(|f| f.name.as_str())
+    }
+
+    /// `GlyphStore.HasGlyph` of the font called exactly `name`.
+    pub fn has_glyph(&self, name: &str, character: char) -> bool {
+        self.fonts.iter().any(|f| f.name == name && f.chars.contains_key(&character))
+    }
+
+    /// The font's `Common.Base` (the baseline) and `LineHeight`, in font pixels (unscaled).
+    pub fn common(&self, name: &str) -> Option<(u16, u16)> {
+        self.fonts.iter().find(|f| f.name == name).map(|f| (f.base, f.line_height))
+    }
+
+    /// framework: FontStore.Get(fontName, character). The first font whose name ends with `font_name` and has the
+    /// character gives it; `None` when no font does. The glyph's bitmap is registered as a UI picture the first time.
+    pub fn get(&mut self, font_name: &str, character: char) -> Option<TexturedGlyph> {
+        let scale = self.scale;
+        for (index, font) in self.fonts.iter_mut().enumerate() {
+            if !font.name.ends_with(font_name) || !font.chars.contains_key(&character) {
+                continue;
+            }
+            if let Some(g) = font.glyphs.get(&character) {
+                return Some(*g);
+            }
+            let raw = font.chars[&character];
+            let glyph = TexturedGlyph {
+                character,
+                font: index as u16,
+                x_offset: raw.x_offset as f32 * scale,
+                y_offset: raw.y_offset as f32 * scale,
+                x_advance: raw.x_advance as f32 * scale,
+                baseline: font.base as f32 * scale,
+                width: raw.w as f32 * scale,
+                height: raw.h as f32 * scale,
+                texture: load_character(font, &raw),
+            };
+            font.glyphs.insert(character, glyph);
+            return Some(glyph);
+        }
+        None
+    }
+
+    /// framework: TexturedCharacterGlyph.GetKerning(lastGlyph): the kerning between `last` and `glyph` from the font `glyph`
+    /// came from, scaled.
+    pub fn kerning(&self, glyph: &TexturedGlyph, last: char) -> f32 {
+        let amount = self.fonts.get(glyph.font as usize).and_then(|f| f.kerning.get(&(last, glyph.character))).copied().unwrap_or(0);
+        amount as f32 * self.scale
+    }
+}
+
+/// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
+fn load_character(font: &Font, c: &RawGlyph) -> Option<UiImage> {
+    if c.w == 0 || c.h == 0 {
+        return None;
+    }
+    let page = font.pages.get(c.page as usize)?;
+    let (w, h) = (c.w as usize, c.h as usize);
+    let readable_h = (h as i64).min(page.h as i64 - c.y as i64);
+    let readable_w = (w as i64).min(page.w as i64 - c.x as i64);
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let d = (y * w + x) * 4;
+            if (x as i64) < readable_w && (y as i64) < readable_h {
+                let s = ((c.y as usize + y) * page.w as usize + c.x as usize + x) * 4;
+                rgba[d..d + 4].copy_from_slice(&page.rgba[s..s + 4]);
+            } else {
+                rgba[d..d + 4].copy_from_slice(&[255, 255, 255, 0]);
+            }
+        }
+    }
+    register_ui_image(rgba, w as u32, h as u32)
+}

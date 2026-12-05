@@ -3,6 +3,7 @@
 
 use crate::layout::Layout;
 use crate::scene::{Align, Cmd, Color, Gradient, Kind, Scene, ShapeCmd, SliderId};
+use crate::ui::{MaskRecord, UiCmd, UiTexture, Wrap};
 use crate::slider::{MeshArena, SliderInst};
 use crate::text::TextAtlas;
 use crate::registry::font_data;
@@ -33,6 +34,36 @@ pub(crate) struct ShapeInst {
     pub rot: [f32; 4],
 }
 
+/// One `DrawQuad` call of the UI path (see `ui.wgsl`): corners, colours and texture coordinates as the framework's vertices
+/// carry them.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct UiInst {
+    /// Bottom left, bottom right; top right, top left (window pixels).
+    pub pa: [f32; 4],
+    pub pb: [f32; 4],
+    /// Vertex colours: bottom left, bottom right, top right, top left.
+    pub colours: [[f32; 4]; 4],
+    /// Left, top, right, bottom of the (inflated) texture coordinates in page units.
+    pub coord: [f32; 4],
+    /// Left, top, right, bottom of the texture rectangle in page units.
+    pub tex_rect: [f32; 4],
+    /// Blend range x, y, unused.
+    pub misc: [f32; 4],
+    /// Mask index, page slot (255: the white pixel), wrap S, wrap T.
+    pub ids: [u32; 4],
+}
+
+/// Where a picture of the UI atlas sits: its page and its rectangle in page units.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UiRect {
+    pub page: u32,
+    /// Left, top, right, bottom in 0..1 of the page.
+    pub rect: [f32; 4],
+    /// Width and height in pixels.
+    pub size: [u32; 2],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Batch {
     /// Shape instances `first..first + count`, drawn with bind group `set` (the glyph atlas and image pages
@@ -42,6 +73,8 @@ pub(crate) enum Batch {
     /// of them, then the colour pass of all of them. Nothing is shared between them, so this looks the same as
     /// drawing them one after the other.
     Sliders { first: u32, count: u32 },
+    /// UI quads `ui[first..first + count]`, all in UI atlas set `set` and one blend mode.
+    Ui { first: u32, count: u32, set: u32, additive: bool },
 }
 
 /// One slider body: `ranges` are index ranges `(first, count)` into the mesh arena, drawn with `base_vertex`;
@@ -74,6 +107,15 @@ pub(crate) struct FrameBuilder {
     pub atlas: TextAtlas,
     pub arena: MeshArena,
     pub shapes: Vec<ShapeInst>,
+    pub ui: Vec<UiInst>,
+    /// The mask table of the frame: the root mask (the window), then the scene's masks.
+    pub masks: Vec<MaskRecord>,
+    /// Where each registered UI picture the renderer holds sits (`None`: not uploaded).
+    pub ui_rects: Vec<Option<UiRect>>,
+    pub window: [f32; 2],
+    ui_run_start: usize,
+    ui_run_set: u32,
+    ui_run_add: bool,
     pub sliders: Vec<SliderInst>,
     pub batches: Vec<Batch>,
     pub slider_draws: Vec<SliderDraw>,
@@ -104,6 +146,13 @@ impl FrameBuilder {
             atlas,
             arena: MeshArena::default(),
             shapes: Vec::new(),
+            ui: Vec::new(),
+            masks: Vec::new(),
+            ui_rects: Vec::new(),
+            window: [1.0, 1.0],
+            ui_run_start: 0,
+            ui_run_set: 0,
+            ui_run_add: false,
             sliders: Vec::new(),
             batches: Vec::new(),
             slider_draws: Vec::new(),
@@ -178,6 +227,10 @@ impl FrameBuilder {
     pub fn build(&mut self, scene: &Scene, queue: &wgpu::Queue) -> Result<(), RenderError> {
         self.frame += 1;
         self.shapes.clear();
+        self.ui.clear();
+        self.ui_run_start = 0;
+        self.ui_run_set = 0;
+        self.ui_run_add = false;
         self.sliders.clear();
         self.batches.clear();
         self.slider_draws.clear();
@@ -192,17 +245,30 @@ impl FrameBuilder {
         }
         // Keep what the previous frame drew: callers may draw it by id alone.
         self.arena.evict_over_budget(self.frame - 1, self.mesh_budget);
+        if scene.ui.quads > 0 {
+            self.build_masks(scene);
+        }
         for cmd in &scene.cmds {
             match *cmd {
+                Cmd::Ui(u) => {
+                    self.flush();
+                    self.close_group();
+                    self.push_ui(&u);
+                }
                 Cmd::Slider { id, pts, pts_len, radius, border, body, alpha, border_frac, start, end, grad } => {
+                    self.flush_ui();
                     self.flush();
                     let pts = &scene.points[pts as usize..(pts + pts_len) as usize];
                     self.push_slider(id, pts, radius, border, body, alpha, border_frac, start, end, grad)?;
                     self.run_start = self.shapes.len();
                 }
-                other => self.push_shapes(other, scene, queue),
+                other => {
+                    self.flush_ui();
+                    self.push_shapes(other, scene, queue)
+                }
             }
         }
+        self.flush_ui();
         self.flush();
         self.close_group();
         Ok(())
@@ -270,9 +336,93 @@ impl FrameBuilder {
         Ok(())
     }
 
+    /// Ends the run of UI quads that started at `ui_run_start` as one batch.
+    fn flush_ui(&mut self) {
+        if self.ui.len() > self.ui_run_start {
+            self.batches.push(Batch::Ui {
+                first: self.ui_run_start as u32,
+                count: (self.ui.len() - self.ui_run_start) as u32,
+                set: self.ui_run_set,
+                additive: self.ui_run_add,
+            });
+        }
+        self.ui_run_start = self.ui.len();
+    }
+
+    /// The mask table: the root mask the renderer starts a frame with, then the scene's.
+    /// framework: Renderer.cs Renderer.BeginFrame (the first `PushMaskingInfo`).
+    fn build_masks(&mut self, scene: &Scene) {
+        let (w, h) = (self.window[0], self.window[1]);
+        self.masks.clear();
+        self.masks.push(MaskRecord {
+            rows: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            rect: [0.0, 0.0, w, h],
+            scissor: [0.0, 0.0, w, h],
+            p0: [0.0, 2.5, 0.0, 1.0],
+            p1: [1.0, 0.0, 0.0, 0.0],
+            p2: [0.0; 4],
+            border: [[0.0; 4]; 4],
+        });
+        self.masks.extend_from_slice(&scene.ui.masks);
+    }
+
+    /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
+    /// framework: Graphics/Rendering/RendererExtensions.cs RendererExtensions.DrawQuad
+    fn push_ui(&mut self, u: &UiCmd) {
+        // A picture that is not in the atlas (not registered, or removed) draws nothing.
+        let (rect, size, page, slot) = match u.texture {
+            UiTexture::White => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 255u32),
+            UiTexture::Image(img) => {
+                let Some(Some(r)) = self.ui_rects.get(img.0 as usize) else { return };
+                (r.rect, r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
+            }
+        };
+        let set = page / crate::ui_atlas::PAGES_PER_SET;
+        // `Texture.GetTextureRect(area)`: fractions of the texture to fractions of the page.
+        let map = |a: [f32; 4]| -> [f32; 4] {
+            let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
+            [rect[0] + a[0] * rw, rect[1] + a[1] * rh, a[2] * rw, a[3] * rh]
+        };
+        let ltrb = |r: [f32; 4]| [r[0], r[1], r[0] + r[2], r[1] + r[3]];
+        let area = u.texture_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let tex = map(area);
+        let inflation = [u.inflation[0] * tex[2], u.inflation[1] * tex[3]];
+        let mut tex_rect = ltrb(tex);
+        // If clamp to edge is active, allow the texture coordinates to penetrate by half the repeated atlas margin width.
+        let mut grow = [0.0f32; 2];
+        if u.wrap[0] == Wrap::ClampToEdge {
+            grow[0] = 4.0 / size[0] as f32;
+        }
+        if u.wrap[1] == Wrap::ClampToEdge {
+            grow[1] = 4.0 / size[1] as f32;
+        }
+        if grow != [0.0; 2] {
+            tex_rect = [tex_rect[0] - grow[0], tex_rect[1] - grow[1], tex_rect[2] + grow[0], tex_rect[3] + grow[1]];
+        }
+        let coord = ltrb(map(u.texture_coords.unwrap_or(area)));
+        let coord = [coord[0] - inflation[0], coord[1] - inflation[1], coord[2] + inflation[0], coord[3] + inflation[1]];
+        let blend_range = u.blend_range.unwrap_or(inflation);
+
+        if set != self.ui_run_set || u.additive != self.ui_run_add {
+            self.flush_ui();
+            self.ui_run_set = set;
+            self.ui_run_add = u.additive;
+        }
+        let c = &u.corners;
+        self.ui.push(UiInst {
+            pa: [c[0][0], c[0][1], c[1][0], c[1][1]],
+            pb: [c[2][0], c[2][1], c[3][0], c[3][1]],
+            colours: u.colours,
+            coord,
+            tex_rect,
+            misc: [blend_range[0], blend_range[1], 0.0, 0.0],
+            ids: [u.mask, slot, u.wrap[0] as u32, u.wrap[1] as u32],
+        });
+    }
+
     fn push_shapes(&mut self, cmd: Cmd, scene: &Scene, queue: &wgpu::Queue) {
         match cmd {
-            Cmd::Slider { .. } => unreachable!("sliders are handled by build"),
+            Cmd::Slider { .. } | Cmd::Ui(_) => unreachable!("sliders and UI quads are handled by build"),
             Cmd::Shape(s) => self.shape(&s),
             Cmd::Stable { font, base_px, scale, pos, color, align, text, len } => {
                 let s = &scene.text[text as usize..(text + len) as usize];
