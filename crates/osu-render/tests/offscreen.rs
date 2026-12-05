@@ -294,10 +294,11 @@ fn text_and_rect_draw_where_asked() {
 fn mapping_round_trips_and_is_centred() {
     let r = renderer(800, 600);
     let l = r.layout();
-    // 800x600: area width = min(640, 480*4/3 = 640) -> scale 1.25, playfield centred.
+    // 800x600: area width = min(640, 480*4/3 = 640) -> scale 1.25, playfield centred, then lazer's 8 osu! px
+    // shift down (OsuPlayfieldAdjustmentContainer, AlignWithStoryboard): 8 * 1.25 = 10 px.
     assert!((l.scale - 1.25).abs() < 1e-5);
     let c = r.playfield_to_screen([256.0, 192.0]);
-    assert!((c[0] - 400.0).abs() < 1e-3 && (c[1] - 300.0).abs() < 1e-3);
+    assert!((c[0] - 400.0).abs() < 1e-3 && (c[1] - 310.0).abs() < 1e-3);
     let p = r.screen_to_playfield(r.playfield_to_screen([12.5, 77.0]));
     assert!((p[0] - 12.5).abs() < 1e-3 && (p[1] - 77.0).abs() < 1e-3);
 }

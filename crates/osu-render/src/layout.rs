@@ -17,9 +17,11 @@ impl Layout {
         const PLAYFIELD_SIZE_ADJUST: f32 = 0.8;
         let area_w = (width * PLAYFIELD_SIZE_ADJUST).min(height * PLAYFIELD_SIZE_ADJUST * (4.0 / 3.0));
         let scale = area_w / PLAYFIELD_SIZE[0];
+        // lazer: OsuPlayfieldAdjustmentContainer ScalingContainer.Update: gameplay always sets AlignWithStoryboard
+        // (DrawableOsuRuleset.CreatePlayfieldAdjustmentContainer), which moves the playfield down 8 osu! px.
         let offset = [
             width / 2.0 - PLAYFIELD_SIZE[0] * scale / 2.0,
-            height / 2.0 - PLAYFIELD_SIZE[1] * scale / 2.0,
+            height / 2.0 - PLAYFIELD_SIZE[1] * scale / 2.0 + 8.0 * scale,
         ];
         Self { scale, offset }
     }

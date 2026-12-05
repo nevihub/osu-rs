@@ -11,6 +11,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
                [--windowed] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
@@ -85,6 +86,12 @@ pub struct Args {
     /// `--play-keys 5:esc,6:down,6.5:enter`: test-only. Keys pressed by themselves during a play: seconds since the
     /// play window opened, then a key name (`esc`, `enter`, `up`, `down`, `r`).
     pub play_keys: Vec<(f64, String)>,
+    /// `--fixture <folder>`: the gameplay fixture run (see `fixture.rs`): pictures and a record of what was drawn and
+    /// which samples sounded, at `--times`, for the comparison with lazer's `ui-tree player` oracle target.
+    pub fixture: Option<PathBuf>,
+    pub fixture_name: Option<String>,
+    /// `--times a,b,c`: the fixture's capture times, gameplay time in ms.
+    pub fixture_times: Vec<f64>,
     /// `--windowed`: open in a window whatever the display mode setting says (the test flags imply it).
     pub windowed: bool,
 }
@@ -96,7 +103,7 @@ impl Args {
     }
 
     pub fn offscreen(&self) -> bool {
-        self.png.is_some() || self.png_dir.is_some()
+        self.png.is_some() || self.png_dir.is_some() || self.fixture.is_some()
     }
 }
 
@@ -169,6 +176,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         menu_script: None,
         play_keys: Vec::new(),
         windowed: false,
+        fixture: None,
+        fixture_name: None,
+        fixture_times: Vec::new(),
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -254,6 +264,14 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                     a.play_keys.push((t, k.to_ascii_lowercase()));
                 }
             }
+            "--fixture" => a.fixture = Some(value(&mut it, "--fixture")?.into()),
+            "--fixture-name" => a.fixture_name = Some(value(&mut it, "--fixture-name")?),
+            "--times" => {
+                let v = value(&mut it, "--times")?;
+                for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    a.fixture_times.push(item.parse::<f64>().ok().filter(|t| t.is_finite()).ok_or_else(|| format!("--times: {item:?} is not a number"))?);
+                }
+            }
             "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
@@ -285,6 +303,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     a.mods.check().map_err(|e| e.to_string())?;
     if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0".into());
+    }
+    if a.fixture.is_some() && a.fixture_times.is_empty() {
+        return Err("--fixture needs --times <ms,ms,...>".into());
     }
     if a.sound_report && a.replay.is_none() {
         return Err("--sound-report needs --replay <frames.json>".into());

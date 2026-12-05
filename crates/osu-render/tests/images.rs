@@ -213,17 +213,19 @@ fn sprite_text_lays_out_like_lazer() {
 #[test]
 fn legacy_slider_ramp() {
     let mut r = renderer(320, 160, [0.0, 0.0, 0.0, 1.0]);
-    let pts = [[40.0, 40.0], [200.0, 40.0]];
+    let k = r.layout().scale;
+    let origin = r.layout().offset;
+    // The centre line goes through pixel centres, so the sampled pixels sit exactly where the comments say.
+    let y0 = 40.0 + (((origin[1] + 40.0 * k).floor() + 0.5) - (origin[1] + 40.0 * k)) / k;
+    let pts = [[40.0, y0], [200.0, y0]];
     let border = [1.0, 1.0, 1.0, 1.0];
     let outer = [0.2, 0.0, 0.0, 1.0];
     let inner = [1.0, 0.0, 0.0, 1.0];
     let mut s = Scene::new();
-    let k = r.layout().scale;
-    let origin = r.layout().offset;
     s.slider_body_gradient(SliderId(1), &pts, 30.0, border, outer, inner, 0.078, 0.25, 0.1875, 1.0, 0.0, 1.0);
     r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
-    let at = |dy: f32| px(&img, (origin[0] + 120.0 * k) as u32, (origin[1] + (40.0 + dy) * k) as u32);
+    let at = |dy: f32| px(&img, (origin[0] + 120.0 * k) as u32, (origin[1] + (y0 + dy) * k) as u32);
     // Position p = 1 - d / radius: 1 on the centre line, 0 at the rim.
     let centre = at(0.0);
     assert!(near(centre, [255, 0, 0, 255], 8), "centre line is the inner colour, got {centre:?}");

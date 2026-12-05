@@ -63,8 +63,10 @@ impl Legacy {
     pub fn circle_back(&self, scene: &mut Scene, set: &CircleSet, p: &PieceArgs) {
         let (alpha, k) = hit_look(p);
         let col = [p.accent[0] * p.dim, p.accent[1] * p.dim, p.accent[2] * p.dim, alpha * p.fade];
+        crate::drawlog::layer("circle");
         set.circle.draw_k(scene, p.center, p.scale * k, 0.0, col, Blend::Alpha);
         if p.kiai > 0.0 {
+            crate::drawlog::layer("circle-kiai");
             // lazer: LegacyKiaiFlashingDrawable: a second copy of the circle, additive, tinted by `kiaiTintColour`,
             // inside the same container (`CircleSprite.Colour` = the combo colour), so its colour is combo colour times
             // tint, and it shares the piece's hit transform and the object's dim.
@@ -80,6 +82,7 @@ impl Legacy {
         let (alpha, k) = hit_look(p);
         let over = |scene: &mut Scene| {
             if let Some(o) = &set.overlay {
+                crate::drawlog::layer("overlay");
                 o.draw_k(scene, p.center, p.scale * k, 0.0, grey(p.dim, alpha * p.fade), Blend::Alpha);
             }
         };
@@ -95,6 +98,10 @@ impl Legacy {
             };
             let mut buf = [0u8; 12];
             // lazer: OsuLegacySkinTransformer HitCircleText: a blanket 0.8 scale.
+            crate::drawlog::layer("number");
+            if crate::drawlog::on() {
+                crate::drawlog::text(p.center, p.scale * nk * 0.8, grey(p.dim, na * p.fade), false, digits(n, &mut buf));
+            }
             scene.sprite_text(font, p.center, [0.5, 0.5], p.scale * nk * 0.8, grey(p.dim, na * p.fade), Blend::Alpha, digits(n, &mut buf));
         }
         if set.overlay_above_number {
@@ -111,6 +118,7 @@ impl Legacy {
     /// lazer: LegacyApproachCircle: the picture tinted by the combo colour, `ap.scale` times its size.
     pub fn approach_circle(&self, scene: &mut Scene, center: [f32; 2], scale: f32, accent: Color, ap: Approach) {
         if let Some(img) = &self.approach {
+            crate::drawlog::layer("approach");
             img.draw_k(scene, center, scale * ap.scale, 0.0, [accent[0], accent[1], accent[2], ap.alpha], Blend::Alpha);
         }
     }
@@ -134,6 +142,7 @@ impl Legacy {
     /// lazer: DrawableSliderTick with the legacy `sliderscorepoint`: the picture at the tick's place, `k` times its size.
     pub fn score_point(&self, scene: &mut Scene, center: [f32; 2], scale: f32, k: f32, alpha: f32) {
         if let Some(img) = &self.score_point {
+            crate::drawlog::layer("tick");
             img.draw_k(scene, center, scale * k, 0.0, [1.0, 1.0, 1.0, alpha], Blend::Alpha);
         }
     }
@@ -142,6 +151,7 @@ impl Legacy {
     #[allow(clippy::too_many_arguments)]
     pub fn reverse_arrow(&self, scene: &mut Scene, center: [f32; 2], scale: f32, angle: f32, t: f64, appear: f64, hit: Option<f64>, span_duration: f64, accent: Color, dim: f32, alpha: f32) {
         let Some(a) = &self.arrow else { return };
+        crate::drawlog::layer("arrow");
         let (k, rot) = match hit {
             Some(h) => (1.0 + 0.4 * out_quad(progress(t, h, span_duration.min(300.0))) as f32, 0.0),
             None => {
@@ -162,27 +172,32 @@ impl Legacy {
 
     /// lazer: LegacySliderBall (ball frames, `sliderb-nd`, `sliderb-spec`) and LegacyFollowCircle.
     /// `angle` is the direction of travel; `e` the time since the slider started; `follow` the follow circle's
-    /// `(scale, alpha)` (relative to the ball) when it is visible.
+    /// `(scale, alpha)` (relative to the ball) when it is visible. `ball_on` is false from the slider's end: lazer's
+    /// LegacySliderBall `FadeOut()`s instantly at `HitStateUpdateTime`, while the follow circle runs its own fade.
     #[allow(clippy::too_many_arguments)]
-    pub fn ball(&self, scene: &mut Scene, center: [f32; 2], scale: f32, angle: f32, e: f64, velocity: f64, accent: Color, follow: Option<(f32, f32)>, alpha: f32) {
+    pub fn ball(&self, scene: &mut Scene, center: [f32; 2], scale: f32, angle: f32, e: f64, velocity: f64, accent: Color, follow: Option<(f32, f32)>, alpha: f32, ball_on: bool) {
         if let (Some(fc), Some((fs, fa))) = (&self.follow_circle, follow) {
             // lazer: LegacyFollowCircle: the content is drawn at half its size ("2x the hitcircle resolution").
+            crate::drawlog::layer("follow-circle");
             fc.at(e).draw_k(scene, center, scale * 0.5 * fs, 0.0, [1.0, 1.0, 1.0, fa * alpha], Blend::Alpha);
         }
-        let Some(b) = &self.ball else { return };
+        let Some(b) = self.ball.as_ref().filter(|_| ball_on) else { return };
         if let Some(nd) = &b.nd {
+            crate::drawlog::layer("ball-nd");
             // lazer: layerNd is un-rotated and tinted (5, 5, 5).
             nd.draw_k(scene, center, scale, 0.0, [5.0 / 255.0, 5.0 / 255.0, 5.0 / 255.0, alpha], Blend::Alpha);
         }
         let delay = osu_skin::SkinStack::slider_ball_frame_delay_ms(velocity);
         let n = b.frames.len();
         if n > 0 {
+            crate::drawlog::layer("ball");
             let i = if n == 1 { 0 } else { ((e.max(0.0) / delay) as usize) % n };
             // lazer: AllowSliderBallTint: the combo colour replaces the skin's `SliderBall` colour.
             let col = if b.allow_tint { accent } else { b.colour };
             b.frames[i].draw_k(scene, center, scale, angle, [col[0], col[1], col[2], alpha], Blend::Alpha);
         }
         if let Some(sp) = &b.spec {
+            crate::drawlog::layer("ball-spec");
             sp.draw_k(scene, center, scale, 0.0, [1.0, 1.0, 1.0, alpha], Blend::Additive);
         }
     }
@@ -191,6 +206,7 @@ impl Legacy {
     /// appeared (the animation's own clock).
     pub fn follow_point(&self, scene: &mut Scene, center: [f32; 2], angle: f32, scale: f32, alpha: f32, e: f64) {
         if let Some(a) = &self.follow_point {
+            crate::drawlog::layer("follow-point");
             a.at(e).draw_k(scene, center, scale, angle, [1.0, 1.0, 1.0, alpha], Blend::Alpha);
         }
     }
@@ -212,6 +228,7 @@ impl Legacy {
         let Some(particle) = &set.particle else {
             // lazer: LegacyJudgementPieceOld.PlayAnimation
             let look = old_look(e, multi, miss, tick_miss, seed, self.version, 1.0, false);
+            crate::drawlog::layer("judgement");
             let c = [pos[0], pos[1] + (look.dy * f64::from(scale)) as f32];
             img.draw_k(scene, c, scale * look.k as f32, look.rot.to_radians() as f32, [1.0, 1.0, 1.0, (fade_in_alpha * look.alpha) as f32], Blend::Alpha);
             return;
@@ -226,6 +243,7 @@ impl Legacy {
         const DURATION: f64 = 1600.0;
         const BOX: f32 = 140.0;
         let t = e + 100.0;
+        crate::drawlog::layer("judgement-particle");
         let sprite_alpha = 1.0 - progress(t, 0.0, DURATION);
         for i in 0..PARTICLES {
             let distance = unit(seed, i, 0) * 0.5;
@@ -242,11 +260,13 @@ impl Legacy {
         }
         // The main piece: no transform when it is an animation, else 0.9 -> 1.05 over 1100 ms.
         let k = if multi { 1.0 } else { 0.9 + 0.15 * progress(e, 0.0, 1100.0) as f32 };
+        crate::drawlog::layer("judgement");
         img.draw_k(scene, pos, scale * k, 0.0, [1.0, 1.0, 1.0, alpha as f32], Blend::Alpha);
         // lazer: "new judgement shows old as a temporary effect": the old piece (final scale 1.05, transforms forced),
         // additive, hidden, then FadeTo(0.5, 56, Out) from 16 ms before the result and FadeOut(300).
         let temp = if e < 40.0 { 0.5 * out_quad(progress(e + 16.0, 0.0, 56.0)) } else { 0.5 * (1.0 - progress(e, 40.0, 300.0)) };
         let look = old_look(e, multi, false, false, seed, self.version, 1.05, true);
+        crate::drawlog::layer("judgement-old");
         img.draw_k(scene, pos, scale * look.k as f32, 0.0, [1.0, 1.0, 1.0, (alpha * temp) as f32], Blend::Additive);
     }
 
@@ -266,6 +286,7 @@ impl Legacy {
             1.0 - (e - 400.0) / 1000.0
         };
         let k = 0.8 + 0.4 * out_quad(progress(e, 0.0, 600.0)) as f32;
+        crate::drawlog::layer("lighting");
         img.draw_k(scene, pos, scale * k, 0.0, [accent[0], accent[1], accent[2], alpha as f32], Blend::Additive);
     }
 
@@ -476,6 +497,7 @@ impl Legacy {
             let k = SCALE * (0.8 + out_quad(f64::from(a.progress.clamp(0.0, 1.0))) as f32 * 0.2);
             let c = at(320.0, Y_CENTRE);
             if let Some(g) = &s.glow {
+                crate::drawlog::layer("spinner-glow");
                 // Alpha = Progress; after a hit (any result but a miss) it fades out over 300 ms.
                 // shortcut: a hit is taken as progress above 0.25 (lazer's Meh threshold) and bonus tick flashes are not drawn.
                 let out = if a.progress > 0.25 { 1.0 - progress(a.t, a.end, 300.0) as f32 } else { 1.0 };
@@ -484,25 +506,33 @@ impl Legacy {
             // turnRatio: the top disc turns at half speed when the skin has a `spinner-middle2` picture.
             let top_rot = a.rotation * if s.middle2.is_some() { 0.5 } else { 1.0 };
             if let Some(d) = &s.bottom {
+                crate::drawlog::layer("spinner-bottom");
                 d.draw_k(scene, c, k, top_rot / 3.0, white, Blend::Alpha);
             }
             if let Some(d) = &s.top {
+                crate::drawlog::layer("spinner-top");
                 d.draw_k(scene, c, k, top_rot, white, Blend::Alpha);
             }
             if let Some(d) = &s.middle2 {
+                crate::drawlog::layer("spinner-middle2");
                 d.draw_k(scene, c, k, a.rotation, white, Blend::Alpha);
             }
             if let Some(d) = &s.middle {
-                // The fixed middle turns from white to red over the spinner's duration.
+                crate::drawlog::layer("spinner-middle");
+                // The fixed middle turns from white to red over the spinner's duration. lazer: `FadeColour(Color4.Red, Duration)`;
+                // the framework interpolates colours in linear light (PROVEN: oracle G 0.876 and 0.296 at progress 0.259 and 0.929).
                 let red = progress(a.t, a.start, a.end - a.start) as f32;
-                d.draw_k(scene, c, k, 0.0, [1.0, 1.0 - red, 1.0 - red, fade], Blend::Alpha);
+                let green = srgb_from_linear(1.0 - red);
+                d.draw_k(scene, c, k, 0.0, [1.0, green, green, fade], Blend::Alpha);
             }
         }
         if let Some(bg) = &s.background {
             let c = s.background_colour;
+            crate::drawlog::layer("spinner-background");
             bg.draw_k(scene, at(320.0, Y_CENTRE), SCALE, 0.0, [c[0], c[1], c[2], fade], Blend::Alpha);
         }
         if let Some(d) = &s.circle {
+            crate::drawlog::layer("spinner-circle");
             d.draw_k(scene, at(320.0, Y_CENTRE), SCALE, a.rotation, white, Blend::Alpha);
         }
         if let Some(m) = &s.metre
@@ -528,12 +558,15 @@ impl Legacy {
                 let src = [0.0, m.px[1] - rows_px, m.px[0], rows_px];
                 let (w, h) = (m.size[0] * SCALE, full_h - top);
                 let c = at(w / 2.0, TOP + top + h / 2.0);
+                crate::drawlog::layer("spinner-metre");
+                crate::drawlog::image(c, [w, h], 0.0, white, false);
                 scene.sprite(id, src, c, [w, h], 0.0, white, Blend::Alpha);
             }
         }
         if let Some(ap) = s.approach.as_ref().filter(|_| !a.hide_approach) {
             // lazer: the approach circle shrinks from SPRITE_SCALE * 1.86 to SPRITE_SCALE * 0.1 over the duration.
             let k = SCALE * 1.86 + (SCALE * 0.1 - SCALE * 1.86) * progress(a.t, a.start, a.end - a.start) as f32;
+            crate::drawlog::layer("spinner-approachcircle");
             ap.draw_k(scene, at(320.0, Y_CENTRE), k, 0.0, white, Blend::Alpha);
         }
         // lazer: LegacySpinner.bonusCounter (the score font, centred at Y = SPINNER_TOP_OFFSET + 299), behind the
@@ -551,6 +584,8 @@ impl Legacy {
                 if alpha > 0.0 {
                     let mut buf = [0u8; 12];
                     let text = digits(b.score.max(0) as u32, &mut buf);
+                    crate::drawlog::layer("spinner-bonus");
+                    crate::drawlog::text(at(320.0, TOP + 299.0), scale, [1.0, 1.0, 1.0, fade * alpha], false, text);
                     scene.sprite_text(font, at(320.0, TOP + 299.0), [0.5, 0.5], scale, [1.0, 1.0, 1.0, fade * alpha], Blend::Alpha, text);
                 }
             }
@@ -558,15 +593,21 @@ impl Legacy {
         // The rpm panel slides in from 50 units below over `fade_in` (Out).
         let slide = 50.0 * (1.0 - out_quad(progress(a.t, a.start - a.fade_in, a.fade_in)) as f32);
         if let Some(r) = &s.rpm {
+            crate::drawlog::layer("spinner-rpm");
             let c = at(233.0 + r.size[0] * SCALE / 2.0, 445.0 + slide + r.size[1] * SCALE / 2.0);
             r.draw_k(scene, c, SCALE, 0.0, white, Blend::Alpha);
         }
         if let Some(font) = &self.hud.score {
             let mut buf = [0u8; 12];
+            crate::drawlog::layer("spinner-rpm-text");
+            if crate::drawlog::on() {
+                crate::drawlog::text(at(400.0, 448.0 + slide), SCALE * 0.9, [1.0; 4], false, digits(a.spm.trunc() as u32, &mut buf));
+            }
             // Origin top right at (400, 448); scale 0.625 * 0.9. lazer: `Math.Truncate(spm).ToString("#0")`.
             scene.sprite_text(font, at(400.0, 448.0 + slide), [1.0, 0.0], SCALE * 0.9, white, Blend::Alpha, digits(a.spm.trunc() as u32, &mut buf));
         }
         if let Some(sp) = &s.spin {
+            crate::drawlog::layer("spinner-spin");
             let k = progress(a.t, a.start - a.fade_in / 2.0, a.fade_in / 2.0) as f32 * (1.0 - progress(a.t, a.end - 400.0f64.min(a.end - a.start), 400.0f64.min(a.end - a.start)) as f32);
             sp.draw_k(scene, at(320.0, TOP + 335.0), SCALE, 0.0, [1.0, 1.0, 1.0, fade * k], Blend::Alpha);
         }
@@ -583,6 +624,7 @@ impl Legacy {
                 SCALE * 0.8 + (SCALE - SCALE * 0.8) * progress(e, 240.0, 160.0) as f32
             };
             let al = out_quad(progress(e, 0.0, 400.0)) as f32 * (1.0 - progress(a.t, a.end - 50.0, 50.0) as f32);
+            crate::drawlog::layer("spinner-clear");
             c.draw_k(scene, at(320.0, TOP + 115.0), k, 0.0, [1.0, 1.0, 1.0, al], Blend::Alpha);
         }
     }
@@ -634,8 +676,10 @@ impl Legacy {
                 [pos[0] + img.size[0] * k / 2.0, pos[1] + img.size[1] * k / 2.0]
             }
         };
+        crate::drawlog::layer("cursor");
         c.cursor.draw_k(scene, origin(&c.cursor, k), k, angle, [1.0; 4], Blend::Alpha);
         if let Some(m) = &c.middle {
+            crate::drawlog::layer("cursormiddle");
             m.draw_k(scene, origin(m, size), size, 0.0, [1.0; 4], Blend::Alpha);
         }
     }
@@ -645,6 +689,7 @@ impl Legacy {
     pub fn cursor_stars(&self, scene: &mut Scene, unit: f32, stars: impl Iterator<Item = ([f32; 2], f32, f32, f32)>) {
         let Some(img) = &self.star else { return };
         let c = self.star_colour;
+        crate::drawlog::layer("star");
         for (pos, scale, angle, alpha) in stars {
             img.draw_k(scene, pos, scale * unit, angle, [c[0], c[1], c[2], alpha], Blend::Additive);
         }
@@ -672,6 +717,7 @@ impl Legacy {
         let life = if c.trail_disjoint { 150.0 } else { 500.0 };
         let blend = if c.trail_disjoint { Blend::Alpha } else { Blend::Additive };
         let size = self.cursor_size * unit;
+        crate::drawlog::layer("cursortrail");
         for (age, p) in points {
             if !(0.0..life).contains(&age) {
                 continue;
@@ -681,6 +727,11 @@ impl Legacy {
             tr.draw_k(scene, p, size, 0.0, [1.0, 1.0, 1.0, alpha], blend);
         }
     }
+}
+
+/// The sRGB-encoded value of a linear-light channel.
+fn srgb_from_linear(c: f32) -> f32 {
+    if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
 #[cfg(test)]
@@ -707,5 +758,14 @@ mod hidden_tests {
         assert_eq!(a, 0.0);
         assert!((k - 1.4).abs() < 1e-5);
         assert_eq!(hit_look(&piece(1.0, None)), (1.0, 1.0));
+    }
+
+    #[test]
+    fn colour_fades_run_in_linear_light() {
+        // lazer's fixed spinner middle: green 0.876 and 0.296 at progress 0.259 and 0.929 (oracle, spinner_heavy.osu)
+        assert!((srgb_from_linear(1.0 - 0.2592) - 0.876).abs() < 1e-3);
+        assert!((srgb_from_linear(1.0 - 0.9288) - 0.296).abs() < 2e-3);
+        assert_eq!(srgb_from_linear(0.0), 0.0);
+        assert!((srgb_from_linear(1.0) - 1.0).abs() < 1e-6);
     }
 }

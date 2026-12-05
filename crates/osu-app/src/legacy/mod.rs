@@ -37,6 +37,9 @@ impl Img {
         if let Some(id) = self.id
             && color[3] > 0.0
         {
+            if crate::drawlog::on() {
+                crate::drawlog::image(center, [self.size[0] * k[0], self.size[1] * k[1]], angle, color, blend == Blend::Additive);
+            }
             scene.image(id, center, [self.size[0] * k[0], self.size[1] * k[1]], angle, color, blend);
         }
     }

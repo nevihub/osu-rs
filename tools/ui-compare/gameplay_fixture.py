@@ -1,0 +1,86 @@
+#!/usr/bin/env python
+"""Runs one gameplay fixture on both sides and compares them (see gameplay_diff.py for what is compared).
+
+usage: python tools/ui-compare/gameplay_fixture.py --map reference/maps/linear.osu --skin classic \
+           --times 5600,5900,6016 --out <folder> [--mods HR] [--size 1920x1080] [--no-oracle] [--no-ours]
+
+Needs: the built oracle (`ORACLE_EXE`, default V:/cargo-target/ui-shot-bin/lazer-oracle.exe) with `DOTNET_ROOT` set to the
+project-local .NET, and our app (`OSU_APP_EXE`, default V:/cargo-target/osu-rs-w2/debug/osu-app.exe; build it with
+`cargo run -p osu-app -- ...` or `cargo test`). Run from the repository root.
+
+Times are gameplay times (ms of the map clock). The oracle's clock `time` is `gameplay - lead_in + 256`: the player's
+gameplay clock starts 64 steps (256 ms) after the screen settled (PROVEN: `time - gameplay_time` is 256 on every
+snapshot of reference/golden/ui/player-*.json), and at `time` 0 it stands at the lead-in start (`min(0, first object -
+max(2000, preempt))`; -1968 on repeat_sliders.osu: gameplay_time 0 -> -1968, 3000 -> 776.005). The lead-in is read
+from our fixture file, so ours runs first. One extra oracle snapshot at time 1000 (the screen has faded in, no objects yet) is the background
+frame for the pixel mask.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLOCK_START_MS = 256.0
+# an oracle time at which the player has faded in and no hit object shows yet: the background frame for the pixel check
+BG_TIME_MS = 1000.0
+
+
+def run(cmd, env=None):
+    print("+", " ".join(cmd), flush=True)
+    r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r.returncode != 0:
+        sys.exit(f"failed ({r.returncode}): {' '.join(cmd)}\n{r.stdout[-2000:]}")
+    return r.stdout
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--map", required=True)
+    ap.add_argument("--skin", default="classic")
+    ap.add_argument("--times", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--mods", default="")
+    ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--no-oracle", action="store_true")
+    ap.add_argument("--no-ours", action="store_true")
+    args = ap.parse_args()
+    times = [float(t) for t in args.times.split(",")]
+    name = os.path.splitext(os.path.basename(args.map))[0] + "-" + args.skin + (("-" + args.mods.replace("+", "")) if args.mods else "")
+    out = os.path.join(args.out, name)
+    os.makedirs(out, exist_ok=True)
+    ours_json = os.path.join(out, "ours.json")
+    oracle_json = os.path.join(out, "oracle.json")
+
+    if not args.no_ours:
+        exe = os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w2/debug/osu-app.exe")
+        cmd = [exe, "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:g}" for t in times)]
+        if args.mods:
+            cmd += ["--mods", args.mods]
+        run(cmd)
+    lead = json.load(open(ours_json))["lead_in_start"]
+
+    if not args.no_oracle:
+        exe = os.environ.get("ORACLE_EXE", "V:/cargo-target/ui-shot-bin/lazer-oracle.exe")
+        env = dict(os.environ)
+        env.setdefault("DOTNET_ROOT", "C:/Users/nevi/Documents/osu-rs/.tools/dotnet")
+        # an oracle time is a multiple of the 4 ms step: take the first step at or after the wanted gameplay time
+        ot = sorted({BG_TIME_MS} | {float(-(-(t - lead + CLOCK_START_MS) // 4) * 4) for t in times})
+        cmd = [exe, "ui-tree", "player", "--map", args.map, "--only-present", "--skin", args.skin, "--trace", "--pixels", "--size", args.size,
+               "--times", ",".join(f"{t:g}" for t in ot), "-o", oracle_json]
+        if args.mods:
+            print("note: the oracle `player` target has no --mods; mods are not applied on its side", file=sys.stderr)
+        run(cmd, env)
+
+    report = os.path.join(out, "report.json")
+    bg = os.path.join(out, f"oracle.t{BG_TIME_MS:g}.png")
+    cmd = [sys.executable, os.path.join(HERE, "gameplay_diff.py"), oracle_json, ours_json, "--report", report, "--bg", bg]
+    out_text = run(cmd)
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write(out_text)
+    print(out_text)
+
+
+if __name__ == "__main__":
+    main()

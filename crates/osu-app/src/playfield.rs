@@ -281,6 +281,7 @@ impl Playfield {
         for &i in vis.iter().rev() {
             self.draw_approach(scene, i as usize, t, ctx);
         }
+        crate::drawlog::clear();
         self.scratch = vis;
     }
 
@@ -350,6 +351,7 @@ impl Playfield {
         let fate = self.head_fate(i, t, ctx);
         let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in) else { return };
         let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t), ..look };
+        crate::drawlog::object("HitCircle", o.start_time);
         if let Some(l) = ctx.legacy {
             let p = PieceArgs {
                 center: it.pos,
@@ -391,6 +393,7 @@ impl Playfield {
         if let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in)
             && let Some(ap) = look.approach
         {
+            crate::drawlog::object(if matches!(o.kind, HitObjectKind::Slider(_)) { "SliderHeadCircle" } else { "HitCircle" }, o.start_time);
             if let Some(l) = ctx.legacy {
                 l.approach_circle(scene, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
                 return;
@@ -423,6 +426,15 @@ impl Playfield {
         if let Some(l) = ctx.legacy {
             let cached = it.last_drawn.wrapping_add(1) == self.frame;
             let points: &[[f32; 2]] = if cached { &[] } else { &it.points };
+            if crate::drawlog::on() {
+                crate::drawlog::body(crate::drawlog::Body {
+                    object: ("Slider", o.start_time),
+                    radius: 64.0 * o.scale,
+                    alpha,
+                    range: (a as f32, b as f32),
+                    vertices: visible_vertices(&it.points, &it.cum, a, b),
+                });
+            }
             l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32));
             it.last_drawn = self.frame;
             return;
@@ -457,6 +469,7 @@ impl Playfield {
                 (rotation, progress, if t < o.start_time { 0.0 } else { 1.0 - 0.985f64.powf(t - o.start_time) }, spm, bonus)
             }
         };
+        crate::drawlog::object("Spinner", o.start_time);
         if let Some(l) = ctx.legacy {
             let a = SpinnerArgs {
                 t,
@@ -603,6 +616,7 @@ impl Playfield {
             let fate = self.nested_fate(i, lo + off, n.start_time, t, ctx);
             if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
                 let hd = if self.map.mods.hidden { hidden::tick_alpha(t, n.start_time, n.time_preempt) } else { 1.0 };
+                crate::drawlog::object("SliderTick", n.start_time);
                 l.score_point(scene, pos_of(n), scale, k, alpha * out * hd);
             }
         }
@@ -626,6 +640,7 @@ impl Playfield {
             number: Some(it.number),
             kiai: self.kiai,
         });
+        crate::drawlog::object("SliderHeadCircle", o.start_time);
         if let Some(p) = &head {
             l.circle_back(scene, &l.head, p);
         }
@@ -636,6 +651,7 @@ impl Playfield {
                 self.draw_repeat(scene, ctx, i, s, n.span_index, fate, appear, t, snake, dim, out);
             }
         }
+        crate::drawlog::object("SliderHeadCircle", o.start_time);
         if let Some(p) = &head {
             l.circle_front(scene, &l.head, p);
         }
@@ -654,7 +670,8 @@ impl Playfield {
             };
             // lazer: the ball and follow circle animations (SkinnableTextureAnimation) play from the slider's
             // `AnimationStartTime` = `StartTime - TimePreempt` (IAnimationTimeReference), not from its start time.
-            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - (o.start_time - o.time_preempt), s.velocity, it.colour, follow, out);
+            crate::drawlog::object("Slider", o.start_time);
+            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - (o.start_time - o.time_preempt), s.velocity, it.colour, follow, out, t < o.end_time);
         }
     }
 
@@ -684,13 +701,30 @@ impl Playfield {
         if t < appear {
             return;
         }
-        // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body, later ones fade over at most a span.
-        let fade_time = if span_index > 0 { o.time_fade_in.min(s.span_duration) } else { o.time_fade_in };
+        // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body, later ones fade over `min(span, TimeFadeIn)`,
+        // and SliderEndCircle.ApplyDefaultsToSelf gives those `TimeFadeIn = 0`: they show at once.
+        let fade_time = if span_index > 0 { 0.0 } else { o.time_fade_in };
         let delay = if span_index > 0 { 0.0 } else { o.time_preempt / 3.0 };
         let hidden = self.hidden_head(o, s, t);
         let alpha = anim::progress(t, appear + delay, fade_time) as f32 * hidden;
         let (mut since_hit, mut fade) = (None, 1.0f32);
-        match self.nested_fate(i, k, start_time, t, ctx) {
+        let fate = self.nested_fate(i, k, start_time, t, ctx);
+        // lazer: DrawableSlider.DimmablePieces lists the tail piece itself (a DHO: DrawableOsuHitObject.applyDimToDrawableHitObject),
+        // while the repeats are dimmed as a container with the slider's own ramp. PROVEN on linear.osu, repeat_sliders.osu and
+        // spinner_heavy.osu (docs/lazer-port-gameplay-diff.md): the tail's ramp starts `P - 400` ms after the tail's own lifetime
+        // start (`start - TimePreempt`), P being the slider's preempt, and it is white once it has its result.
+        // shortcut: a missed tail is taken as white too (not measured), check with an oracle run that misses a tail.
+        let dim = if is_repeat {
+            dim
+        } else if fate == Fate::Pending || t < start_time {
+            // lazer judges a tail from its own start time on (`timeOffset >= 0`), so before that it has no result yet.
+            // The last 36 ms before it the tail is dim again (repeat_sliders.osu: 0.765 from 560 to 596 ms, tail at 594.5, white
+            // before and after); LEAD: something refreshes the tail's state then (`LegacyLastTickOffset` is 36 ms).
+            if t >= start_time - 36.0 { 195.0 / 255.0 } else { anim::dim_at(t, start_time - time_preempt + o.time_preempt) }
+        } else {
+            1.0
+        };
+        match fate {
             Fate::Pending => {}
             Fate::Hit(h) => {
                 since_hit = Some(t - h);
@@ -704,6 +738,7 @@ impl Playfield {
             }
         }
         let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, hidden, fade: fade * out, since_hit, number: None, kiai: self.kiai };
+        crate::drawlog::object(if is_repeat { "SliderRepeat" } else { "SliderTailCircle" }, start_time);
         l.circle(scene, &l.tail, &p);
     }
 
@@ -767,6 +802,11 @@ impl Playfield {
         let angle = self.arrow_angle(it, s, at_end, (a, b), pos);
         if let Some(l) = ctx.legacy {
             let hit = if let Fate::Hit(h) = fate { Some(h) } else { None };
+            if crate::drawlog::on()
+                && let Some(n) = s.nested.iter().find(|n| n.kind == NestedKind::Repeat && n.span_index == repeat_index)
+            {
+                crate::drawlog::object("SliderRepeat", n.start_time);
+            }
             l.reverse_arrow(scene, pos, o.scale, angle, t, appear, hit, s.span_duration, it.colour, dim, alpha * out);
             return;
         }
@@ -839,6 +879,7 @@ impl Playfield {
                 _ => return,
             };
             // lazer: DrawableOsuJudgement.ApplyHitAnimations: the lighting is behind the judgement and only a hit lights.
+            crate::drawlog::about(o.start_time);
             if kind != Judgement::Miss {
                 l.lighting(scene, pos, o.scale, self.items[i].colour, t - time);
             }
@@ -879,6 +920,7 @@ impl Playfield {
             if let Some(l) = ctx.legacy {
                 let set = if n.kind == NestedKind::Tail { l.end_miss.as_ref() } else { l.tick_miss.as_ref() };
                 if let Some(set) = set {
+                    crate::drawlog::about(n.start_time);
                     l.judgement(scene, set, pos, o.scale, false, true, t - m.time_ms, (i * 31 + lo + off) as u32);
                 }
                 continue;
@@ -932,6 +974,7 @@ impl Playfield {
                 let f = from + (fraction - from) * m;
                 let pos = [sp[0] + f * dx, sp[1] + f * dy];
                 let sc = b.scale * (1.5 + (1.0 - 1.5) * m);
+                crate::drawlog::clear();
                 match ctx.legacy {
                     // lazer: the animation runs on its own clock, from when the point appears.
                     Some(l) => l.follow_point(scene, pos, rotation, sc, alpha, t - fade_in),
@@ -940,6 +983,26 @@ impl Playfield {
             }
         }
     }
+}
+
+/// The part of a slider path that shows when path fractions `a` to `b` are visible: the interpolated ends and every
+/// vertex in between (for the fixture's record of what was drawn).
+fn visible_vertices(points: &[[f32; 2]], cum: &[f64], a: f64, b: f64) -> Vec<[f32; 2]> {
+    let total = cum.last().copied().unwrap_or(0.0);
+    if points.is_empty() || total <= 0.0 {
+        return points.to_vec();
+    }
+    let at = |d: f64| -> [f32; 2] {
+        let k = cum.partition_point(|&c| c < d).clamp(1, points.len() - 1);
+        let (c0, c1) = (cum[k - 1], cum[k]);
+        let f = if c1 > c0 { ((d - c0) / (c1 - c0)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        [points[k - 1][0] + (points[k][0] - points[k - 1][0]) * f, points[k - 1][1] + (points[k][1] - points[k - 1][1]) * f]
+    };
+    let (d0, d1) = (a.clamp(0.0, 1.0) * total, b.clamp(0.0, 1.0) * total);
+    let mut v = vec![at(d0)];
+    v.extend(points.iter().zip(cum).filter(|(_, c)| **c > d0 && **c < d1).map(|(p, _)| *p));
+    v.push(at(d1));
+    v
 }
 
 /// Auto spinner state at `t`: `(rotation in radians, progress 0..1)`.

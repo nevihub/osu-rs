@@ -40,6 +40,7 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
         scene.image(bg.id, [info.window[0] / 2.0, info.window[1] / 2.0], [bg.size[0] * k, bg.size[1] * k], 0.0, [bright, bright, bright, 1.0], osu_render::Blend::Alpha);
     }
     scene.set_window_space(false);
+    crate::drawlog::space(crate::drawlog::Space::Playfield);
     pf.build_scene(scene, t, ctx);
     if ctx.legacy.is_none() {
         if input.mouse_seen {
@@ -83,6 +84,7 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
     // Window pixels per playfield unit: the cursor, its trail and its particles are drawn in the playfield's scale.
     let unit = layout.scale;
     scene.set_window_space(true);
+    crate::drawlog::space(crate::drawlog::Space::Window);
     let pos = if input.mouse_seen {
         l.cursor_trail(scene, unit, trail.points().map(|(pt, p)| (t - pt, at(p))));
         input.cursor
@@ -104,6 +106,7 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
     }
     let map_scale = pf.map.objects.first().map_or(0.5, |o| o.scale);
     l.cursor(scene, at(pos), t, input.any_button(), map_scale, unit);
+    crate::drawlog::clear();
     scene.set_window_space(false);
 }
 
