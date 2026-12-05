@@ -9,6 +9,7 @@
 use super::carousel::{Carousel, Model};
 use super::panel::*;
 use super::panel_beatmap::BeatmapPanel;
+use super::panel_group::GroupPanel;
 use super::panel_set::SetPanel;
 use super::theme::OverlayColourProvider;
 use super::ui::*;
@@ -24,7 +25,20 @@ const SCROLLBAR_PADDING: f32 = 5.0;
 enum Kinded {
     Set(SetPanel),
     Beatmap(BeatmapPanel),
+    Group(GroupPanel),
 }
+
+/// `DrawablePool<T>` of each panel class (lazer's `BeatmapCarousel` pools): panels that left the screen wait here, detached from the
+/// tree with all their state, and come back through `attach` and `prepare` (`PrepareForUse`).
+#[derive(Default)]
+struct Pools {
+    set: Vec<SetPanel>,
+    beatmap: Vec<BeatmapPanel>,
+    group: Vec<GroupPanel>,
+}
+
+/// More panels than this that have left the screen are freed instead of kept (a pool's `maximumSize`).
+const POOL_MAX: usize = 150;
 
 struct Live {
     panel: Kinded,
@@ -42,12 +56,14 @@ impl Live {
         match &self.panel {
             Kinded::Set(p) => &p.core,
             Kinded::Beatmap(p) => &p.core,
+            Kinded::Group(p) => &p.core,
         }
     }
     fn core_mut(&mut self) -> &mut PanelCore {
         match &mut self.panel {
             Kinded::Set(p) => &mut p.core,
             Kinded::Beatmap(p) => &mut p.core,
+            Kinded::Group(p) => &mut p.core,
         }
     }
 }
@@ -79,6 +95,15 @@ pub struct CarouselView {
     scrollbar_valid: bool,
     /// `DifficultyRange`-style cache: the star ratings are what the panels get from the library
     pub star_delay_ms: f64,
+    pools: Pools,
+    /// scratch vectors, kept so a frame allocates nothing in steady state
+    to_display: Vec<usize>,
+    ordered: Vec<(f64, usize)>,
+    visible: Vec<bool>,
+    /// how many panels each class has made (the pools' `CurrentPoolSize`), for the tests
+    pub made: [usize; 3],
+    /// how many panels came back from a pool instead of being made, for the tests
+    pub reused: usize,
 }
 
 impl CarouselView {
@@ -170,6 +195,12 @@ impl CarouselView {
             last_layout: (-1.0, -1.0),
             scrollbar_valid: false,
             star_delay_ms: 0.0,
+            pools: Pools::default(),
+            to_display: Vec::new(),
+            ordered: Vec::new(),
+            visible: Vec::new(),
+            made: [0; 3],
+            reused: 0,
         }
     }
 
@@ -268,6 +299,13 @@ impl CarouselView {
                     p.core.set_expanded(tree, now, expanded);
                     p.update(tree, now);
                 }
+                Kinded::Group(p) => {
+                    p.core.set_selected(tree, now, selected);
+                    p.core.set_keyboard_selected(tree, keyboard);
+                    p.set_expanded(tree, now, expanded);
+                    p.set_count(tree, item.nested);
+                    p.update(tree, now);
+                }
             }
         }
         // the panels that are fading away still update (their transforms run in the tree); nothing else to do for them
@@ -276,6 +314,7 @@ impl CarouselView {
                 match &mut l.panel {
                     Kinded::Set(p) => p.update(tree, now),
                     Kinded::Beatmap(p) => p.update(tree, now),
+                    Kinded::Group(p) => p.update(tree, now),
                 }
             }
         }
@@ -315,40 +354,88 @@ impl CarouselView {
         tree.set_y(self.scrollbar, y);
     }
 
+    /// `Carousel.GetDrawableForDisplay` + `DrawablePool.Get` + `PrepareForUse`: a panel from its class's pool (or a new one) for the item.
     fn make_panel(&mut self, tree: &mut Tree, input: &mut InputManager, model: &Carousel, item_index: usize, now: f64) -> Live {
         let item = &model.items[item_index];
-        let id = self.next_id;
-        self.next_id += 1;
         let env = PanelEnv { provider: self.provider, glyphs: &self.glyphs, circulars: &self.circulars, events: &self.events, hover_playback: &self.hover_playback };
         let panel = match item.model {
-            Model::Set(s) => {
+            Model::Group(g) => {
+                let mut p = match self.pools.group.pop() {
+                    Some(p) => {
+                        tree.attach(self.panels, p.core.root);
+                        self.reused += 1;
+                        p
+                    }
+                    None => {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        self.made[2] += 1;
+                        GroupPanel::new(tree, input, &env, self.panels, id, now)
+                    }
+                };
+                p.prepare(tree, now, item.depth_layer, model.group_def(g), item.nested);
+                Kinded::Group(p)
+            }
+            Model::Set(s, g) => {
                 let set = &model.sets[s as usize];
-                let mut p = SetPanel::new(tree, input, &env, self.panels, id, now);
-                p.prepare(tree, now, item.depth_layer, set, &model.visible_difficulties(s));
+                let mut p = match self.pools.set.pop() {
+                    Some(p) => {
+                        tree.attach(self.panels, p.core.root);
+                        self.reused += 1;
+                        p
+                    }
+                    None => {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        self.made[0] += 1;
+                        SetPanel::new(tree, input, &env, self.panels, id, now)
+                    }
+                };
+                model.visible_difficulties_into(s, g, &mut self.visible);
+                p.prepare(tree, now, item.depth_layer, set, &self.visible);
                 Kinded::Set(p)
             }
-            Model::Beatmap(s, d) => {
+            Model::Beatmap(s, d, _) => {
                 let set = &model.sets[s as usize];
-                let mut p = BeatmapPanel::new(tree, input, &env, self.panels, id, now);
+                let mut p = match self.pools.beatmap.pop() {
+                    Some(p) => {
+                        tree.attach(self.panels, p.core.root);
+                        self.reused += 1;
+                        p
+                    }
+                    None => {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        self.made[1] += 1;
+                        BeatmapPanel::new(tree, input, &env, self.panels, id, now)
+                    }
+                };
                 p.prepare(tree, now, item.depth_layer, set, &set.difficulties[d as usize]);
                 Kinded::Beatmap(p)
             }
+        };
+        let id = match &panel {
+            Kinded::Set(p) => p.core.id,
+            Kinded::Beatmap(p) => p.core.id,
+            Kinded::Group(p) => p.core.id,
         };
         Live { panel, draw_y: item.y, item: Some(item_index), model: item.model, expires_at: None, id }
     }
 
     /// `Carousel.updateDisplayedRange`
     fn update_displayed_range(&mut self, tree: &mut Tree, input: &mut InputManager, model: &Carousel, range: Option<(usize, usize)>, now: f64) {
-        let mut to_display: Vec<usize> = match range {
-            Some((a, b)) => (a..=b).filter(|&i| model.items[i].visible).collect(),
-            None => Vec::new(),
-        };
+        let mut to_display = std::mem::take(&mut self.to_display);
+        to_display.clear();
+        if let Some((a, b)) = range {
+            to_display.extend((a..=b).filter(|&i| model.items[i].visible));
+        }
         // existing panels stay when their model is still to be displayed
         for i in 0..self.live.len() {
-            let Some(old) = self.live[i].item else { continue };
-            let _ = old;
-            let old_model = Some(self.live[i].model);
-            if let Some(pos) = old_model.and_then(|m| to_display.iter().position(|&t| model.items[t].model == m)) {
+            if self.live[i].item.is_none() {
+                continue;
+            }
+            let old_model = self.live[i].model;
+            if let Some(pos) = to_display.iter().position(|&t| model.items[t].model == old_model) {
                 self.live[i].item = Some(to_display[pos]);
                 to_display.remove(pos);
                 continue;
@@ -359,16 +446,14 @@ impl CarouselView {
         let first_new = self.live.len();
         for &item_index in &to_display {
             let live = self.make_panel(tree, input, model, item_index, now);
-            let m = model.items[item_index].model;
-            let idx = self.live.len();
             self.live.push(live);
-            self.by_model.insert(m, idx);
         }
         self.rebuild_index();
         if !to_display.is_empty() {
             // newly added items spawn from just beneath the current interpolated position of the previous panel
             let scroll_q = tree.screen_space_draw_quad(self.scroll);
-            let mut ordered: Vec<(f64, usize)> = Vec::new();
+            let mut ordered = std::mem::take(&mut self.ordered);
+            ordered.clear();
             for (i, l) in self.live.iter().enumerate() {
                 let Some(item) = l.item else { continue };
                 if i < first_new || to_display.contains(&item) {
@@ -390,14 +475,15 @@ impl CarouselView {
                     self.live[i].draw_y = self.live[ordered[k - 1].1].draw_y;
                 }
             }
+            self.ordered = ordered;
         }
+        self.to_display = to_display;
     }
 
     fn rebuild_index(&mut self) {
         self.by_model.clear();
         for (i, l) in self.live.iter().enumerate() {
-            if let Some(it) = l.item {
-                let _ = it;
+            if l.item.is_some() {
                 self.by_model.insert(l.model, i);
             }
         }
@@ -414,36 +500,60 @@ impl CarouselView {
         tree.apply_op(node, Op::MoveToX { x: x + 100.0, duration: 200.0, easing: Easing::Out });
         self.live[i].expires_at = Some(now + 200.0);
         self.live[i].item = None;
-        let core = self.live[i].core_mut();
-        core.selected = false;
-        core.keyboard_selected = false;
-        core.expanded = false;
+        // `Item = null`, `Selected.Value = false`, `Expanded.Value = false`, `KeyboardSelected.Value = false`
+        match &mut self.live[i].panel {
+            Kinded::Set(p) => {
+                p.core.set_selected(tree, now, false);
+                p.core.set_keyboard_selected(tree, false);
+                p.set_expanded(tree, now, false);
+            }
+            Kinded::Beatmap(p) => {
+                p.core.set_selected(tree, now, false);
+                p.core.set_keyboard_selected(tree, false);
+                p.core.set_expanded(tree, now, false);
+            }
+            Kinded::Group(p) => {
+                p.core.set_selected(tree, now, false);
+                p.core.set_keyboard_selected(tree, false);
+                p.set_expanded(tree, now, false);
+            }
+        }
+    }
+
+    /// A panel leaves the tree and waits in its pool (`FreeAfterUse`), or is freed when the pool is full.
+    fn free_panel(&mut self, tree: &mut Tree, live: Live) {
+        let node = live.core().root;
+        tree.detach(node);
+        let mut live = live;
+        live.core_mut().free_after_use(tree);
+        match live.panel {
+            Kinded::Set(p) if self.pools.set.len() < POOL_MAX => self.pools.set.push(p),
+            Kinded::Beatmap(p) if self.pools.beatmap.len() < POOL_MAX => self.pools.beatmap.push(p),
+            Kinded::Group(p) if self.pools.group.len() < POOL_MAX => self.pools.group.push(p),
+            _ => {
+                self.circulars.forget_subtree(tree, node);
+                tree.dispose(node);
+            }
+        }
     }
 
     /// Panels whose expiry transforms finished leave the tree (`Expire()` removes a dead child; a pooled panel is freed).
     fn drop_expired(&mut self, tree: &mut Tree, now: f64) {
         let mut i = 0;
-        let mut removed = false;
         while i < self.live.len() {
             if self.live[i].item.is_none() && self.live[i].expires_at.is_some_and(|t| now >= t) {
-                let node = self.live[i].core().root;
-                self.circulars.forget_subtree(tree, node);
-                tree.remove(node);
-                self.live.swap_remove(i);
-                removed = true;
+                let live = self.live.swap_remove(i);
+                self.free_panel(tree, live);
             } else {
                 i += 1;
             }
         }
-        let _ = removed;
     }
 
     /// Every panel leaves the tree (the model is replaced).
     pub fn clear_panels(&mut self, tree: &mut Tree) {
-        for l in self.live.drain(..) {
-            let node = l.core().root;
-            self.circulars.forget_subtree(tree, node);
-            tree.remove(node);
+        while let Some(l) = self.live.pop() {
+            self.free_panel(tree, l);
         }
         self.by_model.clear();
     }
@@ -452,9 +562,23 @@ impl CarouselView {
     pub fn refresh_stars(&mut self, tree: &mut Tree, model: &Carousel, now: f64) {
         for l in &mut self.live {
             match (&mut l.panel, l.model) {
-                (Kinded::Beatmap(p), Model::Beatmap(s, d)) => p.set_stars(tree, now, model.sets[s as usize].difficulties[d as usize].star_rating),
-                (Kinded::Set(p), Model::Set(s)) => p.set_spread(tree, &model.sets[s as usize], &model.visible_difficulties(s)),
+                (Kinded::Beatmap(p), Model::Beatmap(s, d, _)) => p.set_stars(tree, now, model.sets[s as usize].difficulties[d as usize].star_rating),
+                (Kinded::Set(p), Model::Set(s, g)) => {
+                    model.visible_difficulties_into(s, g, &mut self.visible);
+                    p.set_spread(tree, &model.sets[s as usize], &self.visible);
+                }
                 _ => {}
+            }
+        }
+    }
+
+    /// A filter pass finished: the set panels on show show which of their difficulties match (`HandleFilterCompleted`
+    /// `updateVisibleBeatmaps`).
+    pub fn refresh_visible(&mut self, tree: &mut Tree, model: &Carousel) {
+        for l in &mut self.live {
+            if let (Kinded::Set(p), Model::Set(s, g), Some(_)) = (&mut l.panel, l.model, l.item) {
+                model.visible_difficulties_into(s, g, &mut self.visible);
+                p.set_spread(tree, &model.sets[s as usize], &self.visible);
             }
         }
     }

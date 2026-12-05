@@ -480,8 +480,8 @@ impl TitleWedge {
     /// lazer: StarRatingDisplay's animation, ShearAligningWrapper.Update, DifficultyStatisticsDisplay.updateStatisticsSizing.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.star.update(tree, now);
-        for w in self.wrappers.clone() {
-            update_shear_aligning(tree, w);
+        for i in 0..self.wrappers.len() {
+            update_shear_aligning(tree, self.wrappers[i]);
         }
         for bars in [&self.counts, &self.diffs] {
             let width = bars.iter().map(|b| tree.draw_size(b.label).x).fold(65.0f32, f32::max);

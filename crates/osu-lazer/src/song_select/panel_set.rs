@@ -22,6 +22,8 @@ pub struct SetPanel {
     pub update_button: UpdateButton,
     pub spread: SpreadDisplay,
     expanded_applied: bool,
+    /// the spread's items, kept between calls so that a pooled panel's `prepare` allocates nothing
+    items: Vec<SpreadItem>,
 }
 
 /// `PanelSetBackground`'s constructor and `load` (the picture is not loaded: shortcut, see `SetPanel::new`).
@@ -99,7 +101,7 @@ impl SetPanel {
         tree.set_margin(update_button.root, MarginPadding { right: 5.0, top: -2.0, ..MarginPadding::default() });
         let spread = SpreadDisplay::new(tree, input, row, env.glyphs, env.circulars, env.hover_playback);
 
-        let mut p = SetPanel { core, chevron_background, chevron_icon, title, artist, status_pill, update_button, spread, expanded_applied: false };
+        let mut p = SetPanel { core, chevron_background, chevron_icon, title, artist, status_pill, update_button, spread, expanded_applied: false, items: Vec::new() };
         p.core.load_complete(tree, now);
         // LoadComplete: Expanded.BindValueChanged(_ => onExpanded(), true)
         p.on_expanded(tree);
@@ -112,17 +114,14 @@ impl SetPanel {
         tree.set_text(self.title, &set.title);
         tree.set_text(self.artist, &set.artist);
         self.status_pill.set_status(tree, set.status);
-        let items: Vec<SpreadItem> =
-            set.difficulties.iter().enumerate().filter(|(_, d)| d.ruleset == 0).map(|(i, d)| SpreadItem { stars: d.star_rating, visible: visible.get(i).copied().unwrap_or(true) }).collect();
-        self.spread.set_items(tree, &items);
-        self.spread.set_expanded(tree, self.core.expanded);
+        self.set_spread(tree, set, visible);
     }
 
     /// The spread after new star ratings (or a new visibility): the same items as `prepare` builds.
     pub fn set_spread(&mut self, tree: &mut Tree, set: &SetInfo, visible: &[bool]) {
-        let items: Vec<SpreadItem> =
-            set.difficulties.iter().enumerate().filter(|(_, d)| d.ruleset == 0).map(|(i, d)| SpreadItem { stars: d.star_rating, visible: visible.get(i).copied().unwrap_or(true) }).collect();
-        self.spread.set_items(tree, &items);
+        self.items.clear();
+        self.items.extend(set.difficulties.iter().enumerate().filter(|(_, d)| d.ruleset == 0).map(|(i, d)| SpreadItem { stars: d.star_rating, visible: visible.get(i).copied().unwrap_or(true) }));
+        self.spread.set_items(tree, &self.items);
         self.spread.set_expanded(tree, self.core.expanded);
     }
 

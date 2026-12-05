@@ -746,6 +746,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.scores_seen = (Some(d), ver);
         let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
         let rows = md5.map(|m| crate::scores::rows_for(&m)).unwrap_or_default();
+        if let Some(l) = self.lazer.as_mut() {
+            l.set_scores(&rows);
+        }
         self.shell.menu.set_scores(d, rows);
     }
 

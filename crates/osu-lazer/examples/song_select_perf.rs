@@ -83,9 +83,9 @@ fn main() {
     for i in 0..200 {
         c.on_action(if i % 2 == 0 { Action::ActivateNextSet } else { Action::SelectNext });
         for e in c.take_events() {
-            if let Event::RequestSelection(s, d) = e {
+            if let Event::RequestSelection(s, d, g) = e {
                 let t = Instant::now();
-                c.apply_request_selection(s, d);
+                c.apply_request_selection(s, d, g);
                 c.update(1.0);
                 sel.push(t.elapsed().as_secs_f64() * 1e3);
             }

@@ -373,6 +373,7 @@ pub fn sound_sample(sound: Sound) -> HostSample {
         Sound::ChangeSet => ("SongSelect/select-expand", 1.0),
         Sound::ToggleGroup => ("SongSelect/select-group", 1.0),
         Sound::RandomSpin(f) => ("SongSelect/random-spin", f),
+        Sound::RandomSelect => ("SongSelect/select-random", 1.0),
     };
     HostSample { name: name.to_string(), frequency, volume: 1.0, balance: 0.0 }
 }

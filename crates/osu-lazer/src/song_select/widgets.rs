@@ -80,7 +80,7 @@ fn status_text(s: OnlineStatus) -> &'static str {
 }
 
 /// lazer: OsuColour.ForBeatmapSetOnlineStatus
-fn status_colour(s: OnlineStatus) -> Color4 {
+pub(crate) fn status_colour(s: OnlineStatus) -> Color4 {
     match s {
         OnlineStatus::None => Color4::new(188.0 / 255.0, 143.0 / 255.0, 143.0 / 255.0, 1.0),
         OnlineStatus::LocallyModified => Color4::new(1.0, 69.0 / 255.0, 0.0, 1.0),
@@ -217,6 +217,13 @@ pub struct SpreadDisplay {
     hovered: Rc<Cell<bool>>,
     items: Vec<SpreadItem>,
     ruleset_glyph: Option<Texture>,
+    /// The flow's children are made once and taken out of / put back into the flow (`detach` / `attach`), so a pooled panel that gets
+    /// another set allocates nothing: the ruleset icon, the circles made so far, the two overflow counters, and what is in the flow now.
+    ruleset_icon: Option<NodeId>,
+    circle_pool: Vec<NodeId>,
+    overflow: [Option<NodeId>; 2],
+    in_flow: Vec<NodeId>,
+    sorted: Vec<SpreadItem>,
 }
 
 impl SpreadDisplay {
@@ -274,7 +281,7 @@ impl SpreadDisplay {
             );
         }
         tree.set_input(b.root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        SpreadDisplay { root: b.root, button: b, flow, icon, glyphs: glyphs.clone(), circulars: circulars.clone(), expanded: false, hovered, items: Vec::new(), ruleset_glyph: None }
+        SpreadDisplay { root: b.root, button: b, flow, icon, glyphs: glyphs.clone(), circulars: circulars.clone(), expanded: false, hovered, items: Vec::new(), ruleset_glyph: None, ruleset_icon: None, circle_pool: Vec::new(), overflow: [None, None], in_flow: Vec::new(), sorted: Vec::new() }
     }
 
     /// `Expanded.Value = ...` (`updateEnabled`)
@@ -290,11 +297,13 @@ impl SpreadDisplay {
         if self.items == items {
             return;
         }
-        self.items = items.to_vec();
-        let old: Vec<NodeId> = tree.node(self.flow).children.clone();
-        for c in old {
-            tree.remove(c);
+        self.items.clear();
+        self.items.extend_from_slice(items);
+        // everything that is in the flow leaves it (the nodes are kept for the next set)
+        for i in 0..self.in_flow.len() {
+            tree.detach(self.in_flow[i]);
         }
+        self.in_flow.clear();
         let n = items.len();
         tree.apply_op(self.root, Op::FadeTo { alpha: if n > 0 { 1.0 } else { 0.0 }, duration: 200.0, easing: Easing::OutQuint });
         if n == 0 {
@@ -305,20 +314,46 @@ impl SpreadDisplay {
         let show_visible = visible_count <= MAX_BEFORE_COLLAPSING;
         let show_hidden = n <= MAX_BEFORE_COLLAPSING;
         // one ruleset (osu!standard): its icon, then the difficulties ordered by star rating
-        let icon = sprite_icon(tree, self.flow, self.ruleset_glyph.clone().or_else(|| self.glyphs.question_circle.clone()), 14.0);
-        tree.set_anchor(icon, Anchor::CENTRE_LEFT);
-        tree.set_origin(icon, Anchor::CENTRE_LEFT);
-        let mut sorted = items.to_vec();
+        let icon = match self.ruleset_icon {
+            Some(icon) => {
+                tree.attach(self.flow, icon);
+                icon
+            }
+            None => {
+                let icon = sprite_icon(tree, self.flow, self.ruleset_glyph.clone().or_else(|| self.glyphs.question_circle.clone()), 14.0);
+                tree.set_anchor(icon, Anchor::CENTRE_LEFT);
+                tree.set_origin(icon, Anchor::CENTRE_LEFT);
+                self.ruleset_icon = Some(icon);
+                icon
+            }
+        };
+        self.in_flow.push(icon);
+        let mut sorted = std::mem::take(&mut self.sorted);
+        sorted.clear();
+        sorted.extend_from_slice(items);
         sorted.sort_by(|a, b| a.stars.partial_cmp(&b.stars).unwrap_or(std::cmp::Ordering::Equal));
         let (mut overflow_visible, mut overflow_hidden) = (0, 0);
         let mut last_visible: Option<bool> = None;
+        let mut used = 0;
         for it in &sorted {
             if (it.visible && show_visible) || (!it.visible && show_hidden) {
-                let c = circle(tree, self.flow, &self.circulars);
+                let c = match self.circle_pool.get(used) {
+                    Some(&c) => {
+                        tree.attach(self.flow, c);
+                        c
+                    }
+                    None => {
+                        let c = circle(tree, self.flow, &self.circulars);
+                        tree.set_anchor(c, Anchor::CENTRE_LEFT);
+                        tree.set_origin(c, Anchor::CENTRE_LEFT);
+                        self.circle_pool.push(c);
+                        c
+                    }
+                };
+                used += 1;
+                self.in_flow.push(c);
                 tree.set_size(c, if it.visible { v2(7.0, 12.0) } else { v2(5.0, 10.0) });
                 tree.set_alpha(c, if it.visible { 1.0 } else { 0.5 });
-                tree.set_anchor(c, Anchor::CENTRE_LEFT);
-                tree.set_origin(c, Anchor::CENTRE_LEFT);
                 tree.set_colour(c, ColourInfo::from_color4(for_star_difficulty(it.stars)));
                 let left = if last_visible.is_some() && last_visible != Some(it.visible) { 1.0 } else { 0.0 };
                 tree.set_margin(c, MarginPadding { left, right: 0.0, top: 0.0, bottom: 0.0 });
@@ -329,16 +364,33 @@ impl SpreadDisplay {
                 overflow_hidden += 1;
             }
         }
-        if overflow_visible > 0 {
-            let t = text(tree, self.flow, &overflow_visible.to_string(), style_caption2());
-            tree.set_anchor(t, Anchor::CENTRE_LEFT);
-            tree.set_origin(t, Anchor::CENTRE_LEFT);
-        }
-        if overflow_hidden > 0 {
-            let t = text(tree, self.flow, &format!("+{overflow_hidden}"), style_caption2());
-            tree.set_anchor(t, Anchor::CENTRE_LEFT);
-            tree.set_origin(t, Anchor::CENTRE_LEFT);
-            tree.set_alpha(t, 0.7);
+        self.sorted = sorted;
+        for (slot, count) in [(0usize, overflow_visible), (1, overflow_hidden)] {
+            if count == 0 {
+                continue;
+            }
+            let t = match self.overflow[slot] {
+                Some(t) => {
+                    tree.attach(self.flow, t);
+                    t
+                }
+                None => {
+                    let t = text(tree, self.flow, "", style_caption2());
+                    tree.set_anchor(t, Anchor::CENTRE_LEFT);
+                    tree.set_origin(t, Anchor::CENTRE_LEFT);
+                    if slot == 1 {
+                        tree.set_alpha(t, 0.7);
+                    }
+                    self.overflow[slot] = Some(t);
+                    t
+                }
+            };
+            self.in_flow.push(t);
+            if slot == 0 {
+                tree.set_text_fmt(t, format_args!("{count}"));
+            } else {
+                tree.set_text_fmt(t, format_args!("+{count}"));
+            }
         }
     }
 

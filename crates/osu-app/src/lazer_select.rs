@@ -377,6 +377,15 @@ impl LazerSelect {
         self.bg.want(&self.lib, s, d);
     }
 
+    /// The saved plays of the selected difficulty, best first, for the details area's local ranking.
+    pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow]) {
+        let list: Vec<osu_lazer::song_select::details::LeaderboardScore> = rows
+            .iter()
+            .map(|r| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms })
+            .collect();
+        self.host.screen.details.set_scores(&mut self.host.tree, &list);
+    }
+
     /// New star ratings from the background rater.
     pub fn apply_stars(&mut self, updates: &[osu_library::StarUpdate]) {
         let list: Vec<(u32, u16, f64)> = updates.iter().map(|u| (u.at.set.0 as u32, u.at.index as u16, u.stars)).collect();

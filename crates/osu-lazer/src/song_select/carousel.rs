@@ -5,16 +5,20 @@
 //! lazer: osu.Game/Graphics/Carousel/CarouselItem.cs CarouselItem
 //! lazer: osu.Game/Graphics/Carousel/Carousel.ScrollContainer.cs (scroll layout), osu-framework ScrollContainer (Current / Target)
 //! lazer: osu.Game/Screens/Select/BeatmapCarousel.cs BeatmapCarousel
-//! lazer: osu.Game/Screens/Select/BeatmapCarouselFilterGrouping.cs BeatmapCarouselFilterGrouping.Run (GroupMode.None only)
+//! lazer: osu.Game/Screens/Select/BeatmapCarouselFilterGrouping.cs BeatmapCarouselFilterGrouping.Run (every group mode, see `grouping.rs`)
 //!
-//! shortcut: only `GroupMode::None` (lazer's default) builds items; any other group mode is `todo!` (group headers, `PanelGroup*`).
+//! shortcut: lazer makes an item for every matching beatmap and hides it (`IsVisible = false`); here the beatmap items of a set that is
+//! not expanded (or of a collapsed group) are not made at all, and set items of a collapsed group are made hidden (they take part in
+//! set traversal as lazer's do). The items are rebuilt from the state (`expanded_group`, `expanded_set`) instead of toggled.
 //! shortcut: the carousel filter runs synchronously (lazer runs it on a thread behind a 100 ms debounce); the screen applies the debounce.
 //! shortcut: no difficulty recommender: a set is entered at its first (lowest star rating) difficulty.
 
 use super::criteria::{FilterCriteria, GroupMode};
 use super::data::SetInfo;
 use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, Bits, SearchIndex};
+use super::grouping::{compare_defs, define_group, GroupContext, GroupDef, ScoreRank, NO_GROUP};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 pub const SPACING: f32 = 3.0;
 /// `CarouselItem.DEFAULT_HEIGHT`
@@ -25,21 +29,27 @@ pub const SET_HEIGHT: f32 = DEFAULT_HEIGHT * 1.6;
 pub const BEATMAP_HEIGHT: f32 = DEFAULT_HEIGHT;
 /// `PanelBeatmapStandalone.HEIGHT`
 pub const STANDALONE_HEIGHT: f32 = DEFAULT_HEIGHT * 1.6;
+/// `PanelGroup.HEIGHT`
+pub const GROUP_HEIGHT: f32 = DEFAULT_HEIGHT * 1.2;
 /// `OsuGameBase.SAMPLE_DEBOUNCE_TIME`
 pub const SAMPLE_DEBOUNCE_TIME: f64 = 20.0;
 const NONE: u32 = u32::MAX;
 
-/// What an item stands for: `GroupedBeatmapSet` (group `null`) or `GroupedBeatmap` (indexes into the library's sets).
+/// What an item stands for: a `GroupDefinition`, a `GroupedBeatmapSet` or a `GroupedBeatmap` (indexes into the library's sets, and
+/// the group: the key of its definition in `Carousel::group_defs`, `NO_GROUP` for `Group == null`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Model {
-    Set(u32),
-    Beatmap(u32, u16),
+    Group(u32),
+    Set(u32, u32),
+    Beatmap(u32, u16, u32),
 }
 
 impl Model {
-    pub fn set(self) -> u32 {
+    /// The set of a set or beatmap model.
+    pub fn set(self) -> Option<u32> {
         match self {
-            Model::Set(s) | Model::Beatmap(s, _) => s,
+            Model::Group(_) => None,
+            Model::Set(s, _) | Model::Beatmap(s, _, _) => Some(s),
         }
     }
 }
@@ -57,6 +67,8 @@ pub struct Item {
     pub expanded: bool,
     pub lenience_above: f32,
     pub lenience_below: f32,
+    /// `NestedItemCount` (group items)
+    pub nested: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,12 +83,14 @@ pub enum Sound {
     ToggleGroup,
     /// `SongSelect/random-spin` at this frequency, then `select-random`
     RandomSpin(f64),
+    /// `SongSelect/select-random`, played right after the spin sample
+    RandomSelect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// `RequestSelection`: the screen debounces and sets the global beatmap
-    RequestSelection(u32, u16),
+    /// `RequestSelection(GroupedBeatmap)`: the screen debounces and sets the global beatmap (set, difficulty, group)
+    RequestSelection(u32, u16, u32),
     /// `RequestPresentBeatmap`: start the map (`SelectAndRun(b, OnStart)`)
     RequestPresent(u32, u16),
     /// `NewItemsPresented`: a filter pass finished
@@ -105,6 +119,7 @@ pub enum Action {
 enum Traversal {
     Keyboard,
     Set,
+    Group,
     Page,
     Edge,
 }
@@ -234,9 +249,6 @@ pub struct Carousel {
     flat_order: Vec<(u32, u16)>,
 
     pub items: Vec<Item>,
-    /// item index of a set item / of a beatmap item (`flat_base[set] + diff`), `NONE` when not an item
-    set_item: Vec<u32>,
-    flat_item: Vec<u32>,
     flat_base: Vec<u32>,
     together: bool,
     /// `BeatmapItemsCount` of the last pass
@@ -244,7 +256,29 @@ pub struct Carousel {
     /// the matching difficulties (bits over `flat_base[set] + difficulty`)
     matched: Bits,
 
-    expanded_set: Option<u32>,
+    /// the group mode of the last pass (`GroupMode.Variant` is `None` for osu!standard) and whether there are group headers
+    group_mode: GroupMode,
+    group_active: bool,
+    /// every group definition seen, by key (`GroupDefinition` equality is the lower-cased title)
+    group_defs: Vec<GroupDef>,
+    def_ids: HashMap<String, u32>,
+    /// the group key of every difficulty (`NO_GROUP` when it is in none), valid for `(mode, minute)` and the data it was made from
+    group_keys: Vec<u32>,
+    group_keys_for: Option<(GroupMode, i64)>,
+    /// the matching difficulties in display order, group after group, and the groups' ranges in it
+    entries: Vec<(u32, u16)>,
+    passes: Vec<Pass>,
+    /// `Pass` index of a group key (`NONE` when the group has no beatmaps in this pass)
+    pass_of_key: Vec<u32>,
+    /// the user's top local rank per difficulty (by `MD5Hash`), for `GroupMode.RankAchieved`
+    local_ranks: HashMap<String, ScoreRank>,
+    /// `criteria.LocalUserUsername`
+    pub local_user: String,
+    /// `DateTimeOffset.Now` override for the date groups (tests)
+    pub now_ms: Option<i64>,
+
+    expanded_set: Option<(u32, u32)>,
+    expanded_group: Option<u32>,
     selection: Selection,
     keyboard: Selection,
     selection_valid: bool,
@@ -264,8 +298,17 @@ pub struct Carousel {
     pub events: Vec<Event>,
 
     visited: std::collections::HashSet<(u32, u16)>,
-    history: Vec<(u32, u16)>,
+    history: Vec<(u32, u16, u32)>,
     rng: Rng,
+}
+
+/// One group of the last pass: its key, its range in `entries` and its `NestedItemCount`.
+#[derive(Clone, Copy, Debug)]
+struct Pass {
+    key: u32,
+    start: usize,
+    end: usize,
+    nested: u32,
 }
 
 impl Carousel {
@@ -299,13 +342,24 @@ impl Carousel {
             diff_order: Vec::new(),
             flat_order: Vec::new(),
             items: Vec::new(),
-            set_item: vec![NONE; n],
-            flat_item: vec![NONE; total as usize],
             flat_base,
             together: true,
             matched_beatmaps: 0,
             matched: Vec::new(),
+            group_mode: GroupMode::None,
+            group_active: false,
+            group_defs: Vec::new(),
+            def_ids: HashMap::new(),
+            group_keys: Vec::new(),
+            group_keys_for: None,
+            entries: Vec::new(),
+            passes: Vec::new(),
+            pass_of_key: Vec::new(),
+            local_ranks: HashMap::new(),
+            local_user: "Guest".to_string(),
+            now_ms: None,
             expanded_set: None,
+            expanded_group: None,
             selection: Selection::default(),
             keyboard: Selection::default(),
             selection_valid: true,
@@ -341,8 +395,17 @@ impl Carousel {
         }
         if n > 0 {
             self.sorted_for = None;
+            // the star groups follow the ratings
+            self.group_keys_for = None;
         }
         n
+    }
+
+    /// The user's top local rank per difficulty (`MD5Hash` to rank), what `GroupMode.RankAchieved` groups by (lazer:
+    /// `BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`). Takes effect with the next `filter`.
+    pub fn set_local_ranks(&mut self, ranks: HashMap<String, ScoreRank>) {
+        self.local_ranks = ranks;
+        self.group_keys_for = None;
     }
 
     /// Forgets the matches of recent search terms (a measuring aid: the next search of a term is a cold one).
@@ -379,13 +442,11 @@ impl Carousel {
 
     /// lazer: BeatmapCarousel.Filter + Carousel.performFilter (synchronous) + HandleFilterCompleted + refreshAfterSelection
     pub fn filter(&mut self, criteria: FilterCriteria) {
-        if criteria.group != GroupMode::None {
-            todo!("song select group mode {:?}: group headers (PanelGroup, BeatmapCarouselFilterGrouping.getGroupsBy)", criteria.group);
-        }
         let together = should_group_beatmaps_together(&criteria);
         self.ensure_sorted(&criteria, together);
         self.together = together;
-        self.build_items(&criteria);
+        self.build_entries(&criteria);
+        self.rebuild_items();
         self.criteria = Some(criteria);
 
         // Carousel.performFilter, on the update thread:
@@ -408,7 +469,7 @@ impl Carousel {
             // every beatmap of a set orders the same between sets (set-level keys), so the first one stands in
             order.sort_by(|&a, &b| compare_beatmaps(&sets[a as usize], 0, &sets[b as usize], 0, sort, true));
             self.set_order = order;
-            let mut diff_order = Vec::with_capacity(self.flat_item.len());
+            let mut diff_order = Vec::with_capacity(self.flat_base[sets.len()] as usize);
             for s in sets {
                 let mut idx: Vec<u16> = (0..s.difficulties.len() as u16).collect();
                 idx.sort_by(|&a, &b| compare_difficulty(&s.difficulties[a as usize], &s.difficulties[b as usize]));
@@ -417,7 +478,7 @@ impl Carousel {
             self.diff_order = diff_order;
             self.flat_order.clear();
         } else {
-            let mut flat: Vec<(u32, u16)> = Vec::with_capacity(self.flat_item.len());
+            let mut flat: Vec<(u32, u16)> = Vec::with_capacity(self.flat_base[sets.len()] as usize);
             for (si, s) in sets.iter().enumerate() {
                 flat.extend((0..s.difficulties.len() as u16).map(|d| (si as u32, d)));
             }
@@ -426,18 +487,11 @@ impl Carousel {
             self.set_order.clear();
             self.diff_order.clear();
         }
-        self.sorted_for = Some((sort, together));
+        self.sorted_for = Some((criteria.sort, together));
     }
 
-    /// The matching filter (as bits over all difficulties), then the grouping filter with `GroupMode.None`.
-    ///
-    /// lazer makes an item for every matching beatmap and hides those of collapsed sets (`IsVisible = false`); they take no space and
-    /// nothing can reach them, so here a set item is followed by its beatmap items only while the set is expanded (the same list as
-    /// lazer's visible items, with 20k items instead of 100k for a big library).
-    fn build_items(&mut self, criteria: &FilterCriteria) {
-        self.items.clear();
-        self.set_item.iter_mut().for_each(|x| *x = NONE);
-        self.flat_item.iter_mut().for_each(|x| *x = NONE);
+    /// The matching filter (as bits over all difficulties), then the grouping filter: `entries` and `passes`.
+    fn build_entries(&mut self, criteria: &FilterCriteria) {
         let ruleset = self.ruleset;
         // The search terms are matched for all difficulties at once (cached per term); a scoped set and the numeric id fallback of a
         // single number term need the per-difficulty check of lazer's code.
@@ -463,138 +517,285 @@ impl Carousel {
             }
         }
         // bits beyond the last difficulty are not matches
-        let total = self.flat_item.len();
+        let total = self.flat_base[self.sets.len()] as usize;
         if !total.is_multiple_of(64) {
             let last = bits.len() - 1;
             bits[last] &= (1u64 << (total % 64)) - 1;
         }
-        self.matched_beatmaps = bits.iter().map(|w| w.count_ones() as usize).sum();
         self.matched = bits;
 
+        // the matching beatmaps in sort order: whole sets in `set_order` (their difficulties in `diff_order`), or single difficulties
+        let mut sorted: Vec<(u32, u16)> = std::mem::take(&mut self.entries);
+        sorted.clear();
         if self.together {
-            for oi in 0..self.set_order.len() {
-                let si = self.set_order[oi] as usize;
-                let (a, b) = (self.flat_base[si] as usize, self.flat_base[si + 1] as usize);
-                if (a..b).any(|i| SearchIndex::has(&self.matched, i)) {
-                    self.set_item[si] = self.items.len() as u32;
-                    self.items.push(Item {
-                        model: Model::Set(si as u32),
-                        y: 0.0,
-                        height: SET_HEIGHT,
-                        depth_layer: -1,
-                        visible: true,
-                        expanded: false,
-                        lenience_above: 0.0,
-                        lenience_below: 0.0,
-                    });
+            for &si in &self.set_order {
+                let base = self.flat_base[si as usize] as usize;
+                let n = self.sets[si as usize].difficulties.len();
+                for k in 0..n {
+                    let d = self.diff_order[base + k];
+                    if SearchIndex::has(&self.matched, base + d as usize) {
+                        sorted.push((si, d));
+                    }
                 }
             }
         } else {
-            for oi in 0..self.flat_order.len() {
-                let (si, di) = self.flat_order[oi];
-                let slot = self.flat_base[si as usize] as usize + di as usize;
-                if !SearchIndex::has(&self.matched, slot) {
-                    continue;
+            for &(si, di) in &self.flat_order {
+                if SearchIndex::has(&self.matched, self.flat_base[si as usize] as usize + di as usize) {
+                    sorted.push((si, di));
                 }
-                self.flat_item[slot] = self.items.len() as u32;
-                if self.set_item[si as usize] == NONE {
-                    self.set_item[si as usize] = self.items.len() as u32;
-                }
-                self.items.push(Item {
-                    model: Model::Beatmap(si, di),
-                    y: 0.0,
-                    height: STANDALONE_HEIGHT,
-                    depth_layer: 0,
-                    visible: true,
-                    expanded: false,
-                    lenience_above: 0.0,
-                    lenience_below: 0.0,
-                });
             }
         }
-        // `Filters.Last().BeatmapItemsCount` is the grouping filter's count
+
+        // the group mode (`GroupMode.Variant` of a ruleset with one variant is `None`)
+        self.group_mode = if criteria.group == GroupMode::Variant { GroupMode::None } else { criteria.group };
+        self.group_active = self.group_mode != GroupMode::None;
+        self.passes.clear();
+        if !self.group_active {
+            self.entries = sorted;
+            self.passes.push(Pass { key: NO_GROUP, start: 0, end: self.entries.len(), nested: 0 });
+            self.matched_beatmaps = self.entries.len();
+            self.pass_of_key.clear();
+            return;
+        }
+        self.ensure_group_keys();
+        // getGroupsBy: the beatmaps go to their group in sort order, the groups are ordered by `Order`, then `Title`
+        let mut used: Vec<u32> = Vec::new();
+        let mut counts: Vec<u32> = vec![0; self.group_defs.len()];
+        for &(s, d) in &sorted {
+            let k = self.group_keys[self.flat_base[s as usize] as usize + d as usize];
+            if k != NO_GROUP {
+                if counts[k as usize] == 0 {
+                    used.push(k);
+                }
+                counts[k as usize] += 1;
+            }
+        }
+        used.sort_by(|&a, &b| compare_defs(&self.group_defs[a as usize], &self.group_defs[b as usize]));
+        self.pass_of_key.clear();
+        self.pass_of_key.resize(self.group_defs.len(), NONE);
+        let mut at = 0usize;
+        for (p, &k) in used.iter().enumerate() {
+            self.pass_of_key[k as usize] = p as u32;
+            self.passes.push(Pass { key: k, start: at, end: at + counts[k as usize] as usize, nested: 0 });
+            at += counts[k as usize] as usize;
+        }
+        let mut fill: Vec<usize> = self.passes.iter().map(|p| p.start).collect();
+        let mut grouped = vec![(0u32, 0u16); at];
+        for &(s, d) in &sorted {
+            let k = self.group_keys[self.flat_base[s as usize] as usize + d as usize];
+            if k != NO_GROUP {
+                let p = self.pass_of_key[k as usize] as usize;
+                grouped[fill[p]] = (s, d);
+                fill[p] += 1;
+            }
+        }
+        // `NestedItemCount`: set headers when the sets are grouped together, else the beatmaps
+        for p in 0..self.passes.len() {
+            let (a, b) = (self.passes[p].start, self.passes[p].end);
+            let nested = if self.together { (a..b).filter(|&i| i == a || grouped[i].0 != grouped[i - 1].0).count() } else { b - a };
+            self.passes[p].nested = nested as u32;
+        }
+        self.matched_beatmaps = grouped.len();
+        self.entries = grouped;
     }
 
-    /// Which difficulties of `set` (by index) pass the filter (`PanelBeatmapSet.VisibleBeatmaps`).
-    pub fn visible_difficulties(&self, set: u32) -> Vec<bool> {
-        let base = self.flat_base[set as usize] as usize;
-        (0..self.sets[set as usize].difficulties.len()).map(|d| SearchIndex::has(&self.matched, base + d)).collect()
+    /// The group key of every difficulty for the current mode (cached until the mode, the minute or the data changes).
+    fn ensure_group_keys(&mut self) {
+        let now = self.now_ms.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
+        let stamp = (self.group_mode, now.div_euclid(60_000));
+        if self.group_keys_for == Some(stamp) {
+            return;
+        }
+        let ctx = GroupContext { now_ms: now, local_user: &self.local_user };
+        let total = self.flat_base[self.sets.len()] as usize;
+        let mut keys = std::mem::take(&mut self.group_keys);
+        keys.clear();
+        keys.reserve(total);
+        for s in &self.sets {
+            for d in &s.difficulties {
+                let rank = if self.group_mode == GroupMode::RankAchieved { self.local_ranks.get(&d.md5).copied() } else { None };
+                let key = match define_group(self.group_mode, s, d, rank, &ctx) {
+                    None => NO_GROUP,
+                    Some(def) => {
+                        let uncased = def.uncased();
+                        match self.def_ids.get(&uncased) {
+                            Some(&k) => k,
+                            None => {
+                                let k = self.group_defs.len() as u32;
+                                self.group_defs.push(def);
+                                self.def_ids.insert(uncased, k);
+                                k
+                            }
+                        }
+                    }
+                };
+                keys.push(key);
+            }
+        }
+        self.group_keys = keys;
+        self.group_keys_for = Some(stamp);
     }
 
-    /// The matching difficulties of `set` in display order.
-    fn matched_diffs(&self, set: u32) -> impl Iterator<Item = u16> + '_ {
+    /// The group definition of a key.
+    pub fn group_def(&self, key: u32) -> &GroupDef {
+        &self.group_defs[key as usize]
+    }
+
+    /// Whether the last pass had group headers.
+    pub fn grouped(&self) -> bool {
+        self.group_active
+    }
+
+    /// The group a difficulty is in under the current pass (`NO_GROUP` without groups), `None` when it is not in the list.
+    fn group_of(&self, set: u32, diff: u16) -> Option<u32> {
+        let flat = self.flat_base[set as usize] as usize + diff as usize;
+        if !SearchIndex::has(&self.matched, flat) {
+            return None;
+        }
+        if !self.group_active {
+            return Some(NO_GROUP);
+        }
+        match self.group_keys[flat] {
+            NO_GROUP => None,
+            k => Some(k),
+        }
+    }
+
+    /// `grouping.ItemMap.ContainsKey(GroupedBeatmap)`
+    fn contains_beatmap(&self, set: u32, diff: u16, key: u32) -> bool {
+        self.group_of(set, diff) == Some(key)
+    }
+
+    /// `GetCarouselItems().OfType<GroupedBeatmap>().FirstOrDefault(gb => gb.Beatmap == beatmap)`: the group of the first instance.
+    fn first_instance(&self, set: u32, diff: u16) -> Option<u32> {
+        self.group_of(set, diff)
+    }
+
+    /// Which difficulties of `set` (by index) pass the filter, in the group `group` (`PanelBeatmapSet.VisibleBeatmaps`).
+    pub fn visible_difficulties(&self, set: u32, group: u32) -> Vec<bool> {
+        (0..self.sets[set as usize].difficulties.len()).map(|d| self.group_of(set, d as u16) == Some(group)).collect()
+    }
+
+    /// `visible_difficulties` into a vector the caller keeps.
+    pub fn visible_difficulties_into(&self, set: u32, group: u32, out: &mut Vec<bool>) {
+        out.clear();
+        out.extend((0..self.sets[set as usize].difficulties.len()).map(|d| self.group_of(set, d as u16) == Some(group)));
+    }
+
+    /// The matching difficulties of `set` in display order (in group `group`).
+    fn matched_diffs(&self, set: u32, group: u32) -> impl Iterator<Item = u16> + '_ {
         let base = self.flat_base[set as usize] as usize;
         let n = self.sets[set as usize].difficulties.len();
         // `diff_order` is only built for sets grouped together
-        (0..n)
-            .map(move |k| if self.together { self.diff_order[base + k] } else { k as u16 })
-            .filter(move |&d| SearchIndex::has(&self.matched, base + d as usize))
+        (0..n).map(move |k| if self.together { self.diff_order[base + k] } else { k as u16 }).filter(move |&d| self.group_of(set, d) == Some(group))
+    }
+
+    /// The items from the state: group headers, set headers (or standalone beatmaps), and the beatmaps of the expanded set.
+    ///
+    /// lazer: BeatmapCarouselFilterGrouping.Run (the items), BeatmapCarousel.setExpansionStateOfGroup / setExpansionStateOfSetItems (their
+    /// `IsVisible` and `IsExpanded`)
+    fn rebuild_items(&mut self) {
+        let mut items = std::mem::take(&mut self.items);
+        items.clear();
+        let mk = |model, height, depth_layer, visible, expanded, nested| Item { model, y: 0.0, height, depth_layer, visible, expanded, lenience_above: 0.0, lenience_below: 0.0, nested };
+        for pass in &self.passes {
+            let key = pass.key;
+            let grouped = self.group_active;
+            // without groups everything is visible; `canMakeVisible = !GroupItems.Any() || ExpandedGroup == set.Group`
+            let visible = !grouped || self.expanded_group == Some(key);
+            if grouped {
+                items.push(mk(Model::Group(key), GROUP_HEIGHT, -2, true, visible, pass.nested));
+            }
+            let members = &self.entries[pass.start..pass.end];
+            if self.together {
+                let mut i = 0;
+                while i < members.len() {
+                    let s = members[i].0;
+                    let mut j = i + 1;
+                    while j < members.len() && members[j].0 == s {
+                        j += 1;
+                    }
+                    let expanded = self.expanded_set == Some((s, key));
+                    items.push(mk(Model::Set(s, key), SET_HEIGHT, -1, visible, expanded, 0));
+                    if expanded && visible {
+                        for &(_, d) in &members[i..j] {
+                            items.push(mk(Model::Beatmap(s, d, key), BEATMAP_HEIGHT, 0, true, false, 0));
+                        }
+                    }
+                    i = j;
+                }
+            } else {
+                for &(s, d) in members {
+                    items.push(mk(Model::Beatmap(s, d, key), STANDALONE_HEIGHT, 0, visible, false, 0));
+                }
+            }
+        }
+        self.items = items;
     }
 
     /// lazer: BeatmapCarousel.HandleFilterCompleted
     fn handle_filter_completed(&mut self) {
         self.attempt_select_single_filtered_result();
-        // lazer re-finds a filtered-away `GroupedBeatmap` under another group here; with no groups the model is the same, so nothing is found
-        if let Some(set) = self.expanded_set {
-            self.set_expanded_set(set);
+        if let Some(Model::Beatmap(s, d, g)) = self.selection.model {
+            // Check whether the selection-group mapping is still valid post-filter.
+            if !self.contains_beatmap(s, d, g) {
+                // If the group no longer exists (or the item no longer exists in the previous group), grab an arbitrary other instance of
+                // the beatmap under the first group encountered. Only on a positive hit, so the selection is not lost.
+                if let Some(k) = self.first_instance(s, d) {
+                    self.set_current_selection(Some(Model::Beatmap(s, d, k)));
+                }
+            }
         }
+        // Transfer the previous flag states across to the new models: the items are made from `expanded_set` and `expanded_group`.
+    }
+
+    /// Every matching beatmap with its group, in display order (`GetCarouselItems().OfType<GroupedBeatmap>()` including the hidden ones).
+    fn grouped_beatmaps(&self) -> impl Iterator<Item = (u32, u16, u32)> + '_ {
+        self.passes.iter().flat_map(move |p| self.entries[p.start..p.end].iter().map(move |&(s, d)| (s, d, p.key)))
     }
 
     fn attempt_select_single_filtered_result(&mut self) {
-        if self.items.is_empty() {
+        let Some(&(first, _)) = self.entries.first() else { return };
+        // are all the matching beatmaps of one set?
+        if self.entries.iter().any(|&(s, _)| s != first) {
             return;
         }
-        // are all the matching beatmaps of one set?
-        let only_set = if self.together {
-            if self.items.len() != 1 {
-                return;
-            }
-            self.items[0].model.set()
-        } else {
-            let first = self.items[0].model.set();
-            if self.items.iter().any(|i| i.model.set() != first) {
-                return;
-            }
-            first
-        };
-        let beatmaps: Vec<(u32, u16)> = if self.together {
-            self.matched_diffs(only_set).map(|d| (only_set, d)).collect()
-        } else {
-            self.items.iter().filter_map(|i| if let Model::Beatmap(s, d) = i.model { Some((s, d)) } else { None }).collect()
-        };
-        if let Some(Model::Beatmap(s, d)) = self.selection.model
-            && beatmaps.contains(&(s, d))
+        let beatmaps: Vec<(u32, u16, u32)> = self.grouped_beatmaps().collect();
+        // do not request recommended selection if the user already had selected a difficulty within the single filtered beatmap set
+        if let Some(Model::Beatmap(s, d, g)) = self.selection.model
+            && beatmaps.contains(&(s, d, g))
         {
+            // the selection might not have an item, if it was fully filtered away previously: request to reselect it
             if self.selection.item.is_none() {
-                self.events.push(Event::RequestSelection(s, d));
+                self.events.push(Event::RequestSelection(s, d, g));
             }
             return;
         }
         // RequestRecommendedSelection(beatmaps)
-        if let Some(&(s, d)) = beatmaps.first() {
-            self.events.push(Event::RequestSelection(s, d));
+        if let Some(&(s, d, g)) = beatmaps.first() {
+            self.events.push(Event::RequestSelection(s, d, g));
         }
     }
 
     // ------------------------------------------------------------------ selection
 
+    /// The item of a model (`grouping.ItemMap`), `None` when it has none (the beatmaps of a set that is not expanded are not made).
     pub fn item_of(&self, m: Model) -> Option<usize> {
-        let i = match m {
-            Model::Set(s) => *self.set_item.get(s as usize)?,
-            Model::Beatmap(s, d) => *self.flat_item.get(*self.flat_base.get(s as usize)? as usize + d as usize)?,
-        };
-        if i == NONE {
-            return None;
-        }
-        // a set model only has an item when sets are grouped together
-        let it = &self.items[i as usize];
-        if it.model == m { Some(i as usize) } else { None }
+        self.items.iter().position(|i| i.model == m)
     }
 
     /// `CurrentSelection` as a beatmap (`CurrentGroupedBeatmap`)
     pub fn current_beatmap(&self) -> Option<(u32, u16)> {
         match self.selection.model {
-            Some(Model::Beatmap(s, d)) => Some((s, d)),
+            Some(Model::Beatmap(s, d, _)) => Some((s, d)),
+            _ => None,
+        }
+    }
+
+    /// The group of `CurrentGroupedBeatmap`
+    pub fn current_group(&self) -> Option<u32> {
+        match self.selection.model {
+            Some(Model::Beatmap(_, _, g)) => Some(g),
             _ => None,
         }
     }
@@ -607,10 +808,18 @@ impl Carousel {
         self.keyboard.item
     }
 
-    /// `CurrentGroupedBeatmap = value` / `CurrentBeatmap = value`
+    /// `CurrentBeatmap = value`: the carousel finds the group of the beatmap (the first one it is in).
     pub fn set_current_beatmap(&mut self, value: Option<(u32, u16)>) {
-        let m = value.map(|(s, d)| Model::Beatmap(s, d));
-        self.set_current_selection(m);
+        let Some((s, d)) = value else {
+            self.set_current_selection(None);
+            return;
+        };
+        if self.current_beatmap() == Some((s, d)) {
+            return;
+        }
+        // it is not universally guaranteed that the carousel items are made at this time: default to a null group
+        let key = self.first_instance(s, d).unwrap_or(NO_GROUP);
+        self.set_current_selection(Some(Model::Beatmap(s, d, key)));
     }
 
     /// lazer: Carousel.CurrentSelection set
@@ -631,73 +840,31 @@ impl Carousel {
     /// lazer: BeatmapCarousel.HandleItemSelected
     fn handle_item_selected(&mut self, model: Option<Model>) {
         match model {
-            Some(Model::Set(_)) => panic!("Groups should never become selected"),
-            Some(Model::Beatmap(s, _)) => {
-                // setExpandedGroup(group) with no groups: nothing to do
-                self.set_expanded_set(s);
+            Some(Model::Set(..)) | Some(Model::Group(_)) => panic!("Groups should never become selected"),
+            Some(Model::Beatmap(s, _, g)) => {
+                self.set_expanded_group((g != NO_GROUP).then_some(g));
+                self.set_expanded_set(s, g);
             }
             None => {}
         }
     }
 
-    /// lazer: BeatmapCarousel.setExpandedSet
-    fn set_expanded_set(&mut self, set: u32) {
-        let last = self.expanded_set;
-        self.expanded_set = Some(set);
-        if !self.together {
-            return;
-        }
-        if let Some(l) = last {
-            self.set_expansion_of_set_items(l, false);
-        }
-        self.set_expansion_of_set_items(set, true);
-    }
-
-    /// lazer: BeatmapCarousel.setExpansionStateOfSetItems (no groups: `canMakeVisible` is true). The set's beatmap items are made visible
-    /// by adding them after the set item, and hidden by removing them.
-    fn set_expansion_of_set_items(&mut self, set: u32, expanded: bool) {
-        let Some(first) = self.set_item.get(set as usize).copied().filter(|&i| i != NONE) else { return };
-        let first = first as usize;
-        let have = self.items.get(first + 1).is_some_and(|i| matches!(i.model, Model::Beatmap(s, _) if s == set));
-        self.items[first].expanded = expanded;
-        if expanded == have {
-            return;
-        }
-        if expanded {
-            let beatmaps: Vec<u16> = self.matched_diffs(set).collect();
-            let rows = beatmaps.iter().map(|&d| Item {
-                model: Model::Beatmap(set, d),
-                y: 0.0,
-                height: BEATMAP_HEIGHT,
-                depth_layer: 0,
-                visible: true,
-                expanded: false,
-                lenience_above: 0.0,
-                lenience_below: 0.0,
-            });
-            self.items.splice(first + 1..first + 1, rows);
-            let base = self.flat_base[set as usize] as usize;
-            for (k, d) in beatmaps.iter().enumerate() {
-                self.flat_item[base + *d as usize] = (first + 1 + k) as u32;
-            }
-            self.reindex_sets_from(first + 1 + beatmaps.len());
-        } else {
-            let mut end = first + 1;
-            while end < self.items.len() && matches!(self.items[end].model, Model::Beatmap(s, _) if s == set) {
-                let Model::Beatmap(_, d) = self.items[end].model else { unreachable!() };
-                self.flat_item[self.flat_base[set as usize] as usize + d as usize] = NONE;
-                end += 1;
-            }
-            self.items.drain(first + 1..end);
-            self.reindex_sets_from(first + 1);
+    /// lazer: BeatmapCarousel.setExpandedGroup
+    fn set_expanded_group(&mut self, group: Option<u32>) {
+        if self.expanded_group != group {
+            self.expanded_group = group;
+            self.rebuild_items();
+            self.selection_valid = false;
         }
     }
 
-    /// After items were added or removed before `from`, the set items from there on moved.
-    fn reindex_sets_from(&mut self, from: usize) {
-        for i in from..self.items.len() {
-            if let Model::Set(s) = self.items[i].model {
-                self.set_item[s as usize] = i as u32;
+    /// lazer: BeatmapCarousel.setExpandedSet. It is stored even when the sets are not grouped together.
+    fn set_expanded_set(&mut self, set: u32, group: u32) {
+        if self.expanded_set != Some((set, group)) {
+            self.expanded_set = Some((set, group));
+            if self.together {
+                self.rebuild_items();
+                self.selection_valid = false;
             }
         }
     }
@@ -720,34 +887,57 @@ impl Carousel {
     /// lazer: BeatmapCarousel.HandleItemActivated
     fn handle_item_activated(&mut self, model: Model) {
         match model {
-            Model::Set(s) => self.select_recommended_difficulty_for_set(s),
-            Model::Beatmap(s, d) => {
+            Model::Group(g) => {
+                // Special case: collapsing an open group.
+                if self.expanded_group == Some(g) {
+                    self.set_expanded_group(None);
+                } else {
+                    self.set_expanded_group(Some(g));
+                    // If the active selection is within this group, it should get keyboard focus immediately.
+                    if let Some(sel @ Model::Beatmap(s, d, _)) = self.selection.model
+                        && self.item_of(sel).is_some()
+                    {
+                        let Model::Beatmap(_, _, sg) = sel else { unreachable!() };
+                        self.events.push(Event::RequestSelection(s, d, sg));
+                    }
+                }
+            }
+            Model::Set(s, g) => self.select_recommended_difficulty_for_set(s, g),
+            Model::Beatmap(s, d, g) => {
                 if self.selection.model == Some(model) {
                     self.events.push(Event::RequestPresent(s, d));
                 } else {
-                    self.events.push(Event::RequestSelection(s, d));
+                    self.events.push(Event::RequestSelection(s, d, g));
                 }
             }
         }
         // playActivationSound: `audioFeedbackLastPlaybackTime` is never written (the switch returns first), so it always plays
         self.events.push(Event::Sound(match model {
-            Model::Set(_) => Sound::ChangeSet,
+            Model::Group(_) => Sound::ToggleGroup,
+            Model::Set(..) => Sound::ChangeSet,
             Model::Beatmap(..) => Sound::ChangeDifficulty,
         }));
     }
 
-    fn select_recommended_difficulty_for_set(&mut self, set: u32) {
+    fn select_recommended_difficulty_for_set(&mut self, set: u32, group: u32) {
         // shortcut: the first matching difficulty stands for lazer's recommended difficulty
-        let first = self.matched_diffs(set).next();
+        let first = self.matched_diffs(set, group).next();
         if let Some(d) = first {
-            self.events.push(Event::RequestSelection(set, d));
+            self.events.push(Event::RequestSelection(set, d, group));
         }
     }
 
+    /// `CheckValidForGroupSelection`
+    fn check_valid_for_group_selection(&self, it: &Item) -> bool {
+        matches!(it.model, Model::Group(_))
+    }
+
+    /// `CheckValidForSetSelection`
     fn check_valid_for_set_selection(&self, it: &Item) -> bool {
         match it.model {
-            Model::Set(_) => true,
+            Model::Set(..) => true,
             Model::Beatmap(..) => !self.together,
+            Model::Group(_) => false,
         }
     }
 
@@ -762,7 +952,7 @@ impl Carousel {
         }
     }
 
-    /// The key handling of `Carousel.OnPressed` / `OnKeyDown` and the scroll container (the traversal itself is "scheduled", so it runs
+    /// The key handling of `Carousel.OnPressed` / `OnKeyDown` and the scroll container's keys (the traversal itself is "scheduled", so it runs
     /// here when the action arrives; callers that batch inputs per frame call this once per action).
     pub fn on_action(&mut self, action: Action) -> bool {
         match action {
@@ -783,6 +973,18 @@ impl Carousel {
                 self.traverse(Traversal::Set, 1);
                 true
             }
+            Action::ExpandPreviousGroup => {
+                self.traverse(Traversal::Group, -1);
+                true
+            }
+            Action::ExpandNextGroup => {
+                self.traverse(Traversal::Group, 1);
+                true
+            }
+            Action::ToggleCurrentGroup => {
+                self.toggle_current_group();
+                true
+            }
             Action::PageUp => {
                 self.traverse(Traversal::Page, -1);
                 true
@@ -799,8 +1001,30 @@ impl Carousel {
                 self.traverse(Traversal::Edge, 1);
                 true
             }
-            // `CheckValidForGroupSelection` is false without groups, and `ToggleCurrentGroup` finds no group header
-            Action::ExpandPreviousGroup | Action::ExpandNextGroup | Action::ToggleCurrentGroup => true,
+        }
+    }
+
+    /// lazer: Carousel.OnPressed `GlobalAction.ToggleCurrentGroup`
+    fn toggle_current_group(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        if !self.selection_valid {
+            self.refresh_after_selection();
+            self.selection_valid = true;
+        }
+        let Some(k) = self.keyboard.item else { return };
+        if self.check_valid_for_group_selection(&self.items[k]) {
+            // If keyboard selection is a group, toggle group and then change keyboard selection to actual selection.
+            self.activate(k);
+        } else {
+            // If current keyboard selection is not a group, toggle the closest group and move keyboard selection to that group.
+            for i in (0..=k).rev() {
+                if self.check_valid_for_group_selection(&self.items[i]) {
+                    self.activate(i);
+                    return;
+                }
+            }
         }
     }
 
@@ -821,6 +1045,7 @@ impl Carousel {
         match t {
             Traversal::Keyboard => self.traverse_keyboard_selection(direction),
             Traversal::Set => self.traverse_set_selection(direction),
+            Traversal::Group => self.traverse_selection(direction, |c, it| c.check_valid_for_group_selection(it)),
             Traversal::Page => self.traverse_keyboard_page(direction),
             Traversal::Edge => self.traverse_keyboard_edge(direction),
         }
@@ -916,6 +1141,11 @@ impl Carousel {
             self.activate(k);
             return;
         }
+        self.traverse_selection(direction, |c, it| c.check_valid_for_set_selection(it));
+    }
+
+    /// lazer: Carousel.traverseSelection
+    fn traverse_selection(&mut self, direction: i32, predicate: impl Fn(&Carousel, &Item) -> bool) {
         let n = self.items.len();
         if n == 0 {
             return;
@@ -929,9 +1159,9 @@ impl Carousel {
             Some(k) => {
                 original = k;
                 new = k;
-                // going backwards from a non-set, return to the set header it belongs to
+                // going backwards from a non-match, return to the header it belongs to
                 if direction < 0 {
-                    while new > 0 && !self.check_valid_for_set_selection(&self.items[new]) {
+                    while new > 0 && !predicate(self, &self.items[new]) {
                         new -= 1;
                     }
                 }
@@ -943,7 +1173,7 @@ impl Carousel {
                 break;
             }
             let it = &self.items[new];
-            if !it.expanded && self.check_valid_for_set_selection(it) {
+            if !it.expanded && predicate(self, it) {
                 self.activate(new);
                 return;
             }
@@ -955,11 +1185,15 @@ impl Carousel {
     /// lazer: BeatmapCarousel.GetSpacingBetweenPanels
     fn spacing_between(&self, top: usize, bottom: usize) -> f32 {
         let (t, b) = (&self.items[top], &self.items[bottom]);
+        // Group panels do not overlap with any other panel but should overlap with themselves.
+        if matches!(t.model, Model::Group(_)) != matches!(b.model, Model::Group(_)) {
+            return SPACING * 2.0;
+        }
         if self.together {
-            if matches!(b.model, Model::Set(_)) && b.expanded {
+            if matches!(b.model, Model::Set(..)) && b.expanded {
                 return SPACING * 2.0;
             }
-            if matches!(t.model, Model::Beatmap(..)) && matches!(b.model, Model::Set(_)) {
+            if matches!(t.model, Model::Beatmap(..)) && matches!(b.model, Model::Set(..)) {
                 return SPACING * 2.0;
             }
             if matches!(t.model, Model::Beatmap(..)) || matches!(b.model, Model::Beatmap(..)) {
@@ -1038,7 +1272,10 @@ impl Carousel {
         if let Some(y) = self.keyboard.y {
             return Some(y);
         }
-        self.expanded_set.and_then(|s| self.item_of(Model::Set(s))).map(|i| self.items[i].y)
+        // attempt a fallback to other possibly expanded panels (set first, then group)
+        let set = self.expanded_set.and_then(|(s, g)| self.item_of(Model::Set(s, g)));
+        let item = set.or_else(|| self.expanded_group.and_then(|g| self.item_of(Model::Group(g))));
+        item.map(|i| self.items[i].y)
     }
 
     // ------------------------------------------------------------------ frame
@@ -1115,16 +1352,37 @@ impl Carousel {
 
     // ------------------------------------------------------------------ random
 
+    /// The range of `entries` random works on: the expanded group when there is one (users expect random to only operate on it), else all.
+    fn random_range(&self) -> impl Iterator<Item = (u32, u16, u32)> + '_ {
+        let only = self.expanded_group.filter(|g| self.passes.iter().any(|p| p.key == *g));
+        self.grouped_beatmaps().filter(move |&(_, _, g)| only.is_none_or(|o| o == g))
+    }
+
+    /// lazer: BeatmapCarousel.playSpinSample: the spin sample pitched by how far the selection travels, then `select-random`.
+    // shortcut: the distance uses the item y before the selection change is applied (lazer reads it after, once the expansion moved the
+    // items), upgrade when a test shows the pitch differs audibly.
+    fn play_spin(&mut self, from: Option<f64>, to: Model) {
+        let distance = match (from, self.item_of(to)) {
+            (Some(a), Some(i)) => ((a - self.items[i].y).abs() / f64::from(SET_HEIGHT)).ceil(),
+            _ => 0.0,
+        };
+        self.events.push(Event::Sound(Sound::RandomSpin(1.0 + (distance / 200.0).clamp(0.0, 1.0))));
+        self.events.push(Event::Sound(Sound::RandomSelect));
+    }
+
+    fn selection_y(&self) -> Option<f64> {
+        self.selection.model.and_then(|m| self.item_of(m)).map(|i| self.items[i].y)
+    }
+
     /// lazer: BeatmapCarousel.NextRandom (RandomSelectAlgorithm.RandomPermutation, the default)
     pub fn next_random(&mut self) -> bool {
-        if self.items.is_empty() {
+        if self.entries.is_empty() {
             return false;
         }
-        let selection_before = self.selection.item;
-        let before = self.current_beatmap();
-        if let Some(b) = before {
-            self.history.push(b);
-            self.visited.insert(b);
+        let before = self.selection.model.and_then(|m| if let Model::Beatmap(s, d, g) = m { Some((s, d, g)) } else { None });
+        if let Some((s, d, g)) = before {
+            self.history.push((s, d, g));
+            self.visited.insert((s, d));
         }
         let success = if self.together { self.next_random_set() } else { self.next_random_beatmap() };
         if !success {
@@ -1133,69 +1391,82 @@ impl Carousel {
             }
             return false;
         }
-        let _ = selection_before;
         true
     }
 
     fn next_random_beatmap(&mut self) -> bool {
-        let visible: Vec<(u32, u16)> = self.items.iter().filter_map(|i| if let Model::Beatmap(s, d) = i.model { Some((s, d)) } else { None }).collect();
-        let mut not_visited: Vec<(u32, u16)> = visible.iter().copied().filter(|b| !self.visited.contains(b)).collect();
+        let visible: Vec<(u32, u16, u32)> = self.random_range().collect();
+        let mut not_visited: Vec<(u32, u16, u32)> = visible.iter().copied().filter(|b| !self.visited.contains(&(b.0, b.1))).collect();
         if not_visited.is_empty() {
             for b in &visible {
-                self.visited.remove(b);
+                self.visited.remove(&(b.0, b.1));
             }
             not_visited = visible.clone();
-            if let Some(cur) = self.current_beatmap() {
-                not_visited.retain(|b| *b != cur);
+            if let Some(Model::Beatmap(s, d, g)) = self.selection.model {
+                not_visited.retain(|b| *b != (s, d, g));
             }
         }
         if not_visited.is_empty() {
             return false;
         }
         let pick = not_visited[self.rng.next(not_visited.len())];
-        self.events.push(Event::RequestSelection(pick.0, pick.1));
+        let from = self.selection_y();
+        self.play_spin(from, Model::Set(pick.0, pick.2));
+        self.events.push(Event::RequestSelection(pick.0, pick.1, pick.2));
         true
     }
 
     fn next_random_set(&mut self) -> bool {
-        let sets: Vec<u32> = self.items.iter().filter_map(|i| if let Model::Set(s) = i.model { Some(s) } else { None }).collect();
+        let mut sets: Vec<(u32, u32)> = Vec::new();
+        for (s, _, g) in self.random_range() {
+            if sets.last() != Some(&(s, g)) {
+                sets.push((s, g));
+            }
+        }
         let visited_sets: std::collections::HashSet<u32> = self.visited.iter().map(|b| b.0).collect();
-        let mut not_visited: Vec<u32> = sets.iter().copied().filter(|s| !visited_sets.contains(s)).collect();
+        let mut not_visited: Vec<(u32, u32)> = sets.iter().copied().filter(|(s, _)| !visited_sets.contains(s)).collect();
         if not_visited.is_empty() {
-            let all: std::collections::HashSet<u32> = sets.iter().copied().collect();
+            let all: std::collections::HashSet<u32> = sets.iter().map(|x| x.0).collect();
             self.visited.retain(|b| !all.contains(&b.0));
             not_visited = sets.clone();
             if let Some((cs, _)) = self.current_beatmap() {
-                not_visited.retain(|s| *s != cs);
+                not_visited.retain(|(s, _)| *s != cs);
             }
         }
         if not_visited.is_empty() {
             return false;
         }
-        let pick = not_visited[self.rng.next(not_visited.len())];
-        self.select_recommended_difficulty_for_set(pick);
+        let (s, g) = not_visited[self.rng.next(not_visited.len())];
+        let from = self.selection_y();
+        self.play_spin(from, Model::Set(s, g));
+        self.select_recommended_difficulty_for_set(s, g);
         true
     }
 
     /// lazer: BeatmapCarousel.PreviousRandom
     pub fn previous_random(&mut self) -> bool {
-        if self.items.is_empty() {
+        if self.entries.is_empty() {
             return false;
         }
-        if let Some(prev) = self.history.pop() {
-            let Some(_item) = self.item_of(Model::Beatmap(prev.0, prev.1)) else { return false };
+        if let Some((s, d, g)) = self.history.pop() {
+            // going back may be in another grouping mode: the beatmap first, the same group when it still has it
+            let key = if self.contains_beatmap(s, d, g) { Some(g) } else { self.first_instance(s, d) };
+            let Some(key) = key else { return false };
             if let Some(cur) = self.current_beatmap() {
                 self.visited.remove(&cur);
             }
-            self.events.push(Event::RequestSelection(prev.0, prev.1));
+            // PreviousRandom reads the distance immediately; with no current item it is 0
+            let from = self.selection_y();
+            self.play_spin(from, Model::Set(s, key));
+            self.events.push(Event::RequestSelection(s, d, key));
             return true;
         }
         false
     }
 
     /// The `RequestSelection` of the screen: `carousel.CurrentGroupedBeatmap = groupedBeatmap`.
-    pub fn apply_request_selection(&mut self, set: u32, diff: u16) {
-        self.set_current_beatmap(Some((set, diff)));
+    pub fn apply_request_selection(&mut self, set: u32, diff: u16, group: u32) {
+        self.set_current_selection(Some(Model::Beatmap(set, diff, group)));
     }
 
     /// Drains the events the carousel raised since the last call.

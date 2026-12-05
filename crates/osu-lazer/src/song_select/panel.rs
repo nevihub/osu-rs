@@ -95,6 +95,7 @@ pub enum PanelKind {
     Set,
     Beatmap,
     Standalone,
+    Group,
 }
 
 /// The nodes and state of a `Panel`.

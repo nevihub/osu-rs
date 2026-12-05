@@ -47,6 +47,8 @@ pub struct SongSelectScreen {
     pub details: DetailsArea,
     pub placeholder: NoResultsPlaceholder,
     main_grid: NodeId,
+    /// the `widescreenBonusWidth` the grid's columns were last set for
+    grid_bonus: Option<f32>,
     wedges_container: NodeId,
     details_wrapper: NodeId,
     title_wrapper: NodeId,
@@ -250,6 +252,7 @@ impl SongSelectScreen {
             details,
             placeholder,
             main_grid: grid,
+            grid_bonus: None,
             wedges_container: wedges,
             details_wrapper,
             title_wrapper,
@@ -320,12 +323,11 @@ impl SongSelectScreen {
     }
 
     /// The filter control's criteria go to the carousel.
-    // shortcut: group headers are not ported (`Carousel::filter` stops with `todo!` on a group mode), so the group dropdown is shown but
-    // the list stays ungrouped; upgrade with `PanelGroup` and `BeatmapCarouselFilterGrouping`.
-    fn apply_criteria(&mut self, _tree: &mut Tree) {
-        let mut criteria = self.filter.create_criteria();
-        criteria.group = super::criteria::GroupMode::None;
+    fn apply_criteria(&mut self, tree: &mut Tree) {
+        let criteria = self.filter.create_criteria();
         self.model.filter(criteria);
+        // HandleFilterCompleted: the set panels on show update which of their difficulties match
+        self.view.refresh_visible(tree, &self.model);
     }
 
     /// The library was reopened (the stable scan found sets): the carousel takes the new sets, keeping the search and the sort.
@@ -405,8 +407,8 @@ impl SongSelectScreen {
         // the carousel's events
         for e in self.model.take_events() {
             match e {
-                super::carousel::Event::RequestSelection(s, d) => {
-                    self.model.apply_request_selection(s, d);
+                super::carousel::Event::RequestSelection(s, d, g) => {
+                    self.model.apply_request_selection(s, d, g);
                     self.queued = Some((s, d));
                     self.queued_elapsed = 0.0;
                 }
@@ -469,15 +471,19 @@ impl SongSelectScreen {
         // widescreenBonusWidth = Math.Max(0, DrawWidth / DrawHeight - 2f); DrawWidth/DrawHeight of the screen
         let ds = tree.draw_size(self.root);
         let widescreen_bonus = (ds.x / ds.y - 2.0).max(0.0);
-        tree.set_grid_dimensions(
-            self.main_grid,
-            &[],
-            &[
-                Dimension::new(GridSizeMode::Relative, 0.5, 0.0, 700.0 + widescreen_bonus * 100.0),
-                Dimension::DISTRIBUTED,
-                Dimension::new(GridSizeMode::Relative, 0.5, 500.0, 700.0 + widescreen_bonus * 300.0),
-            ],
-        );
+        // the dimensions only change with the screen's shape: setting them every frame would allocate
+        if self.grid_bonus != Some(widescreen_bonus) {
+            self.grid_bonus = Some(widescreen_bonus);
+            tree.set_grid_dimensions(
+                self.main_grid,
+                &[],
+                &[
+                    Dimension::new(GridSizeMode::Relative, 0.5, 0.0, 700.0 + widescreen_bonus * 100.0),
+                    Dimension::DISTRIBUTED,
+                    Dimension::new(GridSizeMode::Relative, 0.5, 500.0, 700.0 + widescreen_bonus * 300.0),
+                ],
+            );
+        }
         for &w in &self.wrappers {
             update_shear_aligning(tree, w);
         }

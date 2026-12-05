@@ -25,6 +25,8 @@ const SCORES_SCROLL_TOP_PADDING: f32 = 5.0;
 const SCORES_SCROLL_LEFT_PADDING: f32 = 80.0;
 /// lazer: BeatmapLeaderboardScore.HEIGHT
 const LEADERBOARD_SCORE_HEIGHT: f32 = 50.0;
+/// lazer: BeatmapLeaderboardWedge.SPACING_BETWEEN_SCORES
+const SPACING_BETWEEN_SCORES: f32 = 4.0;
 /// lazer: BeatmapDetailsArea.load `header_height`
 const HEADER_HEIGHT: f32 = 35.0;
 
@@ -36,6 +38,27 @@ pub struct DetailsArea {
     ranking_tab: NodeId,
     ranking_text: NodeId,
     dropdowns: Vec<Dropdown>,
+    /// the `scores` flow of `BeatmapLeaderboardWedge` (rows go under it) and the "No records yet!" container
+    scores: NodeId,
+    placeholder: NodeId,
+    rows: Vec<NodeId>,
+    provider: super::theme::OverlayColourProvider,
+}
+
+/// One saved play as the leaderboard lists it (the fields of `ScoreInfo` the panel shows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaderboardScore {
+    /// `X`, `XH`, `S`, `SH`, `A`, `B`, `C`, `D` or `F`
+    pub rank: String,
+    pub name: String,
+    pub score: u64,
+    pub combo: u32,
+    /// 0..1
+    pub accuracy: f64,
+    /// mod codes without spaces
+    pub mods: String,
+    /// ms since 1970 (UTC)
+    pub date_ms: i64,
 }
 
 impl DetailsArea {
@@ -57,15 +80,31 @@ impl DetailsArea {
         tree.set_shear(content, v2(-SHEAR.x, 0.0));
         tree.set_padding(content, MarginPadding { top: HEADER_HEIGHT, ..MarginPadding::default() });
         rel(tree, content, Axes::BOTH);
-        build_leaderboard_wedge(tree, content, env);
+        let (scores, placeholder) = build_leaderboard_wedge(tree, content, env);
 
-        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns }
+        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns, scores, placeholder, rows: Vec::new(), provider: env.provider }
+    }
+
+    /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
+    /// placeholder shows only when there are none.
+    // shortcut: no avatar, flag, mod icons, score sort, personal best bar, row fade-in or context menu; the row is laid out for the
+    // Standardised score display (170 wide right content). Upgrade with the user's avatar (offline guest) and ModIcon.
+    pub fn set_scores(&mut self, tree: &mut Tree, scores: &[LeaderboardScore]) {
+        for r in self.rows.drain(..) {
+            tree.remove(r);
+        }
+        tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
+        for (i, sc) in scores.iter().enumerate() {
+            let row = build_score_row(tree, self.scores, &self.provider, i + 1, sc);
+            tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
+            self.rows.push(row);
+        }
     }
 
     /// lazer: ShearAligningWrapper.Update of both wrappers and WedgeSelector.updateDisplay (the strip under the selected tab).
     pub fn update(&mut self, tree: &mut Tree) {
-        for w in self.wrappers.clone() {
-            super::screen::update_shear_aligning(tree, w);
+        for i in 0..self.wrappers.len() {
+            super::screen::update_shear_aligning(tree, self.wrappers[i]);
         }
         for dd in &self.dropdowns {
             dd.update(tree);
@@ -160,7 +199,7 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: 
 }
 
 /// lazer: BeatmapLeaderboardWedge.load with no scores: the empty scroll, the hidden personal best, the "No records yet!" placeholder and the hidden loading layer.
-fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) {
+fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId) {
     let p = env.provider;
     let wedge = named(tree, parent, "BeatmapLeaderboardWedge");
     rel(tree, wedge, Axes::BOTH);
@@ -228,6 +267,7 @@ fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) {
     tree.set_alpha(loading, 0.0);
 
     let _ = context_menu(tree, ctx, env, true);
+    (scores, ph_container)
 }
 
 /// lazer: MessagePlaceholder (a `Placeholder`: an `OsuTextFlowContainer`) with its exclamation icon and the message.
@@ -248,4 +288,157 @@ fn message_placeholder(tree: &mut Tree, parent: NodeId, message: &str) -> TextFl
     }
     osu_text_flow_add_text(tree, flow, message, &f, None);
     flow
+}
+
+/// `yyyy-MM-dd` of ms since 1970 (UTC).
+// shortcut: lazer's DateLabel shows the humanised age ("3 days ago") with the full date as its tooltip; the date is shown instead.
+fn date_text(ms: i64) -> String {
+    let z = ms.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `OsuSpriteText` helper: anchor and origin together.
+fn placed(tree: &mut Tree, t: NodeId, a: Anchor) {
+    tree.set_anchor(t, a);
+    tree.set_origin(t, a);
+}
+
+/// lazer: BeatmapLeaderboardScore.load (sheared, Standardised score display).
+fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore) -> NodeId {
+    use super::grouping::ScoreRank;
+    use super::panel_group::{rank_colour, rank_letter_colour};
+    use super::ui::{fill_box, gradient_h};
+    use crate::colour::darken;
+    const CORNER: f32 = 10.0;
+    const GRADE_WIDTH: f32 = 35.0;
+    const RIGHT_WIDTH: f32 = 170.0;
+    const RANK_LABEL_WIDTH: f32 = 40.0;
+    let rank = ScoreRank::from_code(&sc.rank).unwrap_or(ScoreRank::D);
+    let rc = rank_colour(rank);
+    let bg = p.background3();
+    let clear = Color4::new(bg.r, bg.g, bg.b, 0.0);
+
+    let row = named(tree, parent, "BeatmapLeaderboardScore");
+    rel(tree, row, Axes::X);
+    tree.set_height(row, LEADERBOARD_SCORE_HEIGHT);
+    tree.set_shear(row, SHEAR);
+    let unshear = v2(-SHEAR.x, 0.0);
+
+    let body = tree.add(row, Kind::Container);
+    rel(tree, body, Axes::BOTH);
+    tree.set_masking(body, true);
+    tree.set_corner_radius(body, CORNER);
+    let back = fill_box(tree, body);
+    tree.set_alpha(back, 0.4);
+    tree.set_colour(back, col(bg));
+
+    // rankLabelStandalone: "#1"
+    let label = tree.add(body, Kind::Container);
+    tree.set_width(label, RANK_LABEL_WIDTH);
+    tree.set_relative_size_axes(label, Axes::Y);
+    tree.set_height(label, 1.0);
+    let num = crate::hud::util::osu_text(tree, label, &format!("#{rank_number}"), font(Typeface::Torus, 14.0, FontWeight::Bold));
+    tree.set_shear(num, unshear);
+    centre(tree, num);
+    tree.set_colour(num, col(p.content2()));
+
+    // centre content, left of the right content
+    let centre_c = tree.add(body, Kind::Container);
+    rel(tree, centre_c, Axes::BOTH);
+    tree.set_padding(centre_c, MarginPadding { left: RANK_LABEL_WIDTH - CORNER, right: RIGHT_WIDTH - CORNER, ..MarginPadding::default() });
+    let inner = tree.add(centre_c, Kind::Container);
+    rel(tree, inner, Axes::BOTH);
+    tree.set_masking(inner, true);
+    tree.set_corner_radius(inner, CORNER);
+    let fore = fill_box(tree, inner);
+    tree.set_alpha(fore, 0.4);
+    tree.set_colour(fore, col(p.background5()));
+    // the cover's gradient (no cover picture offline)
+    let cover = fill_box(tree, inner);
+    tree.set_colour(cover, gradient_h(Color4::new(1.0, 1.0, 1.0, 0.1), Color4::new(0.133, 0.165, 0.153, 1.0)));
+
+    let info = tree.add(inner, Kind::Container);
+    tree.set_anchor(info, Anchor::CENTRE_LEFT);
+    tree.set_origin(info, Anchor::CENTRE_LEFT);
+    tree.set_shear(info, unshear);
+    tree.set_auto_size_axes(info, Axes::BOTH);
+    tree.set_padding(info, MarginPadding { left: CORNER + 20.0, ..MarginPadding::default() });
+    let date = crate::hud::util::osu_text(tree, info, &date_text(sc.date_ms), font(Typeface::Torus, 12.0, FontWeight::Regular));
+    tree.set_colour(date, col(p.content2()));
+    let name = crate::hud::util::osu_text(tree, info, &sc.name, font(Typeface::Torus, 20.0, FontWeight::SemiBold));
+    tree.set_y(name, 14.0);
+
+    // statistics: combo and accuracy
+    let stats = tree.add(inner, Kind::Container);
+    tree.set_anchor(stats, Anchor::CENTRE_RIGHT);
+    tree.set_origin(stats, Anchor::CENTRE_RIGHT);
+    tree.set_shear(stats, unshear);
+    tree.set_auto_size_axes(stats, Axes::BOTH);
+    tree.set_padding(stats, MarginPadding { right: 10.0, ..MarginPadding::default() });
+    for (i, (title, value, w)) in [("COMBO", format!("{}x", sc.combo), 60.0f32), ("ACCURACY", format!("{:.2}%", sc.accuracy * 100.0), 70.0)].into_iter().enumerate() {
+        let c = tree.add(stats, Kind::Container);
+        tree.set_size(c, v2(w, 34.0));
+        tree.set_x(c, if i == 0 { 0.0 } else { 80.0 });
+        let t = crate::hud::util::osu_text(tree, c, title, font(Typeface::Torus, 12.0, FontWeight::SemiBold));
+        tree.set_colour(t, col(p.content2()));
+        let v = crate::hud::util::osu_text(tree, c, &value, font(Typeface::Torus, 16.0, FontWeight::Regular));
+        tree.set_y(v, 14.0);
+    }
+
+    // rightContent: rank gradient, grade strip, score, mods
+    let right = tree.add(body, Kind::Container);
+    placed(tree, right, Anchor::TOP_RIGHT);
+    tree.set_relative_size_axes(right, Axes::Y);
+    tree.set_height(right, 1.0);
+    tree.set_width(right, RIGHT_WIDTH);
+    let g = tree.add(right, Kind::Container);
+    rel(tree, g, Axes::BOTH);
+    tree.set_padding(g, MarginPadding { right: GRADE_WIDTH, ..MarginPadding::default() });
+    let gb = fill_box(tree, g);
+    tree.set_colour(gb, gradient_h(clear, rc));
+    let strip = tree.add(right, Kind::Container);
+    placed(tree, strip, Anchor::TOP_RIGHT);
+    tree.set_relative_size_axes(strip, Axes::Y);
+    tree.set_height(strip, 1.0);
+    tree.set_width(strip, GRADE_WIDTH);
+    let sb = fill_box(tree, strip);
+    tree.set_colour(sb, col(rc));
+    let letter = crate::hud::util::osu_text(tree, strip, rank.letter(), font(Typeface::Torus, 14.0, FontWeight::Bold));
+    tree.set_shear(letter, unshear);
+    centre(tree, letter);
+    tree.set_colour(letter, rank_letter_colour(rank));
+    // totalScoreBackground
+    let tsb = tree.add(right, Kind::Container);
+    rel(tree, tsb, Axes::BOTH);
+    tree.set_padding(tsb, MarginPadding { right: GRADE_WIDTH, ..MarginPadding::default() });
+    let tmask = tree.add(tsb, Kind::Container);
+    rel(tree, tmask, Axes::BOTH);
+    tree.set_masking(tmask, true);
+    tree.set_corner_radius(tmask, CORNER);
+    let t1 = fill_box(tree, tmask);
+    tree.set_colour(t1, gradient_h(clear, bg));
+    let t2 = fill_box(tree, tmask);
+    tree.set_colour(t2, gradient_h(clear, Color4::new(rc.r, rc.g, rc.b, 0.5)));
+    let _ = darken;
+    let texts = tree.add(tmask, Kind::Container);
+    placed(tree, texts, Anchor::CENTRE_RIGHT);
+    tree.set_shear(texts, unshear);
+    tree.set_auto_size_axes(texts, Axes::BOTH);
+    tree.set_padding(texts, MarginPadding { left: CORNER, right: CORNER, ..MarginPadding::default() });
+    let score = crate::hud::util::osu_text(tree, texts, &super::panel_group::group_digits(sc.score), font(Typeface::Torus, 22.0, FontWeight::Light));
+    placed(tree, score, Anchor::TOP_RIGHT);
+    if !sc.mods.is_empty() {
+        let m = crate::hud::util::osu_text(tree, texts, &sc.mods, font(Typeface::Torus, 12.0, FontWeight::SemiBold));
+        placed(tree, m, Anchor::TOP_RIGHT);
+        tree.set_y(m, 26.0);
+    }
+    row
 }

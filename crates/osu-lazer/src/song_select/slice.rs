@@ -160,6 +160,18 @@ impl SongSelectSlice {
     }
 
     /// One frame of the stepped clock at `t`.
+    /// One frame of what the app runs for the carousel at time `t`: the layout, the view's panels, the circulars, the screen's logic and
+    /// the tree's transforms (without the script, the trace and the loading pass `step` adds for the oracle's checks, and without drawing).
+    pub fn step_app(&mut self, t: f64, dt: f64) {
+        self.time = t;
+        self.tree.set_clock_time(ClockId(0), t);
+        self.screen.update_layout(&mut self.tree);
+        self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, t);
+        self.circulars.update(&mut self.tree);
+        let _ = self.screen.update(&mut self.tree, dt, false);
+        self.tree.update();
+    }
+
     pub fn step(&mut self, t: f64) {
         self.time = t;
         let dt = self.last_time.map(|l| t - l).unwrap_or(0.0);
@@ -215,6 +227,7 @@ impl SongSelectSlice {
                     super::carousel::Sound::ChangeSet => ("SongSelect/select-expand", 1.0),
                     super::carousel::Sound::ToggleGroup => ("SongSelect/select-group", 1.0),
                     super::carousel::Sound::RandomSpin(f) => ("SongSelect/random-spin", *f),
+                    super::carousel::Sound::RandomSelect => ("SongSelect/select-random", 1.0),
                 };
                 entries.push(json!({ "t": sound_t, "kind": "sample", "name": name, "store": "resources", "volume": 1, "balance": 0, "frequency": num(frequency), "looping": false, "global_volume": 1 }));
             }
