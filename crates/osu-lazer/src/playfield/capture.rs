@@ -199,7 +199,7 @@ impl Capture {
         tree.set_fonts(fonts());
         let tree_root = tree.root();
         tree.set_size(tree_root, v2(width as f32, height as f32));
-        let playfield = Playfield::new(&mut tree, tree_root, ClockId(0), &playable.objects, skin, pf_assets);
+        let playfield = Playfield::new(&mut tree, tree_root, ClockId(0), &playable.objects, skin, pf_assets, 0);
         Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, stale: HashMap::new() }
     }
 

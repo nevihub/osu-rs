@@ -26,6 +26,9 @@ pub type Job = (SliderId, Vec<[f32; 2]>);
 
 /// A set of workers tessellating, and what has come back.
 pub struct Prewarm {
+    /// The ids of the jobs are `osu_lazer::playfield::slider_mesh_id`s: the layout of the window is mixed in when the meshes are added
+    /// (the same way lazer's playfield draws them), so no job needs to know the window.
+    lazer: bool,
     rx: Receiver<Vec<(SliderId, SliderMesh)>>,
     total: usize,
     added: usize,
@@ -49,6 +52,15 @@ pub fn budget_mib(jobs: &[Job]) -> u32 {
 impl Prewarm {
     /// Starts tessellating `jobs` (in time order, so the first sliders of the map come first).
     pub fn start(jobs: Vec<Job>) -> Self {
+        Self::start_with(jobs, false)
+    }
+
+    /// As [`Prewarm::start`] for the sliders of lazer's playfield: `jobs` come from `osu_lazer::playfield::slider_mesh_jobs`.
+    pub fn start_lazer(jobs: Vec<osu_lazer::playfield::MeshJob>) -> Self {
+        Self::start_with(jobs.into_iter().map(|(id, pts)| (SliderId(id), pts)).collect(), true)
+    }
+
+    fn start_with(jobs: Vec<Job>, lazer: bool) -> Self {
         let total = jobs.len();
         let budget_mib = budget_mib(&jobs);
         let gpu_bytes = jobs.iter().fold((0u64, 0u64), |(v, i), (_, p)| {
@@ -83,7 +95,7 @@ impl Prewarm {
                 crate::diag_warn!("slider meshes: cannot start a worker ({e}); its sliders are made when they are first drawn");
             }
         }
-        Prewarm { rx, total, added: 0, budget_mib, budget_set: false, gpu_bytes, started: Instant::now(), add_time: Duration::ZERO, reported: false }
+        Prewarm { lazer, rx, total, added: 0, budget_mib, budget_set: false, gpu_bytes, started: Instant::now(), add_time: Duration::ZERO, reported: false }
     }
 
     /// Adds finished meshes to `r` for at most a couple of milliseconds. Returns true when every mesh is in.
@@ -100,7 +112,12 @@ impl Prewarm {
         loop {
             match self.rx.try_recv() {
                 Ok(batch) => {
-                    self.added += r.add_slider_meshes(batch);
+                    self.added += if self.lazer {
+                        let layout = r.layout();
+                        r.add_slider_meshes(batch.into_iter().map(|(id, m)| (SliderId(osu_lazer::playfield::renderer_mesh_id(id.0, &layout)), m)))
+                    } else {
+                        r.add_slider_meshes(batch)
+                    };
                     if began.elapsed() >= SLICE {
                         break;
                     }

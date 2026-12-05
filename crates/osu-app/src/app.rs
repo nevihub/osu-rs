@@ -98,6 +98,18 @@ enum Screen {
     Results,
 }
 
+/// The slider meshes of a play, tessellated ahead: the ones of lazer's playfield when the play draws it (the same choice as
+/// `attach_lazer_field`), else the legacy painter's. Lazer's sliders are numbered from the map's own id base, so a map built again
+/// (another difficulty) never finds the meshes of the one before under its ids.
+fn start_prewarm(pf: &Playfield, args: &Args) -> crate::prewarm::Prewarm {
+    // the skin is not loaded yet: a file skin makes `choose` false by `builtin_hud`, as the attach has it from `legacy`
+    if crate::lazer_field::choose(crate::settings::presentation(), false, args.skin.as_deref(), pf.map.mods.hidden) {
+        crate::prewarm::Prewarm::start_lazer(osu_lazer::playfield::slider_mesh_jobs(&pf.map.objects, pf.slider_id_base()))
+    } else {
+        crate::prewarm::Prewarm::start(pf.slider_jobs())
+    }
+}
+
 /// The mods the HUD lists: Auto first, then the play's own.
 fn hud_mod_list(auto: bool, mods: &Mods) -> crate::legacy::overlay::ModList {
     let mut list = crate::legacy::overlay::ModList::default();
@@ -489,7 +501,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
             }
         }
     };
-    let prewarm = Some(crate::prewarm::Prewarm::start(pf.slider_jobs()));
+    let prewarm = Some(start_prewarm(&pf, &args));
     println!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("prepare_ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("music_head_ms", music_load_started.elapsed().as_secs_f64() * 1000.0);
@@ -992,7 +1004,7 @@ impl App {
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(t);
         }
-        self.prewarm = Some(crate::prewarm::Prewarm::start(pf.slider_jobs()));
+        self.prewarm = Some(start_prewarm(&pf, &self.args));
         self.pf = pf;
         self.mod_list = hud_mod_list(self.args.auto, &mods);
         self.mods = mods;
@@ -1478,7 +1490,7 @@ impl App {
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, t, window: info.window, cursor, left, right });
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right });
             self.stats.d.field_update.record_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {

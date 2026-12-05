@@ -160,6 +160,11 @@ impl Playfield {
         Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default() }
     }
 
+    /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
+    pub fn slider_id_base(&self) -> u64 {
+        self.slider_id_base
+    }
+
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
     pub fn slider_jobs(&self) -> Vec<crate::prewarm::Job> {
         self.items.iter().enumerate().filter(|(_, it)| !it.points.is_empty()).map(|(i, it)| (SliderId(self.slider_id_base + i as u64), it.points.clone())).collect()

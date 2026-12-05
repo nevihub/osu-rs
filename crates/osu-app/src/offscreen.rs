@@ -167,7 +167,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 judge.frame(f.time, &input);
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, t: f.time, window: [w as f32, h as f32], cursor, left, right });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right });
                 }
             }
             let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
@@ -187,7 +187,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 judge.frame(f.time, &input);
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, t: f.time, window: [w as f32, h as f32], cursor, left, right });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right });
                 }
                 trail.push(f.time, input.cursor);
             });
@@ -236,7 +236,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         if let Some(lf) = lazer_field.as_mut() {
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, t, &input);
-            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, t, window: info.window, cursor, left, right });
+            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t, window: info.window, cursor, left, right });
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());

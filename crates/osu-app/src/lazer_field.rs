@@ -55,6 +55,8 @@ impl Parts {
 /// What a play gives the field for one frame.
 pub struct FieldView<'a> {
     pub objects: &'a [HitObject],
+    /// The first mesh id of the map's slider bodies (`Playfield::slider_id_base` of the play's painter): see `osu_lazer::playfield::slider_mesh_id`.
+    pub mesh_id_base: u64,
     /// Map time (ms): the gameplay clock.
     pub t: f64,
     pub window: [f32; 2],
@@ -230,7 +232,7 @@ impl LazerField {
         let host = container(&mut self.tree, root);
         let skin = ArgonSkin::new(self.approach_circle.clone());
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone() };
-        let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets);
+        let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
         self.builds += 1;
         self.built = Some(Built { host, playfield, epoch, left_out });
     }

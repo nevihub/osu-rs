@@ -91,6 +91,13 @@ pub struct Playfield {
     clock: ClockId,
     objects: Vec<HitObject>,
     slots: Vec<Slot>,
+    /// The indices of the objects not created yet, by the time their drawable is due (`start_time - time_preempt`, then index); the
+    /// first `pending_next` are created. An object that is never due (the host left it out) is last.
+    pending: Vec<usize>,
+    pending_next: usize,
+    /// The indices of the objects with a drawable (created, not gone), ascending: the per-frame loops visit these and not every object
+    /// of a map of thousands.
+    live: Vec<usize>,
     time: f64,
     last_time: f64,
     /// the tracking each slider saw in the pass before (`SliderInputManager` updates after the slider's own `Update`)
@@ -112,16 +119,62 @@ pub struct Playfield {
     /// their update, after the judgement layer's)
     queued: Vec<Judged>,
     cursor: Cursor,
+    /// the renderer's slider mesh ids of this playfield's sliders are `mesh_id_base + index + 1` (see [`slider_mesh_id`])
+    mesh_id_base: u64,
+}
+
+/// The renderer's mesh id (before the window layout is mixed in, see [`renderer_mesh_id`]) of the body of the slider `index`, for a
+/// playfield made with `mesh_id_base`. Ids of different maps (or of a map built again with other difficulty settings) never meet as
+/// long as the bases are `mesh_id_span` apart.
+pub fn slider_mesh_id(mesh_id_base: u64, index: usize) -> u64 {
+    mesh_id_base + index as u64 + 1
+}
+
+/// How many ids a playfield of `objects` objects uses from its base: the next base is at least this far on.
+pub fn mesh_id_span(objects: usize) -> u64 {
+    objects as u64 + 1
+}
+
+/// The id the renderer holds the mesh under for the window `layout`: `osu-ui`'s emit mixes the layout into the id (one mesh per
+/// slider and layout, as the mesh is in window-independent playfield pixels but was made from the node's matrix).
+pub fn renderer_mesh_id(raw: u64, layout: &osu_render::Layout) -> u64 {
+    // must stay equal to `SceneSink::path` in osu-ui's emit (the test `slider_mesh_jobs_are_what_the_first_draw_makes` checks it)
+    raw ^ (u64::from(layout.scale.to_bits()) << 32) ^ u64::from(layout.offset[0].to_bits()) ^ (u64::from(layout.offset[1].to_bits()) << 16)
+}
+
+/// One slider body to tessellate ahead of the play: the renderer's mesh id (before the layout, see [`renderer_mesh_id`]) and the
+/// polyline in playfield pixels, which is what `osu-ui`'s emit hands the renderer at the first draw.
+pub type MeshJob = (u64, Vec<[f32; 2]>);
+
+/// The mesh jobs of the sliders of `objects`, in map order, for a playfield made with `mesh_id_base`. They are pure data, so worker
+/// threads can tessellate them while the play loads (`osu_render::tessellate_slider`).
+///
+/// lazer: `DrawableSliderPath` draws the calculated path from the head's stacked position (`DrawableSlider` is placed at it).
+pub fn slider_mesh_jobs(objects: &[HitObject], mesh_id_base: u64) -> Vec<MeshJob> {
+    objects
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| {
+            let HitObjectKind::Slider(s) = &o.kind else { return None };
+            let at = o.stacked_position();
+            let points: Vec<[f32; 2]> = s.path.calculated_path().iter().map(|p| [at.x + p.x, at.y + p.y]).collect();
+            (!points.is_empty()).then(|| (slider_mesh_id(mesh_id_base, i), points))
+        })
+        .collect()
 }
 
 impl Playfield {
-    pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, objects: &[HitObject], skin: ArgonSkin, assets: PlayfieldAssets) -> Playfield {
+    /// `mesh_id_base`: the first of the renderer mesh ids of this playfield's slider bodies (`slider_mesh_id`); give each map its own
+    /// range so a map's meshes are never taken for another's.
+    pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, objects: &[HitObject], skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
         let stage = Stage::new(tree, parent);
         let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone());
         let slots = objects.iter().map(|_| Slot::Pending).collect();
+        let mut pending: Vec<usize> = (0..objects.len()).collect();
+        pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield);
-        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor }
+        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, mesh_id_base }
     }
 
     /// The replay's input of the pass (the cursor's position and keys), at the clock's time: the input phase of the frame.
@@ -161,10 +214,16 @@ impl Playfield {
     pub fn create_due(&mut self, tree: &mut Tree) {
         let time = self.time;
         let container = self.stage.hit_object_container;
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if let Slot::Pending = slot {
-                let o = &self.objects[i];
-                if time >= o.start_time - o.time_preempt {
+        while let Some(&i) = self.pending.get(self.pending_next) {
+            let o = &self.objects[i];
+            // the rest are due later
+            if time < o.start_time - o.time_preempt {
+                break;
+            }
+            self.pending_next += 1;
+            let slot = &mut self.slots[i];
+            {
+                {
                     // HitObjectContainer.Compare: later hit objects are earlier in the list (drawn behind)
                     let depth = o.start_time as f32;
                     self.born[i] = self.pass;
@@ -180,7 +239,7 @@ impl Playfield {
                             // DrawablePool<DrawableSlider>.Get: a finished slider's drawable is reused when there is one
                             let recycled = self.free_sliders > 0;
                             self.free_sliders = self.free_sliders.saturating_sub(1);
-                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, i as u64 + 1, recycled);
+                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled);
                             // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
                             self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, s.head.approach_circle));
                             Slot::Slider(Box::new(s))
@@ -192,6 +251,8 @@ impl Playfield {
                             Slot::Spinner(Box::new(s))
                         }
                     };
+                    let at = self.live.partition_point(|&x| x < i);
+                    self.live.insert(at, i);
                 }
             }
         }
@@ -290,8 +351,8 @@ impl Playfield {
             }
         }
         // DrawableSlider.Update: `Tracking.Value = SliderInputManager.Tracking` (what the manager held after the previous frame)
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if let Slot::Slider(s) = slot {
+        for &i in &self.live {
+            if let Slot::Slider(s) = &mut self.slots[i] {
                 let tracking = self.seen_tracking[i];
                 if s.set_tracking(tree, tracking, time) {
                     self.structure_pass = self.pass;
@@ -309,8 +370,8 @@ impl Playfield {
                 self.show_judgement(j);
             }
         }
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            match slot {
+        for &i in &self.live {
+            match &mut self.slots[i] {
                 Slot::Slider(s) => s.load_complete_nested(tree),
                 Slot::Spinner(s) => {
                     if let Some(view) = judge.spinner_view(i) {
@@ -323,7 +384,8 @@ impl Playfield {
         tree.update();
         self.judgements.prune(tree);
         self.flush_judgements(tree);
-        for (i, slot) in self.slots.iter_mut().enumerate() {
+        for &i in &self.live {
+            let slot = &mut self.slots[i];
             match slot {
                 Slot::Circle(c) => {
                     if tree.node(c.root).type_name != Some("DrawableHitCircle") {
@@ -364,7 +426,11 @@ impl Playfield {
                 }
                 _ => {}
             }
-            let _ = i;
+        }
+        // the objects that went in this pass
+        if self.structure_pass == self.pass {
+            let slots = &self.slots;
+            self.live.retain(|&i| !matches!(slots[i], Slot::Dead));
         }
         // lazer: a spinner's results come from `CheckForResult` in `UpdateAfterChildren`, after the tree's update
         for j in judgements {
@@ -373,16 +439,19 @@ impl Playfield {
             }
         }
         self.flush_judgements(tree);
-        for (i, tracking) in self.seen_tracking.iter_mut().enumerate() {
+        // only the objects with a drawable keep what the judge says about their tracking: an object that has none yet is not tracked
+        // (it is made `time_preempt` before it starts), and a gone one no longer reads it
+        for &i in &self.live {
             if let Some(t) = judge.slider_tracking(i) {
-                *tracking = t;
+                self.seen_tracking[i] = t;
             }
         }
     }
 
     /// The draw thread's part: every `CircularContainer` takes its corner radius from its size, then `Tree::refresh`.
     pub fn finish_frame(&mut self, tree: &mut Tree) {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
+        for &i in &self.live {
+            let slot = &mut self.slots[i];
             // PROVEN (oracle repeat_sliders.osu at 408.1 ms: the slider created in the pass at 407.0 has radius 0 on its ArgonSliderBall
             // although its alpha is already 1): an object added in this pass is not visited by the draw tree generation of this pass.
             if self.born[i] == self.pass {
@@ -416,3 +485,22 @@ fn circle_result(r: JResult) -> CircleResult {
 
 #[allow(dead_code)]
 fn _kinds(_: CoreNested) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mesh_id_ranges_of_consecutive_bases_do_not_meet() {
+        let (n, m) = (40usize, 25usize);
+        let a = 1;
+        let b = a + mesh_id_span(n);
+        let first: Vec<u64> = (0..n).map(|i| slider_mesh_id(a, i)).collect();
+        let second: Vec<u64> = (0..m).map(|i| slider_mesh_id(b, i)).collect();
+        assert!(first.iter().all(|x| !second.contains(x)));
+        // the window's layout moves an id (and mixing it in twice gives the id back)
+        let l = osu_render::Layout::for_window(1920.0, 1080.0);
+        assert_ne!(renderer_mesh_id(7, &l), 7);
+        assert_eq!(renderer_mesh_id(renderer_mesh_id(7, &l), &l), 7);
+    }
+}

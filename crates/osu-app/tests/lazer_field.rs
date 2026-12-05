@@ -52,7 +52,7 @@ fn info(t: f64, window: [f32; 2]) -> HudInfo {
 const WINDOW: [f32; 2] = [1280.0, 720.0];
 
 fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &PlayableBeatmap, t: f64) {
-    f.update(play, &FieldView { objects: &map.objects, t, window: WINDOW, cursor: [256.0, 192.0], left: false, right: false });
+    f.update(play, &FieldView { objects: &map.objects, mesh_id_base: 0, t, window: WINDOW, cursor: [256.0, 192.0], left: false, right: false });
 }
 
 /// The hit object subtrees of the field's tree, as the oracle dump has them.
@@ -235,8 +235,8 @@ fn a_resize_and_a_new_play_build_again() {
     field.begin_play();
     let mut play = PlayMode::new(Arc::clone(&map));
     let t = map.objects[0].start_time - 300.0;
-    field.update(&mut play, &FieldView { objects: &map.objects, t, window: [1280.0, 720.0], cursor: [256.0, 192.0], left: false, right: false });
-    field.update(&mut play, &FieldView { objects: &map.objects, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false });
+    field.update(&mut play, &FieldView { objects: &map.objects, mesh_id_base: 0, t, window: [1280.0, 720.0], cursor: [256.0, 192.0], left: false, right: false });
+    field.update(&mut play, &FieldView { objects: &map.objects, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false });
     assert_eq!(field.builds(), 2);
     let nodes = field.tree().node_count();
     field.begin_play();

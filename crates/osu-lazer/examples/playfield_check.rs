@@ -21,7 +21,7 @@
 //! ```
 
 use osu_lazer::playfield::capture::{oracle_snaps, snapshot_json, Capture};
-use osu_render::{RenderConfig, Renderer, Scene};
+use osu_render::{CompositeMasking, Corners, RenderConfig, Renderer, Scene, UiQuad};
 use osu_ui::*;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -31,7 +31,7 @@ struct Args {
     width: u32,
     height: u32,
     map: String,
-    oracle: PathBuf,
+    oracle: Option<PathBuf>,
     bench: Option<u32>,
     /// gameplay time (ms) the timing run starts at (passes before it are run untimed)
     bench_from: f64,
@@ -53,14 +53,14 @@ fn parse_args() -> Args {
             _ => positional.push(a),
         }
     }
-    assert!(positional.len() == 3, "usage: playfield_check <out dir> <width> <height> --map <name> --oracle <dump.json> [--bench <frames> [--bench-from <ms>]]");
-    Args { out: PathBuf::from(&positional[0]), width: positional[1].parse().expect("width"), height: positional[2].parse().expect("height"), map, oracle: oracle.expect("--oracle <dump.json>"), bench, bench_from }
+    assert!(positional.len() == 3 && (oracle.is_some() || bench.is_some()), "usage: playfield_check <out dir> <width> <height> --map <name> [--oracle <dump.json>] [--bench <frames> [--bench-from <ms>]] (--oracle may be left out with --bench)");
+    Args { out: PathBuf::from(&positional[0]), width: positional[1].parse().expect("width"), height: positional[2].parse().expect("height"), map, oracle, bench, bench_from }
 }
 
 fn main() {
     let args = parse_args();
     std::fs::create_dir_all(&args.out).expect("create the out dir");
-    let snaps = oracle_snaps(&args.oracle);
+    let snaps = args.oracle.as_deref().map(oracle_snaps).unwrap_or_default();
     let mut cap = Capture::new(&args.map, args.width, args.height);
 
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
@@ -79,47 +79,164 @@ fn main() {
         json.push_str(&snapshot_json(&args.map, args.width, args.height, s, &png, &lines, i == 0));
         println!("{} t={} gameplay={}: {} object nodes, {} scene commands, {} passes", args.map, s.time, s.gameplay, lines.len(), gpu_scene.len(), cap.passes);
     }
-    json.push_str("]}");
-    let outp = args.out.join(format!("{}.json", args.map));
-    std::fs::write(&outp, json).expect("write json");
-    println!("wrote {}", outp.display());
+    if !snaps.is_empty() {
+        json.push_str("]}");
+        let outp = args.out.join(format!("{}.json", args.map));
+        std::fs::write(&outp, json).expect("write json");
+        println!("wrote {}", outp.display());
+    }
 
     if let Some(frames) = args.bench {
-        let (mut upd, mut ren, mut max_upd, mut max_ren) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        // untimed passes up to the start of the dense stretch
-        loop {
-            let t = cap.pass();
-            cap.playfield.finish_frame(&mut cap.tree);
-            if t >= args.bench_from {
-                break;
+        bench(&mut cap, &mut renderer, &mut gpu_scene, &mut emitter, &args, frames);
+    }
+}
+
+/// Counts what one emit walk hands to the sink, by kind (the renderer's commands of the frame).
+#[derive(Default)]
+struct Counts {
+    quads: u32,
+    quads_by_texture: std::collections::BTreeMap<String, u32>,
+    additive: u32,
+    invisible: u32,
+    masks: u32,
+    masks_rounded: u32,
+    edge_effects: u32,
+    texts: u32,
+    glyphs: u32,
+    paths: u32,
+    path_points: u32,
+    progress: u32,
+}
+
+impl Sink for Counts {
+    fn quad(&mut self, q: &UiQuad) {
+        self.quads += 1;
+        *self.quads_by_texture.entry(format!("{:?}", q.texture)).or_default() += 1;
+        if q.colour.tl[3] <= 0.0 && q.colour.tr[3] <= 0.0 && q.colour.bl[3] <= 0.0 && q.colour.br[3] <= 0.0 {
+            self.invisible += 1;
+        }
+        if q.blend == osu_render::Blend::Additive {
+            self.additive += 1;
+        }
+    }
+    fn begin_masking(&mut self, c: &CompositeMasking) {
+        self.masks += 1;
+        if c.corner_radius > 0.0 {
+            self.masks_rounded += 1;
+        }
+        if !matches!(c.edge_effect.kind, osu_render::EdgeEffectKind::None) {
+            self.edge_effects += 1;
+        }
+    }
+    fn end_masking(&mut self) {}
+    fn text(&mut self, parts: &[osu_render::SpriteTextPart], _: Corners<[f32; 4]>, _: Option<(Corners<[f32; 4]>, [f32; 2])>, _: osu_render::Blend) {
+        self.texts += 1;
+        self.glyphs += parts.len() as u32;
+    }
+    fn path(&mut self, p: &osu_ui::emit::PathDraw) {
+        self.paths += 1;
+        self.path_points += p.full.len() as u32;
+    }
+    fn progress(&mut self, _: &osu_ui::emit::ProgressDraw) {
+        self.progress += 1;
+    }
+}
+
+fn pct(v: &mut [f64], p: f64) -> f64 {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v[((v.len() as f64 * p) as usize).min(v.len() - 1)]
+}
+
+/// Timing run on the dense stretch: the stages of one frame (judge, playfield pass, tree update, emit, render) with mean, p99 and
+/// max, and the commands one frame hands to the renderer.
+fn bench(cap: &mut Capture, renderer: &mut Renderer, gpu_scene: &mut Scene, emitter: &mut Emitter, args: &Args, frames: u32) {
+    // untimed passes up to the start of the dense stretch
+    loop {
+        let t = cap.pass();
+        cap.playfield.finish_frame(&mut cap.tree);
+        if t >= args.bench_from {
+            break;
+        }
+    }
+    let names = ["judge", "pass (clock, input, begin_frame)", "finish_frame (tree update)", "emit", "render()"];
+    let mut stage: [Vec<f64>; 5] = Default::default();
+    let mut total = Vec::new();
+    let mut counts = Counts::default();
+    let mut cmd_sum = 0usize;
+    let mut fit: Vec<(f64, f64)> = Vec::new();
+    // frames that created nodes: (nodes added, pass + finish_frame us)
+    let mut growth: Vec<(usize, f64)> = Vec::new();
+    for n in 0..frames + 20 {
+        let nodes_before = cap.tree.node_count();
+        let t0 = Instant::now();
+        let pass = cap.driver.next().expect("ReplayPasses is endless");
+        let from = cap.out.len();
+        cap.judge.update(pass.time, osu_core::Vec2::new(pass.input.x, pass.input.y), pass.input.left, pass.input.right, &mut cap.out);
+        let t1 = Instant::now();
+        cap.playfield.set_clock(&mut cap.tree, pass.time);
+        cap.playfield.set_input(&mut cap.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
+        cap.playfield.begin_frame(&mut cap.tree, &cap.judge, &cap.out[from..]);
+        cap.passes += 1;
+        let t2 = Instant::now();
+        cap.playfield.finish_frame(&mut cap.tree);
+        let t3 = Instant::now();
+        gpu_scene.clear();
+        emitter.emit(&cap.tree, gpu_scene, EmitOptions::default());
+        let t4 = Instant::now();
+        renderer.render(gpu_scene).expect("render");
+        let t5 = Instant::now();
+        if n >= 20 {
+            let us = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1e6;
+            let v = [us(t0, t1), us(t1, t2), us(t2, t3), us(t3, t4), us(t4, t5)];
+            for (s, x) in stage.iter_mut().zip(v) {
+                s.push(x);
+            }
+            total.push(us(t0, t4));
+            let grown = cap.tree.node_count().saturating_sub(nodes_before);
+            if grown > 0 {
+                growth.push((grown, us(t0, t3)));
+            }
+            cmd_sum += gpu_scene.len();
+            fit.push((gpu_scene.len() as f64, us(t4, t5)));
+            if n % 16 == 0 {
+                let mut c = Counts::default();
+                emitter.emit_cached_to(&cap.tree, &mut c);
+                if c.quads + c.paths > counts.quads + counts.paths {
+                    counts = c;
+                }
             }
         }
-        for n in 0..frames + 20 {
-            let t0 = Instant::now();
-            cap.pass();
-            cap.playfield.finish_frame(&mut cap.tree);
-            gpu_scene.clear();
-            emitter.emit(&cap.tree, &mut gpu_scene, EmitOptions::default());
-            let u = t0.elapsed().as_secs_f64() * 1e6;
-            let t1 = Instant::now();
-            renderer.render(&gpu_scene).expect("render");
-            let r = t1.elapsed().as_secs_f64() * 1e6;
-            if n >= 20 {
-                upd += u;
-                ren += r;
-                max_upd = max_upd.max(u);
-                max_ren = max_ren.max(r);
-            }
-        }
-        println!(
-            "bench {}x{}: {frames} frames: update+emit mean {:.1} us (max {:.1}), render() mean {:.1} us (max {:.1}), {} scene commands in the last frame",
-            args.width,
-            args.height,
-            upd / frames as f64,
-            max_upd,
-            ren / frames as f64,
-            max_ren,
-            gpu_scene.len()
-        );
+    }
+    println!("bench {}x{}: {frames} frames from {} ms (mean / p99 / max, us)", args.width, args.height, args.bench_from);
+    for (name, s) in names.iter().zip(stage.iter_mut()) {
+        let mean = s.iter().sum::<f64>() / s.len() as f64;
+        let max = s.iter().cloned().fold(0.0, f64::max);
+        println!("  {name:<34} {mean:8.1} {:8.1} {max:8.1}", pct(s, 0.99));
+    }
+    let mean = total.iter().sum::<f64>() / total.len() as f64;
+    println!("  {:<34} {mean:8.1} {:8.1}", "update+emit (no render)", pct(&mut total, 0.99));
+    {
+        let n = growth.len().max(1) as f64;
+        let nodes: usize = growth.iter().map(|g| g.0).sum();
+        let mean = growth.iter().map(|g| g.1).sum::<f64>() / n;
+        let max = growth.iter().map(|g| g.1).fold(0.0, f64::max);
+        println!("  frames that made nodes: {} of {frames} ({:.1} nodes each): update (no emit) mean {mean:.1} us, max {max:.1} us", growth.len(), nodes as f64 / n);
+    }
+    println!("  scene commands per frame: mean {}", cmd_sum / frames as usize);
+    {
+        // render() time against the commands of the frame (frames over 2 ms are the odd stall and left out), least squares
+        let pts: Vec<&(f64, f64)> = fit.iter().filter(|p| p.1 < 2000.0).collect();
+        let n = pts.len() as f64;
+        let (sx, sy) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+        let (sxx, sxy) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 * p.0, a.1 + p.0 * p.1));
+        let slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+        println!("  render() fit: {:.1} us fixed + {:.3} us per command (n {})", (sy - slope * sx) / n, slope, pts.len());
+    }
+    println!(
+        "  busiest sampled frame: {} quads ({} additive, {} fully transparent), {} masks ({} rounded, {} edge effects), {} texts / {} glyphs, {} paths / {} points, {} arcs",
+        counts.quads, counts.additive, counts.invisible, counts.masks, counts.masks_rounded, counts.edge_effects, counts.texts, counts.glyphs, counts.paths, counts.path_points, counts.progress
+    );
+    for (k, v) in &counts.quads_by_texture {
+        println!("    quads {k}: {v}");
     }
 }
