@@ -40,7 +40,7 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 2. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
 3. Our private memory in play is 803 MB vs 314 MB working set: find what reserves it.
 4. Frame times / input delay vs lazer and Vulkan vs DX12 need PresentMon (admin or Performance Log Users).
-5. Small: stable's offset step size, results curve scale (stable results screen captured is an Auto play), Argon HUD unscaled.
+5. Small: results curve scale (stable results screen captured is an Auto play), Argon HUD unscaled.
 
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.
