@@ -243,11 +243,11 @@ impl StatsOverlay {
         if n > 0 {
             let avg = sum_i / f64::from(n);
             lines.push(("FPS", format!("{:.0}", 1000.0 / avg.max(1e-6))));
-            lines.push(("Frame avg / worst", format!("{avg:.2} / {worst_i:.2} ms")));
+            lines.push(("Frame avg / max", format!("{avg:.2} / {worst_i:.2} ms")));
             lines.push(("CPU per frame", format!("{:.3} ms", sum_c / f64::from(n))));
         } else {
             lines.push(("FPS", "-".into()));
-            lines.push(("Frame avg / worst", "-".into()));
+            lines.push(("Frame avg / max", "-".into()));
             lines.push(("CPU per frame", "-".into()));
         }
         lines.push(("GPU per frame", self.gpu_ms.map_or("n/a".into(), |g| format!("{g:.3} ms"))));
@@ -259,12 +259,14 @@ impl StatsOverlay {
         match self.audio {
             Some(a) => {
                 lines.push(("Audio delay / period", format!("{:.1} / {:.1} ms", a.output_delay_ms, a.period_ms)));
-                lines.push(("Clock drift", format!("{:+.2} ms/s, jitter {:.2} ms", self.drift_rate_per_s, self.drift_worst)));
+                lines.push(("Clock drift", format!("{:+.2} ms/s", self.drift_rate_per_s)));
+                lines.push(("  jitter", format!("{:.2} ms", self.drift_worst)));
                 lines.push(("Sound voices", a.voices.map_or("n/a".into(), |v| v.to_string())));
             }
             None => {
                 lines.push(("Audio delay / period", "-".into()));
                 lines.push(("Clock drift", "-".into()));
+                lines.push(("  jitter", "-".into()));
                 lines.push(("Sound voices", "-".into()));
             }
         }
@@ -282,8 +284,8 @@ impl StatsOverlay {
         }
         let shown = if self.in_n > 0 { Some((self.in_sum, self.in_max, self.in_n)) } else { self.in_prev };
         lines.push((
-            "Input delay avg / worst",
-            shown.map_or("-".into(), |(s, m, c)| format!("{:.2} / {:.2} ms ({c})", s / f64::from(c), m)),
+            "Input delay avg / max",
+            shown.map_or("-".into(), |(s, m, c)| format!("{:.2} / {:.2} ms", s / f64::from(c), m)),
         ));
         if self.own_samples > 0 {
             self.own_ms = self.own_sum / f64::from(self.own_samples);
@@ -302,19 +304,28 @@ impl StatsOverlay {
         if now - self.refreshed_at >= REFRESH_S {
             self.refresh(now);
         }
-        let k = (size.1 as f32 / 1080.0).clamp(0.8, 2.0);
+        // Fit the panel into the space right of where circles can reach (the playfield plus a circle radius at CS 3),
+        // so it covers no object; text shrinks to at most 0.75 of its size to fit, and below that (a narrow window)
+        // the panel keeps that size and overlaps the field.
+        let (sw, sh) = (size.0 as f32, size.1 as f32);
+        let u = crate::legacy::hud::hud_scale(sw, sh);
+        let field = osu_render::Layout::for_window(sw, sh);
+        let reach = field.offset[0] + (512.0 + 64.0 * 0.64) * field.scale;
+        let room = sw - reach - 2.0 * 5.0 * u;
+        let chars = |f: fn(&(&'static str, String)) -> usize| self.lines.iter().map(f).max().unwrap_or(0) as f32;
+        let em = chars(|l| l.0.len()) + chars(|l| l.1.chars().count()) + 2.0;
+        let want = |k: f32| em * 15.0 * k * 0.55 + 16.0 * k;
+        let base = (sh / 1080.0).clamp(0.8, 2.0);
+        let k = base * (room / want(base)).clamp(0.75, 1.0);
         let px = 15.0 * k;
         let line = px * 1.3;
         let pad = 8.0 * k;
-        let label_w = 200.0 * k;
-        let value_w = 215.0 * k;
         // A small gap starts each group (frame, audio, hit sound, input).
         let gap = px * 0.6;
         let gaps = self.lines.iter().filter(|(l, _)| group_start(l)).count() as f32;
-        let w = label_w + value_w + pad * 2.0;
+        let w = want(k);
         let h = self.lines.len() as f32 * line + gaps * gap + pad * 2.0 - (line - px);
         // lazer: OsuGame.cs `fpsCounter`: Anchor and Origin BottomRight, Margin 5 (units; STRONG).
-        let u = crate::legacy::hud::hud_scale(size.0 as f32, size.1 as f32);
         let x = size.0 as f32 - w - 5.0 * u;
         let y = size.1 as f32 - h - 5.0 * u;
         scene.set_window_space(true);
@@ -339,7 +350,7 @@ impl StatsOverlay {
 
 /// The first row of each group after the first, which gets a small gap above it.
 fn group_start(label: &str) -> bool {
-    matches!(label, "Audio delay / period" | "Hit sound latency" | "Hit sound latency avg / p99" | "Input delay avg / worst" | "Overlay build")
+    matches!(label, "Audio delay / period" | "Hit sound" | "Hit sound avg / p99" | "Input delay avg / max" | "Overlay build")
 }
 
 #[cfg(test)]

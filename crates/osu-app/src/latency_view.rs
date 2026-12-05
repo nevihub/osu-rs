@@ -12,20 +12,20 @@ use osu_audio::{AudioStats, HitLatency, PartStats};
 use serde_json::{json, Value};
 
 /// The value shown when no key press has caused a hit sound yet.
-pub const NO_DATA: &str = "- (no key hits yet)";
+pub const NO_DATA: &str = "-";
 
 /// The overlay rows, label and value like the rest of the stats overlay: the total (average and p99) and the four
 /// parts' averages. The device part is what Windows reports; speaker and headphone time is not in it (the run file's
 /// `note` says so in full).
 pub fn overlay_rows(h: &HitLatency) -> Vec<(&'static str, String)> {
     if h.keyed == 0 {
-        return vec![("Hit sound latency", NO_DATA.into())];
+        return vec![("Hit sound", NO_DATA.into())];
     }
-    let hits = if h.keyed == 1 { "1 hit".to_string() } else { format!("{} hits", h.keyed) };
     vec![
-        ("Hit sound latency avg / p99", format!("{:.1} / {:.1} ms ({hits})", h.total.mean_ms, h.total.p99_ms)),
+        ("Hit sound avg / p99", format!("{:.1} / {:.1} ms", h.total.mean_ms, h.total.p99_ms)),
+        ("  key hits", h.keyed.to_string()),
         ("  input / game", format!("{:.1} / {:.1} ms", h.input.mean_ms, h.game.mean_ms)),
-        ("  mix / device (Windows)", format!("{:.1} / {:.1} ms", h.mix.mean_ms, h.device.mean_ms)),
+        ("  mix / device (Win)", format!("{:.1} / {:.1} ms", h.mix.mean_ms, h.device.mean_ms)),
     ]
 }
 
@@ -105,9 +105,10 @@ mod tests {
             ..Default::default()
         };
         let l = overlay_rows(&h);
-        assert_eq!(l[0].1, "17.3 / 20.5 ms (10 hits)");
-        assert_eq!(l[1].1, "0.4 / 0.1 ms");
-        assert_eq!(l[2].1, "1.6 / 15.2 ms");
+        assert_eq!(l[0].1, "17.3 / 20.5 ms");
+        assert_eq!(l[1].1, "10");
+        assert_eq!(l[2].1, "0.4 / 0.1 ms");
+        assert_eq!(l[3].1, "1.6 / 15.2 ms");
         assert!(l.iter().all(|(a, b)| a.is_ascii() && b.is_ascii()));
     }
 
@@ -160,8 +161,8 @@ mod tests {
             dev.step();
         }
         let l = overlay_rows(&audio.hit_latency());
-        assert!(l[0].1.ends_with("(20 hits)"), "{}", l[0].1);
-        assert!(l[1].1.starts_with("2.0 / "), "{}", l[1].1);
-        assert!(l[2].1.ends_with(" / 10.0 ms"), "{}", l[2].1);
+        assert_eq!(l[1].1, "20");
+        assert!(l[2].1.starts_with("2.0 / "), "{}", l[2].1);
+        assert!(l[3].1.ends_with(" / 10.0 ms"), "{}", l[3].1);
     }
 }
