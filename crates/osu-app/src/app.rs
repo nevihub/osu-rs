@@ -208,8 +208,10 @@ pub(crate) struct App {
     events: Vec<TimedInput>,
 }
 
-/// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due.
-const SPIN: Duration = Duration::from_micros(1500);
+/// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due. winit's
+/// `WaitUntil` on Windows waits on a high-resolution waitable timer, so a short margin is enough; a margin longer than
+/// a frame (1.5 ms used to be, against 1 ms at a 1000 fps cap) spins the whole time and keeps a core at 100 %.
+const SPIN: Duration = Duration::from_micros(300);
 
 
 /// Plays one map in a window of its own, as `main` does for song words.
@@ -1714,7 +1716,7 @@ impl App {
 
     /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate cap it
     /// waits in the event loop (`WaitUntil`, which any event cuts short) until just before the frame is due, spins the
-    /// last 1.5 ms (taking in input the whole time) and then asks for the redraw.
+    /// last 0.3 ms (taking in input the whole time) and then asks for the redraw.
     pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.drain_input();
         let Some(w) = self.window.clone() else { return };
