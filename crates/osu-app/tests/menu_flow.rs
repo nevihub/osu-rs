@@ -97,9 +97,10 @@ fn menu_play_menu_keeps_selection_and_options() {
     key(&mut shell, Key::Enter);
     assert!(!shell.play_ended(PlayEnd::ExitAfter));
 
-    // Esc in the menu quits (after the search is empty).
+    // Esc in the menu (search empty) never leaves the game, as in osu!: it only says how to quit.
     shell.play_ended(PlayEnd::Esc);
-    assert_eq!(key(&mut shell, Key::Escape), Next::Quit);
+    assert_eq!(key(&mut shell, Key::Escape), Next::Nothing);
+    assert!(shell.notice.is_some());
 }
 
 #[test]

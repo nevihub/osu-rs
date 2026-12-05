@@ -106,7 +106,10 @@ impl<'a> Shell<'a> {
                     self.screen = Screen::Play(req.difficulty);
                     return Next::Play(launch_of(&req, &self.base_mods));
                 }
-                Action::Quit => return Next::Quit,
+                // Escape (empty search) or the Back button. In osu! these lead back to the main menu, never out of
+                // the game; this app has no main menu, so they stay here and say how to quit (Alt+F4 closes the
+                // window, as in osu!).
+                Action::Quit => self.notice = Some(Notice::new("Alt+F4 to quit")),
                 Action::SelectionChanged(sel) => self.changes.push(sel),
             }
         }
