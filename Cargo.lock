@@ -1566,6 +1566,7 @@ dependencies = [
 name = "osu-library"
 version = "0.1.0"
 dependencies = [
+ "md5",
  "serde",
  "serde_json",
  "tempfile",

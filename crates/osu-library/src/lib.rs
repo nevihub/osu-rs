@@ -13,9 +13,11 @@ mod error;
 mod import;
 mod lazer;
 mod osu_header;
+mod stable;
 
 pub use cache::default_cache_dir;
 pub use error::LibraryError;
+pub use stable::{refresh_stable_cache, stable_cache_file, StableRefresh};
 
 use std::sync::OnceLock;
 use std::path::{Path, PathBuf};
@@ -37,6 +39,8 @@ pub struct DifficultyRef {
 pub enum Source {
     Lazer,
     Imported,
+    /// The user's osu! stable `Songs` folder, read in place.
+    Stable,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +86,8 @@ pub(crate) enum SetFiles {
     Lazer(LazerFiles),
     /// Folder under the songs dir, and the names (relative, `/` separated) of its files.
     Dir { dir: PathBuf, names: Vec<String> },
+    /// A stable set folder, read in place (files are looked up in the folder when asked for).
+    Folder(PathBuf),
 }
 
 /// The (file name, sha256) pairs of a lazer set in one allocation: `name\0hash\0name\0hash\0`. A set has a dozen
@@ -120,6 +126,7 @@ pub struct Library {
     /// Lowercased "title artist creator difficulty" text per difficulty, for `search`; built by the first search.
     haystacks: OnceLock<Vec<(DifficultyRef, String)>>,
     index_source: IndexSource,
+    stable_sets: usize,
 }
 
 /// [`Library::open`] keeps no cache for an index smaller than this.
@@ -157,6 +164,20 @@ impl Library {
     /// stale or damaged cache file is ignored and replaced after the JSON load; a folder that cannot be written only
     /// costs the speed-up.
     pub fn open_with_cache(lazer_index: Option<&Path>, songs_dir: &Path, cache_dir: Option<&Path>) -> Result<Self, LibraryError> {
+        Self::open_with_stable(lazer_index, songs_dir, cache_dir, None)
+    }
+
+    /// [`Library::open_with_cache`] plus the sets of an osu! stable `Songs` folder, taken from the stable cache file in
+    /// `cache_dir` (see [`refresh_stable_cache`]; no cache file or no `cache_dir` means no stable sets, and the
+    /// stable folder itself is not touched here). A difficulty whose md5 is already in the lazer library or the
+    /// imported sets is left out, so lazer's entry (with its star rating) wins; a set left with no difficulty is
+    /// left out.
+    pub fn open_with_stable(
+        lazer_index: Option<&Path>,
+        songs_dir: &Path,
+        cache_dir: Option<&Path>,
+        stable_songs: Option<&Path>,
+    ) -> Result<Self, LibraryError> {
         let mut sets = Vec::new();
         let mut lazer_root = None;
         let mut collections = Vec::new();
@@ -186,7 +207,22 @@ impl Library {
             collections = loaded.collections;
         }
         sets.extend(import::scan_songs_dir(songs_dir)?);
+        let mut stable_sets = 0;
+        if let (Some(songs), Some(dir)) = (stable_songs, cache_dir)
+            && let Some(recs) = stable::load_cached(songs, dir)
+        {
+            let mut seen: std::collections::HashSet<String> =
+                sets.iter().flat_map(|s| s.difficulties.iter().filter_map(|d| d.md5.clone())).collect();
+            for mut r in recs {
+                r.diffs.retain(|d| d.md5.as_ref().is_none_or(|m| seen.insert(m.clone())));
+                if let Some(set) = stable::to_set(songs, r) {
+                    sets.push(set);
+                    stable_sets += 1;
+                }
+            }
+        }
         Ok(Library {
+            stable_sets,
             lazer_root,
             songs_dir: songs_dir.to_path_buf(),
             sets,
@@ -194,6 +230,11 @@ impl Library {
             haystacks: OnceLock::new(),
             index_source,
         })
+    }
+
+    /// How many sets came from the stable Songs folder (after leaving out what lazer already has).
+    pub fn stable_set_count(&self) -> usize {
+        self.stable_sets
     }
 
     /// Whether the lazer index came from the binary cache or from `index.json`.
@@ -223,7 +264,7 @@ impl Library {
         let set = import::import_osz(&self.songs_dir, osz)?;
         let dir = match &set.files {
             SetFiles::Dir { dir, .. } => dir.clone(),
-            SetFiles::Lazer(_) => unreachable!("import produces folder sets"),
+            SetFiles::Lazer(_) | SetFiles::Folder(_) => unreachable!("import produces folder sets"),
         };
         let existing = self.sets.iter().position(|s| {
             matches!(&s.files, SetFiles::Dir { dir: d, .. } if *d == dir)
@@ -272,7 +313,7 @@ impl Library {
         let (set, diff) = self.difficulty(d).ok_or(LibraryError::BadId)?;
         match &set.files {
             SetFiles::Lazer(_) => self.read_lazer_hash(&diff.osu_ref),
-            SetFiles::Dir { dir, .. } => read_path(&dir.join(&diff.osu_ref)),
+            SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => read_path(&dir.join(&diff.osu_ref)),
         }
     }
 
@@ -292,6 +333,7 @@ impl Library {
                     .ok_or_else(missing)?;
                 self.read_lazer_hash(hash)
             }
+            SetFiles::Folder(dir) => read_in_folder(dir, name),
             SetFiles::Dir { dir, names } => {
                 let rel = names.iter().find(|n| norm_name(n) == want).ok_or_else(missing)?;
                 read_path(&dir.join(rel))
@@ -307,4 +349,30 @@ impl Library {
 
 fn read_path(p: &Path) -> Result<Vec<u8>, LibraryError> {
     std::fs::read(p).map_err(|e| LibraryError::io(p, e))
+}
+
+/// A file of a stable set folder by name (`\` or `/` separated, any case): tried as given first, then by a
+/// case-insensitive walk. A name that would leave the folder is not found.
+fn read_in_folder(dir: &Path, name: &str) -> Result<Vec<u8>, LibraryError> {
+    let missing = || LibraryError::FileNotFound { name: name.to_string() };
+    let rel = name.replace('\\', "/");
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    if parts.is_empty() || parts.iter().any(|p| *p == ".." || p.contains(':')) {
+        return Err(missing());
+    }
+    let direct = parts.iter().fold(dir.to_path_buf(), |p, part| p.join(part));
+    if let Ok(b) = std::fs::read(&direct) {
+        return Ok(b);
+    }
+    let mut cur = dir.to_path_buf();
+    for part in parts {
+        let want = part.to_lowercase();
+        let found = std::fs::read_dir(&cur)
+            .map_err(|_| missing())?
+            .filter_map(Result::ok)
+            .find(|e| e.file_name().to_string_lossy().to_lowercase() == want)
+            .ok_or_else(missing)?;
+        cur = found.path();
+    }
+    read_path(&cur)
 }

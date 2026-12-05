@@ -1,0 +1,137 @@
+//! The stable Songs scanner, its cache, the incremental refresh and the md5 de-duplication, on temp folders only.
+
+use osu_library::{refresh_stable_cache, Library, Source};
+use std::fs;
+use std::path::Path;
+
+fn osu(title: &str, version: &str, mode: i32, last_ms: i32) -> String {
+    format!(
+        "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nPreviewTime: 1000\nMode: {mode}\n\n[Metadata]\nTitle:{title}\nArtist:Art\nCreator:Cre\nVersion:{version}\nBeatmapSetID:77\n\n[Difficulty]\nSliderMultiplier:1.4\n\n[Events]\n0,0,\"bg.jpg\",0,0\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n256,192,{last_ms},1,0\n"
+    )
+}
+
+fn set(songs: &Path, folder: &str, files: &[(&str, String)]) {
+    let d = songs.join(folder);
+    fs::create_dir_all(&d).unwrap();
+    for (n, c) in files {
+        fs::write(d.join(n), c).unwrap();
+    }
+    fs::write(d.join("a.mp3"), b"audio").unwrap();
+    fs::write(d.join("BG.jpg"), b"pic").unwrap();
+}
+
+fn md5_hex(s: &str) -> String {
+    format!("{:x}", md5::compute(s.as_bytes()))
+}
+
+#[test]
+fn scanner_filters_mode_and_reads_md5_and_length() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    let std_map = osu("Song", "Easy", 0, 3000);
+    set(&songs, "1 Art - Song", &[("a [Easy].osu", std_map.clone()), ("a [Taiko].osu", osu("Song", "Taiko", 1, 3000))]);
+    set(&songs, "2 Only Taiko", &[("t.osu", osu("T", "x", 1, 3000))]);
+    fs::create_dir_all(songs.join("3 empty")).unwrap();
+    let s = refresh_stable_cache(&songs, &cache).unwrap();
+    assert_eq!((s.folders, s.rescanned, s.removed, s.written), (3, 3, 0, true));
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    assert_eq!(lib.stable_set_count(), 1);
+    let set = &lib.sets()[0];
+    assert_eq!((set.source, set.title.as_str(), set.online_id), (Source::Stable, "Song", Some(77)));
+    assert_eq!(set.difficulties.len(), 1);
+    let d = &set.difficulties[0];
+    assert_eq!(d.name, "Easy");
+    assert_eq!(d.md5.as_deref(), Some(md5_hex(&std_map).as_str()));
+    assert_eq!((d.length_ms, d.bpm, d.preview_time_ms, d.star_rating), (2000.0, 120.0, Some(1000), None));
+    assert_eq!((d.audio_file.as_str(), d.background_file.as_str()), ("a.mp3", "bg.jpg"));
+    // Files resolve inside the set folder, any case, and cannot escape it.
+    let r = lib.search("easy")[0];
+    assert_eq!(lib.read_osu(r).unwrap(), std_map.as_bytes());
+    assert_eq!(lib.read_file(r.set, "A.MP3").unwrap(), b"audio");
+    assert_eq!(lib.read_file(r.set, "bg.jpg").unwrap(), b"pic");
+    assert!(lib.read_file(r.set, "../2 Only Taiko/t.osu").is_err());
+    assert!(lib.read_file(r.set, "nope.png").is_err());
+}
+
+#[test]
+fn cache_round_trip_and_wrong_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    set(&songs, "a", &[("a.osu", osu("A", "E", 0, 2000))]);
+    set(&songs, "b", &[("b.osu", osu("B", "E", 0, 2500))]);
+    refresh_stable_cache(&songs, &cache).unwrap();
+    let open = |s: &Path| Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(s)).unwrap();
+    let l = open(&songs);
+    assert_eq!(l.stable_set_count(), 2);
+    assert_eq!(l.sets().iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    // Nothing changed: nothing is read again or written.
+    let s = refresh_stable_cache(&songs, &cache).unwrap();
+    assert_eq!((s.rescanned, s.removed, s.written), (0, 0, false));
+    // A cache made for another folder is not used; a damaged one is not used.
+    assert_eq!(open(&tmp.path().join("Elsewhere")).stable_set_count(), 0);
+    let file = osu_library::stable_cache_file(&cache);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[40] ^= 0xFF;
+    fs::write(&file, bytes).unwrap();
+    assert_eq!(open(&songs).stable_set_count(), 0);
+    // No cache folder given: no stable sets.
+    assert_eq!(Library::open_with_stable(None, &tmp.path().join("own"), None, Some(&songs)).unwrap().stable_set_count(), 0);
+}
+
+#[test]
+fn refresh_reads_only_changed_new_and_drops_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    set(&songs, "keep", &[("k.osu", osu("Keep", "E", 0, 2000))]);
+    set(&songs, "change", &[("c.osu", osu("Change", "E", 0, 2000))]);
+    set(&songs, "gone", &[("g.osu", osu("Gone", "E", 0, 2000))]);
+    refresh_stable_cache(&songs, &cache).unwrap();
+    // changed: a difficulty added; new: a folder; deleted: a folder.
+    fs::write(songs.join("change").join("c2.osu"), osu("Change", "Hard", 0, 4000)).unwrap();
+    set(&songs, "fresh", &[("f.osu", osu("Fresh", "E", 0, 2000))]);
+    fs::remove_dir_all(songs.join("gone")).unwrap();
+    let s = refresh_stable_cache(&songs, &cache).unwrap();
+    assert_eq!((s.folders, s.rescanned, s.removed, s.written), (3, 2, 1, true));
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    let mut got: Vec<(String, usize)> = lib.sets().iter().map(|s| (s.title.clone(), s.difficulties.len())).collect();
+    got.sort();
+    assert_eq!(got, [("Change".into(), 2), ("Fresh".into(), 1), ("Keep".into(), 1)]);
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0);
+}
+
+#[test]
+fn a_map_in_both_libraries_shows_once_and_lazer_wins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache, own) = (tmp.path().join("Songs"), tmp.path().join("cache"), tmp.path().join("own"));
+    let shared = osu("Both", "Shared", 0, 3000);
+    set(&songs, "both", &[("s.osu", shared.clone()), ("o.osu", osu("Both", "StableOnly", 0, 3500))]);
+    set(&songs, "dup-only", &[("s.osu", shared.clone())]);
+    set(&songs, "other", &[("x.osu", osu("Other", "E", 0, 2000))]);
+    refresh_stable_cache(&songs, &cache).unwrap();
+
+    // A lazer index holding the shared map (same md5) with a star rating.
+    let md5 = md5_hex(&shared);
+    let index = serde_json::json!({
+        "schema": 1, "files_root": tmp.path().join("files"), "set_count": 1, "difficulty_count": 1,
+        "sets": [{
+            "online_id": 77, "title": "Both", "artist": "Art", "creator": "Cre",
+            "files": { "a.mp3": "ab".repeat(32) },
+            "difficulties": [
+                {"difficulty_name":"Shared","md5":md5,"osu_sha256":"ab".repeat(32),"audio_file":"a.mp3","background_file":"","length_ms":1000.0,"bpm":120.0,"star_rating":5.5}
+            ]
+        }]
+    });
+    let index_path = tmp.path().join("index.json");
+    fs::write(&index_path, index.to_string()).unwrap();
+    let lib = Library::open_with_stable(Some(&index_path), &own, Some(&cache), Some(&songs)).unwrap();
+    let all = lib.search("");
+    let shared_hits: Vec<_> = all.iter().filter(|r| lib.difficulty(**r).unwrap().1.md5.as_deref() == Some(md5.as_str())).collect();
+    assert_eq!(shared_hits.len(), 1, "the shared map is listed once");
+    let (set, d) = lib.difficulty(*shared_hits[0]).unwrap();
+    assert_eq!((set.source, d.star_rating), (Source::Lazer, Some(5.5)), "lazer's entry wins");
+    // Stable keeps its own difficulty of that set; the set that was only a duplicate is gone; the other set stays.
+    let names: Vec<String> = all.iter().map(|r| lib.difficulty(*r).unwrap().1.name.clone()).collect();
+    assert!(names.contains(&"StableOnly".to_string()) && names.contains(&"E".to_string()));
+    assert_eq!(lib.stable_set_count(), 2);
+    assert_eq!(all.len(), 3);
+}

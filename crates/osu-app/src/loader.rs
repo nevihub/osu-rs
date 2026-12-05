@@ -32,16 +32,53 @@ fn songs_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("songs"))
 }
 
+/// The user's osu! stable `Songs` folder (read-only), when there is one: `OSU_RS_STABLE_SONGS` names it (an empty value
+/// turns stable off), else `C:\Games\osu!\Songs`. None with `--index` (tests and fakes). // shortcut: stable's own
+/// `osu!.cfg` BeatmapDirectory is not read; add a setting when the install moves
+pub fn stable_songs_dir(args: &Args) -> Option<PathBuf> {
+    if args.index.is_some() {
+        return None;
+    }
+    let p = match std::env::var_os("OSU_RS_STABLE_SONGS") {
+        Some(v) if v.is_empty() => return None,
+        Some(v) => PathBuf::from(v),
+        None => PathBuf::from(r"C:\Games\osu!\Songs"),
+    };
+    p.is_dir().then_some(p)
+}
+
+/// Opens the library: lazer's, this program's own songs folder and, from the cache file only, stable's Songs folder
+/// (so none before the first background scan has finished).
 pub fn open_library(args: &Args) -> Result<Library, String> {
+    let stable = stable_songs_dir(args);
+    let cache = osu_library::default_cache_dir();
     let index = match &args.index {
         Some(p) => p.clone(),
         None => match crate::paths::library_index() {
             Ok(p) => p,
             // No lazer index (a PC without lazer): only the songs folder, filled by dropped `.osz` files.
-            Err(_) => return Library::open(None, &songs_dir()).map_err(|e| format!("cannot open the songs folder: {e}")),
+            Err(_) => {
+                return Library::open_with_stable(None, &songs_dir(), cache.as_deref(), stable.as_deref())
+                    .map_err(|e| format!("cannot open the songs folder: {e}"));
+            }
         },
     };
-    Library::open(Some(&index), &songs_dir()).map_err(|e| format!("cannot open library ({}): {e}", index.display()))
+    Library::open_with_stable(Some(&index), &songs_dir(), cache.as_deref(), stable.as_deref())
+        .map_err(|e| format!("cannot open library ({}): {e}", index.display()))
+}
+
+/// Brings the stable cache file up to date on a background thread (read-only on the Songs folder). The menu gets the
+/// result at the next start. // shortcut: the open menu does not gain sets found by this scan; swapping the shared
+/// library under the menu is a larger change
+pub fn refresh_stable_in_background(args: &Args) {
+    let (Some(songs), Some(cache)) = (stable_songs_dir(args), osu_library::default_cache_dir()) else { return };
+    let _ = std::thread::Builder::new().name("stable-scan".into()).spawn(move || {
+        let t = std::time::Instant::now();
+        match osu_library::refresh_stable_cache(&songs, &cache) {
+            Ok(s) => println!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64()),
+            Err(e) => println!("stable songs: not scanned: {e}"),
+        }
+    });
 }
 
 /// Lists the matches (printing them) and returns the chosen one.

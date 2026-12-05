@@ -1,0 +1,268 @@
+//! The user's osu! stable `Songs` folder: one folder per set, each with `.osu` files, read in place and never written.
+//!
+//! Scanning ~25k folders cold is slow, so the result is kept in a cache file (`stable-index-v1.bin` in the cache
+//! folder). [`Library::open_with_stable`](crate::Library::open_with_stable) only reads that file (fast);
+//! [`refresh_stable_cache`] brings it up to date by re-reading the folders whose modified time changed (a folder's
+//! time changes when a file is added, removed or renamed in it), and is meant to run on a background thread.
+
+use crate::cache::{checksum, In, Out};
+use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::UNIX_EPOCH;
+
+const MAGIC: &[u8; 8] = b"OSRSSTB\0";
+const VERSION: u32 = 1;
+const END: u64 = 0x4F53_5253_5354_4221;
+
+/// What was read from one set folder.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FolderRec {
+    pub name: String,
+    /// Folder modified time, nanoseconds since 1970.
+    pub mtime_ns: u64,
+    pub title: String,
+    pub artist: String,
+    pub creator: String,
+    pub online_id: Option<u64>,
+    /// osu!standard difficulties only (empty for a folder without any); `osu_ref` is the `.osu` file name.
+    pub diffs: Vec<Difficulty>,
+}
+
+/// What a [`refresh_stable_cache`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StableRefresh {
+    /// Set folders found in the Songs folder.
+    pub folders: usize,
+    /// Folders read again (new, or their modified time changed).
+    pub rescanned: usize,
+    /// Cached folders that no longer exist.
+    pub removed: usize,
+    /// Whether the cache file was written.
+    pub written: bool,
+}
+
+/// The cache file inside `cache_dir`.
+pub fn stable_cache_file(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("stable-index-v1.bin")
+}
+
+fn mtime_ns(m: &std::fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
+}
+
+/// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
+fn scan_folder(songs: &Path, name: &str, mtime_ns: u64) -> FolderRec {
+    let dir = songs.join(name);
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns, title: String::new(), artist: String::new(), creator: String::new(), online_id: None, diffs: Vec::new() };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return rec };
+    let mut files: Vec<String> = rd
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".osu"))
+        .collect();
+    files.sort();
+    for f in files {
+        let Ok(bytes) = std::fs::read(dir.join(&f)) else { continue };
+        let h = osu_header::parse(&bytes);
+        if h.mode != 0 {
+            continue;
+        }
+        if rec.diffs.is_empty() {
+            rec.title = h.title;
+            rec.artist = h.artist;
+            rec.creator = h.creator;
+            rec.online_id = h.set_id;
+        }
+        rec.diffs.push(Difficulty {
+            name: h.version,
+            audio_file: h.audio,
+            background_file: h.background,
+            length_ms: h.length_ms,
+            bpm: h.bpm,
+            star_rating: None,
+            md5: Some(format!("{:x}", md5::compute(&bytes))),
+            last_played_ms: None,
+            preview_time_ms: h.preview_time_ms,
+            osu_ref: f,
+        });
+    }
+    rec
+}
+
+/// The set folders of `songs` with their modified times, sorted by name.
+fn list_folders(songs: &Path) -> Result<Vec<(String, u64)>, LibraryError> {
+    let rd = std::fs::read_dir(songs).map_err(|e| LibraryError::io(songs, e))?;
+    let mut v: Vec<(String, u64)> = rd
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // Not `e.metadata()`: NTFS lists a folder's modified time late; the folder itself has it right.
+            let m = std::fs::metadata(e.path()).ok()?;
+            Some((name, mtime_ns(&m)))
+        })
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+/// Reads the listed folders on several threads, results in the order given.
+fn scan_many(songs: &Path, todo: &[(String, u64)]) -> Vec<FolderRec> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(todo.len().max(1));
+    let next = AtomicUsize::new(0);
+    let mut parts: Vec<Vec<(usize, FolderRec)>> = Vec::new();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((name, t)) = todo.get(i) else { break };
+                        out.push((i, scan_folder(songs, name, *t)));
+                    }
+                    out
+                })
+            })
+            .collect();
+        for h in handles {
+            parts.push(h.join().unwrap_or_default());
+        }
+    });
+    let mut all: Vec<(usize, FolderRec)> = parts.into_iter().flatten().collect();
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Brings the cache file for `songs` up to date: reads only the folders that are new or whose modified time changed,
+/// drops the ones that are gone, and writes the file (atomically) when anything changed. `songs` is only read.
+pub fn refresh_stable_cache(songs: &Path, cache_dir: &Path) -> Result<StableRefresh, LibraryError> {
+    let listed = list_folders(songs)?;
+    let file = stable_cache_file(cache_dir);
+    let cached = std::fs::read(&file).ok().and_then(|b| decode(&b, songs));
+    let had_cache = cached.is_some();
+    let mut old: HashMap<String, FolderRec> = cached.unwrap_or_default().into_iter().map(|r| (r.name.clone(), r)).collect();
+    let mut keep: Vec<Option<FolderRec>> = Vec::with_capacity(listed.len());
+    let mut todo: Vec<(String, u64)> = Vec::new();
+    for (name, t) in &listed {
+        match old.remove(name) {
+            Some(r) if r.mtime_ns == *t => keep.push(Some(r)),
+            _ => {
+                keep.push(None);
+                todo.push((name.clone(), *t));
+            }
+        }
+    }
+    let removed = old.len();
+    let mut fresh = scan_many(songs, &todo).into_iter();
+    let recs: Vec<FolderRec> = keep.into_iter().map(|k| k.or_else(|| fresh.next()).expect("one fresh record per gap")).collect();
+    let mut stats = StableRefresh { folders: recs.len(), rescanned: todo.len(), removed, written: false };
+    if todo.is_empty() && removed == 0 && had_cache {
+        return Ok(stats);
+    }
+    std::fs::create_dir_all(cache_dir).map_err(|e| LibraryError::io(cache_dir, e))?;
+    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, encode(songs, &recs)).map_err(|e| LibraryError::io(&tmp, e))?;
+    if let Err(e) = std::fs::rename(&tmp, &file) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(LibraryError::io(&file, e));
+    }
+    stats.written = true;
+    Ok(stats)
+}
+
+/// The records of the cache file for `songs`; `None` when there is no usable cache (missing, damaged, other folder).
+pub(crate) fn load_cached(songs: &Path, cache_dir: &Path) -> Option<Vec<FolderRec>> {
+    decode(&std::fs::read(stable_cache_file(cache_dir)).ok()?, songs)
+}
+
+/// The folder as a set; `None` when it has no osu!standard difficulty.
+pub(crate) fn to_set(songs: &Path, r: FolderRec) -> Option<BeatmapSet> {
+    if r.diffs.is_empty() {
+        return None;
+    }
+    Some(BeatmapSet {
+        title: r.title,
+        artist: r.artist,
+        creator: r.creator,
+        online_id: r.online_id,
+        date_added_ms: None,
+        source: Source::Stable,
+        difficulties: r.diffs,
+        files: SetFiles::Folder(songs.join(&r.name)),
+    })
+}
+
+fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
+    let mut o = Out(Vec::with_capacity(recs.len() * 300));
+    o.0.extend_from_slice(MAGIC);
+    o.u32(VERSION);
+    o.str(&songs.to_string_lossy());
+    o.u32(recs.len() as u32);
+    for r in recs {
+        o.str(&r.name);
+        o.u64(r.mtime_ns);
+        o.str(&r.title);
+        o.str(&r.artist);
+        o.str(&r.creator);
+        o.opt_u64(r.online_id);
+        o.u32(r.diffs.len() as u32);
+        for d in &r.diffs {
+            o.str(&d.name);
+            o.str(&d.audio_file);
+            o.str(&d.background_file);
+            o.f64(d.length_ms);
+            o.f64(d.bpm);
+            o.opt_str(&d.md5);
+            o.opt_i64(d.preview_time_ms);
+            o.str(&d.osu_ref);
+        }
+    }
+    let sum = checksum(&o.0);
+    o.u64(sum);
+    o.u64(END);
+    o.0
+}
+
+fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
+    let body_len = b.len().checked_sub(16)?;
+    if u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) != END || u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) != checksum(&b[..body_len]) {
+        return None;
+    }
+    let mut i = In { b: &b[..body_len], at: 0 };
+    if i.take(8)? != MAGIC || i.u32()? != VERSION || Path::new(&i.str()?) != songs {
+        return None;
+    }
+    let n = i.count(30)?;
+    let mut recs = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = i.str()?;
+        let mtime_ns = i.u64()?;
+        let (title, artist, creator) = (i.str()?, i.str()?, i.str()?);
+        let online_id = i.opt(|i| i.u64())?;
+        let nd = i.count(30)?;
+        let mut diffs = Vec::with_capacity(nd);
+        for _ in 0..nd {
+            diffs.push(Difficulty {
+                name: i.str()?,
+                audio_file: i.str()?,
+                background_file: i.str()?,
+                length_ms: i.f64()?,
+                bpm: i.f64()?,
+                star_rating: None,
+                md5: i.opt(|i| i.str())?,
+                last_played_ms: None,
+                preview_time_ms: i.opt(|i| i.i64())?,
+                osu_ref: i.str()?,
+            });
+        }
+        recs.push(FolderRec { name, mtime_ns, title, artist, creator, online_id, diffs });
+    }
+    (i.at == i.b.len()).then_some(recs)
+}

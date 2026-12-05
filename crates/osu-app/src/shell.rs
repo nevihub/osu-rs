@@ -125,6 +125,7 @@ impl<'a> Shell<'a> {
 pub fn run(args: Args) -> Result<(), String> {
     let lib = std::sync::Arc::new(loader::open_library(&args)?);
     println!("startup: library open at {:.0} ms", crate::hub::since_start_ms());
+    loader::refresh_stable_in_background(&args);
     let mut shell = Shell::new(&lib, args.mods);
     crate::game::run_menu(&lib, &mut shell, &args)
 }
