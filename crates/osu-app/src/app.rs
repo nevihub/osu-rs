@@ -142,6 +142,13 @@ pub(crate) struct App {
     offset_changed: Option<Instant>,
     /// MD5 of the map's `.osu` file: the key of the saved beatmap offset.
     md5: String,
+    /// The legacy HUD's key overlay: presses of K1, K2, M1, M2 this play.
+    key_overlay: crate::legacy::overlay::KeyOverlay,
+    /// Tab: the scoreboard of the map's saved scores (on by default, as in stable).
+    show_board: bool,
+    /// The saved scores of this map for the scoreboard, and the score store version they were read at.
+    board_scores: Arc<[(u64, u32)]>,
+    board_ver: u64,
     offset_store: OffsetStore,
     /// Alt is down (Alt and Plus or Minus change the beatmap offset).
     alt: bool,
@@ -461,6 +468,10 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         platform_offset_ms: lazer_offsets.platform_ms,
         offset_changed: None,
         md5,
+        key_overlay: crate::legacy::overlay::KeyOverlay::new(),
+        show_board: true,
+        board_scores: Arc::from(Vec::new()),
+        board_ver: 0,
         offset_store,
         alt: false,
         music_ms: info.duration_ms,
@@ -553,7 +564,9 @@ impl App {
         let (qpc, path, probing) = (self.qpc, self.input_path(), probe::enabled());
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
         let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
+        let key_overlay = &mut self.key_overlay;
         self.feeder.run(self.judge.as_mut(), &mut self.input, events, self.mouse_buttons, |judge, input, ev, t| {
+            key_overlay.observe(input, t);
             if let InputKind::Button { button, down } = ev.kind {
                 let seen = rawinput::qpc_now();
                 if path == probe::Path::Raw {
@@ -626,6 +639,7 @@ impl App {
         self.feeder.reset();
         // A button still down from before is held, not a new press.
         self.feeder.hold_through(&self.input);
+        self.key_overlay.reset(&self.input);
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(self.lead_in);
         }
@@ -973,8 +987,14 @@ impl App {
             }
             return;
         }
-        // shortcut: stable's keyToggleScoreboard (Tab) and keyScreenshot (F12) have nothing to act on here (no in-play
-        // leaderboard, no screenshot); keyVolumeIncrease / keyVolumeDecrease (Up, Down) stay the practice AR keys below.
+        if code == keys.toggle_scoreboard {
+            if !repeat {
+                self.show_board = !self.show_board;
+            }
+            return;
+        }
+        // shortcut: stable's keyScreenshot (F12) has nothing to act on here (no screenshot);
+        // keyVolumeIncrease / keyVolumeDecrease (Up, Down) stay the practice AR keys below.
         match code {
             _ if code == keys.increase_offset => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
             _ if code == keys.decrease_offset => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
@@ -1259,6 +1279,7 @@ impl App {
                 && let Some(f) = self.replay.as_mut().and_then(|r| r.take_until(t))
             {
                 self.input = Replay::input_of(&f);
+                self.key_overlay.observe(&self.input, f.time);
                 self.judge.frame(f.time, &self.input);
                 self.trail.push(f.time, self.input.cursor);
                 self.play_sounds();
@@ -1328,6 +1349,17 @@ impl App {
         }
         self.poll_prewarm();
         let practice = self.practice_view();
+        if self.board_ver != crate::scores::version() {
+            self.board_ver = crate::scores::version();
+            self.board_scores = crate::scores::rows_for(&self.md5).iter().map(|r| (r.score, r.combo)).collect();
+        }
+        let mut mod_list = crate::legacy::overlay::ModList::default();
+        if self.args.auto {
+            mod_list.push("AT");
+        }
+        for c in self.mods.codes() {
+            mod_list.push(c);
+        }
         let kind_now = self.menu_kind();
         let Some(r) = self.renderer.as_mut() else { return };
         // Minimised or hidden: nothing can be drawn (the play itself went on above).
@@ -1346,6 +1378,9 @@ impl App {
             auto: self.args.auto,
             debug: self.debug,
             practice,
+            keys: self.key_overlay,
+            mods: mod_list,
+            board: self.show_board.then(|| Arc::clone(&self.board_scores)),
         };
         let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
         compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx);

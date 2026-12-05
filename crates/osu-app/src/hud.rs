@@ -31,6 +31,12 @@ pub struct HudInfo {
     /// The debug read-out and the key hints (F1). Off by default.
     pub debug: bool,
     pub practice: PracticeView,
+    /// The key overlay's counts (legacy skin).
+    pub keys: crate::legacy::overlay::KeyOverlay,
+    /// The mods' pictures under the score (legacy skin).
+    pub mods: crate::legacy::overlay::ModList,
+    /// The saved scores of the map when the scoreboard is on (Tab): `(score, combo)` each.
+    pub board: Option<std::sync::Arc<[(u64, u32)]>>,
 }
 
 /// What the practice tools show: the section loop, notices, the pitch mode, the fail state.
@@ -318,7 +324,8 @@ fn write_opt<W: std::fmt::Write>(w: &mut W, v: Option<f64>, f: impl FnOnce(&mut 
     }
 }
 
-fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData) {
+/// `ur_line`: the unstable rate line may show (the legacy skin has none, as stable has none).
+fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData, ur_line: bool) {
     use std::fmt::Write;
     let (w, hh) = (h.window[0], h.window[1]);
     let pv = &h.practice;
@@ -347,7 +354,7 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
         let _ = write!(buf, "loop point {} set: press {} for the other", if pv.loop_a.is_some() { "A" } else { "B" }, if pv.loop_a.is_some() { "O" } else { "I" });
         skin::text(scene, assets, [w - 50.0, 112.0], 14.0, 0.0, BLUE0, Align::Right, buf.as_str());
     }
-    if pv.show_ur {
+    if pv.show_ur && ur_line {
         Sink::clear(&mut buf);
         let _ = buf.write_str("UR ");
         let _ = write_opt(&mut buf, d.stats.unstable_rate, |b, u| write!(b, "{u:.1}"));
@@ -485,7 +492,7 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
     } else if h.paused {
         scene.text([w / 2.0, 8.0], 16.0, [1.0, 1.0, 1.0, 0.7], Align::Center, "paused");
     }
-    practice_overlay(scene, assets, h, d);
+    practice_overlay(scene, assets, h, d, legacy.is_none());
     if let Some(age) = h.offset_age_ms.filter(|a| *a < OFFSET_TOAST_MS) {
         let a = (1.0 - (age / OFFSET_TOAST_MS).powi(4)) as f32;
         Sink::clear(&mut buf);

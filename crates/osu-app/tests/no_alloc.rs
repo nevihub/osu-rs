@@ -326,6 +326,7 @@ fn composing_a_play_frame_never_allocates() {
             mouse_buttons: true,
             ..Default::default()
         };
+        let board: std::sync::Arc<[(u64, u32)]> = std::sync::Arc::from(vec![(900_000u64, 300u32), (400_000, 120), (1_000, 5)]);
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: if use_legacy { legacy.as_deref() } else { None } };
         let run = |count_it: bool, pf: &mut Playfield, scene: &mut Scene, trail: &mut Trail| -> usize {
             let mut heap = 0;
@@ -345,6 +346,9 @@ fn composing_a_play_frame_never_allocates() {
                     auto: false,
                     debug: n % 9 == 0,
                     practice: practice.clone(),
+                    keys: osu_app::legacy::overlay::KeyOverlay::new(),
+                    mods: { let mut m = osu_app::legacy::overlay::ModList::default(); m.push("AT"); m.push("HD"); m },
+                    board: Some(board.clone()),
                 };
                 if count_it {
                     let (_, calls) = count(|| compose(scene, pf, t, input, trail, &info, &ctx));

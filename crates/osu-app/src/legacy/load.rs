@@ -502,5 +502,18 @@ fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
         }
         None => return Err(up.missing("scorebar-bg")),
     };
-    Ok(HudSet::new(combo, score, health))
+    let mut hud = HudSet::new(combo, score, health);
+    // lazer: LegacyKeyCounterDisplay / LegacyKeyCounter: GetTexture is optional, the display just draws nothing without them.
+    hud.key_bg = stack.texture("inputoverlay-background").map_err(err)?.map(|l| up.img(&l.value)).transpose()?;
+    hud.key = stack.texture("inputoverlay-key").map_err(err)?.map(|l| up.img(&l.value)).transpose()?;
+    hud.key_text = stack.custom_colour("InputOverlayText").map_or([0.0, 0.0, 0.0, 1.0], |c| colour(c.value));
+    hud.key_count = number_font(up, stack, Font::ScoreEntry)?;
+    for code in super::overlay::MOD_CODES {
+        if let Some(name) = super::overlay::mod_picture(code)
+            && let Some(l) = stack.texture(name).map_err(err)?
+        {
+            hud.mod_icons.push((code, up.img(&l.value)?));
+        }
+    }
+    Ok(hud)
 }

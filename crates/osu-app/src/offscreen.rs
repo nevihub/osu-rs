@@ -82,6 +82,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         None => None,
     };
     let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&loaded.map)) };
+    let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
     let mut pf = Playfield::new(loaded.map);
     if let Some(l) = &legacy {
         pf.recolour(l);
@@ -93,6 +94,16 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
     let mut trail = Trail::new();
+    let mut keys = crate::legacy::overlay::KeyOverlay::new();
+    // The scoreboard: the saved plays of this map (the user's own score file), as the window shows it.
+    let board: Option<Arc<[(u64, u32)]>> = Some(crate::scores::rows_for(&md5).iter().map(|r| (r.score, r.combo)).collect());
+    let mut mod_list = crate::legacy::overlay::ModList::default();
+    if args.auto {
+        mod_list.push("AT");
+    }
+    for c in args.mods.codes() {
+        mod_list.push(c);
+    }
 
     let times: Vec<(f64, std::path::PathBuf)> = if let Some(dir) = &args.png_dir {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -117,6 +128,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let (_, b) = section.range().ok_or("no loop")?;
             while let Some(f) = rp.take_until(b) {
                 input = Replay::input_of(&f);
+                keys.observe(&input, f.time);
                 judge.frame(f.time, &input);
             }
             let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
@@ -131,6 +143,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             // Every pass up to `t` goes to the judge, as the game would have fed it.
             while let Some(f) = rp.take_until(t) {
                 input = Replay::input_of(&f);
+                keys.observe(&input, f.time);
                 judge.frame(f.time, &input);
                 trail.push(f.time, input.cursor);
             }
@@ -161,6 +174,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 fail_on: args.fail,
                 mouse_buttons: true,
             },
+            keys,
+            mods: mod_list,
+            board: board.clone(),
         };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx);
         // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits.

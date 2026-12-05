@@ -29,6 +29,15 @@ pub struct HudSet {
     pub combo: Option<SpriteFont>,
     pub score: Option<SpriteFont>,
     pub health: Option<HealthSet>,
+    /// lazer: LegacyKeyCounterDisplay's `inputoverlay-background` and LegacyKeyCounter's `inputoverlay-key`.
+    pub key_bg: Option<Img>,
+    pub key: Option<Img>,
+    /// `[Colours] InputOverlayText` (black when the skin has none).
+    pub key_text: Color,
+    /// The `scoreentry` font the key counts are set in.
+    pub key_count: Option<SpriteFont>,
+    /// The `selection-mod-*` pictures by mod code.
+    pub mod_icons: Vec<(&'static str, Img)>,
     /// Combo seen last frame: `(combo, map time it changed, combo before)`.
     combo_state: Cell<(u32, f64, u32)>,
     /// The score roll and the health fill.
@@ -37,11 +46,20 @@ pub struct HudSet {
 
 impl HudSet {
     pub fn new(combo: Option<SpriteFont>, score: Option<SpriteFont>, health: Option<HealthSet>) -> Self {
-        Self { combo, score, health, combo_state: Cell::new((0, f64::NEG_INFINITY, 0)), anim: Default::default() }
+        Self { combo, score, health, key_bg: None, key: None, key_text: [0.0, 0.0, 0.0, 1.0], key_count: None, mod_icons: Vec::new(), combo_state: Cell::new((0, f64::NEG_INFINITY, 0)), anim: Default::default() }
     }
 }
 
 const WHITE: Color = [1.0; 4];
+
+/// The legacy score counter's digit count: stable writes the score with 8 digits, leading zeros kept.
+pub const LEGACY_SCORE_DIGITS: usize = 8;
+
+/// Stable's accuracy text: units from the right edge and below the score text.
+const ACC_RIGHT_MARGIN: f32 = 9.2;
+const ACC_TOP_MARGIN: f32 = 5.4;
+/// The pie's gap to the accuracy text (lazer says 18; stable's frame shows 8 beside the glyph bearings).
+const PIE_GAP: f32 = 8.0;
 
 /// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR.
 const MAGIC: f32 = 1.6;
@@ -72,13 +90,13 @@ pub fn hud_scale(w: f32, h: f32) -> f32 {
 }
 
 /// A scene seen in lazer UI units: everything given to it is multiplied by `u` (window pixels per unit).
-struct Units<'a> {
-    scene: &'a mut Scene,
-    u: f32,
+pub(super) struct Units<'a> {
+    pub(super) scene: &'a mut Scene,
+    pub(super) u: f32,
 }
 
 impl Units<'_> {
-    fn v(&self, p: [f32; 2]) -> [f32; 2] {
+    pub(super) fn v(&self, p: [f32; 2]) -> [f32; 2] {
         [p[0] * self.u, p[1] * self.u]
     }
     fn rect(&mut self, pos: [f32; 2], size: [f32; 2], color: Color) {
@@ -91,17 +109,14 @@ impl Units<'_> {
     fn ring(&mut self, c: [f32; 2], r: f32, thick: f32, top: Color, bottom: Color, fill: f32, blend: Blend) {
         self.scene.ring(self.v(c), r * self.u, thick * self.u, top, bottom, fill, blend);
     }
-    fn chevron(&mut self, c: [f32; 2], angle: f32, height: f32, thick: f32, color: Color, blend: Blend) {
-        self.scene.chevron(self.v(c), angle, height * self.u, thick * self.u, color, blend);
-    }
     #[allow(clippy::too_many_arguments)]
-    fn sprite_text(&mut self, font: &SpriteFont, pos: [f32; 2], anchor: [f32; 2], scale: f32, color: Color, blend: Blend, s: &str) {
+    pub(super) fn sprite_text(&mut self, font: &SpriteFont, pos: [f32; 2], anchor: [f32; 2], scale: f32, color: Color, blend: Blend, s: &str) {
         self.scene.sprite_text(font, self.v(pos), anchor, scale * self.u, color, blend, s);
     }
     fn sprite(&mut self, id: osu_render::SpriteId, src: [f32; 4], center: [f32; 2], size: [f32; 2], color: Color) {
         self.scene.sprite(id, src, self.v(center), self.v(size), 0.0, color, Blend::Alpha);
     }
-    fn img(&mut self, img: &Img, center: [f32; 2], k: f32, color: Color, blend: Blend) {
+    pub(super) fn img(&mut self, img: &Img, center: [f32; 2], k: f32, color: Color, blend: Blend) {
         img.draw_k(self.scene, self.v(center), k * self.u, 0.0, color, blend);
     }
 }
@@ -120,7 +135,10 @@ impl Legacy {
         self.song_progress(&mut s, acc_box, h.time_ms, d.first_hit_ms, d.last_hit_ms);
         self.combo_counter(&mut s, uh, d.stats.combo, h.time_ms);
         self.hit_error_meter(&mut s, uw, uh, d, h.time_ms);
+        self.mod_icons(&mut s, uw, h);
+        self.key_overlay(&mut s, uw, uh, h);
         let scene = s.scene;
+        self.scoreboard(scene, h, d);
         self.practice_strip(scene, w, hh, h, d);
     }
 
@@ -147,26 +165,29 @@ impl Legacy {
     }
 
     /// lazer: LegacyScoreCounter: `LegacySpriteText(Score)`, fixed width, anchored top right, scale 0.96, 10 px
-    /// beside the edge, at least 6 digits (standardised score display). Returns the bottom of the text.
+    /// beside the edge. Returns the bottom of the text.
+    /// // stable: 8 digits with leading zeros (seen in the PADORU recording); lazer pads to 6 (the user chose stable's look).
     fn score_counter(&self, scene: &mut Units, w: f32, t: f64, score: u64) -> f32 {
         let Some(font) = &self.hud.score else { return 0.0 };
         // lazer: LegacyScoreCounter rolls the number over 1000 ms (Easing.Out) and ScoreCounter pads it to 6 digits.
         let shown = self.hud.anim.score.shown(t, score as i64, 1000.0);
         let mut s = TextBuf::<24>::new();
-        crate::hud_anim::format_score(shown, 6, &mut s);
+        crate::hud_anim::format_score(shown, LEGACY_SCORE_DIGITS, &mut s);
         let k = 0.96;
         scene.sprite_text(font, [w - 10.0, 0.0], [1.0, 0.0], k, WHITE, Blend::Alpha, s.as_str());
         font.measure(s.as_str())[1] * k
     }
 
     /// lazer: LegacyAccuracyCounter: scale 0.6 * 0.96, top right with margins 17 and 9, below the score counter.
+    /// // stable: measured on the PADORU recording at 1080p, the text sits 11 px further right and 6 px higher than
+    /// lazer's margins give (right margin 9.2 units, top 5.4 units).
     /// Returns `(right edge x, top y, width, height)` of the text.
     fn accuracy_counter(&self, scene: &mut Units, w: f32, score_bottom: f32, acc: f64) -> [f32; 4] {
-        let Some(font) = &self.hud.score else { return [w - 17.0, score_bottom + 9.0, 0.0, 0.0] };
+        let Some(font) = &self.hud.score else { return [w - ACC_RIGHT_MARGIN, score_bottom + ACC_TOP_MARGIN, 0.0, 0.0] };
         let mut s = TextBuf::<24>::new();
         let _ = write!(s, "{:.2}%", (acc * 100.0).clamp(0.0, 100.0));
         let k = 0.6 * 0.96;
-        let (right, top) = (w - 17.0, score_bottom + 9.0);
+        let (right, top) = (w - ACC_RIGHT_MARGIN, score_bottom + ACC_TOP_MARGIN);
         scene.sprite_text(font, [right, top], [1.0, 0.0], k, WHITE, Blend::Alpha, s.as_str());
         let m = font.measure(s.as_str());
         [right, top, m[0] * k, m[1] * k]
@@ -176,7 +197,7 @@ impl Legacy {
     /// dot in the middle, left of the accuracy counter (18 units gap), centred on its height.
     fn song_progress(&self, scene: &mut Units, acc: [f32; 4], t: f64, first: f64, last: f64) {
         let size = 33.0;
-        let c = [acc[0] - acc[2] - 18.0 - size / 2.0, acc[1] + acc[3] / 2.0];
+        let c = [acc[0] - acc[2] - PIE_GAP - size / 2.0, acc[1] + acc[3] / 2.0];
         let r = size * 0.92 / 2.0;
         if t < first {
             // lazer: the intro runs backwards in green (199, 255, 47) at opacity 0.6; it counts the 2 s lead-in down.
@@ -213,7 +234,8 @@ impl Legacy {
         let _ = write!(text, "{shown}x");
         let text = text.as_str();
         let m = font.measure(text);
-        let (k0, left, bottom) = (1.28f32, 10.0f32, h - 10.0);
+        // stable: the PADORU recording has the number 5.5 units further left and 2 units lower than lazer's margin of 10.
+        let (k0, left, bottom) = (1.28f32, 4.5f32, h - 8.0);
         // The small bounce of the number (In then Out, 50 ms each) after the change.
         let bounce = if incremented && (160.0..260.0).contains(&e) {
             let x = (e - 160.0) / 100.0;
@@ -289,22 +311,20 @@ impl Legacy {
         }
     }
 
-    /// lazer: LegacyBarHitErrorMeter at the bottom centre: a black 0.6 background 19.2 tall, the hit windows as
-    /// coloured bars (widest at the back, 1.6 units per ms), a centre line, a 3 wide line per hit at its error
-    /// (additive, 0.4 fading to nothing over 10 s) and a small arrow at the smoothed average error.
+    /// lazer: LegacyBarHitErrorMeter at the bottom centre: a black 0.6 background, the hit windows as coloured bars
+    /// (widest at the back), a centre line, a line per hit at its error (additive, 0.4 fading to nothing over 10 s) and
+    /// an arrow at the smoothed average error.
+    /// // stable: the recording shows the bar 2 times lazer's height, twice its length (a zone is drawn at its full width, not half), in stable's
+    /// own bar colours, with a solid down-pointing arrow (24 x 13 px at 1080p) above the bar. Measured, see `bar_geometry`.
     fn hit_error_meter(&self, scene: &mut Units, w: f32, h: f32, d: &HudData, t: f64) {
         let Some(win) = d.windows else { return };
         let max = win.meh.max(1.0);
-        let bar = 3.0 * MAGIC;
-        let (cx, bottom) = (w / 2.0, h);
-        let cy = bottom - bar * 4.0 / 2.0;
-        let full = (max as f32) * MAGIC;
-        scene.rect([cx - full / 2.0, cy - bar * 2.0], [full, bar * 4.0], [0.0, 0.0, 0.0, 0.6]);
-        for (len, kind) in [(win.meh, Judgement::Meh), (win.ok, Judgement::Ok), (win.great, Judgement::Great)] {
-            let bw = len as f32 * MAGIC;
-            scene.rect([cx - bw / 2.0, cy - bar / 2.0], [bw, bar], kind.color());
+        let g = bar_geometry(w, h, max);
+        scene.rect([g.cx - g.full / 2.0, g.cy - g.height / 2.0], [g.full, g.height], [0.0, 0.0, 0.0, 0.6]);
+        for (len, col) in [(win.meh, BAR_MEH), (win.ok, BAR_OK), (win.great, BAR_GREAT)] {
+            let bw = 2.0 * len as f32 * g.per_ms;
+            scene.rect([g.cx - bw / 2.0, g.cy - g.bar / 2.0], [bw, g.bar], col);
         }
-        scene.rect([cx - 0.75 * MAGIC, cy - bar * 2.0], [1.5 * MAGIC, bar * 4.0], WHITE);
         let mut floating = 0.0f32;
         for m in d.errors {
             let e = t - m.time_ms;
@@ -314,12 +334,115 @@ impl Legacy {
             // lazer: getRelativeJudgementPosition: error / max window / 2 of the meter's width.
             let rel = ((m.error_ms / max) as f32 / 2.0).clamp(-0.5, 0.5);
             floating = floating * 0.8 + rel * 0.2;
-            let col = m.kind.color();
+            let col = bar_colour(m.kind);
             let a = 0.4 * (1.0 - progress(e, 0.0, 10_000.0) as f32);
-            scene.rect([cx + rel * full - 1.5, cy - bar * 2.0], [3.0, bar * 4.0], [col[0], col[1], col[2], a]);
+            scene.rect([g.cx + rel * g.full - 1.5, g.cy - g.height / 2.0], [3.0, g.height], [col[0], col[1], col[2], a]);
         }
-        // The arrow: a Triangle (17, 8) * 0.6 above the bar, pointing down.
-        let ax = cx + floating * full;
-        scene.chevron([ax, cy - bar * 2.0 - 3.0], std::f32::consts::FRAC_PI_2, 5.0, 2.0, WHITE, Blend::Alpha);
+        // The centre line over the hit lines (lazer adds the lines additively, which leaves a white line white).
+        scene.rect([g.cx - STEM_WIDTH / 2.0, g.cy - g.height / 2.0], [STEM_WIDTH, g.height], WHITE);
+        let ax = g.cx + floating * g.full;
+        let (top, aw, ah) = (g.cy - ARROW_TOP, ARROW_SIZE[0], ARROW_SIZE[1]);
+        for (x, y, rw, rh) in arrow_rows(ax, top, aw, ah, ARROW_ROWS) {
+            scene.rect([x, y], [rw, rh], WHITE);
+        }
+    }
+}
+
+/// Stable's bar colours (the `50`, `100` and `300` zones of its hit error meter), read from the PADORU recording.
+const BAR_MEH: Color = [218.0 / 255.0, 173.0 / 255.0, 70.0 / 255.0, 1.0];
+const BAR_OK: Color = [85.0 / 255.0, 226.0 / 255.0, 17.0 / 255.0, 1.0];
+const BAR_GREAT: Color = [48.0 / 255.0, 187.0 / 255.0, 231.0 / 255.0, 1.0];
+
+/// The bar colour of a judgement (a miss never lands on the bar; it takes the 50 colour).
+fn bar_colour(kind: Judgement) -> Color {
+    match kind {
+        Judgement::Great => BAR_GREAT,
+        Judgement::Ok => BAR_OK,
+        Judgement::Meh | Judgement::Miss => BAR_MEH,
+    }
+}
+
+/// The centre line's width and the arrow, in units (4 px, and 24 x 13 px at 1080p, 1.406 px per unit).
+const STEM_WIDTH: f32 = 3.0;
+const ARROW_SIZE: [f32; 2] = [19.0, 9.5];
+/// The arrow's top, above the bar's centre (21 px at 1080p).
+const ARROW_TOP: f32 = 15.0;
+const ARROW_ROWS: usize = 12;
+
+/// Where the bar sits, in units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BarGeometry {
+    /// Centre of the bar.
+    cx: f32,
+    cy: f32,
+    /// Full length (both sides of the widest window), units per ms of one side, height of the coloured bar and
+    /// of the whole meter.
+    full: f32,
+    per_ms: f32,
+    bar: f32,
+    height: f32,
+}
+
+/// `w` and `h` are the screen in units, `max` the widest window (ms).
+fn bar_geometry(w: f32, h: f32, max: f64) -> BarGeometry {
+    let bar = 3.0 * MAGIC * 2.0;
+    let height = bar * 4.0;
+    // lazer: 1.6 units per ms of one side (the recording's meh zone is 509 px at 1080p for a 113 ms window: 2.25 px/ms).
+    let per_ms = MAGIC;
+    BarGeometry { cx: w / 2.0, cy: h - height / 2.0, full: 2.0 * max as f32 * per_ms, per_ms, bar, height }
+}
+
+/// A solid triangle pointing down, as `rows` stacked rectangles `(x, y, width, height)`; `top` is its top edge and
+/// `ax` the x of its tip.
+/// // shortcut: stacked rectangles without anti-aliasing instead of a triangle primitive.
+fn arrow_rows(ax: f32, top: f32, w: f32, h: f32, rows: usize) -> impl Iterator<Item = (f32, f32, f32, f32)> {
+    let rh = h / rows as f32;
+    (0..rows).map(move |i| {
+        let k = 1.0 - (i as f32 + 0.5) / rows as f32;
+        let rw = (w * k).max(rh);
+        // Each row reaches half a row into the next, so no seam of half-covered pixels shows between them.
+        (ax - rw / 2.0, top + rh * i as f32, rw, if i + 1 < rows { rh * 1.5 } else { rh })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_matches_the_recording_at_1080p() {
+        // 1920 x 1080: 1.40625 px per unit. the map's meh window is about 113 ms.
+        let u = hud_scale(1920.0, 1080.0);
+        let g = bar_geometry(1920.0 / u, 1080.0 / u, 113.0);
+        let px = |v: f32| v * u;
+        assert!((px(g.full) - 509.0).abs() < 3.0, "{}", px(g.full));
+        assert!((px(g.cy) - 1053.0).abs() < 1.5, "{}", px(g.cy));
+        assert!((px(g.bar) - 13.5).abs() < 1.0);
+        assert!((px(g.cx) - 960.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_arrow_narrows_to_its_tip_and_fills_its_height() {
+        let rows: Vec<_> = arrow_rows(100.0, 10.0, 20.0, 12.0, 12).collect();
+        assert_eq!(rows.len(), 12);
+        assert!(rows[0].2 > rows[11].2);
+        assert!((rows[0].1 - 10.0).abs() < 1e-5);
+        let bottom = rows[11].1 + rows[11].3;
+        assert!((bottom - 22.0).abs() < 1e-4);
+        // Rows overlap their neighbour.
+        assert!(rows[0].1 + rows[0].3 > rows[1].1);
+        // Centred on the tip's x.
+        for r in &rows {
+            assert!((r.0 + r.2 / 2.0 - 100.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn the_legacy_score_has_eight_digits() {
+        let mut s = TextBuf::<24>::new();
+        crate::hud_anim::format_score(415_046, LEGACY_SCORE_DIGITS, &mut s);
+        assert_eq!(s.as_str(), "00415046");
+        crate::hud_anim::format_score(123_456_789, LEGACY_SCORE_DIGITS, &mut s);
+        assert_eq!(s.as_str(), "123456789");
     }
 }

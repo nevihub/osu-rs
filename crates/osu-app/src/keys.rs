@@ -143,7 +143,7 @@ pub struct StableKeys {
     pub skip: KeyCode,
     /// `keyQuickRetry`: hold to restart.
     pub quick_retry: KeyCode,
-    /// `keyToggleScoreboard` (nothing to toggle in this client).
+    /// `keyToggleScoreboard` (the in-play scoreboard).
     pub toggle_scoreboard: KeyCode,
     pub increase_offset: KeyCode,
     pub decrease_offset: KeyCode,

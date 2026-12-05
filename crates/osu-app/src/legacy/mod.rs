@@ -12,6 +12,7 @@ mod all_skins;
 mod draw;
 pub mod hud;
 mod load;
+pub mod overlay;
 #[cfg(test)]
 mod skin_tests;
 
