@@ -31,10 +31,16 @@ Updated 2026-12-04 (night). Rules: `AGENTS.md`. Versions: `reference/upstream.lo
 
 Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--windowed`.
 
+- Local scores, spinner SPM and bonus, hit lighting setting, legacy HUD in lazer units, laptop pack (`tools/make-pack.py`, x86-64-v3 build, `Documents/osu-rs-laptop.zip`).
+- Head-to-head 2026-12-04, Auto, Megalovania [Gaster Blaster], 1080p, quiet-ish PC, no PresentMon: first content ours ~0.3 s vs lazer ~2.5 s; gameplay working set 314 MB vs 875 MB; CPU 45% vs 104% of a core (lazer uncapped ~876 fps; our cap not matched). Harness: scratch `h2h.ps1` (lazer copy at V:/lazer-bench, sign-in removed).
+- Stable side by side (repeat_sliders map, Aristia(Edit)+trail, `--skin <folder>`): cursor and trail now playfield-scaled like lazer (match stable); lighten during breaks added.
+
 ## Running / next, in order
-1. Helper running: options panel restyled to match stable (`.assets/stable-options/options-*.jpg`, taken with stable's F12 because stable runs exclusive fullscreen and screen capture sees black).
-2. On a quiet PC with the screen on: three-way recording (ours / stable / lazer on a copy of its data): start-up, map load, frame times, sound sync, look. PresentMon for Vulkan-only on Auto (start-up ~294 ms vs ~620 ms) and borderless vs exclusive.
-3. Small: stable's offset step size (5 ms is a `shortcut:`), results curve scale (needs a stable played screenshot), oracle `preview_time_ms` in library-index, compare GSM/ADPCM skin sounds to BASS.
+1. Break dim curve: stable fades over ~1.2 s in / ~1 s out from the exact break edges and is a bit brighter; ours is lazer's 800 ms OutQuint ending 140 ms early. Decide which to follow.
+2. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
+3. Our private memory in play is 803 MB vs 314 MB working set: find what reserves it.
+4. Frame times / input delay vs lazer and Vulkan vs DX12 need PresentMon (admin or Performance Log Users).
+5. Small: stable's offset step size, results curve scale (stable results screen captured is an Auto play), oracle `preview_time_ms`, Argon HUD unscaled.
 
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.
