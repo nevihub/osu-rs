@@ -91,6 +91,25 @@ pub struct UiQuad {
     /// outlined equilateral triangle drawn in the quad, `[thickness, texelSize]` of its `m_BorderData` block. The texture
     /// coordinates of the quad are the triangle's own (`texture_coords` over the white pixel).
     pub triangle: Option<[f32; 2]>,
+    /// lazer's Argon health bar shaders instead of the texture shader (the quad is a `Box` with the white pixel).
+    pub shader: Option<UiShader>,
+}
+
+/// A lazer shader that draws a quad (`TextureShader` of `ArgonHealthDisplayBar` and `ArgonHealthDisplayBackground`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UiShader {
+    /// `sh_ArgonBarPath.fs`: the bar's `m_ArgonBarPathParameters` block.
+    ArgonBar {
+        /// `Size`: the drawable's `DrawSize`
+        size: [f32; 2],
+        progress_range: [f32; 2],
+        path_radius: f32,
+        glow_portion: f32,
+        bar_colour: [f32; 4],
+        glow_colour: [f32; 4],
+    },
+    /// `sh_ArgonBarPathBackground.fs`: `m_ArgonBarPathBackgroundParameters`.
+    ArgonBarBackground { size: [f32; 2] },
 }
 
 impl UiQuad {
@@ -106,6 +125,7 @@ impl UiQuad {
             blend: Blend::Alpha,
             wrap: [Wrap::None; 2],
             triangle: None,
+            shader: None,
         }
     }
 }
@@ -215,6 +235,8 @@ pub(crate) struct UiCmd {
     pub additive: bool,
     pub wrap: [Wrap; 2],
     pub triangle: Option<[f32; 2]>,
+    /// Kind (1 bar, 2 background) and index into the scene's shader records.
+    pub shader: Option<(u32, u32)>,
     /// Index into the mask table (0 is the renderer's root mask, the scene's masks follow).
     pub mask: u32,
 }
@@ -228,6 +250,8 @@ struct MaskEntry {
 #[derive(Default)]
 pub(crate) struct UiState {
     pub masks: Vec<MaskRecord>,
+    /// The parameter blocks of shader quads, stored as mask records after the masks.
+    pub shaders: Vec<MaskRecord>,
     stack: Vec<MaskEntry>,
     /// Scissor rectangles `[x0, y0, x1, y1]` pushed above the root's (which is the window).
     scissors: Vec<[i32; 4]>,
@@ -242,6 +266,7 @@ pub(crate) struct UiState {
 impl UiState {
     pub fn clear(&mut self) {
         self.masks.clear();
+        self.shaders.clear();
         self.stack.clear();
         self.scissors.clear();
         self.current = None;
@@ -350,6 +375,19 @@ impl Scene {
             self.ui.used.push(img.0);
         }
         self.ui.quads += 1;
+        // The shader's block goes into the mask table after the masks (`ui.wgsl` reads it as a `Mask`: rows 0..2 and rect).
+        let shader = q.shader.map(|sh| {
+            let zero = MaskRecord { rows: [[0.0; 4]; 3], rect: [0.0; 4], scissor: [0.0; 4], p0: [0.0; 4], p1: [0.0; 4], p2: [0.0; 4], border: [[0.0; 4]; 4] };
+            let (kind, rec) = match sh {
+                UiShader::ArgonBar { size, progress_range, path_radius, glow_portion, bar_colour, glow_colour } => (
+                    1,
+                    MaskRecord { rows: [bar_colour, glow_colour, [size[0], size[1], progress_range[0], progress_range[1]]], rect: [path_radius, glow_portion, 0.0, 0.0], ..zero },
+                ),
+                UiShader::ArgonBarBackground { size } => (2, MaskRecord { rows: [[0.0; 4], [0.0; 4], [size[0], size[1], 0.0, 0.0]], ..zero }),
+            };
+            self.ui.shaders.push(rec);
+            (kind, self.ui.shaders.len() as u32 - 1)
+        });
         self.cmds.push(Cmd::Ui(UiCmd {
             texture: q.texture,
             corners: [bl, br, tr, tl],
@@ -361,6 +399,7 @@ impl Scene {
             additive: q.blend == Blend::Additive,
             wrap: q.wrap,
             triangle: q.triangle,
+            shader,
             mask: self.ui.current_record,
         }));
     }

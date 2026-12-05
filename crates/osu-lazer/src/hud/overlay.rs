@@ -125,6 +125,7 @@ pub struct Hud {
 impl Hud {
     /// `new HUDOverlay(drawableRuleset, mods, configuration)` and its children, loaded, in `parent`.
     pub fn new(tree: &mut Tree, parent: NodeId, cfg: HudConfig) -> Hud {
+        super::textures::install_icons(&cfg.textures.icons);
         let root = composite(tree, parent, "HUDOverlay");
         tree.set_clock(root, Some(cfg.clock));
         tree.set_anchor(root, Anchor::CENTRE);
@@ -340,6 +341,13 @@ impl Hud {
             Parts::Triangles(t) => t.song_progress.update(tree, now, elapsed),
         }
         self.failing.update(tree, s.health, elapsed);
+    }
+
+    /// Gives the emit walk the uniform blocks of the nodes drawn by lazer's own shaders (the Argon health bar). After `Tree::update`.
+    pub fn set_shaders(&self, tree: &Tree, shaders: &mut QuadShaders) {
+        if let Parts::Argon(a) = &self.parts {
+            a.health.set_shaders(tree, shaders);
+        }
     }
 
     /// After `Tree::update`: the parts of `Update` and `UpdateAfterChildren` that read the layout.

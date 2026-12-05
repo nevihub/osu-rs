@@ -99,7 +99,7 @@ impl BarHitErrorMeter {
         // arrowContainer
         let arrow_container = composite(tree, inner, "Container");
         tree.set_name(arrow_container, "average chevron");
-        let arrow = sprite_icon(tree, arrow_container, CHEVRON_SIZE);
+        let arrow = sprite_icon(tree, arrow_container, CHEVRON_SIZE, Icon::ChevronRight);
         tree.set_anchor(arrow, Anchor::TOP_CENTRE);
         tree.set_origin(arrow, Anchor::CENTRE);
         tree.set_relative_position_axes(arrow, Axes::Y);
@@ -134,8 +134,8 @@ impl BarHitErrorMeter {
             tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutElasticHalf });
         }
         // recreateLabels(Icons)
-        for l in [label_early, label_late] {
-            sprite_icon(tree, l, ICON_SIZE);
+        for (l, icon) in [(label_early, Icon::Hare), (label_late, Icon::Tortoise)] {
+            sprite_icon(tree, l, ICON_SIZE, icon);
             tree.apply_op(l, Op::FadeInFromZero { duration: 500.0, easing: Easing::None });
         }
         // ColourBarVisibility

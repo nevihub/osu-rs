@@ -85,6 +85,12 @@ pub fn counter_font_store(assets: &Path, kind: CounterLookup) -> Result<FontStor
     page.write_to(&mut png, image::ImageFormat::Png).map_err(|e| FontError(e.to_string()))?;
     let mut store = FontStore::new(GLYPH_SCALE_ADJUST);
     store.add_font(&format!("Fonts/{FONT_NAME}"), &bin, &[png.get_ref()])?;
+    // lazer's glyphs are the textures `Gameplay/Fonts/argon-counter-<name>` of the texture store (its atlas, not the font atlas)
+    let namer: fn(char) -> String = match kind {
+        CounterLookup::Text => |c| format!("Gameplay/Fonts/argon-counter-{}", lookup_name(CounterLookup::Text, c)),
+        CounterLookup::Wireframes => |c| format!("Gameplay/Fonts/argon-counter-{}", lookup_name(CounterLookup::Wireframes, c)),
+    };
+    store.name_last_font_textures(osu_render::UiStore::Textures, namer);
     Ok(store)
 }
 

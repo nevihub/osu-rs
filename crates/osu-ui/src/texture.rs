@@ -7,7 +7,7 @@
 //! lazer keeps its textures in `osu.Game.Resources.dll`; the repo keeps what it needs as PNG files in `.assets/lazer`, one file per
 //! resource with the path's `/` written as `.` (`Textures.Cursor.menu-cursor.png` is lazer's `Textures/Cursor/menu-cursor`).
 
-use osu_render::{register_ui_image, UiImage};
+use osu_render::{register_ui_image_in, UiImage, UiStore, Wrap};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,7 +36,8 @@ impl Texture {
     /// A texture from straight RGBA pixels (at most 1000 x 1000, the size of a UI atlas page). `scale_adjust` is the store's
     /// `ScaleAdjust` (`DisplayWidth = Width / ScaleAdjust`). `None` when the picture is too large or `rgba` has the wrong length.
     pub fn from_rgba(name: &str, store: &str, rgba: Vec<u8>, width: u32, height: u32, scale_adjust: f32) -> Option<Texture> {
-        let image = register_ui_image(rgba, width, height)?;
+        // named, so a recorded atlas script (`set_ui_atlas_script`) can give it lazer's place in the atlas
+        let image = register_ui_image_in(UiStore::Textures, Some(name), rgba, width, height, Wrap::None, Wrap::None)?;
         Some(Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string() })))
     }
 

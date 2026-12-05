@@ -20,7 +20,7 @@ namespace LazerOracle
               decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
               decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
               atlas-mip-probe -o <out.json>   (what Direct3D11 GenerateMips makes of random RGBA8: the mip filter of lazer's texture atlas pages)
-              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] -o <out.json>
+              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--hud-only] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] -o <out.json>
                             targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results, song-select, pause, fail, main-menu (lazer's drawable tree; --pixels also saves <out>.<time>.png from a real GPU window)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
@@ -80,6 +80,8 @@ namespace LazerOracle
                     options["--pixels"] = "1";
                 else if (a == "--trace")
                     options["--trace"] = "1";
+                else if (a == "--hud-only")
+                    UiTreeCommand.HudOnly = true;
                 else if (a.StartsWith('-'))
                     throw new ArgumentException($"Unknown option {a}.");
                 else

@@ -2,10 +2,71 @@
 //!
 //! lazer: `textures.Get(@"KeyCounter/key-up")` (DefaultKeyCounter), `Icons/BeatmapDetails/mod-icon` (ModIcon), `Online/avatar-guest`
 //! (DrawableAvatar). The files come from `.assets/lazer` (`extract-lazer-assets --filter Textures.KeyCounter --filter
-//! Textures.Online.avatar-guest --filter mod-icon`, kept out of git).
+//! Textures.Online.avatar-guest --filter mod-icon`, kept out of git). The icon glyphs (`SpriteIcon`) come from `osu_ui::icons`.
 
+use osu_ui::icons::{fa, IconStore};
 use osu_ui::{Texture, TextureStore};
+use std::cell::RefCell;
 use std::path::Path;
+
+/// The icons the HUD's `SpriteIcon`s show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    /// `FontAwesome.Solid.ChevronLeft`
+    ChevronLeft,
+    /// `FontAwesome.Solid.ChevronRight`
+    ChevronRight,
+    /// `FontAwesome.Solid.Times`
+    Times,
+    /// `OsuIcon.Hare`
+    Hare,
+    /// `OsuIcon.Tortoise`
+    Tortoise,
+    /// `OsuIcon.ModAutoplay`
+    ModAutoplay,
+}
+
+/// The glyph textures of [`Icon`]. A glyph that could not be loaded is `None` (the `SpriteIcon` then draws nothing).
+#[derive(Clone, Default)]
+pub struct HudIcons {
+    glyphs: [Option<Texture>; 6],
+}
+
+impl HudIcons {
+    /// Reads the FontAwesome fonts and the `Icons` textures from `assets`; with no fonts there, every glyph is missing.
+    pub fn load(assets: &Path) -> HudIcons {
+        let Ok(mut store) = IconStore::load(assets) else { return HudIcons::default() };
+        HudIcons {
+            glyphs: [
+                store.solid(fa::CHEVRON_LEFT),
+                store.solid(fa::CHEVRON_RIGHT),
+                store.solid(fa::TIMES),
+                store.osu_icon("hare"),
+                store.osu_icon("tortoise"),
+                store.osu_icon("Mods/mod-autoplay"),
+            ],
+        }
+    }
+
+    pub fn get(&self, icon: Icon) -> Option<Texture> {
+        self.glyphs[icon as usize].clone()
+    }
+}
+
+thread_local! {
+    /// The icons of the HUD being built on this thread (`Hud::new` sets them: lazer's `SpriteIcon` looks its glyph up in the game's font store).
+    static ICONS: RefCell<HudIcons> = RefCell::new(HudIcons::default());
+}
+
+/// Makes `icons` the glyphs `SpriteIcon`s built from now on on this thread get.
+pub fn install_icons(icons: &HudIcons) {
+    ICONS.with(|i| *i.borrow_mut() = icons.clone());
+}
+
+/// The installed glyph of `icon`.
+pub fn icon(icon: Icon) -> Option<Texture> {
+    ICONS.with(|i| i.borrow().get(icon))
+}
 
 #[derive(Clone, Default)]
 pub struct HudTextures {
@@ -14,6 +75,7 @@ pub struct HudTextures {
     pub mod_icon: Option<Texture>,
     /// store `resources/large` (the avatar store: scale adjust 1)
     pub avatar_guest: Option<Texture>,
+    pub icons: HudIcons,
 }
 
 impl HudTextures {
@@ -26,6 +88,7 @@ impl HudTextures {
             key_glow: resources.get("KeyCounter/key-glow"),
             mod_icon: resources.get("Icons/BeatmapDetails/mod-icon"),
             avatar_guest: large.get("Online/avatar-guest"),
+            icons: HudIcons::load(assets),
         }
     }
 }

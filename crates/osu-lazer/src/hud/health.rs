@@ -9,6 +9,7 @@
 use super::feed::*;
 use super::util::*;
 use osu_judge::HitResult;
+use osu_render::UiShader;
 use osu_ui::*;
 
 pub const MAIN_PATH_RADIUS: f32 = 10.0;
@@ -127,6 +128,29 @@ impl HealthDisplay {
             glow_tween: ScalarTween::default(),
             pending_miss: false,
             miss_reset_at: None,
+        }
+    }
+
+    /// The uniform blocks of the three shader nodes, as `ArgonHealthDisplayBar.ArgonBarPathDrawNode.ApplyState` and
+    /// `ArgonHealthDisplayBackground`'s read them. Call after `Tree::update`, before the emit walk.
+    pub fn set_shaders(&self, tree: &Tree, shaders: &mut QuadShaders) {
+        let size = tree.draw_size(self.background);
+        shaders.set(self.background, Some(UiShader::ArgonBarBackground { size: [size.x, size.y] }));
+        for bar in [&self.glow_bar, &self.main_bar] {
+            let size = tree.draw_size(bar.node);
+            // lazer: ArgonHealthDisplayBar.ApplyState `progressRange = (Min(X, Y), Y)`
+            let (x, y) = bar.progress_range;
+            shaders.set(
+                bar.node,
+                Some(UiShader::ArgonBar {
+                    size: [size.x, size.y],
+                    progress_range: [x.min(y), y],
+                    path_radius: bar.path_radius,
+                    glow_portion: bar.glow_portion,
+                    bar_colour: bar.bar_colour.value.to_array(),
+                    glow_colour: bar.glow_colour.value.to_array(),
+                }),
+            );
         }
     }
 

@@ -137,7 +137,8 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, acronym: &str, textures: &HudTextur
     tree.set_alpha(acronym_text, 0.0);
 
     // modIcon: SpriteIcon, RelativeSizeAxes = Both, Width = 131 / 135f, Height = 92 / 135f
-    let glyph = composite(tree, main, "SpriteIcon");
+    // shortcut: only the autoplay icon exists in the HUD's mod list (see `ModDisplay`), upgrade with a per-mod icon table
+    let glyph = osu_ui::icons::add_sprite_icon(tree, main, super::textures::icon(Icon::ModAutoplay));
     tree.set_anchor(glyph, Anchor::CENTRE);
     tree.set_origin(glyph, Anchor::CENTRE);
     fill_parent(tree, glyph);

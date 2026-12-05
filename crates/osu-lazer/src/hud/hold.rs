@@ -56,7 +56,7 @@ impl HoldForMenuButton {
         fill_parent(tree, overlay);
         tree.set_colour(overlay, col(gray1()));
         tree.set_size(overlay, v2(0.9, 0.9));
-        let icon = sprite_icon(tree, outer, 15.0);
+        let icon = sprite_icon(tree, outer, 15.0, Icon::Times);
         tree.set_anchor(icon, Anchor::CENTRE);
         tree.set_origin(icon, Anchor::CENTRE);
         tree.set_size(button, v2(60.0, 60.0));

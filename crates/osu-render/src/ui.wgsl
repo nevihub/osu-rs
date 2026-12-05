@@ -247,6 +247,193 @@ fn dst_to_side_line(pixel_pos: vec2<f32>) -> f32 {
     return abs(v.x * r.y - v.y * r.x);
 }
 
+
+// lazer: Shaders/sh_ArgonBarPathUtils.h (the health bar's path distance), ported function by function.
+const PI: f32 = 3.1415926536;
+const HALF_PI: f32 = 1.57079632679;
+const TWO_PI: f32 = 6.28318530718;
+
+fn dst_to_line(start: vec2<f32>, end: vec2<f32>, pixel_pos: vec2<f32>) -> f32 {
+    let line_length = distance(end, start);
+    if (line_length < 0.001) {
+        return distance(pixel_pos, start);
+    }
+    let a = (end - start) / line_length;
+    let closest = clamp(dot(a, pixel_pos - start), 0.0, distance(end, start)) * a + start;
+    return distance(closest, pixel_pos);
+}
+
+fn dst_to_arc(arc_pos: vec2<f32>, radius: f32, angle: f32, pixel_pos_in: vec2<f32>, rotation: f32) -> f32 {
+    var pixel_pos = pixel_pos_in - arc_pos;
+    var pixel_angle = atan2(-pixel_pos.y, -pixel_pos.x) - HALF_PI + rotation;
+    pixel_angle += select(0.0, 1.0, pixel_angle < 0.0) * TWO_PI;
+    let cs = vec2<f32>(cos(pixel_angle - HALF_PI), sin(pixel_angle - HALF_PI));
+    pixel_pos = cs * vec2<f32>(distance(pixel_pos, vec2<f32>(0.0)));
+    pixel_pos.x = abs(pixel_pos.x);
+    let sc = vec2<f32>(sin(angle * 0.5), cos(angle * 0.5));
+    if (sc.y * pixel_pos.x > sc.x * pixel_pos.y) {
+        return length(pixel_pos - sc * radius);
+    }
+    return abs(length(pixel_pos) - radius);
+}
+
+fn dst_to_top_line(progress_range: vec2<f32>, p1: vec2<f32>, arc1_start: vec2<f32>, progress_arc1_start: f32, pixel_abs: vec2<f32>) -> f32 {
+    if (progress_range.x > progress_arc1_start) {
+        return 1000.0;
+    }
+    if (progress_arc1_start < 0.001) {
+        return distance(pixel_abs, arc1_start);
+    }
+    let range_y = min(progress_range.y, progress_arc1_start);
+    let start_pos = mix(p1, arc1_start, progress_range.x / progress_arc1_start);
+    let end_pos = mix(p1, arc1_start, range_y / progress_arc1_start);
+    return dst_to_line(start_pos, end_pos, pixel_abs);
+}
+
+fn dst_to_top_arc(progress_range: vec2<f32>, radius: f32, progress_arc1_start: f32, progress_arc1_end: f32, arc_centre: vec2<f32>, slash_angle: f32, full_arc_angle: f32, pixel_abs: vec2<f32>) -> f32 {
+    if (progress_range.x > progress_arc1_end || progress_range.y < progress_arc1_start) {
+        return 1000.0;
+    }
+    if (progress_arc1_end - progress_arc1_start < 0.001) {
+        return distance(pixel_abs, vec2<f32>(arc_centre.x, arc_centre.y - radius));
+    }
+    let rx = max(progress_range.x, progress_arc1_start);
+    let ry = min(progress_range.y, progress_arc1_end);
+    let current_arc_angle = full_arc_angle * (ry - rx) / (progress_arc1_end - progress_arc1_start);
+    let rotation_offset = full_arc_angle * (rx - progress_arc1_start) / (progress_arc1_end - progress_arc1_start);
+    return dst_to_arc(arc_centre, radius, current_arc_angle, pixel_abs, HALF_PI + (slash_angle + full_arc_angle - current_arc_angle) * 0.5 - rotation_offset);
+}
+
+fn dst_to_slash(progress_range: vec2<f32>, arc1_end: vec2<f32>, arc2_start: vec2<f32>, progress_arc1_end: f32, progress_arc2_start: f32, pixel_abs: vec2<f32>) -> f32 {
+    if (progress_range.x > progress_arc2_start || progress_range.y < progress_arc1_end) {
+        return 1000.0;
+    }
+    let rx = max(progress_range.x, progress_arc1_end);
+    let ry = min(progress_range.y, progress_arc2_start);
+    let start_pos = mix(arc1_end, arc2_start, (rx - progress_arc1_end) / (progress_arc2_start - progress_arc1_end));
+    let end_pos = mix(arc1_end, arc2_start, (ry - progress_arc1_end) / (progress_arc2_start - progress_arc1_end));
+    return dst_to_line(start_pos, end_pos, pixel_abs);
+}
+
+fn dst_to_bottom_arc(progress_range: vec2<f32>, radius: f32, progress_arc2_start: f32, progress_arc2_end: f32, arc_centre: vec2<f32>, slash_angle: f32, full_arc_angle: f32, pixel_abs: vec2<f32>) -> f32 {
+    if (progress_range.x > progress_arc2_end || progress_range.y < progress_arc2_start) {
+        return 1000.0;
+    }
+    if (progress_arc2_end - progress_arc2_start < 0.001) {
+        return distance(pixel_abs, vec2<f32>(arc_centre.x, arc_centre.y + radius));
+    }
+    let rx = max(progress_range.x, progress_arc2_start);
+    let ry = min(progress_range.y, progress_arc2_end);
+    let current_arc_angle = full_arc_angle * (ry - rx) / (progress_arc2_end - progress_arc2_start);
+    let rotation_offset = full_arc_angle * (rx - progress_arc2_start) / (progress_arc2_end - progress_arc2_start);
+    return dst_to_arc(arc_centre, radius, current_arc_angle, pixel_abs, PI + HALF_PI + (slash_angle - full_arc_angle + current_arc_angle) * 0.5 + rotation_offset);
+}
+
+fn dst_to_bottom_line(progress_range: vec2<f32>, arc2_end: vec2<f32>, p4: vec2<f32>, progress_arc2_end: f32, pixel_abs: vec2<f32>) -> f32 {
+    if (progress_range.y < progress_arc2_end) {
+        return 1000.0;
+    }
+    if (1.0 - progress_arc2_end < 0.001) {
+        return distance(pixel_abs, arc2_end);
+    }
+    let rx = max(progress_range.x, progress_arc2_end);
+    let start_pos = mix(arc2_end, p4, (rx - progress_arc2_end) / (1.0 - progress_arc2_end));
+    let end_pos = mix(arc2_end, p4, (progress_range.y - progress_arc2_end) / (1.0 - progress_arc2_end));
+    return dst_to_line(start_pos, end_pos, pixel_abs);
+}
+
+fn get_bar_texture_position(size: vec2<f32>, progress_range: vec2<f32>, path_radius: f32, pixel_abs: vec2<f32>) -> f32 {
+    let p1 = vec2<f32>(min(path_radius, size.x * 0.5), min(path_radius, size.y * 0.5));
+    let p4 = vec2<f32>(max(size.x - path_radius, size.x * 0.5), max(size.y - path_radius, size.y * 0.5));
+
+    if (p4.y == p1.y) {
+        return dst_to_line(vec2<f32>(p1.x + progress_range.x * (p4.x - p1.x), p1.y), vec2<f32>(p1.x + progress_range.y * (p4.x - p1.x), p1.y), pixel_abs);
+    }
+
+    let curve_start_offset = 70.0;
+    let curve_end_offset = 40.0;
+    let curve_smoothness = 10.0;
+
+    var top_width = max(size.x - path_radius - curve_start_offset, p1.x) - p1.x;
+    var bottom_width = p4.x - max(size.x - path_radius - curve_end_offset, p1.x);
+
+    if (top_width < bottom_width) {
+        let new_width = (top_width + bottom_width) * 0.5;
+        top_width = new_width;
+        bottom_width = new_width;
+    }
+
+    let p2 = vec2<f32>(p1.x + top_width, p1.y);
+    let p3 = vec2<f32>(p4.x - bottom_width, p4.y);
+
+    let slash_length = distance(p2, p3);
+    let round_offset = min(min(top_width, slash_length * 0.5), curve_smoothness);
+
+    let arc1_start = vec2<f32>(p2.x - round_offset, p2.y);
+    let arc1_end = mix(p2, p3, round_offset / slash_length);
+    let arc2_start = mix(p2, p3, 1.0 - round_offset / slash_length);
+    let arc2_end = vec2<f32>(p3.x + round_offset, p3.y);
+
+    var slash_angle = atan2(p2.y - p3.y, p2.x - p3.x) - HALF_PI;
+    slash_angle += select(0.0, 1.0, slash_angle < 0.0) * TWO_PI;
+    slash_angle = TWO_PI - HALF_PI - slash_angle;
+
+    let arc_angle = (HALF_PI - slash_angle * 0.5) * 2.0;
+    let arc_radius = round_offset * tan(slash_angle * 0.5);
+    let arc_length = arc_angle * arc_radius;
+
+    let length1 = arc1_start.x - p1.x;
+    let length2 = distance(arc1_end, arc2_start);
+    let length3 = p4.x - arc2_end.x;
+
+    let total_length = length1 + length2 + length3 + arc_length * 2.0;
+
+    let progress_arc1_start = length1 / total_length;
+    let progress_arc1_end = (length1 + arc_length) / total_length;
+    let progress_arc2_start = (length1 + arc_length + length2) / total_length;
+    let progress_arc2_end = (length1 + length2 + arc_length * 2.0) / total_length;
+    let arc1_centre = vec2<f32>(p2.x - round_offset, p2.y + arc_radius);
+    let arc2_centre = vec2<f32>(p3.x + round_offset, p3.y - arc_radius);
+
+    var min_dst = dst_to_top_line(progress_range, p1, arc1_start, progress_arc1_start, pixel_abs);
+    min_dst = min(min_dst, dst_to_top_arc(progress_range, arc_radius, progress_arc1_start, progress_arc1_end, arc1_centre, slash_angle, arc_angle, pixel_abs));
+    min_dst = min(min_dst, dst_to_slash(progress_range, arc1_end, arc2_start, progress_arc1_end, progress_arc2_start, pixel_abs));
+    min_dst = min(min_dst, dst_to_bottom_arc(progress_range, arc_radius, progress_arc2_start, progress_arc2_end, arc2_centre, slash_angle, arc_angle, pixel_abs));
+    min_dst = min(min_dst, dst_to_bottom_line(progress_range, arc2_end, p4, progress_arc2_end, pixel_abs));
+    return min_dst;
+}
+
+// lazer: Shaders/sh_ArgonBarPath.fs getColour (uniforms: bar, glow colour, path radius, glow portion)
+fn argon_bar_colour(bar: vec4<f32>, glow: vec4<f32>, path_radius: f32, glow_portion: f32, texture_pos_in: f32) -> vec4<f32> {
+    let absolute_glow_portion = path_radius * glow_portion;
+    let texture_pos = clamp(texture_pos_in, 0.0, path_radius);
+    if (texture_pos < path_radius - absolute_glow_portion - 1.0) {
+        return bar;
+    }
+    if (texture_pos < path_radius - absolute_glow_portion) {
+        return mix(glow, bar, path_radius - absolute_glow_portion - texture_pos);
+    }
+    // glowColAt: 8 multiplications stand in for InQuint
+    var mix_value = 1.0 - (texture_pos - path_radius + absolute_glow_portion) / absolute_glow_portion;
+    mix_value *= mix_value;
+    mix_value *= mix_value;
+    mix_value *= mix_value;
+    return vec4<f32>(glow.rgb, glow.a * mix_value);
+}
+
+// lazer: Shaders/sh_ArgonBarPathBackground.fs getColour
+fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> {
+    if (texture_pos > path_radius - 1.0) {
+        return mix(vec4<f32>(1.0), vec4<f32>(1.0, 1.0, 1.0, 0.0), texture_pos - (path_radius - 1.0));
+    }
+    let relative = clamp(texture_pos / path_radius, 0.0, 1.5);
+    let bg = mix(vec4<f32>(0.0, 0.0, 0.0, 0.2), vec4<f32>(1.0, 1.0, 1.0, 0.8), relative / 1.5);
+    if (texture_pos > path_radius - 2.0) {
+        return mix(bg, vec4<f32>(1.0), texture_pos - (path_radius - 2.0));
+    }
+    return bg;
+}
+
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let frag = i.clip; // the fragment position (pixel centre, window pixels)
@@ -265,6 +452,23 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // v_MaskingPosition: the pixel's position in masking space.
     let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
     let masking_pos = mp.xy / mp.z;
+
+    // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main (wrap T bits 5 and 6); the block is a record of the mask table
+    if ((i.ids.w & 96u) != 0u) {
+        let b = masks[u32(i.triangle.x)];
+        let resolution = i.tex_rect.zw - i.tex_rect.xy;
+        let pixel_pos = (i.uv - i.tex_rect.xy) / resolution;
+        let size = b.row2.xy;
+        var texel: vec4<f32>;
+        if ((i.ids.w & 32u) != 0u) {
+            let tex_pos = get_bar_texture_position(size, b.row2.zw, b.rect.x, size * pixel_pos);
+            texel = argon_bar_colour(b.row0, b.row1, b.rect.x, b.rect.y, tex_pos);
+        } else {
+            let tex_pos = get_bar_texture_position(size, vec2<f32>(0.0, 1.0), 10.0, size * pixel_pos);
+            texel = argon_bar_background_colour(tex_pos, 10.0);
+        }
+        return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
+    }
 
     // lazer: Shaders/sh_TriangleBorder.fs main (wrap T bit 4 selects it)
     if ((i.ids.w & 16u) != 0u) {

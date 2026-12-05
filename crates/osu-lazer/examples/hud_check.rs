@@ -209,11 +209,14 @@ fn main() {
     let mut load_at = -4.0f64;
     let mut lead = 0.0f64;
     let mut dump_passes = false;
+    let mut atlas_log: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--png" => png = true,
             "--load-at" => load_at = args.next().expect("ms").parse().expect("ms"),
             "--dump-passes" => dump_passes = true,
+            // the oracle's atlas log (ORACLE_ATLAS_LOG): pictures take lazer's place in the atlas, for pixel compares
+            "--atlas-log" => atlas_log = Some(PathBuf::from(args.next().expect("file"))),
             "--lead" => lead = args.next().expect("ms").parse().expect("ms"),
             "--bench" => bench = Some(args.next().expect("frames").parse().expect("frames")),
             other => panic!("unknown option {other}"),
@@ -234,6 +237,10 @@ fn main() {
         std::fs::write(out_dir.join(format!("{set}-passes.json")), serde_json::to_vec(&v).unwrap()).expect("write passes");
     }
 
+    if let Some(log) = &atlas_log {
+        let n = osu_lazer::atlas_log::feed_atlas_order(log).expect("atlas log readable");
+        println!("atlas script: {n} pictures");
+    }
     let assets = root.join(".assets/lazer");
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
@@ -305,6 +312,7 @@ fn main() {
         println!("{set} t={time}: {} nodes", nodes.len());
         if png && let Some(r) = renderer.as_mut() {
             gpu_scene.clear();
+            hud.set_shaders(&tree, &mut emitter.shaders);
             emitter.emit(&tree, &mut gpu_scene, EmitOptions { strict: false });
             r.render(&gpu_scene).expect("render");
             r.read_pixels().expect("read pixels").save(out_dir.join(format!("{set}-{height}.t{time}.png"))).expect("save png");
@@ -326,6 +334,7 @@ fn main() {
             let t0 = Instant::now();
             hud.frame(&mut tree, &HudFrame { time: g, state, cursor: Vec2::ZERO, judgements: &[] });
             gpu_scene.clear();
+            hud.set_shaders(&tree, &mut emitter.shaders);
             emitter.emit(&tree, &mut gpu_scene, EmitOptions::default());
             let u = t0.elapsed().as_secs_f64() * 1e6;
             let t1 = Instant::now();

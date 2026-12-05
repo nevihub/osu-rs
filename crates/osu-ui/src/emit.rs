@@ -18,6 +18,7 @@ use crate::cache::*;
 use crate::colour::{BlendFactor, BlendingParameters, ColourInfo, DrawColourInfo};
 use crate::math::*;
 use crate::node::*;
+use crate::shader::QuadShaders;
 use crate::text::TextBuilderGlyph;
 use crate::tree::Tree;
 use osu_render::{Blend, CompositeMasking, Corners, EdgeEffectKind, Layout, Scene, SliderId, SpriteTextPart, UiQuad, UiTexture};
@@ -341,12 +342,19 @@ pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &Dra
     })
 }
 
-fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats, layout: Layout) {
+fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
     match rec {
         Rec::None => {}
         Rec::Quad(q) => {
             stats.quads += 1;
-            sink.quad(q);
+            match shaders.get(id) {
+                Some(sh) => {
+                    let mut q = *q;
+                    q.shader = Some(sh);
+                    sink.quad(&q);
+                }
+                None => sink.quad(q),
+            }
         }
         Rec::Text(t) => {
             stats.texts += 1;
@@ -387,6 +395,8 @@ fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats, layo
 
 #[derive(Default)]
 pub struct Emitter {
+    /// Nodes drawn by one of lazer's own shaders (see `shader.rs`); the owner sets them each frame.
+    pub shaders: QuadShaders,
     stats: EmitStats,
     /// the renderer's playfield layout for the root's size (where a `Path` goes)
     layout: Option<Layout>,
@@ -433,7 +443,7 @@ impl Emitter {
         let mut stats = EmitStats::default();
         let root = tree.root();
         if tree.hot[root.0 as usize].present {
-            walk_cached(tree, sink, root, &mut stats, layout_of(tree));
+            walk_cached(tree, sink, root, &mut stats, layout_of(tree), &self.shaders);
         }
         self.stats = stats;
         stats
@@ -495,7 +505,7 @@ impl Emitter {
                         self.stats.texts += 1;
                         sink.text(&scratch, t.colour, t.shadow, t.blend);
                     }
-                    other => put(sink, child, other, &mut self.stats, self.layout.expect("layout set by the walk start")),
+                    other => put(sink, *c, child, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
                 }
             }
         }
@@ -505,7 +515,7 @@ impl Emitter {
     }
 }
 
-fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats, layout: Layout) {
+fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
     stats.containers_visited += 1;
     let masking = tree.hot[id.0 as usize].cflags & CF_MASKING != 0;
     let node = tree.node(id);
@@ -521,10 +531,10 @@ fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitS
             continue;
         }
         if h.leaf {
-            put(sink, tree.node(*c), &h.rec, stats, layout);
+            put(sink, *c, tree.node(*c), &h.rec, stats, layout, shaders);
             stats.blend_approximated += h.approx as u32;
         } else {
-            walk_cached(tree, sink, *c, stats, layout);
+            walk_cached(tree, sink, *c, stats, layout, shaders);
         }
     }
     if masking {

@@ -404,7 +404,8 @@ fn parallax(tree: &mut Tree, parent: NodeId, amount: f32) -> Parallax {
 #[allow(clippy::too_many_arguments)]
 fn glow_icon(tree: &mut Tree, parent: NodeId, type_name: &'static str, anchor_right: bool, x: f32, size: f32, sigma: f32, alpha: f32) -> NodeId {
     let n = composite(tree, parent, type_name);
-    let icon = sprite_icon(tree, n, size);
+    // lazer: BreakArrows: the left icons are `ChevronRight`, the right ones `ChevronLeft`
+    let icon = sprite_icon(tree, n, size, if anchor_right { Icon::ChevronRight } else { Icon::ChevronLeft });
     tree.set_anchor(icon, Anchor::CENTRE);
     tree.set_origin(icon, Anchor::CENTRE);
     tree.set_buffered(n, Some(Buffered { blur_sigma: v2(sigma, sigma), grayscale: 0.0, glow: true }));

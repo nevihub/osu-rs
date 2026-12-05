@@ -72,6 +72,9 @@ struct PageImage {
     rgba: Vec<u8>,
 }
 
+/// Where a font's glyph bitmaps are registered and under which names.
+type TextureNaming = (UiStore, fn(char) -> String);
+
 struct Font {
     /// `GlyphStore.FontName`: the last path segment of the asset name, for example `Torus-Regular`.
     name: String,
@@ -81,6 +84,8 @@ struct Font {
     kerning: HashMap<(char, char), i16>,
     pages: Vec<PageImage>,
     glyphs: HashMap<char, TexturedGlyph>,
+    /// See `FontStore::name_last_font_textures`.
+    texture_name: Option<TextureNaming>,
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -203,8 +208,18 @@ impl FontStore {
             kerning: parsed.kerning,
             pages,
             glyphs: HashMap::new(),
+            texture_name: None,
         });
         Ok(())
+    }
+
+    /// For the font added last: its glyph bitmaps are pictures of `store` called `namer(character)` instead of `{font}/{character}` in the
+    /// font atlas. For stores that build a font out of whole textures (lazer's `argon-counter`: `Gameplay/Fonts/argon-counter-<name>` of the
+    /// texture store), so a recorded atlas script finds them under the names lazer used.
+    pub fn name_last_font_textures(&mut self, store: UiStore, namer: fn(char) -> String) {
+        if let Some(f) = self.fonts.last_mut() {
+            f.texture_name = Some((store, namer));
+        }
     }
 
     /// Adds a font from files named `{prefix}.bin` and `{prefix}_{page}.png` in `dir` (the layout of lazer's resources
@@ -297,5 +312,8 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
         }
     }
     // framework: FontStore.Get(fontName, character): the texture is `Get("{store.FontName}/{character}")`, in the font store's atlas
-    register_ui_image_in(UiStore::Fonts, Some(&format!("{}/{}", font.name, character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None)
+    match font.texture_name {
+        Some((store, namer)) => register_ui_image_in(store, Some(&namer(character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
+        None => register_ui_image_in(UiStore::Fonts, Some(&format!("{}/{}", font.name, character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
+    }
 }

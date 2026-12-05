@@ -110,6 +110,8 @@ pub(crate) struct FrameBuilder {
     pub ui: Vec<UiInst>,
     /// The mask table of the frame: the root mask (the window), then the scene's masks.
     pub masks: Vec<MaskRecord>,
+    /// Index of the first shader block in `masks`.
+    pub shader_base: u32,
     /// Where each registered UI picture the renderer holds sits (`None`: not uploaded).
     pub ui_rects: Vec<Option<UiRect>>,
     pub window: [f32; 2],
@@ -148,6 +150,7 @@ impl FrameBuilder {
             shapes: Vec::new(),
             ui: Vec::new(),
             masks: Vec::new(),
+            shader_base: 0,
             ui_rects: Vec::new(),
             window: [1.0, 1.0],
             ui_run_start: 0,
@@ -364,6 +367,9 @@ impl FrameBuilder {
             border: [[0.0; 4]; 4],
         });
         self.masks.extend_from_slice(&scene.ui.masks);
+        // shader quads' blocks follow the masks
+        self.shader_base = self.masks.len() as u32;
+        self.masks.extend_from_slice(&scene.ui.shaders);
     }
 
     /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
@@ -415,12 +421,18 @@ impl FrameBuilder {
             colours: u.colours,
             coord,
             tex_rect,
-            misc: match u.triangle {
-                Some(t) => [blend_range[0], blend_range[1], t[0], t[1]],
-                None => [blend_range[0], blend_range[1], 0.0, 0.0],
+            misc: match (u.triangle, u.shader) {
+                (Some(t), _) => [blend_range[0], blend_range[1], t[0], t[1]],
+                (None, Some((_, k))) => [blend_range[0], blend_range[1], (self.shader_base + k) as f32, 0.0],
+                _ => [blend_range[0], blend_range[1], 0.0, 0.0],
             },
-            // wrap T bit 4: the TriangleBorder shader
-            ids: [u.mask, slot, u.wrap[0] as u32, u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 }],
+            // wrap T bit 4: the TriangleBorder shader; bits 5 and 6: the Argon bar and its background
+            ids: [
+                u.mask,
+                slot,
+                u.wrap[0] as u32,
+                u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 } | match u.shader { Some((1, _)) => 32, Some((2, _)) => 64, _ => 0 },
+            ],
         });
     }
 

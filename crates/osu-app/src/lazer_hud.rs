@@ -181,9 +181,9 @@ impl LazerHud {
 
     /// Appends the HUD's drawing to `scene` in window pixels (after the playfield).
     pub fn draw(&mut self, scene: &mut Scene) {
-        if self.built.is_none() {
-            return;
-        }
+        let Some(b) = self.built.as_ref() else { return };
+        // the Argon bar path shaders (health bar, score panel) ride on their quads
+        b.hud.set_shaders(&self.tree, &mut self.emitter.shaders);
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
     }

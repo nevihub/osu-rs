@@ -71,7 +71,7 @@ impl SkipOverlay {
         tree.set_colour(triangles, ColourInfo::gradient_vertical(SrgbColour(lighten(normal, 0.2)), SrgbColour(normal)));
         let flow = tree.add(aspect, Kind::FillFlow);
         for _ in 0..3 {
-            sprite_icon(tree, flow, 15.0);
+            sprite_icon(tree, flow, 15.0, Icon::ChevronRight);
         }
         tree.set_anchor(flow, Anchor::TOP_CENTRE);
         tree.set_relative_position_axes(flow, Axes::Y);

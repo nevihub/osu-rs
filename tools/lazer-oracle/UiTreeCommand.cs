@@ -55,6 +55,9 @@ namespace LazerOracle
             impl.SetValue(shared, impl.GetValue(new Random(seed)));
         }
 
+        /// <summary>--hud-only (pixel compare of the HUD): the background and the ruleset are not drawn.</summary>
+        public static bool HudOnly;
+
         public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
             if (!SKINS.Contains(skin))
@@ -458,6 +461,13 @@ namespace LazerOracle
                     {
                         SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() };
                         Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
+                        if (HudOnly)
+                        {
+                            // --hud-only: the screen's background is not drawn, so a pixel compare sees the HUD over black
+                            var bgStack = (Drawable)typeof(OsuScreenStack).GetField("backgroundScreenStack", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(stack)!;
+                            bgStack.Alpha = 0;
+                            bgStack.AlwaysPresent = true;
+                        }
 
                         // the autoplay score is made here (not inside the player) so its date, shown by the replay overlay ("Played on ..."), is fixed
                         var autoplay = new OsuModAutoplay();
@@ -465,6 +475,16 @@ namespace LazerOracle
                         score.ScoreInfo.Date = FIXED_DATE;
                         var player = new TestReplayPlayer(score, allowPause: true, showResults: false);
                         player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);
+                        if (HudOnly)
+                        {
+                            // --hud-only: the ruleset (playfield, hit objects, cursor) keeps running but is not drawn; the HUD is its sibling
+                            player.OnLoadComplete += _ =>
+                            {
+                                var rs = (Drawable)typeof(Player).GetProperty("DrawableRuleset", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                rs.Alpha = 0;
+                                rs.AlwaysPresent = true;
+                            };
+                        }
 
                         if (target == "player-loader")
                         {
