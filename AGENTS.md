@@ -55,7 +55,7 @@ cargo test -p <crate>
 cargo clippy -p <crate> --all-targets -- -D warnings
 ```
 
-While several workers build at once, each sets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-<crate>`. sccache (in `.cargo/config.toml`) fills a fresh folder from cache. The orchestrator deletes a worker's folder once its work is merged; V: is 128 GB and fills up.
+While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w6`, a free one picked by the orchestrator. Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's folder once its work is merged; V: is 128 GB and fills up.
 
 Iterate with `cargo check -p <crate>`; build and test once at the end.
 
