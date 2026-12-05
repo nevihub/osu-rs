@@ -422,6 +422,9 @@ impl Renderer {
                 label: Some("osu-render"),
                 required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 required_limits: wgpu::Limits::default(),
+                // The default `Performance` hint makes the NVIDIA driver commit ~500 MB of host-visible heap blocks
+                // up front (private bytes 808 MB in play); `MemoryUsage` keeps them small (536 MB) for the same scene.
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })
             .await
