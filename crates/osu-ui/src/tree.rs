@@ -559,6 +559,9 @@ impl Tree {
     pub fn set_origin_position(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite());
         let n = self.n(id);
+        if n.origin == Anchor::CUSTOM && n.custom_origin == v {
+            return;
+        }
         n.custom_origin = v;
         n.origin = Anchor::CUSTOM;
         self.inv_di(id);
@@ -578,6 +581,9 @@ impl Tree {
     pub fn set_relative_anchor_position(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite());
         let n = self.n(id);
+        if n.anchor == Anchor::CUSTOM && n.custom_relative_anchor == v {
+            return;
+        }
         n.custom_relative_anchor = v;
         n.anchor = Anchor::CUSTOM;
         self.inv_di(id);
