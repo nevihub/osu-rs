@@ -8,20 +8,36 @@ use crate::node::*;
 use crate::tree::Tree;
 use std::fmt::Write;
 
+/// What a dump says about a drawable's load state and `IsAlive`, for hosts that model the framework's loading (`LoadState`,
+/// `CompositeDrawable.updateChildrenLife`): the tree itself treats every node as loaded.
+pub type StateFn<'a> = &'a dyn Fn(NodeId) -> (&'static str, bool);
+
 /// Appends one JSON line per drawable under `root` to `lines`.
 pub fn dump(tree: &Tree, root: NodeId, lines: &mut Vec<String>) {
-    walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, lines);
+    let state = |id: NodeId| ("Loaded", tree.node(id).is_alive);
+    walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, &state, lines);
 }
 
-fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, lines: &mut Vec<String>) {
+/// Like `dump`, for the subtree of an inner node: the path of `root` is `0`, its geometry and colour come from its real ancestors.
+/// `state` gives each node's `load_state` and `alive`.
+pub fn dump_node(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<String>) {
+    let (di, ci) = match tree.node(root).parent {
+        Some(p) => (tree.draw_info(p), tree.draw_colour_info(p)),
+        None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+    };
+    walk(tree, root, "0".to_string(), 0, &di, &ci, state, lines);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, state: StateFn, lines: &mut Vec<String>) {
     let n = tree.node(id);
     let di = tree.child_draw_info(id, parent_di);
     let ci = tree.child_draw_colour_info(id, parent_ci, parent_di, &di);
     let mut s = String::with_capacity(512);
-    node_json(tree, id, &path, depth, &di, &ci, &mut s);
+    node_json(tree, id, &path, depth, &di, &ci, state(id), &mut s);
     lines.push(s);
     for (i, c) in n.children.iter().enumerate() {
-        walk(tree, *c, format!("{path}.{i}"), depth + 1, &di, &ci, lines);
+        walk(tree, *c, format!("{path}.{i}"), depth + 1, &di, &ci, state, lines);
     }
 }
 
@@ -90,14 +106,15 @@ fn json_str(s: &mut String, v: &str) {
     s.push('"');
 }
 
-fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, ci: &DrawColourInfo, s: &mut String) {
+#[allow(clippy::too_many_arguments)]
+fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, ci: &DrawColourInfo, state: (&'static str, bool), s: &mut String) {
     let n = tree.node(id);
-    let _ = write!(s, "{{\"path\":\"{path}\",\"depth\":{depth},\"type\":\"{}\"", n.kind.type_name());
+    let _ = write!(s, "{{\"path\":\"{path}\",\"depth\":{depth},\"type\":\"{}\"", n.type_name.unwrap_or(n.kind.type_name()));
     if !n.name.is_empty() {
         s.push_str(",\"name\":");
         json_str(s, &n.name);
     }
-    let _ = write!(s, ",\"present\":{},\"alive\":{}", n.is_present(), n.is_alive);
+    let _ = write!(s, ",\"load_state\":\"{}\",\"present\":{},\"alive\":{}", state.0, n.is_present(), state.1);
     if n.always_present {
         s.push_str(",\"always_present\":true");
     }
@@ -251,6 +268,13 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
             fv(s, *v);
         }
         s.push(']');
+    }
+    if let Some(h) = n.hit_object.as_deref() {
+        let _ = write!(
+            s,
+            ",\"hit_object\":{{\"type\":\"{}\",\"start_time\":{},\"combo_index\":{},\"index_in_combo\":{},\"state\":\"{}\",\"result\":\"{}\"}}",
+            h.kind, h.start_time, h.combo_index, h.index_in_combo, h.state, h.result
+        );
     }
     s.push('}');
 }

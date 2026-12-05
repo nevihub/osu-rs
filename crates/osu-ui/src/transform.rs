@@ -34,9 +34,11 @@ pub enum Member {
     RelativeChildSize,
     RelativeChildOffset,
     Spacing,
+    /// `CompositeDrawable.BorderColour` (`TransformTo(nameof(BorderColour), ...)`).
+    BorderColour,
 }
 
-const MEMBER_COUNT: usize = 16;
+const MEMBER_COUNT: usize = 17;
 
 impl Member {
     fn index(self) -> usize {
@@ -484,8 +486,8 @@ pub enum Op {
     MoveToX { x: f32, duration: f64, easing: Easing },
     MoveToY { y: f32, duration: f64, easing: Easing },
     MoveToOffset { offset: Vec2, duration: f64, easing: Easing },
-    // shortcut: ShearTo, PaddingTo, MarginTo and SpacingTo have no oracle fixture; the framework spells them TransformTo(nameof(Shear)) and so on
-    // (SpacingTo is TransformSpacingTo). Prove them with a fixture before a screen relies on them.
+    // ShearTo, PaddingTo, MarginTo and SpacingTo: the framework spells them TransformTo(nameof(Shear)) and so on (SpacingTo is
+    // TransformSpacingTo). PROVEN by the `transforms-members` fixture (oracle output in reference/golden/ui-framework).
     ShearTo { shear: Vec2, duration: f64, easing: Easing },
     PaddingTo { padding: MarginPadding, duration: f64, easing: Easing },
     MarginTo { margin: MarginPadding, duration: f64, easing: Easing },
@@ -1079,6 +1081,111 @@ impl Tree {
         }
         self.seq_sweep_at = (self.seqs.iter().filter(|s| s.is_some()).count() as u32).max(64);
         self.seq_live = live;
+    }
+}
+
+/// The delays `Tree::begin_absolute_sequence` replaced (framework: `AbsoluteSequenceSender`s); hand it back to
+/// `Tree::end_absolute_sequence`.
+#[must_use = "end the sequence with Tree::end_absolute_sequence"]
+pub struct AbsoluteSequence {
+    /// (node, delay before, delay set)
+    entries: Vec<(NodeId, f64, f64)>,
+}
+
+// Added for the lazer hit circle port (DrawableHitObject.UpdateState and the pieces that follow it).
+impl Tree {
+    /// framework: Transformable.AddDelay / CompositeDrawable.AddDelay: `TransformDelay += duration`, down the tree when `recursive`.
+    pub fn add_delay(&mut self, node: NodeId, duration: f64, recursive: bool) {
+        if duration == 0.0 && self.nodes[node.0 as usize].kind.is_composite() {
+            return;
+        }
+        self.nodes[node.0 as usize].transform_delay += duration;
+        if recursive {
+            for i in 0..self.nodes[node.0 as usize].children.len() {
+                let c = self.nodes[node.0 as usize].children[i];
+                self.add_delay(c, duration, true);
+            }
+        }
+    }
+
+    /// framework: Transformable.BeginDelayedSequence: `add_delay(node, delay, recursive)` now, and `end_delayed_sequence` with the same
+    /// arguments to leave it (the framework checks that the delay is back where it was left).
+    pub fn begin_delayed_sequence(&mut self, node: NodeId, delay: f64, recursive: bool) {
+        if delay != 0.0 {
+            self.add_delay(node, delay, recursive);
+        }
+    }
+
+    /// The end of a `begin_delayed_sequence` (the disposal of the framework's `DelayedSequenceSender`).
+    pub fn end_delayed_sequence(&mut self, node: NodeId, delay: f64, recursive: bool) {
+        if delay != 0.0 {
+            self.add_delay(node, -delay, recursive);
+        }
+    }
+
+    /// framework: Transformable.BeginAbsoluteSequence / CompositeDrawable.BeginAbsoluteSequence: every node of the subtree (all
+    /// children, alive or not) starts its new transforms at `start_time` on the shared clock.
+    pub fn begin_absolute_sequence(&mut self, node: NodeId, start_time: f64, recursive: bool) -> AbsoluteSequence {
+        let mut entries = Vec::new();
+        self.collect_absolute(node, start_time, recursive, &mut entries);
+        AbsoluteSequence { entries }
+    }
+
+    fn collect_absolute(&mut self, node: NodeId, start_time: f64, recursive: bool, out: &mut Vec<(NodeId, f64, f64)>) {
+        let old = self.nodes[node.0 as usize].transform_delay;
+        let new = start_time - self.time_of(node);
+        self.nodes[node.0 as usize].transform_delay = new;
+        out.push((node, old, new));
+        if recursive {
+            for i in 0..self.nodes[node.0 as usize].children.len() {
+                let c = self.nodes[node.0 as usize].children[i];
+                self.collect_absolute(c, start_time, true, out);
+            }
+        }
+    }
+
+    /// The disposal of the framework's `AbsoluteSequenceSender`s.
+    pub fn end_absolute_sequence(&mut self, seq: AbsoluteSequence) {
+        for (node, old, new) in seq.entries {
+            let now = self.nodes[node.0 as usize].transform_delay;
+            assert!(almost_equals_f64(new, now), "TransformStartTime at the end of absolute sequence is not the same as at the beginning, but should be. (begin={new} end={now})");
+            self.nodes[node.0 as usize].transform_delay = old;
+        }
+    }
+
+    /// framework: Transformable.ApplyTransformsAt / CompositeDrawable.ApplyTransformsAt (only with `RemoveCompletedTransforms` false).
+    pub fn apply_transforms_at(&mut self, node: NodeId, time: f64, propagate_children: bool) {
+        assert!(!self.nodes[node.0 as usize].remove_completed_transforms, "Cannot arbitrarily apply transforms with RemoveCompletedTransforms active.");
+        let mut events = std::mem::take(&mut self.events);
+        self.update_transforms_at(node, time, false, &mut events);
+        self.process_events(&mut events);
+        self.events = events;
+        self.sync_busy(node);
+        if propagate_children {
+            for i in 0..self.nodes[node.0 as usize].children.len() {
+                let c = self.nodes[node.0 as usize].children[i];
+                self.apply_transforms_at(c, time, true);
+            }
+        }
+    }
+
+    /// framework: Transformable.ClearTransformsAfter / CompositeDrawable.ClearTransformsAfter.
+    pub fn clear_transforms_after(&mut self, node: NodeId, time: f64, propagate_children: bool, member: Option<Member>) {
+        let mut events = std::mem::take(&mut self.events);
+        for t in self.nodes[node.0 as usize].trackers.iter_mut() {
+            if member.is_none_or(|m| t.has_member(m)) {
+                t.clear_transforms_after(time, member, &mut events);
+            }
+        }
+        self.process_events(&mut events);
+        self.events = events;
+        self.sync_busy(node);
+        if propagate_children {
+            for i in 0..self.nodes[node.0 as usize].children.len() {
+                let c = self.nodes[node.0 as usize].children[i];
+                self.clear_transforms_after(c, time, true, member);
+            }
+        }
     }
 }
 

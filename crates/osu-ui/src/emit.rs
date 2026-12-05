@@ -124,6 +124,8 @@ pub(crate) enum Rec {
     None,
     Quad(UiQuad),
     Text(TextRec),
+    /// A `TrianglesV2`: its quads are the node's own (`TrianglesState::quads`).
+    Triangles,
 }
 
 /// framework: Sprite.DrawTextureRectangle
@@ -236,7 +238,8 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
     match tree.node(id).kind {
         Kind::Box | Kind::Sprite => sprite_rec(tree, id, di, ci, strict, approx),
         Kind::Text => Rec::Text(text_rec(tree, id, di, ci, strict, approx)),
-        Kind::Container | Kind::FillFlow => unreachable!("composites are walked, not drawn"),
+        Kind::Triangles => Rec::Triangles,
+        Kind::Container | Kind::FillFlow | Kind::Grid => unreachable!("composites are walked, not drawn"),
     }
 }
 
@@ -287,6 +290,14 @@ fn put(sink: &mut impl Sink, node: &Node, rec: &Rec, stats: &mut EmitStats) {
         Rec::Text(t) => {
             stats.texts += 1;
             sink.text(&node.parts, t.colour, t.shadow, t.blend);
+        }
+        Rec::Triangles => {
+            if let Some(st) = node.triangles.as_deref() {
+                for q in &st.quads {
+                    stats.quads += 1;
+                    sink.quad(q);
+                }
+            }
         }
     }
 }
@@ -367,6 +378,16 @@ impl Emitter {
                     text_parts_into(&child.text.as_deref().expect("text state").characters, &cdi, &mut scratch);
                 }
                 let rec = leaf_rec(tree, *c, &cdi, &cci, o.strict, &mut approx);
+                if child.kind == Kind::Triangles {
+                    let mut quads = Vec::new();
+                    crate::triangles::triangle_quads_into(tree, *c, &cdi, &cci, o.strict, &mut approx, &mut quads);
+                    for q in &quads {
+                        self.stats.quads += 1;
+                        sink.quad(q);
+                    }
+                    self.stats.blend_approximated += approx as u32;
+                    continue;
+                }
                 self.stats.blend_approximated += approx as u32;
                 // `put` draws a text node's own parts; the reference walk has computed them fresh into `scratch`
                 match &rec {

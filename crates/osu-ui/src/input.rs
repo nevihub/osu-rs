@@ -21,7 +21,7 @@
 //!
 //! Not ported (and `todo!` where reachable): touch, tablet, joystick, MIDI, text input, `PassThroughInputManager`, `IsMaskedAway`
 //! culling (`shortcut:` positional input already stops at masking containers; it only differs for drawables outside the window),
-//! `IRequireHighFrequencyMousePosition`, `KeyBindingContainer.Prioritised`.
+//! `IRequireHighFrequencyMousePosition`.
 
 use crate::math::Vec2;
 use crate::node::*;
@@ -267,6 +267,9 @@ pub struct KeyBindingSet {
     pub matching: KeyCombinationMatchingMode,
     /// `KeyBindingContainer.HandleRepeats`
     pub handle_repeats: bool,
+    /// `KeyBindingContainer.Prioritised`: the container is offered input before its children (it moves itself to the end of the
+    /// back-to-front input queues).
+    pub prioritised: bool,
     pressed_bindings: Vec<usize>,
     pressed_actions: Vec<u32>,
     initiating_keys: Vec<InputKey>,
@@ -283,6 +286,7 @@ impl KeyBindingSet {
             simultaneous,
             matching,
             handle_repeats: true,
+            prioritised: false,
             pressed_bindings: Vec::new(),
             pressed_actions: Vec::new(),
             initiating_keys: Vec::new(),
@@ -433,19 +437,30 @@ pub struct TraceEvent {
     /// Further `(field, value)` pairs, values already formatted as JSON.
     pub details: Vec<(String, String)>,
     pub time: f64,
+    /// Where the entry sits in the order events started (`seq`, then `sub`): a framework event is written when it is handled, but
+    /// belongs where it started, before what its handler reported (samples). Sort by `(seq, sub)` for that order.
+    pub seq: u64,
+    pub sub: u32,
 }
 
 /// What a handler can ask for besides its answer.
 #[derive(Default)]
 pub struct HandlerCtx {
     focus: Option<Option<NodeId>>,
+    triggers: Vec<(NodeId, EventKind)>,
     reports: Vec<TraceEvent>,
     time: f64,
     node: Option<NodeId>,
     name: String,
+    seq: u64,
 }
 
 impl HandlerCtx {
+    /// `target.TriggerEvent(...)` (`TriggerClick()` and the like): the event is triggered, not routed, after the handler returns.
+    pub fn trigger(&mut self, target: NodeId, kind: EventKind) {
+        self.triggers.push((target, kind));
+    }
+
     /// `GetContainingFocusManager().ChangeFocus(target)`: applied when the handler returns.
     pub fn change_focus(&mut self, target: Option<NodeId>) {
         self.focus = Some(target);
@@ -461,6 +476,8 @@ impl HandlerCtx {
             handled: true,
             details: details.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             time: self.time,
+            seq: self.seq,
+            sub: self.reports.len() as u32 + 1,
         });
     }
 }
@@ -508,6 +525,9 @@ pub struct InputManager {
     started: bool,
     hover_updated: bool,
     sink: Option<Sink>,
+    seq: u64,
+    /// Write the events a handler-less key binding container takes to the sink too (off: only drawables with a handler are traced).
+    pub trace_binding_containers: bool,
 }
 
 impl Default for InputManager {
@@ -534,6 +554,8 @@ impl InputManager {
             started: false,
             hover_updated: false,
             sink: None,
+            seq: 0,
+            trace_binding_containers: false,
         }
     }
 
@@ -567,10 +589,17 @@ impl InputManager {
             handled: true,
             details: details.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             time: self.time,
+            seq: self.next_seq(),
+            sub: 0,
         };
         if let Some(s) = self.sink.as_mut() {
             s(&t);
         }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
     }
 
     /// `InputManager.FocusedDrawable`
@@ -1056,7 +1085,8 @@ impl InputManager {
     fn trigger_event(&mut self, tree: &mut Tree, ev: &UiEvent) -> bool {
         let target = ev.target;
         let mut handled = false;
-        let mut ctx = HandlerCtx { time: self.time, node: Some(target), name: tree.node(target).name.clone(), ..Default::default() };
+        let seq = self.next_seq();
+        let mut ctx = HandlerCtx { time: self.time, node: Some(target), name: tree.node(target).name.clone(), seq, ..Default::default() };
         let mut has_handler = false;
         let i = target.0 as usize;
         // a key binding event only goes to drawables that are handlers
@@ -1084,8 +1114,16 @@ impl InputManager {
         if let Some(f) = ctx.focus.take() {
             self.change_focus_inner(tree, f);
         }
-        if self.sink.is_some() && (has_handler || kb_event && tree.node(target).input.key_binding_handler) {
-            let t = trace_of(tree, ev, handled);
+        for (t, k) in std::mem::take(&mut ctx.triggers) {
+            self.trigger(tree, t, k);
+        }
+        // `trace_binding_containers`: a key binding container without a handler of its own is a drawable that took the event too (the
+        // oracle's game capture traces its `KeyDownEvent`; its framework fixtures only trace the probes)
+        if self.sink.is_some()
+            && (has_handler || kb_event && tree.node(target).input.key_binding_handler || self.trace_binding_containers && !kb_event && tree.node(target).key_bindings.is_some())
+        {
+            let mut t = trace_of(tree, ev, handled);
+            t.seq = seq;
             if let Some(s) = self.sink.as_mut() {
                 s(&t);
             }
@@ -1408,7 +1446,7 @@ fn trace_of(tree: &Tree, ev: &UiEvent, handled: bool) -> TraceEvent {
             d.push(("precise".into(), precise.to_string()));
         }
     }
-    TraceEvent { kind: "event".into(), target: tree.node(ev.target).name.clone(), node: Some(ev.target), event: ev.kind.name().into(), handled, details: d, time: ev.time }
+    TraceEvent { kind: "event".into(), target: tree.node(ev.target).name.clone(), node: Some(ev.target), event: ev.kind.name().into(), handled, details: d, time: ev.time, seq: 0, sub: 0 }
 }
 
 fn name_of(tree: &Tree, n: Option<NodeId>) -> String {
@@ -1461,7 +1499,7 @@ impl Tree {
 
     fn build_positional_queue(&self, id: NodeId, screen: Vec2, queue: &mut Vec<NodeId>) -> bool {
         let n = self.node(id);
-        if !n.is_present() {
+        if !n.is_present() || !n.input.propagate_input {
             return false;
         }
         if Self::handles_positional(n) && self.receive_positional_input_at(id, screen) {
@@ -1478,6 +1516,13 @@ impl Tree {
                 }
             }
         }
+        // KeyBindingContainer.BuildPositionalInputQueue: `if (Prioritised) { queue.Remove(this); queue.Add(this); }`
+        if n.key_bindings.as_ref().is_some_and(|k| k.prioritised) {
+            if let Some(i) = queue.iter().position(|q| *q == id) {
+                queue.remove(i);
+            }
+            queue.push(id);
+        }
         true
     }
 
@@ -1493,7 +1538,7 @@ impl Tree {
     /// framework: Drawable/CompositeDrawable.BuildNonPositionalInputQueue
     pub(crate) fn build_non_positional(&self, id: NodeId, queue: &mut Vec<NodeId>) -> bool {
         let n = self.node(id);
-        if !n.is_present() {
+        if !n.is_present() || !n.input.propagate_input {
             return false;
         }
         if Self::handles_non_positional(n) {
@@ -1501,6 +1546,13 @@ impl Tree {
         }
         if n.kind.is_composite() {
             self.build_non_positional_children(id, queue);
+        }
+        // KeyBindingContainer.BuildNonPositionalInputQueue
+        if n.key_bindings.as_ref().is_some_and(|k| k.prioritised) {
+            if let Some(i) = queue.iter().position(|q| *q == id) {
+                queue.remove(i);
+            }
+            queue.push(id);
         }
         true
     }

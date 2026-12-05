@@ -25,11 +25,15 @@ pub enum Kind {
     Sprite,
     FillFlow,
     Text,
+    /// `GridContainer` (`grid.rs`).
+    Grid,
+    /// lazer's `TrianglesV2` (`triangles.rs`).
+    Triangles,
 }
 
 impl Kind {
     pub fn is_composite(self) -> bool {
-        matches!(self, Kind::Container | Kind::FillFlow)
+        matches!(self, Kind::Container | Kind::FillFlow | Kind::Grid)
     }
 
     /// The C# class name the oracle writes.
@@ -40,6 +44,8 @@ impl Kind {
             Kind::Sprite => "Sprite",
             Kind::FillFlow => "FillFlowContainer",
             Kind::Text => "SpriteText",
+            Kind::Grid => "GridContainer",
+            Kind::Triangles => "TrianglesV2",
         }
     }
 }
@@ -121,6 +127,11 @@ pub struct InputProps {
     pub accepts_focus: bool,
     pub change_focus_on_click: bool,
     pub drag_blocks_click: bool,
+    /// `ReceivePositionalInputAt` is overridden to return `true` (`GameplayMenuOverlay`): the node takes positional input anywhere.
+    pub receive_positional_everywhere: bool,
+    /// `PropagatePositionalInputSubTree` / `PropagateNonPositionalInputSubTree`: `false` hides the node and its subtree from both
+    /// input queues (`VisibilityContainer` while its state is hidden).
+    pub propagate_input: bool,
     pub is_hovered: bool,
     pub has_focus: bool,
     pub is_dragged: bool,
@@ -135,15 +146,36 @@ impl InputProps {
         accepts_focus: false,
         change_focus_on_click: true,
         drag_blocks_click: true,
+        receive_positional_everywhere: false,
+        propagate_input: true,
         is_hovered: false,
         has_focus: false,
         is_dragged: false,
     };
 }
 
+/// The semantic identity of a `DrawableHitObject` (what the oracle writes as `hit_object`), for matching nodes across implementations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitObjectInfo {
+    /// The hit object's class: `HitCircle`, `Slider`, ...
+    pub kind: &'static str,
+    pub start_time: f64,
+    pub combo_index: i32,
+    pub index_in_combo: i32,
+    /// `DrawableHitObject.State.Value`: `Idle`, `Hit`, `Miss`, ...
+    pub state: &'static str,
+    /// `Result.Type`: `None`, `Great`, `Miss`, ...
+    pub result: &'static str,
+}
+
 pub struct Node {
     pub kind: Kind,
     pub name: String,
+    /// The C# class name the oracle writes as `type` when it is not the one of `kind` (`OsuSpriteText`, `GridContainer`, ...). Set it
+    /// with `Tree::set_type_name`; it changes nothing about behaviour.
+    pub type_name: Option<&'static str>,
+    /// Set on a `DrawableHitObject`; written to the dump as `hit_object`.
+    pub hit_object: Option<Box<HitObjectInfo>>,
     pub parent: Option<NodeId>,
     /// All children, in draw order (`Depth` descending, then insertion order).
     pub children: Vec<NodeId>,
@@ -212,6 +244,16 @@ pub struct Node {
     pub input: InputProps,
     /// A `KeyBindingContainer`'s bindings (`input.rs`).
     pub key_bindings: Option<Box<KeyBindingSet>>,
+    /// A `GridContainer`'s dimensions and cells (`grid.rs`).
+    pub grid: Option<Box<crate::grid::GridState>>,
+    /// This node is a `GridContainer` cell: what changes below it invalidates the grid (`CellContainer.OnInvalidate`).
+    pub grid_cell: bool,
+    /// A `TrianglesV2`'s properties and particles (`triangles.rs`).
+    pub triangles: Option<Box<crate::triangles::TrianglesState>>,
+    /// `TextFlowContainer.InnerFlow`: the text layout of a `FillFlow` (`textflow.rs`).
+    pub text_flow: Option<Box<crate::textflow::TextFlowState>>,
+    /// `TextFlowContainer.NewLineContainer`: `Some(IndicatesNewParagraph)`.
+    pub new_line: Option<bool>,
 
     // transforms
     pub trackers: Vec<Tracker>,
@@ -249,6 +291,8 @@ impl Node {
         Node {
             kind,
             name: String::new(),
+            type_name: None,
+            hit_object: None,
             parent: None,
             children: Vec::new(),
             alive: Vec::new(),
@@ -300,6 +344,11 @@ impl Node {
             text: if kind == Kind::Text { Some(Box::default()) } else { None },
             input: InputProps::DEFAULT,
             key_bindings: None,
+            grid: None,
+            grid_cell: false,
+            triangles: None,
+            text_flow: None,
+            new_line: None,
             trackers: Vec::new(),
             transform_delay: 0.0,
             last_update_transforms_time: 0.0,

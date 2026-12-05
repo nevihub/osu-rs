@@ -70,6 +70,7 @@ struct VOut {
     @location(2) @interpolate(flat) tex_rect: vec4<f32>,
     @location(3) @interpolate(flat) blend_range: vec2<f32>,
     @location(4) @interpolate(flat) ids: vec4<u32>,
+    @location(5) @interpolate(flat) triangle: vec2<f32>,
 };
 
 @vertex
@@ -91,6 +92,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
     o.uv = uv;
     o.tex_rect = i.tex_rect;
     o.blend_range = i.misc.xy;
+    o.triangle = i.misc.zw;
     o.ids = i.ids;
     return o;
 }
@@ -238,6 +240,13 @@ fn wrap1(coord: f32, mode: u32, range_min: f32, range_max: f32) -> f32 {
     return coord;
 }
 
+// lazer: osu.Game.Resources Shaders/sh_TriangleBorder.fs dstToSideLine (the line from (0, 1) to (0.5, 0))
+fn dst_to_side_line(pixel_pos: vec2<f32>) -> f32 {
+    let v = vec2<f32>(0.4472, -0.8944);
+    let r = vec2<f32>(pixel_pos.x, pixel_pos.y - 1.0);
+    return abs(v.x * r.y - v.y * r.x);
+}
+
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let frag = i.clip; // the fragment position (pixel centre, window pixels)
@@ -256,6 +265,28 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // v_MaskingPosition: the pixel's position in masking space.
     let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
     let masking_pos = mp.xy / mp.z;
+
+    // lazer: Shaders/sh_TriangleBorder.fs main (wrap T bit 4 selects it)
+    if ((i.ids.w & 16u) != 0u) {
+        let thickness = i.triangle.x;
+        let texel_size = i.triangle.y;
+        var pixel_pos = i.uv / (i.tex_rect.zw - i.tex_rect.xy);
+        pixel_pos.x = 0.5 - abs(pixel_pos.x - 0.5);
+        if (pixel_pos.y < 1.0 - 2.0 * pixel_pos.x) {
+            return vec4<f32>(0.0);
+        }
+        let dst = min(1.0 - pixel_pos.y, dst_to_side_line(pixel_pos));
+        var alpha = 0.0;
+        if (texel_size == 0.0) {
+            alpha = step(dst, thickness);
+        } else if (dst < texel_size) {
+            alpha = smoothstep(0.0, texel_size, dst);
+        } else {
+            alpha = smoothstep(texel_size, 0.0, dst - thickness);
+        }
+        let col = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
+        return vec4<f32>(col.rgb, col.a * alpha);
+    }
 
     let wrap_s = i.ids.z;
     let wrap_t = i.ids.w;

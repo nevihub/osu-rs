@@ -247,6 +247,7 @@ namespace LazerOracle
         {
             private readonly List<KeyBinding> bindings = new List<KeyBinding>();
             private readonly bool handleRepeats;
+            private readonly bool prioritised;
 
             public ProbeBindingContainer(JsonElement spec)
                 : base(
@@ -254,6 +255,7 @@ namespace LazerOracle
                     spec.TryGetProperty("matching", out var mm) ? Enum.Parse<KeyCombinationMatchingMode>(mm.GetString()!) : KeyCombinationMatchingMode.Any)
             {
                 handleRepeats = !spec.TryGetProperty("handle_repeats", out var hr) || hr.GetBoolean();
+                prioritised = spec.TryGetProperty("prioritised", out var pr) && pr.GetBoolean();
 
                 foreach (var b in spec.GetProperty("bindings").EnumerateArray())
                 {
@@ -265,6 +267,8 @@ namespace LazerOracle
             public override IEnumerable<IKeyBinding> DefaultKeyBindings => bindings;
 
             protected override bool HandleRepeats => handleRepeats;
+
+            protected override bool Prioritised => prioritised;
         }
 
         /// <summary>The root of an input fixture: an InputManager fed by the script instead of a device.</summary>
@@ -537,6 +541,38 @@ namespace LazerOracle
 
             private static double dur(JsonElement st) => st.TryGetProperty("duration", out var e) ? e.GetDouble() : 0;
 
+            private static Dimension dimension(JsonElement e) => new Dimension(
+                e.TryGetProperty("mode", out var m) ? Enum.Parse<GridSizeMode>(m.GetString()!) : GridSizeMode.Distributed,
+                e.TryGetProperty("size", out var sz) ? f(sz) : 0,
+                e.TryGetProperty("min_size", out var mn) ? f(mn) : 0,
+                e.TryGetProperty("max_size", out var mx) ? f(mx) : float.MaxValue);
+
+            /// <summary>The SpriteText properties of a spec (a node, or a part of a text flow).</summary>
+            private static void configureText(SpriteText st, JsonElement s)
+            {
+                if (s.TryGetProperty("font", out var fo))
+                {
+                    st.Font = OsuFont.GetFont(
+                        fo.TryGetProperty("typeface", out var tf) ? Enum.Parse<Typeface>(tf.GetString()!) : Typeface.Torus,
+                        fo.TryGetProperty("size", out var fs) ? f(fs) : OsuFont.DEFAULT_FONT_SIZE,
+                        fo.TryGetProperty("weight", out var fw) ? Enum.Parse<FontWeight>(fw.GetString()!) : FontWeight.Medium,
+                        fo.TryGetProperty("italics", out var fi) && fi.GetBoolean(),
+                        fo.TryGetProperty("fixed_width", out var ff) && ff.GetBoolean());
+                }
+
+                if (s.TryGetProperty("text", out var tt)) st.Text = tt.GetString()!;
+                if (s.TryGetProperty("shadow", out var shd)) st.Shadow = shd.GetBoolean();
+                if (s.TryGetProperty("shadow_colour", out var shc)) st.ShadowColour = c4(shc);
+                if (s.TryGetProperty("shadow_offset", out var sho)) st.ShadowOffset = vec(sho);
+                if (s.TryGetProperty("spacing", out var spg)) st.Spacing = vec(spg);
+                if (s.TryGetProperty("multiline", out var ml)) st.AllowMultiline = ml.GetBoolean();
+                if (s.TryGetProperty("truncate", out var tr)) st.Truncate = tr.GetBoolean();
+                if (s.TryGetProperty("ellipsis", out var el)) st.EllipsisString = el.GetString()!;
+                if (s.TryGetProperty("use_full_glyph_height", out var ufh)) st.UseFullGlyphHeight = ufh.GetBoolean();
+                if (s.TryGetProperty("max_width", out var mxw)) st.MaxWidth = f(mxw);
+                if (s.TryGetProperty("padding", out var stp)) st.Padding = mp(stp);
+            }
+
             private Drawable build(JsonElement s, bool rewind, bool isRoot, bool input = false)
             {
                 string type = s.GetProperty("type").GetString()!;
@@ -548,6 +584,8 @@ namespace LazerOracle
                     "Sprite" => new Sprite(),
                     "SpriteText" => new SpriteText(),
                     "FillFlowContainer" => new FillFlowContainer(),
+                    "GridContainer" => new GridContainer(),
+                    "TextFlowContainer" => new TextFlowContainer(),
                     "KeyBindingContainer" => new ProbeBindingContainer(s.GetProperty("key_bindings")),
                     _ => throw new ArgumentException($"unknown drawable type {type}"),
                 };
@@ -603,28 +641,43 @@ namespace LazerOracle
                 }
 
                 if (d is SpriteText st)
-                {
-                    if (s.TryGetProperty("font", out var fo))
-                    {
-                        st.Font = OsuFont.GetFont(
-                            fo.TryGetProperty("typeface", out var tf) ? Enum.Parse<Typeface>(tf.GetString()!) : Typeface.Torus,
-                            fo.TryGetProperty("size", out var fs) ? f(fs) : OsuFont.DEFAULT_FONT_SIZE,
-                            fo.TryGetProperty("weight", out var fw) ? Enum.Parse<FontWeight>(fw.GetString()!) : FontWeight.Medium,
-                            fo.TryGetProperty("italics", out var fi) && fi.GetBoolean(),
-                            fo.TryGetProperty("fixed_width", out var ff) && ff.GetBoolean());
-                    }
+                    configureText(st, s);
 
-                    if (s.TryGetProperty("text", out var tt)) st.Text = tt.GetString()!;
-                    if (s.TryGetProperty("shadow", out var shd)) st.Shadow = shd.GetBoolean();
-                    if (s.TryGetProperty("shadow_colour", out var shc)) st.ShadowColour = c4(shc);
-                    if (s.TryGetProperty("shadow_offset", out var sho)) st.ShadowOffset = vec(sho);
-                    if (s.TryGetProperty("spacing", out var spg)) st.Spacing = vec(spg);
-                    if (s.TryGetProperty("multiline", out var ml)) st.AllowMultiline = ml.GetBoolean();
-                    if (s.TryGetProperty("truncate", out var tr)) st.Truncate = tr.GetBoolean();
-                    if (s.TryGetProperty("ellipsis", out var el)) st.EllipsisString = el.GetString()!;
-                    if (s.TryGetProperty("use_full_glyph_height", out var ufh)) st.UseFullGlyphHeight = ufh.GetBoolean();
-                    if (s.TryGetProperty("max_width", out var mxw)) st.MaxWidth = f(mxw);
-                    if (s.TryGetProperty("padding", out var stp)) st.Padding = mp(stp);
+                if (d is GridContainer grid)
+                {
+                    if (s.TryGetProperty("padding", out var gpd)) grid.Padding = mp(gpd);
+                    if (s.TryGetProperty("rows", out var rws)) grid.RowDimensions = rws.EnumerateArray().Select(dimension).ToArray();
+                    if (s.TryGetProperty("columns", out var cls)) grid.ColumnDimensions = cls.EnumerateArray().Select(dimension).ToArray();
+
+                    // "content": rows of cells; a cell is a node spec or null
+                    if (s.TryGetProperty("content", out var cnt))
+                    {
+                        grid.Content = cnt.EnumerateArray()
+                                          .Select(row => row.EnumerateArray().Select(cell => cell.ValueKind == JsonValueKind.Null ? null! : build(cell, rewind, false)).ToArray())
+                                          .ToArray();
+                    }
+                }
+
+                if (d is TextFlowContainer flow)
+                {
+                    if (s.TryGetProperty("padding", out var tpd)) flow.Padding = mp(tpd);
+                    if (s.TryGetProperty("auto_size_axes", out var tas)) flow.AutoSizeAxes = Enum.Parse<Axes>(tas.GetString()!);
+                    if (s.TryGetProperty("text_anchor", out var tan)) flow.TextAnchor = Enum.Parse<Anchor>(tan.GetString()!);
+                    if (s.TryGetProperty("line_spacing", out var lsp)) flow.LineSpacing = f(lsp);
+                    if (s.TryGetProperty("paragraph_spacing", out var psp)) flow.ParagraphSpacing = f(psp);
+                    if (s.TryGetProperty("first_line_indent", out var fli)) flow.FirstLineIndent = f(fli);
+                    if (s.TryGetProperty("content_indent", out var cin)) flow.ContentIndent = f(cin);
+
+                    // "parts": {"text", + the SpriteText properties}, {"new_line": true}, {"new_paragraph": true}
+                    if (s.TryGetProperty("parts", out var prts))
+                    {
+                        foreach (JsonElement part in prts.EnumerateArray())
+                        {
+                            if (part.TryGetProperty("new_line", out _)) flow.NewLine();
+                            else if (part.TryGetProperty("new_paragraph", out _)) flow.NewParagraph();
+                            else flow.AddText(part.GetProperty("text").GetString()!, t => configureText(t, part));
+                        }
+                    }
                 }
 
                 if (d is Container<Drawable> c)
@@ -698,6 +751,8 @@ namespace LazerOracle
                     case "MoveToX": { float v = f(st.GetProperty("value")); return o => o.MoveToX(v, d, e); }
                     case "MoveToY": { float v = f(st.GetProperty("value")); return o => o.MoveToY(v, d, e); }
                     case "MoveToOffset": { Vector2 v = vec(st.GetProperty("value")); return o => o.MoveToOffset(v, d, e); }
+                    case "ShearTo": { Vector2 v = vec(st.GetProperty("value")); return o => o.TransformTo(nameof(Drawable.Shear), v, d, e); }
+                    case "MarginTo": { MarginPadding v = mp(st.GetProperty("value")); return o => o.TransformTo(nameof(Drawable.Margin), v, d, e); }
                     default: throw new ArgumentException($"unknown transform op {op}");
                 }
             }
@@ -739,6 +794,16 @@ namespace LazerOracle
 
                             break;
                         }
+
+                        // transforms whose member is not on Drawable: typed on the concrete container, so they cannot join a chain (first step, alone)
+                        case "PaddingTo":
+                            ((Container)target).TransformTo(nameof(Container.Padding), mp(st.GetProperty("value")), dur(st), easing(st));
+                            break;
+
+                        case "SpacingTo":
+                            if (target is SpriteText spacingText) spacingText.TransformSpacingTo(vec(st.GetProperty("value")), dur(st), easing(st));
+                            else ((FillFlowContainer)target).TransformSpacingTo(vec(st.GetProperty("value")), dur(st), easing(st));
+                            break;
 
                         default:
                         {

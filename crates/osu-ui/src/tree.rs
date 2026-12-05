@@ -181,6 +181,11 @@ impl Tree {
             self.hot[id.0 as usize].present = false;
             self.mark_text(id);
         }
+        if kind == Kind::Triangles {
+            self.n(id).triangles = Some(Default::default());
+            // TrianglesV2.Update runs every frame while present
+            self.sync_busy(id);
+        }
         self.unloaded.push(id);
         // the next update decides whether the new child is alive; a flow or auto-sized parent lays out again
         self.set_life_dirty(parent);
@@ -287,6 +292,16 @@ impl Tree {
 
     pub fn set_name(&mut self, id: NodeId, name: &str) {
         self.n(id).name = name.to_string();
+    }
+
+    /// The class name the dump writes for this node (see `Node::type_name`).
+    pub fn set_type_name(&mut self, id: NodeId, name: &'static str) {
+        self.n(id).type_name = Some(name);
+    }
+
+    /// Marks the node as a `DrawableHitObject` (written to the dump as `hit_object`).
+    pub fn set_hit_object(&mut self, id: NodeId, info: Option<HitObjectInfo>) {
+        self.n(id).hit_object = info.map(Box::new);
     }
 
     pub fn set_position(&mut self, id: NodeId, v: Vec2) {
@@ -1092,7 +1107,9 @@ impl Tree {
             Member::Padding => Value::Margin(n.padding),
             Member::RelativeChildSize => Value::V2(n.relative_child_size),
             Member::RelativeChildOffset => Value::V2(n.relative_child_offset),
-            Member::Spacing => Value::V2(n.spacing),
+            // SpriteText.Spacing lives in the text state, FillFlowContainer.Spacing on the node
+            Member::Spacing => Value::V2(n.text.as_deref().map_or(n.spacing, |t| t.spacing)),
+            Member::BorderColour => Value::Colour(n.border_colour),
         }
     }
 
@@ -1114,6 +1131,7 @@ impl Tree {
             (Member::RelativeChildSize, Value::V2(x)) => self.set_relative_child_size(id, x),
             (Member::RelativeChildOffset, Value::V2(x)) => self.set_relative_child_offset(id, x),
             (Member::Spacing, Value::V2(x)) => self.set_spacing(id, x),
+            (Member::BorderColour, Value::Colour(c)) => self.set_border_colour(id, c),
             (m, v) => panic!("transform member {m:?} can not take {v:?}"),
         }
     }
@@ -1447,7 +1465,7 @@ impl Tree {
 
     /// framework: Drawable.ReceivePositionalInputAt (the default: `Contains`)
     pub fn receive_positional_input_at(&self, id: NodeId, screen: Vec2) -> bool {
-        self.contains(id, screen)
+        self.nodes[id.0 as usize].input.receive_positional_everywhere || self.contains(id, screen)
     }
 
     // ---- per-frame update ----
@@ -1515,6 +1533,11 @@ impl Tree {
             self.sync_busy(id);
         }
         // Update() of a plain drawable does nothing; a non-present drawable returns here.
+        if self.nodes[id.0 as usize].kind == Kind::Triangles && self.nodes[id.0 as usize].is_present() {
+            // Time.Elapsed: the clock's last frame
+            let elapsed = time - self.clock_prev[clock.0 as usize];
+            self.update_triangles(id, elapsed);
+        }
         if !self.nodes[id.0 as usize].kind.is_composite() {
             return;
         }
@@ -1527,6 +1550,13 @@ impl Tree {
         }
         if !self.nodes[id.0 as usize].is_present() {
             return;
+        }
+
+        // GridContainer.Update: the cells are laid out before the children update
+        if self.nodes[id.0 as usize].kind == Kind::Grid && (self.nodes[id.0 as usize].layout_dirty || self.reference) {
+            self.nodes[id.0 as usize].layout_dirty = false;
+            self.grid_layout(id);
+            self.sync_busy(id);
         }
 
         let mut i = 0;
@@ -1739,6 +1769,9 @@ impl Tree {
 
     /// framework: FillFlowContainer.ComputeLayoutPositions
     fn compute_layout_positions(&mut self, id: NodeId, children: &[NodeId], out: &mut Vec<Vec2>) {
+        if self.nodes[id.0 as usize].text_flow.is_some() {
+            return self.compute_text_flow_positions(id, children, out);
+        }
         out.clear();
         if children.is_empty() {
             return;

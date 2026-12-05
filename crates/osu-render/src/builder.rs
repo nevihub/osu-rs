@@ -48,7 +48,7 @@ pub(crate) struct UiInst {
     pub coord: [f32; 4],
     /// Left, top, right, bottom of the texture rectangle in page units.
     pub tex_rect: [f32; 4],
-    /// Blend range x, y, unused.
+    /// Blend range x, y; the triangle border's thickness and texel size.
     pub misc: [f32; 4],
     /// Mask index, page slot (255: the white pixel), wrap S, wrap T.
     pub ids: [u32; 4],
@@ -415,8 +415,12 @@ impl FrameBuilder {
             colours: u.colours,
             coord,
             tex_rect,
-            misc: [blend_range[0], blend_range[1], 0.0, 0.0],
-            ids: [u.mask, slot, u.wrap[0] as u32, u.wrap[1] as u32],
+            misc: match u.triangle {
+                Some(t) => [blend_range[0], blend_range[1], t[0], t[1]],
+                None => [blend_range[0], blend_range[1], 0.0, 0.0],
+            },
+            // wrap T bit 4: the TriangleBorder shader
+            ids: [u.mask, slot, u.wrap[0] as u32, u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 }],
         });
     }
 

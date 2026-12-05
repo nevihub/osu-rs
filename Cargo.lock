@@ -1563,6 +1563,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "osu-lazer"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "osu-core",
+ "osu-render",
+ "osu-ui",
+ "pollster",
+ "serde_json",
+]
+
+[[package]]
 name = "osu-library"
 version = "0.1.0"
 dependencies = [

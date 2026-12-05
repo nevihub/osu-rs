@@ -19,6 +19,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 | `crates/osu-library` | Finds maps in the user's lazer library (read-only) and in `.osz` files. | small pure crates |
 | `crates/osu-skin` | Reads a lazer skin: files, `skin.ini`, images, sounds. No drawing. | small pure crates, `image` |
 | `crates/osu-ui` | A small retained layer copied from osu-framework (drawables, layout, transforms, easing, hit-testing) that writes a `Scene`; lazer screens are ported onto it. Checked against `framework-fixtures` oracle output. | `osu-render` |
+| `crates/osu-lazer` | Lazer's game-side UI and gameplay drawables ported onto `osu-ui` (pause overlay, dialog buttons, Argon pieces, ...). Headless; checked with tree, event and pixel compares against the oracle. | `osu-ui`, `osu-render`, `osu-core` |
 | `crates/osu-menu` | The song menu: search, list, pick. Builds a `Scene`; no window, no sound. | `osu-render`, `osu-library` |
 | `crates/osu-app` | The window. Joins rules, sound and drawing. | every crate above |
 | `tools/lazer-oracle` | C# program that runs lazer's own code and prints its answers as JSON. | lazer NuGet packages |

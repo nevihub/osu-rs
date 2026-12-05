@@ -10873,6 +10873,1165 @@
      }
     ]
    ]
+  },
+  {
+   "name": "transforms-members",
+   "samples": [
+    0,
+    100,
+    250,
+    400,
+    600
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "sheared",
+      "size": [
+       40,
+       20
+      ],
+      "position": [
+       50,
+       50
+      ],
+      "origin": "Centre",
+      "colour": [
+       1,
+       0,
+       0,
+       1
+      ],
+      "transforms": [
+       {
+        "op": "ShearTo",
+        "value": [
+         0.5,
+         0
+        ],
+        "duration": 400,
+        "easing": "OutQuad"
+       },
+       {
+        "op": "Delay",
+        "duration": 100
+       },
+       {
+        "op": "ShearTo",
+        "value": [
+         0,
+         0.3
+        ],
+        "duration": 200,
+        "easing": "InQuad"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "padded",
+      "position": [
+       50,
+       120
+      ],
+      "size": [
+       200,
+       100
+      ],
+      "transforms": [
+       {
+        "op": "PaddingTo",
+        "value": [
+         10,
+         20,
+         30,
+         40
+        ],
+        "duration": 300,
+        "easing": "None"
+       }
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "pad-child",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ],
+        "colour": [
+         0,
+         1,
+         0,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "flow-h",
+      "position": [
+       300,
+       50
+      ],
+      "auto_size_axes": "Both",
+      "direction": "Horizontal",
+      "spacing": [
+       0,
+       0
+      ],
+      "transforms": [
+       {
+        "op": "SpacingTo",
+        "value": [
+         20,
+         10
+        ],
+        "duration": 500,
+        "easing": "None"
+       }
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "h1",
+        "size": [
+         30,
+         30
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "h2",
+        "size": [
+         30,
+         30
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "h3",
+        "size": [
+         30,
+         30
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "h4",
+        "size": [
+         30,
+         30
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "flow-v",
+      "position": [
+       300,
+       150
+      ],
+      "auto_size_axes": "Both",
+      "direction": "Vertical",
+      "spacing": [
+       3,
+       3
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "v1",
+        "size": [
+         40,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "v2",
+        "size": [
+         40,
+         20
+        ],
+        "margin": [
+         1,
+         2,
+         3,
+         4
+        ],
+        "transforms": [
+         {
+          "op": "MarginTo",
+          "value": [
+           4,
+           8,
+           12,
+           16
+          ],
+          "duration": 300,
+          "easing": "OutQuad"
+         }
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "v3",
+        "size": [
+         40,
+         20
+        ]
+       }
+      ]
+     },
+     {
+      "type": "SpriteText",
+      "name": "spaced",
+      "position": [
+       50,
+       300
+      ],
+      "text": "Spaced letters",
+      "font": {
+       "typeface": "Torus",
+       "size": 24,
+       "weight": "Regular"
+      },
+      "spacing": [
+       0,
+       0
+      ],
+      "transforms": [
+       {
+        "op": "SpacingTo",
+        "value": [
+         6,
+         0
+        ],
+        "duration": 400,
+        "easing": "OutQuad"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "grid-layout",
+   "samples": [
+    0,
+    150,
+    300
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "GridContainer",
+      "name": "modes",
+      "position": [
+       10,
+       10
+      ],
+      "size": [
+       400,
+       300
+      ],
+      "rows": [
+       {
+        "mode": "Absolute",
+        "size": 40
+       },
+       {
+        "mode": "Distributed"
+       },
+       {
+        "mode": "AutoSize"
+       }
+      ],
+      "columns": [
+       {
+        "mode": "Absolute",
+        "size": 100
+       },
+       {
+        "mode": "Distributed"
+       },
+       {
+        "mode": "Relative",
+        "size": 0.25
+       },
+       {
+        "mode": "AutoSize"
+       }
+      ],
+      "content": [
+       [
+        {
+         "type": "Box",
+         "name": "cell-0-0",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.3,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-0-1",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.44999999999999996,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-0-2",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.6,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "auto-0",
+         "size": [
+          30,
+          20
+         ]
+        }
+       ],
+       [
+        {
+         "type": "Box",
+         "name": "cell-1-0",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.4,
+          0.3,
+          0.5,
+          1
+         ]
+        },
+        null,
+        {
+         "type": "Box",
+         "name": "cell-1-2",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.4,
+          0.6,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "auto-1",
+         "size": [
+          50,
+          20
+         ]
+        }
+       ],
+       [
+        {
+         "type": "Box",
+         "name": "auto-2",
+         "size": [
+          20,
+          25
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-2-1",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.6000000000000001,
+          0.44999999999999996,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-2-2",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.6000000000000001,
+          0.6,
+          0.5,
+          1
+         ]
+        },
+        null
+       ]
+      ]
+     },
+     {
+      "type": "GridContainer",
+      "name": "limits",
+      "position": [
+       450,
+       10
+      ],
+      "size": [
+       300,
+       200
+      ],
+      "padding": [
+       5,
+       10,
+       15,
+       20
+      ],
+      "rows": [
+       {
+        "mode": "Distributed",
+        "min_size": 90
+       },
+       {
+        "mode": "Distributed"
+       }
+      ],
+      "columns": [
+       {
+        "mode": "Distributed",
+        "max_size": 50
+       },
+       {
+        "mode": "Distributed"
+       },
+       {
+        "mode": "Distributed",
+        "min_size": 120
+       }
+      ],
+      "content": [
+       [
+        {
+         "type": "Box",
+         "name": "cell-0-0",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.3,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-0-1",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.44999999999999996,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-0-2",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.6,
+          0.5,
+          1
+         ]
+        }
+       ],
+       [
+        {
+         "type": "Box",
+         "name": "cell-1-0",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.4,
+          0.3,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-1-1",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.4,
+          0.44999999999999996,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-1-2",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.4,
+          0.6,
+          0.5,
+          1
+         ]
+        }
+       ]
+      ]
+     },
+     {
+      "type": "GridContainer",
+      "name": "resized",
+      "position": [
+       10,
+       350
+      ],
+      "size": [
+       300,
+       200
+      ],
+      "rows": [
+       {
+        "mode": "Relative",
+        "size": 0.3
+       },
+       {
+        "mode": "Distributed"
+       }
+      ],
+      "columns": [
+       {
+        "mode": "Distributed"
+       },
+       {
+        "mode": "Absolute",
+        "size": 80
+       }
+      ],
+      "transforms": [
+       {
+        "op": "ResizeTo",
+        "value": [
+         150,
+         100
+        ],
+        "duration": 300,
+        "easing": "None"
+       }
+      ],
+      "content": [
+       [
+        {
+         "type": "Box",
+         "name": "cell-0-0",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.3,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Box",
+         "name": "cell-0-1",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.2,
+          0.44999999999999996,
+          0.5,
+          1
+         ]
+        }
+       ],
+       [
+        {
+         "type": "Box",
+         "name": "cell-1-0",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "colour": [
+          0.4,
+          0.3,
+          0.5,
+          1
+         ]
+        },
+        {
+         "type": "Container",
+         "name": "in-cell",
+         "relative_size_axes": "Both",
+         "size": [
+          1,
+          1
+         ],
+         "children": [
+          {
+           "type": "Box",
+           "name": "inner",
+           "size": [
+            20,
+            20
+           ],
+           "anchor": "Centre",
+           "origin": "Centre"
+          }
+         ]
+        }
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "text-flow",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-left",
+      "position": [
+       10,
+       10
+      ],
+      "width": 220,
+      "auto_size_axes": "Y",
+      "parts": [
+       {
+        "text": "The quick brown fox jumps over the lazy dog and keeps running far away ",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        }
+       },
+       {
+        "text": "bold ending",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Bold"
+        }
+       },
+       {
+        "new_line": true
+       },
+       {
+        "text": "second line of text that wraps too, ",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        }
+       },
+       {
+        "new_paragraph": true
+       },
+       {
+        "text": "a new paragraph",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "SemiBold"
+        }
+       }
+      ]
+     },
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-centre",
+      "position": [
+       250,
+       10
+      ],
+      "width": 220,
+      "auto_size_axes": "Y",
+      "text_anchor": "TopCentre",
+      "parts": [
+       {
+        "text": "The quick brown fox jumps over the lazy dog and keeps running far away",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        }
+       },
+       {
+        "new_line": true
+       },
+       {
+        "text": "short",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Bold"
+        }
+       }
+      ]
+     },
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-spaced",
+      "position": [
+       10,
+       250
+      ],
+      "width": 260,
+      "auto_size_axes": "Y",
+      "line_spacing": 4,
+      "paragraph_spacing": 1.5,
+      "first_line_indent": 24,
+      "content_indent": 12,
+      "parts": [
+       {
+        "text": "The quick brown fox jumps over the lazy dog and keeps running far away",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        }
+       },
+       {
+        "new_paragraph": true
+       },
+       {
+        "text": "The quick brown fox jumps over the lazy dog and keeps running far away",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Light"
+        }
+       }
+      ]
+     },
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-auto",
+      "position": [
+       300,
+       250
+      ],
+      "auto_size_axes": "Both",
+      "padding": [
+       4,
+       8,
+       4,
+       8
+      ],
+      "parts": [
+       {
+        "text": "auto sized ",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Regular"
+        }
+       },
+       {
+        "text": "both axes",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Bold"
+        }
+       },
+       {
+        "new_line": true
+       },
+       {
+        "text": "two lines",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Regular"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "input-key-bindings-prioritised",
+   "samples": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       100,
+       100
+      ]
+     },
+     {
+      "op": "key_down",
+      "key": "B"
+     },
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ]
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "outside",
+      "position": [
+       200,
+       200
+      ],
+      "size": [
+       50,
+       50
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "KeyDown"
+       ],
+       "non_positional": true
+      }
+     },
+     {
+      "type": "KeyBindingContainer",
+      "name": "kb",
+      "relative_size_axes": "Both",
+      "key_bindings": {
+       "bindings": [
+        {
+         "keys": [
+          "A"
+         ],
+         "action": 0
+        }
+       ],
+       "simultaneous": "None",
+       "matching": "Any",
+       "handle_repeats": true,
+       "prioritised": true
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "handler",
+        "size": [
+         50,
+         50
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress"
+         ],
+         "key_binding_handler": true,
+         "non_positional": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "raw",
+        "position": [
+         100,
+         100
+        ],
+        "size": [
+         50,
+         50
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyDown"
+         ],
+         "non_positional": true
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "input-key-bindings-not-prioritised",
+   "samples": [
+    0,
+    100,
+    200,
+    300
+   ],
+   "input": true,
+   "inputs": [
+    [],
+    [
+     {
+      "op": "key_down",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "key_up",
+      "key": "A"
+     }
+    ],
+    [
+     {
+      "op": "move",
+      "pos": [
+       100,
+       100
+      ]
+     },
+     {
+      "op": "key_down",
+      "key": "B"
+     },
+     {
+      "op": "key_up",
+      "key": "B"
+     }
+    ]
+   ],
+   "tree": {
+    "type": "Container",
+    "name": "root",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "outside",
+      "position": [
+       200,
+       200
+      ],
+      "size": [
+       50,
+       50
+      ],
+      "colour": [
+       0.5,
+       0.5,
+       0.5,
+       1
+      ],
+      "probe": {
+       "handles": [
+        "KeyDown"
+       ],
+       "non_positional": true
+      }
+     },
+     {
+      "type": "KeyBindingContainer",
+      "name": "kb",
+      "relative_size_axes": "Both",
+      "key_bindings": {
+       "bindings": [
+        {
+         "keys": [
+          "A"
+         ],
+         "action": 0
+        }
+       ],
+       "simultaneous": "None",
+       "matching": "Any",
+       "handle_repeats": true,
+       "prioritised": false
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "handler",
+        "size": [
+         50,
+         50
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyBindingPress"
+         ],
+         "key_binding_handler": true,
+         "non_positional": true
+        }
+       },
+       {
+        "type": "Box",
+        "name": "raw",
+        "position": [
+         100,
+         100
+        ],
+        "size": [
+         50,
+         50
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         0.5,
+         1
+        ],
+        "probe": {
+         "handles": [
+          "KeyDown"
+         ],
+         "non_positional": true
+        }
+       }
+      ]
+     }
+    ]
+   }
   }
  ]
 }

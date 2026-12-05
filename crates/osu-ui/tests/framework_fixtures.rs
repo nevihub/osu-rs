@@ -89,27 +89,101 @@ fn font_of(f: &Json) -> FontUsage {
     )
 }
 
-/// Builds the spec node `s` as a child of `parent` (or onto the tree's root when `parent` is `None`) in the order the oracle sets properties.
-fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, ctx: &mut Ctx) -> NodeId {
-    let kind = match str_of(s, "type").expect("type") {
-        "Container" | "KeyBindingContainer" => Kind::Container,
+/// Where a spec node goes.
+#[derive(Clone, Copy)]
+enum Place {
+    /// The tree's root.
+    Root,
+    /// A new child of the node.
+    Child(NodeId),
+    /// A node that already exists (the content of a grid cell).
+    Slot(NodeId),
+}
+
+fn kind_of(s: &Json) -> Kind {
+    match str_of(s, "type").expect("type") {
+        "Container" | "KeyBindingContainer" | "TextFlowContainer" => Kind::Container,
         "Box" => Kind::Box,
         "Sprite" => Kind::Sprite,
         "SpriteText" => Kind::Text,
         "FillFlowContainer" => Kind::FillFlow,
+        "GridContainer" => Kind::Grid,
         other => panic!("unknown type {other}"),
+    }
+}
+
+/// Builds the spec node `s` as a child of `parent` (or onto the tree's root when `parent` is `None`) in the order the oracle sets properties.
+fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, ctx: &mut Ctx) -> NodeId {
+    build_in(tree, parent.map_or(Place::Root, Place::Child), s, rewind, ctx)
+}
+
+/// The SpriteText properties of a spec (a node, or a part of a text flow).
+fn configure_text(tree: &mut Tree, id: NodeId, s: &Json) {
+    if let Some(f) = s.get("font") {
+        tree.set_font(id, font_of(f));
+    }
+    if let Some(v) = str_of(s, "text") {
+        tree.set_text(id, v);
+    }
+    if let Some(v) = s.get("shadow") {
+        tree.set_shadow(id, v.as_bool().expect("bool"));
+    }
+    if let Some(v) = s.get("shadow_colour") {
+        tree.set_shadow_colour(id, c4(v));
+    }
+    if let Some(v) = s.get("shadow_offset") {
+        tree.set_shadow_offset(id, vec2(v));
+    }
+    if let Some(v) = s.get("spacing") {
+        tree.set_spacing(id, vec2(v));
+    }
+    if let Some(v) = s.get("multiline") {
+        tree.set_allow_multiline(id, v.as_bool().expect("bool"));
+    }
+    if let Some(v) = s.get("truncate") {
+        tree.set_truncate(id, v.as_bool().expect("bool"));
+    }
+    if let Some(v) = str_of(s, "ellipsis") {
+        tree.set_ellipsis_string(id, v);
+    }
+    if let Some(v) = s.get("use_full_glyph_height") {
+        tree.set_use_full_glyph_height(id, v.as_bool().expect("bool"));
+    }
+    if let Some(v) = s.get("max_width") {
+        tree.set_max_width(id, num(v));
+    }
+    if let Some(v) = s.get("padding") {
+        tree.set_padding(id, margin(v));
+    }
+}
+
+fn dimension(e: &Json) -> Dimension {
+    let mode = match str_of(e, "mode").unwrap_or("Distributed") {
+        "Distributed" => GridSizeMode::Distributed,
+        "Relative" => GridSizeMode::Relative,
+        "Absolute" => GridSizeMode::Absolute,
+        "AutoSize" => GridSizeMode::AutoSize,
+        other => panic!("unknown grid size mode {other}"),
     };
+    Dimension::new(mode, e.get("size").map(num).unwrap_or(0.0), e.get("min_size").map(num).unwrap_or(0.0), e.get("max_size").map(num).unwrap_or(f32::MAX))
+}
+
+fn build_in(tree: &mut Tree, place: Place, s: &Json, rewind: bool, ctx: &mut Ctx) -> NodeId {
+    let kind = kind_of(s);
     let depth = s.get("depth").map(num).unwrap_or(0.0);
-    let id = match parent {
-        None => {
+    let id = match place {
+        Place::Root => {
             assert!(kind == Kind::Container);
             if rewind {
                 tree.set_remove_completed_transforms(tree.root(), false);
             }
             tree.root()
         }
-        Some(p) => tree.add_with_depth(p, kind, depth),
+        Place::Child(p) => tree.add_with_depth(p, kind, depth),
+        Place::Slot(id) => id,
     };
+    // `new TextFlowContainer()`: the outer container gets its InnerFlow
+    let text_flow = (str_of(s, "type") == Some("TextFlowContainer")).then(|| tree.make_text_flow(id, "TextFlowContainer"));
 
     if let Some(v) = str_of(s, "relative_size_axes") {
         tree.set_relative_size_axes(id, Axes::parse(v));
@@ -219,42 +293,7 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, ctx: &
         }
     }
     if kind == Kind::Text {
-        if let Some(f) = s.get("font") {
-            tree.set_font(id, font_of(f));
-        }
-        if let Some(v) = str_of(s, "text") {
-            tree.set_text(id, v);
-        }
-        if let Some(v) = s.get("shadow") {
-            tree.set_shadow(id, v.as_bool().expect("bool"));
-        }
-        if let Some(v) = s.get("shadow_colour") {
-            tree.set_shadow_colour(id, c4(v));
-        }
-        if let Some(v) = s.get("shadow_offset") {
-            tree.set_shadow_offset(id, vec2(v));
-        }
-        if let Some(v) = s.get("spacing") {
-            tree.set_spacing(id, vec2(v));
-        }
-        if let Some(v) = s.get("multiline") {
-            tree.set_allow_multiline(id, v.as_bool().expect("bool"));
-        }
-        if let Some(v) = s.get("truncate") {
-            tree.set_truncate(id, v.as_bool().expect("bool"));
-        }
-        if let Some(v) = str_of(s, "ellipsis") {
-            tree.set_ellipsis_string(id, v);
-        }
-        if let Some(v) = s.get("use_full_glyph_height") {
-            tree.set_use_full_glyph_height(id, v.as_bool().expect("bool"));
-        }
-        if let Some(v) = s.get("max_width") {
-            tree.set_max_width(id, num(v));
-        }
-        if let Some(v) = s.get("padding") {
-            tree.set_padding(id, margin(v));
-        }
+        configure_text(tree, id, s);
     }
 
     if kind.is_composite() {
@@ -303,7 +342,41 @@ fn build(tree: &mut Tree, parent: Option<NodeId>, s: &Json, rewind: bool, ctx: &
             );
         }
         if let Some(v) = str_of(s, "auto_size_axes") {
-            tree.set_auto_size_axes(id, Axes::parse(v));
+            match text_flow {
+                Some(f) => tree.set_text_flow_auto_size_axes(f, Axes::parse(v)),
+                None => tree.set_auto_size_axes(id, Axes::parse(v)),
+            }
+        }
+        if let Some(f) = text_flow {
+            if let Some(v) = str_of(s, "text_anchor") {
+                tree.set_text_anchor(f, Anchor::parse(v));
+            }
+            // the defaults are the framework's (`TextFlowState::default`)
+            let get = |k: &str, d: f32| s.get(k).map(num).unwrap_or(d);
+            tree.set_text_flow_spacing(f, get("line_spacing", 0.0), get("paragraph_spacing", 0.5), get("first_line_indent", 0.0), get("content_indent", 0.0));
+            for part in s.get("parts").and_then(|p| p.as_array()).into_iter().flatten() {
+                if part.get("new_line").is_some() {
+                    tree.text_flow_new_line(f, false);
+                } else if part.get("new_paragraph").is_some() {
+                    tree.text_flow_new_line(f, true);
+                } else {
+                    tree.text_flow_add_text(f, "SpriteText", str_of(part, "text").expect("part text"), &mut |tree, node| configure_text(tree, node, part));
+                }
+            }
+        }
+        if kind == Kind::Grid {
+            let dims = |k: &str| -> Vec<Dimension> { s.get(k).and_then(|d| d.as_array()).map(|a| a.iter().map(dimension).collect()).unwrap_or_default() };
+            let (rows, columns) = (dims("rows"), dims("columns"));
+            // the cells go in row-major order, as the framework's `layoutContent` adds them
+            for (r, row) in s.get("content").and_then(|c| c.as_array()).into_iter().flatten().enumerate() {
+                for (c, cell) in row.as_array().expect("content row").iter().enumerate() {
+                    if !cell.is_null() {
+                        let content = tree.add_grid_cell(id, r, c, kind_of(cell));
+                        build_in(tree, Place::Slot(content), cell, rewind, ctx);
+                    }
+                }
+            }
+            tree.set_grid_dimensions(id, &rows, &columns);
         }
         if kind == Kind::FillFlow {
             if let Some(v) = str_of(s, "direction") {
@@ -346,6 +419,10 @@ fn op_of(st: &Json) -> Op {
         "MoveToX" => Op::MoveToX { x: num(value()), duration, easing },
         "MoveToY" => Op::MoveToY { y: num(value()), duration, easing },
         "MoveToOffset" => Op::MoveToOffset { offset: vec2(value()), duration, easing },
+        "ShearTo" => Op::ShearTo { shear: vec2(value()), duration, easing },
+        "PaddingTo" => Op::PaddingTo { padding: margin(value()), duration, easing },
+        "MarginTo" => Op::MarginTo { margin: margin(value()), duration, easing },
+        "SpacingTo" => Op::SpacingTo { spacing: vec2(value()), duration, easing },
         other => panic!("unknown op {other}"),
     }
 }
@@ -562,6 +639,7 @@ fn key_binding_set(k: &Json) -> KeyBindingSet {
     };
     let mut set = KeyBindingSet::new(bindings, simultaneous, matching);
     set.handle_repeats = k.get("handle_repeats").and_then(|h| h.as_bool()).unwrap_or(true);
+    set.prioritised = k.get("prioritised").and_then(|h| h.as_bool()).unwrap_or(false);
     set
 }
 

@@ -87,6 +87,10 @@ pub struct UiQuad {
     pub blend: Blend,
     /// `CurrentWrapModeS`, `CurrentWrapModeT` while the texture is bound.
     pub wrap: [Wrap; 2],
+    /// lazer's `TriangleBorder` shader (`osu.Game/Graphics/Backgrounds/TrianglesV2.cs`) instead of the texture shader: an
+    /// outlined equilateral triangle drawn in the quad, `[thickness, texelSize]` of its `m_BorderData` block. The texture
+    /// coordinates of the quad are the triangle's own (`texture_coords` over the white pixel).
+    pub triangle: Option<[f32; 2]>,
 }
 
 impl UiQuad {
@@ -101,6 +105,7 @@ impl UiQuad {
             blend_range_override: None,
             blend: Blend::Alpha,
             wrap: [Wrap::None; 2],
+            triangle: None,
         }
     }
 }
@@ -209,6 +214,7 @@ pub(crate) struct UiCmd {
     pub blend_range: Option<[f32; 2]>,
     pub additive: bool,
     pub wrap: [Wrap; 2],
+    pub triangle: Option<[f32; 2]>,
     /// Index into the mask table (0 is the renderer's root mask, the scene's masks follow).
     pub mask: u32,
 }
@@ -354,6 +360,7 @@ impl Scene {
             blend_range: q.blend_range_override,
             additive: q.blend == Blend::Additive,
             wrap: q.wrap,
+            triangle: q.triangle,
             mask: self.ui.current_record,
         }));
     }

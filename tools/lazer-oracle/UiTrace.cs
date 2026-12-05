@@ -245,6 +245,17 @@ namespace LazerOracle
             patchActions(typeof(KeyBindingContainer<GlobalAction>));
             patchActions(typeof(KeyBindingContainer<osu.Game.Rulesets.Osu.OsuAction>));
 
+            // debug only (ORACLE_RNG_LOG=<file>): every draw from osu.Framework.Utils.RNG with the calling methods, to find who consumes the seeded stream
+            if (Environment.GetEnvironmentVariable("ORACLE_RNG_LOG") is { Length: > 0 } rngLog)
+            {
+                rngLogPath = rngLog;
+                System.IO.File.WriteAllText(rngLogPath, "");
+                harmony.Patch(typeof(osu.Game.Graphics.Backgrounds.TrianglesV2).GetMethod("Reset") ?? throw new InvalidOperationException("TrianglesV2.Reset not found"),
+                    prefix: new HarmonyMethod(typeof(UiTrace), nameof(trianglesResetPrefix)));
+                foreach (var m in typeof(osu.Framework.Utils.RNG).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name is "Next" or "NextDouble"))
+                    harmony.Patch(m, prefix: new HarmonyMethod(typeof(UiTrace), nameof(rngPrefix)));
+            }
+
             // overlays and every other VisibilityContainer: state changes
             harmony.Patch(typeof(VisibilityContainer).GetMethod("LoadComplete", any) ?? throw new InvalidOperationException("VisibilityContainer.LoadComplete not found"),
                 postfix: new HarmonyMethod(typeof(UiTrace), nameof(visibilityLoaded)));
@@ -481,6 +492,23 @@ namespace LazerOracle
         // ---- overlays
 
         private static readonly ConditionalWeakTable<VisibilityContainer, object> watched = new ConditionalWeakTable<VisibilityContainer, object>();
+
+        private static string? rngLogPath;
+        private static int rngDraws;
+
+        private static void trianglesResetPrefix(osu.Game.Graphics.Backgrounds.TrianglesV2 __instance)
+        {
+            var chain = new List<string>();
+            for (Drawable? d = __instance; d != null && chain.Count < 7; d = d.Parent) chain.Add(d.GetType().Name);
+            System.IO.File.AppendAllText(rngLogPath!, $"RESET\t{rngDraws}\t{Now():F0}\tw={__instance.DrawWidth:F2}\t{string.Join(" < ", chain)}\n");
+        }
+
+        private static void rngPrefix()
+        {
+            var frames = new System.Diagnostics.StackTrace(2, false).GetFrames().Select(f => f.GetMethod()).Where(m => m != null).Take(5)
+                .Select(m => $"{m!.DeclaringType?.Name}.{m.Name}");
+            System.IO.File.AppendAllText(rngLogPath!, $"{rngDraws++}\t{Now():F0}\t{string.Join(" < ", frames)}\n");
+        }
 
         private static void visibilityLoaded(VisibilityContainer __instance)
         {

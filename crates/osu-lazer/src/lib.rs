@@ -1,0 +1,22 @@
+//! osu!lazer's game-side UI components and gameplay drawables, ported onto `osu-ui` (the framework layer) and drawn through
+//! `osu-render`. Every class carries a `// lazer: <file> <Class.Method>` mark.
+//!
+//! - `argon`: the Argon skin's hit circle (`DrawableHitCircle`, `ArgonMainCirclePiece`, the approach circle).
+//! - the pause menu slice (`PauseOverlay`, `GameplayMenuOverlay`, `DialogButton`, `HoverSounds`, `TrianglesV2`, `OsuColour`):
+//!   modules are added as they are ported.
+//!
+//! Slice checks (docs/LAZER-PORT.md step 3) are in `examples/` and `tests/`; `check/` holds the compare helpers.
+
+pub mod actions;
+pub mod argon;
+pub mod button;
+pub mod colour;
+pub mod cursor;
+pub mod hover;
+pub mod overlay;
+pub mod report;
+pub mod rng;
+pub mod selection;
+pub mod slice;
+pub mod sound;
+pub mod text;

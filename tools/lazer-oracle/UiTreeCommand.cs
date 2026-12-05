@@ -758,8 +758,37 @@ namespace LazerOracle
 
             private static readonly long SETTLE_WALL_MS = long.TryParse(Environment.GetEnvironmentVariable("ORACLE_SETTLE_MS"), out long v) ? v : 1000;
 
+            // ORACLE_ISOLATE=1: the PNG of a snapshot shows the dump root's subtree alone. Every child that is not on the way from the game to the dump root
+            // gets a fully transparent Colour for the frame that is captured (Colour takes no part in updating: Alpha would change what is present), and gets
+            // its Colour back at the start of the next update. Nothing the trace or the tree dump reads is touched.
+            private static readonly bool ISOLATE = Environment.GetEnvironmentVariable("ORACLE_ISOLATE") == "1";
+            private readonly List<(Drawable d, osu.Framework.Graphics.Colour.ColourInfo c)> isolated = new List<(Drawable, osu.Framework.Graphics.Colour.ColourInfo)>();
+
+            private void isolateDumpRoot(Drawable dumpRootNow)
+            {
+                var childrenOf = typeof(osu.Framework.Graphics.Containers.CompositeDrawable).GetProperty("InternalChildren", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                                 ?? throw new InvalidOperationException("CompositeDrawable.InternalChildren not found");
+
+                for (Drawable? d = dumpRootNow; d?.Parent is osu.Framework.Graphics.Containers.CompositeDrawable parent; d = parent)
+                {
+                    foreach (Drawable sibling in (System.Collections.IEnumerable)childrenOf.GetValue(parent)!)
+                    {
+                        if (ReferenceEquals(sibling, d)) continue;
+                        isolated.Add((sibling, sibling.Colour));
+                        sibling.Colour = new osu.Framework.Graphics.Colour4(0, 0, 0, 0);
+                    }
+                }
+            }
+
+            private void restoreIsolated()
+            {
+                foreach (var (d, c) in isolated) d.Colour = c;
+                isolated.Clear();
+            }
+
             protected override void Update()
             {
+                restoreIsolated();
                 base.Update();
 
                 // screens are pushed a few frames after the game finished loading: the game's own components (RulesetConfigCache, ...)
@@ -833,6 +862,7 @@ namespace LazerOracle
                 {
                     snap.Png = $"{Path.GetFileName(PngBase)}.t{times[next].ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}.png";
                     ShotHost.RequestCapture(Path.Combine(Path.GetDirectoryName(PngBase) ?? ".", snap.Png));
+                    if (ISOLATE) isolateDumpRoot(dumpRootNow);
                 }
 
                 next++;

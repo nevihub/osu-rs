@@ -1,0 +1,98 @@
+//! The hit circle's state machine against what the lazer source says (`DrawableHitObject.UpdateState`, `DrawableHitCircle`'s state
+//! transforms). The Hit path is proven against the oracle (`examples/circle_check.rs`); the Miss path is STRONG (read in the source):
+//! no golden has a missed circle, because the oracle's autoplay never misses.
+
+use osu_core::{load_playable, HitWindows, Mods};
+use osu_lazer::argon::circle::result_for;
+use osu_lazer::argon::{ArgonSkin, ArmedState, HitCircleScene, HitResult};
+use osu_render::FontStore;
+use osu_ui::*;
+use std::path::PathBuf;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn rig() -> Option<(Tree, HitCircleScene)> {
+    let assets = root().join(".assets/lazer");
+    let mut fonts = FontStore::new(100.0);
+    for w in ["Regular", "Light", "SemiBold", "Bold"] {
+        if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() {
+            eprintln!("SKIPPED: .assets/lazer has no fonts");
+            return None;
+        }
+    }
+    let approach = TextureStore::new(&assets, "resources", 2.0).get("Gameplay/osu/approachcircle")?;
+    let map = std::fs::read(root().join("reference/maps/linear.osu")).expect("reference/maps/linear.osu");
+    let playable = load_playable(&map, &Mods::none()).expect("linear.osu");
+    let mut tree = Tree::new();
+    tree.set_fonts(fonts);
+    let r = tree.root();
+    tree.set_size(r, v2(1920.0, 1080.0));
+    let scene = HitCircleScene::new(&mut tree, r, ClockId(0), &playable.objects, ArgonSkin::new(approach));
+    Some((tree, scene))
+}
+
+fn step(tree: &mut Tree, scene: &mut HitCircleScene, from: f64, to: f64) {
+    let mut t = from;
+    while t < to {
+        t += 4.0;
+        scene.set_time(tree, t);
+    }
+    scene.finish_frame(tree);
+}
+
+#[test]
+fn hit_windows_pick_the_result_like_hitwindows_resultfor() {
+    // lazer: HitWindows.ResultFor; OD 5: great 49.5, ok 99.5, meh 149.5, miss 400
+    let w = HitWindows::for_overall_difficulty(5.0);
+    assert_eq!(result_for(&w, 0.0), HitResult::Great);
+    assert_eq!(result_for(&w, -49.0), HitResult::Great);
+    assert_eq!(result_for(&w, 60.0), HitResult::Ok);
+    assert_eq!(result_for(&w, -120.0), HitResult::Meh);
+    assert_eq!(result_for(&w, 300.0), HitResult::Miss);
+    assert_eq!(result_for(&w, 401.0), HitResult::None);
+    assert!(HitResult::Meh.is_hit() && !HitResult::Miss.is_hit() && !HitResult::None.is_hit());
+}
+
+#[test]
+fn a_circle_nobody_hits_is_missed_when_it_can_no_longer_be_hit() {
+    let Some((mut tree, mut scene)) = rig() else { return };
+    let idx = scene.index_of(6410.0).expect("circle 6410");
+    let meh = scene.objects()[idx].hit_windows.expect("windows").meh;
+    // appears at 6410 - 600 (AR 8), nothing hits it
+    step(&mut tree, &mut scene, 5000.0, 6410.0 + meh - 4.0);
+    assert_eq!(scene.circle(idx).expect("alive").state(), ArmedState::Idle);
+    // the first frame after start + meh misses it (UpdateResult(false) in UpdateAfterChildren)
+    step(&mut tree, &mut scene, 6410.0 + meh - 4.0, 6410.0 + meh + 8.0);
+    let c = scene.circle(idx).expect("alive after the miss");
+    assert_eq!(c.state(), ArmedState::Miss);
+    assert_eq!(c.result(), HitResult::Miss);
+    let miss_time = c.hit_state_update_time();
+    assert!(miss_time > 6410.0 + meh && miss_time <= 6410.0 + meh + 8.0, "the miss is applied at the frame that finds it: {miss_time}");
+
+    // Miss: `this.FadeOut(100)` from the hit state time, the approach circle was already gone at the start time
+    let root = c.root;
+    let approach = c.approach_circle;
+    step(&mut tree, &mut scene, 6410.0 + meh + 8.0, miss_time + 52.0);
+    let t = tree.clock_time(ClockId(0));
+    let alpha = tree.node(root).alpha;
+    let expect = 1.0 - ((t - miss_time) / 100.0) as f32;
+    assert!((alpha - expect).abs() < 1e-4, "alpha {alpha} at {} ms after the miss, expected {expect}", t - miss_time);
+    assert_eq!(tree.node(approach).alpha, 0.0);
+    // The `Delay(800).FadeOut()` of UpdateHitStateTransforms is a later Alpha transform, and adding `FadeOut(100)` for the same
+    // property removes the transforms after it (TargetGroupingTransformTracker.AddTransform: "Remove all existing following
+    // transforms touching the same property"). `Expire()` then takes LatestTransformEndTime (+1) of what is left: the 100 ms fade.
+    let end = tree.node(root).lifetime_end;
+    assert!((end - (miss_time + 101.0)).abs() < 1e-6, "lifetime end {end}, expected {}", miss_time + 101.0);
+}
+
+#[test]
+#[should_panic(expected = "ShakeContainer.Shake")]
+fn shake_stops_loudly() {
+    let Some((mut tree, mut scene)) = rig() else { panic!("ShakeContainer.Shake (skipped: no assets)") };
+    scene.set_time(&mut tree, 6000.0);
+    let idx = scene.index_of(6410.0).expect("circle 6410");
+    // reaches the todo!: note lock is not ported
+    scene.circle_mut(idx).expect("alive").shake();
+}

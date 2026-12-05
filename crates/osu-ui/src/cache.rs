@@ -23,6 +23,7 @@ use crate::emit::{composite_masking, leaf_rec, text_parts_into, Rec};
 use crate::math::*;
 use crate::node::*;
 use crate::tree::Tree;
+use crate::triangles::triangle_quads_into;
 
 pub(crate) const INV_DI: u8 = 1;
 pub(crate) const INV_CI: u8 = 2;
@@ -129,7 +130,7 @@ impl Tree {
     /// relatively sized node). Children see their parent's `ChildSize` change.
     pub(crate) fn inv_size(&mut self, id: NodeId) {
         let kind = self.nodes[id.0 as usize].kind;
-        if kind == Kind::FillFlow {
+        if kind == Kind::FillFlow || kind == Kind::Grid {
             self.mark_layout(id);
         }
         self.inv_di(id);
@@ -164,9 +165,15 @@ impl Tree {
     pub(crate) fn child_changed(&mut self, id: NodeId, axes: Option<Axes>) {
         let Some(p) = self.nodes[id.0 as usize].parent else { return };
         let pn = &self.nodes[p.0 as usize];
-        let (kind, auto) = (pn.kind, pn.auto_size_axes);
-        if kind == Kind::FillFlow {
+        let (kind, auto, cell) = (pn.kind, pn.auto_size_axes, pn.grid_cell);
+        if kind == Kind::FillFlow || kind == Kind::Grid {
             self.mark_layout(p);
+        }
+        if cell {
+            // CellContainer.OnInvalidate: a child's change reaches the grid (`RequiredParentSizeToFit | Presence`)
+            if let Some(g) = self.nodes[p.0 as usize].parent {
+                self.mark_layout(g);
+            }
         }
         if auto != Axes::NONE {
             if let Some(a) = axes {
@@ -181,7 +188,7 @@ impl Tree {
 
     pub(crate) fn mark_layout(&mut self, id: NodeId) {
         let n = &mut self.nodes[id.0 as usize];
-        if n.kind == Kind::FillFlow && !n.layout_dirty {
+        if (n.kind == Kind::FillFlow || n.kind == Kind::Grid) && !n.layout_dirty {
             n.layout_dirty = true;
             self.sync_busy(id);
         }
@@ -225,7 +232,7 @@ impl Tree {
     /// Recomputes whether `id` itself has per-frame work and, if that changed, adjusts the counts up the chain.
     pub(crate) fn sync_busy(&mut self, id: NodeId) {
         let n = &self.nodes[id.0 as usize];
-        let want = Self::tf_active(n) || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty;
+        let want = Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty;
         if want != n.own_busy {
             self.nodes[id.0 as usize].own_busy = want;
             self.busy_adjust(id, if want { 1 } else { -1 });
@@ -348,6 +355,11 @@ impl Tree {
             self.nodes[id.0 as usize].parts = parts;
         }
         let mut approx = false;
+        if self.nodes[id.0 as usize].kind == Kind::Triangles {
+            let mut quads = std::mem::take(&mut self.nodes[id.0 as usize].triangles.as_deref_mut().expect("triangles state").quads);
+            triangle_quads_into(self, id, di, ci, false, &mut approx, &mut quads);
+            self.nodes[id.0 as usize].triangles.as_deref_mut().expect("triangles state").quads = quads;
+        }
         let rec = leaf_rec(self, id, di, ci, false, &mut approx);
         self.hot[id.0 as usize].rec = rec;
         self.hot[id.0 as usize].approx = approx;
@@ -370,7 +382,7 @@ impl Tree {
     /// `Hot::busy` is the node's own work plus its children's, and the own work is what `sync_busy` would decide.
     fn check_busy(&self, id: NodeId) -> Result<u32, String> {
         let n = &self.nodes[id.0 as usize];
-        let want = Self::tf_active(n) || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty;
+        let want = Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty;
         if want != n.own_busy {
             return Err(format!("node {id:?} {:?}: own work is {want}, but own_busy is {}", n.name, n.own_busy));
         }
@@ -409,6 +421,15 @@ impl Tree {
             let rec = leaf_rec(self, id, &di, &ci, false, &mut approx);
             if format!("{rec:?}") != format!("{:?}", self.hot[id.0 as usize].rec) || approx != self.hot[id.0 as usize].approx {
                 return Err(format!("node {id:?} {:?}: cached record {:?} != {:?}", n.name, self.hot[id.0 as usize].rec, rec));
+            }
+            if n.kind == Kind::Triangles {
+                let mut quads = Vec::new();
+                let mut a = false;
+                triangle_quads_into(self, id, &di, &ci, false, &mut a, &mut quads);
+                let have = n.triangles.as_deref().map(|t| &t.quads[..]).unwrap_or(&[]);
+                if format!("{quads:?}") != format!("{have:?}") {
+                    return Err(format!("node {id:?} {:?}: cached triangle quads differ", n.name));
+                }
             }
             if n.kind == Kind::Text {
                 let mut parts = Vec::new();
