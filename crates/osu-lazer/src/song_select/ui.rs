@@ -17,6 +17,8 @@ pub struct Glyphs {
     pub chevron_right: Option<Texture>,
     pub eye: Option<Texture>,
     pub question_circle: Option<Texture>,
+    pub chevron_down: Option<Texture>,
+    pub search: Option<Texture>,
 }
 
 impl Glyphs {
@@ -28,6 +30,8 @@ impl Glyphs {
             chevron_right: store.solid(fa::CHEVRON_RIGHT),
             eye: store.solid('\u{f06e}'),
             question_circle: store.font_awesome("FontAwesome-Regular", '\u{f059}'),
+            chevron_down: store.solid('\u{f078}'),
+            search: store.solid('\u{f002}'),
         }
     }
 }

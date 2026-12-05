@@ -78,8 +78,20 @@ fn main() {
         None => vec![0.0, 1000.0, 2000.0],
     };
     let end = times.iter().cloned().fold(0.0, f64::max);
-    let cfg = SliceConfig { width, height, snapshot_times: times, assets: PathBuf::from(".assets/lazer"), sets: oracle_sets(), select: Some((0, 0)) };
+    // --script <file>: the oracle's input script (tools/lazer-oracle/scripts/song-select-events.json)
+    let script: serde_json::Value = match args.iter().position(|a| a == "--script") {
+        Some(i) => serde_json::from_str(&std::fs::read_to_string(&args[i + 1]).expect("script file")).expect("script json"),
+        None => serde_json::Value::Null,
+    };
+    let mut sets = oracle_sets();
+    // the oracle's selected map (linear.osu): 1:33 long at 152 BPM
+    sets[0].difficulties[0].length_ms = 93_000.0;
+    sets[0].difficulties[0].bpm = 152.0;
+    let cfg = SliceConfig { width, height, snapshot_times: times, assets: PathBuf::from(".assets/lazer"), sets, select: Some((0, 0)), script };
     let mut slice = SongSelectSlice::new(cfg);
+    // the oracle's selected map (linear.osu): its object counts (the library does not carry them)
+    slice.screen.object_counts = Box::new(|_, _| (111, 133, 1));
+    slice.screen.set_global_beatmap(&mut slice.tree, Some((0, 0)));
     slice.run(end);
     slice.write_document(&out).expect("write the dump");
     println!("{}: {} snapshots", out.display(), slice.snapshots.len());

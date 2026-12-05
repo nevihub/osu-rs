@@ -41,20 +41,106 @@ fn slice_shows_panels_around_the_selection() {
         eprintln!("skipped: {} is missing", assets.display());
         return;
     }
-    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: synthetic_library(200, 3), select: Some((100, 0)) };
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: synthetic_library(200, 3), select: Some((100, 0)), script: serde_json::Value::Null };
     let mut s = SongSelectSlice::new(cfg);
     for i in 0..250 {
         s.step(i as f64 * 4.0);
     }
-    let n = s.view.panel_count();
+    let n = s.screen.view.panel_count();
     assert!((8..=40).contains(&n), "panels alive: {n}");
     // scrolling replaces the panels without leaking the old ones
     for i in 250..600 {
         if i % 10 == 0 {
-            s.model.on_scroll(-1.0);
+            s.screen.model.on_scroll(-1.0);
         }
         s.step(i as f64 * 4.0);
     }
-    let m = s.view.panel_count();
+    let m = s.screen.view.panel_count();
     assert!((8..=40).contains(&m), "panels alive after scrolling: {m}");
+}
+
+/// A slice of 200 synthetic sets run for a second, or `None` without `.assets/lazer` (the fonts).
+fn settled_slice() -> Option<super::slice::SongSelectSlice> {
+    use super::slice::{SliceConfig, SongSelectSlice};
+    let assets = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
+    if !assets.exists() {
+        eprintln!("skipped: {} is missing", assets.display());
+        return None;
+    }
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: synthetic_library(200, 3), select: Some((100, 0)), script: serde_json::Value::Null };
+    let mut s = SongSelectSlice::new(cfg);
+    for i in 0..250 {
+        s.step(i as f64 * 4.0);
+    }
+    Some(s)
+}
+
+/// lazer: SongSelect.SELECTION_DEBOUNCE: the global beatmap follows the carousel's selection 150 ms after the last request (twice that with a key held).
+#[test]
+fn selection_waits_for_the_debounce() {
+    use super::carousel::Action;
+    use super::screen::ScreenEvent;
+    for (held, expect) in [(false, 150.0), (true, 300.0)] {
+        let Some(mut s) = settled_slice() else { return };
+        s.screen.model.on_action(Action::SelectNext);
+        let mut waited = 0.0;
+        let mut changed = None;
+        while waited < 600.0 {
+            let events = s.screen.update(&mut s.tree, 4.0, held);
+            s.tree.update();
+            waited += 4.0;
+            if events.iter().any(|e| matches!(e, ScreenEvent::BeatmapChanged(_))) {
+                changed = Some(waited);
+                break;
+            }
+        }
+        let at = changed.expect("the selection never reached the global beatmap");
+        assert!((expect - 4.0..=expect + 8.0).contains(&at), "held {held}: changed after {at} ms, expected about {expect}");
+    }
+}
+
+/// lazer: SongSelect.criteriaChanged: the first filter applies at once, later ones after `filter_delay` (250 ms).
+#[test]
+fn typing_filters_after_the_delay() {
+    let Some(mut s) = settled_slice() else { return };
+    let all = s.screen.model.matched_beatmaps;
+    assert!(all > 0);
+    s.screen.type_text(&mut s.tree, "zzzzqqqq");
+    let mut ms = 0.0;
+    let mut applied = None;
+    while ms < 1000.0 {
+        s.screen.update(&mut s.tree, 4.0, false);
+        s.tree.update();
+        ms += 4.0;
+        if s.screen.model.matched_beatmaps != all {
+            applied = Some(ms);
+            break;
+        }
+    }
+    let at = applied.expect("the filter never applied");
+    assert!((246.0..=262.0).contains(&at), "filter applied after {at} ms");
+    assert_eq!(s.screen.model.matched_beatmaps, 0);
+    // Esc clears the text first (consumed), then leaves
+    assert!(s.screen.key(&mut s.tree, super::screen::ScreenKey::Escape));
+    assert!(s.screen.filter.search_text().is_empty());
+    let events = s.screen.update(&mut s.tree, 4.0, false);
+    assert!(!events.contains(&super::screen::ScreenEvent::Exit));
+    s.screen.key(&mut s.tree, super::screen::ScreenKey::Escape);
+    let events = s.screen.update(&mut s.tree, 4.0, false);
+    assert!(events.contains(&super::screen::ScreenEvent::Exit));
+}
+
+/// F1 mods, F3 options, Enter plays the (debounced) selection.
+#[test]
+fn function_keys_become_events() {
+    use super::screen::{ScreenEvent, ScreenKey};
+    let Some(mut s) = settled_slice() else { return };
+    s.screen.set_global_beatmap(&mut s.tree, Some((100, 0)));
+    s.screen.key(&mut s.tree, ScreenKey::F1);
+    s.screen.key(&mut s.tree, ScreenKey::F3);
+    s.screen.key(&mut s.tree, ScreenKey::Enter);
+    let events = s.screen.update(&mut s.tree, 4.0, false);
+    assert!(events.contains(&ScreenEvent::OpenMods));
+    assert!(events.contains(&ScreenEvent::OpenOptions));
+    assert!(events.contains(&ScreenEvent::Play(100, 0)), "{events:?}");
 }

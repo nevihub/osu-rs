@@ -17,7 +17,7 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
 
 fn main() {
     let sets = synthetic_library(20_500, 4);
-    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets: PathBuf::from(".assets/lazer"), sets, select: Some((10_000, 0)) };
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets: PathBuf::from(".assets/lazer"), sets, select: Some((10_000, 0)), script: serde_json::Value::Null };
     let t0 = Instant::now();
     let mut s = SongSelectSlice::new(cfg);
     println!("load (index, first filter, tree): {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
@@ -33,26 +33,26 @@ fn main() {
     for _ in 0..200 {
         frame(&mut s, &mut t);
     }
-    println!("panels alive after settling: {}", s.view.panel_count());
+    println!("panels alive after settling: {}", s.screen.view.panel_count());
 
     // wheel scrolling: a notch every third frame, 600 frames
     let mut times = Vec::new();
     for i in 0..600 {
         if i % 3 == 0 {
-            s.model.on_scroll(-1.0);
+            s.screen.model.on_scroll(-1.0);
         }
         times.push(frame(&mut s, &mut t));
     }
-    println!("scroll frame ({} frames, {} panels): p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms", times.len(), s.view.panel_count(), pct(&mut times.clone(), 0.5), pct(&mut times.clone(), 0.99), times.iter().cloned().fold(0.0, f64::max));
+    println!("scroll frame ({} frames, {} panels): p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms", times.len(), s.screen.view.panel_count(), pct(&mut times.clone(), 0.5), pct(&mut times.clone(), 0.99), times.iter().cloned().fold(0.0, f64::max));
 
     // typing "moonlight dream": the filter pass and the frame that shows its result
     let text = "moonlight dream";
     let mut keys = vec![f64::MAX; text.len()];
     for _ in 0..5 {
-        s.model.clear_search_cache();
+        s.screen.model.clear_search_cache();
         let mut cr = FilterCriteria::new();
         cr.apply_queries("");
-        s.model.filter(cr);
+        s.screen.model.filter(cr);
         for _ in 0..30 {
             frame(&mut s, &mut t);
         }
@@ -60,7 +60,7 @@ fn main() {
             let mut cr = FilterCriteria::new();
             cr.apply_queries(&text[..n]);
             let a = Instant::now();
-            s.model.filter(cr);
+            s.screen.model.filter(cr);
             let fr = frame(&mut s, &mut t);
             let ms = a.elapsed().as_secs_f64() * 1e3;
             if n <= 3 && std::env::var("SPLIT").is_ok() { println!("key {n}: filter+frame {ms:.3} ms, frame {fr:.3} ms"); }

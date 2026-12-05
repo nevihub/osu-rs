@@ -1,0 +1,980 @@
+//! `FilterControl`: the search text box, the star difficulty range slider, the converts toggle and the sort, group and collection dropdowns.
+//!
+//! lazer: osu.Game/Screens/Select/FilterControl.cs, FilterControl.DifficultyRangeSlider.cs, SongSelectSearchTextBox.cs,
+//! osu.Game/Graphics/UserInterfaceV2/ShearedSearchTextBox.cs, ShearedDropdown.cs, osu.Game/Graphics/UserInterface/ShearedButton.cs,
+//! ShearedToggleButton.cs, ShearedRangeSlider.cs, ShearedSliderBar.cs, ShearedNub.cs, osu.Game/Graphics/UserInterface/OsuTextBox.cs.
+//!
+//! The controls are the offline set: no collections (the collection dropdown shows "All beatmaps"), no scoped beatmap set (its display stays
+//! hidden), no ruleset or mods in the criteria.
+
+use super::criteria::{FilterCriteria, GroupMode, SortMode};
+use super::screen::{Env, SHEAR};
+use super::ui::{black_a, fill_box, font, hex_colour, named, sprite_icon, text, white_a};
+use crate::hover::{add_hover_sounds, HoverSampleSet};
+use osu_ui::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// lazer: FilterControl.corner_radius
+const CORNER_RADIUS: f32 = 10.0;
+/// lazer: ShearedButton.CORNER_RADIUS
+const BUTTON_CORNER_RADIUS: f32 = 7.0;
+/// lazer: ShearedNub.HEIGHT
+const NUB_HEIGHT: f32 = 30.0;
+/// lazer: ShearedNub.CORNER_RADIUS
+const NUB_CORNER_RADIUS: f32 = 5.0;
+/// lazer: DifficultyRangeSlider (`NubWidth = ShearedNub.HEIGHT * 1.16f`)
+const NUB_WIDTH: f32 = NUB_HEIGHT * 1.16;
+/// lazer: `OsuConfigManager` defaults of `DisplayStarsMinimum` and `DisplayStarsMaximum`
+const STARS_MINIMUM: f64 = 0.0;
+const STARS_MAXIMUM: f64 = 10.0;
+
+/// A node with relative size axes and the framework's default size of one on them.
+pub(super) fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
+    tree.set_relative_size_axes(n, axes);
+    if axes.0 & 1 != 0 {
+        tree.set_width(n, 1.0);
+    }
+    if axes.0 & 2 != 0 {
+        tree.set_height(n, 1.0);
+    }
+    n
+}
+
+pub(super) fn centre(tree: &mut Tree, n: NodeId) -> NodeId {
+    tree.set_anchor(n, Anchor::CENTRE);
+    tree.set_origin(n, Anchor::CENTRE);
+    n
+}
+
+pub(super) fn centre_left(tree: &mut Tree, n: NodeId) -> NodeId {
+    tree.set_anchor(n, Anchor::CENTRE_LEFT);
+    tree.set_origin(n, Anchor::CENTRE_LEFT);
+    n
+}
+
+pub(super) fn col(c: Color4) -> ColourInfo {
+    ColourInfo::from_color4(c)
+}
+
+/// The add order of a `ReverseChildIDFillFlowContainer`'s children is its layout order and the reverse of its child list (its `Compare`
+/// sorts by reversed `ChildID`): depth `index` puts later children first in the list while the flow still lays out by `ChildID`.
+fn reverse_child_ids(tree: &mut Tree, flow: NodeId) {
+    let kids: Vec<NodeId> = {
+        let mut k = tree.node(flow).children.clone();
+        k.sort_by_key(|c| tree.node(*c).child_id);
+        k
+    };
+    for (i, c) in kids.iter().enumerate() {
+        tree.change_child_depth(*c, i as f32);
+    }
+}
+
+/// lazer: WedgeBackground (three boxes).
+pub(super) fn wedge_background(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, mirror: bool) -> NodeId {
+    let w = named(tree, parent, "WedgeBackground");
+    rel(tree, w, Axes::BOTH);
+    if mirror {
+        tree.set_anchor(w, Anchor::TOP_RIGHT);
+        tree.set_scale(w, v2(-1.0, 1.0));
+    }
+    let b1 = fill_box(tree, w);
+    tree.set_width(b1, 0.6);
+    tree.set_alpha(b1, 0.5);
+    tree.set_blending(b1, BlendingParameters::ADDITIVE);
+    let c = p.background2();
+    tree.set_colour(b1, super::ui::gradient_h(c, Color4::new(c.r, c.g, c.b, 0.0)));
+    let b2 = fill_box(tree, w);
+    tree.set_width(b2, 0.7);
+    let bg = p.background5();
+    tree.set_colour(b2, col(Color4::new(bg.r, bg.g, bg.b, 0.9)));
+    let b3 = fill_box(tree, w);
+    tree.set_width(b3, 0.3);
+    tree.set_anchor(b3, Anchor::TOP_RIGHT);
+    tree.set_origin(b3, Anchor::TOP_RIGHT);
+    tree.set_colour(b3, super::ui::gradient_h(Color4::new(bg.r, bg.g, bg.b, 0.9), Color4::new(bg.r, bg.g, bg.b, 0.6)));
+    w
+}
+
+/// lazer: ShearedButton. Returns `(button, text)`; `height` is `None` for a relative height.
+pub(super) struct ShearedButton {
+    pub root: NodeId,
+    pub text: NodeId,
+    /// the `Content` container
+    pub content: NodeId,
+}
+
+pub(super) fn sheared_button(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &Env, label: &str, toggle: bool, active: bool) -> ShearedButton {
+    let p = env.provider;
+    tree.set_type_name(root, if toggle { "ShearedToggleButton" } else { "ShearedButton" });
+    tree.set_shear(root, SHEAR);
+    // HoverClickSounds (HoverSounds for the toggle)
+    add_hover_sounds(tree, input, root, HoverSampleSet::Default, !toggle, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+    let content = tree.add(root, Kind::Container);
+    rel(tree, content, Axes::BOTH);
+    centre(tree, content);
+    tree.set_corner_radius(content, BUTTON_CORNER_RADIUS);
+    tree.set_masking(content, true);
+
+    // updateState with the toggle's active colours
+    let (dark, light, text_col) = if toggle && active {
+        (p.highlight1(), super::theme::from_hsl(p.hue as f32 / 360.0, 1.0, 0.8, 1.0), p.background6())
+    } else if toggle {
+        (p.background3(), p.background1(), p.content1())
+    } else {
+        (p.background3(), p.background1(), p.background6())
+    };
+    let background_layer = fill_container_named(tree, content);
+    tree.set_corner_radius(background_layer, BUTTON_CORNER_RADIUS);
+    tree.set_masking(background_layer, true);
+    tree.set_border_thickness(background_layer, 2.0);
+    tree.set_border_colour(background_layer, super::ui::gradient_v(dark, light));
+    let bg = fill_box(tree, background_layer);
+    tree.set_colour(bg, col(dark));
+
+    let button_content = tree.add(content, Kind::Container);
+    centre(tree, button_content);
+    tree.set_auto_size_axes(button_content, Axes::BOTH);
+    tree.set_shear(button_content, v2(-SHEAR.x, 0.0));
+    tree.set_colour(button_content, col(text_col));
+    let t = text(tree, button_content, label, font(Typeface::TorusAlternate, 17.0, FontWeight::Regular));
+    tree.set_margin(t, MarginPadding { left: 15.0, right: 15.0, ..MarginPadding::default() });
+
+    let flash = fill_box(tree, content);
+    tree.set_colour(flash, col(white_a(0.9)));
+    tree.set_blending(flash, BlendingParameters::ADDITIVE);
+    tree.set_alpha(flash, 0.0);
+    ShearedButton { root, text: t, content }
+}
+
+fn fill_container_named(tree: &mut Tree, parent: NodeId) -> NodeId {
+    super::ui::fill_container(tree, parent)
+}
+
+/// lazer: OsuTextBox / TextBox: the background box and the `TextContainer` with the placeholder, the caret and the text flow.
+struct TextBoxParts {
+    root: NodeId,
+    text_container: NodeId,
+    placeholder: NodeId,
+    caret: NodeId,
+    text_flow: NodeId,
+}
+
+/// `loaded`: the caret's beat synced container has run `LoadComplete` (it adds its box then).
+#[allow(clippy::too_many_arguments)]
+fn osu_text_box(tree: &mut Tree, root: NodeId, type_name: &'static str, bg: Color4, font_size: f32, placeholder_font: FontUsage, placeholder_text: &str, placeholder_colour: Color4, loaded: bool) -> TextBoxParts {
+    tree.set_type_name(root, type_name);
+    tree.set_masking(root, true);
+    tree.set_corner_radius(root, 5.0);
+    let b = fill_box(tree, root);
+    tree.set_colour(b, col(bg));
+    // TextContainer: AutoSizeAxes X, RelativeSizeAxes Y, Height 0.5 (OsuTextBox), Position (LeftRightPadding, 0)
+    let tc = tree.add(root, Kind::Container);
+    tree.set_relative_size_axes(tc, Axes::Y);
+    tree.set_auto_size_axes(tc, Axes::X);
+    tree.set_height(tc, 0.5);
+    centre_left(tree, tc);
+    tree.set_position(tc, v2(10.0, 0.0));
+    let placeholder = text(tree, tc, placeholder_text, placeholder_font);
+    centre_left(tree, placeholder);
+    tree.set_colour(placeholder, col(placeholder_colour));
+    // OsuCaret: hidden until focused
+    let caret = named(tree, tc, "OsuCaret");
+    centre_left(tree, caret);
+    tree.set_height(caret, font_size);
+    if loaded {
+        // focused (HoldFocus): shown, white, `DisplayAt` with the caret at the start of the text
+        tree.set_width(caret, 3.0);
+        tree.set_position(caret, v2(-1.5, 0.0));
+    } else {
+        tree.set_colour(caret, col(white_a(0.0)));
+        tree.set_alpha(caret, 0.0);
+    }
+    let beat = named(tree, caret, "CaretBeatSyncedContainer");
+    rel(tree, beat, Axes::BOTH);
+    tree.set_height(beat, 0.9);
+    centre_left(tree, beat);
+    tree.set_masking(beat, true);
+    tree.set_corner_radius(beat, 1.0);
+    if loaded {
+        let _ = fill_box(tree, beat);
+    }
+    let flow = tree.add(tc, Kind::FillFlow);
+    centre_left(tree, flow);
+    tree.set_direction(flow, FillDirection::Horizontal);
+    tree.set_auto_size_axes(flow, Axes::BOTH);
+    TextBoxParts { root, text_container: tc, placeholder, caret, text_flow: flow }
+}
+
+/// lazer: ShearedDropdown (with its header and the unopened menu).
+/// The items a dropdown's menu holds when the oracle's screen is built.
+#[derive(Clone, Copy)]
+pub(super) enum MenuItems<'a> {
+    /// `ShearedMenuItem` rows, the first one highlighted (the menu preselects it)
+    Sheared(&'a [&'a str], f32),
+    /// `DrawableCollectionMenuItem` rows with their `NoFocusChangeIconButton`
+    Collection(&'a [&'a str], f32),
+}
+
+pub(super) struct Dropdown {
+    pub value_text: NodeId,
+    label_container: NodeId,
+    background: NodeId,
+    search_bar: NodeId,
+}
+
+impl Dropdown {
+    /// lazer: ShearedDropdownHeader.Update: the label's width pads the value area and the search bar.
+    pub(super) fn update(&self, tree: &mut Tree) {
+        let w = tree.draw_size(self.label_container).x;
+        tree.set_padding(self.search_bar, MarginPadding { left: w, ..MarginPadding::default() });
+        tree.set_padding(self.background, MarginPadding { left: w - BUTTON_CORNER_RADIUS, ..MarginPadding::default() });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &Env, type_name: &'static str, label: &str, value: &str, items: MenuItems) -> Dropdown {
+    let p = env.provider;
+    tree.set_type_name(root, type_name);
+    rel(tree, root, Axes::X);
+    tree.set_auto_size_axes(root, Axes::Y);
+    let flow = tree.add(root, Kind::FillFlow);
+    rel(tree, flow, Axes::X);
+    tree.set_auto_size_axes(flow, Axes::Y);
+    tree.set_direction(flow, FillDirection::Vertical);
+
+    // ShearedDropdownHeader (Height 30: DropdownHeader)
+    let header = named(tree, flow, "ShearedDropdownHeader");
+    rel(tree, header, Axes::X);
+    tree.set_height(header, 30.0);
+    tree.set_shear(header, SHEAR);
+    tree.set_corner_radius(header, BUTTON_CORNER_RADIUS);
+    tree.set_masking(header, true);
+    // Background
+    let background = tree.add(header, Kind::Container);
+    rel(tree, background, Axes::BOTH);
+    centre_left(tree, background);
+    tree.set_colour(background, col(p.background5()));
+    let _ = fill_box(tree, background);
+    // Foreground
+    let foreground = tree.add(header, Kind::Container);
+    rel(tree, foreground, Axes::X);
+    tree.set_auto_size_axes(foreground, Axes::Y);
+    centre_left(tree, foreground);
+    let grid = tree.add(foreground, Kind::Grid);
+    rel(tree, grid, Axes::X);
+    tree.set_auto_size_axes(grid, Axes::Y);
+    tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
+    let label_container = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+    tree.change_child_depth(label_container, f32::MAX);
+    tree.set_auto_size_axes(label_container, Axes::BOTH);
+    tree.set_corner_radius(label_container, BUTTON_CORNER_RADIUS);
+    tree.set_masking(label_container, true);
+    let lb = fill_box(tree, label_container);
+    tree.set_colour(lb, col(p.background3()));
+    let label_text = text(tree, label_container, label, font(Typeface::Torus, 16.0, FontWeight::SemiBold));
+    tree.set_margin(label_text, MarginPadding { left: 10.0, right: 10.0, top: 7.0, bottom: 7.0 });
+    tree.set_shear(label_text, v2(-SHEAR.x, 0.0));
+    let value_container = tree.add_grid_cell(grid, 0, 1, Kind::Container);
+    centre_left(tree, value_container);
+    tree.set_relative_size_axes(value_container, Axes::X);
+    tree.set_auto_size_axes(value_container, Axes::Y);
+    tree.set_padding(value_container, MarginPadding { left: 10.0, right: 10.0, ..MarginPadding::default() });
+    tree.set_shear(value_container, v2(-SHEAR.x, 0.0));
+    let value_text = text(tree, value_container, value, font(Typeface::Torus, 16.0, FontWeight::Regular));
+    centre_left(tree, value_text);
+    tree.set_relative_size_axes(value_text, Axes::X);
+    tree.set_type_name(value_text, "TruncatingSpriteText");
+    tree.set_truncate(value_text, true);
+    tree.set_padding(value_text, MarginPadding { right: 15.0, ..MarginPadding::default() });
+    let chevron = sprite_icon(tree, value_container, env.glyphs.chevron_down.clone(), 10.0);
+    tree.set_anchor(chevron, Anchor::CENTRE_RIGHT);
+    tree.set_origin(chevron, Anchor::CENTRE_RIGHT);
+    tree.set_position(chevron, v2(0.0, 1.0));
+
+    // ShearedDropdownSearchBar (hidden, always present)
+    let search_bar = named(tree, header, "ShearedDropdownSearchBar");
+    rel(tree, search_bar, Axes::BOTH);
+    tree.set_alpha(search_bar, 0.0);
+    tree.set_always_present(search_bar, true);
+    let tbroot = tree.add(search_bar, Kind::Container);
+    let tb = osu_text_box(tree, tbroot, "DropdownSearchTextBox", p.background5(), 16.0, font(Typeface::Torus, 16.0, FontWeight::Regular), "", p.foreground1(), false);
+    rel(tree, tb.root, Axes::BOTH);
+    tree.set_shear(tb.text_container, v2(-SHEAR.x, 0.0));
+    tree.set_alpha(tb.placeholder, 0.0);
+    let _ = tb.text_flow;
+    let _ = tb.caret;
+    let click = named(tree, header, "ClickHandler");
+    rel(tree, click, Axes::BOTH);
+    add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+
+    // ShearedDropdownMenu: closed
+    let menu = match items {
+        MenuItems::Sheared(rows, flow_height) | MenuItems::Collection(rows, flow_height) => {
+            // lazer: the menu of a dropdown whose items were set before it loaded holds its item rows
+            let parts = super::menu::build_menu(tree, flow, "ShearedDropdownMenu", "SearchableItemsFlow", p.background5(), 5.0, false);
+            tree.set_padding(parts.items, MarginPadding { left: 5.0, right: 5.0, top: 5.0, bottom: 5.0 });
+            for (i, item) in rows.iter().enumerate() {
+                menu_item(tree, input, env, parts.items, item, matches!(items, MenuItems::Collection(..)), i == 0, i + 1 == rows.len());
+            }
+            // The menu is hidden before its first update lays out more than the first row: the flow and its scroll content are one row plus the padding
+            // high and the other rows keep the position they were added at.
+            // shortcut: fixed heights instead of the layout that the hidden menu never runs, when the menu can open it lays out as usual
+            for n in [parts.items, parts.scroll_content] {
+                tree.set_auto_size_axes(n, Axes::NONE);
+                tree.set_height(n, flow_height);
+            }
+            parts.menu
+        }
+    };
+    rel(tree, menu, Axes::X);
+    tree.set_height(menu, 0.0);
+    tree.set_shear(menu, SHEAR);
+    tree.set_padding(menu, MarginPadding { left: -6.0, right: 6.0, ..MarginPadding::default() });
+    // ShearedDropdownMenu: Margin = new MarginPadding { Top = 5f }
+    tree.set_margin(menu, MarginPadding { top: 5.0, ..MarginPadding::default() });
+    tree.set_alpha(menu, 0.0);
+    if type_name == "CollectionDropdown" {
+        tree.set_type_name(menu, "ShearedCollectionDropdownMenu");
+    }
+    Dropdown { value_text, label_container, background, search_bar }
+}
+
+/// lazer: ShearedDropdownMenu.ShearedMenuItem (a `DrawableOsuDropdownMenuItem` with its foreground sheared back); `collection` is
+/// CollectionDropdown's `DrawableCollectionMenuItem`, which adds the `NoFocusChangeIconButton` (shown on the last row, "Manage collections...").
+#[allow(clippy::too_many_arguments)]
+fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, label: &str, collection: bool, first: bool, last: bool) -> NodeId {
+    let p = env.provider;
+    let row = named(tree, parent, if collection { "DrawableCollectionMenuItem" } else { "ShearedMenuItem" });
+    rel(tree, row, Axes::X);
+    tree.set_height(row, 20.0);
+    tree.set_masking(row, true);
+    tree.set_corner_radius(row, 5.0);
+    let bg = fill_box(tree, row);
+    tree.set_colour(bg, col(p.background3()));
+    tree.set_alpha(bg, if first && !collection { 1.0 } else { 0.0 });
+    let fg = tree.add(row, Kind::Container);
+    rel(tree, fg, Axes::X);
+    tree.set_height(fg, 20.0);
+    tree.set_padding(fg, MarginPadding { left: 2.0, right: 2.0, top: 2.0, bottom: 2.0 });
+    tree.set_shear(fg, v2(-SHEAR.x, 0.0));
+    let content = named(tree, fg, "Content");
+    rel(tree, content, Axes::X);
+    tree.set_height(content, 16.0);
+    let icon = sprite_icon(tree, content, None, 8.0);
+    centre_left(tree, icon);
+    tree.set_position(icon, v2(-3.0, 1.0));
+    tree.set_alpha(icon, 0.0);
+    tree.set_colour(icon, col(p.background5()));
+    let t = text(tree, content, label, font(Typeface::Torus, 16.0, FontWeight::Regular));
+    tree.set_type_name(t, "TruncatingSpriteText");
+    centre_left(tree, t);
+    rel(tree, t, Axes::X);
+    tree.set_truncate(t, true);
+    add_hover_sounds(tree, input, row, HoverSampleSet::Default, false, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+    if collection {
+        // NoFocusChangeIconButton (IconButton): 30 x 30 at 0.65 scale, the foreground's shear undone
+        let btn = named(tree, row, "NoFocusChangeIconButton");
+        tree.set_size(btn, v2(30.0, 30.0));
+        tree.set_anchor(btn, Anchor::CENTRE_RIGHT);
+        tree.set_origin(btn, Anchor::CENTRE_RIGHT);
+        tree.set_position(btn, v2(-10.0, 0.0));
+        tree.set_scale(btn, v2(0.65, 0.65));
+        tree.set_shear(btn, v2(-SHEAR.x, 0.0));
+        tree.set_alpha(btn, if last { 1.0 } else { 0.0 });
+        add_hover_sounds(tree, input, btn, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+        let holder = tree.add(btn, Kind::Container);
+        rel(tree, holder, Axes::BOTH);
+        let chip = tree.add(holder, Kind::Container);
+        centre(tree, chip);
+        rel(tree, chip, Axes::BOTH);
+        tree.set_masking(chip, true);
+        tree.set_corner_radius(chip, 10.0);
+        tree.set_corner_exponent(chip, 2.5);
+        tree.set_edge_effect(chip, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 5.0, roundness: 0.0, offset: v2(0.0, 0.0), colour: Color4::new(0.0, 0.0, 0.0, 0.04), hollow: false });
+        let hover = fill_box(tree, chip);
+        tree.set_colour(hover, col(white_a(0.1)));
+        tree.set_alpha(hover, 0.0);
+        let glyph = sprite_icon(tree, chip, None, 18.0);
+        centre(tree, glyph);
+    }
+    row
+}
+
+/// A grid cell's content whose own row is a relative-axes widget.
+fn cell(tree: &mut Tree, grid: NodeId, col_i: usize, kind: Kind) -> NodeId {
+    tree.add_grid_cell(grid, 0, col_i, kind)
+}
+
+/// lazer: ShearedNub
+#[allow(dead_code)]
+struct Nub {
+    root: NodeId,
+    text: NodeId,
+}
+
+fn sheared_nub(tree: &mut Tree, parent: NodeId, accent: Color4, label: &str, text_colour: Color4) -> Nub {
+    let root = named(tree, parent, "ShearedNub");
+    tree.set_size(root, v2(NUB_WIDTH, NUB_HEIGHT));
+    tree.set_origin(root, Anchor::TOP_CENTRE);
+    tree.set_relative_position_axes(root, Axes::X);
+    let shadow = tree.add(root, Kind::Container);
+    rel(tree, shadow, Axes::BOTH);
+    tree.set_shear(shadow, SHEAR);
+    tree.set_masking(shadow, true);
+    tree.set_corner_radius(shadow, NUB_CORNER_RADIUS);
+    tree.set_edge_effect(shadow, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 20.0, roundness: 0.0, offset: v2(0.0, 0.0), colour: black_a(0.2), hollow: false });
+    let sb = fill_box(tree, shadow);
+    tree.set_alpha(sb, 0.0);
+    tree.set_always_present(sb, true);
+    let main = tree.add(root, Kind::Container);
+    rel(tree, main, Axes::BOTH);
+    tree.set_anchor(main, Anchor::TOP_CENTRE);
+    tree.set_origin(main, Anchor::TOP_CENTRE);
+    tree.set_shear(main, SHEAR);
+    tree.set_colour(main, col(accent));
+    tree.set_border_colour(main, col(Color4::new(1.0, 1.0, 1.0, 1.0)));
+    tree.set_border_thickness(main, 8.5);
+    tree.set_masking(main, true);
+    tree.set_corner_radius(main, NUB_CORNER_RADIUS);
+    tree.set_edge_effect(main, EdgeEffect { kind: EdgeEffectType::Glow, radius: 8.0, roundness: 4.0, offset: v2(0.0, 0.0), colour: { let h = super::theme::OverlayColourProvider::BLUE.highlight1(); Color4::new(h.r, h.g, h.b, 0.0) }, hollow: false });
+    // Current = true: the fill is shown
+    let fb = fill_box(tree, main);
+    tree.set_always_present(fb, true);
+    let t = text(tree, root, label, font(Typeface::Torus, 16.0, FontWeight::SemiBold));
+    centre(tree, t);
+    tree.set_use_full_glyph_height(t, false);
+    tree.set_position(t, v2(-3.0, 0.0));
+    tree.set_colour(t, col(text_colour));
+    Nub { root, text: t }
+}
+
+/// lazer: ShearedSliderBar / DifficultyBoundSliderBar
+struct BoundSlider {
+    root: NodeId,
+    left_box: NodeId,
+    right_box: NodeId,
+    nub: NodeId,
+    nub_container: NodeId,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bound_slider(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, is_upper: bool, nub_accent: Color4, label: &str, label_colour: Color4) -> BoundSlider {
+    let root = named(tree, parent, "DifficultyBoundSliderBar");
+    rel(tree, root, Axes::X);
+    tree.set_height(root, NUB_HEIGHT);
+    tree.set_shear(root, SHEAR);
+    let main = tree.add(root, Kind::Container);
+    rel(tree, main, Axes::BOTH);
+    centre_left(tree, main);
+    tree.set_masking(main, true);
+    tree.set_corner_radius(main, 5.0);
+    let grey = Color4::new(0.4, 0.4, 0.4, 0.2);
+    let dark = Color4::new(0.05, 0.05, 0.05, 0.7);
+    let mk = |tree: &mut Tree, left: bool, c: Color4| {
+        let b = tree.add(main, Kind::Box);
+        tree.set_relative_size_axes(b, Axes::Y);
+        tree.set_height(b, 1.0);
+        tree.set_edge_smoothness(b, v2(0.0, 0.5));
+        let a = if left { Anchor::CENTRE_LEFT } else { Anchor::CENTRE_RIGHT };
+        tree.set_anchor(b, a);
+        tree.set_origin(b, a);
+        tree.set_colour(b, col(c));
+        b
+    };
+    let left_box = mk(tree, true, if is_upper { grey } else { dark });
+    let right_box = mk(tree, false, if is_upper { dark } else { grey });
+    let nub_container = tree.add(root, Kind::Container);
+    rel(tree, nub_container, Axes::BOTH);
+    tree.set_shear(nub_container, v2(-SHEAR.x, 0.0));
+    let nub = sheared_nub(tree, nub_container, nub_accent, label, label_colour);
+    add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+    BoundSlider { root, left_box, right_box, nub: nub.root, nub_container }
+}
+
+/// lazer: FilterControl.DifficultyRangeSlider
+struct RangeSlider {
+    root: NodeId,
+    lower: BoundSlider,
+    upper: BoundSlider,
+    border_container: NodeId,
+    slider_container: NodeId,
+}
+
+fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &Env) -> RangeSlider {
+    let p = env.provider;
+    tree.set_type_name(root, "DifficultyRangeSlider");
+    rel(tree, root, Axes::X);
+    tree.set_height(root, NUB_HEIGHT);
+    let grid = tree.add(root, Kind::Grid);
+    rel(tree, grid, Axes::BOTH);
+    tree.set_grid_dimensions(grid, &[], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
+    let label_cell = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+    tree.set_auto_size_axes(label_cell, Axes::X);
+    tree.set_relative_size_axes(label_cell, Axes::Y);
+    tree.set_height(label_cell, 1.0);
+    tree.set_masking(label_cell, true);
+    tree.set_corner_radius(label_cell, 5.0);
+    tree.set_shear(label_cell, SHEAR);
+    let lb = fill_box(tree, label_cell);
+    tree.set_colour(lb, col(p.background3()));
+    let lt = text(tree, label_cell, "Star Rating", font(Typeface::Torus, 16.0, FontWeight::SemiBold));
+    centre(tree, lt);
+    tree.set_shear(lt, v2(-SHEAR.x, 0.0));
+    tree.set_margin(lt, MarginPadding { left: 12.0, right: 12.0, top: 5.0, bottom: 5.0 });
+
+    let slider_container = tree.add_grid_cell(grid, 0, 1, Kind::Container);
+    rel(tree, slider_container, Axes::BOTH);
+    tree.set_padding(slider_container, MarginPadding { left: -10.0, ..MarginPadding::default() });
+
+    // the spectrum (Depth 1, added with SliderContainer.AddRange: it sorts after the sliders)
+    let spectrum = tree.add(slider_container, Kind::Container);
+    rel(tree, spectrum, Axes::BOTH);
+    tree.set_shear(spectrum, SHEAR);
+    tree.set_corner_radius(spectrum, 5.0);
+    tree.set_masking(spectrum, true);
+    const STOPS: [(f32, &str); 13] = [
+        (0.0, "4290FB"),
+        (0.1, "4290FB"),
+        (1.25, "4FC0FF"),
+        (2.0, "4FFFD5"),
+        (2.5, "7CFF4F"),
+        (3.3, "F6F05C"),
+        (4.2, "FF8068"),
+        (4.9, "FF4E6F"),
+        (5.8, "C645B8"),
+        (6.7, "6563DE"),
+        (7.7, "18158E"),
+        (9.0, "000000"),
+        (10.0, "000000"),
+    ];
+    for w in STOPS.windows(2) {
+        let b = fill_box(tree, spectrum);
+        tree.set_relative_position_axes(b, Axes::X);
+        tree.set_position(b, v2(w[0].0 / 10.0, 0.0));
+        tree.set_width(b, (w[1].0 - w[0].0) / 10.0);
+        tree.set_colour(b, super::ui::gradient_h(hex_colour(w[0].1), hex_colour(w[1].1)));
+    }
+
+    // UpperBoundSlider, LowerBoundSlider, then the nub proxies
+    let upper_accent = Color4::new(0x44 as f32 / 255.0, 0x44 as f32 / 255.0, 0x44 as f32 / 255.0, 1.0);
+    let upper = bound_slider(tree, input, slider_container, env, true, upper_accent, "\u{221e}", Color4::new(0.9, 0.9, 0.9, 1.0));
+    let lower = bound_slider(tree, input, slider_container, env, false, hex_colour("4290FB"), "0.0", black_a(0.75));
+    for n in ["ProxyDrawable", "ProxyDrawable"] {
+        let proxy = tree.add(slider_container, Kind::Container);
+        tree.set_type_name(proxy, n);
+        tree.set_alpha(proxy, 0.0);
+    }
+    // the border of the selected range (Depth -1)
+    let border_container = tree.add(slider_container, Kind::Container);
+    rel(tree, border_container, Axes::BOTH);
+    tree.set_relative_position_axes(border_container, Axes::X);
+    let inner = tree.add(border_container, Kind::Container);
+    rel(tree, inner, Axes::BOTH);
+    tree.set_border_colour(inner, col(p.highlight1()));
+    tree.set_border_thickness(inner, 2.0);
+    tree.set_masking(inner, true);
+    tree.set_shear(inner, SHEAR);
+    tree.set_corner_radius(inner, 5.0);
+    let ib = fill_box(tree, inner);
+    tree.set_colour(ib, col(Color4::new(1.0, 1.0, 1.0, 0.0)));
+    tree.change_child_depth(spectrum, 1.0);
+    tree.change_child_depth(border_container, -1.0);
+    RangeSlider { root, lower, upper, border_container, slider_container }
+}
+
+/// lazer: ScopedBeatmapSetDisplay: hidden while no set is scoped (the offline song select never scopes one here).
+fn scoped_beatmap_set_display(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env) -> NodeId {
+    let p = env.provider;
+    let root = named(tree, parent, "ScopedBeatmapSetDisplay");
+    rel(tree, root, Axes::X);
+    tree.set_height(root, 0.0);
+    tree.set_masking(root, true);
+    tree.set_corner_radius(root, 8.0);
+    add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+    let content = tree.add(root, Kind::Container);
+    rel(tree, content, Axes::X);
+    tree.set_height(content, 0.0);
+    let bg = fill_box(tree, content);
+    tree.set_colour(bg, col(p.highlight1()));
+    let row = tree.add(content, Kind::Container);
+    rel(tree, row, Axes::X);
+    tree.set_height(row, 14.0);
+    tree.set_padding(row, MarginPadding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 });
+    tree.set_shear(row, v2(-SHEAR.x, 0.0));
+    let flow = tree.add_text_flow(row, "OsuTextFlowContainer");
+    let fnode = flow.outer;
+    centre_left(tree, fnode);
+    rel(tree, fnode, Axes::X);
+    tree.set_padding(fnode, MarginPadding { top: 5.0, right: 80.0, bottom: 5.0, left: 0.0 });
+    tree.set_colour(fnode, col(p.background6()));
+    let back_root = tree.add(row, Kind::Container);
+    let back = sheared_button(tree, input, back_root, env, "Back", false, false);
+    tree.set_anchor(back.root, Anchor::CENTRE_RIGHT);
+    tree.set_origin(back.root, Anchor::CENTRE_RIGHT);
+    tree.set_relative_size_axes(back.root, Axes::Y);
+    tree.set_height(back.root, 1.0);
+    tree.set_width(back.root, 80.0);
+    let flash = fill_box(tree, content);
+    tree.set_alpha(flash, 0.0);
+    root
+}
+
+pub struct FilterControl {
+    pub root: NodeId,
+    /// the oracle's `CellContainer` of the dropdown row and the slider row are laid out by their grids
+    search_text: String,
+    placeholder: NodeId,
+    status: NodeId,
+    text_container: NodeId,
+    text_flow: NodeId,
+    sort: SortMode,
+    group: GroupMode,
+    sort_text: NodeId,
+    group_text: NodeId,
+    show_converts: bool,
+    slider: RangeSlider,
+    dropdowns: Vec<Dropdown>,
+    lower: f64,
+    upper: f64,
+    dirty: bool,
+}
+
+/// The rows of the sort dropdown, in the order the oracle lists them (the enum's order).
+const SORT_ITEMS: &[&str] = &["Artist", "Author", "BPM", "Date Added", "Date Ranked", "Date Submitted", "Difficulty", "Last Played", "Length", "Source", "Title"];
+const GROUP_ITEMS: &[&str] = &[
+    "None", "Artist", "Author", "BPM", "Collections", "Date Added", "Date Ranked", "Difficulty", "Favourites", "Last Played", "Length", "My Maps", "Rank Achieved",
+    "Ranked Status", "Source", "Title",
+];
+
+pub fn sort_label(m: SortMode) -> &'static str {
+    // lazer: SortMode `[LocalisableDescription]` strings (SortStrings / SongSelectStrings)
+    match m {
+        SortMode::Artist => "Artist",
+        SortMode::Author => "Author",
+        SortMode::Bpm => "BPM",
+        SortMode::DateAdded => "Date Added",
+        SortMode::DateRanked => "Date Ranked",
+        SortMode::DateSubmitted => "Date Submitted",
+        SortMode::Difficulty => "Difficulty",
+        SortMode::LastPlayed => "Last Played",
+        SortMode::Length => "Length",
+        SortMode::Source => "Source",
+        SortMode::Title => "Title",
+    }
+}
+
+pub fn group_label(m: GroupMode) -> &'static str {
+    match m {
+        GroupMode::None => "None",
+        GroupMode::Artist => "Artist",
+        GroupMode::Author => "Author",
+        GroupMode::Bpm => "BPM",
+        GroupMode::Collections => "Collections",
+        GroupMode::DateAdded => "Date Added",
+        GroupMode::DateRanked => "Date Ranked",
+        GroupMode::Difficulty => "Difficulty",
+        GroupMode::Favourites => "Favourites",
+        GroupMode::LastPlayed => "Last Played",
+        GroupMode::Length => "Length",
+        GroupMode::MyMaps => "My Maps",
+        GroupMode::RankAchieved => "Rank Achieved",
+        GroupMode::RankedStatus => "Ranked Status",
+        GroupMode::Source => "Source",
+        GroupMode::Title => "Title",
+        GroupMode::Variant => "Variant",
+    }
+}
+
+impl FilterControl {
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env) -> FilterControl {
+        let p = env.provider;
+        let root = named(tree, parent, "FilterControl");
+        tree.set_anchor(root, Anchor::TOP_RIGHT);
+        tree.set_origin(root, Anchor::TOP_RIGHT);
+        tree.set_relative_size_axes(root, Axes::X);
+        tree.set_width(root, 1.0);
+        tree.set_auto_size_axes(root, Axes::Y);
+        tree.set_shear(root, SHEAR);
+        tree.set_margin(root, MarginPadding { top: -CORNER_RADIUS, right: -40.0, ..MarginPadding::default() });
+
+        // the masked background
+        let bg_container = super::ui::fill_container(tree, root);
+        tree.set_corner_radius(bg_container, CORNER_RADIUS);
+        tree.set_masking(bg_container, true);
+        wedge_background(tree, bg_container, &p, true);
+
+        // outer flow: [inner flow, scoped display], reversed
+        let outer = tree.add(root, Kind::FillFlow);
+        tree.set_type_name(outer, "ReverseChildIDFillFlowContainer");
+        rel(tree, outer, Axes::X);
+        tree.set_auto_size_axes(outer, Axes::Y);
+        tree.set_direction(outer, FillDirection::Vertical);
+        tree.set_padding(outer, MarginPadding { top: CORNER_RADIUS + 5.0, bottom: 2.0, right: 40.0, left: 2.0 });
+        let inner = tree.add(outer, Kind::FillFlow);
+        tree.set_type_name(inner, "ReverseChildIDFillFlowContainer");
+        rel(tree, inner, Axes::X);
+        tree.set_auto_size_axes(inner, Axes::Y);
+        tree.set_direction(inner, FillDirection::Vertical);
+        tree.set_spacing(inner, v2(0.0, 5.0));
+
+        // the search box in a container sheared back
+        let search_wrap = tree.add(inner, Kind::Container);
+        rel(tree, search_wrap, Axes::X);
+        tree.set_auto_size_axes(search_wrap, Axes::Y);
+        tree.set_shear(search_wrap, v2(-SHEAR.x, 0.0));
+        let sb = named(tree, search_wrap, "SongSelectSearchTextBox");
+        rel(tree, sb, Axes::X);
+        tree.set_height(sb, 54.0);
+        tree.set_shear(sb, SHEAR);
+        tree.set_masking(sb, true);
+        tree.set_corner_radius(sb, BUTTON_CORNER_RADIUS);
+        let sbb = fill_box(tree, sb);
+        tree.set_colour(sbb, col(p.background3()));
+        let sgrid = tree.add(sb, Kind::Grid);
+        rel(tree, sgrid, Axes::BOTH);
+        tree.set_grid_dimensions(sgrid, &[], &[Dimension::DISTRIBUTED, Dimension::with_mode(GridSizeMode::Absolute, 50.0)]);
+        let tcell = cell(tree, sgrid, 0, Kind::Container);
+        // the inner text box is the cell's content: build it as the cell's child instead
+        let tb = osu_text_box(tree, tcell, "InnerTextBox", p.background4(), 21.0, font(Typeface::Torus, 21.0, FontWeight::SemiBold), "search...", p.foreground1(), true);
+        tree.set_type_name(tb.placeholder, "SearchPlaceholder");
+        tree.set_corner_radius(tb.root, BUTTON_CORNER_RADIUS);
+        rel(tree, tb.root, Axes::BOTH);
+        centre_left(tree, tb.root);
+        tree.set_shear(tb.text_container, v2(-SHEAR.x, 0.0));
+        tree.set_shadow(tb.placeholder, false);
+        // lazer: ShearedFilterTextBox: the status text under the text, the text container shortened by its height
+        tree.set_height(tb.text_container, 0.5 * (54.0 - 12.0) / 54.0);
+        tree.set_margin(tb.text_container, MarginPadding { bottom: 12.0, ..MarginPadding::default() });
+        let status = text(tree, tb.text_container, "", font(Typeface::Torus, 12.0, FontWeight::SemiBold));
+        tree.set_anchor(status, Anchor::BOTTOM_LEFT);
+        tree.set_origin(status, Anchor::TOP_LEFT);
+        tree.set_margin(status, MarginPadding { top: 2.0, left: -1.0, ..MarginPadding::default() });
+        tree.set_colour(status, col(hex_colour("ffcc22")));
+        let icon = tree.add_grid_cell(sgrid, 0, 1, Kind::Sprite);
+        osu_ui::icons::init_sprite_icon(tree, icon, env.glyphs.search.clone());
+        tree.set_size(icon, v2(16.0, 16.0));
+        centre(tree, icon);
+        tree.set_shear(icon, v2(-SHEAR.x, 0.0));
+
+        // the slider row
+        let slider_grid = tree.add(inner, Kind::Grid);
+        rel(tree, slider_grid, Axes::X);
+        tree.set_auto_size_axes(slider_grid, Axes::Y);
+        tree.set_shear(slider_grid, v2(-SHEAR.x, 0.0));
+        tree.set_grid_dimensions(slider_grid, &[Dimension::AUTO_SIZE], &[Dimension::DISTRIBUTED, Dimension::with_mode(GridSizeMode::Absolute, 0.0), Dimension::AUTO_SIZE]);
+        let sc = tree.add_grid_cell(slider_grid, 0, 0, Kind::Container);
+        let slider = range_slider(tree, input, sc, env);
+        let _e = tree.add_grid_cell(slider_grid, 0, 1, Kind::Container);
+        tree.set_type_name(_e, "EmptyDrawable");
+        let tc = tree.add_grid_cell(slider_grid, 0, 2, Kind::Container);
+        let toggle = sheared_button(tree, input, tc, env, "Show converts", true, true);
+        centre(tree, toggle.root);
+        tree.set_auto_size_axes(toggle.root, Axes::X);
+        tree.set_height(toggle.root, 30.0);
+        tree.set_relative_size_axes(toggle.content, Axes::Y);
+        tree.set_auto_size_axes(toggle.content, Axes::X);
+        let _ = toggle.text;
+
+        // the dropdown row
+        let dd_grid = tree.add(inner, Kind::Grid);
+        rel(tree, dd_grid, Axes::X);
+        tree.set_height(dd_grid, 30.0);
+        tree.set_shear(dd_grid, v2(-SHEAR.x, 0.0));
+        tree.set_grid_dimensions(
+            dd_grid,
+            &[Dimension::AUTO_SIZE],
+            &[
+                Dimension::new(GridSizeMode::Distributed, 0.0, 0.0, 180.0),
+                Dimension::with_mode(GridSizeMode::Absolute, 5.0),
+                Dimension::new(GridSizeMode::Distributed, 0.0, 0.0, 180.0),
+                Dimension::with_mode(GridSizeMode::Absolute, 5.0),
+                Dimension::DISTRIBUTED,
+                Dimension::AUTO_SIZE,
+            ],
+        );
+        let c0 = tree.add_grid_cell(dd_grid, 0, 0, Kind::Container);
+        let sort = sheared_dropdown(tree, input, c0, env, "ShearedDropdown", "Sort", sort_label(SortMode::Title), MenuItems::Sheared(SORT_ITEMS, 30.0));
+        let e1 = tree.add_grid_cell(dd_grid, 0, 1, Kind::Container);
+        tree.set_type_name(e1, "EmptyDrawable");
+        let c2 = tree.add_grid_cell(dd_grid, 0, 2, Kind::Container);
+        let group = sheared_dropdown(tree, input, c2, env, "GroupModeDropdown", "Group", group_label(GroupMode::None), MenuItems::Sheared(GROUP_ITEMS, 10.0));
+        let e3 = tree.add_grid_cell(dd_grid, 0, 3, Kind::Container);
+        tree.set_type_name(e3, "EmptyDrawable");
+        let c4 = tree.add_grid_cell(dd_grid, 0, 4, Kind::Container);
+        let collection = sheared_dropdown(tree, input, c4, env, "CollectionDropdown", "Collection", "All beatmaps", MenuItems::Collection(&["All beatmaps", "Manage collections..."], 10.0));
+
+        // the scoped set display
+        scoped_beatmap_set_display(tree, input, outer, env);
+
+        // children were added in layout order; the list order is the reverse
+        reverse_child_ids(tree, inner);
+        reverse_child_ids(tree, outer);
+        let _ = (slider.border_container, slider.slider_container, slider.lower.nub_container, slider.upper.nub_container);
+
+        FilterControl {
+            root,
+            search_text: String::new(),
+            placeholder: tb.placeholder,
+            status,
+            text_container: tb.text_container,
+            text_flow: tb.text_flow,
+            sort: SortMode::Title,
+            group: GroupMode::None,
+            sort_text: sort.value_text,
+            group_text: group.value_text,
+            dropdowns: vec![sort, group, collection],
+            show_converts: true,
+            slider,
+            lower: STARS_MINIMUM,
+            upper: STARS_MAXIMUM,
+            dirty: false,
+        }
+    }
+
+    pub fn search_text(&self) -> &str {
+        &self.search_text
+    }
+
+    /// The criteria the controls make (lazer: FilterControl.CreateCriteria).
+    pub fn create_criteria(&self) -> FilterCriteria {
+        let mut c = FilterCriteria::new();
+        c.sort = self.sort;
+        c.group = self.group;
+        // shortcut: FilterCriteria has no AllowConvertedBeatmaps; the library lists no converts, upgrade with the library
+        if self.lower != STARS_MINIMUM {
+            c.star_difficulty.min = Some(self.lower);
+        }
+        if self.upper != STARS_MAXIMUM {
+            c.star_difficulty.max = Some(self.upper);
+        }
+        c.apply_queries(&self.search_text);
+        c
+    }
+
+    /// Takes the "criteria changed" flag (lazer: `updateCriteria` after a control changes).
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn set_sort(&mut self, tree: &mut Tree, m: SortMode) {
+        if self.sort != m {
+            self.sort = m;
+            tree.set_text(self.sort_text, sort_label(m));
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_group(&mut self, tree: &mut Tree, m: GroupMode) {
+        if self.group != m {
+            self.group = m;
+            tree.set_text(self.group_text, group_label(m));
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_show_converts(&mut self, v: bool) {
+        if self.show_converts != v {
+            self.show_converts = v;
+            self.dirty = true;
+        }
+    }
+
+    /// Replaces the search text (the text box's `Current`).
+    pub fn set_search_text(&mut self, tree: &mut Tree, s: &str) {
+        if self.search_text == s {
+            return;
+        }
+        self.search_text = s.to_string();
+        let empty = s.is_empty();
+        // lazer: SearchPlaceholder.Show / Hide
+        tree.apply_op(self.placeholder, Op::MoveToY { y: if empty { 0.0 } else { 3.0 }, duration: 250.0, easing: Easing::OutQuint });
+        tree.apply_op(self.placeholder, Op::FadeTo { alpha: if empty { 1.0 } else { 0.0 }, duration: 250.0, easing: Easing::OutQuint });
+        self.rebuild_text(tree);
+        self.dirty = true;
+    }
+
+    /// Typed characters (lazer: TextBox.InsertString at the caret, which sits at the end here).
+    pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
+        let mut t = self.search_text.clone();
+        t.push_str(s);
+        self.set_search_text(tree, &t);
+    }
+
+    pub fn backspace(&mut self, tree: &mut Tree) {
+        let mut t = self.search_text.clone();
+        if t.pop().is_some() {
+            self.set_search_text(tree, &t);
+        }
+    }
+
+    /// The "N matches" status text (lazer: `ShearedSearchTextBox.StatusText`).
+    pub fn set_status(&mut self, tree: &mut Tree, matches: usize) {
+        let s = if matches == 1 { "1 match".to_string() } else { format!("{matches} matches") };
+        tree.set_text(self.status, &s);
+    }
+
+    fn rebuild_text(&mut self, tree: &mut Tree) {
+        let kids = tree.node(self.text_flow).children.clone();
+        for k in kids {
+            tree.remove(k);
+        }
+        let f = font(Typeface::Torus, 21.0, FontWeight::SemiBold);
+        let t = self.search_text.clone();
+        for ch in t.chars() {
+            let n = text(tree, self.text_flow, &ch.to_string(), f.clone());
+            tree.set_shadow(n, false);
+        }
+        let _ = self.text_container;
+    }
+
+    /// lazer: ShearedSliderBar.UpdateAfterChildren (the left and right boxes), DifficultyRangeSlider.updateBorderDisplay.
+    pub fn update(&mut self, tree: &mut Tree) {
+        // lazer: ShearedDropdownHeader.Update
+        for d in &self.dropdowns {
+            d.update(tree);
+        }
+        let range_padding = NUB_WIDTH / 2.0;
+        let norm = |v: f64| ((v - STARS_MINIMUM) / (STARS_MAXIMUM - STARS_MINIMUM)) as f32;
+        let (n_lower, n_upper) = (norm(self.lower), norm(self.upper));
+        let slider_left = tree.node(self.slider.slider_container).padding.left;
+        for (is_upper, b, n) in [(false, &self.slider.lower, n_lower), (true, &self.slider.upper, n_upper)] {
+            let width = tree.draw_size(b.root).x;
+            // lazer: ShearedSliderBar.Update: nubContainer.Padding = Horizontal RangePadding
+            let pad = MarginPadding { left: range_padding, right: range_padding, ..MarginPadding::default() };
+            if tree.node(b.nub_container).padding != pad {
+                tree.set_padding(b.nub_container, pad);
+            }
+            // the nub's relative X is in the padded container: DrawPosition.X = value * (width - 2 * RangePadding)
+            if tree.node(b.nub).position.x != n {
+                tree.set_position(b.nub, v2(n, 0.0));
+            }
+            let nub_x = n * (width - range_padding * 2.0).max(0.0);
+            // lazer: ShearedSliderBar.UpdateAfterChildren
+            let left = (range_padding + nub_x - NUB_WIDTH / 2.0 + NUB_CORNER_RADIUS - 0.5).clamp(0.0, width.max(0.0));
+            let right = (width - range_padding - nub_x - NUB_WIDTH / 2.0 + NUB_CORNER_RADIUS - 0.5).clamp(0.0, width.max(0.0));
+            if is_upper {
+                // lazer: BoundSliderBar.UpdateAfterChildren: LeftBox.X = the lower nub's centre in the parent's space, LeftBox.Size -= (X, 0)
+                // (`ToParentSpace` gives the slider container's own space, which holds the bar at its padding)
+                let x = slider_left + range_padding + n_lower * (width - range_padding * 2.0).max(0.0);
+                tree.set_position(b.left_box, v2(x, 0.0));
+                tree.set_width(b.left_box, left - x);
+            } else {
+                tree.set_width(b.left_box, left);
+            }
+            tree.set_width(b.right_box, right);
+        }
+        // lazer: DifficultyRangeSlider.updateBorderDisplay (instant)
+        let lw = tree.draw_size(self.slider.lower.root).x;
+        let uw = tree.draw_size(self.slider.upper.root).x;
+        if lw > 0.0 && uw > 0.0 {
+            let usable_l = lw - NUB_WIDTH;
+            let usable_u = uw - NUB_WIDTH;
+            let start = n_lower * usable_l / lw;
+            let end = n_upper * usable_u / uw + NUB_WIDTH / uw;
+            tree.set_position(self.slider.border_container, v2(start, 0.0));
+            tree.set_width(self.slider.border_container, end - start);
+        }
+        let _ = self.slider.root;
+    }
+}

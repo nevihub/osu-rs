@@ -60,12 +60,18 @@ pub struct StarRatingDisplay {
 
 impl StarRatingDisplay {
     pub fn new(tree: &mut Tree, parent: NodeId, glyphs: &Glyphs, circulars: &Circulars, size: StarRatingDisplaySize, animated: bool) -> StarRatingDisplay {
+        let root = named(tree, parent, "StarRatingDisplay");
+        StarRatingDisplay::init(tree, root, glyphs, circulars, size, animated)
+    }
+
+    /// `new StarRatingDisplay(...)` on a node that already exists (a grid cell's content, say).
+    pub fn init(tree: &mut Tree, root: NodeId, glyphs: &Glyphs, circulars: &Circulars, size: StarRatingDisplaySize, animated: bool) -> StarRatingDisplay {
         let margin = match size {
             StarRatingDisplaySize::Small => MarginPadding { left: 7.0, right: 7.0, top: 0.0, bottom: 0.0 },
             StarRatingDisplaySize::Range => MarginPadding { left: 8.0, right: 8.0, top: 0.0, bottom: 0.0 },
             StarRatingDisplaySize::Regular => MarginPadding { left: 8.0, right: 8.0, top: 2.0, bottom: 2.0 },
         };
-        let root = named(tree, parent, "StarRatingDisplay");
+        tree.set_type_name(root, "StarRatingDisplay");
         tree.set_auto_size_axes(root, Axes::BOTH);
         let circular = named(tree, root, "CircularContainer");
         tree.set_masking(circular, true);

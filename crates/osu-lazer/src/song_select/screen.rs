@@ -1,22 +1,416 @@
-//! The song select screen around the carousel: title wedge, details area, filter control, offline footer buttons, the no-results
-//! placeholder and the screen's glue (selection and filter debounces, typing, Esc).
+//! The song select screen around the carousel: title wedge, details area, filter control, no-results placeholder and the screen's glue
+//! (selection and filter debounces, typing, Esc, the hotkeys).
 //!
-//! NOT PORTED YET. The carousel and its panels (`view`, `panel*`, `star`, `widgets`) are; the parts below are listed in the worker's report.
-//! Every entry point stops the program rather than doing a part of the work.
+//! lazer: osu.Game/Screens/Select/SongSelect.cs `SongSelect.load` (the layout), `SoloSongSelect.cs`.
+//!
+//! The footer (`ScreenFooter` with the mods, random and options buttons) and the beatmap background belong to `OsuGame`, not to the
+//! screen's drawable tree, so the oracle's `song-select` dump has neither: they are in `footer.rs` and `background.rs`.
 
-/// lazer: osu.Game/Screens/SelectV2/SongSelect.cs: the screen (wedges, filter control, footer) around `CarouselView`.
-pub struct SongSelectScreen;
+use super::carousel::Carousel;
+use super::criteria::FilterCriteria;
+use super::data::SetInfo;
+use super::details::DetailsArea;
+use super::filter_control::FilterControl;
+use super::placeholder::NoResultsPlaceholder;
+use super::theme::OverlayColourProvider;
+use super::ui::{fill_box, fill_container, gradient_h, named, Circulars, Glyphs};
+use super::view::CarouselView;
+use super::wedge::TitleWedge;
+use crate::hover::LastHoverPlayback;
+use osu_ui::*;
+
+/// lazer: OsuGame.SHEAR
+pub const SHEAR: Vec2 = v2(0.2, 0.0);
+/// lazer: SongSelect.CORNER_RADIUS_HIDE_OFFSET
+pub const CORNER_RADIUS_HIDE_OFFSET: f32 = 20.0;
+/// lazer: FilterControl.HEIGHT_FROM_SCREEN_TOP (`141 - corner_radius`)
+pub const FILTER_HEIGHT_FROM_SCREEN_TOP: f32 = 141.0 - 10.0;
+/// lazer: ScreenFooter.HEIGHT
+pub const FOOTER_HEIGHT: f32 = 50.0;
+
+/// What the screen's widgets share: the glyphs, the registry of circular containers, the hover sound state, the colour provider.
+#[derive(Clone)]
+pub struct Env {
+    pub glyphs: Glyphs,
+    pub circulars: Circulars,
+    pub hover_playback: LastHoverPlayback,
+    pub provider: OverlayColourProvider,
+}
+
+/// lazer: SongSelect (the layout of `SongSelect.load` and the parts of `Update` that size it).
+pub struct SongSelectScreen {
+    pub root: NodeId,
+    pub model: Carousel,
+    pub view: CarouselView,
+    pub filter: FilterControl,
+    pub wedge: TitleWedge,
+    pub details: DetailsArea,
+    pub placeholder: NoResultsPlaceholder,
+    main_grid: NodeId,
+    wedges_container: NodeId,
+    details_wrapper: NodeId,
+    title_wrapper: NodeId,
+    wrappers: Vec<NodeId>,
+    right_gradient: NodeId,
+    /// `filterDebounce`: ms left until the queued criteria are applied
+    filter_countdown: Option<f64>,
+    /// `filterDebounce == null`
+    first_filter_done: bool,
+    /// `debounceQueuedSelection` and `debounceElapsedTime`
+    queued: Option<(u32, u16)>,
+    queued_elapsed: f64,
+    /// `Beatmap.Value` (the global beatmap), as `(set, difficulty)`
+    pub selected: Option<(u32, u16)>,
+    out: Vec<ScreenEvent>,
+    clock: f64,
+    queued_wedge: Option<(u32, u16)>,
+    /// `(circles, sliders, spinners)` of a beatmap: the working beatmap's counts, which the library does not carry
+    pub object_counts: Box<dyn Fn(u32, u16) -> (u32, u32, u32)>,
+}
+
+/// lazer: SongSelect.SELECTION_DEBOUNCE
+pub const SELECTION_DEBOUNCE: f64 = 150.0;
+/// lazer: SongSelect.filter_delay
+pub const FILTER_DELAY: f64 = 250.0;
+
+/// What the screen asks of the app.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ScreenEvent {
+    /// the global beatmap changed (after the selection debounce): the wedge, the details and the background follow it
+    BeatmapChanged(Option<(u32, u16)>),
+    /// start the map (`SelectAndRun(b, OnStart)`)
+    Play(u32, u16),
+    /// F1
+    OpenMods,
+    /// F3
+    OpenOptions,
+    /// Esc with an empty search box (`GlobalAction.Back`)
+    Exit,
+    /// a carousel sample
+    Sound(super::carousel::Sound),
+}
+
+/// The keys the screen's own bindings use (the carousel's keys go to `Carousel::on_action`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScreenKey {
+    Escape,
+    Enter,
+    F1,
+    F2,
+    ShiftF2,
+    F3,
+}
+
+/// `new ShearAligningWrapper(drawable)` around a node already added: the wrapper takes the node's relative axes.
+pub fn shear_aligning_wrapper(tree: &mut Tree, parent: NodeId, inner_rel: Axes) -> NodeId {
+    let w = named(tree, parent, "ShearAligningWrapper");
+    tree.set_relative_size_axes(w, inner_rel);
+    // AutoSizeAxes = Axes.Both & ~drawable.RelativeSizeAxes
+    tree.set_auto_size_axes(w, Axes(!inner_rel.0 & 3));
+    w
+}
+
+/// lazer: ShearAligningWrapper.Update: left padding from the child's place in the parent
+pub fn update_shear_aligning(tree: &mut Tree, wrapper: NodeId) {
+    let Some(parent) = tree.node(wrapper).parent else { return };
+    let parent_h = tree.draw_size(parent).y;
+    let shear_width = SHEAR.x * parent_h;
+    let child = tree.node(wrapper).children.first().copied();
+    let relative_y = match child {
+        // child.ToSpaceOfOtherDrawable(Vector2.Zero, Parent).Y: the parent's space at the child's (0, 0)
+        Some(c) if parent_h != 0.0 => {
+            let screen = tree.to_screen_space(c, v2(0.0, 0.0));
+            tree.to_local_space(parent, screen).y / parent_h
+        }
+        _ => 0.0,
+    };
+    let pad = MarginPadding { left: shear_width * relative_y, ..MarginPadding::default() };
+    if tree.node(wrapper).padding != pad {
+        tree.set_padding(wrapper, pad);
+    }
+}
 
 impl SongSelectScreen {
-    /// lazer: SongSelect.load: `TitleWedge`/`BeatmapTitleWedge`, `BeatmapDetailsArea`, `FilterControl` (a `ShearedSearchTextBox`), the footer's
-    /// mods/random/options buttons and the `NoResultsPlaceholder`.
-    #[allow(clippy::new_without_default)] // a stub that stops the program: no default makes sense
-    pub fn new() -> SongSelectScreen {
-        todo!("song select screen: title wedge, details area, filter control, footer buttons, no-results placeholder")
+    /// Builds `SoloSongSelect`'s tree under `parent` and loads the carousel with `sets`.
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, sets: Vec<SetInfo>) -> SongSelectScreen {
+        let root = named(tree, parent, "SoloSongSelect");
+        tree.set_relative_size_axes(root, Axes::BOTH);
+        tree.set_anchor(root, Anchor::CENTRE);
+        tree.set_origin(root, Anchor::CENTRE);
+
+        // SongSelect.load: AddRangeInternal
+        let volume = named(tree, root, "ScrollAdjustsVolume");
+        tree.set_relative_size_axes(volume, Axes::BOTH);
+        let _lookup = named(tree, root, "RealmPopulatingOnlineLookupSource");
+        let main = tree.add(root, Kind::Container);
+        tree.set_relative_size_axes(main, Axes::BOTH);
+        tree.set_anchor(main, Anchor::CENTRE);
+        tree.set_origin(main, Anchor::CENTRE);
+        tree.set_padding(main, MarginPadding { bottom: FOOTER_HEIGHT, ..MarginPadding::default() });
+
+        let ocm = named(tree, main, "OsuContextMenuContainer");
+        tree.set_relative_size_axes(ocm, Axes::BOTH);
+        let ocm_child = fill_container(tree, ocm);
+        let popover = named(tree, ocm_child, "PopoverContainer");
+        tree.set_relative_size_axes(popover, Axes::BOTH);
+        let content = fill_container(tree, popover);
+        let dismiss = named(tree, popover, "DismissOnMouseDownContainer");
+        tree.set_relative_size_axes(dismiss, Axes::BOTH);
+        super::menu::context_menu(tree, ocm, env, true);
+
+        // the left gradient, then the grid that limits the width
+        let left_gradient = fill_box(tree, content);
+        tree.set_width(left_gradient, 0.6);
+        tree.set_colour(left_gradient, gradient_h(Color4::new(0.0, 0.0, 0.0, 0.3), Color4::new(0.0, 0.0, 0.0, 0.0)));
+        let grid = tree.add(content, Kind::Grid);
+        tree.set_relative_size_axes(grid, Axes::BOTH);
+
+        // Content = { { left, Empty(), right } }: cells are added row-major
+        let left = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+        let left_cell = tree.node(left).parent.expect("cell");
+        tree.change_child_depth(left_cell, f32::MIN);
+        let _empty = tree.add_grid_cell(grid, 0, 1, Kind::Container);
+        tree.set_type_name(_empty, "EmptyDrawable");
+        let right = tree.add_grid_cell(grid, 0, 2, Kind::Container);
+
+        // left: Shear, Padding (-20 top and left)
+        tree.set_relative_size_axes(left, Axes::BOTH);
+        tree.set_shear(left, SHEAR);
+        tree.set_padding(left, MarginPadding { top: -CORNER_RADIUS_HIDE_OFFSET, left: -CORNER_RADIUS_HIDE_OFFSET, ..MarginPadding::default() });
+        let pad = fill_container(tree, left);
+        tree.set_padding(pad, MarginPadding { right: 40.0, ..MarginPadding::default() });
+        let lsi = named(tree, pad, "LeftSideInteractionContainer");
+        tree.set_relative_size_axes(lsi, Axes::BOTH);
+        let wedges = tree.add(left, Kind::FillFlow);
+        tree.set_relative_size_axes(wedges, Axes::BOTH);
+        tree.set_direction(wedges, FillDirection::Vertical);
+        let title_wrapper = shear_aligning_wrapper(tree, wedges, Axes::X);
+        let title = TitleWedge::build(tree, input, title_wrapper, env);
+        let blocker = named(tree, wedges, "InputBlockingContainer");
+        tree.set_relative_size_axes(blocker, Axes::X);
+        tree.set_height(blocker, 4.0);
+        let details_wrapper = shear_aligning_wrapper(tree, wedges, Axes::X);
+        let details = DetailsArea::build(tree, input, details_wrapper, env);
+
+        // right: the gradient, the padded carousel and placeholder, the filter control
+        tree.set_relative_size_axes(right, Axes::BOTH);
+        let right_gradient = fill_box(tree, right);
+        let right_gradient_node = right_gradient;
+        tree.set_anchor(right_gradient, Anchor::TOP_RIGHT);
+        tree.set_origin(right_gradient, Anchor::TOP_RIGHT);
+        tree.set_colour(right_gradient, gradient_h(Color4::new(0.0, 0.0, 0.0, 0.0), Color4::new(0.0, 0.0, 0.0, 0.5)));
+        let padded = fill_container(tree, right);
+        let carousel_top = FILTER_HEIGHT_FROM_SCREEN_TOP + 5.0;
+        tree.set_padding(padded, MarginPadding { top: carousel_top, bottom: 5.0, ..MarginPadding::default() });
+        let view = CarouselView::new(tree, input, padded, &env.glyphs, &env.circulars, &env.hover_playback, env.provider);
+        let placeholder = NoResultsPlaceholder::build(tree, input, padded, env);
+        let filter = FilterControl::build(tree, input, right, env);
+
+        // SkinnableContainer(GlobalSkinnableContainers.SongSelect), ModSpeedHotkeyHandler, SongSelectTouchInputDetector
+        let skinnable = named(tree, root, "SkinnableContainer");
+        tree.set_relative_size_axes(skinnable, Axes::BOTH);
+        tree.set_anchor(skinnable, Anchor::CENTRE);
+        tree.set_origin(skinnable, Anchor::CENTRE);
+        let comps = named(tree, skinnable, "DefaultSkinComponentsContainer");
+        tree.set_relative_size_axes(comps, Axes::BOTH);
+        let _hotkeys = named(tree, root, "ModSpeedHotkeyHandler");
+        let _touch = named(tree, root, "SongSelectTouchInputDetector");
+
+        let mut model = Carousel::new(sets);
+        model.bleed_top = carousel_top;
+        model.bleed_bottom = FOOTER_HEIGHT + 5.0;
+        model.filter(FilterCriteria::new());
+
+        SongSelectScreen {
+            root,
+            model,
+            view,
+            filter,
+            wedge: title,
+            details,
+            placeholder,
+            main_grid: grid,
+            wedges_container: wedges,
+            details_wrapper,
+            title_wrapper,
+            wrappers: vec![title_wrapper, details_wrapper],
+            right_gradient: right_gradient_node,
+            filter_countdown: None,
+            first_filter_done: true,
+            queued: None,
+            queued_elapsed: 0.0,
+            selected: None,
+            out: Vec::new(),
+            clock: 0.0,
+            queued_wedge: None,
+            object_counts: Box::new(|_, _| (0, 0, 0)),
+        }
     }
 
-    /// lazer: SongSelect: the 150 ms selection debounce, the 250 ms filter debounce, typing into the search box, Esc clearing it.
-    pub fn handle_input(&mut self) {
-        todo!("song select screen glue: debounces, typing, Esc")
+    /// Typed text goes to the search box (`HoldFocus`).
+    pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
+        self.filter.type_text(tree, s);
+    }
+
+    pub fn backspace(&mut self, tree: &mut Tree) {
+        self.filter.backspace(tree);
+    }
+
+    /// The screen's key bindings. Returns whether the key was consumed.
+    pub fn key(&mut self, tree: &mut Tree, key: ScreenKey) -> bool {
+        match key {
+            // lazer: FocusedTextBox.OnPressed (GlobalAction.Back): a non-empty text is cleared and the press consumed, else the screen exits
+            ScreenKey::Escape => {
+                if !self.filter.search_text().is_empty() {
+                    self.filter.set_search_text(tree, "");
+                    true
+                } else {
+                    self.out.push(ScreenEvent::Exit);
+                    true
+                }
+            }
+            // lazer: SongSelect.OnPressed GlobalAction.Select: ensureGlobalBeatmapValid, then SelectAndRun
+            ScreenKey::Enter => {
+                self.perform_debounce_selection();
+                if let Some((s, d)) = self.selected {
+                    self.out.push(ScreenEvent::Play(s, d));
+                }
+                true
+            }
+            ScreenKey::F1 => {
+                self.out.push(ScreenEvent::OpenMods);
+                true
+            }
+            ScreenKey::F2 => {
+                self.model.next_random();
+                true
+            }
+            ScreenKey::ShiftF2 => {
+                self.model.previous_random();
+                true
+            }
+            ScreenKey::F3 => {
+                self.out.push(ScreenEvent::OpenOptions);
+                true
+            }
+        }
+    }
+
+    /// `Beatmap.Value = ...`: the wedge and the details follow the global beatmap.
+    pub fn set_global_beatmap(&mut self, tree: &mut Tree, sel: Option<(u32, u16)>) {
+        self.selected = sel;
+        if let Some((s, d)) = sel
+            && let Some(set) = self.model.sets.get(s as usize)
+            && let Some(diff) = set.difficulties.get(d as usize)
+        {
+            let (c, sl, sp) = (self.object_counts)(s, d);
+            let data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
+            self.wedge.set_beatmap(tree, &data, self.clock);
+        }
+    }
+
+    fn perform_debounce_selection(&mut self) {
+        if let Some(q) = self.queued.take() {
+            self.queued_elapsed = 0.0;
+            if self.selected != Some(q) {
+                self.selected = Some(q);
+                self.queued_wedge = Some(q);
+                self.out.push(ScreenEvent::BeatmapChanged(Some(q)));
+            }
+        }
+    }
+
+    /// One frame of the screen's own logic: the carousel's requests, the selection and filter debounces, the placeholder.
+    /// `key_held`: any keyboard key is down (the selection debounce doubles).
+    pub fn update(&mut self, tree: &mut Tree, dt: f64, key_held: bool) -> Vec<ScreenEvent> {
+        self.clock += dt;
+        self.wedge.update(tree, self.clock);
+        // the criteria the controls made
+        if self.filter.take_dirty() {
+            // lazer: criteriaChanged: the first filter is immediate, later ones wait `filter_delay`
+            self.filter_countdown = Some(if self.first_filter_done { FILTER_DELAY } else { 0.0 });
+            self.first_filter_done = true;
+        }
+        if let Some(left) = self.filter_countdown {
+            let left = left - dt;
+            if left <= 0.0 {
+                self.filter_countdown = None;
+                self.model.filter(self.filter.create_criteria());
+            } else {
+                self.filter_countdown = Some(left);
+            }
+        }
+        // the carousel's events
+        for e in self.model.take_events() {
+            match e {
+                super::carousel::Event::RequestSelection(s, d) => {
+                    self.model.apply_request_selection(s, d);
+                    self.queued = Some((s, d));
+                    self.queued_elapsed = 0.0;
+                }
+                super::carousel::Event::RequestPresent(s, d) => {
+                    self.queued = Some((s, d));
+                    self.perform_debounce_selection();
+                    self.out.push(ScreenEvent::Play(s, d));
+                }
+                super::carousel::Event::NewItemsPresented => self.new_items_presented(tree),
+                super::carousel::Event::Sound(s) => self.out.push(ScreenEvent::Sound(s)),
+            }
+        }
+        // lazer: SongSelect.updateDebounce
+        if self.queued.is_some() {
+            self.queued_elapsed += dt;
+            let interval = if key_held { SELECTION_DEBOUNCE * 2.0 } else { SELECTION_DEBOUNCE };
+            if self.queued_elapsed >= interval {
+                self.perform_debounce_selection();
+            }
+        }
+        // the global beatmap changed this frame: the visuals follow it
+        if let Some(q) = self.queued_wedge.take() {
+            self.set_global_beatmap(tree, Some(q));
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// lazer: SongSelect.newItemsPresented, updateNoResultsPlaceholder
+    fn new_items_presented(&mut self, tree: &mut Tree) {
+        let count = self.model.matched_beatmaps;
+        self.filter.set_status(tree, count);
+        if count == 0 {
+            let criteria = self.filter.create_criteria();
+            self.placeholder.set_filter(tree, &criteria);
+            self.placeholder.set_shown(tree, true);
+            tree.apply_op(self.right_gradient, Op::ResizeWidthTo { width: 3.0, duration: 1000.0, easing: Easing::OutPow10 });
+        } else {
+            self.placeholder.set_shown(tree, false);
+            tree.apply_op(self.right_gradient, Op::ResizeWidthTo { width: 1.0, duration: 400.0, easing: Easing::OutPow10 });
+        }
+    }
+
+    /// lazer: SongSelect.Update: the details area's height and the grid's column widths.
+    pub fn update_layout(&mut self, tree: &mut Tree) {
+        // detailsArea.Height = wedgesContainer.ChildSize.Y - titleWedge.LayoutSize.Y - 4
+        let child_size = tree.child_size(self.wedges_container).y;
+        let title_h = tree.layout_size(self.wedge.root).y;
+        tree.set_height(self.details.root, child_size - title_h - 4.0);
+
+        // widescreenBonusWidth = Math.Max(0, DrawWidth / DrawHeight - 2f); DrawWidth/DrawHeight of the screen
+        let ds = tree.draw_size(self.root);
+        let widescreen_bonus = (ds.x / ds.y - 2.0).max(0.0);
+        tree.set_grid_dimensions(
+            self.main_grid,
+            &[],
+            &[
+                Dimension::new(GridSizeMode::Relative, 0.5, 0.0, 700.0 + widescreen_bonus * 100.0),
+                Dimension::DISTRIBUTED,
+                Dimension::new(GridSizeMode::Relative, 0.5, 500.0, 700.0 + widescreen_bonus * 300.0),
+            ],
+        );
+        for &w in &self.wrappers {
+            update_shear_aligning(tree, w);
+        }
+        self.details.update(tree);
+        self.filter.update(tree);
+        let _ = (self.details_wrapper, self.title_wrapper);
     }
 }

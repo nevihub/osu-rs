@@ -8,7 +8,12 @@
 pub mod carousel;
 pub mod criteria;
 pub mod data;
+pub mod details;
 pub mod filter;
+pub mod filter_control;
+pub mod menu;
+pub mod placeholder;
+pub mod wedge;
 pub mod synthetic;
 pub mod panel;
 pub mod screen;
