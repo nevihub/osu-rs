@@ -4,6 +4,7 @@ use crate::app::Kit;
 use crate::args::Args;
 use crate::menu_images::{self, MenuImages};
 use crate::lazer_menu::{self, LazerMenu, MenuAction};
+use crate::lazer_flow::{self, Flow, LoaderAction, ResultsAction, ResultsHandoff};
 use crate::lazer_select::{self, LazerSelect};
 use crate::shell::{Launch, Next, Shell};
 use crate::sounds::AudioSettings;
@@ -29,6 +30,12 @@ use winit::window::Window;
 pub enum MenuExit {
     Quit,
     Play(Launch),
+    /// The loader asks for the play to be loaded now (`PlayerLoader.prepareNewPlayer`).
+    Prepare(Launch),
+    /// The loader pushed the play: gameplay starts now (the window goes to the prepared play).
+    Start,
+    /// The loader was left by Back: the prepared play, if any, is dropped.
+    Cancel,
 }
 
 /// A step of `--menu-script` is taken this often.
@@ -391,6 +398,10 @@ enum LazerScreen {
     Leaving(Instant),
     /// lazer's song select
     Select,
+    /// lazer's player loader (between song select and the play)
+    Loader,
+    /// lazer's results screen (after a play)
+    Results,
 }
 
 /// `MainMenu.FADE_OUT_DURATION`
@@ -448,6 +459,16 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     lazer_failed: bool,
     /// The set of the lazer screen's selection (a new set restarts the preview).
     lazer_set: Option<u32>,
+    /// lazer's player loader and results screen (see [`crate::lazer_flow`]).
+    flow: Flow,
+    /// What the loader or the results screen is for: Retry starts it again.
+    flow_launch: Option<Launch>,
+    /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
+    pub(crate) pending_offset: Option<f64>,
+    /// Whether the window has the focus (the loader waits for it before the play starts).
+    window_active: bool,
+    /// The sound engine the flow screens' samples play on after the preview let go of it.
+    flow_engine: Option<Rc<AudioEngine>>,
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
@@ -488,6 +509,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             want_options: false,
             lazer_failed: false,
             lazer_set: None,
+            flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
+            flow_launch: None,
+            pending_offset: None,
+            window_active: true,
+            flow_engine: None,
         }
     }
 
@@ -498,7 +524,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Whether the window shows lazer's main menu now (it fading out for Solo counts).
     fn main_active(&self) -> bool {
-        self.lazer_menu.is_some() && self.lazer_on() && self.screen != LazerScreen::Select
+        self.lazer_menu.is_some() && self.lazer_on() && matches!(self.screen, LazerScreen::Main | LazerScreen::Leaving(_))
     }
 
     /// The song select opens (`MainMenu.OnSolo`: the menu was faded out).
@@ -516,6 +542,267 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.screen = LazerScreen::Main;
         m.resume();
         m.mouse_move(self.cursor[0], self.cursor[1]);
+    }
+
+    // ---- lazer's player loader and results screen (see `crate::lazer_flow`) ----
+
+    /// Whether lazer's loader or results screen is on the window now.
+    fn flow_active(&self) -> bool {
+        self.lazer_on() && matches!(self.screen, LazerScreen::Loader | LazerScreen::Results) && self.flow.active()
+    }
+
+    /// The sound engine of the run, for the samples of the flow screens (the preview lets go of it when the play is prepared).
+    fn flow_engine(&self) -> Option<Rc<AudioEngine>> {
+        self.preview.engine.clone().or_else(|| self.flow_engine.clone())
+    }
+
+    /// lazer's `PlayerLoader` for `launch` replaces song select (the screen after a pick). `false`: it could not be built and the play
+    /// starts straight away, as under the stable presentation.
+    pub(crate) fn begin_loader(&mut self, launch: Launch) -> bool {
+        if !self.lazer_on() || !matches!(self.screen, LazerScreen::Select | LazerScreen::Results) {
+            return false;
+        }
+        let Some(r) = self.renderer.as_ref() else { return false };
+        let (w, h) = r.size();
+        let settings = crate::settings::current();
+        let skip = !settings.show_loader;
+        let osu = self.lib.read_osu(launch.difficulty).ok();
+        let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
+        let md5 = diff.md5.clone().or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
+        let epilepsy = osu.as_deref().is_some_and(|b| String::from_utf8_lossy(&b[..b.len().min(16_384)]).lines().any(|l| l.trim() == "EpilepsyWarning: 1"));
+        let mut mods: Vec<String> = Vec::new();
+        if launch.auto {
+            mods.push("AT".into());
+        }
+        mods.extend(launch.mods.codes().into_iter().map(str::to_string));
+        let beatmap = osu_lazer::player_loader::LoaderBeatmap {
+            title: set.title.clone(),
+            artist: set.artist.clone(),
+            difficulty_name: diff.name.clone(),
+            source: String::new(),
+            mapper: set.creator.clone(),
+            stars: 0.0,
+            epilepsy_warning: epilepsy,
+            status: Default::default(),
+            mods,
+        };
+        let stars = diff.star_rating.or_else(|| self.stars_seen.iter().rev().find(|u| u.at == launch.difficulty).map(|u| u.stars));
+        // the cover of the metadata display: the set's picture, cut to the display's 300 x 60 at twice the size
+        let file = if diff.background_file.is_empty() { set.difficulties.iter().map(|x| x.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("") } else { diff.background_file.as_str() };
+        let cover = (!skip && !file.is_empty())
+            .then(|| self.lib.read_file(launch.difficulty.set, file).ok())
+            .flatten()
+            .and_then(|b| image::load_from_memory(&b).ok())
+            .and_then(|img| {
+                let px = img.resize_to_fill(600, 120, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
+                osu_ui::Texture::from_rgba("cover", "beatmap", px, 600, 120, 2.0)
+            });
+        let offset = crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()).get(&md5).unwrap_or(0.0);
+        let values = osu_lazer::player_loader::LoaderSettings {
+            dim: f64::from(settings.dim),
+            hitsound_volume: f64::from(settings.effects),
+            disable_clicks: settings.disable_mouse_buttons,
+            offset,
+            ..Default::default()
+        };
+        // a scripted run has no focused window to wait for
+        let config = osu_lazer::player_loader::LoaderConfig { skip_waiting: skip, require_active_window: self.args.menu_script.is_none(), ..Default::default() };
+        if let Err(e) = self.flow.begin_loader([w as f32, h as f32], &beatmap, &values, config, cover, settings.dim) {
+            crate::diag_warn!("lazer's player loader is unavailable, the play starts without it: {e}");
+            return false;
+        }
+        if let Some(run) = self.flow.loader.as_mut() {
+            if let Some(v) = stars {
+                run.set_stars(v);
+            }
+            run.set_window_active(self.window_active);
+            run.mouse_move(self.cursor[0], self.cursor[1]);
+        }
+        self.flow.results = None;
+        self.flow_engine = self.preview.engine.clone();
+        self.flow_launch = Some(launch);
+        self.pending_offset = None;
+        self.screen = LazerScreen::Loader;
+        true
+    }
+
+    /// The loader pushed the play: the loader is done and the window goes to the play.
+    pub(crate) fn loader_started(&mut self) {
+        self.flow.end();
+        self.screen = LazerScreen::Select;
+        crate::settings::save_now();
+    }
+
+    /// The loader was left by Back: song select shows again and the preview music comes back.
+    pub(crate) fn loader_cancelled(&mut self, kit: &Kit) {
+        self.flow.end();
+        self.screen = LazerScreen::Select;
+        self.shell.screen = crate::shell::Screen::Menu;
+        crate::settings::save_now();
+        self.preview.resume(kit.audio.clone());
+        if let Some(d) = self.shell.menu.selection() {
+            self.preview.selected(d, true);
+        }
+    }
+
+    /// The prepared play is loaded: the loader may push it.
+    pub(crate) fn player_loaded(&mut self) {
+        if let Some(run) = self.flow.loader.as_mut() {
+            run.player_loaded();
+        }
+    }
+
+    /// The results screen for a finished play (`new SoloResultsScreen(score)` pushed on the player's exit), with the map's other local
+    /// scores as contracted panels.
+    pub(crate) fn show_results(&mut self, handoff: ResultsHandoff, launch: Launch) -> bool {
+        let Some(r) = self.renderer.as_ref() else { return false };
+        let (w, h) = r.size();
+        if !self.lazer_on() {
+            return false;
+        }
+        let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
+        let stars = diff.star_rating.or_else(|| self.stars_seen.iter().rev().find(|u| u.at == launch.difficulty).map(|u| u.stars)).unwrap_or(0.0);
+        let beatmap = osu_lazer::results::data::BeatmapDisplay {
+            title: set.title.clone(),
+            title_unicode: set.title.clone(),
+            artist: set.artist.clone(),
+            artist_unicode: set.artist.clone(),
+            creator: set.creator.clone(),
+            difficulty_name: diff.name.clone(),
+            stars,
+            online_id: 0,
+            set_online_id: set.online_id.map_or(0, |o| o as i32),
+            grants_performance_points: false,
+        };
+        let rec = &handoff.record;
+        let events = |r: &crate::scores::ScoreRecord| lazer_flow::hit_events(&r.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect::<Vec<_>>(), handoff.od, r.rate);
+        let played = lazer_flow::results_score(rec, lazer_flow::hit_events(&handoff.hits, handoff.od, rec.rate), &beatmap, handoff.auto, handoff.auto);
+        let others: Vec<_> = crate::scores::records_for(&rec.md5)
+            .iter()
+            .filter(|r| r.date_ms != rec.date_ms)
+            .take(20)
+            .map(|r| lazer_flow::results_score(r, events(r), &beatmap, false, false))
+            .collect();
+        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, others) {
+            crate::diag_warn!("lazer's results screen is unavailable: {e}");
+            return false;
+        }
+        if let Some(run) = self.flow.results.as_mut() {
+            run.mouse_move(self.cursor[0], self.cursor[1]);
+        }
+        self.flow_engine = self.preview.engine.clone();
+        self.flow_launch = Some(launch);
+        self.screen = LazerScreen::Results;
+        true
+    }
+
+    /// One frame of the loader or the results screen, and what it asks for.
+    fn update_flow(&mut self) {
+        let Some(r) = self.renderer.as_mut() else { return };
+        let (w, h) = r.size();
+        if let Some(l) = self.lazer.as_mut() {
+            l.pump_picture(r);
+        }
+        let t0 = Instant::now();
+        let loader = self.flow.loader.as_mut().map(|run| {
+            run.resize(w as f32, h as f32);
+            run.frame()
+        });
+        let results = self.flow.results.as_mut().map(|run| {
+            run.resize(w as f32, h as f32);
+            run.frame()
+        });
+        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
+            println!("flow frame took {:.1} ms (loader {}, results {})", t0.elapsed().as_secs_f64() * 1000.0, loader.is_some(), results.is_some());
+        }
+        for a in loader.into_iter().flatten() {
+            self.loader_action(a);
+        }
+        for a in results.into_iter().flatten() {
+            self.results_action(a);
+        }
+    }
+
+    fn flow_sample(&mut self, s: &osu_lazer::song_select::host::HostSample) {
+        let engine = self.flow_engine();
+        if let (Some(l), Some(e)) = (self.lazer.as_mut(), engine) {
+            l.samples.play(&e, s);
+        }
+    }
+
+    fn loader_action(&mut self, a: LoaderAction) {
+        match a {
+            LoaderAction::Prepare => {
+                if let Some(l) = self.flow_launch {
+                    self.exit = Some(MenuExit::Prepare(l));
+                }
+            }
+            LoaderAction::Ready => self.exit = Some(MenuExit::Start),
+            LoaderAction::Back => self.exit = Some(MenuExit::Cancel),
+            LoaderAction::Sound(s) => self.flow_sample(&s),
+            LoaderAction::Offset(ms) => self.pending_offset = Some(ms),
+            LoaderAction::Dim(v) => {
+                crate::settings::update_live(|s| s.dim = v as f32);
+                if let Some(run) = self.flow.loader.as_mut() {
+                    run.set_user_dim(v as f32);
+                }
+            }
+            // shortcut: the hit sounds of the prepared play are made already: the new volume is the next play's (the settings panel says the same)
+            LoaderAction::HitsoundVolume(v) => {
+                crate::settings::update_live(|s| s.effects = v as f32);
+            }
+            LoaderAction::DisableClicks(b) => {
+                crate::settings::update_live(|s| s.disable_mouse_buttons = b);
+            }
+            LoaderAction::AdjustVolume { delta, precise } => self.main_action(MenuAction::AdjustVolume { delta, precise }),
+        }
+    }
+
+    fn results_action(&mut self, a: ResultsAction) {
+        match a {
+            ResultsAction::Sound(s) => self.flow_sample(&s),
+            ResultsAction::Back => {
+                self.flow.end();
+                self.screen = LazerScreen::Select;
+            }
+            // `ResultsScreen.OnRetry`: the same map again through the loader (the results stay up until the loader replaces them)
+            ResultsAction::Retry => {
+                if let Some(l) = self.flow_launch {
+                    self.shell.screen = crate::shell::Screen::Play(l.difficulty);
+                    self.exit = Some(MenuExit::Play(l));
+                }
+            }
+        }
+    }
+
+    /// A key on the loader or the results screen (repeats are not sent).
+    fn flow_key(&mut self, event: &winit::event::KeyEvent) {
+        if event.repeat {
+            return;
+        }
+        let PhysicalKey::Code(code) = event.physical_key else { return };
+        let Some(k) = lazer_menu::ui_key(code) else { return };
+        let down = event.state == ElementState::Pressed;
+        if let Some(run) = self.flow.loader.as_mut() {
+            run.key(k, down);
+        }
+        if let Some(run) = self.flow.results.as_mut() {
+            run.key(k, down);
+        }
+    }
+
+    /// A `--menu-script` word on the loader or the results screen: a key (`esc`, `enter`, a letter).
+    fn flow_script_word(&mut self, word: &str) {
+        if let Some(k) = lazer_menu::script_ui_key(word) {
+            if let Some(run) = self.flow.loader.as_mut() {
+                run.key(k, true);
+                run.key(k, false);
+            }
+            if let Some(run) = self.flow.results.as_mut() {
+                run.key(k, true);
+                run.key(k, false);
+            }
+        }
     }
 
     /// Reads the control points of the selected map's file when the selection changed (the menu music's beat).
@@ -863,6 +1150,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         let word = self.script[self.script_at].clone();
         self.script_at += 1;
+        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
+            println!("script word {:?} at {:.0} ms of the run (screen {:?})", word, crate::hub::since_start_ms(), self.screen);
+        }
         self.script_next = Instant::now() + script_step();
         // test only: `shot` saves the frame on screen (F12's screenshot)
         if word == "shot" {
@@ -871,6 +1161,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         if self.main_active() {
             self.main_script_word(&word);
+            return;
+        }
+        if self.flow_active() {
+            self.flow_script_word(&word);
             return;
         }
         if self.lazer_on() && !self.shell.menu.overlay_open() {
@@ -973,6 +1267,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let _ = dt;
         if self.main_active() {
             self.update_main();
+        } else if self.flow_active() {
+            self.update_flow();
         } else if self.lazer_on() {
             self.update_lazer();
         } else {
@@ -982,13 +1278,31 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.preview.tick();
         self.sync_scores();
         let main_on = self.main_active();
+        let flow_on = self.flow_active();
         let Some(r) = self.renderer.as_mut() else { return };
         // Minimised or hidden: nothing can be drawn.
         let Some(image) = image.filter(osu_render::Frame::is_drawable) else { return };
         let (w, h) = r.size();
         self.scene.clear();
         let lazer_on = self.lazer.is_some() && lazer_select::wanted();
-        if main_on {
+        if flow_on {
+            // the loader or the results screen over the beatmap's picture
+            let level = self.flow.loader.as_ref().map(|r| r.level()).or_else(|| self.flow.results.as_ref().map(|r| r.level())).unwrap_or(1.0);
+            if let Some(mut l) = self.lazer.take() {
+                l.draw_picture(&mut self.scene, w as f32, h as f32, level);
+                self.lazer = Some(l);
+            }
+            let t0 = Instant::now();
+            if let Some(run) = self.flow.loader.as_mut() {
+                run.draw(&mut self.scene);
+            }
+            if let Some(run) = self.flow.results.as_mut() {
+                run.draw(&mut self.scene);
+            }
+            if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
+                println!("flow draw took {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            }
+        } else if main_on {
             // lazer's main menu over the beatmap's picture
             if let (Some(mut l), Some(mut m)) = (self.lazer.take(), self.lazer_menu.take()) {
                 l.draw_picture(&mut self.scene, w as f32, h as f32, m.background_level());
@@ -1123,6 +1437,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 if let Some(m) = self.lazer_menu.as_mut().filter(|_| !on_select) {
                     m.mouse_move(self.cursor[0], self.cursor[1]);
                 }
+                if let Some(run) = self.flow.loader.as_mut() {
+                    run.mouse_move(self.cursor[0], self.cursor[1]);
+                }
+                if let Some(run) = self.flow.results.as_mut() {
+                    run.mouse_move(self.cursor[0], self.cursor[1]);
+                }
                 if let Some(l) = self.lazer.as_mut() {
                     l.host.mouse = Some(osu_ui::v2(self.cursor[0], self.cursor[1]));
                     if !open && on_select {
@@ -1130,6 +1450,42 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     }
                 }
             }
+            WindowEvent::Focused(active) => {
+                self.window_active = active;
+                if let Some(run) = self.flow.loader.as_mut() {
+                    run.set_window_active(active);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.flow_active() => {
+                let b = match button {
+                    MouseButton::Left => Some(osu_ui::MouseButton::Left),
+                    MouseButton::Right => Some(osu_ui::MouseButton::Right),
+                    MouseButton::Middle => Some(osu_ui::MouseButton::Middle),
+                    _ => None,
+                };
+                if let Some(b) = b {
+                    let down = state == ElementState::Pressed;
+                    if let Some(run) = self.flow.loader.as_mut() {
+                        run.mouse_button(b, down);
+                    }
+                    if let Some(run) = self.flow.results.as_mut() {
+                        run.mouse_button(b, down);
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.flow_active() => {
+                let n = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                if let Some(run) = self.flow.loader.as_mut() {
+                    run.scroll(n);
+                }
+                if let Some(run) = self.flow.results.as_mut() {
+                    run.scroll(n);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.flow_active() => self.flow_key(&event),
             WindowEvent::MouseInput { state, button, .. } if self.main_active() => {
                 let b = match button {
                     MouseButton::Left => Some(osu_ui::MouseButton::Left),

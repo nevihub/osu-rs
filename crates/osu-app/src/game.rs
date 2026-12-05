@@ -60,6 +60,12 @@ struct Game<'r, 's, 'a> {
     stars: Option<loader::StarFeed>,
     /// Star ratings the menu has taken (for the progress line).
     stars_taken: usize,
+    /// The play the loader asked for: loaded, waiting for the loader to push it.
+    pending: Option<Box<App>>,
+    /// What the last play was started with (Retry and the results screen need the map).
+    last_launch: Option<crate::shell::Launch>,
+    /// When the pick that the loader is for happened.
+    loader_pick: Option<Instant>,
 }
 
 /// Whether the system cursor shows once the options panel has closed: a play decides for itself; the menu draws its
@@ -164,6 +170,9 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         scan_paused: false,
         stars: None,
         stars_taken: 0,
+        pending: None,
+        last_launch: None,
+        loader_pick: None,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -212,6 +221,9 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         scan_paused: false,
         stars: loader::StarFeed::start(Arc::clone(lib)),
         stars_taken: 0,
+        pending: None,
+        last_launch: None,
+        loader_pick: None,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -223,7 +235,7 @@ impl Game<'_, '_, '_> {
     /// The stable Songs scan, once per loop turn: stopped while a play is on (and from the pick on), shown as a line
     /// on the menu while it reads folders, and its new library swapped into the open menu when it is ready.
     fn tick_scan(&mut self) {
-        let playing = self.play.is_some();
+        let playing = self.play.is_some() || self.pending.is_some();
         if playing != self.scan_paused {
             self.scan_paused = playing;
             loader::set_scan_paused(playing);
@@ -418,7 +430,7 @@ impl Game<'_, '_, '_> {
             // The next play loads the skin again; the old one's pictures are freed then.
             self.kit.discard_skin();
         }
-        if let Some(p) = self.play.as_mut() {
+        if let Some(p) = self.play.as_mut().or(self.pending.as_mut()) {
             p.apply_settings(&now);
         }
         if let Some(menu) = self.menu.as_mut() {
@@ -515,6 +527,7 @@ impl Game<'_, '_, '_> {
             hub::set_background(None);
             play.record_diag();
             play.report();
+            let handoff = play.take_results();
             play.release(&mut self.kit);
             self.shared_audio_for_menu();
             let failure = play.take_failure();
@@ -525,6 +538,13 @@ impl Game<'_, '_, '_> {
                             menu.shell.play_failed(e);
                         }
                         menu.attach(gfx.0, gfx.1, &self.kit);
+                        // Presentation=Lazer: the map ended, lazer's results screen shows the score
+                        if let (Some(h), Some(l)) = (handoff, self.last_launch) {
+                            let t = Instant::now();
+                            if menu.show_results(h, l) {
+                                println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
+                            }
+                        }
                     } else {
                         el.exit();
                     }
@@ -537,8 +557,11 @@ impl Game<'_, '_, '_> {
         if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_options)) && !hub::with(|h| h.options.is_open()) {
             self.toggle_options();
         }
-        let Some(menu) = self.menu.as_mut() else { return };
-        match menu.exit.take() {
+        let exit = match self.menu.as_mut() {
+            Some(menu) => menu.exit.take(),
+            None => return,
+        };
+        match exit {
             None => {}
             Some(MenuExit::Quit) => el.exit(),
             Some(MenuExit::Play(launch)) => {
@@ -548,28 +571,17 @@ impl Game<'_, '_, '_> {
                 self.scan_paused = true;
                 diag::load_begin();
                 println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
-                // The command line with the settings as they are now (the panel may have changed them since the start).
-                let mut a = with_settings(&self.base_args);
-                a.mods = launch.mods;
-                a.rate = Some(launch.rate);
-                // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
-                a.auto |= launch.auto;
-                let Some(lib) = self.lib.clone() else { return };
-                let loaded = match loader::load_difficulty(lib, launch.difficulty, &a, true) {
-                    Ok(l) => l,
-                    Err(e) => return menu.shell.play_failed(e),
-                };
-                println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
-                diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
-                // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first.
-                if self.kit.engine_stale(&a) {
-                    menu.release_audio();
+                self.last_launch = Some(launch);
+                // Presentation=Lazer: lazer's player loader comes between song select and the play; it asks for the play to be loaded
+                // (`MenuExit::Prepare`) and pushes it (`MenuExit::Start`).
+                if self.menu.as_mut().is_some_and(|m| m.begin_loader(launch)) {
+                    self.loader_pick = Some(picked);
+                    println!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                    return;
                 }
-                self.kit.pick_at = Some(picked);
-                let play = match app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit) {
+                let play = match self.prepare_play(launch, picked) {
                     Ok(p) => p,
                     Err(e) => {
-                        self.shared_audio_for_menu();
                         if let Some(menu) = self.menu.as_mut() {
                             menu.shell.play_failed(e);
                         }
@@ -584,7 +596,81 @@ impl Game<'_, '_, '_> {
                 println!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
                 diag::load_stage("attached_ms", picked.elapsed().as_secs_f64() * 1000.0);
             }
+            // The loader wants the play loaded now: the map, the sounds and the music head are made while it shows.
+            Some(MenuExit::Prepare(launch)) => {
+                let picked = self.loader_pick.unwrap_or_else(Instant::now);
+                let t = Instant::now();
+                // The music preview lets go of the engine, as it does when a play takes the window.
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.release_audio();
+                }
+                match self.prepare_play(launch, picked) {
+                    Ok(p) => {
+                        println!("timing: play loaded {:.1} ms after the loader asked ({:.1} ms after the pick)", t.elapsed().as_secs_f64() * 1000.0, picked.elapsed().as_secs_f64() * 1000.0);
+                        self.pending = Some(p);
+                        if let Some(menu) = self.menu.as_mut() {
+                            menu.player_loaded();
+                        }
+                    }
+                    Err(e) => {
+                        self.shared_audio_for_menu();
+                        if let Some(menu) = self.menu.as_mut() {
+                            menu.loader_cancelled(&self.kit);
+                            menu.shell.play_failed(e);
+                        }
+                    }
+                }
+            }
+            // The loader pushed the play: the window goes to it.
+            Some(MenuExit::Start) => {
+                let Some(mut play) = self.pending.take() else { return };
+                let Some(menu) = self.menu.as_mut() else { return };
+                if let Some(ms) = menu.pending_offset.take() {
+                    play.set_beatmap_offset(ms);
+                }
+                menu.loader_started();
+                let Some(gfx) = menu.detach() else { return };
+                let t = Instant::now();
+                if let Some(picked) = self.loader_pick.take() {
+                    println!("timing: player loader pushed the play {:.0} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                }
+                self.start_play(el, play, gfx);
+                println!("timing: play attached {:.1} ms after the loader pushed it", t.elapsed().as_secs_f64() * 1000.0);
+            }
+            // Back on the loader: the prepared play is dropped and song select shows again.
+            Some(MenuExit::Cancel) => {
+                if let Some(mut p) = self.pending.take() {
+                    p.abandon(&mut self.kit);
+                }
+                self.loader_pick = None;
+                self.shared_audio_for_menu();
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.loader_cancelled(&self.kit);
+                }
+            }
         }
+    }
+
+    /// Loads the map of `launch` and makes the play ready to attach (the menu's pick, or the loader's `PreparePlayer`).
+    fn prepare_play(&mut self, launch: crate::shell::Launch, picked: Instant) -> Result<Box<App>, String> {
+        // The command line with the settings as they are now (the panel may have changed them since the start).
+        let mut a = with_settings(&self.base_args);
+        a.mods = launch.mods;
+        a.rate = Some(launch.rate);
+        // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
+        a.auto |= launch.auto;
+        let lib = self.lib.clone().ok_or("no library")?;
+        let loaded = loader::load_difficulty(lib, launch.difficulty, &a, true)?;
+        println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+        diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
+        // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first.
+        if self.kit.engine_stale(&a)
+            && let Some(menu) = self.menu.as_mut()
+        {
+            menu.release_audio();
+        }
+        self.kit.pick_at = Some(picked);
+        app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit).inspect_err(|_| self.shared_audio_for_menu())
     }
 }
 

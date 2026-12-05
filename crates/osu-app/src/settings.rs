@@ -186,6 +186,9 @@ pub struct Settings {
     pub presentation: Presentation,
     /// Lazer or Stable Esc and key bindings (a file without the field: Lazer).
     pub controls: Controls,
+    /// Presentation=Lazer: song select hands over to lazer's player loader (holds about 2.3 s) before the play. Off: the play starts as soon
+    /// as it is loaded (default on, as lazer). Instant restarts never go through the loader.
+    pub show_loader: bool,
 }
 
 impl Default for Settings {
@@ -212,6 +215,7 @@ impl Default for Settings {
             lighten_during_breaks: true,
             presentation: Presentation::Lazer,
             controls: Controls::Lazer,
+            show_loader: true,
         }
     }
 }
@@ -247,6 +251,7 @@ impl Settings {
             "lighten_during_breaks": self.lighten_during_breaks,
             "presentation": self.presentation.name(),
             "controls": self.controls.name(),
+            "show_player_loader": self.show_loader,
         })
     }
 
@@ -310,6 +315,9 @@ impl Settings {
         }
         if let Some(m) = v.get("controls").and_then(Value::as_str).and_then(Controls::from_name) {
             s.controls = m;
+        }
+        if let Some(b) = v.get("show_player_loader").and_then(Value::as_bool) {
+            s.show_loader = b;
         }
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
@@ -576,6 +584,10 @@ pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
 /// Writes the settings file with the current values.
 pub fn save_now() {
     let g = cell().lock().expect("settings lock");
+    // Tests change the live copy only: no test writes a settings file, whatever `OSU_RS_SETTINGS` says.
+    if built_for_tests() {
+        return;
+    }
     if let Some(p) = file_path()
         && let Err(e) = save_to(&p, &g)
     {

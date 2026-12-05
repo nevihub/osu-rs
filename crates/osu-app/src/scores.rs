@@ -326,6 +326,11 @@ pub fn rows_for(md5: &str) -> Vec<ScoreRow> {
     store().lock().map(|g| g.for_map(md5, true).into_iter().map(ScoreRecord::row).collect()).unwrap_or_default()
 }
 
+/// The passed plays of a difficulty, best first (the results screen's other panels).
+pub fn records_for(md5: &str) -> Vec<ScoreRecord> {
+    store().lock().map(|g| g.for_map(md5, true).into_iter().cloned().collect()).unwrap_or_default()
+}
+
 /// Now, ms since 1970 UTC.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)

@@ -1,0 +1,816 @@
+//! lazer's player loader and results screen in the menu window: the host side of their feeds.
+//!
+//! Under Presentation=Lazer the route is song select -> player loader -> play -> results -> song select. The loader
+//! (`osu_lazer::player_loader`) and the results screen (`osu_lazer::results`) are headless screens on `osu-ui`; this module is what
+//! `lazer_menu` is for the main menu: a node tree around the screen (the scaling container, the global key bindings, the menu cursor),
+//! the window's input turned into the framework's inputs, the frame order of each screen's module docs and the answers to its events.
+//!
+//! Everything slow is read once at start-up on a thread ([`Parts`]: the pictures of both screens and the Torus fonts); a screen's tree
+//! takes its fonts from a pair that is read again on a thread right after it was taken, so the pick never waits for a font file.
+//!
+//! lazer: osu.Game/OsuGame.cs (ScalingContainer, GlobalActionContainer), osu.Game/Screens/Play/PlayerLoader.cs,
+//! osu.Game/Screens/Ranking/SoloResultsScreen.cs
+
+use crate::lazer_menu::ui_key;
+use crate::scores::ScoreRecord;
+use osu_lazer::actions::global_action_bindings;
+use osu_lazer::hover::LastHoverPlayback;
+use osu_lazer::main_menu::BeatSource;
+use osu_lazer::player_loader::{BackgroundRequest, LoaderAssets, LoaderBeatmap, LoaderConfig, LoaderInput, LoaderSettings, PlayerLoaderEvent, PlayerLoaderScreen};
+use osu_lazer::report::{Pending, SamplePlay};
+use osu_lazer::results::accuracy::Fixups;
+use osu_lazer::results::data::{adjust_rank, stats, BeatmapDisplay, HitEvent, LocalDateTime, ResultsScore, ScoreRank};
+use osu_lazer::results::events::{Outbox as ResultsOutbox, ResultsEvent};
+use osu_lazer::results::screen::{ResultsScreen, ScreenConfig};
+use osu_lazer::results::textures::ResultsTextures;
+use osu_lazer::results::{Config as ResultsConfig, Env as ResultsEnv};
+use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_judge::HitResult;
+use osu_render::{FontStore, Scene};
+use osu_ui::*;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::thread::JoinHandle;
+use std::time::Instant;
+use winit::keyboard::KeyCode;
+
+// ---- what is read once -------------------------------------------------------------------------------------------------------
+
+/// The Torus fonts of a loader and of a results tree (the results screen also draws Venera, `OsuFont.Numeric`).
+pub struct FontPair {
+    loader: FontStore,
+    results: FontStore,
+}
+
+/// The pictures and fonts of both screens.
+pub struct Parts {
+    pub loader: LoaderAssets,
+    pub results: ResultsTextures,
+    pub cursor: Option<Texture>,
+    fonts: FontPair,
+}
+
+fn read_fonts_pair(assets: &Path) -> Result<FontPair, String> {
+    let loader = crate::lazer_select::read_fonts(assets)?;
+    let mut results = crate::lazer_select::read_fonts(assets)?;
+    for w in ["Light", "Bold", "Black"] {
+        results.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
+    }
+    Ok(FontPair { loader, results })
+}
+
+/// Reads what both screens draw from `.assets/lazer` (about 100 ms; run it on a thread while the window opens).
+pub fn read_parts(assets: &Path) -> Result<Parts, String> {
+    let fonts = read_fonts_pair(assets)?;
+    let loader = LoaderAssets::load(assets);
+    let results = ResultsTextures::load(assets);
+    let cursor = TextureStore::new(assets, "resources", 2.0).get("Cursor/menu-cursor");
+    Ok(Parts { loader, results, cursor, fonts })
+}
+
+/// lazer: MenuCursorContainer.Cursor `base_scale` and the `MenuCursorSize` default.
+const MENU_CURSOR_SCALE: f32 = 0.15;
+
+// ---- the tree around a screen ---------------------------------------------------------------------------------------------------
+
+/// A node tree, its input and its drawing: what `lazer_menu::LazerMenu` has around the main menu.
+struct Stage {
+    tree: Tree,
+    input: InputManager,
+    emitter: Emitter,
+    content: NodeId,
+    stack: NodeId,
+    cursor: NodeId,
+    inputs: Vec<Input>,
+    size: Vec2,
+    started: Instant,
+    mouse: Option<Vec2>,
+}
+
+impl Stage {
+    fn new(fonts: FontStore, cursor: Option<Texture>, size: Vec2, global_actions: bool) -> Stage {
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, size);
+        let content = scaling_content(&mut tree, root);
+        let container = |tree: &mut Tree, parent: NodeId, name: &'static str| {
+            let n = tree.add(parent, Kind::Container);
+            tree.set_type_name(n, name);
+            tree.set_relative_size_axes(n, Axes::BOTH);
+            tree.set_width(n, 1.0);
+            tree.set_height(n, 1.0);
+            n
+        };
+        let parent = if global_actions {
+            let global = container(&mut tree, content, "GlobalActionContainer");
+            tree.set_key_bindings(global, Some(global_action_bindings()));
+            tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
+            global
+        } else {
+            content
+        };
+        let stack = container(&mut tree, parent, "OsuScreenStack");
+        let cur = tree.add(content, Kind::Sprite);
+        tree.set_type_name(cur, "MenuCursor");
+        tree.set_origin(cur, Anchor::TOP_LEFT);
+        tree.set_scale(cur, Vec2::splat(MENU_CURSOR_SCALE));
+        tree.set_texture(cur, cursor);
+        tree.set_alpha(cur, 0.0);
+        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, inputs: Vec::new(), size, started: Instant::now(), mouse: None }
+    }
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn resize(&mut self, w: f32, h: f32) {
+        let size = v2(w, h);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let root = self.tree.root();
+        self.tree.set_size(root, size);
+        set_scaling(&mut self.tree, self.content, size);
+    }
+
+    fn mouse_move(&mut self, x: f32, y: f32) {
+        self.mouse = Some(v2(x, y));
+        self.inputs.push(Input::MouseMove(v2(x, y)));
+    }
+
+    fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.inputs.push(Input::MouseButton(b, down));
+    }
+
+    fn scroll(&mut self, notches: f32) {
+        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+    }
+
+    fn key(&mut self, key: Key, down: bool) {
+        self.inputs.push(Input::Key(key, down));
+    }
+
+    /// The window's input of this frame goes to the framework's input manager; true when there was any.
+    fn feed(&mut self, t: f64) -> bool {
+        let inputs = std::mem::take(&mut self.inputs);
+        let any = !inputs.is_empty();
+        self.input.update(&mut self.tree, t, &inputs);
+        any
+    }
+
+    /// The cursor sprite follows the pointer.
+    fn place_cursor(&mut self) {
+        if let Some(m) = self.mouse {
+            let local = self.tree.to_local_space(self.content, m);
+            self.tree.set_position(self.cursor, local);
+        }
+        self.tree.set_alpha(self.cursor, if self.mouse.is_some() { 1.0 } else { 0.0 });
+    }
+
+    fn draw(&mut self, scene: &mut Scene) {
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+    }
+}
+
+/// A grey level that moves to a target over a time (`FadeColour` of the background).
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    from: f32,
+    to: f32,
+    start: f64,
+    duration: f64,
+    easing: Easing,
+}
+
+impl Level {
+    fn new(v: f32) -> Level {
+        Level { from: v, to: v, start: 0.0, duration: 0.0, easing: Easing::None }
+    }
+
+    fn at(&self, now: f64) -> f32 {
+        if self.duration <= 0.0 {
+            return self.to;
+        }
+        let k = self.easing.apply(((now - self.start) / self.duration).clamp(0.0, 1.0)) as f32;
+        self.from + (self.to - self.from) * k
+    }
+
+    fn go(&mut self, now: f64, to: f32, duration: f64, easing: Easing) {
+        self.from = self.at(now);
+        self.to = to;
+        self.start = now;
+        self.duration = duration;
+        self.easing = easing;
+    }
+}
+
+fn host_sample(p: &SamplePlay) -> HostSample {
+    HostSample { name: p.name.clone(), frequency: p.frequency, volume: p.volume * p.global_volume, balance: p.balance }
+}
+
+// ---- the player loader ------------------------------------------------------------------------------------------------------
+
+/// What the app does after a frame of the loader.
+#[derive(Debug, PartialEq)]
+pub enum LoaderAction {
+    /// `PreparePlayer`: load the play now; answer with [`LoaderRun::player_loaded`].
+    Prepare,
+    /// The loader pushed the play: gameplay starts now.
+    Ready,
+    /// Back (Esc, the exit button, a failed load): return to song select.
+    Back,
+    Sound(HostSample),
+    /// `BeatmapOffsetControl.Current` (ms)
+    Offset(f64),
+    /// `OsuSetting.DimLevel`
+    Dim(f64),
+    /// `OsuSetting.HitsoundVolume`
+    HitsoundVolume(f64),
+    /// `OsuSetting.MouseDisableButtons`
+    DisableClicks(bool),
+    AdjustVolume { delta: f32, precise: bool },
+}
+
+pub struct LoaderRun {
+    stage: Stage,
+    screen: PlayerLoaderScreen,
+    beat: BeatSource,
+    host: LoaderInput,
+    entered_at: f64,
+    stars: Option<f64>,
+    stars_sent: bool,
+    level: Level,
+    ignore_user_settings: bool,
+    user_dim: f32,
+}
+
+/// When the difficulty cache's answer reaches the screen (lazer: a background task; the slice uses 600 ms).
+const STARS_ARRIVE_MS: f64 = 600.0;
+
+impl LoaderRun {
+    pub fn set_stars(&mut self, stars: f64) {
+        self.stars = Some(stars);
+    }
+
+    pub fn player_loaded(&mut self) {
+        self.screen.player_loaded(&mut self.stage.tree);
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        self.stage.resize(w, h);
+    }
+
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.stage.mouse_move(x, y);
+    }
+
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.stage.mouse_button(b, down);
+    }
+
+    pub fn scroll(&mut self, notches: f32) {
+        self.stage.scroll(notches);
+    }
+
+    pub fn key(&mut self, key: Key, down: bool) {
+        if down && key == Key::ESCAPE {
+            // `GlobalAction.Back` leaves the loader (`ScreenStack` exits the current screen)
+            let t = self.stage.now();
+            self.screen.back(&mut self.stage.tree, t);
+            return;
+        }
+        self.stage.key(key, down);
+    }
+
+    pub fn set_window_active(&mut self, active: bool) {
+        self.host.window_active = active;
+    }
+
+    /// The user's dim changed from the loader's own slider.
+    pub fn set_user_dim(&mut self, dim: f32) {
+        self.user_dim = dim;
+    }
+
+    /// The grey level of the picture behind the screen now (`ApplyToBackground`: the brightness, and the user's dim unless the screen
+    /// ignores it).
+    pub fn level(&self) -> f32 {
+        let g = self.level.at(self.stage.now());
+        if self.ignore_user_settings {
+            g
+        } else {
+            g * (1.0 - self.user_dim).clamp(0.0, 1.0)
+        }
+    }
+
+    /// One frame at the wall clock (the order of `player_loader::slice::PlayerLoaderSlice::frame`).
+    pub fn frame(&mut self) -> Vec<LoaderAction> {
+        let t = self.stage.now();
+        self.stage.tree.set_clock_time(ClockId(0), t);
+        if self.stage.feed(t) {
+            self.screen.note_activity(t);
+        }
+        let mut pending = Pending::default();
+        self.screen.update(&mut self.stage.tree, &self.stage.input, &self.host, &self.beat, &mut pending, t);
+        if let Some(stars) = self.stars
+            && !self.stars_sent
+            && t - self.entered_at >= STARS_ARRIVE_MS
+        {
+            self.stars_sent = true;
+            self.screen.set_star_rating(&mut self.stage.tree, stars);
+        }
+        self.stage.place_cursor();
+        self.stage.tree.update();
+        if self.screen.update_after_children(&mut self.stage.tree, t) {
+            self.stage.tree.update();
+        }
+        let mut out = Vec::new();
+        for e in self.screen.take_events() {
+            match e {
+                PlayerLoaderEvent::PreparePlayer { .. } => out.push(LoaderAction::Prepare),
+                PlayerLoaderEvent::Ready => out.push(LoaderAction::Ready),
+                PlayerLoaderEvent::Back => out.push(LoaderAction::Back),
+                PlayerLoaderEvent::Sound(p) => out.push(LoaderAction::Sound(host_sample(&p))),
+                PlayerLoaderEvent::OffsetChanged(v) => out.push(LoaderAction::Offset(v)),
+                PlayerLoaderEvent::DimChanged(v) => out.push(LoaderAction::Dim(v)),
+                PlayerLoaderEvent::HitsoundVolumeChanged(v) => out.push(LoaderAction::HitsoundVolume(v)),
+                PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),
+                PlayerLoaderEvent::AdjustVolume { delta, precise } => out.push(LoaderAction::AdjustVolume { delta, precise }),
+                PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, .. }) => {
+                    // shortcut: the picture is the song select's, blurred once at its own amount; the loader's blur (15, none while the
+                    // visual settings are hovered) is not applied. Upgrade with a second prepared picture.
+                    self.ignore_user_settings = ignore_user_settings;
+                }
+                PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value, duration, easing }) => self.level.go(t, value, duration, easing),
+                // shortcut: no track volume fade, track stop or low/high-pass filters (the menu's preview stops when the play is loaded);
+                // blur, storyboard, beatmap skins, colours, combo colour normalisation and beatmap hit sounds have no setting in
+                // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
+                PlayerLoaderEvent::TrackVolume { .. }
+                | PlayerLoaderEvent::TrackStop
+                | PlayerLoaderEvent::Filters(_)
+                | PlayerLoaderEvent::BlurChanged(_)
+                | PlayerLoaderEvent::ShowStoryboardChanged(_)
+                | PlayerLoaderEvent::BeatmapSkinsChanged(_)
+                | PlayerLoaderEvent::BeatmapColoursChanged(_)
+                | PlayerLoaderEvent::ComboColourNormalisationChanged(_)
+                | PlayerLoaderEvent::BeatmapHitsoundsChanged(_)
+                | PlayerLoaderEvent::UserBlocked(_) => {}
+            }
+        }
+        out
+    }
+
+    pub fn draw(&mut self, scene: &mut Scene) {
+        self.stage.draw(scene);
+    }
+}
+
+// ---- the results screen -----------------------------------------------------------------------------------------------------------
+
+/// What the app does after a frame of the results screen.
+#[derive(Debug, PartialEq)]
+pub enum ResultsAction {
+    /// Retry: the same map again, through the loader.
+    Retry,
+    /// Back: song select.
+    Back,
+    Sound(HostSample),
+}
+
+pub struct ResultsRun {
+    stage: Stage,
+    screen: ResultsScreen,
+    out: ResultsOutbox,
+    circulars: Fixups,
+    textures: ResultsTextures,
+    hover: LastHoverPlayback,
+    config: ResultsConfig,
+    started: bool,
+    last: Option<f64>,
+    level: Level,
+}
+
+impl ResultsRun {
+    pub fn resize(&mut self, w: f32, h: f32) {
+        self.stage.resize(w, h);
+    }
+
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.stage.mouse_move(x, y);
+    }
+
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.stage.mouse_button(b, down);
+    }
+
+    pub fn scroll(&mut self, notches: f32) {
+        self.stage.scroll(notches);
+    }
+
+    pub fn key(&mut self, key: Key, down: bool) {
+        self.stage.key(key, down);
+    }
+
+    /// The grey level of the picture behind the screen (`ApplyToBackground` of the results screen: dimmed to a grey, blurred).
+    pub fn level(&self) -> f32 {
+        self.level.at(self.stage.now())
+    }
+
+    fn update_screen(&mut self, t: f64, pending: &mut Pending) {
+        {
+            let mut env = ResultsEnv { input: &mut self.stage.input, out: &self.out, rep: pending, circulars: &self.circulars, textures: &self.textures, hover: self.hover.clone(), config: &self.config };
+            self.screen.update(&mut self.stage.tree, &mut env, t);
+        }
+        self.circulars.update(&mut self.stage.tree);
+    }
+
+    /// One frame at the wall clock (the order of `results::slice::ResultsSlice::step`).
+    pub fn frame(&mut self) -> Vec<ResultsAction> {
+        let t = self.stage.now();
+        let dt = self.last.map_or(0.0, |l| t - l);
+        self.last = Some(t);
+        self.stage.tree.set_clock_time(ClockId(0), t);
+        let mut pending = Pending::default();
+        if !self.started {
+            self.started = true;
+            self.stage.tree.update();
+            self.update_screen(t, &mut pending);
+        }
+        self.stage.feed(t);
+        self.stage.tree.update();
+        self.update_screen(t, &mut pending);
+        self.stage.place_cursor();
+        self.stage.tree.update();
+        self.screen.update_after_children(&mut self.stage.tree, dt);
+        self.stage.tree.update();
+        let mut out = Vec::new();
+        for e in self.out.take() {
+            match e {
+                ResultsEvent::Retry => out.push(ResultsAction::Retry),
+                ResultsEvent::Back => out.push(ResultsAction::Back),
+                ResultsEvent::Sound(p) => out.push(ResultsAction::Sound(host_sample(&p))),
+                ResultsEvent::Applause(rank) => {
+                    out.push(ResultsAction::Sound(HostSample { name: format!("Results/applause-{}", rank.name().to_ascii_lowercase()), frequency: 1.0, volume: 1.0, balance: 0.0 }));
+                }
+                ResultsEvent::Background { dim_gray, duration, .. } => {
+                    // shortcut: the blur of the results screen's picture (10) is not applied, the picture is the song select's.
+                    self.level.go(t, dim_gray, duration, Easing::OutQuint);
+                }
+                ResultsEvent::StatisticsToggled { .. } | ResultsEvent::ScoreSelected { .. } => {}
+            }
+        }
+        out
+    }
+
+    pub fn draw(&mut self, scene: &mut Scene) {
+        self.stage.draw(scene);
+    }
+}
+
+// ---- the owner of both -------------------------------------------------------------------------------------------------------------
+
+/// The pictures, the fonts and the screens that are up.
+pub struct Flow {
+    assets: Option<PathBuf>,
+    startup: Option<JoinHandle<Result<Parts, String>>>,
+    parts: Option<Parts>,
+    fonts: Option<FontPair>,
+    refill: Option<JoinHandle<Result<FontPair, String>>>,
+    failed: Option<String>,
+    pub loader: Option<LoaderRun>,
+    pub results: Option<ResultsRun>,
+}
+
+impl Flow {
+    /// Starts reading the pictures and fonts on a thread (`assets` is `.assets/lazer`).
+    pub fn new(assets: Option<PathBuf>) -> Flow {
+        let startup = assets.clone().and_then(|dir| std::thread::Builder::new().name("lazer-flow-parts".into()).spawn(move || read_parts(&dir)).ok());
+        Flow { assets, startup, parts: None, fonts: None, refill: None, failed: None, loader: None, results: None }
+    }
+
+    /// Whether a screen is up.
+    pub fn active(&self) -> bool {
+        self.loader.is_some() || self.results.is_some()
+    }
+
+    fn ready(&mut self) -> Result<(), String> {
+        if self.parts.is_some() {
+            return Ok(());
+        }
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        let parts = match self.startup.take() {
+            Some(h) => h.join().map_err(|_| "the thread that reads the loader's pictures stopped".to_string()).and_then(|r| r),
+            None => match &self.assets {
+                Some(dir) => read_parts(dir),
+                None => Err("no .assets/lazer folder".to_string()),
+            },
+        };
+        match parts {
+            Ok(mut p) => {
+                // the fonts of the first screen came with the parts
+                let pair = FontPair { loader: std::mem::replace(&mut p.fonts.loader, FontStore::new(100.0)), results: std::mem::replace(&mut p.fonts.results, FontStore::new(100.0)) };
+                self.fonts = Some(pair);
+                self.parts = Some(p);
+                Ok(())
+            }
+            Err(e) => {
+                self.failed = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// A pair of fonts for a new tree; the next pair is read on a thread.
+    fn take_fonts(&mut self) -> Result<FontPair, String> {
+        let pair = match self.fonts.take() {
+            Some(p) => p,
+            None => match self.refill.take() {
+                Some(h) => h.join().map_err(|_| "the font thread stopped".to_string())??,
+                None => read_fonts_pair(self.assets.as_deref().ok_or("no .assets/lazer folder")?)?,
+            },
+        };
+        if let Some(dir) = self.assets.clone() {
+            self.refill = std::thread::Builder::new().name("lazer-flow-fonts".into()).spawn(move || read_fonts_pair(&dir)).ok();
+        }
+        Ok(pair)
+    }
+
+    /// Builds the loader for the beatmap (`new PlayerLoader`, entered now).
+    pub fn begin_loader(&mut self, size: [f32; 2], beatmap: &LoaderBeatmap, settings: &LoaderSettings, config: LoaderConfig, cover: Option<Texture>, user_dim: f32) -> Result<(), String> {
+        self.ready()?;
+        let fonts = self.take_fonts()?;
+        let parts = self.parts.as_ref().expect("parts are ready");
+        let size = v2(size[0], size[1]);
+        let mut stage = Stage::new(fonts.loader, parts.cursor.clone(), size, false);
+        let stack = stage.stack;
+        let mut screen = PlayerLoaderScreen::build_with(&mut stage.tree, &mut stage.input, stack, &parts.loader, beatmap, settings, config, cover, size.x);
+        let now = stage.now();
+        screen.enter(&mut stage.tree, now);
+        self.loader = Some(LoaderRun {
+            stage,
+            screen,
+            beat: BeatSource::default(),
+            host: LoaderInput::default(),
+            entered_at: now,
+            stars: None,
+            stars_sent: false,
+            level: Level::new(1.0),
+            ignore_user_settings: true,
+            user_dim,
+        });
+        Ok(())
+    }
+
+    /// Builds the results screen for a play (`new SoloResultsScreen(score)`), with the other local scores of the map as contracted panels.
+    pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>) -> Result<(), String> {
+        self.ready()?;
+        let fonts = self.take_fonts()?;
+        let parts = self.parts.as_ref().expect("parts are ready");
+        let size = v2(size[0], size[1]);
+        let mut stage = Stage::new(fonts.results, parts.cursor.clone(), size, true);
+        let out = ResultsOutbox::default();
+        let circulars = Fixups::default();
+        let hover = LastHoverPlayback::default();
+        let config = ResultsConfig { prefer_unicode: false, prefer_24_hour: true };
+        let textures = parts.results.clone();
+        let mut pending = Pending::default();
+        let now = stage.now();
+        let stack = stage.stack;
+        let screen_config = ScreenConfig { allow_retry: true, allow_watching_replay: false, is_local_play: true, has_player: true };
+        let mut screen = {
+            let mut env = ResultsEnv { input: &mut stage.input, out: &out, rep: &mut pending, circulars: &circulars, textures: &textures, hover: hover.clone(), config: &config };
+            let mut s = ResultsScreen::new(&mut stage.tree, &mut env, stack, Rc::new(score), screen_config, now);
+            if !others.is_empty() {
+                s.add_scores(&mut stage.tree, &mut env, others.into_iter().map(Rc::new).collect(), now);
+            }
+            s
+        };
+        let _ = &mut screen;
+        self.results = Some(ResultsRun { stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0) });
+        Ok(())
+    }
+
+    pub fn end(&mut self) {
+        self.loader = None;
+        self.results = None;
+    }
+}
+
+// ---- the data of a finished play ---------------------------------------------------------------------------------------------------
+
+/// What a finished play gives the results screen.
+#[derive(Clone, Debug)]
+pub struct ResultsHandoff {
+    pub record: ScoreRecord,
+    /// `(object time ms, hit error ms)` of every hit with a timing error, in the order judged.
+    pub hits: Vec<(f64, f64)>,
+    /// The map's overall difficulty after mods (the hit windows that sort the hits).
+    pub od: f64,
+    pub auto: bool,
+}
+
+fn rank_of(name: &str) -> ScoreRank {
+    match name {
+        "XH" => ScoreRank::XH,
+        "X" | "SS" => ScoreRank::X,
+        "SH" => ScoreRank::SH,
+        "S" => ScoreRank::S,
+        "A" => ScoreRank::A,
+        "B" => ScoreRank::B,
+        "C" => ScoreRank::C,
+        "D" => ScoreRank::D,
+        _ => ScoreRank::F,
+    }
+}
+
+/// The mod acronyms a saved play shows: its mod codes without the difficulty overrides (`AR9.0`), and Auto.
+fn acronyms(mods: &[String], auto: bool) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if auto {
+        v.push("AT".into());
+    }
+    for m in mods {
+        let is_override = ["CS", "AR", "OD", "HP"].iter().any(|p| m.starts_with(p) && m[2..].chars().next().is_some_and(|c| c.is_ascii_digit()));
+        if !is_override {
+            v.push(m.clone());
+        }
+    }
+    v
+}
+
+/// lazer's `HitEvent`s of the hits: the result is the hit window the error falls in (`OsuHitWindows.ResultFor`).
+// shortcut: the judge's own result of each hit is not kept with its error, so the window decides; a slider head hit inside the Great
+// window that the judge scored lower (never happens) or objects the judge gave other results by their own rules read as the window's.
+pub fn hit_events(hits: &[(f64, f64)], od: f64, rate: f64) -> Vec<HitEvent> {
+    let w = osu_core::HitWindows::for_overall_difficulty(od);
+    hits.iter()
+        .map(|&(_, e)| {
+            let a = e.abs();
+            let result = if a <= w.great {
+                HitResult::Great
+            } else if a <= w.ok {
+                HitResult::Ok
+            } else if a <= w.meh {
+                HitResult::Meh
+            } else {
+                HitResult::Miss
+            };
+            HitEvent { time_offset: e, result, timed: true, gameplay_rate: rate }
+        })
+        .collect()
+}
+
+/// lazer: the played date as `ToLocalTime`: the offset of the local clock now (a play in another daylight-saving period shows an hour
+/// off; shortcut).
+pub fn local_date(date_ms: i64) -> Option<LocalDateTime> {
+    let utc_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    let offset = local_offset_secs(utc_now);
+    let secs = (date_ms.div_euclid(1000) + offset).max(0) as u64;
+    let (y, mo, d, h, mi, _) = crate::diag::utc_parts(secs);
+    Some(LocalDateTime { year: y as i32, month: mo, day: d, hour: h, minute: mi })
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg(windows)]
+fn local_offset_secs(utc_now: i64) -> i64 {
+    // SAFETY: GetLocalTime only reads the clock.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let local = days_from_civil(i64::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay)) * 86_400 + i64::from(t.wHour) * 3600 + i64::from(t.wMinute) * 60 + i64::from(t.wSecond);
+    // the two clocks were read a moment apart: round to a quarter hour (time zones are multiples of it)
+    ((local - utc_now) as f64 / 900.0).round() as i64 * 900
+}
+
+#[cfg(not(windows))]
+fn local_offset_secs(_utc_now: i64) -> i64 {
+    0
+}
+
+/// lazer's `ScoreInfo` of a saved play of the map shown with `beatmap`.
+pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool) -> ResultsScore {
+    let n = |v: u32| v as i32;
+    let judged = n(rec.great) + n(rec.ok) + n(rec.meh) + n(rec.miss);
+    let mods = acronyms(&rec.mods, auto);
+    let rank = adjust_rank(&mods, rank_of(&rec.rank));
+    ResultsScore {
+        id: rec.date_ms.max(0) as u64,
+        username: "osu-rs".into(),
+        total_score: rec.score as i64,
+        accuracy: rec.accuracy,
+        max_combo: n(rec.max_combo),
+        rank,
+        mods,
+        statistics: stats(&[
+            (HitResult::Great, n(rec.great)),
+            (HitResult::Ok, n(rec.ok)),
+            (HitResult::Meh, n(rec.meh)),
+            (HitResult::Miss, n(rec.miss)),
+            (HitResult::LargeTickHit, n(rec.tick_hit)),
+            (HitResult::SliderTailHit, n(rec.tail_hit)),
+        ]),
+        // shortcut: spinner bonus is not tracked by the judge's summary, so no spinner rows show
+        maximum_statistics: stats(&[(HitResult::Great, judged), (HitResult::LargeTickHit, n(rec.tick_hit) + n(rec.tick_miss)), (HitResult::SliderTailHit, n(rec.tail_hit) + n(rec.tail_miss))]),
+        beatmap: beatmap.clone(),
+        date: local_date(rec.date_ms),
+        pp: None,
+        pp_calculated: None,
+        position: None,
+        hit_events,
+        is_bot,
+    }
+}
+
+/// The window key of the results screen's and loader's keyboard (the mapping of the main menu).
+pub fn key_of(code: KeyCode) -> Option<Key> {
+    ui_key(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hit_is_sorted_by_its_window() {
+        // OD 8: great 80 - 6 * 8 = 32 -> floor(31.x) - 0.5 style windows; the three anchors are what matters
+        let ev = hit_events(&[(1000.0, 5.0), (2000.0, -45.0), (3000.0, 80.0), (4000.0, 150.0)], 8.0, 1.0);
+        let r: Vec<HitResult> = ev.iter().map(|e| e.result).collect();
+        assert_eq!(r[0], HitResult::Great);
+        assert_eq!(r[1], HitResult::Ok);
+        assert_eq!(r[2], HitResult::Meh);
+        assert_eq!(r[3], HitResult::Miss);
+        assert!(ev.iter().all(|e| e.timed && e.gameplay_rate == 1.0));
+    }
+
+    #[test]
+    fn overrides_are_not_mods_and_auto_leads() {
+        let m = acronyms(&["HD".into(), "AR9.0".into(), "DT".into()], true);
+        assert_eq!(m, vec!["AT", "HD", "DT"]);
+    }
+
+    #[test]
+    fn the_score_carries_the_play() {
+        let rec = ScoreRecord {
+            md5: "m".into(),
+            set_id: None,
+            title: "t".into(),
+            difficulty: "d".into(),
+            date_ms: 1_700_000_000_000,
+            score: 654_321,
+            accuracy: 0.97,
+            max_combo: 400,
+            great: 300,
+            ok: 10,
+            meh: 2,
+            miss: 1,
+            tick_hit: 40,
+            tick_miss: 2,
+            tail_hit: 20,
+            tail_miss: 1,
+            mods: vec!["HD".into()],
+            rate: 1.0,
+            offset_fixed_ms: 0.0,
+            offset_beatmap_ms: 0.0,
+            offset_extra_ms: 0.0,
+            passed: true,
+            rank: "SH".into(),
+            unstable_rate: None,
+            hit_errors: Vec::new(),
+        };
+        let s = results_score(&rec, Vec::new(), &BeatmapDisplay::default(), false, false);
+        assert_eq!((s.total_score, s.max_combo, s.rank), (654_321, 400, ScoreRank::SH));
+        assert_eq!(s.statistic(HitResult::Great), 300);
+        assert_eq!(s.maximum_statistic(HitResult::Great), 313);
+        assert_eq!(s.maximum_statistic(HitResult::LargeTickHit), 42);
+        // great/ok/meh/miss + large ticks + slider tails (21) all increase combo
+        assert_eq!(s.maximum_achievable_combo(), 313 + 42 + 21);
+        assert!(s.date.is_some());
+    }
+
+    #[test]
+    fn days_from_civil_matches_the_epoch() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+    }
+
+    #[test]
+    fn the_level_moves_to_its_target() {
+        let mut l = Level::new(1.0);
+        l.go(100.0, 0.8, 200.0, Easing::None);
+        assert_eq!(l.at(100.0), 1.0);
+        assert!((l.at(200.0) - 0.9).abs() < 1e-6);
+        assert!((l.at(400.0) - 0.8).abs() < 1e-6);
+    }
+}

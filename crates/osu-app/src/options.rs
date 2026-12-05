@@ -77,6 +77,7 @@ pub enum Field {
     DisableMouse,
     HitLighting,
     LightenBreaks,
+    ShowLoader,
     OpenFolder,
     ClearCache,
     ExportDiagnostics,
@@ -120,6 +121,8 @@ const SECTIONS: &[SectionDef] = &[
             ("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", ""), (Field::LightenBreaks, Kind::Check, "Lighten playfield during breaks", "")]),
             // osu-rs's own choice (docs/LAZER-PORT.md): lazer's Esc and bindings, or stable's.
             ("CONTROLS", &[(Field::Controls, Kind::Dropdown, "Esc and bindings:", "")]),
+            // osu-rs's own choice: lazer's player loader holds the play for about 2.3 s; off, the play starts when it is loaded.
+            ("PLAYER LOADER", &[(Field::ShowLoader, Kind::Check, "Show player loader", "lazer screens")]),
         ],
     ),
     (
@@ -664,6 +667,7 @@ impl Options {
                         Field::HitLighting => settings::update(|s| s.hit_lighting = !s.hit_lighting),
                         Field::LightenBreaks => settings::update(|s| s.lighten_during_breaks = !s.lighten_during_breaks),
                         Field::DisableMouse => settings::update(|s| s.disable_mouse_buttons = !s.disable_mouse_buttons),
+                        Field::ShowLoader => settings::update(|s| s.show_loader = !s.show_loader),
                         _ => settings::update(|s| s.raw_input = !s.raw_input),
                     };
                 }
@@ -944,6 +948,7 @@ impl Options {
                     Field::HitLighting => set.hit_lighting,
                     Field::LightenBreaks => set.lighten_during_breaks,
                     Field::DisableMouse => set.disable_mouse_buttons,
+                    Field::ShowLoader => set.show_loader,
                     _ => set.raw_input,
                 };
                 let fill = if on { PINK } else { [0.0; 4] };
@@ -1055,7 +1060,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::DisableMouse, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::DisableMouse, Field::HitLighting, Field::LightenBreaks, Field::ShowLoader, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }

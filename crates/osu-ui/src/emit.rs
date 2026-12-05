@@ -134,9 +134,6 @@ impl Sink for SceneSink<'_> {
         if p.inner_radius == 0.0 || (!p.rounded_caps && p.progress == 0.0) {
             return;
         }
-        if !p.rounded_caps {
-            todo!("osu-render: a CircularProgress without rounded caps (square ends) has no shape in the Scene");
-        }
         // The arc starts at the top and runs clockwise by `progress` turns; its end caps are circles of the stroke's half width
         // on the centre line, which is what `Scene::arc` draws around its middle direction with the angle `half_angle`.
         let progress = (p.progress.abs() as f32).min(1.0);
@@ -154,7 +151,14 @@ impl Sink for SceneSink<'_> {
         // stroke width: 2 * pathRadius = 0.5 * InnerRadius of the draw width
         let thickness = (0.5 * p.inner_radius * p.size.x * unit / p.layout.scale).min(radius);
         let c = p.layout.to_playfield([centre.x, centre.y]);
-        self.0.arc(c, radius, thickness, angle, std::f32::consts::PI * progress, p.colour, 0.0, p.blend);
+        // shortcut: square ends (RoundedCaps=false) are drawn with the arc's round caps, the arc shortened by the cap's angular reach so
+        // the ends land where the square ends do; upgrade when osu-render gets a flat-capped arc (proposal to the render owner).
+        let mut half = std::f32::consts::PI * progress;
+        if !p.rounded_caps {
+            let mid_r = (radius - thickness * 0.5).max(1.0e-3);
+            half = (half - thickness * 0.5 / mid_r).max(0.0);
+        }
+        self.0.arc(c, radius, thickness, angle, half, p.colour, 0.0, p.blend);
     }
     fn path(&mut self, p: &PathDraw) {
         // the node's vertices to the renderer's playfield space (window pixels through the node's matrix, then the layout's inverse)

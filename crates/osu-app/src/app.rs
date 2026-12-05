@@ -46,6 +46,9 @@ pub enum PlayEnd {
     Esc,
     /// Back was chosen on the results screen.
     Finished,
+    /// The map ended under Presentation=Lazer: lazer's results screen (the window's owner shows it) takes the play's score, see
+    /// [`App::take_results`].
+    Results,
     /// `--exit-after` ran out.
     ExitAfter,
 }
@@ -190,6 +193,8 @@ pub(crate) struct App {
     /// The skin failed to load at `attach`: it must not be remembered as chosen.
     skin_failed: bool,
     result_shown: bool,
+    /// The finished play's score for lazer's results screen, until the window's owner takes it.
+    results_handoff: Option<crate::lazer_flow::ResultsHandoff>,
     /// Name of the difficulty and the set's online id, for the saved score.
     diff_name: String,
     set_id: Option<u64>,
@@ -558,6 +563,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         prewarm,
         skin_failed: false,
         result_shown: false,
+        results_handoff: None,
         diff_name: loaded.difficulty,
         set_id: loaded.set_id,
         scorable,
@@ -831,22 +837,23 @@ impl App {
 
     /// Saves this play to the local scores (see [`crate::scores`]), once, if it counts as a score. A play that beat the
     /// best saved before it sets `new_best`. A failed save is told to the player.
-    fn save_score(&mut self, sm: &crate::input::Summary, failed: bool) {
+    fn save_score(&mut self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
+        let rec = self.score_record(sm, failed);
         if !self.scorable || self.score_saved || self.args.exit_after.is_some() || !self.args.play_keys.is_empty() {
             // Scripted test runs leave no scores.
-            return;
+            return rec;
         }
         self.score_saved = true;
-        let rec = self.score_record(sm, failed);
         let previous = crate::scores::best_score(&rec.md5);
         self.new_best = !failed && previous.is_some_and(|p| rec.score > p);
-        match crate::scores::record(rec) {
+        match crate::scores::record(rec.clone()) {
             Ok(()) => println!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
             Err(e) => {
                 crate::diag_warn!("osu-app: {e}");
                 self.notify(format!("score not saved: {e}"));
             }
         }
+        rec
     }
 
     fn score_record(&self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
@@ -1453,22 +1460,39 @@ impl App {
         if self.play && self.replay.is_none() && self.input.mouse_seen {
             self.trail.push(t, self.input.cursor);
         }
-        if results_due(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate)
+        let lazer_results = self.lazer_results();
+        let open_ms = if lazer_results { LAZER_RESULTS_DELAY_MS } else { RESULTS_OPEN_MS };
+        if results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms)
             && let Some(s) = self.judge.summary()
         {
             self.result_shown = true;
-            self.result_life = self.life_curve(s.span_ms);
-            self.result_gk = self.geki_katu_counts();
-            self.result_played = format!("Played by {PLAYER_NAME} on {}.", crate::screens::played_on_now());
-            s.print(&self.title);
-            // Without `--fail` a play cannot fail, like stable's NoFail: a play whose health would have run out is kept as a
-            // pass marked NF (stable lists NoFail plays in its local ranking).
-            self.save_score(&s, false);
-            self.result = Some(s);
-            self.screen = Screen::Results;
-            crate::diag::set_live(Some(self.diag_record("results")));
-            if let Some(w) = &self.window {
-                w.set_cursor_visible(true);
+            if lazer_results {
+                // Presentation=Lazer: the play ends here and the window's owner opens lazer's results screen with its score.
+                s.print(&self.title);
+                let rec = self.save_score(&s, false);
+                self.results_handoff = Some(crate::lazer_flow::ResultsHandoff {
+                    record: rec,
+                    hits: s.hit_errors.iter().map(|h| (h.time_ms, h.error_ms)).collect(),
+                    od: f64::from(self.pf.map.difficulty.od),
+                    auto: self.args.auto,
+                });
+                self.result = Some(s);
+                // (the frame goes on: its swap chain image is drawn and presented, never dropped)
+                self.finish(PlayEnd::Results);
+            } else {
+                self.result_life = self.life_curve(s.span_ms);
+                self.result_gk = self.geki_katu_counts();
+                self.result_played = format!("Played by {PLAYER_NAME} on {}.", crate::screens::played_on_now());
+                s.print(&self.title);
+                // Without `--fail` a play cannot fail, like stable's NoFail: a play whose health would have run out is kept as a
+                // pass marked NF (stable lists NoFail plays in its local ranking).
+                self.save_score(&s, false);
+                self.result = Some(s);
+                self.screen = Screen::Results;
+                crate::diag::set_live(Some(self.diag_record("results")));
+                if let Some(w) = &self.window {
+                    w.set_cursor_visible(true);
+                }
             }
         }
         if self.background_rx.is_some()
@@ -1786,6 +1810,33 @@ impl App {
     fn finish(&mut self, end: PlayEnd) {
         self.end = end;
         self.over = true;
+    }
+
+    /// Whether the end of the map opens lazer's results screen instead of the legacy one (a play started from the menu under
+    /// Presentation=Lazer, with the lazer screens built).
+    fn lazer_results(&self) -> bool {
+        self.from_menu && self.play && crate::lazer_select::wanted()
+    }
+
+    /// The score of a play that ended with [`PlayEnd::Results`], for lazer's results screen.
+    pub(crate) fn take_results(&mut self) -> Option<crate::lazer_flow::ResultsHandoff> {
+        self.results_handoff.take()
+    }
+
+    /// The beatmap offset the loader's slider chose (ms): applied to this play and kept for the map.
+    pub(crate) fn set_beatmap_offset(&mut self, ms: f64) {
+        let ms = (ms * 10.0).round() / 10.0;
+        self.offsets.beatmap_ms = ms;
+        self.offset_store.set_deferred(&self.md5, ms);
+    }
+
+    /// A prepared play that never started (the loader was left by Back): its sounds and input thread go back to the kit.
+    pub(crate) fn abandon(&mut self, kit: &mut Kit) {
+        if let Some(p) = self.sounds.as_mut() {
+            p.stop_all(&self.audio);
+        }
+        self.audio.pause();
+        self.release(kit);
     }
 
     /// How the play ended, once it has.
@@ -2133,6 +2184,7 @@ impl App {
             self.audio.set_volumes(self.settings.master, self.settings.music, 1.0);
         }
         self.args.fps_cap = self.args.cap_after_settings(s.fps_cap());
+        self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);
         if let Some(l) = self.legacy.as_mut() {
             l.cursor_size = s.cursor_size;
             l.hit_lighting = s.hit_lighting;
@@ -2186,8 +2238,17 @@ fn results_key(controls: crate::settings::Controls, code: KeyCode, quick_retry: 
 
 /// The screen opens `RESULTS_OPEN_MS` (real time) after the last object, as stable's does; the fade to black before it
 /// is [`black_after_end`].
+#[cfg(test)]
 fn results_due(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64, rate: f64) -> bool {
-    play && !result_shown && !failed && since_end_ms(t, end_ms, rate) >= RESULTS_OPEN_MS
+    results_due_after(play, result_shown, failed, t, end_ms, rate, RESULTS_OPEN_MS)
+}
+
+/// lazer: Player.RESULTS_DISPLAY_DELAY, the pause between the last object and the results screen.
+const LAZER_RESULTS_DELAY_MS: f64 = 1000.0;
+
+/// [`results_due`] with the delay as a parameter (lazer's is shorter than stable's).
+fn results_due_after(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64, rate: f64, open_ms: f64) -> bool {
+    play && !result_shown && !failed && since_end_ms(t, end_ms, rate) >= open_ms
 }
 
 /// A cached skin loaded for `loaded_for` still serves a play that wants `want`.
