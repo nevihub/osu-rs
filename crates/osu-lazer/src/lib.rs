@@ -18,6 +18,7 @@ pub mod hover;
 pub mod hud;
 pub mod main_menu;
 pub mod overlay;
+pub mod player_loader;
 pub mod playfield;
 pub mod results;
 pub mod report;

@@ -1,0 +1,230 @@
+//! The player loader (`osu_lazer::player_loader`) against the oracle (`docs/LAZER-PORT.md`) and as a screen that works.
+//!
+//! * tree: `tools/ui-compare/ui_compare.py tree` between the oracle dump `reference/golden/ui/player-loader/{a,a720}/player-loader.json`
+//!   and the slice, at 0, 100, 500, 1000 and 2000 ms, 1080p and 720p. Once the screen has settled (1000 ms and later) the only nodes
+//!   that differ are known (see `KNOWN_STEADY`); before that the masked settings pane differs (its layout at frame 0 is partial in the
+//!   oracle), and the number of failing nodes may not grow past what is known.
+//! * timing: the loader's minimum time and what moves it (player load time, an inactive window, a focused overlay, disclaimers,
+//!   quick restart, skip_waiting).
+//! * behaviour: the settings controls send their events, the offset keys adjust.
+//!
+//! The tree checks skip (and say so) when the goldens, `.assets/lazer` or python are missing.
+
+use osu_lazer::player_loader::slice::{PlayerLoaderSlice, SliceConfig};
+use osu_lazer::player_loader::{LoaderConfig, PlayerLoaderEvent};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, config: LoaderConfig) -> Option<PlayerLoaderSlice> {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() || !map.exists() {
+        eprintln!("SKIPPED: .assets/lazer has no fonts, or the map is missing");
+        return None;
+    }
+    Some(PlayerLoaderSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, map: map.to_path_buf(), player_load_ms: load_ms, config }))
+}
+
+fn linear() -> PathBuf {
+    root().join("reference/maps/linear.osu")
+}
+
+fn quick(config: LoaderConfig, load_ms: f64) -> Option<PlayerLoaderSlice> {
+    slice_with(1920, 1080, &[], &linear(), load_ms, config)
+}
+
+fn python(args: &[&str]) -> Option<(bool, String)> {
+    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))?;
+    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().ok()?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Some((out.status.success(), text))
+}
+
+/// The nodes that differ from the oracle once the screen has settled, and why (PROVEN by the compare output):
+/// * `0.1.0.0.5*`: the metadata grid's source line: the oracle's source is Japanese (CJK glyphs of the fallback font, not in `.assets`).
+/// * Circle, Box and SpriteIcon under `0.3.*`: the settings' revert buttons. The oracle's buttons were built in the same frame as the
+///   pane and never updated (the pane is masked away), so they keep the quads of the frame-0 layout; the slice lays them out in full.
+fn known_steady(name: &str, path: &str) -> bool {
+    path.starts_with("0.1.0.0.5") || (path.starts_with("0.3.") && matches!(name, "Circle" | "Box" | "SpriteIcon"))
+}
+
+/// Runs the slice to 2000 ms and compares; the results are `(time, failing (name, path) list, failures total)`.
+fn tree_check(width: u32, height: u32, dir: &str) {
+    let golden = root().join(format!("reference/golden/ui/player-loader/{dir}/player-loader.json"));
+    if !golden.exists() {
+        eprintln!("SKIPPED: no golden {}", golden.display());
+        return;
+    }
+    let times = [0.0, 100.0, 500.0, 1000.0, 2000.0];
+    // a player that is never ready, so nothing leaves the screen while it is compared
+    let Some(mut s) = slice_with(width, height, &times, &linear(), 1.0e6, LoaderConfig::default()) else { return };
+    s.run(2000.0);
+    let dir_tmp = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    std::fs::create_dir_all(&dir_tmp).expect("temp dir");
+    let ours = dir_tmp.join(format!("pl-{width}.json"));
+    s.write_document(&ours).expect("write the dump");
+    let Some((_ok, text)) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
+        eprintln!("SKIPPED: no python");
+        return;
+    };
+    let mut time = -1.0f64;
+    let mut seen = 0;
+    let mut fails: Vec<(f64, String, String, String)> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("tree t=") {
+            time = rest.split_whitespace().next().and_then(|t| t.parse().ok()).expect("time");
+            seen += 1;
+        } else if let Some(rest) = line.trim_start().strip_prefix('[') {
+            // `[geometry] Name [p:0.1.2]: quad differs ...`
+            let (category, rest) = rest.split_once("] ").expect("category");
+            let (name, rest) = rest.split_once(" [p:").expect("name");
+            let path = rest.split_once(']').expect("path").0;
+            fails.push((time, category.to_string(), name.to_string(), path.to_string()));
+        }
+    }
+    assert_eq!(seen, 5, "five snapshots compared:\n{text}");
+    for t in [1000.0, 2000.0] {
+        let unknown: Vec<_> = fails.iter().filter(|f| f.0 == t && !known_steady(&f.2, &f.3)).collect();
+        assert!(unknown.is_empty(), "{width}x{height} t={t}: nodes that differ and are not known to: {unknown:?}\n{text}");
+        let n = fails.iter().filter(|f| f.0 == t).count();
+        assert!(n <= 36, "{width}x{height} t={t}: {n} failing nodes, 36 are known");
+    }
+    // the masked pane differs before the screen has settled; the count may not grow (205 geometry + 15 clip at 0 and 100 ms)
+    for t in [0.0, 100.0, 500.0] {
+        let n = fails.iter().filter(|f| f.0 == t).count();
+        assert!(n <= 220, "{width}x{height} t={t}: {n} failing nodes, 220 are known");
+        let outside: Vec<_> = fails.iter().filter(|f| f.0 == t && !f.3.starts_with("0.3.") && !known_steady(&f.2, &f.3)).collect();
+        assert!(outside.is_empty(), "{width}x{height} t={t}: nodes outside the settings pane differ: {outside:?}");
+    }
+}
+
+#[test]
+fn tree_player_loader_1080p() {
+    tree_check(1920, 1080, "a");
+}
+
+#[test]
+fn tree_player_loader_720p() {
+    tree_check(1280, 720, "a720");
+}
+
+fn event_time(s: &PlayerLoaderSlice, f: impl Fn(&PlayerLoaderEvent) -> bool) -> Option<f64> {
+    s.events.iter().find(|(_, e)| f(e)).map(|(t, _)| *t)
+}
+
+fn prepare(s: &PlayerLoaderSlice) -> Option<f64> {
+    event_time(s, |e| matches!(e, PlayerLoaderEvent::PreparePlayer { .. }))
+}
+
+fn ready(s: &PlayerLoaderSlice) -> Option<f64> {
+    event_time(s, |e| matches!(e, PlayerLoaderEvent::Ready))
+}
+
+#[test]
+fn minimum_time_without_disclaimers() {
+    let Some(mut s) = quick(LoaderConfig::default(), 0.0) else { return };
+    s.run(4000.0);
+    // `prepareNewPlayer` at the end of the content's scale-in (about 650 ms)
+    let p = prepare(&s).expect("the player is asked for");
+    assert!((600.0..=700.0).contains(&p), "PreparePlayer at {p}");
+    // PlayerPushDelay 1800 ms, the 500 ms debounce, one frame (4 ms steps)
+    assert_eq!(ready(&s), Some(2304.0), "Ready; events {:?}", s.events);
+    assert_eq!(s.events.iter().filter(|(_, e)| matches!(e, PlayerLoaderEvent::Ready)).count(), 1, "Ready once");
+    assert_eq!(s.screen.minimum_time(), 2300.0);
+}
+
+#[test]
+fn a_slow_player_moves_ready() {
+    let Some(mut s) = quick(LoaderConfig::default(), 3000.0) else { return };
+    s.run(8000.0);
+    let p = prepare(&s).expect("prepare");
+    let r = ready(&s).expect("ready");
+    // the player is loaded `3000` ms after it was asked for, then the 500 ms debounce and a frame
+    assert!(r >= p + 3000.0 + 500.0, "Ready at {r}, prepare at {p}");
+    assert!(r <= p + 3000.0 + 500.0 + 16.0, "Ready at {r}, prepare at {p}");
+}
+
+#[test]
+fn an_inactive_window_or_a_focused_overlay_holds_the_play() {
+    let Some(mut s) = quick(LoaderConfig::default(), 0.0) else { return };
+    s.host.window_active = false;
+    s.run(3000.0);
+    assert_eq!(ready(&s), None, "no play while the window is not active");
+    s.host.window_active = true;
+    s.host.focused_overlay = true;
+    s.step(3004.0);
+    s.step(5000.0);
+    assert_eq!(ready(&s), None, "no play while an overlay has the focus");
+    s.host.focused_overlay = false;
+    s.step(5004.0);
+    s.step(5508.0);
+    s.step(5512.0);
+    let r = ready(&s).expect("ready once nothing blocks");
+    assert!(r >= 5504.0, "Ready at {r}: the debounce of 500 ms starts when nothing blocks");
+}
+
+#[test]
+fn quick_restart_skips_the_wait_for_content() {
+    let cfg = LoaderConfig { quick_restart: true, ..LoaderConfig::default() };
+    let Some(mut s) = quick(cfg, 0.0) else { return };
+    s.run(4000.0);
+    let r = ready(&s).expect("ready");
+    assert!(r <= 2304.0, "a quick restart is never slower than the normal loader: {r}");
+}
+
+#[test]
+fn skip_waiting_is_the_practice_path() {
+    let cfg = LoaderConfig { skip_waiting: true, ..LoaderConfig::default() };
+    let Some(mut s) = quick(cfg, 0.0) else { return };
+    s.run(100.0);
+    assert_eq!(prepare(&s), Some(0.0));
+    let r = ready(&s).expect("ready at once");
+    assert!(r <= 16.0, "Ready at {r}");
+    assert_eq!(s.screen.minimum_time(), 0.0);
+}
+
+#[test]
+fn a_disclaimer_adds_500_ms() {
+    let dir = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let Ok(text) = std::fs::read_to_string(linear()) else { return };
+    let map = dir.join("epilepsy.osu");
+    std::fs::write(&map, text.replacen("[General]", "[General]\nEpilepsyWarning: 1", 1)).expect("write the map");
+    let Some(mut s) = slice_with(1920, 1080, &[], &map, 0.0, LoaderConfig::default()) else { return };
+    assert_eq!(s.screen.player_push_delay(), 2300.0);
+    assert_eq!(s.screen.minimum_time(), 2800.0);
+    s.run(4000.0);
+    assert_eq!(ready(&s), Some(2804.0));
+}
+
+#[test]
+fn settings_send_their_events() {
+    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
+    s.run(1000.0);
+    s.screen.adjust_offset(1.0);
+    s.screen.adjust_offset(1.0);
+    s.screen.groups.dim.set(0.25);
+    s.screen.groups.blur.set(0.5);
+    s.screen.groups.show_storyboard.set(false);
+    s.screen.groups.hitsound_volume.set(0.3);
+    s.step(1004.0);
+    let has = |f: &dyn Fn(&PlayerLoaderEvent) -> bool| s.events.iter().any(|(_, e)| f(e));
+    assert!(has(&|e| matches!(e, PlayerLoaderEvent::OffsetChanged(v) if (*v - 2.0).abs() < 1e-9)), "{:?}", s.events);
+    assert!(has(&|e| matches!(e, PlayerLoaderEvent::DimChanged(v) if (*v - 0.25).abs() < 1e-9)));
+    assert!(has(&|e| matches!(e, PlayerLoaderEvent::BlurChanged(v) if (*v - 0.5).abs() < 1e-9)));
+    assert!(has(&|e| matches!(e, PlayerLoaderEvent::ShowStoryboardChanged(false))));
+    assert!(has(&|e| matches!(e, PlayerLoaderEvent::HitsoundVolumeChanged(v) if (*v - 0.3).abs() < 1e-9)));
+}
+
+#[test]
+fn the_offset_does_not_move_when_it_is_disabled() {
+    let cfg = LoaderConfig { allow_offset_adjust: false, ..LoaderConfig::default() };
+    let Some(mut s) = quick(cfg, 1.0e6) else { return };
+    s.run(1000.0);
+    s.screen.adjust_offset(1.0);
+    s.step(1004.0);
+    assert!(!s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::OffsetChanged(_))), "{:?}", s.events);
+}

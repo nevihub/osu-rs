@@ -1,0 +1,440 @@
+//! The player settings groups at the right of the loader: `VisualSettings`, `AudioSettings` (with `BeatmapOffsetControl`) and
+//! `InputSettings`, on `SettingsToolboxGroup`.
+//!
+//! lazer: osu.Game/Overlays/SettingsToolboxGroup.cs, osu.Game/Overlays/Settings/SettingsItem.cs, SettingsCheckbox.cs, SettingsSlider.cs,
+//! osu.Game/Screens/Play/PlayerSettings/{PlayerSettingsGroup,VisualSettings,AudioSettings,InputSettings,PlayerSliderBar,PlayerCheckbox,
+//! BeatmapOffsetControl}.cs
+//!
+//! The storyboard toggle is shown (it is lazer's `ShowStoryboard` setting) but storyboards are out of scope for this client: the app
+//! ignores `ShowStoryboardChanged`.
+
+use super::events::{LoaderConfig, LoaderSettings, Outbox, PlayerLoaderEvent};
+use super::widgets::*;
+use crate::song_select::ui::*;
+use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
+use osu_ui::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// `SettingsToolboxGroup.CONTAINER_WIDTH`
+pub const CONTAINER_WIDTH: f32 = 270.0;
+
+/// lazer: SettingsToolboxGroup (and `PlayerSettingsGroup`, which returns true from `OnHover`)
+pub struct SettingsGroup {
+    pub root: NodeId,
+    pub content: NodeId,
+    header: NodeId,
+    background: NodeId,
+    expand: IconButton,
+    expanded: bool,
+    last_mouse_in_bounds: Option<bool>,
+    /// `this.Delay(600).Schedule(updateFadeState)`: the time it runs
+    fade_at: Option<f64>,
+    loaded: bool,
+}
+
+impl SettingsGroup {
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, type_name: &'static str, title: &str) -> SettingsGroup {
+        let root = named(tree, parent, type_name);
+        tree.set_auto_size_axes(root, Axes::Y);
+        tree.set_width(root, CONTAINER_WIDTH);
+        tree.set_masking(root, true);
+        tree.set_corner_radius(root, 5.0);
+        tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        // PlayerSettingsGroup.OnHover: "Importantly, return true to correctly take focus away from PlayerLoader."
+        input.set_handler(root, Box::new(|_t, _c, ev| matches!(ev.kind, EventKind::Hover)));
+        let background = fill_box(tree, root);
+        tree.set_alpha(background, 0.1);
+        tree.set_colour(background, ColourInfo::from_color4(env.provider.background4()));
+        let outer = tree.add(root, Kind::FillFlow);
+        tree.set_direction(outer, FillDirection::Vertical);
+        tree.set_relative_size_axes(outer, Axes::X);
+        tree.set_width(outer, 1.0);
+        tree.set_auto_size_axes(outer, Axes::Y);
+        let header = tree.add(outer, Kind::Container);
+        tree.set_name(header, "Header");
+        tree.set_anchor(header, Anchor::TOP_CENTRE);
+        tree.set_origin(header, Anchor::TOP_CENTRE);
+        tree.set_relative_size_axes(header, Axes::X);
+        tree.set_width(header, 1.0);
+        tree.set_height(header, 30.0);
+        let head_text = text(tree, header, &title.to_uppercase(), font(Typeface::Torus, 17.0, FontWeight::Bold));
+        tree.set_anchor(head_text, Anchor::CENTRE_LEFT);
+        tree.set_origin(head_text, Anchor::CENTRE_LEFT);
+        tree.set_padding(head_text, MarginPadding { left: 10.0, right: 30.0, ..MarginPadding::default() });
+        let expand = IconButton::new(tree, input, env, header, env.glyphs.bars.clone());
+        tree.set_origin(expand.root, Anchor::CENTRE);
+        tree.set_anchor(expand.root, Anchor::CENTRE_RIGHT);
+        tree.set_position(expand.root, v2(-15.0, 0.0));
+        tree.set_scale(expand.root, v2(0.75, 0.75));
+        // the button is not shown until the pointer is over the group (`updateFadeState`); its children never get an update before
+        tree.set_alpha(expand.root, 0.0);
+        let content = tree.add(outer, Kind::FillFlow);
+        tree.set_name(content, "Content");
+        tree.set_anchor(content, Anchor::TOP_CENTRE);
+        tree.set_origin(content, Anchor::TOP_CENTRE);
+        tree.set_direction(content, FillDirection::Vertical);
+        tree.set_relative_size_axes(content, Axes::X);
+        tree.set_width(content, 1.0);
+        tree.set_auto_size_axes(content, Axes::Y);
+        tree.set_padding(content, MarginPadding { left: 10.0, right: 10.0, top: 5.0, bottom: 10.0 });
+        tree.set_spacing(content, v2(0.0, 15.0));
+        SettingsGroup { root, content, header, background, expand, expanded: true, last_mouse_in_bounds: None, fade_at: None, loaded: false }
+    }
+
+    /// `LoadComplete`: `this.Delay(600).Schedule(updateFadeState)`.
+    pub fn load_complete(&mut self, now: f64) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        self.fade_at = Some(now + 600.0);
+    }
+
+    /// `Update`. `mouse` is the pointer's screen position; `dragged_inside` whether a control of this group is being dragged.
+    pub fn update(&mut self, tree: &mut Tree, now: f64, mouse: Vec2, dragged_inside: bool) {
+        if self.expand.clicked.replace(false) {
+            self.expanded = !self.expanded;
+            self.update_expanded_state(tree, mouse, dragged_inside);
+        }
+        let in_bounds = tree.contains(self.root, mouse);
+        if self.last_mouse_in_bounds != Some(in_bounds) {
+            self.update_expanded_state(tree, mouse, dragged_inside);
+            self.update_fade_state(tree, in_bounds);
+            self.last_mouse_in_bounds = Some(in_bounds);
+        }
+        if let Some(at) = self.fade_at
+            && now >= at
+        {
+            self.fade_at = None;
+            self.update_fade_state(tree, in_bounds);
+        }
+    }
+
+    fn update_expanded_state(&mut self, tree: &mut Tree, mouse: Vec2, dragged_inside: bool) {
+        let in_bounds = tree.contains(self.root, mouse);
+        tree.clear_transforms(self.content, None);
+        if self.expanded || in_bounds || dragged_inside {
+            tree.set_auto_size_axes(self.content, Axes::Y);
+            // shortcut: `AutoSizeDuration = 250` (OutQuint) is not in osu-ui: the content takes its new height at once; upgrade with osu-ui's
+            // AutoSizeTransform
+        } else {
+            tree.set_auto_size_axes(self.content, Axes::NONE);
+            tree.apply_op(self.content, Op::ResizeHeightTo { height: 0.0, duration: 250.0, easing: Easing::OutQuint });
+        }
+        let c = if self.expanded { Color4::WHITE } else { Color4::new(0.7, 0.7, 0.7, 1.0) };
+        tree.apply_op(self.header, Op::FadeColour { colour: ColourInfo::from_color4(c), duration: 200.0, easing: Easing::OutQuint });
+    }
+
+    fn update_fade_state(&mut self, tree: &mut Tree, in_bounds: bool) {
+        tree.apply_op(self.background, Op::FadeTo { alpha: if in_bounds { 1.0 } else { 0.1 }, duration: 500.0, easing: Easing::OutQuint });
+        tree.apply_op(self.expand.root, Op::FadeTo { alpha: if in_bounds { 1.0 } else { 0.0 }, duration: 500.0, easing: Easing::OutQuint });
+    }
+}
+
+// ---- items ----
+
+/// A `PlayerSliderBar<T>`.
+pub struct SliderItem {
+    pub shell: ItemShell,
+    pub slider: SliderBar,
+}
+
+impl SliderItem {
+    /// `new PlayerSliderBar<T> { LabelText = label, Current = num, KeyboardStep = step, DisplayAsPercentage = true }`
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, type_name: &'static str, slider_type: &'static str, label: &str, num: Rc<Num>, keyboard_step: f32) -> SliderItem {
+        // `updateLayout`: the indicator follows the label's height (16 at load)
+        let shell = ItemShell::new(tree, input, env, parent, type_name, Bound::Num(num.clone()), 16.0);
+        let slider = SliderBar::new(tree, input, env, shell.flow, slider_type, num, keyboard_step);
+        item_label(tree, shell.flow, label);
+        SliderItem { shell, slider }
+    }
+
+    pub fn update(&self, tree: &mut Tree, now: f64) {
+        self.slider.update(tree, now);
+        self.shell.update(tree);
+    }
+
+    pub fn update_after_children(&self, tree: &mut Tree) {
+        self.slider.update_after_children(tree);
+    }
+}
+
+/// A `PlayerCheckbox`.
+pub struct CheckItem {
+    pub shell: ItemShell,
+    pub control: CheckboxControl,
+}
+
+impl CheckItem {
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, label: &str, flag: Rc<Flag>) -> CheckItem {
+        // no label of its own: `updateLayout` used `Control.DrawHeight`, which was the nub's 15 before the text was laid out
+        let shell = ItemShell::new(tree, input, env, parent, "PlayerCheckbox", Bound::Flag(flag.clone()), 15.0);
+        let control = CheckboxControl::new(tree, input, env, shell.flow, label, flag);
+        CheckItem { shell, control }
+    }
+
+    pub fn update(&self, tree: &mut Tree, now: f64) {
+        self.control.update(tree, now);
+        self.shell.update(tree);
+    }
+}
+
+// ---- BeatmapOffsetControl ----
+
+/// `BeatmapOffsetControl.computeSuggestedOffset`
+pub fn compute_suggested_offset(median: f64, unstable_rate: f64, current_offset: f64) -> f64 {
+    // lazer: BeatmapOffsetControl.computeSuggestedOffset
+    const UR_ADJUSTMENT_CUTOFF: f64 = 90.0;
+    const EXPONENTIAL_FACTOR: f64 = -0.0116;
+    let mut offset_adjustment = median;
+    if unstable_rate >= UR_ADJUSTMENT_CUTOFF {
+        offset_adjustment *= (EXPONENTIAL_FACTOR * (unstable_rate - UR_ADJUSTMENT_CUTOFF)).exp();
+    }
+    current_offset - offset_adjustment
+}
+
+/// The result of the last play of this beatmap (`ScoreInfo.HitEvents` reduced to what the control reads).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReferenceScore {
+    /// `hitEvents.CalculateMedianHitError()` (ms)
+    pub median_hit_error: f64,
+    /// `hitEvents.CalculateUnstableRate()`
+    pub unstable_rate: f64,
+    /// `hitEvents.Count(AffectsUnstableRate)`
+    pub timed_hit_events: usize,
+}
+
+/// lazer: BeatmapOffsetControl
+pub struct OffsetControl {
+    pub root: NodeId,
+    pub item: SliderItem,
+    reference_container: NodeId,
+    pub current: Rc<Num>,
+    allow_adjust: Rc<Cell<bool>>,
+    /// `lastPlayMedian`, `lastPlayUnstableRate`, `lastPlayBeatmapOffset`
+    last_play: Option<(f64, f64, f64)>,
+    calibrate: Option<NodeId>,
+    calibrate_clicked: Rc<Cell<bool>>,
+    auto_adjust: bool,
+}
+
+impl OffsetControl {
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, current: Rc<Num>, allow_adjust: bool, auto_adjust: bool) -> OffsetControl {
+        let root = named(tree, parent, "BeatmapOffsetControl");
+        tree.set_relative_size_axes(root, Axes::X);
+        tree.set_width(root, 1.0);
+        tree.set_auto_size_axes(root, Axes::Y);
+        let flow = tree.add(root, Kind::FillFlow);
+        tree.set_relative_size_axes(flow, Axes::X);
+        tree.set_width(flow, 1.0);
+        tree.set_auto_size_axes(flow, Axes::Y);
+        tree.set_direction(flow, FillDirection::Vertical);
+        tree.set_spacing(flow, v2(10.0, 10.0));
+        let item = SliderItem::new(tree, input, env, flow, "OffsetSliderBar", "CustomSliderBar", "Audio offset (this beatmap)", current.clone(), 5.0);
+        let reference_container = tree.add(flow, Kind::FillFlow);
+        tree.set_spacing(reference_container, v2(10.0, 10.0));
+        tree.set_direction(reference_container, FillDirection::Vertical);
+        tree.set_relative_size_axes(reference_container, Axes::X);
+        tree.set_width(reference_container, 1.0);
+        tree.set_auto_size_axes(reference_container, Axes::Y);
+        // `Current.Disabled = !allowOffsetAdjust` (the first `Update`)
+        current.disabled.set(!allow_adjust);
+        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust }
+    }
+
+    pub fn set_allow_adjust(&self, v: bool) {
+        self.allow_adjust.set(v);
+    }
+
+    /// `OnPressed(GlobalAction.IncreaseOffset / DecreaseOffset)`: 1 ms a press
+    pub fn adjust(&self, delta: f64) -> bool {
+        if !self.current.disabled.get() {
+            self.current.add(delta);
+        }
+        true
+    }
+
+    /// `scoreChanged`: the "Previous play" part. shortcut: the hit-event timing graph and the average-hit-error text
+    /// (`HitEventTimingDistributionGraph`, `AverageHitError`) are not ported; the label, the calibrate button and its logic are.
+    pub fn set_reference_score(&mut self, tree: &mut Tree, env: &Env, score: Option<ReferenceScore>) {
+        let Some(score) = score else { return };
+        let mut kids = tree.node(self.reference_container).children.clone();
+        for k in kids.drain(..) {
+            env.circulars.forget_subtree(tree, k);
+            tree.remove(k);
+        }
+        text(tree, self.reference_container, "Previous play", style_body());
+        if score.timed_hit_events < 50 {
+            let flow = add_osu_text_flow(tree, self.reference_container);
+            tree.set_text_flow_auto_size_axes(flow, Axes::Y);
+            tree.set_relative_size_axes(flow.outer, Axes::X);
+            tree.set_width(flow.outer, 1.0);
+            tree.set_colour(flow.outer, ColourInfo::from_color4(hex_colour("ff6666")));
+            osu_text_flow_add_text(tree, flow, "Previous play too short to use for calibration", &style_body(), None);
+            return;
+        }
+        self.last_play = Some((score.median_hit_error, score.unstable_rate, self.current.get()));
+        // SettingsButton "Calibrate using last play"
+        let button = named(tree, self.reference_container, "SettingsButton");
+        tree.set_relative_size_axes(button, Axes::X);
+        tree.set_width(button, 1.0);
+        tree.set_height(button, 40.0);
+        tree.set_masking(button, true);
+        tree.set_corner_radius(button, 5.0);
+        let bg = fill_box(tree, button);
+        tree.set_colour(bg, ColourInfo::from_color4(env.provider.light4()));
+        let label = text(tree, button, "Calibrate using last play", style_body());
+        tree.set_anchor(label, Anchor::CENTRE);
+        tree.set_origin(label, Anchor::CENTRE);
+        tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let clicked = self.calibrate_clicked.clone();
+        // the handler is set by the caller through `wire_calibrate` (it needs the input manager)
+        self.calibrate = Some(button);
+        let _ = clicked;
+        if self.auto_adjust && !self.current.disabled.get() {
+            self.apply_suggested();
+            tree.set_alpha(button, 0.0);
+        }
+    }
+
+    /// Registers the click handler of the calibrate button (call right after `set_reference_score`).
+    pub fn wire_calibrate(&self, input: &mut InputManager) {
+        if let Some(b) = self.calibrate {
+            let c = self.calibrate_clicked.clone();
+            input.set_handler(
+                b,
+                Box::new(move |_t, _c, ev| match &ev.kind {
+                    EventKind::Click { .. } => {
+                        c.set(true);
+                        true
+                    }
+                    _ => false,
+                }),
+            );
+        }
+    }
+
+    fn apply_suggested(&self) -> bool {
+        let Some((median, ur, at)) = self.last_play else { return false };
+        let last = self.current.get();
+        self.current.set(compute_suggested_offset(median, ur, at));
+        (self.current.get() - last).abs() > (self.current.precision() / 2.0)
+    }
+
+    pub fn update(&mut self, tree: &mut Tree, now: f64) {
+        // Update: `Current.Disabled = !allow`
+        self.current.disabled.set(!self.allow_adjust.get());
+        if self.calibrate_clicked.replace(false) && !self.current.disabled.get() {
+            self.apply_suggested();
+        }
+        self.item.update(tree, now);
+    }
+}
+
+// ---- the groups ----
+
+/// What the three groups edit: the config values and the handles to the controls.
+pub struct Groups {
+    pub visual: SettingsGroup,
+    pub audio: SettingsGroup,
+    pub input: SettingsGroup,
+    pub sliders: Vec<SliderItem>,
+    pub checks: Vec<CheckItem>,
+    pub offset: OffsetControl,
+    pub dim: Rc<Num>,
+    pub blur: Rc<Num>,
+    pub combo_normalisation: Rc<Num>,
+    pub hitsound_volume: Rc<Num>,
+    pub show_storyboard: Rc<Flag>,
+    pub beatmap_skins: Rc<Flag>,
+    pub beatmap_colours: Rc<Flag>,
+    pub beatmap_hitsounds: Rc<Flag>,
+    pub disable_clicks: Rc<Flag>,
+}
+
+impl Groups {
+    /// The parts lazer adds in a button's own load (see `RevertButton::late_build`); call after the first `Tree::update`.
+    pub fn late_build(&self, tree: &mut Tree) {
+        for s in &self.sliders {
+            s.shell.revert.late_build(tree);
+        }
+        for c in &self.checks {
+            c.shell.revert.late_build(tree);
+        }
+        self.offset.item.shell.revert.late_build(tree);
+    }
+
+    /// `VisualSettings`, `AudioSettings`, `InputSettings` added to `flow` (`PlayerSettings`), their `load` done.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, flow: NodeId, values: &LoaderSettings, config: &LoaderConfig, out: &Outbox) -> Groups {
+        // OsuConfigManager's bindables
+        let dim = Num::new(values.dim, 0.7, 0.0, 1.0, 0.01, false);
+        let blur = Num::new(values.blur, 0.0, 0.0, 1.0, 0.01, false);
+        let combo = Num::new(values.combo_colour_normalisation as f64, 0.2f32 as f64, 0.0, 1.0, 0.01f32 as f64, true);
+        let volume = Num::new(values.hitsound_volume, 0.6, 0.0, 1.0, 0.01, false);
+        let storyboard = Flag::new(values.show_storyboard, true);
+        let skins = Flag::new(values.beatmap_skins, true);
+        let colours = Flag::new(values.beatmap_colours, true);
+        let hitsounds = Flag::new(values.beatmap_hitsounds, true);
+        let clicks = Flag::new(values.disable_clicks, false);
+        let offset_num = Num::new(values.offset, 0.0, -50.0, 50.0, 0.1, false);
+        {
+            let o = out.clone();
+            dim.on_change(move |v| o.push(PlayerLoaderEvent::DimChanged(v)));
+            let o = out.clone();
+            blur.on_change(move |v| o.push(PlayerLoaderEvent::BlurChanged(v)));
+            let o = out.clone();
+            combo.on_change(move |v| o.push(PlayerLoaderEvent::ComboColourNormalisationChanged(v as f32)));
+            let o = out.clone();
+            volume.on_change(move |v| o.push(PlayerLoaderEvent::HitsoundVolumeChanged(v)));
+            let o = out.clone();
+            storyboard.on_change(move |v| o.push(PlayerLoaderEvent::ShowStoryboardChanged(v)));
+            let o = out.clone();
+            skins.on_change(move |v| o.push(PlayerLoaderEvent::BeatmapSkinsChanged(v)));
+            let o = out.clone();
+            colours.on_change(move |v| o.push(PlayerLoaderEvent::BeatmapColoursChanged(v)));
+            let o = out.clone();
+            hitsounds.on_change(move |v| o.push(PlayerLoaderEvent::BeatmapHitsoundsChanged(v)));
+            let o = out.clone();
+            clicks.on_change(move |v| o.push(PlayerLoaderEvent::DisableClicksChanged(v)));
+            let o = out.clone();
+            offset_num.on_change(move |v| o.push(PlayerLoaderEvent::OffsetChanged(v)));
+        }
+        let visual = SettingsGroup::new(tree, input, env, flow, "VisualSettings", "Visual settings");
+        let mut sliders = Vec::new();
+        let mut checks = Vec::new();
+        let vc = visual.content;
+        sliders.push(SliderItem::new(tree, input, env, vc, "PlayerSliderBar", "SliderBar", "Background dim", dim.clone(), 0.0));
+        sliders.push(SliderItem::new(tree, input, env, vc, "PlayerSliderBar", "SliderBar", "Background blur", blur.clone(), 0.0));
+        checks.push(CheckItem::new(tree, input, env, vc, "Storyboard / video", storyboard.clone()));
+        checks.push(CheckItem::new(tree, input, env, vc, "Beatmap skins", skins.clone()));
+        checks.push(CheckItem::new(tree, input, env, vc, "Beatmap colours", colours.clone()));
+        sliders.push(SliderItem::new(tree, input, env, vc, "PlayerSliderBar", "SliderBar", "Combo colour normalisation", combo.clone(), 0.0));
+        let audio = SettingsGroup::new(tree, input, env, flow, "AudioSettings", "Audio settings");
+        let ac = audio.content;
+        checks.push(CheckItem::new(tree, input, env, ac, "Beatmap hitsounds", hitsounds.clone()));
+        sliders.push(SliderItem::new(tree, input, env, ac, "PlayerSliderBar", "SliderBar", "Hitsound volume", volume.clone(), 0.01));
+        let offset = OffsetControl::new(tree, input, env, ac, offset_num, config.allow_offset_adjust, values.auto_adjust_offset);
+        let inp = SettingsGroup::new(tree, input, env, flow, "InputSettings", "Input settings");
+        checks.push(CheckItem::new(tree, input, env, inp.content, "Disable clicks during gameplay", clicks.clone()));
+        Groups {
+            visual,
+            audio,
+            input: inp,
+            sliders,
+            checks,
+            offset,
+            dim,
+            blur,
+            combo_normalisation: combo,
+            hitsound_volume: volume,
+            show_storyboard: storyboard,
+            beatmap_skins: skins,
+            beatmap_colours: colours,
+            beatmap_hitsounds: hitsounds,
+            disable_clicks: clicks,
+        }
+    }
+}
