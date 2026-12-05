@@ -41,7 +41,7 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 1. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
 2. Private memory: ~490 MB is NVIDIA driver heap from wgpu's default `MemoryHints::Performance`. `MemoryUsage` (patch `.tools/memory-hint.patch`, osu-render) cut private bytes 724->493 MB with the same average frame time, but worst frames were 8.6/43 ms vs 4.9/4.3 ms in 2 rounds: A/B more rounds (or PresentMon) before adopting.
 3. Frame times / input delay vs lazer, Vulkan vs DX12: PresentMon 2.6.1 is in `.tools/presentmon`. The user is in Performance Log Users, but the desktop session (signed in 2026-11-28) predates it: needs a real sign-out, or an elevated task.
-4. Results curve scale: open one of the user's replays from `C:\Games\osu!\Data` in stable (copy to scratch, `osu!.exe <file.osr>`) and F12 the results screen. Needs a connected session (sound device).
+4. Results curve scale: open one of the user's replays from `C:\Games\osu!\Data\r` in stable (copy to scratch, `osu!.exe <file.osr>`) and F12 the results screen. Needs a connected session (sound device).
 
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.
