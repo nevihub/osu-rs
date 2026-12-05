@@ -53,6 +53,9 @@ struct Game<'r, 's, 'a> {
     ui_next: Instant,
     /// Whether the options panel was open when last looked at; a change to closed restores the system cursor.
     options_was_open: bool,
+    /// The stable scan as last shown on the menu (done, total, finished), and whether it was last told to pause.
+    scan_seen: Option<(usize, usize, bool)>,
+    scan_paused: bool,
 }
 
 /// Whether the system cursor shows once the options panel has closed: a play decides for itself; the menu draws its
@@ -119,6 +122,8 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         options_was_open: false,
+        scan_seen: None,
+        scan_paused: false,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -161,6 +166,8 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         options_was_open: false,
+        scan_seen: None,
+        scan_paused: false,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -169,6 +176,34 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
 }
 
 impl Game<'_, '_, '_> {
+    /// The stable Songs scan, once per loop turn: stopped while a play is on (and from the pick on), shown as a line
+    /// on the menu while it reads folders, and its new library swapped into the open menu when it is ready.
+    fn tick_scan(&mut self) {
+        let playing = self.play.is_some();
+        if playing != self.scan_paused {
+            self.scan_paused = playing;
+            loader::set_scan_paused(playing);
+        }
+        if playing {
+            return;
+        }
+        let Some(menu) = self.menu.as_mut() else { return };
+        let seen = loader::scan_counts();
+        if seen != self.scan_seen {
+            self.scan_seen = seen;
+            menu.shell.menu.set_scan_note(seen.and_then(|(d, t, f)| osu_menu::scan_line(d, t, f)));
+        }
+        if let Some(lib) = loader::take_fresh_library() {
+            let lib = Arc::new(lib);
+            // The menu borrows its library for the rest of the run: the one handle kept for that is never freed.
+            // shortcut: a second swap (none happens: one scan per run) would leak the previous library; free it if scans repeat
+            let shared: &'static Arc<Library> = Box::leak(Box::new(Arc::clone(&lib)));
+            menu.swap_library(Arc::clone(&lib), shared);
+            self.lib = Some(lib);
+            println!("stable songs: menu now lists {} sets", shared.sets().len());
+        }
+    }
+
     /// Ctrl+F11 (the stats overlay) and Ctrl+O (the options panel), and the options panel's own input while it is
     /// open. Returns true when the event is used up and the screens must not see it.
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
@@ -428,6 +463,9 @@ impl Game<'_, '_, '_> {
             Some(MenuExit::Quit) => el.exit(),
             Some(MenuExit::Play(launch)) => {
                 let picked = Instant::now();
+                // No disk reads of the scan while the map loads and plays (`tick_scan` resumes it back in the menu).
+                loader::set_scan_paused(true);
+                self.scan_paused = true;
                 diag::load_begin();
                 println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
                 // The command line with the settings as they are now (the panel may have changed them since the start).
@@ -586,6 +624,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.tick_scan();
         if let Some(p) = self.play.as_mut() {
             p.about_to_wait(el);
         } else if let Some(m) = self.menu.as_mut() {

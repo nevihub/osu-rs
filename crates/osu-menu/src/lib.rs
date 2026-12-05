@@ -17,6 +17,7 @@ mod menu;
 mod look;
 mod model;
 mod options;
+mod scan_note;
 mod scores;
 mod text;
 
@@ -28,5 +29,6 @@ pub use look::set_override as set_skin_picture;
 pub use model::{GroupMode, SortMode};
 pub use options::{Override, PlayOptions};
 pub use ui::{Img, Ui, Weight};
+pub use scan_note::scan_line;
 pub use scores::ScoreRow;
 pub use text::{Fonts, REPLACEMENT};

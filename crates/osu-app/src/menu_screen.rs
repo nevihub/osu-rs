@@ -419,6 +419,19 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
+    /// the preview and the picture workers read from the new one. `shared` is the same library as `lib`, kept for the
+    /// rest of the run (the menu borrows it for as long as the shell lives).
+    pub(crate) fn swap_library(&mut self, lib: Arc<Library>, shared: &'static Library) {
+        self.shell.menu.replace_library(shared);
+        self.preview.lib = Arc::clone(&lib);
+        let reserved = self.images.slots_reserved;
+        self.images = MenuImages::new(Arc::clone(&lib));
+        self.images.slots_reserved = reserved;
+        self.scores_seen = (None, 0);
+        self.lib = lib;
+    }
+
     /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
     /// time (`kit.ui` is made by the owner of the window) and stay there while a play uses the window.
     pub(crate) fn attach(&mut self, window: Arc<Window>, mut r: Renderer, kit: &Kit) {

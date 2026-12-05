@@ -17,7 +17,7 @@ mod stable;
 
 pub use cache::default_cache_dir;
 pub use error::LibraryError;
-pub use stable::{refresh_stable_cache, stable_cache_file, StableRefresh};
+pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 
 use std::sync::OnceLock;
 use std::path::{Path, PathBuf};

@@ -144,6 +144,8 @@ pub struct Menu<'a> {
     /// The local ranking panel: the difficulty the rows belong to and the rows, best first (see [`Menu::set_scores`]).
     pub(crate) scores: Option<(DifficultyRef, Vec<ScoreRow>)>,
     rng: u64,
+    /// The status line of the background scan of the stable Songs folder (see [`crate::scan_line`]).
+    pub(crate) scan_note: Option<String>,
 }
 
 /// One row of the list, see [`Menu::list_rows`].
@@ -243,6 +245,7 @@ impl<'a> Menu<'a> {
             overlay_t: 0.0,
             scores: None,
             rng: 0x9E37_79B9_7F4A_7C15,
+            scan_note: None,
         };
         m.refilter(true);
         m.reported = m.sel;
@@ -277,6 +280,50 @@ impl<'a> Menu<'a> {
         self.reveal(true);
         self.scroll = self.target;
         true
+    }
+
+    /// Sets the status line drawn for the stable scan (`None` hides it); see [`crate::scan_line`].
+    pub fn set_scan_note(&mut self, note: Option<String>) {
+        self.scan_note = note;
+    }
+
+    /// Swaps in a newer library (the stable scan found sets). Search, sort, grouping, options and the overlay stay;
+    /// the selection stays on the same map (found by md5, else the same set by online id, else the first set).
+    pub fn replace_library(&mut self, lib: &'a Library) {
+        let was = self.sel;
+        let keep = self.selection().and_then(|d| self.lib.difficulty(d)).map(|(set, d)| (d.md5.clone(), set.online_id, d.name.clone()));
+        self.lib = lib;
+        self.model = Model::new(lib);
+        let n = self.model.sets.len();
+        self.pos_of_set = vec![u32::MAX; n];
+        self.full_pos = vec![u32::MAX; n];
+        self.full.clear();
+        self.groups.clear();
+        self.pool.clear();
+        self.slide.clear();
+        self.headers.clear();
+        self.details.clear();
+        self.pending.clear();
+        self.pending_done = 0;
+        self.scores = None;
+        self.images.forget_pictures();
+        self.sel = None;
+        self.cursor_hdr = None;
+        self.open_hdr = None;
+        self.refilter(true);
+        if let Some((md5, online, name)) = keep {
+            let found = lib.sets().iter().enumerate().find_map(|(si, s)| {
+                let di = s.difficulties.iter().position(|d| md5.is_some() && d.md5 == md5).or_else(|| {
+                    (online.is_some() && s.online_id == online).then(|| s.difficulties.iter().position(|d| d.name == name)).flatten()
+                })?;
+                Some(DifficultyRef { set: SetId(si), index: di })
+            });
+            if let Some(d) = found.filter(|d| self.in_list(d.set.0 as u32, d.index as u16)) {
+                self.select(d);
+            }
+        }
+        // The app is told when the cursor ended on another number or map (its preview is keyed by set number).
+        self.reported = was;
     }
 
     /// Gives the menu its fonts and pictures. Without them it draws with the bundled font and no pictures.

@@ -135,3 +135,58 @@ fn a_map_in_both_libraries_shows_once_and_lazer_wins() {
     assert_eq!(lib.stable_set_count(), 2);
     assert_eq!(all.len(), 3);
 }
+
+#[test]
+fn progress_counts_and_result() {
+    use osu_library::{refresh_stable_cache_with, ScanProgress};
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    for i in 0..5 {
+        set(&songs, &format!("s{i}"), &[("a.osu", osu(&format!("T{i}"), "E", 0, 2000))]);
+    }
+    let p = ScanProgress::new();
+    assert_eq!((p.counts(), p.is_finished(), p.is_paused()), ((0, 0), false, false));
+    let s = refresh_stable_cache_with(&songs, &cache, &p).unwrap();
+    assert_eq!(p.counts(), (5, 5));
+    assert!(p.is_finished());
+    assert_eq!(p.take_result().unwrap().unwrap(), s);
+    assert!(p.take_result().is_none());
+    // An up-to-date cache reads nothing: total 0, still finished.
+    let p = ScanProgress::new();
+    refresh_stable_cache_with(&songs, &cache, &p).unwrap();
+    assert_eq!((p.counts(), p.is_finished()), ((0, 0), true));
+    // A missing Songs folder ends the run with an error.
+    let p = ScanProgress::new();
+    assert!(refresh_stable_cache_with(&tmp.path().join("nope"), &cache, &p).is_err());
+    assert!(p.is_finished() && p.take_result().unwrap().is_err());
+}
+
+#[test]
+fn pause_holds_the_scan_and_resume_lets_it_finish() {
+    use osu_library::{refresh_stable_cache_with, ScanProgress};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    for i in 0..40 {
+        set(&songs, &format!("s{i}"), &[("a.osu", osu(&format!("T{i}"), "E", 0, 2000))]);
+    }
+    let p = Arc::new(ScanProgress::new());
+    p.set_paused(true);
+    let h = {
+        let (p, songs, cache) = (Arc::clone(&p), songs.clone(), cache.clone());
+        std::thread::spawn(move || refresh_stable_cache_with(&songs, &cache, &p).unwrap())
+    };
+    // Paused before the start: the total is known but nothing is read.
+    let t = Instant::now();
+    while p.counts().1 == 0 && t.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(p.counts(), (0, 40));
+    assert!(!p.is_finished());
+    p.set_paused(false);
+    let s = h.join().unwrap();
+    assert_eq!(p.counts(), (40, 40));
+    assert_eq!((s.rescanned, p.is_finished()), (40, true));
+}

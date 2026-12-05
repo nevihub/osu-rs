@@ -2,9 +2,10 @@
 
 use crate::args::Args;
 use osu_core::{load_playable, PlayableBeatmap};
-use osu_library::{DifficultyRef, Library, SetId};
+use osu_library::{DifficultyRef, Library, ScanProgress, SetId};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct Loaded {
     pub map: PlayableBeatmap,
@@ -67,18 +68,63 @@ pub fn open_library(args: &Args) -> Result<Library, String> {
         .map_err(|e| format!("cannot open library ({}): {e}", index.display()))
 }
 
-/// Brings the stable cache file up to date on a background thread (read-only on the Songs folder). The menu gets the
-/// result at the next start. // shortcut: the open menu does not gain sets found by this scan; swapping the shared
-/// library under the menu is a larger change
+/// The background scan of the stable Songs folder: its progress handle and the library opened once it has found
+/// something new (opened on the scan thread, so the window thread only swaps it in).
+struct StableScan {
+    progress: Arc<ScanProgress>,
+    fresh: Mutex<Option<Library>>,
+}
+
+static SCAN: OnceLock<StableScan> = OnceLock::new();
+
+/// Brings the stable cache file up to date on a background thread (read-only on the Songs folder). While it runs,
+/// [`scan_line`] says how far it is and [`set_scan_paused`] stops it (a play is no place for disk reads). When it
+/// found new or changed folders the thread opens the library again; [`take_fresh_library`] hands it over.
 pub fn refresh_stable_in_background(args: &Args) {
     let (Some(songs), Some(cache)) = (stable_songs_dir(args), osu_library::default_cache_dir()) else { return };
+    let progress = Arc::new(ScanProgress::new());
+    if SCAN.set(StableScan { progress: Arc::clone(&progress), fresh: Mutex::new(None) }).is_err() {
+        return;
+    }
+    let args = args.clone();
     let _ = std::thread::Builder::new().name("stable-scan".into()).spawn(move || {
         let t = std::time::Instant::now();
-        match osu_library::refresh_stable_cache(&songs, &cache) {
-            Ok(s) => println!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64()),
+        match osu_library::refresh_stable_cache_with(&songs, &cache, &progress) {
+            Ok(s) => {
+                println!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64());
+                if s.written {
+                    match open_library(&args) {
+                        Ok(lib) => {
+                            if let Some(scan) = SCAN.get() {
+                                *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some(lib);
+                            }
+                        }
+                        Err(e) => println!("stable songs: library not reopened: {e}"),
+                    }
+                }
+            }
             Err(e) => println!("stable songs: not scanned: {e}"),
         }
     });
+}
+
+/// The menu's status line for the running scan, `None` when there is none to show (see `osu_menu::scan_line`).
+pub fn scan_counts() -> Option<(usize, usize, bool)> {
+    let p = &SCAN.get()?.progress;
+    let (done, total) = p.counts();
+    Some((done, total, p.is_finished()))
+}
+
+/// Pauses (`true`) or resumes the scan; no-op without one.
+pub fn set_scan_paused(paused: bool) {
+    if let Some(s) = SCAN.get() {
+        s.progress.set_paused(paused);
+    }
+}
+
+/// The library reopened after a scan that found changes, once (then `None`).
+pub fn take_fresh_library() -> Option<Library> {
+    SCAN.get()?.fresh.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Lists the matches (printing them) and returns the chosen one.

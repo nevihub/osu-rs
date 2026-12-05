@@ -351,3 +351,69 @@ fn other_aspect_ratios_build_the_same_content() {
         }
     }
 }
+
+/// Sets with a distinct md5 per difficulty, in a library of their own folder.
+fn md5_lib(titles: &[&str], dir: &Path) -> Library {
+    let sets: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let diffs: Vec<_> = ["Easy", "Hard"]
+                .iter()
+                .enumerate()
+                .map(|(k, n)| {
+                    serde_json::json!({"difficulty_name": n, "md5": format!("{t}-{n}"), "osu_sha256": format!("{:064x}", i * 2 + k), "audio_file": "a.mp3",
+                        "background_file": "", "length_ms": 1000.0, "bpm": 120.0, "star_rating": 2.0 + k as f64 * 2.0})
+                })
+                .collect();
+            serde_json::json!({"online_id": null, "title": t, "artist": "A", "creator": "C", "files": {}, "difficulties": diffs})
+        })
+        .collect();
+    let index = serde_json::json!({"schema": 1, "files_root": dir.join("files"), "set_count": sets.len(), "difficulty_count": 0, "sets": sets});
+    let p = dir.join("index.json");
+    std::fs::write(&p, index.to_string()).unwrap();
+    Library::open(Some(&p), &dir.join("songs")).unwrap()
+}
+
+#[test]
+fn replace_library_keeps_selection_by_md5_search_and_options() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let old = md5_lib(&["Bravo", "Delta"], a.path());
+    let new = md5_lib(&["Alpha", "Bravo", "Charlie", "Delta"], b.path());
+    let mut m = Menu::new(&old);
+    m.handle(Event::Key(Key::Down));
+    m.handle(Event::Key(Key::Right));
+    let was = old.difficulty(m.selection().unwrap()).unwrap();
+    assert_eq!((was.0.title.as_str(), was.1.name.as_str()), ("Delta", "Hard"));
+    m.replace_library(&new);
+    let now = new.difficulty(m.selection().unwrap()).unwrap();
+    assert_eq!((now.0.title.as_str(), now.1.name.as_str()), ("Delta", "Hard"));
+    // The new sets are listed, and the selection number moved, which the app is told about.
+    let acts = m.update(0.016);
+    assert!(acts.iter().any(|a| matches!(a, Action::SelectionChanged(_))), "{acts:?}");
+    assert_eq!(m.list_rows().len(), 4);
+    // A search stays on after the swap.
+    let mut m2 = Menu::new(&old);
+    type_q(&mut m2, "bravo");
+    m2.replace_library(&new);
+    assert_eq!(m2.list_rows().len(), 1);
+    assert_eq!(new.difficulty(m2.selection().unwrap()).unwrap().0.title, "Bravo");
+}
+
+#[test]
+fn scan_note_is_drawn_only_when_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = small(tmp.path());
+    let mut m = Menu::new(&lib);
+    let mut scene = Scene::new();
+    m.build(&mut scene, 1920, 1080);
+    let plain = scene.len();
+    m.set_scan_note(osu_menu::scan_line(10, 100, false));
+    scene.clear();
+    m.build(&mut scene, 1920, 1080);
+    assert!(scene.len() > plain, "the line adds shapes");
+    m.set_scan_note(osu_menu::scan_line(100, 100, true));
+    scene.clear();
+    m.build(&mut scene, 1920, 1080);
+    assert_eq!(scene.len(), plain);
+}

@@ -80,6 +80,14 @@ impl Images {
         self.reset_state();
     }
 
+    /// Forgets which set each picture belongs to but keeps the slots (the library under the menu was replaced, so
+    /// set numbers mean other sets now).
+    pub fn forget_pictures(&mut self) {
+        self.none.clear();
+        self.bg_none.clear();
+        self.reset_state();
+    }
+
     fn reset_state(&mut self) {
         self.wants.clear();
         self.bg_cur = None;

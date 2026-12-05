@@ -9,7 +9,8 @@ use crate::cache::{checksum, In, Out};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSSTB\0";
@@ -41,6 +42,60 @@ pub struct StableRefresh {
     pub removed: usize,
     /// Whether the cache file was written.
     pub written: bool,
+}
+
+/// A live view of a [`refresh_stable_cache_with`] run, shared with the thread that watches it (put it in an `Arc`):
+/// how many folders are read, whether it is done, and a pause switch the scan threads obey between folders.
+#[derive(Debug, Default)]
+pub struct ScanProgress {
+    done: AtomicUsize,
+    total: AtomicUsize,
+    finished: AtomicBool,
+    paused: Mutex<bool>,
+    resume: Condvar,
+    result: Mutex<Option<Result<StableRefresh, String>>>,
+}
+
+impl ScanProgress {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Folders read so far, and the number to read in all (0 until the cache is compared with the folder).
+    pub fn counts(&self) -> (usize, usize) {
+        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+    }
+
+    /// The run has ended (with a result or an error, see [`ScanProgress::take_result`]).
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    /// Stops the scan threads before their next folder (`true`), or lets them go on (`false`). A folder already being
+    /// read is finished first.
+    pub fn set_paused(&self, paused: bool) {
+        *self.paused.lock().unwrap_or_else(|e| e.into_inner()) = paused;
+        if !paused {
+            self.resume.notify_all();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        *self.paused.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Blocks (asleep, no spinning) while paused.
+    fn wait_while_paused(&self) {
+        let mut g = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        while *g {
+            g = self.resume.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The outcome once finished; taken once (a second call gives `None`).
+    pub fn take_result(&self) -> Option<Result<StableRefresh, String>> {
+        self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 /// The cache file inside `cache_dir`.
@@ -113,7 +168,7 @@ fn list_folders(songs: &Path) -> Result<Vec<(String, u64)>, LibraryError> {
 }
 
 /// Reads the listed folders on several threads, results in the order given.
-fn scan_many(songs: &Path, todo: &[(String, u64)]) -> Vec<FolderRec> {
+fn scan_many(songs: &Path, todo: &[(String, u64)], progress: &ScanProgress) -> Vec<FolderRec> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(todo.len().max(1));
     let next = AtomicUsize::new(0);
     let mut parts: Vec<Vec<(usize, FolderRec)>> = Vec::new();
@@ -123,9 +178,11 @@ fn scan_many(songs: &Path, todo: &[(String, u64)]) -> Vec<FolderRec> {
                 s.spawn(|| {
                     let mut out = Vec::new();
                     loop {
+                        progress.wait_while_paused();
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((name, t)) = todo.get(i) else { break };
                         out.push((i, scan_folder(songs, name, *t)));
+                        progress.done.fetch_add(1, Ordering::Relaxed);
                     }
                     out
                 })
@@ -143,6 +200,19 @@ fn scan_many(songs: &Path, todo: &[(String, u64)]) -> Vec<FolderRec> {
 /// Brings the cache file for `songs` up to date: reads only the folders that are new or whose modified time changed,
 /// drops the ones that are gone, and writes the file (atomically) when anything changed. `songs` is only read.
 pub fn refresh_stable_cache(songs: &Path, cache_dir: &Path) -> Result<StableRefresh, LibraryError> {
+    refresh_stable_cache_with(songs, cache_dir, &ScanProgress::new())
+}
+
+/// [`refresh_stable_cache`] that reports through `progress` (and obeys its pause switch). `progress` is marked
+/// finished on every way out, with the result kept for [`ScanProgress::take_result`].
+pub fn refresh_stable_cache_with(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Result<StableRefresh, LibraryError> {
+    let r = refresh_inner(songs, cache_dir, progress);
+    *progress.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.as_ref().copied().map_err(ToString::to_string));
+    progress.finished.store(true, Ordering::Release);
+    r
+}
+
+fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Result<StableRefresh, LibraryError> {
     let listed = list_folders(songs)?;
     let file = stable_cache_file(cache_dir);
     let cached = std::fs::read(&file).ok().and_then(|b| decode(&b, songs));
@@ -160,7 +230,8 @@ pub fn refresh_stable_cache(songs: &Path, cache_dir: &Path) -> Result<StableRefr
         }
     }
     let removed = old.len();
-    let mut fresh = scan_many(songs, &todo).into_iter();
+    progress.total.store(todo.len(), Ordering::Relaxed);
+    let mut fresh = scan_many(songs, &todo, progress).into_iter();
     let recs: Vec<FolderRec> = keep.into_iter().map(|k| k.or_else(|| fresh.next()).expect("one fresh record per gap")).collect();
     let mut stats = StableRefresh { folders: recs.len(), rescanned: todo.len(), removed, written: false };
     if todo.is_empty() && removed == 0 && had_cache {
