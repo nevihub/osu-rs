@@ -180,6 +180,10 @@ impl ScrollModel {
 
     /// `updatePosition` for `dt` milliseconds (not dragging)
     pub fn update(&mut self, dt: f64) {
+        if dt <= 0.0 {
+            // no time passed: `exp(-inf * 0)` would be NaN (a frame of the stepped clock can have dt 0)
+            return;
+        }
         let mut decay = self.distance_decay;
         if self.current != self.clamp(self.current, 0.0) && self.target != self.clamp(self.target, -0.01) {
             self.target = self.clamp(self.target, CLAMP_EXTENSION);
@@ -491,6 +495,12 @@ impl Carousel {
             }
         }
         // `Filters.Last().BeatmapItemsCount` is the grouping filter's count
+    }
+
+    /// Which difficulties of `set` (by index) pass the filter (`PanelBeatmapSet.VisibleBeatmaps`).
+    pub fn visible_difficulties(&self, set: u32) -> Vec<bool> {
+        let base = self.flat_base[set as usize] as usize;
+        (0..self.sets[set as usize].difficulties.len()).map(|d| SearchIndex::has(&self.matched, base + d)).collect()
     }
 
     /// The matching difficulties of `set` in display order.

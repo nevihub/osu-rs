@@ -1,0 +1,156 @@
+//! Node builders and shared state of the song select drawables.
+
+use crate::colour::from_hex;
+use crate::hud::util::{box_node, composite, osu_text};
+use osu_ui::icons::{fa, IconStore};
+use osu_ui::*;
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+pub use crate::hud::util::{col, hex, with_alpha};
+
+/// The glyphs song select draws (`SpriteIcon`s). A glyph that cannot be loaded is `None`: the icon keeps its place and size but draws nothing.
+#[derive(Clone, Default)]
+pub struct Glyphs {
+    pub star: Option<Texture>,
+    pub chevron_right: Option<Texture>,
+    pub eye: Option<Texture>,
+    pub question_circle: Option<Texture>,
+}
+
+impl Glyphs {
+    /// FontAwesome from the extracted resources in `assets` (`.assets/lazer`); with no fonts there every glyph is missing.
+    pub fn load(assets: &Path) -> Glyphs {
+        let Ok(mut store) = IconStore::load(assets) else { return Glyphs::default() };
+        Glyphs {
+            star: store.solid(fa::STAR),
+            chevron_right: store.solid(fa::CHEVRON_RIGHT),
+            eye: store.solid('\u{f06e}'),
+            question_circle: store.font_awesome("FontAwesome-Regular", '\u{f059}'),
+        }
+    }
+}
+
+/// `CircularContainer`s whose `CornerRadius` follows their size (`CircularContainer.Update`). One registry per screen.
+#[derive(Clone, Default)]
+pub struct Circulars(Rc<RefCell<Vec<NodeId>>>);
+
+impl Circulars {
+    pub fn add(&self, n: NodeId) {
+        self.0.borrow_mut().push(n);
+    }
+
+    /// Drops the registered nodes under `root` (call before `Tree::remove(root)`: freed ids are reused).
+    pub fn forget_subtree(&self, tree: &Tree, root: NodeId) {
+        let mut gone = Vec::new();
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            gone.push(n);
+            stack.extend(tree.node(n).children.iter().copied());
+        }
+        self.0.borrow_mut().retain(|c| !gone.contains(c));
+    }
+
+    /// `CornerRadius = Math.Min(DrawSize.X, DrawSize.Y) / 2f` of every registered node still in the tree.
+    pub fn update(&self, tree: &mut Tree) {
+        let list = self.0.borrow();
+        for &c in list.iter() {
+            let ds = tree.draw_size(c);
+            tree.set_corner_radius(c, ds.x.min(ds.y) / 2.0);
+        }
+    }
+}
+
+/// `new Container { RelativeSizeAxes = Both }`
+pub fn fill_container(tree: &mut Tree, parent: NodeId) -> NodeId {
+    let c = tree.add(parent, Kind::Container);
+    tree.set_relative_size_axes(c, Axes::BOTH);
+    c
+}
+
+/// `new Box { RelativeSizeAxes = Both }`
+pub fn fill_box(tree: &mut Tree, parent: NodeId) -> NodeId {
+    let b = box_node(tree, parent);
+    tree.set_relative_size_axes(b, Axes::BOTH);
+    // a `Box` is created with a size of one and made relative before it has a parent (the setter converts nothing); here it has one already
+    tree.set_size(b, v2(1.0, 1.0));
+    b
+}
+
+pub fn named(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
+    composite(tree, parent, type_name)
+}
+
+/// `new Circle`: a `CircularContainer` with a relative box, registered with `circulars`.
+pub fn circle(tree: &mut Tree, parent: NodeId, circulars: &Circulars) -> NodeId {
+    let c = tree.add(parent, Kind::Container);
+    tree.set_type_name(c, "Circle");
+    tree.set_masking(c, true);
+    let b = fill_box(tree, c);
+    let _ = b;
+    circulars.add(c);
+    c
+}
+
+/// `new SpriteIcon { Size = size }` with a glyph.
+pub fn sprite_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>, size: f32) -> NodeId {
+    let n = osu_ui::icons::add_sprite_icon(tree, parent, glyph);
+    tree.set_size(n, v2(size, size));
+    n
+}
+
+pub fn text(tree: &mut Tree, parent: NodeId, s: &str, font: FontUsage) -> NodeId {
+    osu_text(tree, parent, s, font)
+}
+
+pub fn font(typeface: Typeface, size: f32, weight: FontWeight) -> FontUsage {
+    OsuFont::get_font(typeface, size, weight, false, false)
+}
+
+/// `OsuFont.Style.Body` (Torus 16, Regular)
+pub fn style_body() -> FontUsage {
+    font(Typeface::Torus, 16.0, FontWeight::Regular)
+}
+
+/// `OsuFont.Style.Caption1`
+pub fn style_caption1() -> FontUsage {
+    font(Typeface::Torus, 14.0, FontWeight::Regular)
+}
+
+/// `OsuFont.Style.Caption2`
+pub fn style_caption2() -> FontUsage {
+    font(Typeface::Torus, 12.0, FontWeight::Regular)
+}
+
+/// `OsuFont.Style.Heading1` (Torus 22, Bold)
+pub fn style_heading1() -> FontUsage {
+    font(Typeface::Torus, 22.0, FontWeight::Bold)
+}
+
+pub fn white_a(a: f32) -> Color4 {
+    Color4::new(1.0, 1.0, 1.0, a)
+}
+
+pub fn black_a(a: f32) -> Color4 {
+    Color4::new(0.0, 0.0, 0.0, a)
+}
+
+pub fn hex_colour(s: &str) -> Color4 {
+    from_hex(s)
+}
+
+/// `ColourInfo.GradientHorizontal(a, b)`
+pub fn gradient_h(a: Color4, b: Color4) -> ColourInfo {
+    ColourInfo::gradient_horizontal(SrgbColour(a), SrgbColour(b))
+}
+
+/// `ColourInfo.GradientVertical(a, b)`
+pub fn gradient_v(a: Color4, b: Color4) -> ColourInfo {
+    ColourInfo::gradient_vertical(SrgbColour(a), SrgbColour(b))
+}
+
+/// `Drawable.FadeTo(alpha, duration, easing)` (a sequence handle is not needed by the callers).
+pub fn fade_to(tree: &mut Tree, n: NodeId, alpha: f32, duration: f64, easing: Easing) -> SeqId {
+    tree.apply_op(n, Op::FadeTo { alpha, duration, easing })
+}

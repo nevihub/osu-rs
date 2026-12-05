@@ -1,0 +1,86 @@
+//! Runs the song select carousel (`osu_lazer::song_select`) headless on the maps the oracle's `song-select` target imports and writes a tree
+//! dump of the `BeatmapCarousel` subtree in the oracle's JSON shape.
+//!
+//! ```text
+//! cargo run --release -p osu-lazer --example song_select_check -- <out.json> <width> <height> [--times 0,1000,2000]
+//! python -I crates/osu-lazer/check/ss_subset.py <oracle dump.json> <out golden subset.json>
+//! python -I tools/ui-compare/ui_compare.py tree <golden subset.json> <out.json>
+//! ```
+//!
+//! The oracle (`tools/lazer-oracle/scripts`, `ui-tree song-select --map linear.osu --import-maps "catmull+multi_bpm+stacks,perfect_curve,
+//! repeat_sliders+long_hard,snd_vol"`) lists one set per import group; the metadata is read from the maps in `reference/maps`. The star
+//! ratings are the oracle's own (`StarRatingDisplay` of the selected difficulty and the colours of the spread circles; lazer computes them
+//! from the difficulty calculator, which this crate does not have).
+
+use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
+use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
+use std::path::PathBuf;
+
+fn diff(name: &str, stars: f64, cs: f32, ar: f32, od: f32, hp: f32) -> DifficultyInfo {
+    DifficultyInfo { name: name.into(), star_rating: stars, circle_size: cs, approach_rate: ar, overall_difficulty: od, drain_rate: hp, ..Default::default() }
+}
+
+fn set(id: u64, title: &str, artist: &str, creator: &str, diffs: Vec<DifficultyInfo>) -> SetInfo {
+    let mut s = SetInfo::new(id, title, artist, creator);
+    s.status = OnlineStatus::None;
+    s.difficulties = diffs;
+    s
+}
+
+/// The star rating whose spectrum colour is `rgb` (the spread circles of the oracle's dump carry it).
+fn star_of(rgb: [f32; 3]) -> f64 {
+    let mut best = (f64::MAX, 0.0);
+    let mut s = 0.0;
+    while s <= 9.0 {
+        let c = osu_lazer::song_select::theme::for_star_difficulty(s);
+        let d = ((c.r - rgb[0]) as f64).powi(2) + ((c.g - rgb[1]) as f64).powi(2) + ((c.b - rgb[2]) as f64).powi(2);
+        if d < best.0 {
+            best = (d, s);
+        }
+        s += 0.01;
+    }
+    best.1
+}
+
+/// The oracle's library: the sets of its import list, with the stars read back from its dump.
+pub fn oracle_sets() -> Vec<SetInfo> {
+    let sd = star_of([0.291534, 0.688757, 0.994037]);
+    let car = [star_of([0.976263, 0.832367, 0.376736]), star_of([0.620167, 0.336917, 0.802269])];
+    let che = [star_of([0.67157, 0.983564, 0.325448]), star_of([0.981386, 0.776932, 0.383626]), star_of([0.402978, 0.38716, 0.869113])];
+    let dohna = 3.40;
+    let soaker = star_of([0.874991, 0.285323, 0.627163]);
+    vec![
+        set(1, "Dohna Dohna no Uta (Game Ver.)", "Tsukino", "Riana", vec![diff("GoldenMine's Hard", dohna, 4.0, 8.0, 5.0, 6.0)]),
+        set(
+            2,
+            "Cheer! ~Makkana Kimochi~",
+            "Sakai Kanako",
+            "DJPop",
+            vec![diff("Normal", che[0], 5.0, 5.0, 4.0, 4.0), diff("kiai only", che[1], 3.8, 8.0, 6.5, 5.5), diff("Yudragen's Extreme", che[2], 4.0, 9.4, 8.2, 5.8)],
+        ),
+        set(3, "Super Soaker", "Wavves", "Elcheer", vec![diff("Expert", soaker, 3.8, 9.2, 8.0, 5.0)]),
+        set(4, "Cardinal Rave", "TAROLIN feat. Katakiri Rekka", "Yusomi", vec![diff("Keitaro & Yusomi's Hard", car[0], 4.0, 8.0, 6.0, 5.0), diff("Snowy Delight", car[1], 4.2, 9.3, 8.5, 4.0)]),
+        set(5, "bruh bruh bruh", "bruh", "mrekk", vec![diff("pewdekz' EARPHONE WARNING (IM NOT JOKING)", sd, 0.2, 0.0, 10.0, 10.0)]),
+    ]
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 4 {
+        eprintln!("usage: song_select_check <out.json> <width> <height> [--times 0,1000,2000]");
+        std::process::exit(2);
+    }
+    let out = PathBuf::from(&args[1]);
+    let width: u32 = args[2].parse().expect("width");
+    let height: u32 = args[3].parse().expect("height");
+    let times: Vec<f64> = match args.iter().position(|a| a == "--times") {
+        Some(i) => args[i + 1].split(',').map(|t| t.parse().expect("time")).collect(),
+        None => vec![0.0, 1000.0, 2000.0],
+    };
+    let end = times.iter().cloned().fold(0.0, f64::max);
+    let cfg = SliceConfig { width, height, snapshot_times: times, assets: PathBuf::from(".assets/lazer"), sets: oracle_sets(), select: Some((0, 0)) };
+    let mut slice = SongSelectSlice::new(cfg);
+    slice.run(end);
+    slice.write_document(&out).expect("write the dump");
+    println!("{}: {} snapshots", out.display(), slice.snapshots.len());
+}

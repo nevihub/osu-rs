@@ -26,6 +26,7 @@ pub mod fa {
     pub const COG: char = '\u{f013}';
     pub const ANGLE_RIGHT: char = '\u{f105}';
     pub const ANGLE_DOUBLE_RIGHT: char = '\u{f101}';
+    pub const STAR: char = '\u{f005}';
 }
 
 /// framework's `FontStore` for the FontAwesome fonts plus lazer's `OsuIconStore`, as `SpriteIcon` reads them.
@@ -91,6 +92,12 @@ impl IconStore {
 /// A `SpriteIcon` node: a sprite whose texture is fitted into its draw rectangle (`SpriteIcon.Size`, if zero, is the glyph's size).
 pub fn add_sprite_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>) -> NodeId {
     let n = tree.add(parent, Kind::Sprite);
+    init_sprite_icon(tree, n, glyph);
+    n
+}
+
+/// The constructor of `SpriteIcon` on a sprite node that already exists (a grid cell's content, say).
+pub fn init_sprite_icon(tree: &mut Tree, n: NodeId, glyph: Option<Texture>) {
     tree.set_type_name(n, "SpriteIcon");
     tree.set_sprite_icon(n, true);
     if let Some(g) = &glyph {
@@ -98,5 +105,4 @@ pub fn add_sprite_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>) 
         tree.set_size(n, v2(g.width() as f32, g.height() as f32));
     }
     tree.set_texture(n, glyph);
-    n
 }

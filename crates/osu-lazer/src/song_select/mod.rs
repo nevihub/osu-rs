@@ -10,3 +10,16 @@ pub mod criteria;
 pub mod data;
 pub mod filter;
 pub mod synthetic;
+pub mod panel;
+pub mod screen;
+pub mod slice;
+pub mod panel_beatmap;
+pub mod panel_set;
+pub mod star;
+pub mod theme;
+pub mod ui;
+pub mod view;
+pub mod widgets;
+
+#[cfg(test)]
+mod tests;

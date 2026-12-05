@@ -1,0 +1,465 @@
+//! The carousel's drawables: `BeatmapCarousel` (scroll container, panels, scroll bar, loading layer) turning the model of `carousel.rs`
+//! into panels each frame.
+//!
+//! lazer: osu.Game/Graphics/Carousel/Carousel.cs Carousel<T>.Update / updateDisplayedRange / expirePanel / GetPanelXOffset
+//! lazer: osu.Game/Graphics/Carousel/Carousel.ScrollContainer.cs Carousel<T>.ScrollContainer (+ ScrollBar)
+//! lazer: osu.Game/Screens/Select/BeatmapCarousel.cs BeatmapCarousel (GetDrawableForDisplay)
+//! lazer: osu-framework Graphics/Containers/ScrollContainer.cs ScrollContainer.UpdateAfterChildren (scroll bar size and place)
+
+use super::carousel::{Carousel, Model};
+use super::panel::*;
+use super::panel_beatmap::BeatmapPanel;
+use super::panel_set::SetPanel;
+use super::theme::OverlayColourProvider;
+use super::ui::*;
+use crate::hover::LastHoverPlayback;
+use osu_ui::*;
+use std::collections::HashMap;
+
+/// lazer: Carousel.ScrollContainer: `SCROLL_BAR_WIDTH` of osu-framework's ScrollContainer
+const SCROLL_BAR_WIDTH: f32 = 10.0;
+const EXPANDED_SIZE_RATIO: f32 = 2.0;
+const SCROLLBAR_PADDING: f32 = 5.0;
+
+enum Kinded {
+    Set(SetPanel),
+    Beatmap(BeatmapPanel),
+}
+
+struct Live {
+    panel: Kinded,
+    /// `DrawYPosition`
+    draw_y: f64,
+    /// `Item` (None while the panel fades away)
+    item: Option<usize>,
+    model: Model,
+    expires_at: Option<f64>,
+    id: u32,
+}
+
+impl Live {
+    fn core(&self) -> &PanelCore {
+        match &self.panel {
+            Kinded::Set(p) => &p.core,
+            Kinded::Beatmap(p) => &p.core,
+        }
+    }
+    fn core_mut(&mut self) -> &mut PanelCore {
+        match &mut self.panel {
+            Kinded::Set(p) => &mut p.core,
+            Kinded::Beatmap(p) => &mut p.core,
+        }
+    }
+}
+
+/// What the view reports to the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ViewEvent {
+    /// A panel was clicked: `Carousel.Activate(item)`
+    Activate(Model),
+}
+
+pub struct CarouselView {
+    pub root: NodeId,
+    pub scroll: NodeId,
+    scroll_content: NodeId,
+    panels: NodeId,
+    scrollbar: NodeId,
+    scrollbar_box: NodeId,
+    pub loading_layer: NodeId,
+    live: Vec<Live>,
+    by_model: HashMap<Model, usize>,
+    next_id: u32,
+    pub events: PanelEvents,
+    glyphs: Glyphs,
+    circulars: Circulars,
+    hover_playback: LastHoverPlayback,
+    provider: OverlayColourProvider,
+    last_layout: (f32, f32),
+    scrollbar_valid: bool,
+    /// `DifficultyRange`-style cache: the star ratings are what the panels get from the library
+    pub star_delay_ms: f64,
+}
+
+impl CarouselView {
+    /// `new BeatmapCarousel` (`Carousel` ctor + `BeatmapCarousel.load`): the nodes in the order of the oracle's dump.
+    pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, glyphs: &Glyphs, circulars: &Circulars, hover_playback: &LastHoverPlayback, provider: OverlayColourProvider) -> CarouselView {
+        let root = named(tree, parent, "BeatmapCarousel");
+        tree.set_relative_size_axes(root, Axes::BOTH);
+
+        // Carousel.ScrollContainer
+        let scroll = named(tree, root, "ScrollContainer");
+        tree.set_relative_size_axes(scroll, Axes::BOTH);
+        let scroll_content = tree.add(scroll, Kind::Container);
+        tree.set_relative_size_axes(scroll_content, Axes::X);
+        tree.set_auto_size_axes(scroll_content, Axes::Y);
+        let panels = tree.add(scroll_content, Kind::Container);
+        tree.set_name(panels, "Layout content");
+        tree.set_relative_size_axes(panels, Axes::X);
+
+        // ScrollBar: Blending = Additive, Size = (20, 10), Margin = 3, TopRight, Colour = Gray8, Child = Circle (TopRight, Width = 1 / 2)
+        let scrollbar = named(tree, scroll, "ScrollBar");
+        tree.set_relative_size_axes(scrollbar, Axes::Y);
+        tree.set_anchor(scrollbar, Anchor::TOP_RIGHT);
+        tree.set_origin(scrollbar, Anchor::TOP_RIGHT);
+        tree.set_blending(scrollbar, BlendingParameters::ADDITIVE);
+        tree.set_size(scrollbar, v2(SCROLL_BAR_WIDTH * EXPANDED_SIZE_RATIO, SCROLL_BAR_WIDTH));
+        tree.set_margin(scrollbar, MarginPadding { left: 3.0, right: 3.0, top: 0.0, bottom: 0.0 });
+        let gray8 = ColourInfo::from_color4(hex_colour("888"));
+        tree.set_colour(scrollbar, gray8);
+        let sb = circle(tree, scrollbar, circulars);
+        tree.set_relative_size_axes(sb, Axes::BOTH);
+        tree.set_anchor(sb, Anchor::TOP_RIGHT);
+        tree.set_origin(sb, Anchor::TOP_RIGHT);
+        tree.set_width(sb, 1.0 / EXPANDED_SIZE_RATIO);
+        tree.set_height(sb, 1.0);
+        // Scrollbar.Hide() then FadeTo at the first update
+        tree.set_alpha(scrollbar, 0.0);
+
+        // BeatmapCarousel: the loading layer, then the panel pools
+        let loading_layer = named(tree, root, "LoadingLayer");
+        tree.set_relative_size_axes(loading_layer, Axes::BOTH);
+        tree.set_anchor(loading_layer, Anchor::CENTRE);
+        tree.set_origin(loading_layer, Anchor::CENTRE);
+        tree.set_alpha(loading_layer, 0.0);
+        let inner = tree.add(loading_layer, Kind::Container);
+        tree.set_scale(inner, v2(0.6, 0.6));
+        tree.set_anchor(inner, Anchor::CENTRE);
+        tree.set_origin(inner, Anchor::CENTRE);
+        tree.set_size(inner, v2(1.0, 1.0));
+        tree.set_masking(inner, true);
+        tree.set_corner_radius(inner, 20.0);
+        let b = fill_box(tree, inner);
+        tree.set_colour(b, ColourInfo::from_color4(Color4::BLACK));
+        tree.set_alpha(b, 0.7);
+        let tri = tree.add(inner, Kind::Triangles);
+        tree.set_relative_size_axes(tri, Axes::BOTH);
+        tree.set_anchor(tri, Anchor::CENTRE);
+        tree.set_origin(tri, Anchor::CENTRE);
+        tree.set_colour(tri, ColourInfo::from_color4(Color4::BLACK));
+        tree.set_alpha(tri, 0.2);
+        tree.set_triangles_rng(tri, Box::new(crate::rng::next_single));
+        let spinner_icon = sprite_icon(tree, inner, None, 1.0);
+        tree.set_relative_size_axes(spinner_icon, Axes::BOTH);
+        tree.set_anchor(spinner_icon, Anchor::CENTRE);
+        tree.set_scale(spinner_icon, v2(0.6, 0.6));
+        let syncer = named(tree, loading_layer, "LoadingSpinnerBeatSyncer");
+        let _ = syncer;
+        // the panel pools (`DrawablePool<...>`): empty, they only exist in the tree
+        for _ in 0..7 {
+            let p = named(tree, root, "DrawablePool");
+            let _ = p;
+        }
+        let _ = input;
+        CarouselView {
+            root,
+            scroll,
+            scroll_content,
+            panels,
+            scrollbar,
+            scrollbar_box: sb,
+            loading_layer,
+            live: Vec::new(),
+            by_model: HashMap::new(),
+            next_id: 0,
+            events: PanelEvents::default(),
+            glyphs: glyphs.clone(),
+            circulars: circulars.clone(),
+            hover_playback: hover_playback.clone(),
+            provider,
+            last_layout: (-1.0, -1.0),
+            scrollbar_valid: false,
+            star_delay_ms: 0.0,
+        }
+    }
+
+    /// The panels currently in the tree.
+    pub fn panel_count(&self) -> usize {
+        self.live.len()
+    }
+
+    /// `Carousel.Activate(item)` was called for `item`: the panel (when it has one) flashes (`Panel.Activated`).
+    pub fn activated(&mut self, tree: &mut Tree, model: Model) {
+        if let Some(&i) = self.by_model.get(&model) {
+            self.live[i].core_mut().activated(tree);
+        }
+    }
+
+    /// A beat of the beat sync source reaches every panel's `PulsatingBox` (`BeatSyncedContainer.Update` -> `OnNewBeat`).
+    pub fn on_new_beat(&mut self, tree: &mut Tree, beat_index: i32, beat_length: f64, beats_per_bar: i32) {
+        for l in &self.live {
+            l.core().selection_layer.on_new_beat(tree, beat_index, beat_length, beats_per_bar);
+        }
+    }
+
+    /// The clicks the panels collected since the last call.
+    pub fn take_clicks(&mut self) -> Vec<Model> {
+        let ids: Vec<PanelEvent> = std::mem::take(&mut *self.events.borrow_mut());
+        let mut out = Vec::new();
+        for e in ids {
+            let PanelEvent::Clicked(id) = e;
+            if let Some(l) = self.live.iter().find(|l| l.id == id)
+                && l.item.is_some()
+            {
+                out.push(l.model);
+            }
+        }
+        out
+    }
+
+    /// One frame (`Carousel.Update`, then the scroll container's `UpdateAfterChildren`): display range, panels, scroll bar.
+    pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, model: &mut Carousel, dt: f64, now: f64) {
+        // the model: selection refresh, scroll operations, the exponential scroll
+        let draw_h = tree.draw_size(self.scroll).y;
+        if draw_h <= 0.0 {
+            // not laid out yet
+            return;
+        }
+        model.set_geometry(draw_h, model.bleed_top, model.bleed_bottom);
+        model.update(dt);
+        tree.set_height(self.panels, model.scroll.content);
+
+        if let Some(range) = model.take_display_range() {
+            self.update_displayed_range(tree, input, model, range, now);
+        }
+        self.drop_expired(tree, now);
+        self.rebuild_index();
+
+        let selected_y = model.current_selection_item().map(|i| model.items[i].y).unwrap_or(0.0);
+        let sel_item = model.current_selection_item();
+        let key_item = model.keyboard_selection_item();
+        let bleed_top = model.bleed_top;
+        // visibleHalfHeight
+        let half = (draw_h + model.bleed_bottom + model.bleed_top) / 2.0;
+        let current = model.scroll.current;
+
+        for i in 0..self.live.len() {
+            let Some(item_index) = self.live[i].item else { continue };
+            let item = &model.items[item_index];
+            let depth = item.depth_layer as f32 + ((selected_y - item.y).abs() / draw_h as f64) as f32;
+            let node = self.live[i].core().root;
+            tree.change_child_depth(node, depth);
+            if self.live[i].draw_y != item.y {
+                // Interpolation.DampContinuously(c.DrawYPosition, c.Item.CarouselYPosition, 50, Time.Elapsed)
+                self.live[i].draw_y = damp_continuously(self.live[i].draw_y, item.y, 50.0, dt);
+            }
+            // panel.X = GetPanelXOffset(panel)
+            let q = tree.screen_space_draw_quad(node);
+            let centre = v2((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
+            let pos_in_scroll = tree.to_local_space(self.scroll, centre);
+            let dist = (1.0f32 - (pos_in_scroll.y + bleed_top) / half).abs();
+            let x = offset_x(dist, half);
+            let y = (self.live[i].draw_y - current) as f32;
+            tree.set_position(node, v2(x, y));
+            let selected = sel_item == Some(item_index);
+            let keyboard = key_item == Some(item_index);
+            let expanded = item.expanded;
+            let live = &mut self.live[i];
+            match &mut live.panel {
+                Kinded::Set(p) => {
+                    p.core.set_selected(tree, now, selected);
+                    p.core.set_keyboard_selected(tree, keyboard);
+                    p.set_expanded(tree, now, expanded);
+                    p.update(tree, now);
+                }
+                Kinded::Beatmap(p) => {
+                    p.core.set_selected(tree, now, selected);
+                    p.core.set_keyboard_selected(tree, keyboard);
+                    p.core.set_expanded(tree, now, expanded);
+                    p.update(tree, now);
+                }
+            }
+        }
+        // the panels that are fading away still update (their transforms run in the tree); nothing else to do for them
+        for l in self.live.iter_mut() {
+            if l.item.is_none() {
+                match &mut l.panel {
+                    Kinded::Set(p) => p.update(tree, now),
+                    Kinded::Beatmap(p) => p.update(tree, now),
+                }
+            }
+        }
+        self.update_scrollbar(tree, model, now);
+    }
+
+    /// The scroll container's `UpdateAfterChildren`: the bar's size (when the content or the viewport changed) and its place.
+    fn update_scrollbar(&mut self, tree: &mut Tree, model: &Carousel, _now: f64) {
+        let displayable = tree.child_size(self.scroll).y;
+        let available = tree.draw_size(self.scroll_content).y;
+        if (displayable, available) != self.last_layout {
+            self.last_layout = (displayable, available);
+            self.scrollbar_valid = false;
+        }
+        let size = tree.draw_size(self.scroll).y;
+        if !self.scrollbar_valid {
+            if size > 0.0 {
+                // MinimumDimSize = SCROLL_BAR_WIDTH * 3
+                let min = (SCROLL_BAR_WIDTH * 3.0 / size).min(1.0);
+                let v = (if available > 0.0 { displayable / available } else { 0.0 }).clamp(min, 1.0);
+                tree.apply_op(self.scrollbar, Op::ResizeTo { size: v2(SCROLL_BAR_WIDTH * EXPANDED_SIZE_RATIO, v), duration: 200.0, easing: Easing::OutQuint });
+            }
+            // ScrollbarVisible && Precision.DefinitelyBigger(AvailableContent, DisplayableContent, 1f) ? 1 : 0
+            let visible = available > displayable + 1.0;
+            tree.apply_op(self.scrollbar, Op::FadeTo { alpha: if visible { 1.0 } else { 0.0 }, duration: 200.0, easing: Easing::None });
+            self.scrollbar_valid = true;
+        }
+        // ToScrollbarPosition(Current)
+        let extent = model.scroll.extent();
+        let y = if extent.abs() < 1e-3 {
+            0.0
+        } else {
+            let bar_h = tree.draw_size(self.scrollbar).y as f64;
+            let movement = (displayable as f64 - bar_h).max(0.0);
+            (SCROLLBAR_PADDING as f64 + (movement - (SCROLLBAR_PADDING + SCROLLBAR_PADDING) as f64) * (model.scroll.current / extent)) as f32
+        };
+        tree.set_y(self.scrollbar, y);
+    }
+
+    fn make_panel(&mut self, tree: &mut Tree, input: &mut InputManager, model: &Carousel, item_index: usize, now: f64) -> Live {
+        let item = &model.items[item_index];
+        let id = self.next_id;
+        self.next_id += 1;
+        let env = PanelEnv { provider: self.provider, glyphs: &self.glyphs, circulars: &self.circulars, events: &self.events, hover_playback: &self.hover_playback };
+        let panel = match item.model {
+            Model::Set(s) => {
+                let set = &model.sets[s as usize];
+                let mut p = SetPanel::new(tree, input, &env, self.panels, id, now);
+                p.prepare(tree, now, item.depth_layer, set, &model.visible_difficulties(s));
+                Kinded::Set(p)
+            }
+            Model::Beatmap(s, d) => {
+                let set = &model.sets[s as usize];
+                let mut p = BeatmapPanel::new(tree, input, &env, self.panels, id, now);
+                p.prepare(tree, now, item.depth_layer, set, &set.difficulties[d as usize]);
+                Kinded::Beatmap(p)
+            }
+        };
+        Live { panel, draw_y: item.y, item: Some(item_index), model: item.model, expires_at: None, id }
+    }
+
+    /// `Carousel.updateDisplayedRange`
+    fn update_displayed_range(&mut self, tree: &mut Tree, input: &mut InputManager, model: &Carousel, range: Option<(usize, usize)>, now: f64) {
+        let mut to_display: Vec<usize> = match range {
+            Some((a, b)) => (a..=b).filter(|&i| model.items[i].visible).collect(),
+            None => Vec::new(),
+        };
+        // existing panels stay when their model is still to be displayed
+        for i in 0..self.live.len() {
+            let Some(old) = self.live[i].item else { continue };
+            let _ = old;
+            let old_model = Some(self.live[i].model);
+            if let Some(pos) = old_model.and_then(|m| to_display.iter().position(|&t| model.items[t].model == m)) {
+                self.live[i].item = Some(to_display[pos]);
+                to_display.remove(pos);
+                continue;
+            }
+            self.expire_panel(tree, i, now);
+        }
+        // new items get a panel
+        let first_new = self.live.len();
+        for &item_index in &to_display {
+            let live = self.make_panel(tree, input, model, item_index, now);
+            let m = model.items[item_index].model;
+            let idx = self.live.len();
+            self.live.push(live);
+            self.by_model.insert(m, idx);
+        }
+        self.rebuild_index();
+        if !to_display.is_empty() {
+            // newly added items spawn from just beneath the current interpolated position of the previous panel
+            let scroll_q = tree.screen_space_draw_quad(self.scroll);
+            let mut ordered: Vec<(f64, usize)> = Vec::new();
+            for (i, l) in self.live.iter().enumerate() {
+                let Some(item) = l.item else { continue };
+                if i < first_new || to_display.contains(&item) {
+                    let q = tree.screen_space_draw_quad(l.core().root);
+                    if q.tl.y < scroll_q.bl.y && q.bl.y > scroll_q.tl.y {
+                        ordered.push((model.items[item].y, i));
+                    }
+                }
+            }
+            ordered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let n = ordered.len();
+            for k in 0..n {
+                let i = ordered[k].1;
+                if let Some(item) = self.live[i].item
+                    && to_display.contains(&item)
+                    && k > 0
+                    && k < n - 1
+                {
+                    self.live[i].draw_y = self.live[ordered[k - 1].1].draw_y;
+                }
+            }
+        }
+    }
+
+    fn rebuild_index(&mut self) {
+        self.by_model.clear();
+        for (i, l) in self.live.iter().enumerate() {
+            if let Some(it) = l.item {
+                let _ = it;
+                self.by_model.insert(l.model, i);
+            }
+        }
+    }
+
+    /// `Carousel.expirePanel`
+    fn expire_panel(&mut self, tree: &mut Tree, i: usize, now: f64) {
+        let node = self.live[i].core().root;
+        // expired panels should have a depth behind all other panels
+        let d = tree.node(node).depth;
+        tree.change_child_depth(node, d + 1024.0);
+        tree.apply_op(node, Op::FadeOut { duration: 150.0, easing: Easing::OutQuint });
+        let x = tree.node(node).position.x;
+        tree.apply_op(node, Op::MoveToX { x: x + 100.0, duration: 200.0, easing: Easing::Out });
+        self.live[i].expires_at = Some(now + 200.0);
+        self.live[i].item = None;
+        let core = self.live[i].core_mut();
+        core.selected = false;
+        core.keyboard_selected = false;
+        core.expanded = false;
+    }
+
+    /// Panels whose expiry transforms finished leave the tree (`Expire()` removes a dead child; a pooled panel is freed).
+    fn drop_expired(&mut self, tree: &mut Tree, now: f64) {
+        let mut i = 0;
+        let mut removed = false;
+        while i < self.live.len() {
+            if self.live[i].item.is_none() && self.live[i].expires_at.is_some_and(|t| now >= t) {
+                let node = self.live[i].core().root;
+                self.circulars.forget_subtree(tree, node);
+                tree.remove(node);
+                self.live.swap_remove(i);
+                removed = true;
+            } else {
+                i += 1;
+            }
+        }
+        let _ = removed;
+    }
+
+    /// Rebuilds the model lookup after the items changed under the panels (a filter pass).
+    pub fn reindex(&mut self) {
+        self.rebuild_index();
+    }
+
+    pub fn scrollbar_box(&self) -> NodeId {
+        self.scrollbar_box
+    }
+}
+
+/// `Interpolation.DampContinuously(current, target, halfTime, elapsedTime)`
+pub fn damp_continuously(current: f64, target: f64, half_time: f64, elapsed: f64) -> f64 {
+    let exponent = elapsed / half_time;
+    // Damp(start, final, base, exponent): Lerp(start, final, 1 - Math.Pow(base, exponent))
+    let t = 1.0 - 0.5f64.powf(exponent);
+    current + (target - current) * t
+}
+
+/// lazer: Carousel.offsetX: the carousel appears round
+pub fn offset_x(dist: f32, half_height: f32) -> f32 {
+    // The radius of the circle the carousel moves on.
+    const CIRCLE_RADIUS: f32 = 3.0;
+    let discriminant = (CIRCLE_RADIUS * CIRCLE_RADIUS - dist * dist).max(0.0);
+    (CIRCLE_RADIUS - discriminant.sqrt()) * half_height
+}
