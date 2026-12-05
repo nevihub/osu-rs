@@ -74,6 +74,7 @@ pub enum Field {
     KeyLeft,
     KeyRight,
     RawInput,
+    DisableMouse,
     HitLighting,
     LightenBreaks,
     OpenFolder,
@@ -142,7 +143,7 @@ const SECTIONS: &[SectionDef] = &[
         "INPUT",
         5,
         &[
-            ("MOUSE", &[(Field::RawInput, Kind::Check, "Raw input", "next play")]),
+            ("MOUSE", &[(Field::RawInput, Kind::Check, "Raw input", "next play"), (Field::DisableMouse, Kind::Check, "Disable mouse buttons during gameplay", "F10")]),
             ("KEYBOARD", &[(Field::KeyLeft, Kind::Button, "Left key", ""), (Field::KeyRight, Kind::Button, "Right key", "")]),
         ],
     ),
@@ -662,6 +663,7 @@ impl Options {
                         Field::Exclusive => settings::update(|s| s.exclusive_audio = !s.exclusive_audio),
                         Field::HitLighting => settings::update(|s| s.hit_lighting = !s.hit_lighting),
                         Field::LightenBreaks => settings::update(|s| s.lighten_during_breaks = !s.lighten_during_breaks),
+                        Field::DisableMouse => settings::update(|s| s.disable_mouse_buttons = !s.disable_mouse_buttons),
                         _ => settings::update(|s| s.raw_input = !s.raw_input),
                     };
                 }
@@ -941,6 +943,7 @@ impl Options {
                     Field::Exclusive => set.exclusive_audio,
                     Field::HitLighting => set.hit_lighting,
                     Field::LightenBreaks => set.lighten_during_breaks,
+                    Field::DisableMouse => set.disable_mouse_buttons,
                     _ => set.raw_input,
                 };
                 let fill = if on { PINK } else { [0.0; 4] };
@@ -1052,7 +1055,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::DisableMouse, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }
@@ -1092,7 +1095,7 @@ mod tests {
         assert_eq!(groups, ["VOLUME"]);
         // A section name shows all its groups.
         let (rows, groups, secs) = shown("input");
-        assert_eq!(rows, ["Raw input", "Left key", "Right key"]);
+        assert_eq!(rows, ["Raw input", "Disable mouse buttons during gameplay", "Left key", "Right key"]);
         assert_eq!(groups, ["MOUSE", "KEYBOARD"]);
         assert_eq!(secs, ["INPUT"]);
         // Several words must all match.

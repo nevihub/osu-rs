@@ -175,6 +175,8 @@ pub struct Settings {
     pub key_right: KeyBinding,
     pub exclusive_audio: bool,
     pub raw_input: bool,
+    /// The mouse buttons do not hit in play; F10 flips it (lazer: `OsuSetting.MouseDisableButtons`, default off).
+    pub disable_mouse_buttons: bool,
     pub display: DisplayMode,
     /// The glow behind each hit judgement (lazer: `HitLighting`, default on; stable: Graphics > Detail settings).
     pub hit_lighting: bool,
@@ -201,6 +203,7 @@ impl Default for Settings {
             key_right: KeyBinding { scan: 0x2D, label: "X".into() },
             exclusive_audio: false,
             raw_input: true,
+            disable_mouse_buttons: false,
             // Like the real osu!: the whole screen, no border.
             // Exclusive, as stable: the frame skips the desktop compositor (PresentMon 2026-12-05, Vulkan, 280 Hz:
             // 0.27 ms present to display, against 7.8 ms borderless).
@@ -238,6 +241,7 @@ impl Settings {
             "key_right": { "scan": self.key_right.scan, "label": self.key_right.label },
             "exclusive_audio": self.exclusive_audio,
             "raw_input": self.raw_input,
+            "mouse_disable_buttons": self.disable_mouse_buttons,
             "display_mode": self.display.name(),
             "hit_lighting": self.hit_lighting,
             "lighten_during_breaks": self.lighten_during_breaks,
@@ -291,6 +295,9 @@ impl Settings {
         }
         if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
             s.raw_input = b;
+        }
+        if let Some(b) = v.get("mouse_disable_buttons").and_then(Value::as_bool) {
+            s.disable_mouse_buttons = b;
         }
         if let Some(b) = v.get("hit_lighting").and_then(Value::as_bool) {
             s.hit_lighting = b;
@@ -675,6 +682,7 @@ mod tests {
             display: DisplayMode::Windowed,
             key_left: KeyBinding { scan: 0x1E, label: "A".into() },
             raw_input: false,
+            disable_mouse_buttons: false,
             ..Settings::default()
         };
         assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);

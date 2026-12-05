@@ -465,7 +465,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     play_mode.set_enforce_fail(args.fail);
     play_mode.set_section(section.range());
     let scorable = !args.auto && replay.is_none() && first <= lead_in && section.range().is_none();
-    let (mods, mouse_buttons) = (args.mods, !args.no_mouse_buttons);
+    // --no-mouse-buttons, or lazer's "Disable mouse buttons during gameplay" setting (F10 flips and saves it)
+    let (mods, mouse_buttons) = (args.mods, !(args.no_mouse_buttons || crate::settings::current().disable_mouse_buttons));
     let mod_list = hud_mod_list(args.auto, &mods);
     let mut judge: Box<dyn Judging> = Box::new(play_mode);
     audio.set_rate(rate);
@@ -1131,6 +1132,9 @@ impl App {
     /// Mouse buttons hit or do not hit (stable: `keyDisableMouseButtons`; here also M).
     fn toggle_mouse_buttons(&mut self) {
         self.mouse_buttons = !self.mouse_buttons;
+        // lazer: OsuGame / GlobalAction.ToggleGameplayMouseButtons flips the saved OsuSetting.MouseDisableButtons
+        let disabled = !self.mouse_buttons;
+        crate::settings::update(|s| s.disable_mouse_buttons = disabled);
         // The mouse buttons are where the hardware has them; ones already down are held, not pressed.
         let hw = self.feeder.mouse_hardware();
         self.input.mouse_left = self.mouse_buttons && hw[0];
