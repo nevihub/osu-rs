@@ -19,6 +19,10 @@ pub struct Glyphs {
     pub question_circle: Option<Texture>,
     pub chevron_down: Option<Texture>,
     pub search: Option<Texture>,
+    pub chevron_left: Option<Texture>,
+    pub exchange_alt: Option<Texture>,
+    pub random: Option<Texture>,
+    pub cog: Option<Texture>,
 }
 
 impl Glyphs {
@@ -32,6 +36,10 @@ impl Glyphs {
             question_circle: store.font_awesome("FontAwesome-Regular", '\u{f059}'),
             chevron_down: store.solid('\u{f078}'),
             search: store.solid('\u{f002}'),
+            chevron_left: store.solid(fa::CHEVRON_LEFT),
+            exchange_alt: store.solid('\u{f362}'),
+            random: store.solid('\u{f074}'),
+            cog: store.solid(fa::COG),
         }
     }
 }

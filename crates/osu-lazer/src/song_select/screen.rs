@@ -64,8 +64,28 @@ pub struct SongSelectScreen {
     out: Vec<ScreenEvent>,
     clock: f64,
     queued_wedge: Option<(u32, u16)>,
+    /// star ratings arrived and the list has not been sorted with them yet, and the clock when it last was
+    stars_dirty: bool,
+    stars_sorted_at: f64,
     /// `(circles, sliders, spinners)` of a beatmap: the working beatmap's counts, which the library does not carry
     pub object_counts: Box<dyn Fn(u32, u16) -> (u32, u32, u32)>,
+    /// The numbers of the beatmap's file (the library carries none of them): read when a difficulty becomes the global beatmap.
+    pub load_map: Option<MapLoader>,
+}
+
+/// Reads the numbers of a difficulty's beatmap file.
+pub type MapLoader = Box<dyn FnMut(u32, u16) -> Option<MapNumbers>>;
+
+/// What a beatmap file gives the wedge: the difficulty settings and the object counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapNumbers {
+    pub approach_rate: f32,
+    pub circle_size: f32,
+    pub overall_difficulty: f32,
+    pub drain_rate: f32,
+    pub circles: u32,
+    pub sliders: u32,
+    pub spinners: u32,
 }
 
 /// lazer: SongSelect.SELECTION_DEBOUNCE
@@ -243,7 +263,10 @@ impl SongSelectScreen {
             out: Vec::new(),
             clock: 0.0,
             queued_wedge: None,
+            stars_dirty: false,
+            stars_sorted_at: f64::NEG_INFINITY,
             object_counts: Box::new(|_, _| (0, 0, 0)),
+            load_map: None,
         }
     }
 
@@ -296,14 +319,53 @@ impl SongSelectScreen {
         }
     }
 
+    /// The filter control's criteria go to the carousel.
+    // shortcut: group headers are not ported (`Carousel::filter` stops with `todo!` on a group mode), so the group dropdown is shown but
+    // the list stays ungrouped; upgrade with `PanelGroup` and `BeatmapCarouselFilterGrouping`.
+    fn apply_criteria(&mut self, _tree: &mut Tree) {
+        let mut criteria = self.filter.create_criteria();
+        criteria.group = super::criteria::GroupMode::None;
+        self.model.filter(criteria);
+    }
+
+    /// The library was reopened (the stable scan found sets): the carousel takes the new sets, keeping the search and the sort.
+    pub fn replace_sets(&mut self, tree: &mut Tree, sets: Vec<SetInfo>) {
+        self.view.clear_panels(tree);
+        let mut model = Carousel::new(sets);
+        model.bleed_top = self.model.bleed_top;
+        model.bleed_bottom = self.model.bleed_bottom;
+        self.model = model;
+        self.selected = None;
+        self.queued = None;
+        self.queued_wedge = None;
+        self.stars_dirty = false;
+        self.apply_criteria(tree);
+    }
+
+    /// New star ratings `(set, difficulty, stars)` from the app's background rater. The list is sorted with them at most once a second.
+    pub fn apply_star_ratings(&mut self, updates: &[(u32, u16, f64)]) {
+        if self.model.apply_star_ratings(updates) > 0 {
+            self.stars_dirty = true;
+        }
+    }
+
     /// `Beatmap.Value = ...`: the wedge and the details follow the global beatmap.
     pub fn set_global_beatmap(&mut self, tree: &mut Tree, sel: Option<(u32, u16)>) {
         self.selected = sel;
+        let mut counts = None;
+        if let Some((s, d)) = sel
+            && let Some(load) = self.load_map.as_mut()
+            && let Some(n) = load(s, d)
+            && let Some(diff) = self.model.sets.get_mut(s as usize).and_then(|set| set.difficulties.get_mut(d as usize))
+        {
+            (diff.approach_rate, diff.circle_size, diff.overall_difficulty, diff.drain_rate) = (n.approach_rate, n.circle_size, n.overall_difficulty, n.drain_rate);
+            counts = Some((n.circles, n.sliders, n.spinners));
+        }
         if let Some((s, d)) = sel
             && let Some(set) = self.model.sets.get(s as usize)
             && let Some(diff) = set.difficulties.get(d as usize)
         {
-            let (c, sl, sp) = (self.object_counts)(s, d);
+            let (c, sl, sp) = counts.unwrap_or_else(|| (self.object_counts)(s, d));
             let data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
             self.wedge.set_beatmap(tree, &data, self.clock);
         }
@@ -335,7 +397,7 @@ impl SongSelectScreen {
             let left = left - dt;
             if left <= 0.0 {
                 self.filter_countdown = None;
-                self.model.filter(self.filter.create_criteria());
+                self.apply_criteria(tree);
             } else {
                 self.filter_countdown = Some(left);
             }
@@ -363,6 +425,16 @@ impl SongSelectScreen {
             let interval = if key_held { SELECTION_DEBOUNCE * 2.0 } else { SELECTION_DEBOUNCE };
             if self.queued_elapsed >= interval {
                 self.perform_debounce_selection();
+            }
+        }
+        // star ratings arrived: sort with them (at most once a second) and show them on the panels
+        if self.stars_dirty && self.clock - self.stars_sorted_at >= 1000.0 && self.filter_countdown.is_none() {
+            self.stars_dirty = false;
+            self.stars_sorted_at = self.clock;
+            self.apply_criteria(tree);
+            self.view.refresh_stars(tree, &self.model, self.clock);
+            if let Some((s, d)) = self.selected {
+                self.set_global_beatmap(tree, Some((s, d)));
             }
         }
         // the global beatmap changed this frame: the visuals follow it

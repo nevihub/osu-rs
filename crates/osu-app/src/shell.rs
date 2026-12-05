@@ -90,6 +90,15 @@ impl<'a> Shell<'a> {
         self.take(actions)
     }
 
+    /// A play was chosen on another screen (lazer's song select): the same start as the menu's Enter.
+    pub fn play_request(&mut self, req: PlayRequest) -> Next {
+        if self.screen != Screen::Menu {
+            return Next::Nothing;
+        }
+        self.screen = Screen::Play(req.difficulty);
+        Next::Play(launch_of(&req, &self.base_mods))
+    }
+
     /// Frame tick of the menu.
     pub fn update(&mut self, dt: f32) -> Next {
         if self.screen != Screen::Menu {

@@ -143,6 +143,12 @@ impl BeatmapPanel {
         self.star_counter.set_current(tree, diff.star_rating as f32);
     }
 
+    /// A new star rating for the difficulty on show (the app's background rater finished it).
+    pub fn set_stars(&mut self, tree: &mut Tree, now: f64, stars: f64) {
+        self.star_rating.set_current(tree, stars, now);
+        self.star_counter.set_current(tree, stars as f32);
+    }
+
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.core.update(tree, now);
         self.star_rating.update(tree, now);

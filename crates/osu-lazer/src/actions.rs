@@ -2,6 +2,7 @@
 //!
 //! lazer: osu.Game/Input/Bindings/GlobalActionContainer.cs GlobalActionContainer.globalKeyBindings / inGameKeyBindings, GlobalAction
 
+use crate::song_select::carousel::Action;
 use osu_ui::*;
 
 /// lazer: GlobalAction (only these; the numbers are this crate's)
@@ -57,6 +58,57 @@ pub fn global_action_bindings() -> KeyBindingSet {
         KeyCombinationMatchingMode::Modifiers,
     );
     // lazer: GlobalActionContainer.Prioritised => true
+    set.prioritised = true;
+    set
+}
+
+// ---- the song select's table (the numbers are the song select's own: they index `SONG_SELECT_ACTIONS`) ----
+
+/// lazer: the `GlobalAction`s of the keys the song select uses (the numbers are this slice's; `GlobalActionContainer` binds Right and Left to the editor
+/// and replay seeks before the carousel's `ActivateNextSet` / `ActivatePreviousSet`).
+pub const SONG_SELECT_ACTIONS: [(&str, Option<Action>); 10] = [
+    ("SelectPrevious", Some(Action::SelectPrevious)),
+    ("SelectNext", Some(Action::SelectNext)),
+    ("Select", Some(Action::Select)),
+    ("Back", None),
+    ("ActivateNextSet", Some(Action::ActivateNextSet)),
+    ("ActivatePreviousSet", Some(Action::ActivatePreviousSet)),
+    ("EditorSeekForwards", None),
+    ("SeekReplayForward", None),
+    ("EditorSeekBackwards", None),
+    ("SeekReplayBackward", None),
+];
+
+pub fn song_select_action_name(id: u32) -> &'static str {
+    SONG_SELECT_ACTIONS[id as usize].0
+}
+
+pub fn song_select_action_of(id: u32) -> Option<Action> {
+    SONG_SELECT_ACTIONS[id as usize].1
+}
+
+/// The bindings of the `GlobalActionContainer` that reach the song select, highest priority first.
+/// shortcut: only the keys of the navigation script; the rest of `DefaultKeyBindings` is added when the app wires more keys.
+pub fn song_select_bindings() -> KeyBindingSet {
+    let key = |name: &str| InputKey::Key(Key::parse(name));
+    let b = |name: &str, a: u32| KeyBinding::new(&[key(name)], a);
+    let mut set = KeyBindingSet::new(
+        vec![
+            b("Up", 0),
+            b("Down", 1),
+            b("Space", 2),
+            b("Enter", 2),
+            b("Escape", 3),
+            b("Right", 6),
+            b("Right", 7),
+            b("Right", 4),
+            b("Left", 8),
+            b("Left", 9),
+            b("Left", 5),
+        ],
+        SimultaneousBindingMode::None,
+        KeyCombinationMatchingMode::Modifiers,
+    );
     set.prioritised = true;
     set
 }

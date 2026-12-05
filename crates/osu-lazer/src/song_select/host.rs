@@ -1,0 +1,378 @@
+//! The song select in a window: the node tree around the screen (lazer's `ScalingContainer`, the `GlobalActionContainer` with the screen's
+//! bindings, the screen, the footer, the menu cursor), the real input (mouse, wheel, keys, typed text) fed to the framework's input
+//! manager, and the drawing into a `Scene`.
+//!
+//! `slice.rs` is the oracle's headless harness; this is the app's. They build the same tree (`scaling_content`, `install_handlers`).
+//!
+//! lazer: osu.Game/OsuGame.cs (ScalingContainer under the game's screen stack), osu.Game/Graphics/Containers/ScalingContainer.cs
+
+use super::carousel::{Action, Sound};
+use super::data::SetInfo;
+use super::footer::{Footer, FooterEvent};
+use super::screen::{Env, ScreenEvent, ScreenKey, SongSelectScreen};
+use super::theme::OverlayColourProvider;
+use super::ui::{Circulars, Glyphs};
+use osu_render::{FontStore, Scene};
+use osu_ui::*;
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+/// osu.Game's `ScalingContainer` target size.
+pub const TARGET_DRAW_SIZE: Vec2 = v2(1366.0, 768.0);
+
+/// A sample the UI asked for (the trace entry of the oracle's `sample` kind, reduced to what a player needs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostSample {
+    pub name: String,
+    pub frequency: f64,
+    pub volume: f64,
+    pub balance: f64,
+}
+
+/// What the host reports to the app after a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostEvent {
+    Screen(ScreenEvent),
+    Footer(FooterEvent),
+    Sample(HostSample),
+}
+
+/// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
+pub fn ui_scale(window: Vec2) -> f32 {
+    (window.x / TARGET_DRAW_SIZE.x).max(window.y / TARGET_DRAW_SIZE.y)
+}
+
+fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
+    let n = tree.add(parent, Kind::Container);
+    tree.set_type_name(n, type_name);
+    tree.set_relative_size_axes(n, Axes::BOTH);
+    tree.set_width(n, 1.0);
+    tree.set_height(n, 1.0);
+    n
+}
+
+/// osu.Game's `ScalingContainer` + `DrawSizePreservingFillContainer`: the node the game's screens go to (its scale is set by `set_scaling`).
+pub fn scaling_content(tree: &mut Tree, root: NodeId) -> NodeId {
+    let sizeable = container(tree, root, "SizeableAlwaysInputContainer");
+    let scaling = container(tree, sizeable, "ScalingDrawSizePreservingFillContainer");
+    let content = container(tree, scaling, "Container");
+    let size = tree.node(root).size;
+    set_scaling(tree, content, size);
+    content
+}
+
+pub fn set_scaling(tree: &mut Tree, content: NodeId, window: Vec2) {
+    let scale = ui_scale(window);
+    tree.set_scale(content, v2(scale, scale));
+    let inv = if scale == 0.0 { 0.0 } else { 1.0 / scale };
+    tree.set_width(content, inv);
+    tree.set_height(content, inv);
+}
+
+/// The carousel's key binding handler and scroll handler (what `BeatmapCarousel` takes): the actions and wheel steps they took go to the two
+/// lists, which the owner applies to the model in its next frame.
+pub type Shared<T> = Rc<RefCell<Vec<T>>>;
+
+pub fn install_handlers(tree: &mut Tree, input: &mut InputManager, screen: &SongSelectScreen) -> (Shared<Action>, Shared<f64>) {
+    let actions: Rc<RefCell<Vec<Action>>> = Rc::default();
+    let scrolls: Rc<RefCell<Vec<f64>>> = Rc::default();
+    let carousel = screen.view.root;
+    tree.set_input(carousel, InputProps { handle_non_positional_input: true, key_binding_handler: true, ..InputProps::DEFAULT });
+    let a = actions.clone();
+    input.set_handler(
+        carousel,
+        Box::new(move |_, _, ev| match &ev.kind {
+            EventKind::KeyBindingPress { action, .. } => match crate::actions::song_select_action_of(*action) {
+                Some(act) => {
+                    a.borrow_mut().push(act);
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }),
+    );
+    let scroll = screen.view.scroll;
+    tree.set_input(scroll, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    let s = scrolls.clone();
+    input.set_handler(
+        scroll,
+        Box::new(move |_, _, ev| match &ev.kind {
+            EventKind::Scroll { delta, .. } => {
+                s.borrow_mut().push(delta.y as f64);
+                true
+            }
+            _ => false,
+        }),
+    );
+    (actions, scrolls)
+}
+
+/// Keys the window can give the screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HostKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Enter,
+    Space,
+    Escape,
+    F(u8),
+    Shift,
+}
+
+pub struct SongSelectHost {
+    pub tree: Tree,
+    pub input: InputManager,
+    pub screen: SongSelectScreen,
+    pub footer: Footer,
+    emitter: Emitter,
+    circulars: Circulars,
+    content: NodeId,
+    cursor: NodeId,
+    actions: Rc<RefCell<Vec<Action>>>,
+    scrolls: Rc<RefCell<Vec<f64>>>,
+    samples: Rc<RefCell<Vec<HostSample>>>,
+    inputs: Vec<Input>,
+    size: Vec2,
+    time: f64,
+    keys_down: Vec<HostKey>,
+    shift: bool,
+    /// the last mouse position (window pixels), for the cursor
+    pub mouse: Option<Vec2>,
+    /// The menu cursor is drawn (off while another layer draws its own cursor over the screen).
+    pub cursor_visible: bool,
+}
+
+impl SongSelectHost {
+    /// Builds the tree for a window of `size` pixels with `sets` in the carousel. `assets` is `.assets/lazer`.
+    pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2], sets: Vec<SetInfo>) -> SongSelectHost {
+        let size = v2(size[0], size[1]);
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let mut input = InputManager::new();
+        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
+        {
+            let samples = samples.clone();
+            input.set_sink(move |t| {
+                if t.kind == "sample" {
+                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
+                }
+            });
+        }
+        let root = tree.root();
+        tree.set_size(root, size);
+        let content = scaling_content(&mut tree, root);
+        let glyphs = Glyphs::load(assets);
+        let circulars = Circulars::default();
+        let env = Env { glyphs, circulars: circulars.clone(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE };
+        let global = container(&mut tree, content, "GlobalActionContainer");
+        tree.set_key_bindings(global, Some(crate::actions::song_select_bindings()));
+        tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
+        let screen = SongSelectScreen::build(&mut tree, &mut input, global, &env, sets);
+        let (actions, scrolls) = install_handlers(&mut tree, &mut input, &screen);
+        // the footer is above the screen (`ScreenFooter` is a child of the game's screen stack container, after the screens)
+        let footer = Footer::build(&mut tree, &mut input, content, &env);
+        // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
+        let cursor = tree.add(content, Kind::Sprite);
+        tree.set_type_name(cursor, "MenuCursor");
+        tree.set_origin(cursor, Anchor::CENTRE);
+        let mut store = TextureStore::new(assets, "resources", 2.0);
+        tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
+        tree.set_alpha(cursor, 0.0);
+        SongSelectHost {
+            tree,
+            input,
+            screen,
+            footer,
+            emitter: Emitter::new(),
+            circulars,
+            content,
+            cursor,
+            actions,
+            scrolls,
+            samples,
+            inputs: Vec::new(),
+            size,
+            time: 0.0,
+            keys_down: Vec::new(),
+            shift: false,
+            mouse: None,
+            cursor_visible: true,
+        }
+    }
+
+    pub fn size(&self) -> [f32; 2] {
+        [self.size.x, self.size.y]
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        let size = v2(w, h);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let root = self.tree.root();
+        self.tree.set_size(root, size);
+        set_scaling(&mut self.tree, self.content, size);
+    }
+
+    // ---- input ----
+
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.mouse = Some(v2(x, y));
+        self.inputs.push(Input::MouseMove(v2(x, y)));
+    }
+
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.inputs.push(Input::MouseButton(b, down));
+    }
+
+    /// A wheel step in notches, positive up (`MouseScrollRelativeInput`).
+    pub fn scroll(&mut self, notches: f32) {
+        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+    }
+
+    /// Typed text goes to the search box (`HoldFocus`).
+    pub fn type_text(&mut self, s: &str) {
+        self.screen.type_text(&mut self.tree, s);
+    }
+
+    pub fn backspace(&mut self) {
+        self.screen.backspace(&mut self.tree);
+    }
+
+    /// Whether any key is down (the selection debounce doubles while one is: `SongSelect.updateDebounce`).
+    pub fn key_held(&self) -> bool {
+        !self.keys_down.is_empty()
+    }
+
+    /// A key press or release. Navigation keys go through the framework's key bindings (`GlobalActionContainer`); the keys without a
+    /// framework name (page, home, end) and the screen's own keys act directly.
+    pub fn key(&mut self, key: HostKey, down: bool) {
+        if key == HostKey::Shift {
+            self.shift = down;
+            self.inputs.push(Input::Key(Key::LSHIFT, down));
+            return;
+        }
+        if down {
+            if !self.keys_down.contains(&key) {
+                self.keys_down.push(key);
+            }
+        } else {
+            self.keys_down.retain(|k| *k != key);
+        }
+        let named = match key {
+            HostKey::Up => Some("Up"),
+            HostKey::Down => Some("Down"),
+            HostKey::Left => Some("Left"),
+            HostKey::Right => Some("Right"),
+            HostKey::Enter => Some("Enter"),
+            HostKey::Space => Some("Space"),
+            _ => None,
+        };
+        if let Some(name) = named {
+            self.inputs.push(Input::Key(Key::parse(name), down));
+            return;
+        }
+        if !down {
+            return;
+        }
+        match key {
+            HostKey::PageUp => self.screen.model.on_action(Action::PageUp),
+            HostKey::PageDown => self.screen.model.on_action(Action::PageDown),
+            HostKey::Home => self.screen.model.on_action(Action::ListStart),
+            HostKey::End => self.screen.model.on_action(Action::ListEnd),
+            HostKey::Escape => self.screen.key(&mut self.tree, ScreenKey::Escape),
+            HostKey::F(1) => self.screen.key(&mut self.tree, ScreenKey::F1),
+            HostKey::F(2) => self.screen.key(&mut self.tree, if self.shift { ScreenKey::ShiftF2 } else { ScreenKey::F2 }),
+            HostKey::F(3) => self.screen.key(&mut self.tree, ScreenKey::F3),
+            _ => false,
+        };
+    }
+
+    // ---- frames ----
+
+    /// One frame at `now` (ms, monotonic, any origin): the inputs since the last frame, the layout, the carousel, the footer. Returns what
+    /// the app has to act on.
+    pub fn frame(&mut self, now: f64) -> Vec<HostEvent> {
+        let dt = if self.time == 0.0 { 0.0 } else { (now - self.time).max(0.0) };
+        self.time = now;
+        self.tree.set_clock_time(ClockId(0), now);
+        // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update)
+        for d in std::mem::take(&mut *self.scrolls.borrow_mut()) {
+            self.screen.model.on_scroll(d);
+        }
+        for a in std::mem::take(&mut *self.actions.borrow_mut()) {
+            self.screen.model.on_action(a);
+        }
+        let inputs = std::mem::take(&mut self.inputs);
+        self.input.update(&mut self.tree, now, &inputs);
+        self.inputs = inputs;
+        self.inputs.clear();
+        self.screen.update_layout(&mut self.tree);
+        self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, now);
+        self.circulars.update(&mut self.tree);
+        for m in self.screen.view.take_clicks() {
+            if let Some(i) = self.screen.model.item_of(m) {
+                self.screen.model.activate(i);
+                self.screen.view.activated(&mut self.tree, m);
+            }
+        }
+        let held = self.key_held();
+        let screen_events = self.screen.update(&mut self.tree, dt, held);
+        self.footer.update(&mut self.tree);
+        // the cursor follows the pointer (in the scaled content's units)
+        if let Some(m) = self.mouse {
+            let local = self.tree.to_local_space(self.content, m);
+            self.tree.set_position(self.cursor, local);
+        }
+        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        self.tree.update();
+        let mut out = Vec::new();
+        for e in screen_events {
+            if let ScreenEvent::Sound(s) = e {
+                out.push(HostEvent::Sample(sound_sample(s)));
+            } else {
+                out.push(HostEvent::Screen(e));
+            }
+        }
+        for f in self.footer.take_events() {
+            match f {
+                FooterEvent::Random => {
+                    self.screen.key(&mut self.tree, ScreenKey::F2);
+                }
+                FooterEvent::PreviousRandom => {
+                    self.screen.key(&mut self.tree, ScreenKey::ShiftF2);
+                }
+                other => out.push(HostEvent::Footer(other)),
+            }
+        }
+        out.extend(std::mem::take(&mut *self.samples.borrow_mut()).into_iter().map(HostEvent::Sample));
+        out
+    }
+
+    /// Appends the screen's drawing to `scene` in window pixels.
+    pub fn draw(&mut self, scene: &mut Scene) {
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+    }
+}
+
+/// The sample of a carousel sound (`SongSelect/...` of lazer's sample store).
+pub fn sound_sample(sound: Sound) -> HostSample {
+    let (name, frequency) = match sound {
+        Sound::Traversal | Sound::ChangeDifficulty => ("SongSelect/select-difficulty", 1.0),
+        Sound::ChangeSet => ("SongSelect/select-expand", 1.0),
+        Sound::ToggleGroup => ("SongSelect/select-group", 1.0),
+        Sound::RandomSpin(f) => ("SongSelect/random-spin", f),
+    };
+    HostSample { name: name.to_string(), frequency, volume: 1.0, balance: 0.0 }
+}

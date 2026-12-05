@@ -239,7 +239,7 @@ impl Game<'_, '_, '_> {
             let got = feed.poll();
             if !got.is_empty() {
                 let before = self.stars_taken;
-                self.stars_taken += menu.shell.menu.apply_stars(&got);
+                self.stars_taken += menu.apply_stars(&got);
                 if before == 0 || before / 10_000 != self.stars_taken / 10_000 {
                     println!("stars: the menu has {} star ratings from the background rater (at {:.0} ms of the run)", self.stars_taken, hub::since_start_ms());
                 }
@@ -532,6 +532,10 @@ impl Game<'_, '_, '_> {
                 None => el.exit(),
             }
             return;
+        }
+        // lazer's song select asked for the options panel (F3 or its footer button)
+        if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_options)) && !hub::with(|h| h.options.is_open()) {
+            self.toggle_options();
         }
         let Some(menu) = self.menu.as_mut() else { return };
         match menu.exit.take() {

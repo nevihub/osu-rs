@@ -21,9 +21,6 @@ use std::rc::Rc;
 
 pub use crate::slice::STEP_MS;
 
-/// osu.Game's `ScalingContainer` target size.
-const TARGET_DRAW_SIZE: Vec2 = v2(1366.0, 768.0);
-
 /// When the oracle's last beat flash starts (host ms) and its beat length (`linear.osu`'s first timing point): from the PulsatingBox's alpha in the dump.
 const BEAT_AT: f64 = 803.0;
 const BEAT_LENGTH: f64 = 394.736842105263;
@@ -105,57 +102,17 @@ impl SongSelectSlice {
         tree.set_size(root, screen);
 
         // the game's scaling container
-        let sizeable = container(&mut tree, root, "SizeableAlwaysInputContainer");
-        let scaling = container(&mut tree, sizeable, "ScalingDrawSizePreservingFillContainer");
-        let content = container(&mut tree, scaling, "Container");
-        let ratio = v2(screen.x / TARGET_DRAW_SIZE.x, screen.y / TARGET_DRAW_SIZE.y);
-        let scale = ratio.x.max(ratio.y);
-        tree.set_scale(content, v2(scale, scale));
-        let inv = if scale == 0.0 { 0.0 } else { 1.0 / scale };
-        tree.set_width(content, inv);
-        tree.set_height(content, inv);
+        let content = super::host::scaling_content(&mut tree, root);
 
         let glyphs = Glyphs::load(&cfg.assets);
         let env = Env { glyphs, circulars: Circulars::default(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE };
         // GlobalActionContainer: the key bindings of the screen's actions
         let global = container(&mut tree, content, "GlobalActionContainer");
-        tree.set_key_bindings(global, Some(song_select_bindings()));
+        tree.set_key_bindings(global, Some(crate::actions::song_select_bindings()));
         tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
         let mut screen = SongSelectScreen::build(&mut tree, &mut input, global, &env, cfg.sets);
-        let actions: Rc<RefCell<Vec<Action>>> = Rc::default();
-        let scrolls: Rc<RefCell<Vec<f64>>> = Rc::default();
         // BeatmapCarousel: `IKeyBindingHandler<GlobalAction>` (OnPressed) and the scroll container's `OnScroll`
-        {
-            let carousel = screen.view.root;
-            tree.set_input(carousel, InputProps { handle_non_positional_input: true, key_binding_handler: true, ..InputProps::DEFAULT });
-            let actions = actions.clone();
-            input.set_handler(
-                carousel,
-                Box::new(move |_, _, ev| match &ev.kind {
-                    EventKind::KeyBindingPress { action, .. } => match action_of(*action) {
-                        Some(a) => {
-                            actions.borrow_mut().push(a);
-                            true
-                        }
-                        None => false,
-                    },
-                    _ => false,
-                }),
-            );
-            let scroll = screen.view.scroll;
-            tree.set_input(scroll, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-            let scrolls = scrolls.clone();
-            input.set_handler(
-                scroll,
-                Box::new(move |_, _, ev| match &ev.kind {
-                    EventKind::Scroll { delta, .. } => {
-                        scrolls.borrow_mut().push(delta.y as f64);
-                        true
-                    }
-                    _ => false,
-                }),
-            );
-        }
+        let (actions, scrolls) = super::host::install_handlers(&mut tree, &mut input, &screen);
         if let Some((s, d)) = cfg.select {
             screen.model.set_current_beatmap(Some((s as u32, d as u16)));
         }
@@ -433,7 +390,7 @@ impl SongSelectSlice {
                             }
                             if e.handled || !more {
                                 let handled_by = if e.handled { e.node.map(|n| self.drawable(n)).unwrap_or(Value::Null) } else { Value::Null };
-                                out.push(json!({ "t": t, "kind": "action", "container": "GlobalAction", "action": action_name(id), "phase": "pressed", "repeat": repeat, "handled_by": handled_by }));
+                                out.push(json!({ "t": t, "kind": "action", "container": "GlobalAction", "action": crate::actions::song_select_action_name(id), "phase": "pressed", "repeat": repeat, "handled_by": handled_by }));
                             }
                             continue;
                         }
@@ -445,7 +402,7 @@ impl SongSelectSlice {
                             }
                             let first = i < 2 || batch[i - 2].event != "KeyBindingRelease" || batch[i - 2].details != e.details;
                             if first {
-                                out.push(json!({ "t": t, "kind": "action", "container": "GlobalAction", "action": action_name(id), "phase": "released" }));
+                                out.push(json!({ "t": t, "kind": "action", "container": "GlobalAction", "action": crate::actions::song_select_action_name(id), "phase": "released" }));
                             }
                             continue;
                         }
@@ -538,53 +495,4 @@ fn num(v: f64) -> Value {
     } else {
         json!(v)
     }
-}
-
-/// lazer: the `GlobalAction`s of the keys the song select uses (the numbers are this slice's; `GlobalActionContainer` binds Right and Left to the editor
-/// and replay seeks before the carousel's `ActivateNextSet` / `ActivatePreviousSet`).
-const ACTIONS: [(&str, Option<Action>); 10] = [
-    ("SelectPrevious", Some(Action::SelectPrevious)),
-    ("SelectNext", Some(Action::SelectNext)),
-    ("Select", Some(Action::Select)),
-    ("Back", None),
-    ("ActivateNextSet", Some(Action::ActivateNextSet)),
-    ("ActivatePreviousSet", Some(Action::ActivatePreviousSet)),
-    ("EditorSeekForwards", None),
-    ("SeekReplayForward", None),
-    ("EditorSeekBackwards", None),
-    ("SeekReplayBackward", None),
-];
-
-fn action_name(id: u32) -> &'static str {
-    ACTIONS[id as usize].0
-}
-
-fn action_of(id: u32) -> Option<Action> {
-    ACTIONS[id as usize].1
-}
-
-/// The bindings of the `GlobalActionContainer` that reach the song select, highest priority first.
-/// shortcut: only the keys of the navigation script; the rest of `DefaultKeyBindings` is added when the app wires more keys.
-fn song_select_bindings() -> KeyBindingSet {
-    let key = |name: &str| InputKey::Key(Key::parse(name));
-    let b = |name: &str, a: u32| KeyBinding::new(&[key(name)], a);
-    let mut set = KeyBindingSet::new(
-        vec![
-            b("Up", 0),
-            b("Down", 1),
-            b("Space", 2),
-            b("Enter", 2),
-            b("Escape", 3),
-            b("Right", 6),
-            b("Right", 7),
-            b("Right", 4),
-            b("Left", 8),
-            b("Left", 9),
-            b("Left", 5),
-        ],
-        SimultaneousBindingMode::None,
-        KeyCombinationMatchingMode::Modifiers,
-    );
-    set.prioritised = true;
-    set
 }

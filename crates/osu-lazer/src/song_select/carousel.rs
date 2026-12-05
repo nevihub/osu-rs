@@ -327,6 +327,24 @@ impl Carousel {
         }
     }
 
+    /// New star ratings from the app's background rater: `(set, difficulty, stars)`. Returns how many changed. The order is stale until the
+    /// next `filter` (the screen applies it at most once a second).
+    pub fn apply_star_ratings(&mut self, updates: &[(u32, u16, f64)]) -> usize {
+        let mut n = 0;
+        for &(s, d, stars) in updates {
+            if let Some(diff) = self.sets.get_mut(s as usize).and_then(|set| set.difficulties.get_mut(d as usize))
+                && diff.star_rating != stars
+            {
+                diff.star_rating = stars;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.sorted_for = None;
+        }
+        n
+    }
+
     /// Forgets the matches of recent search terms (a measuring aid: the next search of a term is a cold one).
     pub fn clear_search_cache(&mut self) {
         self.index.clear_cache();

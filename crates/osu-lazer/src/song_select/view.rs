@@ -438,6 +438,27 @@ impl CarouselView {
         let _ = removed;
     }
 
+    /// Every panel leaves the tree (the model is replaced).
+    pub fn clear_panels(&mut self, tree: &mut Tree) {
+        for l in self.live.drain(..) {
+            let node = l.core().root;
+            self.circulars.forget_subtree(tree, node);
+            tree.remove(node);
+        }
+        self.by_model.clear();
+    }
+
+    /// New star ratings reached the model: the panels on show show them.
+    pub fn refresh_stars(&mut self, tree: &mut Tree, model: &Carousel, now: f64) {
+        for l in &mut self.live {
+            match (&mut l.panel, l.model) {
+                (Kinded::Beatmap(p), Model::Beatmap(s, d)) => p.set_stars(tree, now, model.sets[s as usize].difficulties[d as usize].star_rating),
+                (Kinded::Set(p), Model::Set(s)) => p.set_spread(tree, &model.sets[s as usize], &model.visible_difficulties(s)),
+                _ => {}
+            }
+        }
+    }
+
     /// Rebuilds the model lookup after the items changed under the panels (a filter pass).
     pub fn reindex(&mut self) {
         self.rebuild_index();

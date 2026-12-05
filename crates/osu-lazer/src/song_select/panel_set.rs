@@ -118,6 +118,14 @@ impl SetPanel {
         self.spread.set_expanded(tree, self.core.expanded);
     }
 
+    /// The spread after new star ratings (or a new visibility): the same items as `prepare` builds.
+    pub fn set_spread(&mut self, tree: &mut Tree, set: &SetInfo, visible: &[bool]) {
+        let items: Vec<SpreadItem> =
+            set.difficulties.iter().enumerate().filter(|(_, d)| d.ruleset == 0).map(|(i, d)| SpreadItem { stars: d.star_rating, visible: visible.get(i).copied().unwrap_or(true) }).collect();
+        self.spread.set_items(tree, &items);
+        self.spread.set_expanded(tree, self.core.expanded);
+    }
+
     pub fn set_expanded(&mut self, tree: &mut Tree, now: f64, v: bool) {
         let before = self.core.expanded;
         self.core.set_expanded(tree, now, v);
