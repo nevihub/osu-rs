@@ -1,0 +1,114 @@
+//! F12 (stable's `keyScreenshot`): saves the frame on screen as `%USERPROFILE%\Pictures\osu-rs\screenshot<NNN>.png`.
+//!
+//! The copy runs on the GPU inside the frame after the key (`Renderer::request_capture`); the window thread only
+//! queues it. A worker thread waits for the GPU, encodes the PNG and writes it, then leaves a message for the notice.
+
+use osu_render::Renderer;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static WANTED: AtomicBool = AtomicBool::new(false);
+static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The key was pressed: the next frame is saved.
+pub fn request() {
+    WANTED.store(true, Ordering::Relaxed);
+}
+
+/// Call right before drawing a frame.
+pub fn before_frame(r: &mut Renderer) {
+    if WANTED.swap(false, Ordering::Relaxed) && !r.request_capture() {
+        say("screenshot: this display cannot be copied from".into());
+    }
+}
+
+/// Call right after drawing a frame: hands a finished copy to a worker thread.
+pub fn after_frame(r: &mut Renderer) {
+    let Some(cap) = r.take_capture() else { return };
+    let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+        let msg = match cap.finish().map_err(|e| e.to_string()).and_then(|img| save(&img)) {
+            Ok(path) => format!("screenshot saved: {}", path.display()),
+            Err(e) => format!("screenshot failed: {e}"),
+        };
+        say(msg);
+    });
+    if spawned.is_err() {
+        say("screenshot failed: could not start a thread".into());
+    }
+}
+
+/// A message to show (a saved file name or an error), if one is waiting.
+pub fn take_message() -> Option<String> {
+    let mut m = MESSAGES.lock().ok()?;
+    if m.is_empty() { None } else { Some(m.remove(0)) }
+}
+
+fn say(msg: String) {
+    crate::diag_warn!("osu-app: {msg}");
+    if let Ok(mut m) = MESSAGES.lock() {
+        m.push(msg);
+    }
+}
+
+/// `%USERPROFILE%\Pictures\osu-rs`.
+pub fn folder() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Pictures").join("osu-rs"))
+}
+
+/// The next free name: one above the highest `screenshot<digits>.png` in `existing`, at least three digits (stable
+/// numbers its files the same way).
+pub fn next_name<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
+    let top = existing
+        .into_iter()
+        .filter_map(|n| n.strip_prefix("screenshot")?.strip_suffix(".png")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("screenshot{:03}.png", top + 1)
+}
+
+fn save(img: &image::RgbaImage) -> Result<PathBuf, String> {
+    let dir = folder().ok_or("no user profile folder")?;
+    save_in(&dir, img)
+}
+
+fn save_in(dir: &Path, img: &image::RgbaImage) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    let path = dir.join(next_name(names.iter().map(String::as_str)));
+    image::DynamicImage::ImageRgba8(img.clone())
+        .to_rgb8()
+        .save_with_format(&path, image::ImageFormat::Png)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_count_up_from_the_highest() {
+        assert_eq!(next_name([]), "screenshot001.png");
+        assert_eq!(next_name(["screenshot001.png", "screenshot007.png", "notes.txt", "screenshotx.png"]), "screenshot008.png");
+        assert_eq!(next_name(["screenshot999.png"]), "screenshot1000.png");
+        assert_eq!(next_name(["screenshot002.jpg"]), "screenshot001.png");
+    }
+
+    #[test]
+    fn saves_a_png_with_the_next_number() {
+        let dir = std::env::temp_dir().join(format!("osu-rs-shot-test-{}", std::process::id()));
+        let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([10, 20, 30, 255]));
+        let a = save_in(&dir, &img).unwrap();
+        let b = save_in(&dir, &img).unwrap();
+        assert_eq!(a.file_name().unwrap(), "screenshot001.png");
+        assert_eq!(b.file_name().unwrap(), "screenshot002.png");
+        let back = image::open(&b).unwrap().to_rgb8();
+        assert_eq!(back.dimensions(), (4, 3));
+        assert_eq!(back.get_pixel(1, 1).0, [10, 20, 30]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

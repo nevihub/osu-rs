@@ -194,6 +194,8 @@ pub(crate) struct App {
     result: Option<crate::input::Summary>,
     creator: String,
     background_bytes: Option<Vec<u8>>,
+    /// The map's picture being decoded on a thread (started at attach), taken when it is done.
+    background_rx: Option<std::sync::mpsc::Receiver<Option<Vec<u8>>>>,
     /// The slot the background is uploaded into once the dim shows it.
     background_slot: Option<osu_menu::Img>,
     background: Option<osu_menu::Img>,
@@ -499,6 +501,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         result: None,
         creator: loaded.creator,
         background_bytes: loaded.background,
+        background_rx: None,
         background_slot: None,
         background: None,
         key_next: 0,
@@ -1317,8 +1320,7 @@ impl App {
                 w.set_cursor_visible(true);
             }
         }
-        if self.background_bytes.is_some()
-            && crate::settings::background_wanted()
+        if self.background_rx.is_some()
             && let Some(mut r) = self.renderer.take()
         {
             self.upload_background(&mut r);
@@ -1390,7 +1392,9 @@ impl App {
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
         crate::hub::paint(&mut self.scene, r);
+        crate::screenshot::before_frame(r);
         let rendered = r.render_to(image, &self.scene);
+        crate::screenshot::after_frame(r);
         let presented = rawinput::qpc_now();
         if let Ok(s) = &rendered {
             crate::hub::feed_gpu(s.gpu_time);
@@ -1554,13 +1558,17 @@ impl App {
         self.paused || self.screen != Screen::Play || self.over
     }
 
-    /// Decodes and uploads the map's picture when the background dim shows it (below 100 %) and it is not up yet.
+    /// Uploads the map's picture once its decode thread is done. The picture is always decoded (the intro shows it even
+    /// at 100 % dim), off the frame path.
     fn upload_background(&mut self, r: &mut Renderer) {
-        if self.background_bytes.is_none() || !crate::settings::background_wanted() {
-            return;
-        }
-        let Some(bytes) = self.background_bytes.take() else { return };
-        if let Some(px) = crate::menu_images::prepare(&bytes, 1280, 720) {
+        let Some(rx) = self.background_rx.as_ref() else { return };
+        let px = match rx.try_recv() {
+            Ok(px) => px,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => None,
+        };
+        self.background_rx = None;
+        if let Some(px) = px {
             self.background = self.background_slot.filter(|s| r.update_image(s.id, &px, 1280, 720));
             crate::hub::set_background(self.background);
         }
@@ -1593,8 +1601,17 @@ impl App {
                 kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
             }
             self.background_slot = kit.play_bg;
-            // At 100 % dim (the player's usual) the picture is never drawn: it is decoded only if the dim is lowered.
-            self.upload_background(&mut r);
+            // Decoded on a thread: the intro fades the picture out even at 100 % dim (stable's look).
+            if let Some(bytes) = self.background_bytes.take() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.background_rx = Some(rx);
+                let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
+                    let _ = tx.send(crate::menu_images::prepare(&bytes, 1280, 720));
+                });
+                if spawned.is_err() {
+                    self.background_rx = None;
+                }
+            }
         }
         for l in kit.skin_stale.drain(..) {
             l.free(&mut r);

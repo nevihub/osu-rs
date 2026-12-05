@@ -29,6 +29,10 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     let break_time = crate::break_dim::is_break_time(pf.in_break(t), t, pf.first_hit_ms(), pf.end_ms());
     let dim = crate::break_dim::dim_level(crate::settings::dim(), crate::settings::lighten_during_breaks(), break_time);
     let bright = pf.break_dim.brightness(t, dim);
+    // Stable's intro: the picture shows through the lead-in and dims to the user's level as the first objects appear.
+    let preempt = pf.map.objects.first().map_or(0.0, |o| o.time_preempt);
+    let level = crate::break_dim::intro_level(t, pf.lead_in_ms(), pf.first_hit_ms(), preempt);
+    let bright = crate::break_dim::with_intro(bright, crate::settings::dim(), level);
     if bright > 0.001
         && let Some(bg) = crate::hub::background()
     {

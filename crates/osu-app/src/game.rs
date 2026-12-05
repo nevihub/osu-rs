@@ -79,12 +79,17 @@ fn with_settings(base: &Args) -> Args {
 }
 
 fn fullscreen_of(mode: DisplayMode, window: &Window) -> Option<Fullscreen> {
+    fullscreen_on(mode, window.current_monitor())
+}
+
+/// `mode` as a winit fullscreen request on `monitor` (the window's own, or at creation the primary one).
+fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandle>) -> Option<Fullscreen> {
     match mode {
         DisplayMode::Windowed => None,
         DisplayMode::Borderless => Some(Fullscreen::Borderless(None)),
         DisplayMode::Fullscreen => {
-            // The largest, fastest mode of the display the window is on.
-            let m = window.current_monitor()?;
+            // The largest, fastest mode of the display.
+            let m = monitor?;
             let best = m.video_modes().max_by_key(|v| (v.size().width * v.size().height, v.refresh_rate_millihertz(), v.bit_depth()))?;
             Some(Fullscreen::Exclusive(best))
         }
@@ -225,6 +230,12 @@ impl Game<'_, '_, '_> {
                     PhysicalKey::Code(KeyCode::KeyD) if self.mods.control_key() && self.mods.shift_key() => {
                         if pressed && !ke.repeat {
                             self.export_diagnostics();
+                        }
+                        true
+                    }
+                    PhysicalKey::Code(code) if code == crate::keys::stable().screenshot && !self.mods.control_key() => {
+                        if pressed && !ke.repeat {
+                            crate::screenshot::request();
                         }
                         true
                     }
@@ -474,7 +485,12 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             set.display = DisplayMode::Windowed;
         }
         println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
-        let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size);
+        // Hidden until the first frame is on it: a new window is white until something is presented.
+        let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
+        // Created already in its final mode (no window first, then a switch). Without a monitor it falls back to
+        // borderless on the default monitor, or a window when that is not asked for either.
+        let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
+        let attrs = attrs.with_fullscreen(fullscreen_on(set.display, monitor));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
@@ -500,9 +516,13 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
         );
-        if set.display != DisplayMode::Windowed {
+        if set.display != DisplayMode::Windowed && window.fullscreen().is_none() {
             window.set_fullscreen(fullscreen_of(set.display, &window));
         }
+        // The first frame (the screen's own background colour) is presented before the window is shown, so the
+        // window never appears white. The window was created in its final mode, so it never shows at the wrong size.
+        let _ = r.render(&osu_render::Scene::new());
+        window.set_visible(true);
         self.started = true;
         diag::session_set(
             "window",
@@ -533,6 +553,13 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(text) = crate::screenshot::take_message() {
+            if let Some(p) = self.play.as_mut() {
+                p.notify(text);
+            } else if let Some(menu) = self.menu.as_mut() {
+                menu.shell.notice = Some(crate::notice::Notice::new(text));
+            }
+        }
         if self.hub_event(&event) {
             return;
         }

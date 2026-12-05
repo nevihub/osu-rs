@@ -573,7 +573,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
         crate::hub::paint(&mut self.scene, r);
+        crate::screenshot::before_frame(r);
         let rendered = r.render_to(image, &self.scene);
+        crate::screenshot::after_frame(r);
         if let Ok(s) = &rendered {
             crate::hub::feed_gpu(s.gpu_time);
         }

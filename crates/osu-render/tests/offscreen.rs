@@ -19,6 +19,25 @@ fn close(a: [u8; 4], b: [u8; 4], tol: i32) -> bool {
 const WHITE: [f32; 4] = [1.0; 4];
 
 #[test]
+fn capture_copies_the_drawn_frame_and_one_request_gives_one_copy() {
+    let mut r = renderer(200, 120);
+    let mut s = Scene::new();
+    s.set_window_space(true);
+    s.rect([0.0, 0.0], [100.0, 120.0], rgb8(255, 0, 0));
+    assert!(r.request_capture());
+    // A frame is drawn; the capture is then there for a worker to finish.
+    r.render(&s).unwrap();
+    let cap = r.take_capture().expect("a capture after the frame");
+    assert_eq!(cap.size(), (200, 120));
+    // The next frame is drawn while the worker waits.
+    r.render(&Scene::new()).unwrap();
+    assert!(r.take_capture().is_none(), "one capture per request");
+    let img = std::thread::spawn(move || cap.finish()).join().unwrap().unwrap();
+    assert!(close(px(&img, [20.0, 60.0]), [255, 0, 0, 255], 3), "{:?}", px(&img, [20.0, 60.0]));
+    assert!(close(px(&img, [150.0, 60.0]), [0, 0, 0, 255], 3), "{:?}", px(&img, [150.0, 60.0]));
+}
+
+#[test]
 fn disc_inside_border_outside() {
     let mut r = renderer(640, 480);
     let mut s = Scene::new();

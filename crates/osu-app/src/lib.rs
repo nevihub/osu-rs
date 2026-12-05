@@ -37,6 +37,7 @@ pub mod probe;
 pub mod qos;
 pub mod rawinput;
 pub mod scores;
+pub mod screenshot;
 pub mod screens;
 pub mod session;
 pub mod settings;

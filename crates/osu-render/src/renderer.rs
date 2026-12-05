@@ -128,6 +128,12 @@ pub struct Renderer {
     /// `Some` when the device has timestamp queries.
     gpu_timer: Option<GpuTimer>,
     gpu_timing: bool,
+    /// A screenshot of the next drawn frame was asked for ([`Renderer::request_capture`]).
+    capture_requested: bool,
+    /// Whether the swap chain's images can be copied from (the surface was configured with `COPY_SRC`).
+    capture_ok: bool,
+    /// The copy of the last drawn frame, until [`Renderer::take_capture`].
+    capture: Option<Capture>,
     globals_buf: wgpu::Buffer,
     /// Bind groups of the draw sets (the glyph atlas and up to `PAGES_PER_SET` image pages each); `None`: to be made
     /// before the next draw, because a page of the set came or went.
@@ -369,6 +375,11 @@ impl Renderer {
             .get_default_config(&adapter, w, h)
             .ok_or_else(|| RenderError::Surface("surface not supported by adapter".into()))?;
         config.format = format;
+        // Screenshots copy the presented image; without COPY_SRC they are refused instead.
+        let capture_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        if capture_ok {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         config.present_mode = present_mode;
         config.desired_maximum_frame_latency = cfg.frame_latency.max(1);
         trace.lap("caps");
@@ -382,6 +393,7 @@ impl Renderer {
         let target = Target::Window { surface, config, _window: window };
         let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), font);
         r.supported_present = caps.present_modes;
+        r.capture_ok = capture_ok;
         trace.lap("assemble (shaders, pipelines, buffers)");
         Ok(r)
     }
@@ -665,6 +677,9 @@ impl Renderer {
             supported_present: Vec::new(),
             gpu_timer: None,
             gpu_timing: false,
+            capture_requested: false,
+            capture_ok: true,
+            capture: None,
             globals_buf,
             sets: Vec::new(),
             dummy_view,
@@ -1291,11 +1306,26 @@ impl Renderer {
                 }
             }
         }
+        let mut capture = None;
+        if std::mem::take(&mut self.capture_requested) {
+            let tex = match (&surface_tex, &self.target) {
+                (Some(t), _) if self.capture_ok => Some(&t.texture),
+                (None, Target::Offscreen { texture, .. }) => Some(texture),
+                _ => None,
+            };
+            if let Some(tex) = tex {
+                capture = Some(Capture::encode(&self.device, &mut encoder, tex, (self.width, self.height), self.format));
+            }
+        }
         if let Some(t) = &mut self.gpu_timer {
             t.resolve(&mut encoder);
         }
         self.belt.finish_and_recall_on_submit(&encoder);
         self.queue.submit([encoder.finish()]);
+        if let Some(mut c) = capture {
+            c.start_map();
+            self.capture = Some(c);
+        }
         if let Some(t) = &mut self.gpu_timer {
             t.end_frame();
         }
@@ -1304,6 +1334,19 @@ impl Renderer {
         }
         stats.cpu_time = t0.elapsed();
         Ok(stats)
+    }
+
+    /// Asks for a copy of the next frame that is drawn (a screenshot). The copy runs on the GPU inside that frame;
+    /// [`take_capture`](Self::take_capture) then gives the pending copy, and [`Capture::finish`] (call it on another
+    /// thread) turns it into an image without holding up drawing. False when this surface cannot be copied from.
+    pub fn request_capture(&mut self) -> bool {
+        self.capture_requested = self.capture_ok || matches!(self.target, Target::Offscreen { .. });
+        self.capture_requested
+    }
+
+    /// The copy of a frame asked for with [`request_capture`](Self::request_capture), once that frame was drawn.
+    pub fn take_capture(&mut self) -> Option<Capture> {
+        self.capture.take()
     }
 
     /// Read the last rendered frame back as RGBA. Offscreen renderers only.
@@ -1357,6 +1400,89 @@ impl Renderer {
         drop(data);
         buf.unmap();
         image::RgbaImage::from_raw(w, h, pixels).ok_or_else(|| RenderError::Readback("bad image size".into()))
+    }
+}
+
+/// A frame copied into a mappable buffer. Created by the renderer; [`finish`](Self::finish) waits for the GPU on the
+/// calling thread and builds the image.
+pub struct Capture {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    padded_row: u32,
+    /// The frame's bytes are B, G, R, A.
+    bgra: bool,
+    rx: Option<std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
+}
+
+impl Capture {
+    fn encode(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, tex: &wgpu::Texture, size: (u32, u32), format: wgpu::TextureFormat) -> Self {
+        let (width, height) = size;
+        let padded_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture"),
+            size: u64::from(padded_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded_row), rows_per_image: Some(height) },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        Capture { device: device.clone(), buffer, width, height, padded_row, bgra, rx: None }
+    }
+
+    /// Called after the copy was submitted.
+    fn start_map(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.rx = Some(rx);
+    }
+
+    /// Image size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Waits for the copy (polling the device, so the drawing thread is not blocked) and returns the picture.
+    pub fn finish(self) -> Result<image::RgbaImage, RenderError> {
+        let rx = self.rx.as_ref().ok_or_else(|| RenderError::Readback("capture was not submitted".into()))?;
+        let started = Instant::now();
+        loop {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            match rx.recv_timeout(std::time::Duration::from_millis(2)) {
+                Ok(r) => break r.map_err(|e| RenderError::Readback(e.to_string()))?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if started.elapsed() < std::time::Duration::from_secs(10) => {}
+                Err(e) => return Err(RenderError::Readback(e.to_string())),
+            }
+        }
+        let data = self.buffer.slice(..).get_mapped_range().map_err(|e| RenderError::Readback(e.to_string()))?;
+        let row = self.width as usize * 4;
+        let mut pixels = Vec::with_capacity(row * self.height as usize);
+        for y in 0..self.height as usize {
+            let s = y * self.padded_row as usize;
+            pixels.extend_from_slice(&data[s..s + row]);
+        }
+        drop(data);
+        self.buffer.unmap();
+        if self.bgra {
+            for px in pixels.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        // The screenshot is opaque whatever the frame's alpha was.
+        for px in pixels.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        image::RgbaImage::from_raw(self.width, self.height, pixels).ok_or_else(|| RenderError::Readback("bad image size".into()))
     }
 }
 

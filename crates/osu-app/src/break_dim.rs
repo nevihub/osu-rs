@@ -1,6 +1,6 @@
 //! The background brightness behind a play, with lazer's lightening during breaks.
 
-use crate::anim::out_quint;
+use crate::anim::{out_quad, out_quint};
 
 /// lazer: UserDimContainer.BREAK_LIGHTEN_AMOUNT.
 pub const BREAK_LIGHTEN_AMOUNT: f32 = 0.3;
@@ -21,6 +21,38 @@ pub fn dim_level(user_dim: f32, lighten: bool, break_time: bool) -> f32 {
 /// judge exposes its completion time.
 pub fn is_break_time(in_break: bool, t: f64, first_hit_ms: f64, end_ms: f64) -> bool {
     in_break || t < first_hit_ms - LEAD_IN_MS || t >= end_ms
+}
+
+/// Share of the dim not applied yet when play starts (stable's intro look: the picture shows, lightly dimmed).
+/// Measured on stable 1080p60, PADORU [AF's Extreme] at 100 % dim: the picture's brightness over a HUD-free region
+/// is 0.40 of its full value when play starts.
+const INTRO_START: f32 = 0.40;
+/// The share left when the first object's approach starts (measured 0.25).
+const INTRO_MID: f32 = 0.25;
+/// Phase 1, play start to the first object's appearance: `INTRO_START` to `INTRO_MID`, OutQuint over this long
+/// (measured: exponential-looking, tau 0.5 s, settled after about 1.3 s).
+const INTRO_EASE_MS: f64 = 1300.0;
+/// Phase 2, from the first object's appearance (`first_hit - preempt`): the rest fades to 0, OutQuad over this long
+/// (measured: 90 % gone after 1.2 s, 98 % after 1.7 s).
+const INTRO_FADE_MS: f64 = 1800.0;
+
+/// How much of the user's dim is still held back at map time `t`: 1 is the picture at full brightness, 0 the full
+/// dim. `start` is the play's first map time, `first_hit` the first object's time, `preempt` its approach time.
+/// Brightness is `(1 - dim) + dim * intro_level(..)`. Not lazer's rule (lazer's PlayerLoader shows the undimmed
+/// picture and dims it in an 800 ms fade as the player starts); this is stable's measured curve, which the user wants.
+/// shortcut: fitted at 100 % dim only and assumed to scale with the dim; check against stable at 50 %.
+pub fn intro_level(t: f64, start: f64, first_hit: f64, preempt: f64) -> f32 {
+    let mid_at = first_hit - preempt;
+    let phase1 = |t: f64| INTRO_MID + (INTRO_START - INTRO_MID) * (1.0 - out_quint(((t - start) / INTRO_EASE_MS).clamp(0.0, 1.0)) as f32);
+    if t < mid_at {
+        return phase1(t);
+    }
+    phase1(mid_at) * (1.0 - out_quad(((t - mid_at) / INTRO_FADE_MS).clamp(0.0, 1.0)) as f32)
+}
+
+/// Brightness of the picture given the normal fade's `normal` and the intro `level`: the intro only lightens.
+pub fn with_intro(normal: f32, user_dim: f32, level: f32) -> f32 {
+    normal.max((1.0 - user_dim) + user_dim * level)
 }
 
 /// The fading colour of the background container: `FadeColour(Gray(1 - DimLevel), 800, OutQuint)`.
@@ -57,6 +89,28 @@ impl BreakDim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intro_curve_matches_the_measured_stable_shape() {
+        // PADORU: first object 1011 ms, preempt 555 ms, play starts at -989 ms.
+        let (s, f, p) = (-989.0, 1011.0, 555.0);
+        assert!((intro_level(s, s, f, p) - 0.40).abs() < 1e-6);
+        assert!((intro_level(f - p, s, f, p) - 0.25).abs() < 0.01);
+        // 1.2 s into the final fade it is nearly gone (measured 2.6 of 25).
+        let v = intro_level(f - p + 1230.0, s, f, p);
+        assert!(v < 0.04, "{v}");
+        assert_eq!(intro_level(f - p + 1800.0, s, f, p), 0.0);
+        assert_eq!(intro_level(1e9, s, f, p), 0.0);
+        let mut prev = 1.0;
+        for i in 0..400 {
+            let v = intro_level(s + i as f64 * 15.0, s, f, p);
+            assert!(v <= prev + 1e-6);
+            prev = v;
+        }
+        assert!((with_intro(0.0, 1.0, 0.4) - 0.4).abs() < 1e-6);
+        assert_eq!(with_intro(1.0, 0.0, 0.0), 1.0);
+        assert_eq!(with_intro(0.3, 0.7, 0.0), 0.3);
+    }
 
     #[test]
     fn dim_level_lightens_only_in_breaks() {
