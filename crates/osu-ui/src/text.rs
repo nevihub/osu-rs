@@ -8,6 +8,7 @@
 use crate::colour::Color4;
 use crate::math::*;
 use osu_render::{FontStore, TexturedGlyph};
+use std::borrow::Cow;
 
 /// framework: Graphics/Sprites/FontUsage.cs FontUsage
 #[derive(Clone, PartialEq, Debug)]
@@ -60,6 +61,19 @@ impl FontUsage {
     /// `FontUsage.With(fixedWidth: ...)`
     pub fn with_fixed_width(&self, fixed_width: bool) -> FontUsage {
         FontUsage::new(self.family.as_deref(), self.size, self.weight.as_deref(), self.italics, fixed_width)
+    }
+}
+
+impl FontUsage {
+    /// `*self = other.clone()` that keeps the strings' buffers.
+    pub(crate) fn assign_from(&mut self, other: &FontUsage) {
+        self.family.clone_from(&other.family);
+        self.weight.clone_from(&other.weight);
+        self.italics = other.italics;
+        self.size = other.size;
+        self.fixed_width = other.fixed_width;
+        self.font_name.clone_from(&other.font_name);
+        self.font_name_no_family.clone_from(&other.font_name_no_family);
     }
 }
 
@@ -238,10 +252,31 @@ pub struct TextBuilderOptions {
     pub mode: BuilderMode,
 }
 
+impl TextBuilderOptions {
+    /// `*self = TextBuilderOptions { max_width: f32::MAX, start_offset: ZERO, mode: Single, fixed_width_reference_character: 'm', ..other.clone() }`
+    /// (the options of the ellipsis' sub-builder) that keeps the buffers. `self.mode` is `Single` and stays so.
+    pub(crate) fn assign_ellipsis_of(&mut self, other: &TextBuilderOptions) {
+        self.font.assign_from(&other.font);
+        self.max_width = f32::MAX;
+        self.use_font_size_as_height = other.use_font_size_as_height;
+        self.start_offset = Vec2::ZERO;
+        self.spacing = other.spacing;
+        self.never_fixed_width.clone_from(&other.never_fixed_width);
+        self.fallback_character = other.fallback_character;
+        self.fixed_width_reference_character = 'm';
+        debug_assert!(matches!(self.mode, BuilderMode::Single));
+    }
+}
+
 /// framework: Text/TextBuilder.cs TextBuilder (+ MultilineTextBuilder, TruncatingTextBuilder through `mode`)
 pub struct TextBuilder<'a, S: GlyphLookup> {
     store: &'a mut S,
-    o: TextBuilderOptions,
+    o: Cow<'a, TextBuilderOptions>,
+    /// The options of the ellipsis' sub-builder (`TruncatingTextBuilder`), when the owner has them ready; otherwise they are made
+    /// from `o` when the width is exceeded.
+    ellipsis_options: Option<&'a TextBuilderOptions>,
+    /// A glyph buffer the ellipsis' sub-builder uses (kept by the owner so that truncating text does not allocate once it is warm).
+    pub scratch: Vec<TextBuilderGlyph>,
     pub bounds: Vec2,
     pub characters: Vec<TextBuilderGlyph>,
     current_pos: Vec2,
@@ -255,11 +290,13 @@ pub struct TextBuilder<'a, S: GlyphLookup> {
 }
 
 impl<'a, S: GlyphLookup> TextBuilder<'a, S> {
-    pub fn new(store: &'a mut S, o: TextBuilderOptions) -> TextBuilder<'a, S> {
+    pub fn new(store: &'a mut S, o: Cow<'a, TextBuilderOptions>) -> TextBuilder<'a, S> {
         let current_pos = o.start_offset;
         TextBuilder {
             store,
             o,
+            ellipsis_options: None,
+            scratch: Vec::new(),
             bounds: Vec2::ZERO,
             characters: Vec::new(),
             current_pos,
@@ -270,6 +307,12 @@ impl<'a, S: GlyphLookup> TextBuilder<'a, S> {
             is_truncated: false,
             adding_ellipsis: false,
         }
+    }
+
+    /// The options of the ellipsis' sub-builder: `max_width` max, no start offset, `Single`, `m` as the fixed width reference.
+    pub fn with_ellipsis_options(mut self, o: &'a TextBuilderOptions) -> Self {
+        self.ellipsis_options = Some(o);
+        self
     }
 
     /// `TextBuilder.LineBaseHeight` (panics, as the framework throws, after more than one line).
@@ -476,7 +519,12 @@ impl<'a, S: GlyphLookup> TextBuilder<'a, S> {
 
     /// `OnWidthExceeded` of the multiline and truncating forms.
     fn on_width_exceeded(&mut self) {
-        match self.o.mode.clone() {
+        // a borrowed option set outlives `self`, so the ellipsis string need not be copied
+        let mode: Cow<'a, BuilderMode> = match &self.o {
+            Cow::Borrowed(o) => Cow::Borrowed(&o.mode),
+            Cow::Owned(o) => Cow::Owned(o.mode.clone()),
+        };
+        match &*mode {
             BuilderMode::Single => {}
             BuilderMode::Multiline => self.add_new_line(),
             BuilderMode::Truncating(ellipsis) => {
@@ -486,11 +534,21 @@ impl<'a, S: GlyphLookup> TextBuilder<'a, S> {
                 self.adding_ellipsis = true;
                 if !ellipsis.is_empty() {
                     // Compute the ellipsis to find out the size required
-                    let opts = TextBuilderOptions { max_width: f32::MAX, start_offset: Vec2::ZERO, mode: BuilderMode::Single, fixed_width_reference_character: 'm', ..self.o.clone() };
+                    let made;
+                    let opts: Cow<'_, TextBuilderOptions> = match self.ellipsis_options {
+                        Some(o) => Cow::Borrowed(o),
+                        None => {
+                            made = TextBuilderOptions { max_width: f32::MAX, start_offset: Vec2::ZERO, mode: BuilderMode::Single, fixed_width_reference_character: 'm', ..(*self.o).clone() };
+                            Cow::Borrowed(&made)
+                        }
+                    };
                     let mut sub = TextBuilder::new(&mut *self.store, opts);
-                    sub.add_text(&ellipsis);
+                    sub.characters = std::mem::take(&mut self.scratch);
+                    sub.characters.clear();
+                    sub.add_text(ellipsis);
                     let ellipsis_width = sub.bounds.x;
                     let first = sub.characters.first().copied();
+                    self.scratch = std::mem::take(&mut sub.characters);
                     drop(sub);
                     if let Some(first) = first {
                         loop {
@@ -504,7 +562,7 @@ impl<'a, S: GlyphLookup> TextBuilder<'a, S> {
                             }
                         }
                     }
-                    self.add_text(&ellipsis);
+                    self.add_text(ellipsis);
                 }
                 self.adding_ellipsis = false;
                 self.is_truncated = true;

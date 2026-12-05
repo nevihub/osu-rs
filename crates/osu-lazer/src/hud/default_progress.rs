@@ -218,7 +218,8 @@ impl DefaultSongProgress {
         let width = tree.draw_size(self.graph).x;
         let height = tree.draw_size(self.graph).y;
         let buffered = composite(tree, self.graph, "BufferedContainer");
-        tree.set_buffered(buffered, Some(Buffered::default()));
+        // lazer: SquareGraph.RecreateGraph: new BufferedContainer<Column>(cachedFrameBuffer: true)
+        tree.set_buffered(buffered, Some(Buffered { cached: true, ..Buffered::default() }));
         fill_parent(tree, buffered);
         let calculated = calculate_values(&self.graph_values, (width / COLUMN_WIDTH).ceil() as usize);
         let cube_count = (height / COLUMN_WIDTH) as usize;

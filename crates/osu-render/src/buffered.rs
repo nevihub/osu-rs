@@ -1,0 +1,348 @@
+//! Buffered containers: osu-framework's `BufferedContainer` / `BufferedDrawNode` drawing, as the `Scene` has it.
+//!
+//! The children of a buffered container are drawn into an offscreen frame buffer (the *main buffer*) the size of the
+//! container's screen-space rectangle, the effects (`sh_Blur` as a horizontal and a vertical pass, `sh_Grayscale`) are
+//! drawn from buffer to buffer, and the result is blitted into the parent target as a quad (`DrawFrameBuffer`).
+//!
+//! # What the `Scene` takes
+//!
+//! [`Scene::buffered_begin`] ... children (`ui_quad`, masks, text, ...) ... [`Scene::buffered_end`]. The commands between
+//! the two are the container's child draw nodes (`CompositeDrawableDrawNode.Draw` of the container itself, so its own
+//! masking and edge effect are part of them). `buffered_end` adds what `BufferedContainerDrawNode.DrawContents` draws.
+//! Only UI quads may be drawn inside (the older shapes and slider bodies panic: `todo!`).
+//!
+//! # Caching
+//!
+//! framework: `BufferedDrawNode.Draw`: `if (RequiresRedraw)` the buffers are filled, else the buffers of the last redraw are
+//! blitted again. The framework's version is a counter of `Invalidation.DrawNode` calls (`updateVersion`), and a container
+//! that is not `cachedFrameBuffer` invalidates itself every frame. Here a cached container's version is a hash of what its
+//! children would draw (their quads relative to the container's top-left corner, with their masks) and of its own effect
+//! settings: the buffers are redrawn exactly when a child draws something else (moving the container does not redraw, a
+//! child's colour change does). Where the framework would keep a stale buffer for a change it does not invalidate on, this
+//! draws the fresh one. A container that is not cached redraws every frame, as the framework does.
+//!
+//! framework: osu.Framework/Graphics/BufferedDrawNode.cs, Graphics/BufferedDrawNodeSharedData.cs,
+//! Graphics/Containers/BufferedContainer.cs, BufferedContainer.DrawNode.cs, Resources/Shaders/sh_Blur.fs, sh_Grayscale.fs.
+
+use crate::builder::{EffectKind, EffectParams};
+use crate::renderer::GrowBuf;
+use crate::scene::{Blend, Cmd, Color, Scene};
+use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
+use std::collections::HashMap;
+
+/// What `BufferedContainerDrawNode.ApplyState` takes from the container. See [`Scene::buffered_begin`].
+#[derive(Clone, Copy, Debug)]
+pub struct BufferedBegin {
+    /// Identifies the container from frame to frame (its frame buffers and the cache).
+    pub id: u64,
+    /// `screenSpaceDrawRectangle`: the container's `ScreenSpaceDrawQuad.AABBFloat` (clipped to the root node when the
+    /// container is not cached), `[x, y, width, height]` in window pixels.
+    pub rect: [f32; 4],
+    /// `BackgroundColour`: what the main buffer is cleared to.
+    pub background: Color,
+    /// `FrameBufferScale`
+    pub frame_buffer_scale: [f32; 2],
+    /// `BlurSigma` and `Blur.KernelSize` of each axis.
+    pub blur_sigma: [f32; 2],
+    pub blur_radius: [i32; 2],
+    /// `BlurRotation` in degrees.
+    pub blur_rotation: f32,
+    pub grayscale: f32,
+    /// `DrawOriginal`
+    pub draw_original: bool,
+    /// `EffectPlacement.InFront`
+    pub effect_in_front: bool,
+    /// The container's real `DrawColourInfo.Colour` (`FrameBufferDrawColour`).
+    pub colour: Corners<Color>,
+    /// The container's own blending (`DrawNode.Draw`'s `SetBlend`), which the original is blitted with when it goes first.
+    pub blend: Blend,
+    /// `DrawColourInfo.Colour` with `ApplyChild(EffectColour)`: what the effect buffer is blitted with.
+    pub effect_colour: Corners<Color>,
+    /// `DrawEffectBlending`
+    pub effect_blend: Blend,
+    /// `UsingCachedFrameBuffer`
+    pub cached: bool,
+}
+
+/// A frame buffer of a region as a `UiCmd` texture: 0 the main buffer, 1 and 2 the two effect buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FbRef {
+    pub region: u32,
+    pub which: u8,
+}
+
+/// One effect pass of a container.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EffectPass {
+    pub kind: EffectKind,
+    /// the blur direction in degrees
+    pub rotation: f32,
+    pub radius: i32,
+    pub sigma: f32,
+    pub strength: f32,
+}
+
+impl BufferedBegin {
+    /// `frameBufferSize`: the buffers' size in pixels.
+    pub(crate) fn buffer_size(&self) -> [u32; 2] {
+        let w = (self.rect[2] * self.frame_buffer_scale[0]).ceil().max(1.0);
+        let h = (self.rect[3] * self.frame_buffer_scale[1]).ceil().max(1.0);
+        [w as u32, h as u32]
+    }
+
+    /// The effect passes in the framework's order (`PopulateContents`).
+    pub(crate) fn passes(&self) -> impl Iterator<Item = EffectPass> + use<> {
+        let b = *self;
+        [
+            (b.blur_radius[0] > 0).then_some(EffectPass { kind: EffectKind::Blur, rotation: b.blur_rotation, radius: b.blur_radius[0], sigma: b.blur_sigma[0], strength: 0.0 }),
+            (b.blur_radius[1] > 0).then_some(EffectPass { kind: EffectKind::Blur, rotation: b.blur_rotation + 90.0, radius: b.blur_radius[1], sigma: b.blur_sigma[1], strength: 0.0 }),
+            (b.grayscale > 0.0).then_some(EffectPass { kind: EffectKind::Grayscale, rotation: 0.0, radius: 0, sigma: 0.0, strength: b.grayscale }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Which buffer holds the final effect: 0 the main buffer when there is no pass, else 1 or 2 (`GetNextEffectBuffer` cycles).
+    pub(crate) fn effect_buffer(&self) -> u8 {
+        match self.passes().count() {
+            0 => 0,
+            n => 1 + ((n - 1) % 2) as u8,
+        }
+    }
+}
+
+impl Scene {
+    /// Starts a buffered container's content: the commands up to [`Scene::buffered_end`] are drawn into the container's
+    /// frame buffer (the framework pushes a masking info that does not inherit the enclosing scissors, and a viewport and
+    /// projection of the buffer's rectangle).
+    ///
+    /// framework: BufferedDrawNode.Draw, establishFrameBufferViewport
+    pub fn buffered_begin(&mut self, b: &BufferedBegin) {
+        let idx = self.buffered.len() as u32;
+        self.buffered.push(*b);
+        self.buffered_stack.push(idx);
+        self.cmds.push(Cmd::BufferBegin(idx));
+        let size = b.buffer_size();
+        let info = MaskingInfo {
+            screen_space_aabb: [b.rect[0].floor() as i32, b.rect[1].floor() as i32, size[0] as i32 + 1, size[1] as i32 + 1],
+            // shortcut: the framework's masking space is the screen (identity matrix, the rectangle in screen pixels); this one is
+            // the same rectangle in coordinates relative to the container's corner, which tests the same pixels but makes the
+            // content's version independent of where the container is. Upgrade: only if a pixel at the buffer's edge differs.
+            masking_rect: [0.0, 0.0, b.rect[2], b.rect[3]],
+            to_masking_space: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-b.rect[0], -b.rect[1], 1.0]],
+            blend_range: 1.0,
+            alpha_exponent: 1.0,
+            ..Default::default()
+        };
+        self.push_masking_overwrite(&info);
+    }
+
+    /// Ends the content and draws what `BufferedContainerDrawNode.DrawContents` does: the effect buffer (and the original) as
+    /// quads over the container's rectangle, in the enclosing target and masks.
+    pub fn buffered_end(&mut self) {
+        let idx = self.buffered_stack.pop().expect("buffered_end without buffered_begin");
+        self.pop_masking();
+        self.cmds.push(Cmd::BufferEnd);
+        let b = self.buffered[idx as usize];
+        if b.rect[2] <= 0.0 || b.rect[3] <= 0.0 {
+            return;
+        }
+        // DrawFrameBuffer(.., DrawRectangle, ..): the quad of the rectangle
+        let (x, y, w, h) = (b.rect[0], b.rect[1], b.rect[2], b.rect[3]);
+        let quad = Corners { tl: [x, y], tr: [x + w, y], bl: [x, y + h], br: [x + w, y + h] };
+        let blit = |scene: &mut Scene, which: u8, colour: Corners<Color>, blend: Blend| {
+            let mut q = UiQuad::new(UiTexture::White, quad, colour);
+            q.blend = blend;
+            scene.ui_quad(&q);
+            if let Some(Cmd::Ui(u)) = scene.cmds.last_mut() {
+                u.fb = Some(FbRef { region: idx, which });
+            }
+        };
+        if b.draw_original && b.effect_in_front {
+            blit(self, 0, b.colour, b.blend);
+        }
+        blit(self, b.effect_buffer(), b.effect_colour, b.effect_blend);
+        if b.draw_original && !b.effect_in_front {
+            // `SetBlend(effectBlending)` is still in force
+            blit(self, 0, b.colour, b.effect_blend);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// GPU side.
+
+/// One texture of a region: the frame buffer, its bind group for the UI shader (slot 0) and for the effect shaders.
+pub(crate) struct FbTex {
+    pub view: wgpu::TextureView,
+    pub ui_group: wgpu::BindGroup,
+    pub src_group: wgpu::BindGroup,
+    _texture: wgpu::Texture,
+}
+
+/// The frame buffers of one container (`BufferedDrawNodeSharedData`): the main buffer and the two effect buffers.
+#[derive(Default)]
+pub(crate) struct FbEntry {
+    pub size: [u32; 2],
+    pub tex: [Option<FbTex>; 3],
+    /// `SharedData.DrawVersion`: what the buffers hold; `None` until drawn.
+    pub drawn: Option<u64>,
+    pub last_frame: u64,
+}
+
+pub(crate) struct BufferGpu {
+    pub entries: HashMap<u64, FbEntry>,
+    format: wgpu::TextureFormat,
+    pub blur: wgpu::RenderPipeline,
+    pub gray: wgpu::RenderPipeline,
+    params_bgl: wgpu::BindGroupLayout,
+    src_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pub params: GrowBuf,
+    params_bg: Option<wgpu::BindGroup>,
+}
+
+/// Dynamic-offset stride of the effect parameter slots.
+pub(crate) const PARAM_STRIDE: u64 = 256;
+/// Frames a container's buffers are kept without being drawn.
+const KEEP_FRAMES: u64 = 120;
+
+impl BufferGpu {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let params_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("osu-render effect params"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<EffectParams>() as u64) },
+                count: None,
+            }],
+        });
+        let src_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("osu-render effect source"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("osu-render effect layout"),
+            bind_group_layouts: &[Some(&params_bgl), Some(&src_bgl)],
+            immediate_size: 0,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("effects"), source: wgpu::ShaderSource::Wgsl(include_str!("effects.wgsl").into()) });
+        // BlendingParameters.None: the pass replaces what is in the target
+        let make = |label: &'static str, entry: &'static str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let blur = make("osu-render blur", "fs_blur");
+        let gray = make("osu-render grayscale", "fs_gray");
+        // framework: the frame buffer's texture is filtered linearly and has no mipmaps
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("osu-render effect sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        BufferGpu {
+            entries: HashMap::new(),
+            format,
+            blur,
+            gray,
+            params_bgl,
+            src_bgl,
+            sampler,
+            params: GrowBuf::new(device, "effect params", wgpu::BufferUsages::UNIFORM),
+            params_bg: None,
+        }
+    }
+
+    pub fn params_replaced(&mut self) {
+        self.params_bg = None;
+    }
+
+    /// Makes the parameter bind group when it is missing (after the buffer grew).
+    pub fn ensure_params_group(&mut self, device: &wgpu::Device) {
+        let (bgl, buf) = (&self.params_bgl, &self.params.buf);
+        self.params_bg.get_or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("osu-render effect params"),
+                layout: bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<EffectParams>() as u64) }),
+                }],
+            })
+        });
+    }
+
+    pub fn params_group(&self) -> &wgpu::BindGroup {
+        self.params_bg.as_ref().expect("effect params group made")
+    }
+
+    /// Makes (or resizes) the textures a region needs, marks the entry used this frame. `ui_group` makes the UI shader's bind
+    /// group of a texture view.
+    pub fn ensure(&mut self, device: &wgpu::Device, id: u64, size: [u32; 2], needs: [bool; 3], frame: u64, ui_group: &dyn Fn(&wgpu::TextureView) -> wgpu::BindGroup) {
+        let max = device.limits().max_texture_dimension_2d;
+        let size = [size[0].min(max), size[1].min(max)];
+        let e = self.entries.entry(id).or_default();
+        e.last_frame = frame;
+        if e.size != size {
+            e.size = size;
+            e.tex = [None, None, None];
+            e.drawn = None;
+        }
+        for (k, need) in needs.into_iter().enumerate() {
+            if need && e.tex[k].is_none() {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("osu-render frame buffer"),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let src_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("osu-render effect source"),
+                    layout: &self.src_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                let ui_group = ui_group(&view);
+                e.tex[k] = Some(FbTex { view, ui_group, src_group, _texture: texture });
+                // a fresh texture has nothing in it
+                e.drawn = None;
+            }
+        }
+    }
+
+    /// Frees the buffers of containers that were not drawn for a while.
+    pub fn evict(&mut self, frame: u64) {
+        self.entries.retain(|_, e| frame.saturating_sub(e.last_frame) <= KEEP_FRAMES);
+    }
+}

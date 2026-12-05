@@ -664,7 +664,7 @@ impl Tree {
 
     fn new_seq(&mut self, origin: NodeId) -> SeqId {
         let start = self.transform_start_time(origin);
-        let seq = Seq { origin, transforms: Vec::new(), has_completed: true, start_time: start, current_time: start, last: None, last_end_time: start, on_complete: None, on_abort: None };
+        let seq = Seq { origin, transforms: self.seq_vec_pool.pop().unwrap_or_default(), has_completed: true, start_time: start, current_time: start, last: None, last_end_time: start, on_complete: None, on_abort: None };
         self.seq_created += 1;
         if let Some(i) = self.free_seqs.pop() {
             self.seqs[i as usize] = Some(seq);
@@ -876,11 +876,12 @@ impl Tree {
         self.nodes[origin.0 as usize].transform_delay = old_delay;
 
         let old_last = self.seq(s).last;
-        let (child_transforms, child_completed) = {
+        let (child_len, child_completed) = {
             let c = self.seqs[child.0 as usize].as_ref().expect("child sequence");
-            (c.transforms.clone(), c.has_completed)
+            (c.transforms.len(), c.has_completed)
         };
-        for rec in child_transforms {
+        for k in 0..child_len {
+            let rec = self.seqs[child.0 as usize].as_ref().expect("child sequence").transforms[k];
             // Add(t): the transform is already in its tracker (or has completed and gone: its end time still counts)
             let uid = rec.uid;
             let (end, looping) = self.read_transform(origin, uid, |t| (t.end_time, t.is_looping())).unwrap_or((rec.end_time, rec.looping));
@@ -1023,14 +1024,14 @@ impl Tree {
         if self.seqs.get(s.0 as usize).is_none_or(|x| x.is_none()) {
             return;
         }
-        let (origin, uids) = {
+        let (origin, mut uids) = {
             let q = self.seq(s);
             if q.transforms.is_empty() {
                 return;
             }
             (q.origin, std::mem::take(&mut q.transforms))
         };
-        for rec in uids {
+        for rec in uids.iter() {
             let uid = rec.uid;
             // t.AbortTargetSequence = null; t.CompletionTargetSequence = null; if (!t.HasStartValue) remove it from its transformable
             let mut remove = false;
@@ -1046,6 +1047,11 @@ impl Tree {
         let (cb, origin) = {
             let q = self.seq(s);
             q.last = None;
+            // the emptied buffer goes back, so that its capacity is kept
+            uids.clear();
+            if q.transforms.is_empty() {
+                q.transforms = uids;
+            }
             (q.on_abort.take(), q.origin)
         };
         if let Some(cb) = cb {
@@ -1075,7 +1081,11 @@ impl Tree {
         }
         for (i, slot) in self.seqs.iter_mut().enumerate() {
             if slot.is_some() && !live[i] {
-                *slot = None;
+                if let Some(seq) = slot.take() {
+                    let mut v = seq.transforms;
+                    v.clear();
+                    self.seq_vec_pool.push(v);
+                }
                 self.free_seqs.push(i as u32);
             }
         }

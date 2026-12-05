@@ -70,6 +70,10 @@ pub struct FrameStats {
     ///
     /// [`Renderer::set_gpu_timing`]: crate::Renderer::set_gpu_timing
     pub gpu_time: Option<std::time::Duration>,
+    /// Buffered containers whose frame buffers were redrawn this frame.
+    pub fb_redraws: u32,
+    /// Buffered containers drawn from the buffers of an earlier frame (their content had not changed).
+    pub fb_reused: u32,
 }
 
 #[derive(Debug)]

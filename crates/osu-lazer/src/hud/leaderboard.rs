@@ -229,15 +229,15 @@ impl LeaderboardScore {
     fn set_values(&mut self, tree: &mut Tree, total_score: i64, accuracy: f64, combo: i32) {
         if self.last_score != Some(total_score) {
             self.last_score = Some(total_score);
-            tree.set_text(self.score_text, &thousands(total_score));
+            tree.set_text_fmt(self.score_text, format_args!("{}", Thousands(total_score)));
         }
         if self.last_accuracy != Some(accuracy) {
             self.last_accuracy = Some(accuracy);
-            tree.set_text(self.accuracy_text, &format_accuracy(accuracy));
+            tree.set_text_fmt(self.accuracy_text, format_args!("{}", Accuracy(accuracy)));
         }
         if self.last_combo != Some(combo) {
             self.last_combo = Some(combo);
-            tree.set_text(self.combo_text, &format!("{combo}x"));
+            tree.set_text_fmt(self.combo_text, format_args!("{combo}x"));
         }
     }
 

@@ -187,7 +187,7 @@ fn glowing_buffered_node_inflates_its_quad_and_draws_children_in_white() {
     let c = tree.add(root, Kind::Container);
     tree.set_position(c, v2(100.0, 100.0));
     tree.set_size(c, v2(50.0, 20.0));
-    tree.set_buffered(c, Some(Buffered { blur_sigma: v2(10.0, 10.0), grayscale: 0.0, glow: true }));
+    tree.set_buffered(c, Some(Buffered { blur_sigma: v2(10.0, 10.0), glow: true, ..Default::default() }));
     let child = tree.add(c, Kind::Box);
     tree.set_size(child, v2(10.0, 10.0));
     tree.set_colour(c, ColourInfo::from_color4(Color4::new(1.0, 0.0, 0.0, 1.0)));

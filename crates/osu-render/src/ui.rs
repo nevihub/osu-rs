@@ -239,6 +239,8 @@ pub(crate) struct UiCmd {
     pub shader: Option<(u32, u32)>,
     /// Index into the mask table (0 is the renderer's root mask, the scene's masks follow).
     pub mask: u32,
+    /// The quad draws a buffered container's frame buffer instead of a picture (`buffered.rs`).
+    pub fb: Option<crate::buffered::FbRef>,
 }
 
 struct MaskEntry {
@@ -401,6 +403,7 @@ impl Scene {
             triangle: q.triangle,
             shader,
             mask: self.ui.current_record,
+            fb: None,
         }));
     }
 
@@ -408,7 +411,16 @@ impl Scene {
     /// intersection of its bounding box with the enclosing ones) until the matching [`Scene::pop_masking`].
     pub fn push_masking(&mut self, info: &MaskingInfo) {
         self.ui.stack.push(MaskEntry { info: *info, record: 0 });
-        self.set_masking_info(info);
+        self.set_masking_info(info, false);
+        let last = self.ui.stack.len() - 1;
+        self.ui.stack[last].record = self.ui.current_record;
+    }
+
+    /// `IRenderer.PushMaskingInfo(info, overwritePreviousScissor: true)`: as [`Scene::push_masking`], but the enclosing masks'
+    /// scissors do not clip (the frame buffer of a buffered container is drawn without them).
+    pub(crate) fn push_masking_overwrite(&mut self, info: &MaskingInfo) {
+        self.ui.stack.push(MaskEntry { info: *info, record: 0 });
+        self.set_masking_info(info, true);
         let last = self.ui.stack.len() - 1;
         self.ui.stack[last].record = self.ui.current_record;
     }
@@ -433,14 +445,17 @@ impl Scene {
 
     /// framework: osu.Framework/Graphics/Rendering/Renderer.cs Renderer.setMaskingInfo, pushing (the viewport scale is 1,
     /// the scissor offset zero, and nothing is batched by state here, so no flush).
-    fn set_masking_info(&mut self, info: &MaskingInfo) {
+    ///
+    /// `overwrite_scissor` is `PushMaskingInfo(info, overwritePreviousScissor: true)`: the scissor is the info's own box, not its
+    /// intersection with the enclosing ones.
+    fn set_masking_info(&mut self, info: &MaskingInfo, overwrite_scissor: bool) {
         if self.ui.current.as_ref() == Some(info) {
             return;
         }
         let a = info.screen_space_aabb;
         let actual = [a[0], a[1], a[0] + a[2], a[1] + a[3]];
         let top = self.ui.scissors.last().copied().unwrap_or(ROOT_SCISSOR);
-        let scissor = intersect(top, actual);
+        let scissor = if overwrite_scissor { actual } else { intersect(top, actual) };
         self.ui.scissors.push(scissor);
         // The stack was pushed before this call, so masking is active when it is not empty.
         self.ui.masks.push(mask_record(info, scissor, !self.ui.stack.is_empty()));

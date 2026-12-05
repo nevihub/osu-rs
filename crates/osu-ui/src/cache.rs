@@ -133,6 +133,7 @@ impl Tree {
     /// `Invalidation.DrawSize` of `id` itself: draw size changed (own size or relative size axes, or the parent's size for a
     /// relatively sized node). Children see their parent's `ChildSize` change.
     pub(crate) fn inv_size(&mut self, id: NodeId) {
+        self.size_epoch += 1;
         let kind = self.nodes[id.0 as usize].kind;
         if kind == Kind::FillFlow || kind == Kind::Grid {
             self.mark_layout(id);
@@ -148,6 +149,7 @@ impl Tree {
     /// The space the children live in (`ChildSize`, `ChildOffset`, `RelativeChildSize/Offset`) changed:
     /// `CompositeDrawable.OnInvalidate` for `Invalidation.DrawSize`.
     pub(crate) fn inv_children_space(&mut self, id: NodeId) {
+        self.size_epoch += 1;
         let mut i = 0;
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];

@@ -21,6 +21,17 @@ struct Globals {
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 
+// The pass the quads are drawn in: the window, or a buffered container's frame buffer (framework: BufferedDrawNode.Draw, which
+// pushes the projection of the container's screen-space rectangle and a viewport of the buffer's size). Positions stay in window
+// pixels; the vertex stage maps them with the origin and scale, the fragment stage maps the pixel back for the masks.
+struct PassParams {
+    origin: vec2<f32>, // the window position of the target's top-left corner
+    scale: vec2<f32>,  // target pixels per window pixel
+    size: vec2<f32>,   // the target's size in pixels
+    pad: vec2<f32>,
+};
+@group(3) @binding(0) var<uniform> pass_p: PassParams;
+
 @group(1) @binding(0) var ui_sampler: sampler;
 @group(1) @binding(1) var ui0: texture_2d<f32>;
 @group(1) @binding(2) var ui1: texture_2d<f32>;
@@ -87,7 +98,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
         default: { pos = i.pb.zw; col = i.c_tl; uv = vec2<f32>(i.coord.x, i.coord.y); }
     }
     var o: VOut;
-    o.clip = vec4<f32>(pos.x / g.vp_off.x * 2.0 - 1.0, 1.0 - pos.y / g.vp_off.y * 2.0, 0.0, 1.0);
+    let tp = (pos - pass_p.origin) * pass_p.scale;
+    o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
     o.colour = col;
     o.uv = uv;
     o.tex_rect = i.tex_rect;
@@ -436,7 +448,8 @@ fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> 
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
-    let frag = i.clip; // the fragment position (pixel centre, window pixels)
+    // the fragment position (pixel centre) in window pixels
+    let frag = vec4<f32>(i.clip.xy / pass_p.scale + pass_p.origin, i.clip.zw);
     // Derivatives first, while the control flow is still uniform.
     let ddx = dpdx(i.uv);
     let ddy = dpdy(i.uv);

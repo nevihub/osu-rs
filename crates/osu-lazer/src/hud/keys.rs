@@ -70,7 +70,7 @@ impl KeyCounterDisplay {
                 // LoadComplete: `CountPresses.BindValueChanged(..., true)` and `if (Trigger.IsActive) Activate()`
                 c.started = true;
                 c.shown_count = k.count;
-                tree.set_text(c.count_text, &thousands(i64::from(k.count)));
+                tree.set_text_fmt(c.count_text, format_args!("{}", Thousands(i64::from(k.count))));
                 if k.down {
                     c.activate(tree);
                 }
@@ -78,7 +78,7 @@ impl KeyCounterDisplay {
             }
             if k.count != c.shown_count {
                 c.shown_count = k.count;
-                tree.set_text(c.count_text, &thousands(i64::from(k.count)));
+                tree.set_text_fmt(c.count_text, format_args!("{}", Thousands(i64::from(k.count))));
             }
             if k.down && !c.active {
                 c.activate(tree);

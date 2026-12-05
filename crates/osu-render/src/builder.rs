@@ -54,6 +54,73 @@ pub(crate) struct UiInst {
     pub ids: [u32; 4],
 }
 
+/// The pass a UI quad is drawn in (`ui.wgsl` `PassParams`): the window, or a buffered container's frame buffer.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct PassParams {
+    /// the window position of the target's top-left corner
+    pub origin: [f32; 2],
+    /// target pixels per window pixel
+    pub scale: [f32; 2],
+    /// the target's size in pixels
+    pub size: [f32; 2],
+    pub pad: [f32; 2],
+}
+
+/// Dynamic-offset stride of `PassParams` slots.
+pub(crate) const PASS_STRIDE: u64 = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EffectKind {
+    Blur,
+    Grayscale,
+}
+
+/// `effects.wgsl` `Params`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct EffectParams {
+    pub tex_size: [f32; 2],
+    pub radius: i32,
+    pub sigma: f32,
+    pub direction: [f32; 2],
+    pub strength: f32,
+    pub pad: f32,
+}
+
+/// Batches of the UI atlas sets are numbered from 0; from this number up a batch draws the frame buffer `set - FB_SET_BASE`
+/// (`region * 3 + which`).
+pub(crate) const FB_SET_BASE: u32 = 1 << 24;
+
+/// One buffered container of the frame, as the builder lays it out.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Region {
+    /// Index into `Scene::buffered`.
+    pub scene_index: u32,
+    pub id: u64,
+    /// The buffers' size in pixels.
+    pub size: [u32; 2],
+    /// What the contents are: equal versions draw the same buffer. A container that is not cached always differs.
+    pub version: u64,
+    pub cached: bool,
+    /// Index into `FrameBuilder::batches` of the end marker.
+    pub end_batch: usize,
+    /// Pass parameter slot (`passes[slot]`).
+    pub slot: u32,
+    /// This container's effect passes: `effects[effect_first..effect_first + effect_count]`.
+    pub effect_first: u32,
+    pub effect_count: u32,
+    /// Which of the three textures the frame draws.
+    pub needs: [bool; 3],
+}
+
+/// One effect pass in the order of drawing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EffectRec {
+    pub kind: EffectKind,
+    pub params: EffectParams,
+}
+
 /// Where a picture of the UI atlas sits: its page and its rectangle in page units.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UiRect {
@@ -75,6 +142,8 @@ pub(crate) enum Batch {
     Sliders { first: u32, count: u32 },
     /// UI quads `ui[first..first + count]`, all in UI atlas set `set` and one blend mode.
     Ui { first: u32, count: u32, set: u32, additive: bool },
+    /// The start (`begin`) or the end of a buffered container's content, `regions[region]`.
+    Region { region: u32, begin: bool },
 }
 
 /// One slider body: `ranges` are index ranges `(first, count)` into the mesh arena, drawn with `base_vertex`;
@@ -110,6 +179,12 @@ pub(crate) struct FrameBuilder {
     pub ui: Vec<UiInst>,
     /// The mask table of the frame: the root mask (the window), then the scene's masks.
     pub masks: Vec<MaskRecord>,
+    /// The buffered containers of the frame, the effect passes of all of them, and the pass parameter slots (0 is the window).
+    pub regions: Vec<Region>,
+    pub effects: Vec<EffectRec>,
+    pub passes: Vec<PassParams>,
+    /// Open regions: (index into `regions`, index of the first UI instance of its content, whether another container was seen inside).
+    region_stack: Vec<(u32, usize, bool)>,
     /// Index of the first shader block in `masks`.
     pub shader_base: u32,
     /// Where each registered UI picture the renderer holds sits (`None`: not uploaded).
@@ -150,6 +225,10 @@ impl FrameBuilder {
             shapes: Vec::new(),
             ui: Vec::new(),
             masks: Vec::new(),
+            regions: Vec::new(),
+            effects: Vec::new(),
+            passes: Vec::new(),
+            region_stack: Vec::new(),
             shader_base: 0,
             ui_rects: Vec::new(),
             window: [1.0, 1.0],
@@ -248,15 +327,35 @@ impl FrameBuilder {
         }
         // Keep what the previous frame drew: callers may draw it by id alone.
         self.arena.evict_over_budget(self.frame - 1, self.mesh_budget);
+        self.regions.clear();
+        self.effects.clear();
+        self.region_stack.clear();
+        self.passes.clear();
+        self.passes.push(PassParams { origin: [0.0; 2], scale: [1.0; 2], size: self.window, pad: [0.0; 2] });
         if scene.ui.quads > 0 {
             self.build_masks(scene);
         }
         for cmd in &scene.cmds {
             match *cmd {
+                Cmd::BufferBegin(i) => {
+                    self.flush_ui();
+                    self.flush();
+                    self.close_group();
+                    self.begin_region(scene, i);
+                }
+                Cmd::BufferEnd => {
+                    self.flush_ui();
+                    self.flush();
+                    self.close_group();
+                    self.end_region(scene);
+                }
                 Cmd::Ui(u) => {
                     self.flush();
                     self.close_group();
                     self.push_ui(&u);
+                }
+                Cmd::Slider { .. } | Cmd::Shape(_) | Cmd::Stable { .. } | Cmd::Text { .. } if !self.region_stack.is_empty() => {
+                    todo!("osu-render: shapes, text and slider bodies of the older Scene API inside a buffered container (only UI quads are drawn into frame buffers)")
                 }
                 Cmd::Slider { id, pts, pts_len, radius, border, body, alpha, border_frac, start, end, grad } => {
                     self.flush_ui();
@@ -339,6 +438,152 @@ impl FrameBuilder {
         Ok(())
     }
 
+    /// framework: BufferedDrawNode.Draw (`RequiresRedraw` and the effect buffers): lays out the container's frame buffers and the
+    /// pass its content is drawn in. Everything drawn until `end_region` goes into the frame buffer.
+    fn begin_region(&mut self, scene: &Scene, scene_index: u32) {
+        let b = &scene.buffered[scene_index as usize];
+        let size = b.buffer_size();
+        let region = self.regions.len() as u32;
+        // `PushOrtho(screenSpaceDrawRectangle)` over a viewport of the buffer's size
+        let slot = self.passes.len() as u32;
+        self.passes.push(PassParams {
+            origin: [b.rect[0], b.rect[1]],
+            scale: [size[0] as f32 / b.rect[2].max(f32::MIN_POSITIVE), size[1] as f32 / b.rect[3].max(f32::MIN_POSITIVE)],
+            size: [size[0] as f32, size[1] as f32],
+            pad: [0.0; 2],
+        });
+        // the effect passes read the buffer before and write the next: effect buffers are cycled
+        let effect_first = self.effects.len() as u32;
+        let mut count = 0u32;
+        for p in b.passes() {
+            let rad = p.rotation.to_radians();
+            self.effects.push(EffectRec {
+                kind: p.kind,
+                params: EffectParams {
+                    tex_size: [size[0] as f32, size[1] as f32],
+                    radius: p.radius,
+                    sigma: p.sigma,
+                    direction: [rad.cos(), rad.sin()],
+                    strength: p.strength,
+                    pad: 0.0,
+                },
+            });
+            count += 1;
+        }
+        let needs = [true, count >= 1, count >= 2];
+        if let Some(outer) = self.region_stack.last_mut() {
+            outer.2 = true;
+        }
+        self.regions.push(Region {
+            scene_index,
+            id: b.id,
+            size,
+            version: 0,
+            cached: b.cached,
+            end_batch: 0,
+            slot,
+            effect_first,
+            effect_count: count,
+            needs,
+        });
+        self.batches.push(Batch::Region { region, begin: true });
+        self.region_stack.push((region, self.ui.len(), false));
+        self.ui_run_start = self.ui.len();
+    }
+
+    fn end_region(&mut self, scene: &Scene) {
+        let (region, start, nested) = self.region_stack.pop().expect("a region is open");
+        let end_batch = self.batches.len();
+        self.batches.push(Batch::Region { region, begin: false });
+        self.ui_run_start = self.ui.len();
+        let r = self.regions[region as usize];
+        // an uncached container (and one that holds another) draws every frame
+        let version = if r.cached && !nested {
+            self.region_version(scene, region, start)
+        } else {
+            self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(region) ^ 0xD1B5_4A32_D192_ED03
+        };
+        self.regions[region as usize].version = version;
+        self.regions[region as usize].end_batch = end_batch;
+    }
+
+    /// What a cached container's buffers hold, as a number: its effect settings and everything its content draws, relative to
+    /// the container's top-left corner (so that moving the container is not a change).
+    fn region_version(&self, scene: &Scene, region: u32, start: usize) -> u64 {
+        struct Fnv(u64);
+        impl Fnv {
+            fn word(&mut self, w: u32) {
+                for byte in w.to_le_bytes() {
+                    self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            fn f(&mut self, v: f32) {
+                self.word(v.to_bits());
+            }
+            fn fs(&mut self, v: &[f32]) {
+                for x in v {
+                    self.f(*x);
+                }
+            }
+        }
+        let r = &self.regions[region as usize];
+        let pass = self.passes[r.slot as usize];
+        let (ox, oy) = (pass.origin[0], pass.origin[1]);
+        let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+        h.word(r.size[0]);
+        h.word(r.size[1]);
+        h.fs(&pass.scale);
+        for e in &self.effects[r.effect_first as usize..(r.effect_first + r.effect_count) as usize] {
+            h.fs(bytemuck::cast_slice(std::slice::from_ref(&e.params)));
+        }
+        h.fs(&scene.buffered[r.scene_index as usize].background);
+        // the masks of the content, made relative to the corner: a masking position is `[x y 1] * M`, so the translation row
+        // becomes `row2 + ox * row0 + oy * row1`
+        let mask_hash = |h: &mut Fnv, k: u32| {
+            let Some(m) = self.masks.get(k as usize) else { return };
+            for c in 0..3 {
+                let t = m.rows[2][c] + ox * m.rows[0][c] + oy * m.rows[1][c];
+                h.f(m.rows[0][c]);
+                h.f(m.rows[1][c]);
+                h.f(t);
+            }
+            h.fs(&m.rect);
+            h.fs(&[m.scissor[0] - ox, m.scissor[1] - oy, m.scissor[2] - ox, m.scissor[3] - oy]);
+            h.fs(&m.p0);
+            h.fs(&m.p1);
+            h.fs(&m.p2);
+            for b in &m.border {
+                h.fs(b);
+            }
+        };
+        for u in &self.ui[start..] {
+            h.fs(&[u.pa[0] - ox, u.pa[1] - oy, u.pa[2] - ox, u.pa[3] - oy, u.pb[0] - ox, u.pb[1] - oy, u.pb[2] - ox, u.pb[3] - oy]);
+            for c in &u.colours {
+                h.fs(c);
+            }
+            h.fs(&u.coord);
+            h.fs(&u.tex_rect);
+            h.fs(&u.misc[..2]);
+            if u.ids[3] & 96 != 0 {
+                // an Argon bar: the block is a record of the mask table
+                if let Some(b) = self.masks.get(u.misc[2] as usize) {
+                    h.fs(&b.rows[0]);
+                    h.fs(&b.rows[1]);
+                    h.fs(&b.rows[2]);
+                    h.fs(&b.rect);
+                }
+            } else {
+                h.f(u.misc[2]);
+            }
+            h.f(u.misc[3]);
+            mask_hash(&mut h, u.ids[0]);
+            h.word(u.ids[1]);
+            h.word(u.ids[2]);
+            h.word(u.ids[3]);
+        }
+        h.0
+    }
+
     /// Ends the run of UI quads that started at `ui_run_start` as one batch.
     fn flush_ui(&mut self) {
         if self.ui.len() > self.ui_run_start {
@@ -376,14 +621,19 @@ impl FrameBuilder {
     /// framework: Graphics/Rendering/RendererExtensions.cs RendererExtensions.DrawQuad
     fn push_ui(&mut self, u: &UiCmd) {
         // A picture that is not in the atlas (not registered, or removed) draws nothing.
-        let (rect, size, page, slot) = match u.texture {
-            UiTexture::White => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 255u32),
-            UiTexture::Image(img) => {
+        let (rect, size, page, slot) = match (u.texture, u.fb) {
+            // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
+            (_, Some(_)) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 0u32),
+            (UiTexture::White, None) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 255u32),
+            (UiTexture::Image(img), None) => {
                 let Some(Some(r)) = self.ui_rects.get(img.0 as usize) else { return };
                 (r.rect, r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
             }
         };
-        let set = page / crate::ui_atlas::PAGES_PER_SET;
+        let set = match u.fb {
+            Some(f) => FB_SET_BASE + f.region * 3 + u32::from(f.which),
+            None => page / crate::ui_atlas::PAGES_PER_SET,
+        };
         // `Texture.GetTextureRect(area)`: fractions of the texture to fractions of the page.
         let map = |a: [f32; 4]| -> [f32; 4] {
             let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
@@ -438,7 +688,7 @@ impl FrameBuilder {
 
     fn push_shapes(&mut self, cmd: Cmd, scene: &Scene, queue: &wgpu::Queue) {
         match cmd {
-            Cmd::Slider { .. } | Cmd::Ui(_) => unreachable!("sliders and UI quads are handled by build"),
+            Cmd::Slider { .. } | Cmd::Ui(_) | Cmd::BufferBegin(_) | Cmd::BufferEnd => unreachable!("sliders, UI quads and buffered containers are handled by build"),
             Cmd::Shape(s) => self.shape(&s),
             Cmd::Stable { font, base_px, scale, pos, color, align, text, len } => {
                 let s = &scene.text[text as usize..(text + len) as usize];

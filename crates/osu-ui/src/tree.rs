@@ -22,6 +22,8 @@ pub struct Tree {
     clocks: Vec<f64>,
     pub(crate) seqs: Vec<Option<Seq>>,
     pub(crate) free_seqs: Vec<u32>,
+    /// The record buffers of freed sequences (their capacity is reused by the next sequences).
+    pub(crate) seq_vec_pool: Vec<Vec<crate::transform::TfRec>>,
     /// Sequences created since the last sweep, and how many make the next sweep worthwhile.
     pub(crate) seq_created: u32,
     pub(crate) seq_sweep_at: u32,
@@ -49,6 +51,14 @@ pub struct Tree {
     pub(crate) extra_fonts: Vec<FontStore>,
     /// Text nodes whose layout is stale (`SpriteText.charactersCache`), laid out by `flush_text`.
     pub(crate) text_pending: Vec<NodeId>,
+    /// Scratch of `set_text_fmt` (swapped with the node's string, so both keep their capacity).
+    text_scratch: String,
+    /// Counts the changes that can alter a draw size (every `inv_size`, `inv_children_space` and re-parenting): a draw size read at
+    /// one epoch is still right at the same epoch.
+    pub(crate) size_epoch: u64,
+    pub(crate) grid_scratch: crate::grid::GridScratch,
+    /// What `layout_text` fills in place instead of making new option sets and buffers.
+    text_scratch_opts: Option<TextLayoutScratch>,
     /// `flush_text` is writing a text node's own size: that must not mark the layout stale again.
     pub(crate) in_text_flush: bool,
 }
@@ -76,6 +86,7 @@ impl Tree {
             clocks: vec![0.0],
             seqs: Vec::new(),
             free_seqs: Vec::new(),
+            seq_vec_pool: Vec::new(),
             seq_created: 0,
             seq_sweep_at: 64,
             seq_live: Vec::new(),
@@ -89,6 +100,10 @@ impl Tree {
             fonts: None,
             extra_fonts: Vec::new(),
             text_pending: Vec::new(),
+            text_scratch: String::new(),
+            size_epoch: 0,
+            grid_scratch: Default::default(),
+            text_scratch_opts: None,
             in_text_flush: false,
         }
     }
@@ -216,6 +231,7 @@ impl Tree {
         let c = &mut self.nodes[child.0 as usize];
         c.child_id = child_id;
         c.parent = Some(parent);
+        self.size_epoch += 1;
         if !c.remove_completed_overridden {
             c.remove_completed_transforms = parent_rct;
         }
@@ -858,6 +874,28 @@ impl Tree {
         self.mark_text(id);
         self.sync_present(id);
     }
+    /// The count of changes that can alter a draw size so far; equal values mean no `draw_size` changed in between.
+    pub fn size_epoch(&self) -> u64 {
+        self.size_epoch
+    }
+
+    /// `SpriteText.Text = ...` from format arguments: the text is formatted into a buffer the tree keeps, so a frame that changes a text
+    /// allocates nothing once the buffers have grown to the longest string.
+    pub fn set_text_fmt(&mut self, id: NodeId, args: std::fmt::Arguments<'_>) {
+        use std::fmt::Write;
+        let mut scratch = std::mem::take(&mut self.text_scratch);
+        scratch.clear();
+        let _ = scratch.write_fmt(args);
+        let t = self.text_mut(id);
+        if t.text == scratch {
+            self.text_scratch = scratch;
+            return;
+        }
+        std::mem::swap(&mut t.text, &mut scratch);
+        self.text_scratch = scratch;
+        self.mark_text(id);
+        self.sync_present(id);
+    }
     /// `SpriteText.Font = ...`
     pub fn set_font(&mut self, id: NodeId, font: FontUsage) {
         self.text_mut(id).font = font;
@@ -985,6 +1023,16 @@ impl Tree {
     fn layout_text(&mut self, id: NodeId) {
         let store = self.nodes[id.0 as usize].text.as_deref().expect("text state").store;
         let mut fonts = if store == 0 { self.fonts.take().expect("fonts") } else { std::mem::replace(&mut self.extra_fonts[store as usize - 1], FontStore::new(100.0)) };
+        // the option sets and the glyph buffers are the tree's and the node's own, filled in place: a layout allocates only when a
+        // buffer has to grow
+        let mut scratch = self.text_scratch_opts.take().unwrap_or_else(TextLayoutScratch::new);
+        let mut chars = {
+            // the node's font is lent to the options (swapped, not copied) for the length of the layout
+            let t = self.nodes[id.0 as usize].text.as_deref_mut().expect("text state");
+            std::mem::swap(&mut scratch.opts.font, &mut t.font);
+            std::mem::take(&mut t.characters)
+        };
+        chars.clear();
         let n = &self.nodes[id.0 as usize];
         let t = n.text.as_deref().expect("text state");
         let requires_w = t.explicit_width.is_none() && !n.relative_size_axes.has(Axes::X);
@@ -994,34 +1042,49 @@ impl Tree {
         } else {
             self.apply_relative_axes(id, n.relative_size_axes, v2(t.max_width.min(n.size.x), n.size.y), n.fill_mode).x - t.padding.right
         };
-        let opts = TextBuilderOptions {
-            font: t.font.clone(),
-            max_width,
-            use_font_size_as_height: t.use_full_glyph_height,
-            start_offset: v2(t.padding.left, t.padding.top),
-            spacing: t.spacing,
-            never_fixed_width: t.fixed_width_exclude.clone().unwrap_or_else(|| DEFAULT_NEVER_FIXED_WIDTH.to_vec()),
-            fallback_character: t.fallback_character,
-            fixed_width_reference_character: t.fixed_width_reference_character,
-            mode: if t.allow_multiline {
-                BuilderMode::Multiline
-            } else if t.truncate {
-                BuilderMode::Truncating(t.ellipsis_string.clone())
-            } else {
-                BuilderMode::Single
-            },
-        };
-        let text = t.text.clone();
+        let opts = &mut scratch.opts;
+        opts.max_width = max_width;
+        opts.use_font_size_as_height = t.use_full_glyph_height;
+        opts.start_offset = v2(t.padding.left, t.padding.top);
+        opts.spacing = t.spacing;
+        opts.never_fixed_width.clear();
+        opts.never_fixed_width.extend_from_slice(t.fixed_width_exclude.as_deref().unwrap_or(&DEFAULT_NEVER_FIXED_WIDTH));
+        opts.fallback_character = t.fallback_character;
+        opts.fixed_width_reference_character = t.fixed_width_reference_character;
+        let truncating = t.truncate && !t.allow_multiline;
+        // the ellipsis string's buffer is kept while the mode is another
+        if let BuilderMode::Truncating(e) = &mut opts.mode {
+            scratch.ellipsis_buf = std::mem::take(e);
+        }
+        if t.allow_multiline {
+            opts.mode = BuilderMode::Multiline;
+        } else if truncating {
+            let mut e = std::mem::take(&mut scratch.ellipsis_buf);
+            e.clear();
+            e.push_str(&t.ellipsis_string);
+            opts.mode = BuilderMode::Truncating(e);
+        } else {
+            opts.mode = BuilderMode::Single;
+        }
+        if truncating {
+            // TruncatingTextBuilder: the ellipsis is measured with these options
+            scratch.ellipsis.assign_ellipsis_of(&scratch.opts);
+        }
         let (pad_right, pad_bottom, t_max) = (t.padding.right, t.padding.bottom, t.max_width);
-        let mut chars = Vec::new();
         let (mut bounds, mut truncated, mut base) = (Vec2::ZERO, false, Some(0.0));
-        if !text.is_empty() {
-            let mut b = TextBuilder::new(&mut fonts, opts);
-            b.add_text(&text);
+        if !t.text.is_empty() {
+            let mut b = TextBuilder::new(&mut fonts, std::borrow::Cow::Borrowed(&scratch.opts));
+            if truncating {
+                b = b.with_ellipsis_options(&scratch.ellipsis);
+            }
+            b.characters = chars;
+            b.scratch = std::mem::take(&mut scratch.glyphs);
+            b.add_text(&t.text);
             bounds = b.bounds;
             truncated = b.is_truncated;
             base = b.try_line_base_height();
             chars = std::mem::take(&mut b.characters);
+            scratch.glyphs = std::mem::take(&mut b.scratch);
         }
         if store == 0 {
             self.fonts = Some(fonts);
@@ -1029,6 +1092,8 @@ impl Tree {
             self.extra_fonts[store as usize - 1] = fonts;
         }
         let n = &mut self.nodes[id.0 as usize];
+        std::mem::swap(&mut scratch.opts.font, &mut n.text.as_deref_mut().expect("text state").font);
+        self.text_scratch_opts = Some(scratch);
         let mut size = n.size;
         if requires_w {
             size.x = bounds.x + pad_right;
@@ -1980,8 +2045,38 @@ impl Tree {
         self.flow_row_offsets = row_offsets;
     }
 
+    /// (sequences alive, sequence slots): a count for tests that check sequences do not pile up.
+    pub fn sequence_counts(&self) -> (usize, usize) {
+        (self.seqs.iter().filter(|s| s.is_some()).count(), self.seqs.len())
+    }
+
     pub fn tracker_count(&self, id: NodeId) -> usize {
         self.nodes[id.0 as usize].trackers.len()
+    }
+}
+
+/// The option sets and the ellipsis glyph buffer of `Tree::layout_text`, kept between layouts.
+struct TextLayoutScratch {
+    opts: TextBuilderOptions,
+    ellipsis: TextBuilderOptions,
+    glyphs: Vec<crate::text::TextBuilderGlyph>,
+    ellipsis_buf: String,
+}
+
+impl TextLayoutScratch {
+    fn new() -> Self {
+        let opts = TextBuilderOptions {
+            font: FontUsage::default_usage(),
+            max_width: 0.0,
+            use_font_size_as_height: false,
+            start_offset: Vec2::ZERO,
+            spacing: Vec2::ZERO,
+            never_fixed_width: Vec::new(),
+            fallback_character: '?',
+            fixed_width_reference_character: 'm',
+            mode: BuilderMode::Single,
+        };
+        TextLayoutScratch { ellipsis: opts.clone(), opts, glyphs: Vec::new(), ellipsis_buf: String::new() }
     }
 }
 

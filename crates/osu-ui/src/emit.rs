@@ -11,7 +11,10 @@
 //! leaf's ready record. `Emitter::emit_reference` computes everything from the properties as the framework does; the two draw the
 //! same (tests compare them command for command).
 //!
-//! Not drawn: `BufferedContainer` (no such node), blending other than `Mixture` and `Additive` (the `Scene` has these two); in
+//! A `BufferedContainer` (`Node::buffered`) goes through `Sink::begin_buffered` / `end_buffered`: its children are drawn into its
+//! frame buffer and the result is blitted (`osu-render`'s `buffered.rs`).
+//!
+//! Not drawn: blending other than `Mixture` and `Additive` (the `Scene` has these two); in
 //! strict mode (`EmitOptions::strict`) the walk stops with `todo!` there, otherwise it draws with `Mixture` and counts the loss.
 
 use crate::cache::*;
@@ -21,7 +24,7 @@ use crate::node::*;
 use crate::shader::QuadShaders;
 use crate::text::TextBuilderGlyph;
 use crate::tree::Tree;
-use osu_render::{Blend, CompositeMasking, Corners, EdgeEffectKind, Layout, Scene, SliderId, SpriteTextPart, UiQuad, UiTexture};
+use osu_render::{Blend, BufferedBegin, CompositeMasking, Corners, EdgeEffectKind, Layout, Scene, SliderId, SpriteTextPart, UiQuad, UiTexture};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmitOptions {
@@ -43,6 +46,8 @@ pub struct EmitStats {
     pub edge_effects: u32,
     /// Leaves whose blending is neither `Mixture` nor `Additive`, drawn with `Mixture`.
     pub blend_approximated: u32,
+    /// Buffered containers (`BufferedBegin` each).
+    pub buffered: u32,
 }
 
 /// Where an emit walk puts what it draws. `Scene` goes through `SceneSink`; tests record the calls.
@@ -59,6 +64,10 @@ pub trait Sink {
     fn path(&mut self, _p: &PathDraw) {}
     /// A `CircularProgress`: a ring arc (`Scene::arc`). Tests that record calls may ignore it.
     fn progress(&mut self, _p: &ProgressDraw) {}
+    /// `BufferedDrawNode.Draw`: what follows, up to `end_buffered`, is the container's content (drawn into its frame buffer).
+    /// Tests that record calls may ignore it.
+    fn begin_buffered(&mut self, _b: &BufferedBegin) {}
+    fn end_buffered(&mut self) {}
 }
 
 /// What a `CircularProgress` leaf hands to `Sink::progress`.
@@ -112,6 +121,13 @@ impl Sink for SceneSink<'_> {
     #[inline]
     fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend) {
         self.0.ui_sprite_text(parts, colour, shadow, blend);
+    }
+    fn begin_buffered(&mut self, b: &BufferedBegin) {
+        self.0.buffered_begin(b);
+    }
+    #[inline]
+    fn end_buffered(&mut self) {
+        self.0.buffered_end();
     }
     fn progress(&mut self, p: &ProgressDraw) {
         // framework: CircularProgressDrawNode.Blit (the triangulated ring: `sh_CircularProgress`'s `distanceToProgress`)
@@ -400,6 +416,89 @@ pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &Dra
     })
 }
 
+/// framework: Drawable.DrawColourInfo of a `BufferedContainer` as `FrameBufferDrawColour` (`base.DrawColourInfo`): the colour the frame
+/// buffer is blitted with. The container's cached `DrawColourInfo` is the one its children get (white); this is the ordinary one.
+pub(crate) fn frame_buffer_draw_colour(tree: &Tree, id: NodeId, pci: &DrawColourInfo, pdi: &DrawInfo, di: &DrawInfo) -> DrawColourInfo {
+    let n = tree.node(id);
+    let mut ci = *pci;
+    let mut local = n.blending;
+    if n.parent.is_some() {
+        local.copy_from_parent(&ci.blending);
+    }
+    local.apply_default_to_inherited();
+    ci.blending = local;
+    let our = if n.alpha != 1.0 { n.colour.multiply_alpha(n.alpha) } else { n.colour };
+    if ci.colour.has_single_colour {
+        ci.colour.apply_child(our);
+    } else {
+        let parent = n.parent.expect("a gradient colour needs a parent");
+        let interp = Quad::from_rect(tree.draw_rectangle(id)).mul(&di.matrix.mul(&pdi.inverse));
+        let ps = tree.draw_size(parent);
+        ci.colour.apply_child_quad(our, [interp.tl / ps, interp.tr / ps, interp.bl / ps, interp.br / ps]);
+    }
+    ci
+}
+
+/// framework: BufferedDrawNode.ApplyState and BufferedContainerDrawNode.ApplyState: what `Scene::buffered_begin` takes. `pdi` and `pci`
+/// are the parent's `DrawInfo` and `DrawColourInfo`, `di` the container's own.
+pub(crate) fn buffered_begin_of(tree: &Tree, id: NodeId, pdi: &DrawInfo, pci: &DrawColourInfo, di: &DrawInfo, strict: bool, approx: &mut bool) -> BufferedBegin {
+    let n = tree.node(id);
+    let b = n.buffered.as_ref().expect("a buffered container");
+    // screenSpaceDrawRectangle = Source.ScreenSpaceDrawQuad.AABBFloat, clipped to the root node unless the frame buffer is cached
+    let mut rect = tree.screen_space_draw_quad_with(id, di).aabb_float();
+    if !b.cached {
+        let root = tree.screen_space_draw_quad(tree.root());
+        rect = RectF::intersect(rect, RectF::new(root.tl.x, root.tl.y, root.width(), root.height()));
+    }
+    let true_ci = frame_buffer_draw_colour(tree, id, pci, pdi, di);
+    // DrawColourInfo.Colour.ApplyChild(effectColour)
+    let mut effect = true_ci.colour;
+    effect.apply_child(b.effect_colour);
+    // the blit's own blending: `DrawNode.Draw` sets the container's `DrawColourInfo.Blending` (its own, defaults applied)
+    let mut own = n.blending;
+    own.apply_default_to_inherited();
+    let (blend, a1) = blend_of(&own, strict, &n.name);
+    // DrawEffectBlending
+    let mut eb = b.effect_blending;
+    eb.copy_from_parent(&n.blending);
+    eb.apply_default_to_inherited();
+    let (effect_blend, a2) = blend_of(&eb, strict, &n.name);
+    *approx |= a1 | a2;
+    let radius = [crate::tree::blur_kernel_size(b.blur_sigma.x), crate::tree::blur_kernel_size(b.blur_sigma.y)];
+    BufferedBegin {
+        id: u64::from(id.0),
+        rect: [rect.x, rect.y, rect.w, rect.h],
+        background: b.background_colour.to_array(),
+        frame_buffer_scale: [b.frame_buffer_scale.x, b.frame_buffer_scale.y],
+        blur_sigma: [b.blur_sigma.x, b.blur_sigma.y],
+        blur_radius: radius,
+        blur_rotation: b.blur_rotation,
+        grayscale: b.grayscale,
+        draw_original: b.draw_original,
+        effect_in_front: b.effect_in_front,
+        colour: corners(&true_ci.colour),
+        blend,
+        effect_colour: corners(&effect),
+        effect_blend,
+        cached: b.cached,
+    }
+}
+
+/// lazer: SegmentedGraphDrawNode.Draw: the quads of a `SegmentedGraph` node (a childless container with `Node::segmented`).
+/// `parent` is the parent's `DrawInfo` and `DrawColourInfo`, `di` the graph's own.
+fn emit_segments(tree: &Tree, sink: &mut impl Sink, id: NodeId, parent: (&DrawInfo, &DrawColourInfo), di: &DrawInfo, strict: bool, stats: &mut EmitStats) {
+    let (pdi, pci) = parent;
+    let node = tree.node(id);
+    let Some(st) = node.segmented.as_deref() else { return };
+    let own = frame_buffer_draw_colour(tree, id, pci, pdi, di);
+    let (blend, approx) = blend_of(&own.blending, strict, &node.name);
+    stats.blend_approximated += approx as u32;
+    crate::segmented::draw_segments(st, tree.draw_size(id), &di.matrix, &own, blend, |q| {
+        stats.quads += 1;
+        sink.quad(q);
+    });
+}
+
 fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
     match rec {
         Rec::None => {}
@@ -530,6 +629,24 @@ impl Emitter {
     fn walk_composite<S: Sink>(&mut self, tree: &Tree, sink: &mut S, o: EmitOptions, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo) {
         let n = tree.node(id);
         self.stats.containers_visited += 1;
+        if n.buffered.is_some() {
+            let (pdi, pci) = match n.parent {
+                Some(p) => (tree.draw_info(p), tree.draw_colour_info(p)),
+                None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+            };
+            let mut approx = false;
+            let b = buffered_begin_of(tree, id, &pdi, &pci, di, o.strict, &mut approx);
+            self.stats.blend_approximated += approx as u32;
+            self.stats.buffered += 1;
+            sink.begin_buffered(&b);
+        }
+        if n.segmented.is_some() {
+            let (pdi, pci) = match n.parent {
+                Some(p) => (tree.draw_info(p), tree.draw_colour_info(p)),
+                None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+            };
+            emit_segments(tree, sink, id, (&pdi, &pci), di, o.strict, &mut self.stats);
+        }
         let mask = composite_masking(tree, id, di, ci);
         if let Some(m) = &mask {
             self.stats.masks += 1;
@@ -556,6 +673,9 @@ impl Emitter {
         }
         if mask.is_some() {
             sink.end_masking();
+        }
+        if n.buffered.is_some() {
+            sink.end_buffered();
         }
     }
 
@@ -598,6 +718,24 @@ fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitS
     stats.containers_visited += 1;
     let masking = tree.hot[id.0 as usize].cflags & CF_MASKING != 0;
     let node = tree.node(id);
+    if node.buffered.is_some() {
+        let (pdi, pci) = match node.parent {
+            Some(p) => (tree.node(p).di, tree.node(p).ci),
+            None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+        };
+        let mut approx = false;
+        let b = buffered_begin_of(tree, id, &pdi, &pci, &node.di, false, &mut approx);
+        stats.blend_approximated += approx as u32;
+        stats.buffered += 1;
+        sink.begin_buffered(&b);
+    }
+    if node.segmented.is_some() {
+        let (pdi, pci) = match node.parent {
+            Some(p) => (tree.node(p).di, tree.node(p).ci),
+            None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+        };
+        emit_segments(tree, sink, id, (&pdi, &pci), &node.di, false, stats);
+    }
     if masking {
         let m = node.cmask.as_deref().expect("a drawn masking composite has its masking record");
         stats.masks += 1;
@@ -633,5 +771,8 @@ fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitS
     }
     if masking {
         sink.end_masking();
+    }
+    if node.buffered.is_some() {
+        sink.end_buffered();
     }
 }

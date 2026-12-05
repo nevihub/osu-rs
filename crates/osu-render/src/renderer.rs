@@ -1,4 +1,5 @@
-use crate::builder::{Batch, FrameBuilder, ImageRect, ShapeInst, SliderDraw, IMAGE_BASE, PAGES_PER_SET};
+use crate::buffered::{BufferGpu, PARAM_STRIDE};
+use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PAGES_PER_SET, PASS_STRIDE};
 use crate::config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::gpu_timer::GpuTimer;
 use crate::layout::Layout;
@@ -167,10 +168,48 @@ pub struct Renderer {
     builder: FrameBuilder,
     /// The UI quads' pipelines, atlas and buffers; made the first time a frame draws one.
     ui_gpu: Option<UiGpu>,
+    /// The frame buffers and effect pipelines of buffered containers; made the first time a frame draws one.
+    fbs: Option<BufferGpu>,
+    /// The containers whose content is being drawn (the pass targets above the window), and whether the pass of each was begun.
+    target_stack: Vec<(u32, bool)>,
     /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
     /// size is 1 MiB: measured against 256 KiB and 64 KiB with the `bench` example (a frame uploads about 160 KiB), the
     /// bigger chunk was the same or faster (fast-half mean 89 - 102 us against 96 - 108 us).
     belt: wgpu::util::StagingBelt,
+}
+
+/// framework: BufferedContainerDrawNode.PopulateContents (`drawBlurredFrameBuffer`, `drawGrayscaleFrameBuffer`): each pass draws the
+/// current buffer into the next effect buffer with blending off.
+fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[EffectRec], r: &Region, stats: &mut FrameStats) {
+    let entry = &fbs.entries[&r.id];
+    for k in 0..r.effect_count {
+        let index = r.effect_first + k;
+        let e = effects[index as usize];
+        let src = if k == 0 { 0 } else { 1 + ((k - 1) % 2) as usize };
+        let dst = 1 + (k % 2) as usize;
+        let target = &entry.tex[dst].as_ref().expect("effect buffer").view;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("osu-render effect"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(match e.kind {
+            EffectKind::Blur => &fbs.blur,
+            EffectKind::Grayscale => &fbs.gray,
+        });
+        pass.set_bind_group(0, fbs.params_group(), &[index * PARAM_STRIDE as u32]);
+        pass.set_bind_group(1, &entry.tex[src].as_ref().expect("source buffer").src_group, &[]);
+        pass.draw(0..3, 0..1);
+        stats.draw_calls += 1;
+    }
 }
 
 /// Backends to try in order. `WGPU_BACKEND` (for example `vulkan`, `dx12`, `vulkan,dx12`) overrides: then only that
@@ -675,6 +714,8 @@ impl Renderer {
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
             builder: FrameBuilder::new(layout, atlas),
             ui_gpu: None,
+            fbs: None,
+            target_stack: Vec::new(),
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
             queue,
@@ -838,6 +879,17 @@ impl Renderer {
                 ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
             }
         }
+    }
+
+    /// Makes the frame buffers the frame's buffered containers need (and drops the ones nobody drew for a while).
+    fn prepare_buffered(&mut self) {
+        let fbs = self.fbs.get_or_insert_with(|| BufferGpu::new(&self.device, self.format));
+        let ui = self.ui_gpu.as_ref().expect("a buffered container draws UI quads");
+        for r in &self.builder.regions {
+            let device = &self.device;
+            fbs.ensure(device, r.id, r.size, r.needs, self.builder.frame, &|v| ui.view_group(device, v));
+        }
+        fbs.evict(self.builder.frame);
     }
 
     /// Frees the atlas copy of a UI picture (see [`register_ui_image`](crate::register_ui_image)). A scene that draws it
@@ -1232,6 +1284,23 @@ impl Renderer {
                     ui.masks_replaced();
                 }
                 put(&ui.mask_buf.buf, 0, masks);
+                // the pass slots (the window and every buffered container's frame buffer)
+                if ui.pass_buf.reserve(&self.device, self.builder.passes.len() as u64 * PASS_STRIDE) {
+                    ui.pass_replaced();
+                }
+                for (k, p) in self.builder.passes.iter().enumerate() {
+                    put(&ui.pass_buf.buf, k as u64 * PASS_STRIDE, bytemuck::bytes_of(p));
+                }
+            }
+        }
+        if let Some(fbs) = &mut self.fbs
+            && !self.builder.effects.is_empty()
+        {
+            if fbs.params.reserve(&self.device, self.builder.effects.len() as u64 * PARAM_STRIDE) {
+                fbs.params_replaced();
+            }
+            for (k, e) in self.builder.effects.iter().enumerate() {
+                put(&fbs.params.buf, k as u64 * PARAM_STRIDE, bytemuck::bytes_of(&e.params));
             }
         }
         written
@@ -1297,6 +1366,10 @@ impl Renderer {
         }
         self.builder.window = [self.width as f32, self.height as f32];
         self.builder.build(scene, &self.queue)?;
+        let has_regions = !self.builder.regions.is_empty();
+        if has_regions {
+            self.prepare_buffered();
+        }
 
         self.ensure_sets();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1307,46 +1380,85 @@ impl Renderer {
         {
             ui.ensure_bind_groups(&self.device, 0);
         }
+        if let Some(fbs) = &mut self.fbs {
+            fbs.ensure_params_group(&self.device);
+        }
         let mut stats = FrameStats { bytes_uploaded: uploaded, acquire_time, ..Default::default() };
         if let Some(t) = &mut self.gpu_timer {
             stats.gpu_time = t.collect(&self.device);
         }
-        let timestamp_writes = self.gpu_timer.as_mut().and_then(|t| t.begin_frame());
+        // the frame's passes are several when containers are buffered: no timing then
+        let timestamp_writes = if has_regions { None } else { self.gpu_timer.as_mut().and_then(|t| t.begin_frame()) };
         {
             let bg = self.cfg.background;
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("osu-render frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: bg[0] as f64,
-                            g: bg[1] as f64,
-                            b: bg[2] as f64,
-                            a: bg[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
-                }),
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
-            let mut cur_set = 0u32;
-            // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 and 4: UI quads (mixture, additive)
-            let mut bound = 0u32;
-            // The set of UI atlas pages bound to group 1 while UI batches run.
-            let mut ui_set = 0u32;
-            for b in &self.builder.batches {
-                match *b {
+            let n = self.builder.batches.len();
+            let mut i = 0usize;
+            let mut main_begun = false;
+            let mut timestamp_writes = timestamp_writes;
+            self.target_stack.clear();
+            loop {
+                {
+                    // The target of this segment: the window, or the frame buffer of the innermost open container.
+                    let top = self.target_stack.last().copied();
+                    let region = top.map(|(r, _)| self.builder.regions[r as usize]);
+                    let (target_view, color_load, begun, depth_att) = match region {
+                        None => (
+                            &view,
+                            wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 },
+                            main_begun,
+                            Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &self.depth_view,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                                stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
+                            }),
+                        ),
+                        Some(r) => {
+                            let c = scene.buffered[r.scene_index as usize].background;
+                            let fbs = self.fbs.as_ref().expect("a container is being drawn");
+                            let v = &fbs.entries[&r.id].tex[0].as_ref().expect("main buffer").view;
+                            (v, wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: c[3] as f64 }, top.is_some_and(|t| t.1), None)
+                        }
+                    };
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(if region.is_some() { "osu-render frame buffer" } else { "osu-render frame" }),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: if begun { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(color_load) }, store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: depth_att,
+                        timestamp_writes: timestamp_writes.take(),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    match self.target_stack.last_mut() {
+                        Some(t) => t.1 = true,
+                        None => main_begun = true,
+                    }
+                    pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
+                    let flat = region.is_some();
+                    let slot = region.map_or(0, |r| r.slot);
+                    let mut cur_set = 0u32;
+                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 and 4: UI quads (mixture, additive)
+                    let mut bound = 0u32;
+                    // The set of UI atlas pages bound to group 1 while UI batches run.
+                    let mut ui_set = 0u32;
+                    while i < n {
+                        match self.builder.batches[i] {
+                            Batch::Region { region: k, begin } => {
+                                if begin {
+                                    // a cached container whose content did not change is blitted again without being redrawn
+                                    let r = self.builder.regions[k as usize];
+                                    let entry = &self.fbs.as_ref().expect("frame buffers").entries[&r.id];
+                                    if r.cached && entry.drawn == Some(r.version) {
+                                        stats.fb_reused += 1;
+                                        i = r.end_batch + 1;
+                                        continue;
+                                    }
+                                }
+                                break;
+                            }
                     Batch::Shapes { first, count, set } => {
                         if set != cur_set {
                             pass.set_bind_group(0, self.sets[set as usize].as_ref().expect("set made"), &[]);
@@ -1368,16 +1480,25 @@ impl Renderer {
                         let was_ui = bound == 3 || bound == 4;
                         if bound != want {
                             stats.pipeline_switches += 1;
-                            pass.set_pipeline(&ui.pipelines[additive as usize]);
+                            pass.set_pipeline(if flat { &ui.pipelines_flat[additive as usize] } else { &ui.pipelines[additive as usize] });
                             bound = want;
                         }
+                        let group = if set >= FB_SET_BASE {
+                            // a container's frame buffer: `region * 3 + which`
+                            let code = set - FB_SET_BASE;
+                            let id = self.builder.regions[(code / 3) as usize].id;
+                            &self.fbs.as_ref().expect("frame buffers").entries[&id].tex[(code % 3) as usize].as_ref().expect("buffer made").ui_group
+                        } else {
+                            ui.set(set)
+                        };
                         if !was_ui {
                             pass.set_vertex_buffer(0, ui.inst_buf.buf.slice(..));
                             pass.set_bind_group(2, ui.masks(), &[]);
-                            pass.set_bind_group(1, ui.set(set), &[]);
+                            pass.set_bind_group(3, ui.pass(), &[slot * PASS_STRIDE as u32]);
+                            pass.set_bind_group(1, group, &[]);
                             ui_set = set;
                         } else if ui_set != set {
-                            pass.set_bind_group(1, ui.set(set), &[]);
+                            pass.set_bind_group(1, group, &[]);
                             ui_set = set;
                         }
                         pass.draw(0..6, first..first + count);
@@ -1415,8 +1536,28 @@ impl Renderer {
                         }
                         stats.instances += count;
                     }
+                        }
+                        i += 1;
+                    }
                 }
+                // the pass ended: a container's content starts or ends here (or the frame is drawn)
+                if i >= n {
+                    break;
+                }
+                let Batch::Region { region: k, begin } = self.builder.batches[i] else { unreachable!("a pass only stops at a container") };
+                let r = self.builder.regions[k as usize];
+                if begin {
+                    stats.fb_redraws += 1;
+                    self.target_stack.push((k, false));
+                } else {
+                    self.target_stack.pop();
+                    let fbs = self.fbs.as_mut().expect("frame buffers");
+                    run_effects(&mut encoder, fbs, &self.builder.effects, &r, &mut stats);
+                    fbs.entries.get_mut(&r.id).expect("entry").drawn = Some(r.version);
+                }
+                i += 1;
             }
+            debug_assert!(self.target_stack.is_empty(), "a container was left open");
         }
         let mut capture = None;
         if std::mem::take(&mut self.capture_requested) {

@@ -61,7 +61,7 @@ impl ScoreCounter {
         let v = self.rolling.displayed(now) as i64;
         if v != self.shown {
             self.shown = v;
-            self.text.set_text(tree, &v.to_string());
+            self.text.set_text_fmt(tree, format_args!("{v}"));
             // ArgonScoreCounter.updateWireframe
             let n = self.required_digits.max(digits(v));
             self.text.set_wireframe_len(tree, n);
@@ -108,11 +108,9 @@ impl AccuracyCounter {
 
     fn write(&mut self, tree: &mut Tree, v: f64) {
         // ArgonAccuracyTextComponent.Text: "100.00%" -> "100" and ".00"
-        let s = format_accuracy(v);
-        let s = s.replace('%', "");
-        let (whole, frac) = s.split_once('.').unwrap_or((&s, "00"));
-        self.whole.set_text(tree, whole);
-        self.fraction.set_text(tree, &format!(".{frac}"));
+        let (sign, whole, frac) = accuracy_parts(v);
+        self.whole.set_text_fmt(tree, format_args!("{sign}{whole}"));
+        self.fraction.set_text_fmt(tree, format_args!(".{frac:02}"));
         self.shown = v;
     }
 
@@ -175,7 +173,7 @@ impl ComboCounter {
         let v = self.rolling.displayed(now) as i32;
         if v != self.shown {
             self.shown = v;
-            self.text.set_text(tree, &format!("{v}x"));
+            self.text.set_text_fmt(tree, format_args!("{v}x"));
             // ArgonComboCounter.getDigitsRequiredForDisplayCount: DisplayXSymbol -> 2 + further digits
             let n = 1 + digits(v as i64);
             self.text.set_wireframe_len(tree, n);
@@ -218,7 +216,7 @@ impl PerformancePointsCounter {
         let v = self.rolling.displayed(now) as i32;
         if v != self.shown {
             self.shown = v;
-            self.text.set_text(tree, &v.to_string());
+            self.text.set_text_fmt(tree, format_args!("{v}"));
             // ArgonPerformancePointsCounter.updateWireframe: at least 3 digits
             self.text.set_wireframe_len(tree, 3.max(digits(v as i64)));
         }

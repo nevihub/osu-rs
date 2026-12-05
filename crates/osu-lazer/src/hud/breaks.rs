@@ -5,8 +5,7 @@
 //! osu.Game/Screens/Play/Break/{BreakInfo,BreakInfoLine,RemainingTimeCounter,BreakArrows,GlowIcon,BlurredIcon}.cs,
 //! osu.Game/Graphics/Containers/ParallaxContainer.cs, osu.Game/Graphics/Sprites/GlowingDrawable.cs, osu-framework Counter
 //!
-//! Shortcuts: the chevron glyphs are not drawn (`SpriteIcon`, no icon font store, see util::sprite_icon) and the glow and blur of the
-//! icons are the `buffered` state of the node (osu-render has no buffered container), the `BreakTracker.IsBreakTime` bindable has no
+//! Shortcuts: the glow and blur of the icons are drawn by osu-render's buffered container (`Node::buffered`); the `BreakTracker.IsBreakTime` bindable has no
 //! reader here (the playfield's own break behaviour is not part of the HUD), `scoreProcessor.Rank` is `RankFromScore` of the feed's
 //! accuracy and miss count with the `AdjustRank` of Hidden and Flashlight (other rank-adjusting mods are not modelled),
 //! `OsuSetting.MenuParallaxScale` is its default 1.
@@ -287,12 +286,12 @@ impl BreakOverlay {
         };
         if count != self.count {
             self.count = count;
-            tree.set_text(self.counter_text, &((count / 1000.0).ceil() as i64).to_string());
+            tree.set_text_fmt(self.counter_text, format_args!("{}", (count / 1000.0).ceil() as i64));
         }
         // `info.AccuracyDisplay.Current.BindTo(scoreProcessor.Accuracy)`, `GradeDisplay.Current` to `Rank`
         if self.last_accuracy != Some(accuracy) {
             self.last_accuracy = Some(accuracy);
-            tree.set_text(self.accuracy_text, &format_accuracy(accuracy));
+            tree.set_text_fmt(self.accuracy_text, format_args!("{}", Accuracy(accuracy)));
         }
         let rank = rank_from_score(accuracy, misses, &self.mods);
         if self.last_rank != Some(rank) {
@@ -408,7 +407,23 @@ fn glow_icon(tree: &mut Tree, parent: NodeId, type_name: &'static str, anchor_ri
     let icon = sprite_icon(tree, n, size, if anchor_right { Icon::ChevronRight } else { Icon::ChevronLeft });
     tree.set_anchor(icon, Anchor::CENTRE);
     tree.set_origin(icon, Anchor::CENTRE);
-    tree.set_buffered(n, Some(Buffered { blur_sigma: v2(sigma, sigma), grayscale: 0.0, glow: true }));
+    // lazer: GlowingDrawable (cachedFrameBuffer, DrawOriginal, GlowColour = EffectColour with the background the same colour at alpha 0), GlowIcon.load
+    // (GlowColour = OsuColour.BlueLighter), BlurredIcon (EffectBlending Additive, DrawOriginal false)
+    let glow = hex("ddffff");
+    let blurred = type_name == "BlurredIcon";
+    tree.set_buffered(
+        n,
+        Some(Buffered {
+            blur_sigma: v2(sigma, sigma),
+            glow: true,
+            cached: true,
+            draw_original: !blurred,
+            effect_colour: ColourInfo::from_color4(glow),
+            effect_blending: if blurred { BlendingParameters::ADDITIVE } else { BlendingParameters::INHERIT },
+            background_colour: Color4::new(glow.r, glow.g, glow.b, 0.0),
+            ..Default::default()
+        }),
+    );
     tree.set_auto_size_axes(n, Axes::BOTH);
     tree.set_relative_position_axes(n, Axes::X);
     tree.set_anchor(n, Anchor::CENTRE);

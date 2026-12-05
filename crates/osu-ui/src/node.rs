@@ -101,12 +101,46 @@ impl Default for EdgeEffect {
 }
 
 /// framework: osu.Framework/Graphics/Containers/BufferedContainer.cs (`BlurSigma`, `GrayscaleStrength`)
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Buffered {
     pub blur_sigma: Vec2,
     pub grayscale: f32,
     /// A `GlowingDrawable` (osu.Game/Graphics/Sprites/GlowingDrawable.cs): its draw quad is inflated by the blur kernel size so the glow is not cut.
     pub glow: bool,
+    /// `BlurRotation` in degrees
+    pub blur_rotation: f32,
+    /// `UsingCachedFrameBuffer` (the `cachedFrameBuffer` constructor argument): the buffers are redrawn only when the content changes.
+    pub cached: bool,
+    /// `DrawOriginal`
+    pub draw_original: bool,
+    /// `EffectPlacement.InFront` (the default is `Behind`)
+    pub effect_in_front: bool,
+    /// `EffectColour`
+    pub effect_colour: ColourInfo,
+    /// `EffectBlending` (`Inherit` by default)
+    pub effect_blending: BlendingParameters,
+    /// `BackgroundColour` (transparent black by default)
+    pub background_colour: Color4,
+    /// `FrameBufferScale`
+    pub frame_buffer_scale: Vec2,
+}
+
+impl Default for Buffered {
+    fn default() -> Self {
+        Buffered {
+            blur_sigma: Vec2::ZERO,
+            grayscale: 0.0,
+            glow: false,
+            blur_rotation: 0.0,
+            cached: false,
+            draw_original: false,
+            effect_in_front: false,
+            effect_colour: ColourInfo::WHITE,
+            effect_blending: BlendingParameters::INHERIT,
+            background_colour: Color4::new(0.0, 0.0, 0.0, 0.0),
+            frame_buffer_scale: Vec2::ONE,
+        }
+    }
 }
 
 /// The properties of a `Sprite` (and of a `Box`, whose texture is the white pixel).
@@ -298,6 +332,8 @@ pub struct Node {
     pub path: Option<Box<crate::path::PathState>>,
     /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
     pub circular: Option<ProgressState>,
+    /// A `SegmentedGraph`'s segments (a childless container; `segmented.rs`).
+    pub segmented: Option<Box<crate::segmented::SegmentedState>>,
     /// `TextFlowContainer.InnerFlow`: the text layout of a `FillFlow` (`textflow.rs`).
     pub text_flow: Option<Box<crate::textflow::TextFlowState>>,
     /// `TextFlowContainer.NewLineContainer`: `Some(IndicatesNewParagraph)`.
@@ -400,6 +436,7 @@ impl Node {
             triangles: None,
             path: None,
             circular: if kind == Kind::CircularProgress { Some(ProgressState::default()) } else { None },
+            segmented: None,
             text_flow: None,
             new_line: None,
             trackers: Vec::new(),

@@ -111,47 +111,57 @@ impl Tree {
 
     /// framework: GridContainer.layoutCells
     pub(crate) fn grid_layout(&mut self, id: NodeId) {
-        let Some(g) = self.nodes[id.0 as usize].grid.as_deref() else { return };
-        let (rows, columns) = (g.rows.clone(), g.columns.clone());
+        // the buffers are the tree's, so a layout allocates only when a grid has more cells than any before it
+        let mut sc = std::mem::take(&mut self.grid_scratch);
+        let Some(g) = self.nodes[id.0 as usize].grid.as_deref() else {
+            self.grid_scratch = sc;
+            return;
+        };
         let n_rows = g.content.len();
         let n_cols = g.n_cols;
         let draw = self.draw_size(id);
         let padding = self.nodes[id.0 as usize].padding;
         let width_span = draw.x - padding.total_horizontal();
         let height_span = draw.y - padding.total_vertical();
-        let col_sizes = self.grid_sizes_along_axis(id, Axes::X, width_span, &columns, n_cols, n_rows);
-        let row_sizes = self.grid_sizes_along_axis(id, Axes::Y, height_span, &rows, n_rows, n_cols);
-        let widths = distribute(&columns, width_span, col_sizes);
-        let heights = distribute(&rows, height_span, row_sizes);
+        self.grid_sizes_along_axis(id, Axes::X, width_span, &g.columns, n_cols, n_rows, &mut sc.widths);
+        self.grid_sizes_along_axis(id, Axes::Y, height_span, &g.rows, n_rows, n_cols, &mut sc.heights);
+        distribute(&g.columns, width_span, &mut sc.widths, &mut sc.entries);
+        distribute(&g.rows, height_span, &mut sc.heights, &mut sc.entries);
 
         // X and Y of a cell are the previous cell's position plus its size, whether or not the previous cell exists in the tree
-        let mut xs = vec![0.0f32; n_cols];
-        let mut ys = vec![0.0f32; n_rows];
+        sc.xs.clear();
+        sc.xs.resize(n_cols, 0.0);
+        sc.ys.clear();
+        sc.ys.resize(n_rows, 0.0);
         for c in 1..n_cols {
-            xs[c] = xs[c - 1] + widths[c - 1];
+            sc.xs[c] = sc.xs[c - 1] + sc.widths[c - 1];
         }
         for r in 1..n_rows {
-            ys[r] = ys[r - 1] + heights[r - 1];
+            sc.ys[r] = sc.ys[r - 1] + sc.heights[r - 1];
         }
         for col in 0..n_cols {
             for row in 0..n_rows {
                 let cell = self.nodes[id.0 as usize].grid.as_ref().and_then(|g| g.cells[row][col]);
                 let Some(cell) = cell else { continue };
-                self.set_size(cell, v2(widths[col], heights[row]));
+                self.set_size(cell, v2(sc.widths[col], sc.heights[row]));
                 if col > 0 {
-                    self.set_x(cell, xs[col]);
+                    self.set_x(cell, sc.xs[col]);
                 }
                 if row > 0 {
-                    self.set_y(cell, ys[row]);
+                    self.set_y(cell, sc.ys[row]);
                 }
             }
         }
+        self.grid_scratch = sc;
     }
 
-    /// framework: GridContainer.getCellSizesAlongAxis (`span_count` cells along the axis, `cross_count` along the other)
-    fn grid_sizes_along_axis(&self, id: NodeId, axis: Axes, span_length: f32, dims: &[Dimension], span_count: usize, cross_count: usize) -> Vec<f32> {
+    /// framework: GridContainer.getCellSizesAlongAxis (`span_count` cells along the axis, `cross_count` along the other); the sizes go
+    /// into `sizes`.
+    #[allow(clippy::too_many_arguments)]
+    fn grid_sizes_along_axis(&self, id: NodeId, axis: Axes, span_length: f32, dims: &[Dimension], span_count: usize, cross_count: usize, sizes: &mut Vec<f32>) {
         let g = self.nodes[id.0 as usize].grid.as_ref().expect("grid");
-        let mut sizes = vec![0.0f32; span_count];
+        sizes.clear();
+        sizes.resize(span_count, 0.0);
         for i in 0..span_count {
             if i >= dims.len() {
                 break;
@@ -184,23 +194,32 @@ impl Tree {
             }
             sizes[i] = sizes[i].clamp(d.min_size, d.max_size);
         }
-        sizes
     }
 }
 
-/// framework: GridContainer.distribute
-fn distribute(dimensions: &[Dimension], span_length: f32, mut cell_sizes: Vec<f32>) -> Vec<f32> {
+/// The buffers of `Tree::grid_layout`.
+#[derive(Default)]
+pub(crate) struct GridScratch {
+    widths: Vec<f32>,
+    heights: Vec<f32>,
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    entries: Vec<(usize, Dimension)>,
+}
+
+/// framework: GridContainer.distribute (`cell_sizes` in, the distributed sizes out)
+fn distribute(dimensions: &[Dimension], span_length: f32, cell_sizes: &mut [f32], entries: &mut Vec<(usize, Dimension)>) {
     // Indices of all distributed cells
-    let distributed: Vec<usize> = (0..cell_sizes.len()).filter(|&i| i >= dimensions.len() || dimensions[i].mode == GridSizeMode::Distributed).collect();
-    let mut entries: Vec<(usize, Dimension)> = distributed.iter().map(|&i| (i, if i >= dimensions.len() { Dimension::DISTRIBUTED } else { dimensions[i] })).collect();
-    let mut distribution_count = distributed.len() as i32;
+    entries.clear();
+    entries.extend((0..cell_sizes.len()).filter(|&i| i >= dimensions.len() || dimensions[i].mode == GridSizeMode::Distributed).map(|i| (i, if i >= dimensions.len() { Dimension::DISTRIBUTED } else { dimensions[i] })));
+    let mut distribution_count = entries.len() as i32;
     // Non-distributed size: Enumerable.Sum(float) adds in double
     let required_size = cell_sizes.iter().fold(0.0f64, |a, v| a + *v as f64) as f32;
     // Distribution size for _each_ distributed cell
     let mut distribution_size = (span_length - required_size).max(0.0) / distribution_count as f32;
     // Ordering is important to maximize excess at every step (OrderBy is stable)
     entries.sort_by(|a, b| a.1.range().partial_cmp(&b.1.range()).expect("finite ranges"));
-    for (index, dim) in entries {
+    for &(index, dim) in entries.iter() {
         // Cells start off at their minimum size, and the total size should not exceed their maximum size
         cell_sizes[index] = dim.max_size.min(dim.min_size + distribution_size);
         distribution_count -= 1;
@@ -208,5 +227,4 @@ fn distribute(dimensions: &[Dimension], span_length: f32, mut cell_sizes: Vec<f3
             distribution_size += (distribution_size - dim.range()).max(0.0) / distribution_count as f32;
         }
     }
-    cell_sizes
 }

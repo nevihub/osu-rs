@@ -49,7 +49,7 @@ impl DefaultScoreCounter {
         let v = self.rolling.displayed(now) as i64;
         if v != self.shown {
             self.shown = v;
-            tree.set_text(self.text, &format!("{v:06}"));
+            tree.set_text_fmt(self.text, format_args!("{v:06}"));
         }
     }
 }
@@ -74,7 +74,7 @@ impl DefaultAccuracyCounter {
         let v = self.rolling.displayed(now);
         if v != self.shown {
             self.shown = v;
-            tree.set_text(self.text, &format_accuracy(v));
+            tree.set_text_fmt(self.text, format_args!("{}", Accuracy(v)));
         }
     }
 }
@@ -99,7 +99,7 @@ impl DefaultComboCounter {
         let v = self.rolling.displayed(now) as i32;
         if v != self.shown {
             self.shown = v;
-            tree.set_text(self.text, &format!("{v}x"));
+            tree.set_text_fmt(self.text, format_args!("{v}x"));
         }
     }
 }
@@ -147,7 +147,7 @@ impl TrianglesPerformancePointsCounter {
         let v = self.rolling.displayed(now) as i32;
         if v != self.shown {
             self.shown = v;
-            tree.set_text(self.text, &v.to_string());
+            tree.set_text_fmt(self.text, format_args!("{v}"));
         }
     }
 }
@@ -382,7 +382,7 @@ impl DefaultKeyCounterDisplay {
             if !c.started {
                 c.started = true;
                 c.shown_count = k.count;
-                tree.set_text(c.count_text, &thousands(i64::from(k.count)));
+                tree.set_text_fmt(c.count_text, format_args!("{}", Thousands(i64::from(k.count))));
                 if k.down {
                     c.set_active(tree, true);
                 }
@@ -390,7 +390,7 @@ impl DefaultKeyCounterDisplay {
             }
             if k.count != c.shown_count {
                 c.shown_count = k.count;
-                tree.set_text(c.count_text, &thousands(i64::from(k.count)));
+                tree.set_text_fmt(c.count_text, format_args!("{}", Thousands(i64::from(k.count))));
             }
             if k.down != c.active {
                 c.set_active(tree, k.down);

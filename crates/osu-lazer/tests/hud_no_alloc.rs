@@ -20,9 +20,35 @@ thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) };
 }
 
+thread_local! {
+    /// The osu stacks of the allocations seen while `HUD_ALLOC_TRACE` is set (what to fix when a test fails).
+    static TRACES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+static TRACE: AtomicUsize = AtomicUsize::new(0);
+
 fn note() {
     if ARMED.try_with(Cell::get).unwrap_or(false) {
         HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
+        if TRACE.load(Ordering::Relaxed) != 0 {
+            // the capture allocates: pause the counter
+            let _ = ARMED.try_with(|a| a.set(false));
+            let bt = std::backtrace::Backtrace::force_capture().to_string();
+            let key;
+            {
+            let lines: Vec<&str> = bt.lines().filter(|l| l.contains("osu_ui::") || l.contains("osu_lazer::") || l.contains("osu_render::")).take(5).collect();
+            key = lines.iter().map(|l| l.trim().split_once(": ").map_or(*l, |x| x.1)).collect::<Vec<_>>().join(" <- ");
+            }
+            drop(bt);
+            let _ = TRACES.try_with(|t| {
+                if let Ok(mut t) = t.try_borrow_mut()
+                    && !t.contains(&key)
+                {
+                    t.push(key);
+                }
+            });
+            let _ = ARMED.try_with(|a| a.set(true));
+        }
     }
 }
 
@@ -65,6 +91,10 @@ struct Rig {
 impl Rig {
     /// `None` when this checkout has no `.assets/lazer`.
     fn new(skin: HudSkin) -> Option<Rig> {
+        Rig::with_setup(skin, HudSetup::default())
+    }
+
+    fn with_setup(skin: HudSkin, setup: HudSetup) -> Option<Rig> {
         let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
         let mut fonts = FontStore::new(100.0);
         for w in ["Regular", "Light", "SemiBold", "Bold"] {
@@ -96,14 +126,18 @@ impl Rig {
         tree.set_width(content, 1.0 / scale);
         tree.set_height(content, 1.0 / scale);
         let clock = tree.add_clock(0.0);
-        let hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup: HudSetup::default(), counter_stores: stores, textures, clock, playfield_skin_layer: (v2(0.0, 0.0), v2(1366.0, 768.0)) });
+        let hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup, counter_stores: stores, textures, clock, playfield_skin_layer: (v2(0.0, 0.0), v2(1366.0, 768.0)) });
         Some(Rig { tree, hud, gpu: Scene::new(), emitter: Emitter::new(), clock, time: -4.0 })
     }
 
     fn frame(&mut self) {
+        let state = HudState { total_score: 123_456, combo: 42, accuracy: 0.97, performance_points: Some(100.0), ..HudState::default() };
+        self.frame_with(state);
+    }
+
+    fn frame_with(&mut self, state: HudState) {
         self.time += 4.0;
         self.tree.set_clock_time(self.clock, self.time);
-        let state = HudState { total_score: 123_456, combo: 42, accuracy: 0.97, performance_points: Some(100.0), ..HudState::default() };
         self.hud.frame(&mut self.tree, &HudFrame { time: self.time, state, cursor: Vec2::ZERO, judgements: &[] });
         self.gpu.clear();
         self.emitter.emit(&self.tree, &mut self.gpu, EmitOptions::default());
@@ -134,4 +168,49 @@ fn argon_hud_does_not_allocate_in_steady_state() {
 #[test]
 fn triangles_hud_does_not_allocate_in_steady_state() {
     steady_state(HudSkin::Triangles);
+}
+
+/// Frames whose values change (score, combo, accuracy, health, performance points, the keys) must not touch the heap either once the
+/// text buffers have grown to the longest string they hold.
+fn changing_values(skin: HudSkin) {
+    // a loaded replay shows the key counters (a hidden display keeps its transforms pending, as lazer's does)
+    let Some(mut rig) = Rig::with_setup(skin, HudSetup { replay_loaded: true, ..HudSetup::default() }) else { return };
+    let state_at = |i: u32| {
+        let k = |n: u32| osu_lazer::hud::KeyState { count: (i / (2 * n)) as i32, down: (i / n) % 2 == 1 };
+        HudState {
+            total_score: i64::from(i) * 1237 % 1_000_000_000,
+            combo: (i % 1200) as i32,
+            accuracy: 0.5 + f64::from(i % 500) / 1000.0,
+            health: f64::from(i % 100) / 100.0,
+            performance_points: Some(f64::from(i % 3000) / 3.0),
+            miss_count: i / 400,
+            keys: [k(13), k(29), k(7)],
+        }
+    };
+    // long enough for the fade-ins, the rolling counters, the graph and the particles; the strings reach their longest at 1200 combo,
+    // 99.9 % and 999999999 points
+    for i in 0..4000 {
+        rig.frame_with(state_at(i));
+    }
+    assert!(!rig.gpu.is_empty(), "the scene is empty");
+    TRACE.store(std::env::var_os("HUD_ALLOC_TRACE").is_some() as usize, Ordering::SeqCst);
+    let ((), calls) = count(|| {
+        for i in 4000..4600 {
+            rig.frame_with(state_at(i));
+        }
+    });
+    let traces = TRACES.with(|t| t.borrow().join("
+"));
+    assert_eq!(calls, 0, "frames with changing values touched the heap {calls} times over 600 frames
+{traces}");
+}
+
+#[test]
+fn argon_hud_does_not_allocate_when_values_change() {
+    changing_values(HudSkin::Argon);
+}
+
+#[test]
+fn triangles_hud_does_not_allocate_when_values_change() {
+    changing_values(HudSkin::Triangles);
 }

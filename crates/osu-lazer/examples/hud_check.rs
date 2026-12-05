@@ -4,7 +4,7 @@
 //! and, with `--png`, offscreen PNGs drawn through `osu-render`.
 //!
 //! ```text
-//! cargo run --release -p osu-lazer --example hud_check -- <out dir> <set> <height> [--png] [--bench <frames>]
+//! cargo run --release -p osu-lazer --example hud_check -- <out dir> <set> <height> [--png] [--bench <frames>] [--until <ms>]
 //!   set: linear-argon | linear-triangles | spinner-argon      height: 1080 | 720
 //! ```
 //!
@@ -205,6 +205,8 @@ fn main() {
     let width = height * 16 / 9;
     let mut png = false;
     let mut bench: Option<u32> = None;
+    // stop after the snapshots up to this time (`--bench` then measures the frames that follow that one, e.g. inside the break)
+    let mut until = f64::INFINITY;
     // the oracle's HUD takes its first frame at gameplay time -4 ms (PROVEN by the health bar alpha at t=1000, see `check/`)
     let mut load_at = -4.0f64;
     let mut lead = 0.0f64;
@@ -218,6 +220,7 @@ fn main() {
             // the oracle's atlas log (ORACLE_ATLAS_LOG): pictures take lazer's place in the atlas, for pixel compares
             "--atlas-log" => atlas_log = Some(PathBuf::from(args.next().expect("file"))),
             "--lead" => lead = args.next().expect("ms").parse().expect("ms"),
+            "--until" => until = args.next().expect("ms").parse().expect("ms"),
             "--bench" => bench = Some(args.next().expect("frames").parse().expect("frames")),
             other => panic!("unknown option {other}"),
         }
@@ -276,7 +279,7 @@ fn main() {
     let mut host_t = load_at + CLOCK_OFFSET;
     let mut buf: Vec<HudJudgement> = Vec::new();
     let pps = golden_pp(&golden, skin);
-    for (snap_i, &(time, gameplay)) in times.iter().enumerate() {
+    for (snap_i, &(time, gameplay)) in times.iter().enumerate().take_while(|(_, (t, _))| *t <= until) {
         while host_t <= time + 1e-9 {
             let g = if host_t == time { gameplay } else { host_t - CLOCK_OFFSET };
             tree.set_clock_time(clock, g);

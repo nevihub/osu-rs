@@ -77,13 +77,18 @@ impl CounterText {
         tree.set_text(self.text, value);
     }
 
+    /// `Text = value` from format arguments (no allocation once the buffers have grown).
+    pub fn set_text_fmt(&self, tree: &mut Tree, args: std::fmt::Arguments<'_>) {
+        tree.set_text_fmt(self.text, args);
+    }
+
     /// `WireframeTemplate = new string('#', n)` (only when the length changes, as the callers check).
     pub fn set_wireframe_len(&mut self, tree: &mut Tree, n: usize) {
         if n == self.template_len {
             return;
         }
         self.template_len = n;
-        tree.set_text(self.wireframes, &"#".repeat(n));
+        tree.set_text_fmt(self.wireframes, format_args!("{:#<n$}", ""));
     }
 
     /// `WireframeTemplate = template` (the accuracy's `###`, `.##` and `#` parts).

@@ -206,6 +206,10 @@ impl SizePreservingText {
         tree.set_text(self.text, s);
     }
 
+    pub fn set_text_fmt(&self, tree: &mut Tree, args: std::fmt::Arguments<'_>) {
+        tree.set_text_fmt(self.text, args);
+    }
+
     /// `Update`: `Width = max(max, text.Width)`, same for the height (reads the text's size, so the layout of text comes first).
     pub fn update(&mut self, tree: &mut Tree) {
         tree.flush_text();
@@ -291,15 +295,35 @@ pub fn round_half_even(v: f64) -> f64 {
 
 /// `long.ToString("#,0")` (invariant culture).
 pub fn thousands(v: i64) -> String {
-    let s = v.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
+    Thousands(v).to_string()
+}
+
+/// `long.ToString("#,0")`, formatted without an allocation of its own (`format_args!("{}", Thousands(n))`).
+pub struct Thousands(pub i64);
+
+impl std::fmt::Display for Thousands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 < 0 {
+            f.write_str("-")?;
         }
-        out.push(ch);
+        let mut n = self.0.unsigned_abs();
+        // up to 7 groups of 3 digits
+        let mut groups = [0u16; 7];
+        let mut count = 0;
+        loop {
+            groups[count] = (n % 1000) as u16;
+            count += 1;
+            n /= 1000;
+            if n == 0 {
+                break;
+            }
+        }
+        write!(f, "{}", groups[count - 1])?;
+        for g in groups[..count - 1].iter().rev() {
+            write!(f, ",{g:03}")?;
+        }
+        Ok(())
     }
-    if v < 0 { format!("-{out}") } else { out }
 }
 
 /// lazer: osu-framework Interpolation.Damp / DampContinuously (`Lerp(start, final, 1 - Math.Pow(0.5, elapsed / halfTime))`)
@@ -446,8 +470,23 @@ impl TransformedValue {
 
 /// `double.FormatAccuracy()`: `value.ToString("0.00%")` of a fraction (rounded half away from zero, as .NET formats).
 pub fn format_accuracy(fraction: f64) -> String {
+    Accuracy(fraction).to_string()
+}
+
+/// `(sign, whole, hundredths)` of `fraction.ToString("0.00%")`.
+pub fn accuracy_parts(fraction: f64) -> (&'static str, i64, i64) {
     let v = fraction * 100.0;
     let scaled = (v.abs() * 100.0 + 0.5).floor();
     let sign = if v < 0.0 && scaled > 0.0 { "-" } else { "" };
-    format!("{sign}{}.{:02}%", (scaled / 100.0).floor() as i64, (scaled % 100.0) as i64)
+    (sign, (scaled / 100.0).floor() as i64, (scaled % 100.0) as i64)
+}
+
+/// `double.FormatAccuracy()` without an allocation of its own.
+pub struct Accuracy(pub f64);
+
+impl std::fmt::Display for Accuracy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (sign, whole, frac) = accuracy_parts(self.0);
+        write!(f, "{sign}{whole}.{frac:02}%")
+    }
 }

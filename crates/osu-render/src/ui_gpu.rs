@@ -12,8 +12,14 @@ pub(crate) struct UiGpu {
     masks_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
-    /// `[Mixture, Additive]`.
+    /// `[Mixture, Additive]`, for a pass with the frame's depth attachment.
     pub pipelines: [wgpu::RenderPipeline; 2],
+    /// The same without a depth attachment (a buffered container's frame buffer).
+    pub pipelines_flat: [wgpu::RenderPipeline; 2],
+    pass_bgl: wgpu::BindGroupLayout,
+    /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
+    pub pass_buf: GrowBuf,
+    pass_bg: Option<wgpu::BindGroup>,
     sets: Vec<Option<wgpu::BindGroup>>,
     pub inst_buf: GrowBuf,
     pub mask_buf: GrowBuf,
@@ -50,9 +56,18 @@ impl UiGpu {
                 count: None,
             }],
         });
+        let pass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("osu-render ui pass"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<crate::builder::PassParams>() as u64) },
+                count: None,
+            }],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("osu-render ui layout"),
-            bind_group_layouts: &[Some(group0), Some(&pages_bgl), Some(&masks_bgl)],
+            bind_group_layouts: &[Some(group0), Some(&pages_bgl), Some(&masks_bgl), Some(&pass_bgl)],
             immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -67,7 +82,7 @@ impl UiGpu {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: dst, operation: wgpu::BlendOperation::Add },
             alpha: one,
         };
-        let make = |label: &'static str, dst: wgpu::BlendFactor| {
+        let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool| {
             let target = [Some(wgpu::ColorTargetState { format, blend: Some(blend(dst)), write_mask: wgpu::ColorWrites::ALL })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -75,7 +90,7 @@ impl UiGpu {
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
                 primitive: wgpu::PrimitiveState::default(),
                 // The frame's render pass has a depth/stencil attachment (the slider passes); quads neither test nor write it.
-                depth_stencil: Some(wgpu::DepthStencilState {
+                depth_stencil: depth.then(|| wgpu::DepthStencilState {
                     format: crate::renderer::DEPTH_FORMAT,
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::Always),
@@ -88,7 +103,8 @@ impl UiGpu {
                 cache: None,
             })
         };
-        let pipelines = [make("ui mixture", wgpu::BlendFactor::OneMinusSrcAlpha), make("ui additive", wgpu::BlendFactor::One)];
+        let pipelines = [make("ui mixture", wgpu::BlendFactor::OneMinusSrcAlpha, true), make("ui additive", wgpu::BlendFactor::One, true)];
+        let pipelines_flat = [make("ui mixture flat", wgpu::BlendFactor::OneMinusSrcAlpha, false), make("ui additive flat", wgpu::BlendFactor::One, false)];
         // framework: the texture sampler (linear, linear mipmaps, clamp), mip levels 0..MAX_MIPMAP_LEVELS.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("osu-render ui sampler"),
@@ -118,6 +134,10 @@ impl UiGpu {
             sampler,
             dummy_view,
             pipelines,
+            pipelines_flat,
+            pass_bgl,
+            pass_buf: GrowBuf::new(device, "ui pass params", wgpu::BufferUsages::UNIFORM),
+            pass_bg: None,
             sets: Vec::new(),
             inst_buf: GrowBuf::new(device, "ui instances", wgpu::BufferUsages::VERTEX),
             mask_buf: GrowBuf::new(device, "ui masks", wgpu::BufferUsages::STORAGE),
@@ -171,6 +191,16 @@ impl UiGpu {
             entries.extend(views.iter().enumerate().map(|(j, v)| wgpu::BindGroupEntry { binding: 1 + j as u32, resource: wgpu::BindingResource::TextureView(v) }));
             self.sets[k] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("osu-render ui pages"), layout: &self.pages_bgl, entries: &entries }));
         }
+        if self.pass_bg.is_none() {
+            self.pass_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("osu-render ui pass"),
+                layout: &self.pass_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.pass_buf.buf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<crate::builder::PassParams>() as u64) }),
+                }],
+            }));
+        }
         if self.mask_bg.is_none() {
             self.mask_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("osu-render ui masks"),
@@ -178,6 +208,25 @@ impl UiGpu {
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.mask_buf.buf.as_entire_binding() }],
             }));
         }
+    }
+
+    /// A bind group that shows `view` as the page of slot 0 (a frame buffer drawn as a quad).
+    pub fn view_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&self.sampler) }];
+        entries.extend((0..PAGES_PER_SET).map(|j| wgpu::BindGroupEntry {
+            binding: 1 + j,
+            resource: wgpu::BindingResource::TextureView(if j == 0 { view } else { &self.dummy_view }),
+        }));
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("osu-render ui frame buffer"), layout: &self.pages_bgl, entries: &entries })
+    }
+
+    /// The pass parameter buffer was replaced by a bigger one.
+    pub fn pass_replaced(&mut self) {
+        self.pass_bg = None;
+    }
+
+    pub fn pass(&self) -> &wgpu::BindGroup {
+        self.pass_bg.as_ref().expect("ui pass made")
     }
 
     /// The mask buffer was replaced by a bigger one.

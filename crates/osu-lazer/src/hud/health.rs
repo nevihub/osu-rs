@@ -63,6 +63,8 @@ pub struct HealthDisplay {
     pending_miss: bool,
     /// `resetMissBarDelegate`'s execution time (`displayingMiss`).
     miss_reset_at: Option<f64>,
+    /// The draw sizes `set_shaders` read (background, glow bar, main bar) and the `Tree::size_epoch` they were read at.
+    shader_sizes: std::cell::Cell<Option<(u64, [Vec2; 3])>>,
 }
 
 impl HealthDisplay {
@@ -128,16 +130,26 @@ impl HealthDisplay {
             glow_tween: ScalarTween::default(),
             pending_miss: false,
             miss_reset_at: None,
+            shader_sizes: std::cell::Cell::new(None),
         }
     }
 
     /// The uniform blocks of the three shader nodes, as `ArgonHealthDisplayBar.ArgonBarPathDrawNode.ApplyState` and
     /// `ArgonHealthDisplayBackground`'s read them. Call after `Tree::update`, before the emit walk.
     pub fn set_shaders(&self, tree: &Tree, shaders: &mut QuadShaders) {
-        let size = tree.draw_size(self.background);
+        // the draw sizes are read again only after something that can change one has changed
+        let epoch = tree.size_epoch();
+        let sizes = match self.shader_sizes.get() {
+            Some((e, sizes)) if e == epoch => sizes,
+            _ => {
+                let sizes = [tree.draw_size(self.background), tree.draw_size(self.glow_bar.node), tree.draw_size(self.main_bar.node)];
+                self.shader_sizes.set(Some((epoch, sizes)));
+                sizes
+            }
+        };
+        let size = sizes[0];
         shaders.set(self.background, Some(UiShader::ArgonBarBackground { size: [size.x, size.y] }));
-        for bar in [&self.glow_bar, &self.main_bar] {
-            let size = tree.draw_size(bar.node);
+        for (bar, size) in [(&self.glow_bar, sizes[1]), (&self.main_bar, sizes[2])] {
             // lazer: ArgonHealthDisplayBar.ApplyState `progressRange = (Min(X, Y), Y)`
             let (x, y) = bar.progress_range;
             shaders.set(

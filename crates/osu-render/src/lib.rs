@@ -23,6 +23,7 @@
 //! | `ui_quad(&UiQuad)` | `DrawQuad`: arbitrary (sheared, rotated) quad, four vertex colours, texture rect and coords, inflation, blend range, wrap modes, `Blend::Alpha` (Mixture) or `Blend::Additive` |
 //! | `push_masking(&MaskingInfo)`, `pop_masking()` | `PushMaskingInfo` / `PopMaskingInfo`: rounded rectangle with corner radius and exponent, border thickness with per-corner colour, any matrix; nested masks intersect as scissors, the innermost is evaluated per pixel |
 //! | `composite_masking_begin(&CompositeMasking)`, `composite_masking_end()` | `CompositeDrawableDrawNode` `ApplyState` + `drawEdgeEffect` + masking: `EdgeEffect` Glow or Shadow with colour, radius, roundness, offset, hollow |
+//! | `buffered_begin(&BufferedBegin)`, `buffered_end()` | `BufferedContainer` / `BufferedDrawNode`: the children go to an offscreen frame buffer, `sh_Blur` (a pass per axis) and `sh_Grayscale` run from buffer to buffer, the result is blitted as a quad; a cached container redraws only when its content changes (see `buffered.rs`) |
 //! | `ui_sprite_text(parts, colour, shadow, blend)` | `SpriteTextDrawNode`: the glyph quads of a text run, with the optional drop shadow, inside whatever mask is active |
 //!
 //! Fonts: [`FontStore`] loads lazer's BMFont binaries (`add_font_files(dir, "Fonts.Torus.Torus-Regular")`) and gives the
@@ -35,10 +36,11 @@
 //! or the atlas page set changes. Filling a `Scene` and rendering it reuse their buffers, so the steady state allocates
 //! nothing in this crate.
 //!
-//! Not ported: buffered/framebuffer containers, the opaque-interior optimisation of
+//! Not ported: the opaque-interior optimisation of
 //! `ConservativeScreenSpaceQuad`, non-BMP characters, textures larger than an atlas page (the framework's `LargeTextureStore`).
 
 mod bmfont;
+mod buffered;
 mod builder;
 mod config;
 mod font;
@@ -56,6 +58,7 @@ mod ui_gpu;
 mod ui_place;
 
 pub use bmfont::{BmFont, BmFontData, BmMetrics};
+pub use buffered::BufferedBegin;
 pub use config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};

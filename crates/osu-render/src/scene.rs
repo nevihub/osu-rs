@@ -93,6 +93,9 @@ pub(crate) enum Cmd {
     Text { window: bool, middle: bool, pos: [f32; 2], size: f32, color: Color, align: Align, text: u32, len: u32 },
     /// A framework `DrawQuad` (see `ui.rs`).
     Ui(crate::ui::UiCmd),
+    /// The start of a buffered container's content (`Scene::buffered`, index into `Scene::buffered`).
+    BufferBegin(u32),
+    BufferEnd,
 }
 
 /// One frame's shapes. Keep one around and `clear()` it each frame: it reuses its memory.
@@ -106,6 +109,9 @@ pub struct Scene {
     pub(crate) lazy_used: Vec<u32>,
     /// Masks, scissors and pictures of the UI quads (`ui.rs`).
     pub(crate) ui: crate::ui::UiState,
+    /// The buffered containers of the frame (`buffered.rs`) and the open ones.
+    pub(crate) buffered: Vec<crate::buffered::BufferedBegin>,
+    pub(crate) buffered_stack: Vec<u32>,
     window: bool,
 }
 
@@ -126,6 +132,8 @@ impl Scene {
         self.slider_count = 0;
         self.lazy_used.clear();
         self.ui.clear();
+        self.buffered.clear();
+        self.buffered_stack.clear();
         self.window = false;
     }
 

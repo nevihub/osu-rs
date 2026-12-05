@@ -120,12 +120,12 @@ impl SongInfo {
         let current_percent = if song_length == 0.0 { 0 } else { ((song_current / song_length * 100.0) as i32).clamp(0, 100) };
         let current_second = (song_current / 1000.0).floor() as i32;
         if Some(current_percent) != self.previous_percent {
-            self.progress_text.set_text(tree, &format!("{current_percent}%"));
+            self.progress_text.set_text_fmt(tree, format_args!("{current_percent}%"));
             self.previous_percent = Some(current_percent);
         }
         if Some(current_second) != self.previous_second && song_current < song_length {
-            self.time_current.set_text(tree, &format_time(f64::from(current_second) * 1000.0));
-            self.time_left.set_text(tree, &format_time(end - now));
+            self.time_current.set_text_fmt(tree, format_args!("{}", TimeText(f64::from(current_second) * 1000.0)));
+            self.time_left.set_text_fmt(tree, format_args!("{}", TimeText(end - now)));
             self.previous_second = Some(current_second);
         }
     }
@@ -233,6 +233,9 @@ impl SongProgress {
             has_objects: !setup.objects.is_empty(),
         };
         sp.graph_values = graph_values(setup);
+        // lazer: ArgonSongProgressGraph(): tier_count 5, every tier colour is OsuColour.Gray(0.2f).Opacity(0.1f); `Values` = the graph values
+        let tier = SrgbColour(Color4::new(0.2, 0.2, 0.2, 0.1));
+        tree.set_segmented_graph(sp.graph, &[tier; 5], &sp.graph_values);
         sp
     }
 
@@ -286,14 +289,20 @@ impl SongProgress {
 }
 
 /// lazer: SongProgressInfo.formatTime (`TimeSpan` in milliseconds; `Duration()` is the absolute value)
-pub(crate) fn format_time(ms: f64) -> String {
-    // TimeSpan.FromSeconds / FromMilliseconds round to whole milliseconds
-    let ms = ms.round();
-    let neg = if ms < 0.0 { "-" } else { "" };
-    let total = ms.abs();
-    let minutes = (total / 60000.0).floor() as i64;
-    let seconds = ((total / 1000.0).floor() as i64) % 60;
-    format!("{neg}{minutes}:{seconds:02}")
+///
+/// `TimeText(ms).to_string()` is the string; the HUD formats it straight into the text node.
+pub(crate) struct TimeText(pub f64);
+
+impl std::fmt::Display for TimeText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // TimeSpan.FromSeconds / FromMilliseconds round to whole milliseconds
+        let ms = self.0.round();
+        let neg = if ms < 0.0 { "-" } else { "" };
+        let total = ms.abs();
+        let minutes = (total / 60000.0).floor() as i64;
+        let seconds = ((total / 1000.0).floor() as i64) % 60;
+        write!(f, "{neg}{minutes}:{seconds:02}")
+    }
 }
 
 /// lazer: osu-framework Interpolation.Lerp(double, double, double)
