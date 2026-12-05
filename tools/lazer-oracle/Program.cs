@@ -19,8 +19,8 @@ namespace LazerOracle
               offsets       [--data <lazer data folder>] -o <out.json>
               decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
               decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
-              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] -o <out.json>
-                            targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results (lazer's drawable tree, headless)
+              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] -o <out.json>
+                            targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results, song-select, pause, fail, main-menu (lazer's drawable tree; --pixels also saves <out>.<time>.png from a real GPU window)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
             Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.
@@ -66,7 +66,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -75,6 +75,8 @@ namespace LazerOracle
                 }
                 else if (a == "--only-present")
                     onlyPresent = true;
+                else if (a == "--pixels")
+                    options["--pixels"] = "1";
                 else if (a.StartsWith('-'))
                     throw new ArgumentException($"Unknown option {a}.");
                 else
@@ -171,7 +173,7 @@ namespace LazerOracle
                     double[] times = (options.GetValueOrDefault("--times") ?? "0,100,500,2000").Split(',').Select(t => double.Parse(t, inv)).ToArray();
                     double step = double.Parse(options.GetValueOrDefault("--step-ms") ?? "4", inv);
                     int depth = int.Parse(options.GetValueOrDefault("--max-depth") ?? "1000", inv);
-                    UiTreeCommand.Run(onePositional("target"), options.GetValueOrDefault("--map"), new System.Drawing.Size(sw, sh), times, step, depth, onlyPresent, options.GetValueOrDefault("--skin") ?? "argon", outPath());
+                    UiTreeCommand.Run(onePositional("target"), options.GetValueOrDefault("--map"), new System.Drawing.Size(sw, sh), times, step, depth, onlyPresent, options.GetValueOrDefault("--skin") ?? "argon", outPath(), options.ContainsKey("--pixels"), options.GetValueOrDefault("--renderer") ?? "d3d11", options.GetValueOrDefault("--window") ?? "hidden");
                     return 0;
                 }
 

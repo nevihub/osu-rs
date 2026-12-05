@@ -39,6 +39,20 @@ namespace LazerOracle
             walk(root, "0", 0, maxDepth, onlyPresent, lines);
         }
 
+        /// <summary>Calls <paramref name="f"/> for the drawable and every drawable under it (all loaded children, alive or not).</summary>
+        public static void Visit(Drawable root, Action<Drawable> f)
+        {
+            f(root);
+
+            if (root is not CompositeDrawable comp)
+                return;
+
+            var children = (IReadOnlyList<Drawable>)internalChildren.GetValue(comp)!;
+
+            for (int i = 0; i < children.Count; i++)
+                Visit(children[i], f);
+        }
+
         private static void walk(Drawable d, string path, int depth, int maxDepth, bool onlyPresent, List<string> lines)
         {
             lines.Add(JsonOut.Compact(w => node(w, d, path, depth)));
@@ -247,7 +261,9 @@ namespace LazerOracle
                 {
                     w.WritePropertyName("texture");
                     w.WriteStartObject();
-                    w.WriteString("name", t.AssetName ?? "");
+                    var named = TextureNames.Lookup(t);
+                    w.WriteString("name", named?.name ?? t.AssetName ?? "");
+                    if (named != null) w.WriteString("store", named.Value.store);
                     w.Int("width", t.Width);
                     w.Int("height", t.Height);
                     fl(w, "scale_adjust", t.ScaleAdjust);

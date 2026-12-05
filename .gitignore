@@ -17,3 +17,4 @@
 /.claude/worktrees/
 /osu-rs.exe
 /crates/osu-app/proof/stable-options/
+__pycache__/

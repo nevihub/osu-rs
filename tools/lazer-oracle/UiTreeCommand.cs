@@ -38,9 +38,24 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "fail", "main-menu", "main-menu-top" };
 
-        public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath)
+        /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
+        public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+
+        /// <summary>
+        /// osu.Framework.Utils.RNG is one unseeded static Random (argon judgement particles, skip button and menu triangles draw from it).
+        /// Its implementation object is replaced by that of a seeded Random, so the draws are the same in every run (as long as only the update thread draws).
+        /// </summary>
+        public static void SeedFrameworkRng(int seed)
+        {
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
+            var shared = (Random)(typeof(osu.Framework.Utils.RNG).GetField("random", any) ?? throw new InvalidOperationException("RNG.random not found")).GetValue(null)!;
+            var impl = typeof(Random).GetField("_impl", any) ?? throw new InvalidOperationException("Random._impl not found (changed .NET?)");
+            impl.SetValue(shared, impl.GetValue(new Random(seed)));
+        }
+
+        public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden")
         {
             if (!SKINS.Contains(skin))
                 throw new ArgumentException($"ui-tree: unknown skin {skin}. Skins: {string.Join(", ", SKINS)}.");
@@ -48,10 +63,12 @@ namespace LazerOracle
             if (!TARGETS.Contains(target))
                 throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
 
-            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause";
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause" or "fail";
 
             if (needsMap && mapPath == null)
                 throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
+
+            if (Environment.GetEnvironmentVariable("ORACLE_NO_SEED") == null) SeedFrameworkRng(20261204);
 
             LoadedMap? map = mapPath != null ? LoadedMap.Load(mapPath, null) : null;
 
@@ -65,6 +82,7 @@ namespace LazerOracle
                 osu.Framework.Logging.Logger.NewEntry += e => { if (e.Level >= osu.Framework.Logging.LogLevel.Important && !e.Message.StartsWith("Could not load localisations")) Console.Error.WriteLine($"[log] {e.Message} {e.Exception}"); };
 
             UiGame game;
+            string? rendererText = null, windowText = null, captureError = null;
             var wall = System.Diagnostics.Stopwatch.StartNew();
 
             try
@@ -72,11 +90,31 @@ namespace LazerOracle
                 Environment.CurrentDirectory = scratch;
                 game = new UiGame(target, map, mapPath == null ? null : Path.GetFullPath(mapPath, oldCwd), times, maxDepth, onlyPresent, skin);
 
-                var host = new UiHost("lazer-oracle-ui-" + Guid.NewGuid().ToString("N"), stepMs, size);
-                host.OnStep = _ => game.StepTracks();
+                GameHost host;
+                string name = "lazer-oracle-ui-" + Guid.NewGuid().ToString("N");
+
+                if (pixels)
+                {
+                    var shot = new UiShotHost(name, stepMs, size, renderer, windowMode);
+                    game.ShotHost = shot;
+                    game.PngBase = Path.Combine(Path.GetDirectoryName(absOut) ?? ".", Path.GetFileNameWithoutExtension(absOut));
+                    host = shot;
+                }
+                else
+                    host = new UiHost(name, stepMs, size);
+
+                var stepHost = (IUiStepHost)host;
+                stepHost.OnStep = _ => game.StepTracks();
                 game.StepMs = stepMs;
-                game.FreezeHost = host;
+                game.FreezeHost = stepHost;
                 host.Run(game);
+
+                if (game.ShotHost != null)
+                {
+                    rendererText = game.ShotHost.RendererDescription;
+                    windowText = $"{windowMode}, client {game.ShotHost.LastWindowSize.Width}x{game.ShotHost.LastWindowSize.Height}";
+                    captureError = game.ShotHost.CaptureError;
+                }
 
                 // lazer's own Dispose of a half-loaded screen can throw (e.g. ReplayFailIndicator while its player was still loading); the snapshots are already taken
                 try { host.Dispose(); }
@@ -94,10 +132,13 @@ namespace LazerOracle
             if (game.Snapshots.Count != times.Length)
                 throw new InvalidOperationException($"ui-tree: the host ended after {game.Snapshots.Count} of {times.Length} snapshots");
 
-            write(absOut, target, map, size, stepMs, game, wall.ElapsedMilliseconds);
+            if (captureError != null)
+                throw new InvalidOperationException("ui-tree --pixels: capture failed: " + captureError);
+
+            write(absOut, target, map, size, stepMs, game, wall.ElapsedMilliseconds, rendererText, windowText);
         }
 
-        private static void write(string path, string target, LoadedMap? map, Size size, double stepMs, UiGame game, long wallMs)
+        private static void write(string path, string target, LoadedMap? map, Size size, double stepMs, UiGame game, long wallMs, string? renderer, string? window)
         {
             var sb = new StringBuilder();
             sb.Append("{\n");
@@ -109,6 +150,8 @@ namespace LazerOracle
             sb.Append("  \"map_md5\": ").Append(map == null ? "null" : JsonOut.Str(map.Md5)).Append(",\n");
             sb.Append("  \"skin\": ").Append(JsonOut.Str(game.SkinName)).Append(",\n");
             sb.Append("  \"root\": ").Append(JsonOut.Str(game.RootDescription)).Append(",\n");
+            if (renderer != null) sb.Append("  \"renderer\": ").Append(JsonOut.Str(renderer)).Append(",\n");
+            if (window != null) sb.Append("  \"window\": ").Append(JsonOut.Str(window)).Append(",\n");
             sb.Append("  \"wall_ms\": ").Append(wallMs).Append(",\n");
             sb.Append("  \"snapshots\": [");
 
@@ -119,6 +162,7 @@ namespace LazerOracle
                 sb.Append("\"time\": ").Append(JsonSerializer.Serialize(s.Time));
                 sb.Append(", \"host_time\": ").Append(JsonSerializer.Serialize(s.HostTime));
                 if (s.GameplayTime != null) sb.Append(", \"gameplay_time\": ").Append(JsonSerializer.Serialize(s.GameplayTime.Value));
+                if (s.Png != null) sb.Append(", \"png\": ").Append(JsonOut.Str(s.Png));
                 sb.Append(", \"node_count\": ").Append(s.Nodes.Count);
                 sb.Append(", \"nodes\": [");
 
@@ -145,11 +189,12 @@ namespace LazerOracle
         {
             public double Time, HostTime;
             public double? GameplayTime;
+            public string? Png;
             public List<string> Nodes = new List<string>();
         }
 
         /// <summary>A headless host whose game clock moves by exactly one fixed step per update frame, and whose window has the requested size.</summary>
-        private sealed class UiHost : HeadlessGameHost
+        private sealed class UiHost : HeadlessGameHost, IUiStepHost
         {
             private sealed class StepClock : osu.Framework.Timing.IClock
             {
@@ -165,10 +210,13 @@ namespace LazerOracle
             private readonly double stepMs;
             private readonly Size size;
 
-            public Action<double>? OnStep;
+            public Action<double>? OnStep { get; set; }
 
             /// <summary>While true the game clock does not move: async loads run in real time, so without this the clock would be at a different place every time a screen finished loading.</summary>
             public volatile bool Frozen = true;
+            bool IUiStepHost.Frozen { get => Frozen; set => Frozen = value; }
+            public long UpdateFrames { get; private set; }
+            void IUiStepHost.Exit() => Exit();
 
             public UiHost(string name, double stepMs, Size size)
                 : base(name, new HostOptions(), realtime: false)
@@ -203,6 +251,7 @@ namespace LazerOracle
             {
                 if (!Frozen) clock.Advance(stepMs);
                 framed.ProcessFrame();
+                UpdateFrames++;
                 OnStep?.Invoke(stepMs);
                 base.UpdateFrame();
             }
@@ -230,7 +279,9 @@ namespace LazerOracle
             private readonly string skin;
 
             public double StepMs;
-            internal UiHost? FreezeHost;
+            internal IUiStepHost? FreezeHost;
+            internal UiShotHost? ShotHost;
+            public string? PngBase;
             public string? Failure;
             public string RootDescription = "";
             public string SkinName => skin;
@@ -246,6 +297,9 @@ namespace LazerOracle
             private OsuScreenStack? stack;
             private double? startHostTime;
             private int next;
+            private bool exiting;
+            private Action? deferredPush;
+            private int updates;
             private long wallStart;
 
             /// <summary>
@@ -271,6 +325,10 @@ namespace LazerOracle
             {
                 this.skin = skin;
                 this.target = target;
+
+                // the menu fetches news banners and tips from the internet through the real API object; the dummy one answers nothing
+                if (target.StartsWith("main-menu", StringComparison.Ordinal))
+                    API = new osu.Game.Online.API.DummyAPIAccess();
                 this.map = map;
                 this.mapFile = mapFile;
                 this.times = times;
@@ -344,7 +402,11 @@ namespace LazerOracle
                         SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() };
                         Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
 
-                        var player = new TestReplayPlayer(allowPause: true, showResults: false);
+                        // the autoplay score is made here (not inside the player) so its date, shown by the replay overlay ("Played on ..."), is fixed
+                        var autoplay = new OsuModAutoplay();
+                        var score = osu.Game.Rulesets.Mods.ModExtensions.CreateScoreFromReplayData(autoplay, map!.Working.GetPlayableBeatmap(map.Ruleset.RulesetInfo, new osu.Game.Rulesets.Mods.Mod[] { autoplay }), new osu.Game.Rulesets.Mods.Mod[] { autoplay });
+                        score.ScoreInfo.Date = FIXED_DATE;
+                        var player = new TestReplayPlayer(score, allowPause: true, showResults: false);
                         player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);
 
                         if (target == "player-loader")
@@ -353,7 +415,7 @@ namespace LazerOracle
                             root = loader;
                             ready = () => loader.LoadState >= LoadState.Loaded && loader.IsCurrentScreen() && settled(loader);
                             RootDescription = "PlayerLoader (autoplay of the given map)";
-                            stack.Push(loader);
+                            deferredPush = () => stack.Push(loader);
                         }
                         else
                         {
@@ -380,9 +442,63 @@ namespace LazerOracle
                                 RootDescription = "Player screen (autoplay)";
                             }
 
-                            stack.Push(player);
+                            deferredPush = () => stack.Push(player);
                         }
 
+                        break;
+                    }
+
+                    case "fail":
+                    {
+                        // a normal (not replay) player with no input at all: every object is missed until health reaches zero and lazer's own fail sequence runs
+                        SelectedMods.Value = Array.Empty<osu.Game.Rulesets.Mods.Mod>();
+                        Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
+                        var player = new TestPlayer(allowPause: true, showResults: false);
+                        player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);
+                        ready = () => player.LoadState >= LoadState.Loaded && player.IsCurrentScreen() && settled(player.HUDOverlay);
+                        gameplayTime = () => player.LoadState >= LoadState.Loaded ? player.GameplayClockContainer.CurrentTime : null;
+                        root = player;
+                        RootDescription = "Player screen, no input, no mods (health drains to zero: fail overlay)";
+                        deferredPush = () => stack.Push(player);
+                        break;
+                    }
+
+                    case "main-menu":
+                    case "main-menu-top":
+                    {
+                        // lazer's MainMenu screen (ButtonSystem, logo, tips, side flashes) in the game base, with the pieces OsuGame would provide
+                        var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        var music = new osu.Game.Overlays.MusicController();
+                        stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
+                        var logoContainer = new Container { RelativeSizeAxes = Axes.Both };
+                        logo.SetupDefaultContainer(logoContainer);   // as OsuGame does (OsuGame.cs, the logo lives in its own container above the screens)
+
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Screens.Menu.OsuLogo), logo),
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                                (typeof(osu.Game.Overlays.MusicController), music),
+                            },
+                            Children = new Drawable[] { notifications, music, stack, logoContainer },
+                        });
+
+                        var screen = new osu.Game.Screens.Menu.MainMenu();
+                        root = screen;
+                        ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
+                        RootDescription = "MainMenu screen (ButtonSystem in its first state: the logo alone)";
+
+                        if (target == "main-menu-top")
+                        {
+                            // what a click on the logo does: ButtonSystem.State = TopLevel (play, edit, browse, settings, exit)
+                            RootDescription = "MainMenu screen, ButtonSystem set to TopLevel at t=0 (as after a click on the logo)";
+                            onStart = () => ((osu.Game.Screens.Menu.ButtonSystem)typeof(osu.Game.Screens.Menu.MainMenu).GetField("Buttons", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(screen)!).State = osu.Game.Screens.Menu.ButtonSystemState.TopLevel;
+                        }
+
+                        deferredPush = () => stack.Push(screen);
                         break;
                     }
 
@@ -427,7 +543,14 @@ namespace LazerOracle
                                 pushed = true;
                                 Ruleset.Value = map!.Ruleset.RulesetInfo;
                                 var set = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault() ?? throw new InvalidOperationException("song-select: the import produced no beatmap set");
-                                Beatmap.Value = BeatmapManager.GetWorkingBeatmap(set.Beatmaps.First());
+                                var wb = BeatmapManager.GetWorkingBeatmap(set.Beatmaps.First());
+
+                                // the .osz has no audio, so lazer would use a virtual track that runs on a real-time stopwatch, and beat-synced drawables
+                                // (PulsatingBox, logo) would pulse at a different phase in every run: give the map a track that moves with the host steps
+                                var stepped = new SteppedTrack(Clock, 60000);
+                                tracks.Add(stepped);
+                                typeof(osu.Game.Beatmaps.WorkingBeatmap).GetField("track", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(wb, stepped);
+                                Beatmap.Value = wb;
                                 stack!.Push(screen);
                                 return false;
                             }
@@ -447,7 +570,7 @@ namespace LazerOracle
                             TotalScore = 1234567,
                             MaxCombo = 321,
                             Rank = ScoreRank.A,
-                            Date = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero),
+                            Date = FIXED_DATE,
                             User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = 2 },
                             Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300, [HitResult.Ok] = 12, [HitResult.Meh] = 3, [HitResult.Miss] = 2, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                             MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
@@ -456,7 +579,7 @@ namespace LazerOracle
                         root = screen;
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
                         RootDescription = "SoloResultsScreen with a made-up ScoreInfo";
-                        stack.Push(screen);
+                        deferredPush = () => stack.Push(screen);
                         break;
                     }
                 }
@@ -467,6 +590,52 @@ namespace LazerOracle
                     var r = root;
                     ready = () => r.LoadState >= LoadState.Loaded;
                 }
+            }
+
+            /// <summary>The stores that serve sprites: lazer's resources and the skins' own stores (see TextureNames).</summary>
+            private void rebuildTextureNames()
+            {
+                var stores = new List<(string, osu.Framework.Graphics.Textures.TextureStore)>();
+                stores.Add(("resources", Textures));
+
+                if (Dependencies.Get<osu.Framework.Graphics.Textures.LargeTextureStore>() is { } large)
+                    stores.Add(("resources/large", large));
+
+                var prop = typeof(osu.Game.Skinning.Skin).GetProperty("Textures", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+                foreach (var src in SkinManager.AllSources)
+                {
+                    if (src is osu.Game.Skinning.Skin sk && prop.GetValue(sk) is osu.Framework.Graphics.Textures.TextureStore ts)
+                        stores.Add(("skin:" + sk.SkinInfo.Value.Name + (sk == SkinManager.CurrentSkin.Value ? "" : " (fallback)"), ts));
+                }
+
+                TextureNames.Rebuild(stores);
+            }
+
+            private readonly HashSet<Drawable> clockFixed = new HashSet<Drawable>();
+
+            /// <summary>
+            /// lazer's CursorTrail gives itself <c>new FramedClock()</c>, a real-time stopwatch, and fades its pieces with it: the pixels of a frame then
+            /// depend on wall time (the drawable tree does not show it). Such drawables get a clock made from the host's step clock instead.
+            /// Done while the target loads, before the cursor has moved.
+            /// </summary>
+            private void stepWallClockDrawables(Drawable tree)
+            {
+                if (FreezeHost == null) return;
+
+                UiTreeDump.Visit(tree, d =>
+                {
+                    for (var t = d.GetType(); t != null; t = t.BaseType)
+                    {
+                        if (t.Name == "CursorTrail")
+                        {
+                            if (clockFixed.Add(d))
+                                d.Clock = new osu.Framework.Timing.FramedClock(FreezeHost.StepSource);
+
+                            break;
+                        }
+                    }
+                });
             }
 
             private static readonly int TIMEOUT_S = int.TryParse(Environment.GetEnvironmentVariable("ORACLE_TIMEOUT_S"), out int ts) ? ts : 120;
@@ -498,6 +667,24 @@ namespace LazerOracle
             protected override void Update()
             {
                 base.Update();
+
+                // screens are pushed a few frames after the game finished loading: the game's own components (RulesetConfigCache, ...)
+                // finish in their first update, and a screen whose async load starts earlier can ask for them too soon (seen with the GPU host)
+                if (deferredPush != null && ++updates >= 5)
+                {
+                    var push = deferredPush;
+                    deferredPush = null;
+                    push();
+                }
+
+                if (next >= times.Length && ShotHost != null && ShotHost.PendingCount == 0 && !exiting)
+                {
+                    exiting = true;
+                    Host.Exit();
+                }
+
+                if (root != null && startHostTime == null)
+                    stepWallClockDrawables(root);
 
                 if (Failure != null || root == null || next >= times.Length)
                     return;
@@ -531,12 +718,20 @@ namespace LazerOracle
 
                 Drawable dumpRootNow = dumpRoot?.Invoke() ?? root!;
 
+                rebuildTextureNames();
                 var snap = new Snapshot { Time = t, HostTime = Clock.CurrentTime, GameplayTime = gameplayTime() };
                 UiTreeDump.Dump(dumpRootNow, maxDepth, onlyPresent, snap.Nodes);
                 Snapshots.Add(snap);
+
+                if (ShotHost != null)
+                {
+                    snap.Png = $"{Path.GetFileName(PngBase)}.t{times[next].ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}.png";
+                    ShotHost.RequestCapture(Path.Combine(Path.GetDirectoryName(PngBase) ?? ".", snap.Png));
+                }
+
                 next++;
 
-                if (next >= times.Length)
+                if (next >= times.Length && ShotHost == null)
                     Host.Exit();
             }
         }

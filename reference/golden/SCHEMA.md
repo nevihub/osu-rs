@@ -238,16 +238,17 @@ Tests compare every field exactly, lookup names in order; times (`start_time`, `
 
 ## `ui-tree`
 
-Files in `reference/golden/ui/`. lazer's drawable tree (a UI component or a whole screen) at given times, from the oracle command `ui-tree` (README of the oracle: "ui-tree"). Spike status: format may still change; not hash-locked.
+Files in `reference/golden/ui/` (gitignored). lazer's drawable tree (a UI component or a whole screen) at given times, from the oracle command `ui-tree` (README of the oracle: "ui-tree"), and with `--pixels` one PNG of the real frame per snapshot, drawn by lazer on a real GPU. Spike status: format may still change; not hash-locked.
 
 ```jsonc
 { "schema": 1, "lazer_version": "", "target": "results", "size": [1920, 1080], "step_ms": 4,
   "map_md5": "..." /* or null */, "root": "what was hosted", "wall_ms": 0,   // wall_ms varies per run
-  "snapshots": [ { "time": 0, "host_time": 0, "gameplay_time": 0 /* player targets only */, "node_count": 0,
+  "renderer": "Veldrid/Direct3D11", "window": "hidden, client 1920x1080",   // only with --pixels
+  "snapshots": [ { "time": 0, "host_time": 0, "gameplay_time": 0 /* player targets only */, "png": "hud.t0.png" /* --pixels only */, "node_count": 0,
       "nodes": [ { /* one drawable per entry, pre-order = draw order */ } ] } ] }
 ```
 
-`time` is game-clock ms since the target was loaded and settled (the clock is frozen until then), a multiple of `step_ms` (the first step at or after the requested time). `host_time` is not stable between runs: ignore it. A node:
+`time` is game-clock ms since the target was loaded and settled (the clock is frozen until then), a multiple of `step_ms` (the first step at or after the requested time). `host_time` is not stable between runs: ignore it. `png` (with `--pixels`): the frame of that snapshot, `<json name without .json>.t<requested time>.png` next to the JSON, RGB 8 bit, the window's client size (1920x1080 by default), alpha forced to 255. It is read back from the swap chain in the draw frame that draws exactly the tree that was dumped (the host runs single-threaded, one update frame then one draw frame, and the capture fails the run if an update frame came in between). Everything on screen is in it, not only the dumped subtree (a `hud` dump covers only the HUD, its PNG shows the whole screen). A node:
 
 | Field | Meaning |
 |---|---|
@@ -268,12 +269,29 @@ Files in `reference/golden/ui/`. lazer's drawable tree (a UI component or a whol
 | `path_radius`, `path_vertices` | on a slider body (`Path`): radius and the flat vertex list `[x0,y0,x1,y1,..]` in the path's own pixels |
 | `padding` | `[top, right, bottom, left]`, containers only |
 | `text`, `font`, `shadow`, `spacing`, `multiline`, `truncate` | `SpriteText`: the text as shown, `{family, weight, size, italics, fixed_width}` |
-| `texture`, `texture_rect` | `Sprite` (also `Box`, `Circle`): `{name, width, height, scale_adjust}` (the name is empty for the white pixel and for atlas pieces without an asset name) and the texture rectangle drawn |
+| `texture`, `texture_rect` | `Sprite` (also `Box`, `Circle`): `{name, store, width, height, scale_adjust}` and the texture rectangle drawn. `name` is the name the store was asked for (`Gameplay/osu/approachcircle`, a skin file name such as `hitcircle`), `store` is who served it: `resources` (lazer's resource store), `resources/large` (its large-texture store: avatars, backgrounds) or `skin:<skin name>` (`(fallback)` appended when the skin is not the selected one). Both are empty for textures made in code (white pixel, glyph pages, gradients) and for cropped pieces (`Texture.Crop`). Found from the stores' own caches at dump time, see `TextureNames.cs` |
 
 Non-finite floats (an infinite size) are the strings `"inf"`, `"-inf"`, `"nan"`. Floats are exact (widened to double).
 
-Stable between runs (PROVEN, two fresh runs per target, diffed field by field): bit for bit for `argon-accuracy`, `hud`, `results`, `player-loader`, `pause` and the whole playfield of `player` with the classic skin; with the Argon skin the only differences are the wall-clock "Played on" text of the replay overlay and the layout widths that follow it; `song-select` differs in a few alpha values of beat-synced carets (they follow the real audio track). `texture.name` is always empty: osu-framework never sets `Texture.AssetName`, so the skin lookup name is not in the dump (width and height are); match sprites by owner type, `hit_object` and texture size.
+Run-to-run identity (PROVEN, 3 fresh runs of the same command, 2026-12-05, `python -I tools/ui-compare/ui_compare.py dirs`): with `--pixels` all of `hud` (argon), `pause`, `results`, `player` (classic and argon, with and without a spinner), `fail`, `player-loader`, `main-menu`, `main-menu-top` give the same JSON (exact floats, all fields except `wall_ms` and `host_time`) and the same PNG bytes in every snapshot. `song-select`: same tree except the alpha of the beat-synced `PulsatingBox` (0.40183 against 0.40102, a one-frame, 4 ms, difference in when its beat started) and PNGs that differ by at most 1/255 in about 5000 pixels of the carousel panels.
+
+What had to be pinned to get there (each was found by a diff between two runs): the date of every made-up score and replay (`Played on` text of the replay overlay, results screen) is fixed to 2026-12-04 12:00 UTC; `osu.Framework.Utils.RNG` (argon judgement particles, skip button and menu triangles) is reseeded with a fixed seed (`ORACLE_NO_SEED=1` turns it off); lazer's `CursorTrail` fades with a real-time stopwatch clock of its own, which is replaced by the host's step clock (the trail is not a node: only the pixels showed it); screens are pushed 5 frames after the game finished loading (a screen loaded earlier asked for `RulesetConfigCache` before it had its configs: seen only with the GPU host); the track of the map in `song-select` is a stepped track. `main-menu` runs with a dummy API object, so no news banner or tip is fetched from the internet.
+
+### PNG frames, window and renderer
+
+`--pixels` uses osu-framework's own SDL3 window with the Veldrid renderer pinned to Direct3D11 (`--renderer vulkan|gl` possible, not used for goldens: pixels differ between backends), execution mode single-thread, frame limiter off, no input handlers, no sound device, the same stepped game clock as the headless host. `--window hidden` (default) creates the window hidden, lets the framework show it after its first drawn frame and hides it again at once: the window is visible for one frame (measured: at most one 20 ms sample, `tools/ui-compare/window-probe.ps1`) and then hidden for the rest of the run while it still renders, swaps and reads back normally. `--window visible` keeps it up. The client area is exactly `--size` (the window with its border is 1936x1119 at -8,-31 for 1920x1080 on the dev PC). Pixels are from the GPU of the machine they were made on: golden PNGs are only comparable with PNGs made on the same GPU and driver (LEAD: other GPUs may differ in the last bit of anti-aliased edges).
 
 ## Comparing
 
-Tests compare integers and strings exactly, times within `1e-6` ms, and positions and sizes within `1e-3` osu! pixels. A test prints the largest difference it saw. Widening a tolerance is a proposal to the orchestrator, with the measured difference.
+`tools/ui-compare/ui_compare.py` (run `python -I`, Pillow and numpy):
+
+| Command | What it does |
+|---|---|
+| `tree A.json B.json` | layout and state check per snapshot. Nodes are matched by hit-object identity (`class/hit object type@start time`, with the path inside the object) or else by path. Compares, within the contract's tolerances: `quad`, `texture_rect`, `path_vertices` (0.5 px at 1920 wide, scaled with the width), `alpha` and `draw_colour`/`colour`/`border_colour` (1/255), exact `text`, `font`, `shadow`, `masking` and its `corner_radius` / `border_thickness` / `corner_exponent` (the clip), `blending`, `present`, `load_state`, texture size, name and store, `hit_object.state/result`, class name (`--ignore-type` when comparing another implementation), the paint order of the present nodes, and nodes only on one side. `--local` adds position, size, scale, padding, draw size. Not-present nodes are only checked for presence. |
+| `png A.png B.png [--dump A.json --snap N] [--region NAME=SPEC ...] [--auto-depth D]` | pixel check by named region: the whole frame, regions given as `x0,y0,x1,y1` or `@path:`/`@type:`/`@name:` (bounding box of that node's quad in the dump), and with `--auto-depth D` every present node up to depth D larger than 2500 px2. Per region: mean abs difference over RGB (fails above 2/255) and the edge-tolerant maximum: a pixel's difference is the smaller of its difference to the other image's 3x3 neighbourhood, taken both ways, so a difference that a 1 px shift explains does not count; fails above 8/255 (`--pixel-tol`). |
+| `pair A.json B.json` | both for every snapshot (PNG names from the dumps, regions from A) |
+| `dirs FOLDER_A FOLDER_B` | one line per target for two capture folders: tree identity (with `--local` fields) and exact PNG identity |
+
+Exit code 0 pass, 1 fail. `tools/ui-compare/capture-all.sh <folder>` makes the standard set of dumps and PNGs; `tools/ui-compare/prove.sh <run1 dump> <snapshot> <run2 dump> <work folder>` plants a 2 px move, a changed glyph, an alpha change of 0.05 and a moved clip in a copy of a real dump and PNG (`plant.py`) and checks that each fails and that the untouched pair of two fresh runs passes.
+
+Tests (rule golden files) compare integers and strings exactly, times within `1e-6` ms, and positions and sizes within `1e-3` osu! pixels. A test prints the largest difference it saw. Widening a tolerance is a proposal to the orchestrator, with the measured difference.
