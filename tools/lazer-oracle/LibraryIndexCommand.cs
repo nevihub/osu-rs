@@ -93,6 +93,8 @@ namespace LazerOracle
                         w.WriteString("background_file", meta.DynamicApi.Get<string>("BackgroundFile"));
                         w.Double("length_ms", map.DynamicApi.Get<double>("Length"));
                         w.Double("bpm", map.DynamicApi.Get<double>("BPM"));
+                        // BeatmapMetadata.PreviewTime: -1 when the map has none, else already offset by the decoder.
+                        w.WriteNumber("preview_time_ms", meta.DynamicApi.Get<int>("PreviewTime"));
                         double stars = map.DynamicApi.Get<double>("StarRating");
 
                         if (stars >= 0)
