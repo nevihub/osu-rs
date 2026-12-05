@@ -155,6 +155,8 @@ pub(crate) struct App {
     scorable: bool,
     /// What `scorable` is after an instant restart.
     scorable_base: bool,
+    /// The rate the play started with; a restart at another rate (practice speed change) is not scorable.
+    start_rate: f64,
     /// The score of this play is saved already.
     score_saved: bool,
     /// The finished play beat the best score saved before it (shown on the results screen).
@@ -221,6 +223,10 @@ pub struct Kit {
     pub(crate) ui: Option<UiAssets>,
     /// The skin once chosen: `Some(None)` is the Argon look.
     pub(crate) skin: Option<Option<crate::legacy::Legacy>>,
+    /// The skin setting `skin` was loaded for.
+    pub(crate) skin_for: Option<String>,
+    /// Skins no longer selected; their pictures are freed at the next `attach` (a renderer is needed).
+    pub(crate) skin_stale: Vec<crate::legacy::Legacy>,
     pub(crate) play_bg: Option<osu_menu::Img>,
     /// The sound engine, opened once: the menu's preview and every play use it, so a play start never opens a device.
     pub(crate) audio: Option<Rc<AudioEngine>>,
@@ -235,6 +241,14 @@ pub struct Kit {
 }
 
 impl Kit {
+    /// The selected skin changed: the cached skin goes to the to-free list.
+    pub(crate) fn discard_skin(&mut self) {
+        if let Some(Some(l)) = self.skin.take() {
+            self.skin_stale.push(l);
+        }
+        self.skin = None;
+    }
+
     /// Puts the sound engine of the run in place: the one open already, or a new one when there is none or the
     /// exclusive setting changed.
     pub(crate) fn engine(&mut self, args: &Args) -> Result<Rc<AudioEngine>, String> {
@@ -446,6 +460,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         set_id: loaded.set_id,
         scorable,
         scorable_base: scorable,
+        start_rate: rate,
         score_saved: false,
         new_best: false,
         title: loaded.title,
@@ -604,7 +619,7 @@ impl App {
         self.trail.clear();
         self.result_shown = false;
         self.result = None;
-        self.scorable = self.scorable_base;
+        self.scorable = scorable_after_restart(self.scorable_base, self.rate, self.start_rate);
         self.score_saved = false;
         self.new_best = false;
         self.screen = Screen::Play;
@@ -1429,7 +1444,17 @@ impl App {
             // At 100 % dim (the player's usual) the picture is never drawn: it is decoded only if the dim is lowered.
             self.upload_background(&mut r);
         }
+        for l in kit.skin_stale.drain(..) {
+            l.free(&mut r);
+        }
+        if !skin_reusable(kit.skin_for.as_deref(), self.args.skin.as_deref()) {
+            kit.discard_skin();
+            for l in kit.skin_stale.drain(..) {
+                l.free(&mut r);
+            }
+        }
         if kit.skin.is_none() {
+            kit.skin_for = self.args.skin.clone();
             match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
                 Ok(crate::legacy::Selection::Legacy(l)) => {
                     println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
@@ -1491,6 +1516,7 @@ impl App {
         kit.assets = Some(std::mem::take(&mut self.assets));
         kit.ui = self.ui.take();
         if !self.skin_failed {
+            // Tagged with the setting it was loaded for: `attach` drops it if the setting changed meanwhile.
             kit.skin = Some(self.legacy.take());
         }
         // The music and the loops stop; the engine goes on for the menu (nothing is closed).
@@ -1643,5 +1669,37 @@ impl App {
     /// Whether the system cursor is wanted now (the game draws its own during the play itself).
     pub(crate) fn want_cursor(&self) -> bool {
         !self.play || self.screen != Screen::Play
+    }
+}
+
+/// A cached skin loaded for `loaded_for` still serves a play that wants `want`.
+fn skin_reusable(loaded_for: Option<&str>, want: Option<&str>) -> bool {
+    loaded_for == want
+}
+
+/// Whether a play is scorable after an instant restart: the play must have been scorable at the start and still
+/// run at the rate it started with (a practice speed change makes it practice, as `set_rate` does).
+fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
+    base && rate == start_rate
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::{scorable_after_restart, skin_reusable};
+
+    #[test]
+    fn cached_skin_is_dropped_when_the_setting_changed() {
+        assert!(skin_reusable(Some("a"), Some("a")));
+        assert!(skin_reusable(None, None));
+        assert!(!skin_reusable(Some("a"), Some("b")));
+        assert!(!skin_reusable(Some("a"), None));
+    }
+
+    #[test]
+    fn restart_after_speed_change_is_not_scorable() {
+        assert!(scorable_after_restart(true, 1.0, 1.0));
+        assert!(!scorable_after_restart(true, 1.25, 1.0));
+        assert!(scorable_after_restart(true, 1.5, 1.5));
+        assert!(!scorable_after_restart(false, 1.0, 1.0));
     }
 }

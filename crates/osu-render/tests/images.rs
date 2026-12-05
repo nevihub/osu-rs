@@ -234,3 +234,24 @@ fn legacy_slider_ramp() {
     let rim = at(-29.2); // p = 0.027: shadow, black at up to a quarter alpha over black
     assert!(rim[0] < 40 && rim[1] < 40, "rim is shadow, got {rim:?}");
 }
+
+/// A page appended after the first render must show up: the set that covers it was built with a dummy view there.
+#[test]
+fn page_added_after_first_render_draws() {
+    let mut r = renderer(48, 32, [0.0, 0.0, 0.0, 1.0]);
+    let first = r.add_image(&solid(4, 4, [255, 0, 0, 255]), 4, 4).unwrap();
+    let mut s = Scene::new();
+    s.set_window_space(true);
+    s.image(first, [12.0, 16.0], [16.0, 16.0], 0.0, [1.0; 4], Blend::Alpha);
+    r.render(&s).unwrap();
+    // Fill page 1 so the next picture needs a new page.
+    r.add_image(&solid(4094, 4094, [10, 10, 10, 255]), 4094, 4094).unwrap();
+    let late = r.add_image(&solid(4094, 4094, [0, 255, 0, 255]), 4094, 4094).unwrap();
+    assert!(r.image_memory().pages >= 2);
+    let mut s = Scene::new();
+    s.set_window_space(true);
+    s.image(late, [36.0, 16.0], [16.0, 16.0], 0.0, [1.0; 4], Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    assert!(near(px(&img, 36, 16), [0, 255, 0, 255], 2), "got {:?}", px(&img, 36, 16));
+}

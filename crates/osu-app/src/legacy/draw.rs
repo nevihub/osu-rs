@@ -25,6 +25,9 @@ pub struct PieceArgs {
     pub dim: f32,
     /// Fade-in (or miss fade) alpha before the hit.
     pub alpha: f32,
+    /// The Hidden mod's fade of the piece (1 without Hidden); already part of `alpha`, and kept apart because the
+    /// hit animation replaces `alpha` but is a child of the faded parent in lazer (`OsuModHidden.applyHiddenState`).
+    pub hidden: f32,
     /// A further alpha factor for the whole piece (the slider's fade-out, a repeat's fade-out).
     pub fade: f32,
     /// Milliseconds since the hit, once hit.
@@ -87,7 +90,7 @@ impl Legacy {
             // lazer: LegacyMainCirclePiece.updateStateTransforms: skins newer than 1.0 only fade the number out
             // (in 240 / 4 ms); older ones scale and fade it with the circle.
             let (na, nk) = match p.since_hit {
-                Some(e) if self.version > 1.0 => (1.0 - progress(e, 0.0, HIT_FADE / 4.0) as f32, 1.0),
+                Some(e) if self.version > 1.0 => ((1.0 - progress(e, 0.0, HIT_FADE / 4.0) as f32) * p.hidden, 1.0),
                 _ => (alpha, k),
             };
             let mut buf = [0u8; 12];
@@ -278,10 +281,11 @@ impl Legacy {
 }
 
 /// `(alpha, scale)` of a circle piece's layers at the hit animation `since_hit`.
-fn hit_look(p: &PieceArgs) -> (f32, f32) {
+pub(crate) fn hit_look(p: &PieceArgs) -> (f32, f32) {
     match p.since_hit {
         None => (p.alpha, 1.0),
-        Some(e) => (1.0 - progress(e, 0.0, HIT_FADE) as f32, 1.0 + 0.4 * out_quad(progress(e, 0.0, HIT_FADE)) as f32),
+        // lazer: the hit animation is on the piece inside the drawable Hidden fades, so the two alphas multiply.
+        Some(e) => ((1.0 - progress(e, 0.0, HIT_FADE) as f32) * p.hidden, 1.0 + 0.4 * out_quad(progress(e, 0.0, HIT_FADE)) as f32),
     }
 }
 
@@ -676,5 +680,32 @@ impl Legacy {
             let _ = c.trail_rotate;
             tr.draw_k(scene, p, size, 0.0, [1.0, 1.0, 1.0, alpha], blend);
         }
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+
+    fn piece(hidden: f32, since_hit: Option<f64>) -> PieceArgs {
+        PieceArgs { center: [0.0; 2], scale: 1.0, accent: [1.0; 4], dim: 1.0, alpha: hidden, hidden, fade: 1.0, since_hit, number: None, kiai: 0.0 }
+    }
+
+    #[test]
+    fn hit_after_hidden_fade_stays_invisible() {
+        // Hidden already faded the piece out: the hit animation must not bring it back.
+        assert_eq!(hit_look(&piece(0.0, Some(0.0))).0, 0.0);
+        assert_eq!(hit_look(&piece(0.0, Some(50.0))).0, 0.0);
+        // Half faded: the hit animation is multiplied.
+        assert!((hit_look(&piece(0.5, Some(0.0))).0 - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hit_without_hidden_is_unchanged() {
+        assert_eq!(hit_look(&piece(1.0, Some(0.0))).0, 1.0);
+        let (a, k) = hit_look(&piece(1.0, Some(HIT_FADE)));
+        assert_eq!(a, 0.0);
+        assert!((k - 1.4).abs() < 1e-5);
+        assert_eq!(hit_look(&piece(1.0, None)), (1.0, 1.0));
     }
 }

@@ -257,8 +257,8 @@ impl Game<'_, '_, '_> {
             w.set_fullscreen(fullscreen_of(now.display, w));
         }
         if now.skin != self.applied.skin {
-            // The next play loads the skin again.
-            self.kit.skin = None;
+            // The next play loads the skin again; the old one's pictures are freed then.
+            self.kit.discard_skin();
         }
         if let Some(p) = self.play.as_mut() {
             p.apply_settings(&now);

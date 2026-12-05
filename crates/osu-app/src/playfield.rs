@@ -339,6 +339,7 @@ impl Playfield {
                 accent: it.colour,
                 dim: look.dim,
                 alpha: look.alpha,
+                hidden: self.hidden_circle(o, t),
                 fade: 1.0,
                 since_hit: look.since_hit,
                 number: Some(it.number),
@@ -601,6 +602,7 @@ impl Playfield {
             accent: it.colour,
             dim: look.dim,
             alpha: look.alpha * self.hidden_head(o, s, t),
+            hidden: self.hidden_head(o, s, t),
             fade: out,
             since_hit: look.since_hit,
             number: Some(it.number),
@@ -667,7 +669,8 @@ impl Playfield {
         // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body, later ones fade over at most a span.
         let fade_time = if span_index > 0 { o.time_fade_in.min(s.span_duration) } else { o.time_fade_in };
         let delay = if span_index > 0 { 0.0 } else { o.time_preempt / 3.0 };
-        let alpha = anim::progress(t, appear + delay, fade_time) as f32 * self.hidden_head(o, s, t);
+        let hidden = self.hidden_head(o, s, t);
+        let alpha = anim::progress(t, appear + delay, fade_time) as f32 * hidden;
         let (mut since_hit, mut fade) = (None, 1.0f32);
         match self.nested_fate(i, k, start_time, t, ctx) {
             Fate::Pending => {}
@@ -682,7 +685,7 @@ impl Playfield {
                 fade = 1.0 - anim::progress(t, m, dur) as f32;
             }
         }
-        let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, fade: fade * out, since_hit, number: None, kiai: self.kiai };
+        let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, hidden, fade: fade * out, since_hit, number: None, kiai: self.kiai };
         l.circle(scene, &l.tail, &p);
     }
 

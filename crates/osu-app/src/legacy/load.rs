@@ -46,6 +46,8 @@ struct Uploader<'a> {
     seen: HashMap<usize, Img>,
     keep: Vec<Tex>,
     count: usize,
+    /// Every picture put on the renderer, so the skin can free them (see `Legacy::images`).
+    ids: Vec<osu_render::SpriteId>,
     classic: bool,
     skin: String,
 }
@@ -80,6 +82,7 @@ impl Uploader<'_> {
                 .add_image(rgba, w, h)
                 .ok_or_else(|| format!("the picture {} ({}x{}) does not fit the renderer's image pages", t.file, t.width, t.height))?;
             self.count += 1;
+            self.ids.push(id);
             Img { id: Some(id), size: [t.display_width(), t.display_height()], px: [w as f32, h as f32] }
         };
         self.keep.push(t.clone());
@@ -233,8 +236,18 @@ pub fn load_skins(r: &mut Renderer, user: Skin, fallback: Option<Skin>, index: &
     let started = Instant::now();
     let name = user.name().to_string();
     let stack = SkinStack::new(user, fallback);
-    let mut up = Uploader { r, seen: HashMap::new(), keep: Vec::new(), count: 0, classic: stack.fallback().is_some(), skin: name.clone() };
-    let mut legacy = build(&mut up, &stack, index)?;
+    let mut up = Uploader { r, seen: HashMap::new(), keep: Vec::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone() };
+    let mut legacy = match build(&mut up, &stack, index) {
+        Ok(l) => l,
+        Err(e) => {
+            // Do not leave the pictures of a skin that failed on the renderer.
+            for id in std::mem::take(&mut up.ids) {
+                up.r.remove_image(id);
+            }
+            return Err(e);
+        }
+    };
+    legacy.images = std::mem::take(&mut up.ids);
     legacy.name = name;
     legacy.uploaded = up.count;
     legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -417,6 +430,7 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
         name: String::new(),
         load_ms: 0.0,
         uploaded: 0,
+        images: Vec::new(),
         version,
         hit_lighting,
         cursor_size: index.setting_f64("GameplayCursorSize").unwrap_or(1.0) as f32,

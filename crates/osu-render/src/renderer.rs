@@ -943,7 +943,10 @@ impl Renderer {
             }
             None => {
                 self.image_pages.push(page);
-                self.image_pages.len() - 1
+                let i = self.image_pages.len() - 1;
+                // The set covering this slot may already be built with `dummy_view` in it.
+                self.invalidate_set(i);
+                i
             }
         }
     }

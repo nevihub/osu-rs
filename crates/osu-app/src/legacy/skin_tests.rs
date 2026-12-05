@@ -65,7 +65,7 @@ fn frame(tag: &str, above: bool, overlay: u32) -> Option<(Legacy, image::RgbaIma
     let accent = l.combo_colour(0, 0, &[]);
     let mut scene = Scene::new();
     scene.set_window_space(true);
-    let p = PieceArgs { center: [64.0, 64.0], scale: 1.0, accent, dim: 1.0, alpha: 1.0, fade: 1.0, since_hit: None, number: Some(8), kiai: 0.0 };
+    let p = PieceArgs { center: [64.0, 64.0], scale: 1.0, accent, dim: 1.0, alpha: 1.0, hidden: 1.0, fade: 1.0, since_hit: None, number: Some(8), kiai: 0.0 };
     let set = l.hit;
     l.circle(&mut scene, &set, &p);
     r.render(&scene).unwrap();

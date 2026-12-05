@@ -142,6 +142,8 @@ pub struct Legacy {
     /// Time taken to open the skin and upload its images, in ms.
     pub load_ms: f64,
     pub uploaded: usize,
+    /// Every picture this skin put on the renderer; free them with [`Legacy::free`] when the skin is dropped.
+    pub images: Vec<SpriteId>,
     /// `LegacySetting.Version` of the skin.
     pub version: f64,
     pub hit_lighting: bool,
@@ -187,6 +189,13 @@ pub struct Legacy {
 }
 
 impl Legacy {
+    /// Frees the skin's pictures on the renderer (dropping a `Legacy` alone leaves them there).
+    pub fn free(self, r: &mut osu_render::Renderer) {
+        for id in self.images {
+            r.remove_image(id);
+        }
+    }
+
     /// The combo colour of an object, normalised as `DrawableHitObject.UpdateComboColour` does.
     pub fn combo_colour(&self, index: i32, with_offsets: i32, map_colours: &[[u8; 3]]) -> Color {
         let c = if self.map_colours && !map_colours.is_empty() {
