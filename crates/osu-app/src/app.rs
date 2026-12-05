@@ -1219,9 +1219,7 @@ impl App {
         if self.play && self.replay.is_none() && self.input.mouse_seen {
             self.trail.push(t, self.input.cursor);
         }
-        if self.play
-            && !self.result_shown
-            && t >= self.pf.end_ms() + RESULT_DELAY_MS
+        if results_due(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms())
             && let Some(s) = self.judge.summary()
         {
             self.result_shown = true;
@@ -1475,6 +1473,12 @@ impl App {
             }
         }
         self.legacy = kit.skin.as_mut().and_then(Option::take);
+        // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
+        if let Some(l) = self.legacy.as_mut() {
+            let s = crate::settings::current();
+            l.cursor_size = s.cursor_size;
+            l.hit_lighting = s.hit_lighting;
+        }
         match &self.legacy {
             Some(l) => {
                 let (mode, life) = l.trail_mode();
@@ -1658,6 +1662,10 @@ impl App {
         self.args.fps_cap = s.fps_cap();
         if let Some(l) = self.legacy.as_mut() {
             l.cursor_size = s.cursor_size;
+            l.hit_lighting = s.hit_lighting;
+            // The smooth trail's spacing depends on the cursor size.
+            let (mode, life) = l.trail_mode();
+            self.trail.set_mode(mode, life);
         }
     }
 
@@ -1670,6 +1678,12 @@ impl App {
     pub(crate) fn want_cursor(&self) -> bool {
         !self.play || self.screen != Screen::Play
     }
+}
+
+/// Whether the results screen opens now. lazer: Player.checkScoreCompleted / the fail path: a failed play goes to the
+/// fail screen only, it never completes (no results, no pass saved).
+fn results_due(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64) -> bool {
+    play && !result_shown && !failed && t >= end_ms + RESULT_DELAY_MS
 }
 
 /// A cached skin loaded for `loaded_for` still serves a play that wants `want`.
@@ -1685,7 +1699,18 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{scorable_after_restart, skin_reusable};
+    use super::{results_due, scorable_after_restart, skin_reusable, RESULT_DELAY_MS};
+
+    #[test]
+    fn a_failed_play_never_opens_the_results() {
+        let end = 10_000.0;
+        let t = end + RESULT_DELAY_MS;
+        assert!(results_due(true, false, false, t, end));
+        assert!(!results_due(true, false, true, t, end), "failed on the last object: fail screen only");
+        assert!(!results_due(true, true, false, t, end));
+        assert!(!results_due(true, false, false, t - 1.0, end));
+        assert!(!results_due(false, false, false, t, end));
+    }
 
     #[test]
     fn cached_skin_is_dropped_when_the_setting_changed() {

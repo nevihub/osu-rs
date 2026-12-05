@@ -370,3 +370,41 @@ fn a_relative_files_root_is_relative_to_the_index_folder() {
     let hit = lib.search("T")[0];
     assert_eq!(lib.read_osu(hit).unwrap(), b"osu file format v14 packed");
 }
+
+#[test]
+fn import_same_file_name_different_set_keeps_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (osz_a, osz_b) = (a.join("same.osz"), b.join("same.osz"));
+    write_osz(&osz_a, &[("x.osu", osu_text(0, "First").into_bytes()), ("song.mp3", b"A".to_vec())]);
+    write_osz(&osz_b, &[("y.osu", osu_text(0, "Second").into_bytes()), ("song.mp3", b"B".to_vec())]);
+    let mut lib = Library::open(None, &songs).unwrap();
+    let ia = lib.import_osz(&osz_a).unwrap();
+    let ib = lib.import_osz(&osz_b).unwrap();
+    assert_ne!(ia, ib);
+    assert_eq!(lib.sets().len(), 2);
+    assert_eq!(lib.read_file(ia, "song.mp3").unwrap(), b"A");
+    assert_eq!(lib.read_file(ib, "song.mp3").unwrap(), b"B");
+    assert_eq!(lib.sets()[ia.0].difficulties[0].name, "First");
+    assert_eq!(Library::open(None, &songs).unwrap().sets().len(), 2);
+    // Importing the first again is the same set.
+    assert_eq!(lib.import_osz(&osz_a).unwrap(), ia);
+    assert_eq!(lib.sets().len(), 2);
+}
+
+#[test]
+fn imported_difficulty_has_length() {
+    let tmp = tempfile::tempdir().unwrap();
+    let osz = tmp.path().join("len.osz");
+    let text = osu_text(0, "L").replace("256,192,1000,1,0
+", "256,192,1000,1,0
+256,192,4000,1,0
+");
+    write_osz(&osz, &[("l.osu", text.into_bytes())]);
+    let mut lib = Library::open(None, &tmp.path().join("songs")).unwrap();
+    let id = lib.import_osz(&osz).unwrap();
+    assert_eq!(lib.sets()[id.0].difficulties[0].length_ms, 3000.0);
+}

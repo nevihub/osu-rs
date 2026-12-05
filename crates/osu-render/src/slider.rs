@@ -221,7 +221,8 @@ impl MeshEntry {
         if n == 0 {
             return [0.0, 0.0];
         }
-        if arc <= 0.0 {
+        // NaN (e.g. completion of a zero-duration slider at its start) is treated like 0.
+        if arc.is_nan() || arc <= 0.0 {
             return self.pts[0];
         }
         let hi = self.arcs.partition_point(|&a| a < arc);
@@ -396,6 +397,23 @@ mod tests {
 
     fn line(n: usize, x0: f32) -> Vec<[f32; 2]> {
         (0..n).map(|i| [x0 + i as f32 * 10.0, 0.0]).collect()
+    }
+
+    #[test]
+    fn point_at_nan_is_start() {
+        let e = MeshEntry {
+            vstart: 0,
+            vcount: 0,
+            istart: 0,
+            icount: 0,
+            chunk_start: vec![],
+            arcs: vec![0.0, 10.0, 20.0],
+            pts: vec![[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]],
+            bounds: [0.0; 4],
+            last_used: 0,
+        };
+        assert_eq!(e.point_at(f32::NAN), [0.0, 0.0]);
+        assert_eq!(e.point_at(15.0), [15.0, 0.0]);
     }
 
     #[test]

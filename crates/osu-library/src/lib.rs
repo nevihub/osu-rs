@@ -217,7 +217,8 @@ impl Library {
     }
 
     /// Unpacks an `.osz` into the songs folder and lists its osu!standard difficulties.
-    /// Importing the same file name again replaces that set in place (same [`SetId`]).
+    /// Importing the same set again keeps its [`SetId`]; a different set with the same file name
+    /// goes to a new folder (`name (2)`) and never replaces the existing one.
     pub fn import_osz(&mut self, osz: &Path) -> Result<SetId, LibraryError> {
         let set = import::import_osz(&self.songs_dir, osz)?;
         let dir = match &set.files {

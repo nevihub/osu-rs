@@ -50,6 +50,17 @@ struct Game<'r, 's, 'a> {
     /// `OSU_RS_UI_SCRIPT` (test only): words acted on one by one, 0.7 s apart: `overlay`, `options`, `scroll:N`.
     ui_script: Vec<String>,
     ui_next: Instant,
+    /// Whether the options panel was open when last looked at; a change to closed restores the system cursor.
+    options_was_open: bool,
+}
+
+/// Whether the system cursor shows once the options panel has closed: a play decides for itself; the menu draws its
+/// own cursor (hidden); with neither on screen it shows.
+fn cursor_after_options(play_wants: Option<bool>, menu_present: bool) -> bool {
+    match play_wants {
+        Some(w) => w,
+        None => !menu_present,
+    }
 }
 
 /// Steps of `OSU_RS_UI_SCRIPT` are this far apart.
@@ -101,6 +112,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         mods: ModifiersState::empty(),
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
+        options_was_open: false,
     };
     el.run_app_on_demand(&mut game).map_err(|e| e.to_string())?;
     game.failed.take().map_or(Ok(()), Err)
@@ -140,6 +152,7 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         mods: ModifiersState::empty(),
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
+        options_was_open: false,
     };
     el.run_app_on_demand(&mut game).map_err(|e| e.to_string())?;
     game.failed.take().map_or(Ok(()), Err)
@@ -226,6 +239,7 @@ impl Game<'_, '_, '_> {
             _ => false,
         };
         self.sync_settings();
+        self.sync_options_cursor();
         used
     }
 
@@ -240,8 +254,19 @@ impl Game<'_, '_, '_> {
             if let Some(p) = self.play.as_mut() {
                 p.window_event(WindowEvent::Focused(false));
             }
-        } else if let (Some(w), Some(p)) = (&self.window, self.play.as_ref()) {
-            w.set_cursor_visible(p.want_cursor());
+        }
+        self.sync_options_cursor();
+    }
+
+    /// One place for the cursor when the options panel goes from open to closed, however it closed (Ctrl+O, Escape,
+    /// the Back button, a click outside): the play's own wish, or hidden under the menu's drawn cursor.
+    fn sync_options_cursor(&mut self) {
+        let open = hub::with(|h| h.options.is_open());
+        let was = std::mem::replace(&mut self.options_was_open, open);
+        if was && !open
+            && let Some(w) = &self.window
+        {
+            w.set_cursor_visible(cursor_after_options(self.play.as_ref().map(|p| p.want_cursor()), self.menu.is_some()));
         }
     }
 
@@ -483,5 +508,18 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             m.about_to_wait(el);
         }
         self.settle(el);
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::cursor_after_options;
+
+    #[test]
+    fn closing_options_restores_what_the_screen_wants() {
+        assert!(!cursor_after_options(None, true), "the menu draws its own cursor");
+        assert!(cursor_after_options(Some(true), true));
+        assert!(!cursor_after_options(Some(false), false));
+        assert!(cursor_after_options(None, false));
     }
 }

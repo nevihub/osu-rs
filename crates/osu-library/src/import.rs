@@ -67,12 +67,36 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    let dest = songs_dir.join(&name);
-    if dest.exists() {
-        fs::remove_dir_all(&dest).map_err(|e| LibraryError::io(&dest, e))?;
+    // Never delete an existing folder: the same set (same .osu files) is reused, a different
+    // set with the same file name gets a free name `name (2)`, `name (3)`, ...
+    let mut dest = songs_dir.join(&name);
+    let mut n = 2;
+    while dest.exists() {
+        if same_osu_files(&tmp, &dest) {
+            let _ = fs::remove_dir_all(&tmp);
+            return scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()));
+        }
+        dest = songs_dir.join(format!("{name} ({n})"));
+        n += 1;
     }
     fs::rename(&tmp, &dest).map_err(|e| LibraryError::io(&dest, e))?;
     scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()))
+}
+
+/// True when both folders hold the same top-level `.osu` files with identical bytes.
+fn same_osu_files(a: &Path, b: &Path) -> bool {
+    let osu = |dir: &Path| -> Option<Vec<(String, Vec<u8>)>> {
+        let mut v = Vec::new();
+        for e in fs::read_dir(dir).ok()?.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().ok()?.is_file() && name.to_lowercase().ends_with(".osu") {
+                v.push((name, fs::read(e.path()).ok()?));
+            }
+        }
+        v.sort();
+        Some(v)
+    };
+    matches!((osu(a), osu(b)), (Some(x), Some(y)) if x == y)
 }
 
 fn unpack(
@@ -166,7 +190,7 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             name: h.version,
             audio_file: h.audio,
             background_file: h.background,
-            length_ms: 0.0,
+            length_ms: h.length_ms,
             bpm: h.bpm,
             star_rating: None,
             md5: None,

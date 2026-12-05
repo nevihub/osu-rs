@@ -718,8 +718,16 @@ fn convert_path_string(point_string: &str, offset: Vec2, version: i32) -> Result
             let end = segments[i + 1].1;
             // `end` always points at a real point: the next segment's first point (or the one added for it).
             let end_point = points.get(end).copied();
+            // lazer: convertPoints indexes vertices[0] of an empty segment and throws; the
+            // decoder then skips the whole line.
+            if start >= end {
+                return Err(LineError("path segment without points".into()));
+            }
             convert_points(ty, &points[start..end], end_point, version, &mut control_points);
         } else {
+            if start >= points.len() {
+                return Err(LineError("path segment without points".into()));
+            }
             convert_points(ty, &points[start..], None, version, &mut control_points);
         }
     }
@@ -826,6 +834,16 @@ mod tests {
         let p = crate::path::SliderPath::new(cps, Some(100.0), true);
         assert_eq!(p.calculated_path(), &[Vec2::ZERO]);
         assert_eq!(p.position_at(1.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn path_string_with_empty_segment_is_a_line_error() {
+        // lazer: convertPoints does vertices[0] on an empty segment and throws; the decoder skips the line.
+        assert!(convert_path_string("L|100:100|B", v(0.0, 0.0), 14).is_err());
+        assert!(convert_path_string("B|L", v(0.0, 0.0), 14).is_err());
+        // lazer does not throw here: `B` is a one-point segment (just the origin).
+        let cps = convert_path_string("B|L|100:100", v(0.0, 0.0), 14).unwrap();
+        assert_eq!(cps.len(), 2);
     }
 
     #[test]
