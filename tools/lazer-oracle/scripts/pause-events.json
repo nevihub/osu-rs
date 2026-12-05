@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "note": "pause overlay (target pause, autoplay of linear.osu): hover Continue, Retry, Quit; keyboard selection; click Continue",
+  "events": [
+    { "t": 100, "type": "move", "x": 960, "y": 200, "note": "over the overlay, away from the buttons" },
+    { "t": 300, "type": "move", "to": "DialogButton", "nth": 0, "note": "Continue" },
+    { "t": 500, "type": "move", "to": "DialogButton", "nth": 1, "note": "Retry" },
+    { "t": 700, "type": "move", "to": "DialogButton", "nth": 2, "note": "Quit" },
+    { "t": 900, "type": "key", "key": "Up" },
+    { "t": 1100, "type": "key", "key": "Down" },
+    { "t": 1300, "type": "key", "key": "Down" },
+    { "t": 1500, "type": "move", "to": "DialogButton", "nth": 0 },
+    { "t": 1700, "type": "click", "button": "left", "note": "Continue: resume" }
+  ]
+}

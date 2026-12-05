@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "note": "song select (target song-select with 5 sets, 8 difficulties, see --import-maps in the oracle README): scroll the carousel by wheel and by keys, step through sets, click a difficulty, press Enter -> player loader",
+  "events": [
+    { "t": 0, "type": "move", "x": 1500, "y": 700, "note": "pointer over the carousel" },
+    { "t": 1000, "type": "scroll", "dy": -1, "note": "wheel: one notch down" },
+    { "t": 1200, "type": "scroll", "dy": -1 },
+    { "t": 1400, "type": "scroll", "dy": -1 },
+    { "t": 1800, "type": "scroll", "dy": 1, "note": "wheel: one notch up" },
+    { "t": 2200, "type": "key", "key": "Down", "note": "SelectNext: next difficulty" },
+    { "t": 2500, "type": "key", "key": "Down" },
+    { "t": 2800, "type": "key", "key": "Up", "note": "SelectPrevious" },
+    { "t": 3200, "type": "key", "key": "Right", "note": "ActivateNextSet" },
+    { "t": 4400, "type": "key", "key": "Left", "note": "ActivatePreviousSet" },
+    { "t": 5200, "type": "move", "to": "PanelBeatmapSet", "nth": 1, "note": "hover another set panel" },
+    { "t": 5500, "type": "click", "button": "left", "note": "click it: select that set" },
+    { "t": 6700, "type": "key", "key": "Enter", "note": "Select: start the map -> PlayerLoader is pushed" }
+  ]
+}

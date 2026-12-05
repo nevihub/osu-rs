@@ -9,6 +9,11 @@ Run it isolated:  python -I tools/ui-compare/ui_compare.py <command> ...
                                       pixel check by named region (whole frame always) : mean abs diff and edge-tolerant max
   pair  A.json B.json                 both: every snapshot's tree, and every snapshot's PNG (regions taken from A's dump)
   dirs  FOLDER_A FOLDER_B             run-to-run identity of two capture folders (one line per target)
+  trace A.json B.json [--kinds K,K] [--time-tol MS] [--freq-tol X] [--value-tol X] [--ignore-path]
+                                      event-trace check (contract check 3): the ordered "trace" arrays of two dumps made with --script:
+                                      same entries in the same order (kind, drawable identity, sample name/store/looping, action, screen, ...),
+                                      times within --time-tol ms (default 1), sample volume/balance within --unit-tol, frequency within --freq-tol,
+                                      probe values within --value-tol, positions within 0.5 px. A dropped, extra or reordered entry is reported as such.
 
 Region SPEC: x0,y0,x1,y1 (pixels)  |  @path:0.3.1  |  @type:ArgonAccuracyCounter  |  @name:Foo   (the quad's bounding box in the dump)
 Exit code 0 = PASS, 1 = FAIL, 2 = usage / input error.
@@ -451,11 +456,140 @@ def cmd_dirs(args):
                 same += int(d.max() == 0)
                 pmax = max(pmax, int(d.max()))
                 npix += int((d > 0).sum())
-        good = tfail == 0 and same == tot and len(A["snapshots"]) == len(B["snapshots"])
+        trfail = 0
+        if "trace" in A or "trace" in B:
+            trfail, _ = compare_traces(A, B, {"time_tol": 0, "unit_tol": 0, "freq_tol": 0, "value_tol": 0})
+        good = tfail == 0 and trfail == 0 and same == tot and len(A["snapshots"]) == len(B["snapshots"])
         ok = ok and good
-        print("%-24s %5d  %-28s %d/%d equal, max %d, %d px   %s" % (os.path.basename(fa)[:-5], len(A["snapshots"]), "identical" if tfail == 0 else "%d differences" % tfail, same, tot, pmax, npix, "" if good else "<-- DIFFERS"))
+        print("%-24s %5d  %-28s %d/%d equal, max %d, %d px   %s" % (os.path.basename(fa)[:-5], len(A["snapshots"]), "identical" if tfail == 0 else "%d differences" % tfail, same, tot, pmax, npix, ("" if "trace" not in A else "trace %s  " % ("identical" if trfail == 0 else "%d differences" % trfail)) + ("" if good else "<-- DIFFERS")))
     print("RESULT: " + ("PASS" if ok else "FAIL"))
     return ok
+
+
+# ---------------------------------------------------------------- event trace (check 3)
+
+TIME_FIELDS = ("t", "script_t")
+POS_FIELDS = ("x", "y")
+UNIT_FIELDS = ("volume", "balance", "global_volume")
+FREQ_FIELDS = ("frequency",)
+POS_TOL = 0.5
+
+
+def _isnum(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _strip_path(v):
+    if isinstance(v, dict):
+        return {k: _strip_path(x) for k, x in v.items() if k not in ("path", "ancestors")}
+    if isinstance(v, list):
+        return [_strip_path(x) for x in v]
+    return v
+
+
+def _split_entry(e, ignore_path):
+    """(identity string, {field: number}) of one trace entry: the identity holds everything that must match exactly, the numbers are compared with a tolerance."""
+    ident, nums = {}, {}
+    for k, v in e.items():
+        if k in TIME_FIELDS or k in POS_FIELDS or k in UNIT_FIELDS or k in FREQ_FIELDS:
+            if _isnum(v):
+                nums[k] = v
+                continue
+        if k == "pos" and isinstance(v, list) and all(_isnum(x) for x in v):
+            for i, x in enumerate(v):
+                nums["pos[%d]" % i] = x
+            continue
+        if k == "value" and e.get("kind") == "probe" and _isnum(v):
+            nums[k] = v
+            continue
+        ident[k] = _strip_path(v) if ignore_path else v
+    return json.dumps(ident, sort_keys=True, separators=(",", ":")), nums
+
+
+def _num_tol(field, a):
+    if field in TIME_FIELDS:
+        return a["time_tol"]
+    if field in POS_FIELDS or field.startswith("pos["):
+        return POS_TOL
+    if field in UNIT_FIELDS:
+        return a["unit_tol"]
+    if field in FREQ_FIELDS:
+        return a["freq_tol"]
+    return a["value_tol"]
+
+
+def compare_traces(A, B, tol, kinds=None, ignore_path=False, show=12):
+    """Compares A['trace'] with B['trace']. tol: dict time_tol, unit_tol, freq_tol, value_tol. Returns (fails, lines): fails = number of differences."""
+    import difflib
+    ta, tb = A.get("trace"), B.get("trace")
+    if ta is None or tb is None:
+        return 1, ["no 'trace' array in %s (run ui-tree with --script or --trace)" % ("A" if ta is None else "B")]
+    if kinds:
+        ta = [e for e in ta if e.get("kind") in kinds]
+        tb = [e for e in tb if e.get("kind") in kinds]
+    out, fails = [], 0
+    if A.get("trace_version") != B.get("trace_version"):
+        out.append("trace_version differs: %s vs %s" % (A.get("trace_version"), B.get("trace_version")))
+        fails += 1
+    if A.get("target") != B.get("target"):
+        out.append("target differs: %s vs %s" % (A.get("target"), B.get("target")))
+        fails += 1
+    sa = [_split_entry(e, ignore_path) for e in ta]
+    sb = [_split_entry(e, ignore_path) for e in tb]
+
+    def brief(e):
+        e = dict(e)
+        t = e.pop("t", "?")
+        kind = e.pop("kind", "?")
+        txt = json.dumps(e, separators=(",", ":"))
+        return "t=%s %s %s" % (t, kind, txt if len(txt) <= 170 else txt[:167] + "...")
+
+    sm = difflib.SequenceMatcher(None, [x[0] for x in sa], [x[0] for x in sb], autojunk=False)
+    shown = 0
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                for f, va in sa[i][1].items():
+                    vb = sb[j][1].get(f)
+                    if vb is None or abs(va - vb) > _num_tol(f, tol) + 1e-12:
+                        fails += 1
+                        if shown < show:
+                            shown += 1
+                            out.append("entry %d/%d: %s differs: %r vs %r (tolerance %g)\n    %s" % (i, j, f, va, vb, _num_tol(f, tol), brief(ta[i])))
+            continue
+        fails += max(i2 - i1, j2 - j1)
+        if shown >= show:
+            continue
+        shown += 1
+        if op == "delete":
+            out.append("entries %d..%d only in A (dropped from B):" % (i1, i2 - 1))
+        elif op == "insert":
+            out.append("entries %d..%d only in B (extra in B):" % (j1, j2 - 1))
+        else:
+            out.append("entries A %d..%d differ from B %d..%d (identity or order):" % (i1, i2 - 1, j1, j2 - 1))
+        for i in range(i1, min(i2, i1 + 4)):
+            out.append("  A[%d] %s" % (i, brief(ta[i])))
+        for j in range(j1, min(j2, j1 + 4)):
+            out.append("  B[%d] %s" % (j, brief(tb[j])))
+    if fails and shown >= show:
+        out.append("... (more differences not shown)")
+    out.append("trace: %d vs %d entries%s" % (len(ta), len(tb), "" if not kinds else " (kinds: %s)" % ",".join(sorted(kinds))))
+    return fails, out
+
+
+def cmd_trace(args):
+    A, B = load(args.a), load(args.b)
+    tol = {"time_tol": args.time_tol, "unit_tol": args.unit_tol, "freq_tol": args.freq_tol, "value_tol": args.value_tol}
+    kinds = set(args.kinds.split(",")) if args.kinds else None
+    fails, lines = compare_traces(A, B, tol, kinds, args.ignore_path, args.show)
+    sa, sb = A.get("script"), B.get("script")
+    if not args.no_script and sa is not None and sb is not None and sa != sb:
+        lines.append("input script differs between the two dumps (%d vs %d events)" % (len(sa), len(sb)))
+        fails += 1
+    for l in lines:
+        print(l)
+    print("%d difference(s)" % fails)
+    return fails == 0
 
 
 def main(argv):
@@ -479,6 +613,17 @@ def main(argv):
     r = sub.add_parser("pair"); r.add_argument("a"); r.add_argument("b"); common(r); pngopts(r); r.set_defaults(f=cmd_pair)
     d = sub.add_parser("dirs", help="compare two capture folders (two fresh runs): run-to-run identity")
     d.add_argument("a"); d.add_argument("b"); d.set_defaults(f=cmd_dirs)
+    tr = sub.add_parser("trace", help="compare the ordered event traces of two dumps (sample/action/screen/overlay/probe entries)")
+    tr.add_argument("a"); tr.add_argument("b")
+    tr.add_argument("--kinds", help="compare only these entry kinds, comma separated (input,event,sample,action,screen,overlay,probe,state)")
+    tr.add_argument("--time-tol", type=float, default=1.0, help="ms (default 1)")
+    tr.add_argument("--unit-tol", type=float, default=1e-6, help="sample volume / balance (default 1e-6)")
+    tr.add_argument("--freq-tol", type=float, default=1e-6, help="sample frequency (default 1e-6; raise it when the pitch is random)")
+    tr.add_argument("--value-tol", type=float, default=1e-6, help="probe values (default 1e-6)")
+    tr.add_argument("--ignore-path", action="store_true", help="ignore drawable paths and ancestors (comparing with another implementation)")
+    tr.add_argument("--no-script", action="store_true", help="do not require the two dumps to carry the same input script")
+    tr.add_argument("--show", type=int, default=12, help="differences printed")
+    tr.set_defaults(f=cmd_trace)
     args = p.parse_args(argv)
     ok = args.f(args)
     if args.cmd not in ("pair", "dirs"):

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "note": "main menu (target main-menu): hover and click the logo, hover the top level buttons, Escape goes back, then a hold of Escape that is let go early",
+  "events": [
+    { "t": 0, "type": "move", "x": 1700, "y": 900, "note": "the pointer starts in an empty corner" },
+    { "t": 1000, "type": "move", "to": "OsuLogo", "note": "hover the logo (it has settled in the centre by now)" },
+    { "t": 1400, "type": "click", "button": "left", "note": "click the logo: ButtonSystem goes to TopLevel" },
+    { "t": 2400, "type": "move", "to": "MainMenuButton", "nth": 0, "note": "hover the first button" },
+    { "t": 2600, "type": "move", "to": "MainMenuButton", "nth": 1 },
+    { "t": 2800, "type": "move", "to": "MainMenuButton", "nth": 2 },
+    { "t": 3300, "type": "key", "key": "Escape", "note": "Back: TopLevel -> logo" },
+    { "t": 3900, "type": "key_down", "key": "Escape", "note": "Back on the logo state: the hold-to-quit overlay starts" },
+    { "t": 4000, "type": "key_up", "key": "Escape", "note": "let go after 100 ms (the hold needs 200 ms): cancel" }
+  ]
+}

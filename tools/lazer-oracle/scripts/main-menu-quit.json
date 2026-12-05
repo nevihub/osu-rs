@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "main menu (target main-menu): hold Escape until the hold-to-quit overlay fires (UIHoldActivationDelay, 200 ms), then keep holding",
+  "events": [
+    { "t": 0, "type": "move", "x": 1700, "y": 900, "note": "the pointer starts in an empty corner" },
+    { "t": 1000, "type": "key_down", "key": "Escape", "note": "Back on the logo state: the hold-to-quit overlay starts" },
+    { "t": 1600, "type": "key_up", "key": "Escape", "note": "released after the hold fired: the screen is exiting" }
+  ]
+}

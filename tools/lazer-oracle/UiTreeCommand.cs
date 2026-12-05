@@ -34,11 +34,11 @@ namespace LazerOracle
     /// moves the game clock in fixed steps, and writes the drawable tree (type, name, screen-space quad, alpha, colour, text, texture, ...)
     /// at the requested times, in ms after the target was loaded and first updated.
     /// </summary>
-    public static class UiTreeCommand
+    public static partial class UiTreeCommand
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "fail", "main-menu", "main-menu-top" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -55,7 +55,7 @@ namespace LazerOracle
             impl.SetValue(shared, impl.GetValue(new Random(seed)));
         }
 
-        public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden")
+        public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
             if (!SKINS.Contains(skin))
                 throw new ArgumentException($"ui-tree: unknown skin {skin}. Skins: {string.Join(", ", SKINS)}.");
@@ -63,7 +63,7 @@ namespace LazerOracle
             if (!TARGETS.Contains(target))
                 throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
 
-            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause" or "fail";
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause" or "pause-menu" or "fail";
 
             if (needsMap && mapPath == null)
                 throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
@@ -71,6 +71,17 @@ namespace LazerOracle
             if (Environment.GetEnvironmentVariable("ORACLE_NO_SEED") == null) SeedFrameworkRng(20261204);
 
             LoadedMap? map = mapPath != null ? LoadedMap.Load(mapPath, null) : null;
+
+            // a script makes the run a scripted one (its own input handler, the event trace); --trace alone records the trace of a run without input
+            InputScript? script = scriptPath != null ? InputScript.Load(Path.GetFullPath(scriptPath)) : null;
+            bool traceOn = script != null || trace;
+            ScriptedInputHandler? scriptInput = traceOn ? new ScriptedInputHandler() : null;
+            string[] extraMaps = (importMaps ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => string.Join('+', p.Split('+').Select(q => Path.GetFullPath(q)))).ToArray();
+
+            if (extraMaps.Length > 0 && target != "song-select")
+                throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
+
+            if (traceOn) UiTrace.Install();
 
             string scratch = Path.Combine(Path.GetTempPath(), "lazer-oracle-ui-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
@@ -88,7 +99,7 @@ namespace LazerOracle
             try
             {
                 Environment.CurrentDirectory = scratch;
-                game = new UiGame(target, map, mapPath == null ? null : Path.GetFullPath(mapPath, oldCwd), times, maxDepth, onlyPresent, skin);
+                game = new UiGame(target, map, mapPath == null ? null : Path.GetFullPath(mapPath, oldCwd), times, maxDepth, onlyPresent, skin) { Script = script, ExtraMaps = extraMaps, TraceOn = traceOn };
 
                 GameHost host;
                 string name = "lazer-oracle-ui-" + Guid.NewGuid().ToString("N");
@@ -104,7 +115,8 @@ namespace LazerOracle
                     host = new UiHost(name, stepMs, size);
 
                 var stepHost = (IUiStepHost)host;
-                stepHost.OnStep = _ => game.StepTracks();
+                stepHost.OnStep = _ => game.OnHostStep();
+                stepHost.Input = scriptInput;
                 game.StepMs = stepMs;
                 game.FreezeHost = stepHost;
                 host.Run(game);
@@ -128,6 +140,12 @@ namespace LazerOracle
 
             if (game.Failure != null)
                 throw new InvalidOperationException("ui-tree failed: " + game.Failure);
+
+            if (UiTrace.HookError != null)
+                throw new InvalidOperationException("ui-tree: a trace hook failed (the trace cannot be trusted): " + UiTrace.HookError);
+
+            if (script != null && game.ScriptNext < script.Events.Count)
+                throw new InvalidOperationException($"ui-tree: the run ended before the script was used up ({game.ScriptNext} of {script.Events.Count} events injected; the last snapshot time is before the last event).");
 
             if (game.Snapshots.Count != times.Length)
                 throw new InvalidOperationException($"ui-tree: the host ended after {game.Snapshots.Count} of {times.Length} snapshots");
@@ -153,6 +171,13 @@ namespace LazerOracle
             if (renderer != null) sb.Append("  \"renderer\": ").Append(JsonOut.Str(renderer)).Append(",\n");
             if (window != null) sb.Append("  \"window\": ").Append(JsonOut.Str(window)).Append(",\n");
             sb.Append("  \"wall_ms\": ").Append(wallMs).Append(",\n");
+
+            if (game.TraceOn)
+            {
+                sb.Append("  \"trace_version\": 1,\n");
+                if (game.Script != null) sb.Append("  \"input_script\": ").Append(JsonOut.Str(Path.GetFileName(game.Script.Path))).Append(",\n");
+            }
+
             sb.Append("  \"snapshots\": [");
 
             for (int i = 0; i < game.Snapshots.Count; i++)
@@ -175,7 +200,27 @@ namespace LazerOracle
                 sb.Append("\n    ]}");
             }
 
-            sb.Append("\n  ]\n}\n");
+            sb.Append("\n  ]");
+
+            if (game.TraceOn)
+            {
+                // the script is part of the file: input and trace belong together
+                if (game.Script != null)
+                {
+                    sb.Append(",\n  \"script\": [");
+                    for (int i = 0; i < game.Script.Events.Count; i++)
+                        sb.Append(i == 0 ? "\n    " : ",\n    ").Append(game.Script.Events[i].Raw);
+                    sb.Append("\n  ]");
+                }
+
+                var lines = UiTrace.Lines();
+                sb.Append(",\n  \"trace\": [");
+                for (int i = 0; i < lines.Count; i++)
+                    sb.Append(i == 0 ? "\n    " : ",\n    ").Append(lines[i]);
+                sb.Append(lines.Count == 0 ? "]" : "\n  ]");
+            }
+
+            sb.Append("\n}\n");
 
             string text = sb.ToString();
             using (JsonDocument.Parse(text)) { }
@@ -217,6 +262,11 @@ namespace LazerOracle
             bool IUiStepHost.Frozen { get => Frozen; set => Frozen = value; }
             public long UpdateFrames { get; private set; }
             void IUiStepHost.Exit() => Exit();
+
+            public ScriptedInputHandler? Input { get; set; }
+
+            protected override IEnumerable<osu.Framework.Input.Handlers.InputHandler> CreateAvailableInputHandlers()
+                => Input != null ? new osu.Framework.Input.Handlers.InputHandler[] { Input } : Array.Empty<osu.Framework.Input.Handlers.InputHandler>();
 
             public UiHost(string name, double stepMs, Size size)
                 : base(name, new HostOptions(), realtime: false)
@@ -319,7 +369,13 @@ namespace LazerOracle
                 field.SetValue(interpolating, new osu.Framework.Timing.FramedClock(stepSource));
             }
 
-            public void StepTracks() { foreach (var t in tracks) t.StepNow(); }
+            public void StepTracks()
+            {
+                SteppedTrack[] copy;
+                lock (tracks) copy = tracks.ToArray();
+                foreach (var t in copy) t.StepNow();
+            }
+
 
             public UiGame(string target, LoadedMap? map, string? mapFile, double[] times, int maxDepth, bool onlyPresent, string skin)
             {
@@ -449,6 +505,7 @@ namespace LazerOracle
                     }
 
                     case "fail":
+                    case "pause-menu":
                     {
                         // a normal (not replay) player with no input at all: every object is missed until health reaches zero and lazer's own fail sequence runs
                         SelectedMods.Value = Array.Empty<osu.Game.Rulesets.Mods.Mod>();
@@ -459,6 +516,16 @@ namespace LazerOracle
                         gameplayTime = () => player.LoadState >= LoadState.Loaded ? player.GameplayClockContainer.CurrentTime : null;
                         root = player;
                         RootDescription = "Player screen, no input, no mods (health drains to zero: fail overlay)";
+
+                        if (target == "pause-menu")
+                        {
+                            // a live (not replay) play, paused at t=0: lazer refuses to pause a replay, so the overlay of the "pause" target stays hidden
+                            dumpRoot = () => (Drawable)typeof(Player).GetProperty("PauseOverlay", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                            onStart = () => { if (!player.Pause()) throw new InvalidOperationException("pause-menu: Player.Pause() refused"); };
+                            gameplayPaused = () => player.GameplayClockContainer.IsPaused.Value;
+                            RootDescription = "Player.PauseOverlay of a live play (no mods, no input) after Player.Pause() at t=0";
+                        }
+
                         deferredPush = () => stack.Push(player);
                         break;
                     }
@@ -530,7 +597,24 @@ namespace LazerOracle
                             Children = new Drawable[] { beatmapStore, leaderboards, notifications, logo, volume, stack },
                         });
 
-                        var import = BeatmapManager.Import(new ImportTask(osz));
+                        var firstImport = BeatmapManager.Import(new ImportTask(osz));
+                        var import = firstImport;
+
+                        // more sets for the carousel (--import-maps): one .osz each, imported one after the other so that the database sees them in the same order every run
+                        var morePaths = new Queue<string>();
+                        for (int i = 0; i < ExtraMaps.Length; i++)
+                        {
+                            string more = Path.Combine(Environment.CurrentDirectory, $"oracle-{i + 1}.osz");
+                            // "a.osu+b.osu" is one set with two difficulties
+                            using (var zip = System.IO.Compression.ZipFile.Open(more, System.IO.Compression.ZipArchiveMode.Create))
+                            {
+                                string[] diffs = ExtraMaps[i].Split('+');
+                                for (int d = 0; d < diffs.Length; d++)
+                                    System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, diffs[d], $"map{d + 1}.osu");
+                            }
+                            morePaths.Enqueue(more);
+                        }
+
                         var screen = new osu.Game.Screens.Select.SoloSongSelect();
                         root = screen;
                         bool pushed = false;
@@ -540,9 +624,17 @@ namespace LazerOracle
                             {
                                 if (!import.IsCompleted) return false;
                                 if (import.IsFaulted) throw import.Exception!;
+
+                                if (morePaths.Count > 0)
+                                {
+                                    import = BeatmapManager.Import(new ImportTask(morePaths.Dequeue()));
+                                    return false;
+                                }
+
                                 pushed = true;
                                 Ruleset.Value = map!.Ruleset.RulesetInfo;
-                                var set = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault() ?? throw new InvalidOperationException("song-select: the import produced no beatmap set");
+                                var firstId = firstImport.Result?.ID ?? throw new InvalidOperationException("song-select: the import produced no beatmap set");
+                                var set = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault(x => x.ID == firstId) ?? throw new InvalidOperationException("song-select: the import produced no beatmap set");
                                 var wb = BeatmapManager.GetWorkingBeatmap(set.Beatmaps.First());
 
                                 // the .osz has no audio, so lazer would use a virtual track that runs on a real-time stopwatch, and beat-synced drawables
@@ -590,6 +682,8 @@ namespace LazerOracle
                     var r = root;
                     ready = () => r.LoadState >= LoadState.Loaded;
                 }
+
+                if (TraceOn) setupTrace();
             }
 
             /// <summary>The stores that serve sprites: lazer's resources and the skins' own stores (see TextureNames).</summary>
@@ -700,15 +794,27 @@ namespace LazerOracle
                 {
                     startHostTime = Clock.CurrentTime;
                     FreezeHost!.Frozen = false;
+                    if (TraceOn) beginTrace();
                     onStart?.Invoke();
                 }
+                else if (startHostTime != null && TraceOn)
+                    FreezeHost!.Frozen = screensLoading();
             }
 
             protected override void UpdateAfterChildren()
             {
                 base.UpdateAfterChildren();
 
-                if (Failure != null || startHostTime == null || next >= times.Length)
+                if (Failure != null || startHostTime == null)
+                    return;
+
+                if (TraceOn) pollProbes();
+
+                if (next >= times.Length)
+                    return;
+
+                // a screen that is still loading (wall time) holds the clock, and the dump waits for it as well
+                if (TraceOn && screensLoading())
                     return;
 
                 double t = Clock.CurrentTime - startHostTime.Value;

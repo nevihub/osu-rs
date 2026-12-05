@@ -27,6 +27,9 @@ namespace LazerOracle
         long UpdateFrames { get; }
 
         void Exit();
+
+        /// <summary>The scripted input handler (the only input handler of the host), or null: no input at all. Set before the host runs.</summary>
+        ScriptedInputHandler? Input { get; set; }
     }
 
     /// <summary>
@@ -92,8 +95,34 @@ namespace LazerOracle
 
         protected override Clipboard CreateClipboard() => new HeadlessClipboard();
 
-        // No input at all: the cursor of the OS must not hover or press anything in the hosted screen.
-        protected override IEnumerable<InputHandler> CreateAvailableInputHandlers() => Array.Empty<InputHandler>();
+        public ScriptedInputHandler? Input { get; set; }
+
+        // No input from the OS: the cursor of the OS must not hover or press anything in the hosted screen. A scripted run has one handler of its own.
+        protected override IEnumerable<InputHandler> CreateAvailableInputHandlers() => Input != null ? new InputHandler[] { Input } : Array.Empty<InputHandler>();
+
+        /// <summary>
+        /// The window is hidden and has no mouse over it, so the SDL window says "cursor not in window", which makes the framework ignore presses and scrolls and
+        /// hover nothing; and its focus is false, which lazer reads through <c>GameHost.IsActive</c> (the pause overlay's loop is muted while the window is inactive).
+        /// A scripted run says: cursor in window, window active, as when the user plays.
+        /// </summary>
+        private void pretendMouseAndFocus()
+        {
+            if (Input == null || Window == null) return;
+
+            for (Type? t = Window.GetType(); t != null; t = t.BaseType)
+            {
+                var cursor = t.GetField("cursorInWindow", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+                if (cursor?.GetValue(Window) is osu.Framework.Bindables.Bindable<bool> b)
+                {
+                    b.Value = true;
+                    break;
+                }
+            }
+
+            if (IsActive is osu.Framework.Bindables.Bindable<bool> active)
+                active.Value = true;
+        }
 
         protected override IWindow CreateWindow(GraphicsSurfaceType preferredSurface)
         {
@@ -158,6 +187,7 @@ namespace LazerOracle
             if (!Frozen) clock.Advance(stepMs);
             framed.ProcessFrame();
             UpdateFrames++;
+            pretendMouseAndFocus();
             OnStep?.Invoke(stepMs);
             base.UpdateFrame();
         }
