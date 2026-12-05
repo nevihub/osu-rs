@@ -228,7 +228,7 @@ impl ScoreStore {
             }
         }
         if skipped > 0 {
-            eprintln!("scores: {skipped} unreadable line(s) in the score file were skipped");
+            crate::diag_warn!("scores: {skipped} unreadable line(s) in the score file were skipped");
         }
         Self { path, records, skipped }
     }

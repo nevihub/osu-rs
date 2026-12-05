@@ -108,6 +108,7 @@ impl MusicGate {
             self.loading = false;
             if let Some(at) = self.since.take() {
                 println!("music: the clock waited {:.1} ms for the decode", at.elapsed().as_secs_f64() * 1000.0);
+                crate::diag::note_gate_wait(at.elapsed().as_secs_f64() * 1000.0);
             }
             if may_play {
                 src.play();

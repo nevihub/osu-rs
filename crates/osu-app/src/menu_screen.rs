@@ -270,6 +270,7 @@ impl Preview {
             && let Some(Ok(())) = e.recover()
         {
             println!("audio output re-opened (menu)");
+            crate::diag::info("audio_recover", "audio output re-opened on the menu");
         }
         self.start_wanted();
         self.install_finished();
@@ -312,7 +313,7 @@ impl Preview {
             let music = match done.music {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("music preview: {e}");
+                    crate::diag_warn!("music preview: {e}");
                     continue;
                 }
             };
@@ -543,7 +544,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let image = match self.renderer.as_ref().map(Renderer::acquire) {
             Some(Ok(f)) => Some(f),
             Some(Err(e)) => {
-                eprintln!("render error: {e}");
+                crate::diag_warn!("render error: {e}");
                 self.exit = Some(MenuExit::Quit);
                 return;
             }
@@ -577,13 +578,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             crate::hub::feed_gpu(s.gpu_time);
         }
         if let Err(e) = rendered {
-            eprintln!("render error: {e}");
+            crate::diag_warn!("render error: {e}");
             self.exit = Some(MenuExit::Quit);
         }
         if !self.first_frame_noted {
             self.first_frame_noted = true;
             let mb = crate::overlay::working_set_mb().unwrap_or(0.0);
             println!("startup: first menu frame {:.0} ms after process start, working set {mb:.0} MB", crate::hub::since_start_ms());
+            crate::diag::session_set("first_menu_frame_ms", serde_json::json!(crate::hub::since_start_ms().round()));
         }
     }
 

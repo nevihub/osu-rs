@@ -11,6 +11,24 @@ use std::rc::Rc;
 pub(crate) fn open_engine(args: &Args) -> Result<Rc<AudioEngine>, AudioError> {
     let engine = AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() })?;
     println!("audio: engine opened at {:.0} ms of the run (one for the whole run)", crate::hub::since_start_ms());
+    let a = engine.stats();
+    crate::diag::session_set(
+        "audio",
+        serde_json::json!({
+            "device": a.device_name,
+            "path": a.output_path.to_string(),
+            "fallback_reason": a.fallback_reason,
+            "sample_rate": a.sample_rate,
+            "channels": a.channels,
+            "period_ms": a.period_ms,
+            "period_frames": a.period_frames,
+            "buffer_frames": a.buffer_frames,
+            "output_delay_ms": a.output_delay_ms,
+            "raw_mode": a.raw_mode,
+            "exclusive_requested": args.exclusive,
+            "opened_ms": crate::hub::since_start_ms().round(),
+        }),
+    );
     Ok(Rc::new(engine))
 }
 
@@ -20,7 +38,7 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
     audio.pause();
     audio.set_rate(1.0);
     if let Err(e) = audio.set_speed_mode(SpeedMode::PreservePitch) {
-        eprintln!("audio: cannot set the pitch mode: {e}");
+        crate::diag_warn!("audio: cannot set the pitch mode: {e}");
     }
     audio.set_volumes(settings.master, settings.music, 1.0);
 }
@@ -45,7 +63,7 @@ impl SampleCache {
     /// The map's own samples are done with: they are unloaded and the skin's stay.
     pub fn end_play(&self, audio: &AudioEngine) {
         if let Err(e) = audio.clear_samples_from(self.kept.len()) {
-            eprintln!("audio: cannot unload the map's hit sounds: {e}");
+            crate::diag_warn!("audio: cannot unload the map's hit sounds: {e}");
         }
     }
 
@@ -54,7 +72,7 @@ impl SampleCache {
         let key = Some(skin.map(str::to_owned));
         if self.skin != key || audio.sample_count() < self.kept.len() {
             if let Err(e) = audio.clear_samples_from(0) {
-                eprintln!("audio: cannot unload the hit sounds: {e}");
+                crate::diag_warn!("audio: cannot unload the hit sounds: {e}");
             }
             self.kept.clear();
             self.skin = key;

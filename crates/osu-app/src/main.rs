@@ -7,6 +7,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     console::init();
     osu_app::hub::mark_start();
+    osu_app::diag::init();
     osu_app::qos::init_process();
     let args = match args::parse(std::env::args().skip(1)) {
         Ok(a) => a,

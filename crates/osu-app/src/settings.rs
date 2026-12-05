@@ -340,7 +340,7 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
                 }
                 return Settings::from_json(&v, &base);
             }
-            Err(e) => eprintln!("settings: {} is not readable ({e}); starting from the defaults", path.display()),
+            Err(e) => crate::diag_warn!("settings: {} is not readable ({e}); starting from the defaults", path.display()),
         }
     }
     let s = match lazer_dir.filter(|d| d.is_dir()) {
@@ -348,7 +348,7 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
         None => Settings::default(),
     };
     if let Err(e) = save_to(path, &s) {
-        eprintln!("settings: {e}");
+        crate::diag_warn!("settings: {e}");
     }
     s
 }
@@ -444,7 +444,7 @@ pub fn save_now() {
     if let Some(p) = file_path()
         && let Err(e) = save_to(&p, &g)
     {
-        eprintln!("settings: {e}");
+        crate::diag_warn!("settings: {e}");
     }
 }
 

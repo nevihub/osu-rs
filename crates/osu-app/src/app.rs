@@ -82,6 +82,8 @@ struct Stats {
     present_frames: u64,
     /// The oldest button stamp (QPC) not yet followed by a presented frame.
     pending_stamp: Option<i64>,
+    /// The numbers the diagnostics log keeps (see [`crate::diag`]).
+    d: crate::diag::PlayDiag,
 }
 
 /// Which screen is up: the play itself, or one of the menus over it.
@@ -363,11 +365,11 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
             println!("hit sounds without a file (lazer plays nothing for them): {}", st.missing_names.join(", "));
         }
         for u in &rep.undecodable {
-            eprintln!("hit sound file that does not decode (plays as silence): {u}");
+            crate::diag_warn!("hit sound file that does not decode (plays as silence): {u}");
         }
         if rep.left_out > 0 {
             let msg = format!("this map has {} hit sound files; the audio engine holds fewer, so {} of them play as silence", rep.files, rep.left_out);
-            eprintln!("osu-app: {msg}");
+            crate::diag_warn!("osu-app: {msg}");
             startup_notice = Some(msg);
         }
         play_mode = play_mode.with_sounds(Arc::clone(&plan));
@@ -419,6 +421,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     };
     let prewarm = Some(crate::prewarm::Prewarm::start(pf.slider_jobs()));
     println!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    crate::diag::load_stage("prepare_ms", started.elapsed().as_secs_f64() * 1000.0);
+    crate::diag::load_stage("music_head_ms", music_load_started.elapsed().as_secs_f64() * 1000.0);
     let app = App {
         args,
         pf,
@@ -549,6 +553,7 @@ impl App {
                     stats.raw_buttons += 1;
                     stats.raw_delay_sum_ms += d;
                     stats.raw_delay_max_ms = stats.raw_delay_max_ms.max(d);
+                    stats.d.input.record_ms(d);
                     // hook (options/overlay): the stats overlay's input delay
                     crate::hub::feed_input_delay(d);
                 }
@@ -625,6 +630,8 @@ impl App {
         self.screen = Screen::Play;
         self.fail_at = None;
         self.stats.expect_jump = true;
+        self.stats.d.restarts += 1;
+        crate::diag::set_live(None);
         if self.paused {
             self.paused = false;
             self.judge.set_paused(false);
@@ -654,7 +661,7 @@ impl App {
                 self.music_ms = duration_ms;
                 match error {
                     Some(e) => {
-                        eprintln!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
+                        crate::diag_warn!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
                         self.notify("the music could not be decoded to its end");
                     }
                     None => println!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, duration_ms / 1000.0),
@@ -700,7 +707,7 @@ impl App {
         match crate::scores::record(rec) {
             Ok(()) => println!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
             Err(e) => {
-                eprintln!("osu-app: {e}");
+                crate::diag_warn!("osu-app: {e}");
                 self.notify(format!("score not saved: {e}"));
             }
         }
@@ -746,7 +753,7 @@ impl App {
         }
     }
 
-    fn notify(&mut self, text: impl Into<String>) {
+    pub(crate) fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((std::sync::Arc::<str>::from(text.into()), Instant::now()));
     }
 
@@ -806,6 +813,8 @@ impl App {
         }
         self.paused = !self.paused;
         self.judge.set_paused(self.paused);
+        // A paused play is what an export made now should show; resuming takes it back.
+        crate::diag::set_live(self.paused.then(|| self.diag_record("paused")));
         if !self.paused {
             // A button still down (the click that chose Continue) is held, not a press.
             self.feeder.hold_through(&self.input);
@@ -1086,7 +1095,7 @@ impl App {
                     continue;
                 }
                 other => {
-                    eprintln!("--play-keys: unknown key {other:?}");
+                    crate::diag_warn!("--play-keys: unknown key {other:?}");
                     continue;
                 }
             };
@@ -1130,7 +1139,7 @@ impl App {
         let image = match self.renderer.as_ref().map(Renderer::acquire) {
             Some(Ok(f)) => Some(f),
             Some(Err(e)) => {
-                eprintln!("render error: {e}");
+                crate::diag_warn!("render error: {e}");
                 self.finish(PlayEnd::Closed);
                 return;
             }
@@ -1147,12 +1156,15 @@ impl App {
             s.sum_frame += dt;
             s.worst_frame = s.worst_frame.max(dt);
             s.ema_frame_ms += (dt.as_secs_f32() * 1000.0 - s.ema_frame_ms) * 0.05;
+            s.d.frame_interval(dt);
         }
+        s.d.tick_mem(now);
 
         let raw = self.clock.now_ms();
         if raw < s.last_clock && !s.expect_jump {
             s.backwards += 1;
             s.worst_back_ms = s.worst_back_ms.max(s.last_clock - raw);
+            s.d.clock_back(s.last_clock - raw);
             s.first_back_at.get_or_insert(raw);
         }
         s.last_clock = raw;
@@ -1166,6 +1178,7 @@ impl App {
         self.offset_store.flush_if_idle(offsets::SAVE_IDLE);
         if let Some(Ok(())) = self.audio.recover() {
             self.stats.audio_reopens += 1;
+            crate::diag::info("audio_recover", "audio output re-opened during a play");
             print_audio_output(&self.audio, "audio output re-opened");
         }
         if self.replay.is_some() {
@@ -1195,6 +1208,7 @@ impl App {
             self.paused = true;
             self.judge.set_paused(true);
             self.play_sounds();
+            crate::diag::set_live(Some(self.diag_record("failed")));
             println!("failed at {:.1} s (judgement {}); R restarts", at / 1000.0, self.judge.would_fail().map_or(0, |f| f.judgement));
             if let Some(sm) = self.judge.snapshot() {
                 self.save_score(&sm, true);
@@ -1229,6 +1243,7 @@ impl App {
             self.save_score(&s, false);
             self.result = Some(s);
             self.screen = Screen::Results;
+            crate::diag::set_live(Some(self.diag_record("results")));
             if let Some(w) = &self.window {
                 w.set_cursor_visible(true);
             }
@@ -1306,7 +1321,7 @@ impl App {
             crate::hub::feed_gpu(s.gpu_time);
         }
         if let Err(e) = rendered {
-            eprintln!("render error: {e}");
+            crate::diag_warn!("render error: {e}");
             self.finish(PlayEnd::Closed);
         }
         if let Some(stamp) = self.stats.pending_stamp.take() {
@@ -1314,9 +1329,14 @@ impl App {
             self.stats.present_frames += 1;
             self.stats.present_delay_sum_ms += d;
             self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
+            self.stats.d.present.record_ms(d);
         }
+        self.stats.d.frame_work(now.elapsed());
         if !self.first_frame_noted {
             self.first_frame_noted = true;
+            if let Some(at) = self.pick_at {
+                crate::diag::load_stage("first_frame_ms", at.elapsed().as_secs_f64() * 1000.0);
+            }
             match self.pick_at {
                 Some(at) => println!("timing: first gameplay frame {:.1} ms after the menu pick (at {:.0} ms of the run)", at.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms()),
                 None => println!("timing: first gameplay frame at {:.0} ms of the run", crate::hub::since_start_ms()),
@@ -1400,6 +1420,65 @@ impl App {
 }
 
 impl App {
+    /// This play so far as a diagnostics record (see [`crate::diag`]): the map, the settings it ran with, the frame
+    /// and input numbers, the audio device's counters and how it ended. Built at pause, results and the end.
+    fn diag_record(&self, outcome: &str) -> serde_json::Value {
+        use serde_json::json;
+        let a = self.audio.stats();
+        let (waits, wait_ms) = crate::diag::gate_waits();
+        let mut m = self.stats.d.to_json();
+        m.insert("outcome".into(), json!(outcome));
+        m.insert("map".into(), json!({ "title": self.title, "difficulty": self.diff_name, "set_id": self.set_id, "md5": self.md5 }));
+        m.insert("mods".into(), json!(self.mods.codes().join("+")));
+        m.insert("rate".into(), json!(self.rate));
+        m.insert("start_rate".into(), json!(self.start_rate));
+        m.insert("scorable".into(), json!(self.scorable));
+        m.insert("watch_mode".into(), json!(self.replay.is_some()));
+        m.insert("skin".into(), json!({ "name": self.stats.d.skin_name, "load_ms": self.stats.d.skin_load_ms }));
+        m.insert("load".into(), crate::diag::load_stages());
+        m.insert("raw_input".into(), json!(self.raw.is_some()));
+        m.insert("music_gate_waits".into(), json!({ "count": waits.saturating_sub(self.stats.d.gate_base.0), "total_ms": ((wait_ms - self.stats.d.gate_base.1) * 1000.0).round() / 1000.0 }));
+        m.insert(
+            "audio".into(),
+            json!({
+                "device": a.device_name,
+                "path": a.output_path.to_string(),
+                "callbacks": a.callback_count,
+                "max_callback_gap_ms": (a.max_callback_gap_ms * 1000.0).round() / 1000.0,
+                "output_delay_ms": a.output_delay_ms,
+                "device_reopens_in_run": a.reopen_count,
+                "reopens_in_play": self.stats.audio_reopens,
+                "stream_error": a.stream_error.as_ref().map(|e| format!("{e:?}")),
+                "sound_one_shots_dropped": self.sounds.as_ref().map(|p| p.stats.dropped),
+            }),
+        );
+        if let Some(r) = &self.result {
+            m.insert("result".into(), json!({ "accuracy": r.accuracy, "score": r.total_score, "max_combo": r.max_combo, "miss": r.miss }));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// The play is over: its record joins the run and the run file is written (the window is back on the menu or
+    /// closing, so no frame is waiting for the disk).
+    pub(crate) fn record_diag(&mut self) {
+        let outcome = if self.fail_at.is_some() {
+            "failed"
+        } else if self.result_shown {
+            "completed"
+        } else {
+            "quit"
+        };
+        let rec = self.diag_record(outcome);
+        crate::diag::end_play(rec);
+        crate::diag::flush();
+    }
+
+    /// An export is allowed now: the play is paused, failed, showing its results or over, never mid-frame gameplay
+    /// (writing the file would be a hitch).
+    pub(crate) fn can_export(&self) -> bool {
+        self.paused || self.screen != Screen::Play || self.over
+    }
+
     /// Decodes and uploads the map's picture when the background dim shows it (below 100 %) and it is not up yet.
     fn upload_background(&mut self, r: &mut Renderer) {
         if self.background_bytes.is_none() || !crate::settings::background_wanted() {
@@ -1456,14 +1535,17 @@ impl App {
             match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
                 Ok(crate::legacy::Selection::Legacy(l)) => {
                     println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+                    crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
+                    self.stats.d.skin_load_ms = Some(l.load_ms);
                     kit.skin = Some(Some(*l));
                 }
                 Ok(crate::legacy::Selection::Argon) => {
                     println!("skin: Argon");
+                    self.stats.d.skin_load_ms = Some(0.0);
                     kit.skin = Some(None);
                 }
                 Err(e) => {
-                    eprintln!("osu-app: {e}");
+                    crate::diag_warn!("osu-app: {e}");
                     // The owner takes the window and renderer back with `detach` and shows the menu again.
                     self.skin_failed = true;
                     self.renderer = Some(r);
@@ -1473,6 +1555,7 @@ impl App {
             }
         }
         self.legacy = kit.skin.as_mut().and_then(Option::take);
+        self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
         // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
         if let Some(l) = self.legacy.as_mut() {
             let s = crate::settings::current();
@@ -1490,6 +1573,7 @@ impl App {
         self.assets.ensure(&mut r, self.legacy.is_none());
         let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
         println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
+        crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
         if let Some(l) = &self.legacy {
             self.pf.recolour(l);
         }
@@ -1512,6 +1596,7 @@ impl App {
         self.start = now;
         self.last_frame = now;
         self.next_frame = now;
+        self.stats.d.begin();
         Ok(())
     }
 

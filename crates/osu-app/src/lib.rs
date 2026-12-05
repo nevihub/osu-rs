@@ -7,6 +7,7 @@ pub mod app;
 pub mod args;
 pub mod console;
 pub mod cursor;
+pub mod diag;
 pub mod frame;
 pub mod game;
 pub mod hidden;

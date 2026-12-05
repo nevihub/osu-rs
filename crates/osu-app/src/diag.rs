@@ -1,0 +1,765 @@
+//! The diagnostics log: how the run went, in a file a program can read (stutter, input delay, audio, slow loads).
+//!
+//! One file per run, `%APPDATA%\osu-rs\diagnostics\run-<YYYYMMDD-HHMMSS>.json` (UTC), one JSON object:
+//! `session` (the machine, the window, the audio device, the settings), `plays` (one entry per play), `in_progress`
+//! (the play that is paused right now, if any) and `events` (the last [`MAX_EVENTS`] warnings and notes). The file is
+//! rewritten whole (temp file, then rename) at the end of each play, at exit and on an export; never while a frame is
+//! drawn. The newest [`KEEP_FILES`] files stay.
+//!
+//! The per-frame part is [`PlayDiag`]: fixed counters and histograms, no allocation. Everything that builds JSON,
+//! reads the registry or touches the disk runs at a play's start or end, at pause, or at export.
+
+use serde_json::{json, Map, Value};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How many warnings and notes are kept (the newest).
+pub const MAX_EVENTS: usize = 500;
+/// How many run files stay in the folder.
+pub const KEEP_FILES: usize = 20;
+/// Longest stored event text, in characters.
+const MAX_EVENT_CHARS: usize = 400;
+/// How many finished plays one run file holds.
+const MAX_PLAYS: usize = 200;
+/// Process memory is read this often during a play.
+const MEM_EVERY: Duration = Duration::from_secs(1);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Histogram
+
+/// Sub-buckets per octave are `1 << SUB_BITS`: a value is known to about 6 %.
+const SUB_BITS: u32 = 4;
+/// Largest octave (values up to 2^30 us, about 18 minutes; larger ones land in the last bucket).
+const MAX_EXP: u32 = 29;
+const BUCKETS: usize = ((MAX_EXP - SUB_BITS + 2) as usize) << SUB_BITS;
+
+/// A fixed-size histogram of durations in microseconds. Values below 16 us are exact, above that the buckets are
+/// 1/16 of an octave wide. Recording is a few integer operations and touches no heap.
+#[derive(Clone)]
+pub struct Hist {
+    counts: [u32; BUCKETS],
+    n: u64,
+    sum_us: u64,
+    max_us: u64,
+}
+
+impl Default for Hist {
+    fn default() -> Self {
+        Self { counts: [0; BUCKETS], n: 0, sum_us: 0, max_us: 0 }
+    }
+}
+
+fn bucket_of(us: u64) -> usize {
+    let first = 1u64 << SUB_BITS;
+    if us < first {
+        return us as usize;
+    }
+    let e = 63 - us.leading_zeros();
+    let idx = (((e - SUB_BITS + 1) as usize) << SUB_BITS) | ((us >> (e - SUB_BITS)) as usize & (first as usize - 1));
+    idx.min(BUCKETS - 1)
+}
+
+/// The inclusive range of microseconds bucket `idx` holds.
+fn bucket_range(idx: usize) -> (u64, u64) {
+    let first = 1usize << SUB_BITS;
+    if idx < first {
+        return (idx as u64, idx as u64);
+    }
+    let e = (idx >> SUB_BITS) as u32 + SUB_BITS - 1;
+    let low = ((first + (idx & (first - 1))) as u64) << (e - SUB_BITS);
+    (low, low + (1u64 << (e - SUB_BITS)) - 1)
+}
+
+impl Hist {
+    pub fn record_us(&mut self, us: u64) {
+        let b = bucket_of(us);
+        self.counts[b] = self.counts[b].saturating_add(1);
+        self.n += 1;
+        self.sum_us = self.sum_us.saturating_add(us);
+        self.max_us = self.max_us.max(us);
+    }
+
+    pub fn record_ms(&mut self, ms: f64) {
+        self.record_us((ms.max(0.0) * 1000.0) as u64);
+    }
+
+    pub fn count(&self) -> u64 {
+        self.n
+    }
+
+    pub fn max_ms(&self) -> f64 {
+        self.max_us as f64 / 1000.0
+    }
+
+    pub fn avg_ms(&self) -> f64 {
+        if self.n == 0 { 0.0 } else { self.sum_us as f64 / self.n as f64 / 1000.0 }
+    }
+
+    /// The value (ms) at percentile `p` (0..100): the top of the bucket the rank falls in, never above the maximum.
+    pub fn percentile_ms(&self, p: f64) -> f64 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        let rank = ((p / 100.0 * self.n as f64).ceil() as u64).clamp(1, self.n);
+        let mut seen = 0u64;
+        for (i, c) in self.counts.iter().enumerate() {
+            seen += u64::from(*c);
+            if seen >= rank {
+                return bucket_range(i).1.min(self.max_us) as f64 / 1000.0;
+            }
+        }
+        self.max_ms()
+    }
+
+    /// How many values are at most `ms` (buckets that end by then; a bucket that straddles it is left out).
+    pub fn count_le_ms(&self, ms: f64) -> u64 {
+        let limit = (ms * 1000.0) as u64;
+        self.counts.iter().enumerate().filter(|(i, _)| bucket_range(*i).1 <= limit).map(|(_, c)| u64::from(*c)).sum()
+    }
+
+    /// `{count, avg_ms, p50_ms, p95_ms, p99_ms, p99_9_ms, max_ms}`.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "count": self.n,
+            "avg_ms": r3(self.avg_ms()),
+            "p50_ms": r3(self.percentile_ms(50.0)),
+            "p95_ms": r3(self.percentile_ms(95.0)),
+            "p99_ms": r3(self.percentile_ms(99.0)),
+            "p99_9_ms": r3(self.percentile_ms(99.9)),
+            "max_ms": r3(self.max_ms()),
+        })
+    }
+}
+
+/// Rounds to 3 decimals so the file stays short.
+fn r3(v: f64) -> f64 {
+    if v.is_finite() { (v * 1000.0).round() / 1000.0 } else { 0.0 }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Per-play counters (the frame path)
+
+/// Frame intervals longer than these (us) are counted: 120 Hz, 60 Hz and 30 Hz frames missed.
+const OVER_US: [u64; 3] = [8_333, 16_667, 33_000];
+/// The cut points of the small input-delay histogram (ms).
+const DELAY_EDGES_MS: [f64; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+
+/// Process memory at one moment, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mem {
+    pub working_set: u64,
+    pub private: u64,
+}
+
+/// What one play collects while it runs. All fixed size: the frame path calls the small methods and nothing else.
+#[derive(Default)]
+pub struct PlayDiag {
+    /// Time between the starts of two frames (what the player sees as smoothness).
+    pub interval: Hist,
+    /// Time from the start of a frame (after the swap chain wait) to the return of the present call.
+    pub work: Hist,
+    /// Raw stamp of a button to the moment the judge got it.
+    pub input: Hist,
+    /// Raw stamp of a button to the return of the present call of the frame that showed it.
+    pub present: Hist,
+    over: [u64; 3],
+    back_count: u64,
+    back_worst_ms: f64,
+    mem_start: Mem,
+    mem_end: Mem,
+    peak: Mem,
+    last_mem: Option<Instant>,
+    cpu_start_ms: f64,
+    began: Option<Instant>,
+    pub restarts: u32,
+    /// [`gate_waits`] when the play began.
+    pub gate_base: (u64, f64),
+    pub skin_name: Option<String>,
+    /// The skin was loaded for this play (`Some(ms)`), or was kept from an earlier one (`None`).
+    pub skin_load_ms: Option<f64>,
+}
+
+impl PlayDiag {
+    /// The play starts drawing: the baseline of memory and CPU time.
+    pub fn begin(&mut self) {
+        self.began = Some(Instant::now());
+        self.gate_base = gate_waits();
+        self.cpu_start_ms = process_cpu_ms().unwrap_or(0.0);
+        let m = mem_now().unwrap_or_default();
+        self.mem_start = m;
+        self.mem_end = m;
+        self.peak = m;
+        self.last_mem = Some(Instant::now());
+    }
+
+    /// One frame's interval since the last frame.
+    pub fn frame_interval(&mut self, d: Duration) {
+        let us = d.as_micros() as u64;
+        self.interval.record_us(us);
+        for (c, t) in self.over.iter_mut().zip(OVER_US) {
+            if us > t {
+                *c += 1;
+            }
+        }
+    }
+
+    pub fn frame_work(&mut self, d: Duration) {
+        self.work.record_us(d.as_micros() as u64);
+    }
+
+    pub fn clock_back(&mut self, ms: f64) {
+        self.back_count += 1;
+        self.back_worst_ms = self.back_worst_ms.max(ms);
+    }
+
+    /// Reads process memory about once a second (a system call, no allocation).
+    pub fn tick_mem(&mut self, now: Instant) {
+        if self.last_mem.is_some_and(|t| now.duration_since(t) < MEM_EVERY) {
+            return;
+        }
+        self.last_mem = Some(now);
+        if let Some(m) = mem_now() {
+            self.mem_end = m;
+            self.peak.working_set = self.peak.working_set.max(m.working_set);
+            self.peak.private = self.peak.private.max(m.private);
+        }
+    }
+
+    /// The play's numbers as JSON (the caller adds what map, mods and result it knows).
+    pub fn to_json(&self) -> Map<String, Value> {
+        let mem_end = mem_now().unwrap_or(self.mem_end);
+        let peak_ws = self.peak.working_set.max(mem_end.working_set);
+        let peak_pr = self.peak.private.max(mem_end.private);
+        let wall_ms = self.began.map_or(0.0, |b| b.elapsed().as_secs_f64() * 1000.0);
+        let cpu_ms = (process_cpu_ms().unwrap_or(0.0) - self.cpu_start_ms).max(0.0);
+        let mb = |b: u64| r3(b as f64 / (1024.0 * 1024.0));
+        let cumulative: Map<String, Value> = DELAY_EDGES_MS.iter().map(|e| (format!("{e}"), json!(self.input.count_le_ms(*e)))).collect();
+        let mut m = Map::new();
+        m.insert("wall_ms".into(), json!(r3(wall_ms)));
+        m.insert("cpu_ms".into(), json!(r3(cpu_ms)));
+        m.insert("frames".into(), json!(self.interval.count() + 1));
+        m.insert("frame_interval".into(), self.interval.to_json());
+        m.insert("frame_interval_over".into(), json!({ "8_3_ms": self.over[0], "16_7_ms": self.over[1], "33_ms": self.over[2] }));
+        m.insert("frame_work".into(), self.work.to_json());
+        let mut input = self.input.to_json();
+        input["cumulative_count_le_ms"] = Value::Object(cumulative);
+        m.insert("input_delay".into(), input);
+        m.insert("input_to_present".into(), self.present.to_json());
+        m.insert("clock_backwards".into(), json!({ "count": self.back_count, "worst_ms": r3(self.back_worst_ms) }));
+        m.insert(
+            "memory_mb".into(),
+            json!({
+                "working_set_start": mb(self.mem_start.working_set),
+                "working_set_end": mb(mem_end.working_set),
+                "working_set_peak": mb(peak_ws),
+                "private_start": mb(self.mem_start.private),
+                "private_end": mb(mem_end.private),
+                "private_peak": mb(peak_pr),
+            }),
+        );
+        m.insert("restarts".into(), json!(self.restarts));
+        m
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Global state: session, finished plays, events
+
+struct Event {
+    t_ms: f64,
+    level: &'static str,
+    kind: String,
+    msg: String,
+}
+
+struct State {
+    session: Option<Map<String, Value>>,
+    plays: Vec<Value>,
+    live: Option<Value>,
+    events: VecDeque<Event>,
+    events_dropped: u64,
+    dir: Option<PathBuf>,
+    file_name: String,
+    stages: Option<Map<String, Value>>,
+}
+
+impl State {
+    const fn new() -> Self {
+        Self { session: None, plays: Vec::new(), live: None, events: VecDeque::new(), events_dropped: 0, dir: None, file_name: String::new(), stages: None }
+    }
+
+    fn push_event(&mut self, level: &'static str, kind: &str, msg: &str) {
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+            self.events_dropped += 1;
+        }
+        let msg: String = msg.chars().take(MAX_EVENT_CHARS).collect();
+        self.events.push_back(Event { t_ms: crate::hub::since_start_ms(), level, kind: kind.to_string(), msg });
+    }
+
+    fn to_json(&self, settings: Value) -> Value {
+        let mut session = self.session.clone().unwrap_or_default();
+        session.insert("uptime_ms".into(), json!(r3(crate::hub::since_start_ms())));
+        session.insert("settings".into(), settings);
+        let events: Vec<Value> = self.events.iter().map(|e| json!({ "t_ms": r3(e.t_ms), "level": e.level, "kind": e.kind, "msg": e.msg })).collect();
+        json!({
+            "schema": 1,
+            "session": Value::Object(session),
+            "plays": self.plays,
+            "in_progress": self.live,
+            "events": events,
+            "events_dropped": self.events_dropped,
+        })
+    }
+}
+
+static STATE: Mutex<State> = Mutex::new(State::new());
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Times the music clock waited for the decode: how many, and the total in microseconds.
+static GATE_WAITS: AtomicU64 = AtomicU64::new(0);
+static GATE_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// The music clock waited `ms` for the decode (see `music_gate`).
+pub fn note_gate_wait(ms: f64) {
+    GATE_WAITS.fetch_add(1, Ordering::Relaxed);
+    GATE_WAIT_US.fetch_add((ms.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+}
+
+/// (count, total ms) of the gate waits so far in the run; a play takes the difference to its start.
+pub fn gate_waits() -> (u64, f64) {
+    (GATE_WAITS.load(Ordering::Relaxed), GATE_WAIT_US.load(Ordering::Relaxed) as f64 / 1000.0)
+}
+
+/// `%APPDATA%\osu-rs\diagnostics` (or the folder `OSU_RS_DIAG_DIR` names).
+pub fn dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("OSU_RS_DIAG_DIR") {
+        return Some(PathBuf::from(p));
+    }
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("diagnostics"))
+}
+
+/// Starts the log for this run: the machine's facts and the file name. Call once, early in `main`. Without it
+/// nothing is ever written (offscreen runs and tests do not call it).
+pub fn init() {
+    init_in(dir());
+}
+
+/// [`init`] with the folder named (tests).
+fn init_in(dir: Option<PathBuf>) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let (y, mo, d, h, mi, s) = utc_parts(now.as_secs());
+    let mut m = Map::new();
+    m.insert("app".into(), json!({ "name": "osu-rs", "version": env!("CARGO_PKG_VERSION"), "git": env!("OSU_RS_GIT") }));
+    m.insert("started_utc".into(), json!(format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")));
+    m.insert("os".into(), json!(os_version()));
+    m.insert("cpu".into(), json!({ "name": cpu_name(), "logical_cores": std::thread::available_parallelism().map_or(0, |n| n.get()) }));
+    m.insert("ram_mb".into(), json!(total_ram_mb()));
+    let mut st = state();
+    st.session = Some(m);
+    st.dir = dir;
+    st.file_name = format!("run-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.json");
+}
+
+/// Adds `key: value` to the session part (`gfx`, `window`, `audio`, `first_menu_frame_ms`, ...).
+pub fn session_set(key: &str, value: Value) {
+    if let Some(m) = state().session.as_mut() {
+        m.insert(key.to_string(), value);
+    }
+}
+
+/// A named load step of the play being started (`map_loaded_ms`, `play_prepared_ms`, ...), in ms after the pick.
+pub fn load_stage(name: &str, ms: f64) {
+    state().stages.get_or_insert_with(Map::new).insert(name.to_string(), json!(r3(ms)));
+}
+
+/// A menu pick starts a new play's load steps.
+pub fn load_begin() {
+    state().stages = None;
+}
+
+/// The load steps noted since the pick.
+pub fn load_stages() -> Value {
+    Value::Object(state().stages.clone().unwrap_or_default())
+}
+
+/// A note for the event list (not printed).
+pub fn info(kind: &str, msg: impl AsRef<str>) {
+    state().push_event("info", kind, msg.as_ref());
+}
+
+/// A warning: printed to stderr as `eprintln!` did, and kept in the event list.
+pub fn warn(msg: impl AsRef<str>) {
+    let msg = msg.as_ref();
+    eprintln!("{msg}");
+    state().push_event("warn", "warning", msg);
+}
+
+/// `eprintln!` that also lands in the diagnostics event list.
+#[macro_export]
+macro_rules! diag_warn {
+    ($($arg:tt)*) => { $crate::diag::warn(format!($($arg)*)) };
+}
+
+/// A finished play's record goes into the run.
+pub fn end_play(record: Value) {
+    let mut st = state();
+    st.live = None;
+    if st.plays.len() >= MAX_PLAYS {
+        st.plays.remove(0);
+    }
+    st.plays.push(record);
+}
+
+/// The play that is paused or showing its results, for an export made meanwhile (`None` clears it).
+pub fn set_live(record: Option<Value>) {
+    state().live = record;
+}
+
+/// Writes the run file (temp file, then rename) and trims old ones. A failure is a warning, never fatal.
+pub fn flush() {
+    if let Err(e) = flush_inner() {
+        warn(format!("diagnostics: not written: {e}"));
+    }
+}
+
+fn flush_inner() -> Result<Option<PathBuf>, String> {
+    // The settings lock is taken before ours: a settings warning holds theirs and then wants ours.
+    let settings = settings_json();
+    let (dir, name, json) = {
+        let st = state();
+        let Some(dir) = st.dir.clone() else { return Ok(None) };
+        (dir, st.file_name.clone(), st.to_json(settings))
+    };
+    let path = dir.join(&name);
+    write_atomic(&path, &serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?)?;
+    trim_files(&dir, KEEP_FILES);
+    Ok(Some(path))
+}
+
+/// Writes the run file, copies it to `latest.json` and returns that path. `Err` says why nothing was exported.
+pub fn export() -> Result<PathBuf, String> {
+    let Some(run) = flush_inner()? else { return Err("diagnostics are not on in this run".into()) };
+    let latest = run.with_file_name("latest.json");
+    let bytes = std::fs::read(&run).map_err(|e| format!("cannot read {}: {e}", run.display()))?;
+    write_atomic(&latest, &bytes)?;
+    info("export", format!("exported to {}", latest.display()));
+    Ok(latest)
+}
+
+/// Exports, shows the path through `show` and opens Explorer on the file; the one thing the key and the options
+/// button both do.
+pub fn export_and_reveal(show: impl FnOnce(String)) {
+    match export() {
+        Ok(p) => {
+            reveal(&p);
+            show(format!("Diagnostics exported to {}", p.display()));
+        }
+        Err(e) => {
+            warn(format!("diagnostics: export failed: {e}"));
+            show(format!("Diagnostics export failed: {e}"));
+        }
+    }
+}
+
+/// Opens Explorer with `path` selected. Failing to is no loss.
+pub fn reveal(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+}
+
+/// Keeps the newest `keep` files named `run-*.json` (the names sort by time) and deletes the rest.
+pub fn trim_files(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("run-") && n.ends_with(".json")).collect();
+    names.sort();
+    let extra = names.len().saturating_sub(keep);
+    for n in names.into_iter().take(extra) {
+        let _ = std::fs::remove_file(dir.join(n));
+    }
+}
+
+fn settings_json() -> Value {
+    let s = crate::settings::current();
+    json!({
+        "frame_limit": s.frame_limit.label(),
+        "display_mode": s.display.label(),
+        "offset_ms": s.offset_ms,
+        "volume": { "master": r3(f64::from(s.master)), "music": r3(f64::from(s.music)), "effects": r3(f64::from(s.effects)) },
+        "dim": r3(f64::from(s.dim)),
+        "skin": s.skin,
+        "cursor_size": r3(f64::from(s.cursor_size)),
+        "exclusive_audio": s.exclusive_audio,
+        "raw_input": s.raw_input,
+        "hit_lighting": s.hit_lighting,
+    })
+}
+
+/// Unix seconds to a UTC calendar date and time of day (Howard Hinnant's days-to-civil algorithm).
+pub fn utc_parts(unix_secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = (unix_secs % 86_400) as u32;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Machine facts (Windows)
+
+#[cfg(windows)]
+fn reg_string(sub: &str, name: &str) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (sub, name) = (wide(sub), wide(name));
+    let mut len = 0u32;
+    // SAFETY: both names are NUL-terminated UTF-16 that outlive the calls; `len` receives the byte size first, then
+    // the buffer of that size receives the text.
+    unsafe {
+        if RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, None, Some(&mut len)).0 != 0 || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+        let mut len2 = (buf.len() * 2) as u32;
+        if RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len2)).0 != 0 {
+            return None;
+        }
+        let chars = (len2 as usize / 2).min(buf.len());
+        let end = buf[..chars].iter().position(|c| *c == 0).unwrap_or(chars);
+        Some(String::from_utf16_lossy(&buf[..end]).trim().to_string())
+    }
+}
+
+#[cfg(windows)]
+fn os_version() -> String {
+    let k = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let part = |n: &str| reg_string(k, n).unwrap_or_default();
+    let (name, build) = (part("ProductName"), part("CurrentBuildNumber"));
+    // The registry still says "Windows 10" on Windows 11 (builds from 22000).
+    let name = if build.parse::<u32>().is_ok_and(|b| b >= 22_000) { name.replacen("Windows 10", "Windows 11", 1) } else { name };
+    format!("{name} {} (build {build})", part("DisplayVersion")).replace("  ", " ")
+}
+
+#[cfg(windows)]
+fn cpu_name() -> String {
+    reg_string(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn total_ram_mb() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: `m` is a MEMORYSTATUSEX whose `dwLength` holds its size.
+    if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { m.ullTotalPhys / (1024 * 1024) } else { 0 }
+}
+
+/// Working set and private bytes of this process.
+#[cfg(windows)]
+pub fn mem_now() -> Option<Mem> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+    // SAFETY: PROCESS_MEMORY_COUNTERS_EX starts with the fields of PROCESS_MEMORY_COUNTERS and `cb` holds its size,
+    // so the call fills the longer struct; GetCurrentProcess is a pseudo handle that needs no closing.
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&mut c as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb) }.ok()?;
+    Some(Mem { working_set: c.WorkingSetSize as u64, private: c.PrivateUsage as u64 })
+}
+
+/// CPU time (user plus kernel) this process has used, in ms.
+#[cfg(windows)]
+pub fn process_cpu_ms() -> Option<f64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: four FILETIME out-values; the pseudo handle needs no closing.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }.ok()?;
+    let t = |f: FILETIME| ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 10_000.0;
+    Some(t(k) + t(u))
+}
+
+#[cfg(not(windows))]
+fn os_version() -> String {
+    String::new()
+}
+#[cfg(not(windows))]
+fn cpu_name() -> String {
+    String::new()
+}
+#[cfg(not(windows))]
+fn total_ram_mb() -> u64 {
+    0
+}
+#[cfg(not(windows))]
+pub fn mem_now() -> Option<Mem> {
+    None
+}
+#[cfg(not(windows))]
+pub fn process_cpu_ms() -> Option<f64> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_cover_their_values() {
+        for us in [0u64, 1, 15, 16, 17, 31, 32, 100, 999, 8_333, 16_667, 1_000_000, 123_456_789] {
+            let (lo, hi) = bucket_range(bucket_of(us));
+            assert!(lo <= us && us <= hi, "{us} not in {lo}..={hi}");
+        }
+    }
+
+    #[test]
+    fn percentiles_are_close_to_the_exact_ones() {
+        let mut h = Hist::default();
+        // 1..=10_000 us, uniform: the p-th percentile is p/100 * 10 ms.
+        for us in 1..=10_000u64 {
+            h.record_us(us);
+        }
+        assert_eq!(h.count(), 10_000);
+        for (p, want_ms) in [(50.0, 5.0), (95.0, 9.5), (99.0, 9.9), (99.9, 9.99)] {
+            let got = h.percentile_ms(p);
+            assert!(got >= want_ms * 0.999 && got <= want_ms * 1.07, "p{p}: got {got}, want about {want_ms}");
+        }
+        assert_eq!(h.max_ms(), 10.0);
+        assert!((h.avg_ms() - 5.0005).abs() < 1e-3);
+        assert_eq!(h.percentile_ms(100.0), 10.0, "never above the maximum");
+    }
+
+    #[test]
+    fn a_few_slow_frames_show_in_the_tail_only() {
+        let mut h = Hist::default();
+        for _ in 0..990 {
+            h.record_ms(2.0);
+        }
+        for _ in 0..10 {
+            h.record_ms(40.0);
+        }
+        assert!(h.percentile_ms(50.0) < 2.2);
+        assert!(h.percentile_ms(99.0) < 2.2);
+        assert!(h.percentile_ms(99.9) > 37.0);
+        assert_eq!(h.count_le_ms(4.0), 990);
+        assert_eq!(Hist::default().percentile_ms(99.0), 0.0);
+    }
+
+    #[test]
+    fn frame_thresholds_count_exactly() {
+        let mut p = PlayDiag::default();
+        for ms in [2.0, 9.0, 17.0, 34.0, 100.0] {
+            p.frame_interval(Duration::from_secs_f64(ms / 1000.0));
+        }
+        assert_eq!(p.over, [4, 3, 2]);
+    }
+
+    #[test]
+    fn rotation_keeps_the_newest_run_files() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..25 {
+            std::fs::write(d.path().join(format!("run-20260101-0000{i:02}.json")), "{}").unwrap();
+        }
+        std::fs::write(d.path().join("latest.json"), "{}").unwrap();
+        trim_files(d.path(), KEEP_FILES);
+        let mut left: Vec<String> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), KEEP_FILES + 1, "twenty runs and latest.json");
+        assert!(left.contains(&"latest.json".to_string()));
+        assert!(!left.contains(&"run-20260101-000000.json".to_string()));
+        assert!(left.contains(&"run-20260101-000024.json".to_string()));
+    }
+
+    #[test]
+    fn the_json_has_its_top_level_keys_and_events_are_capped() {
+        let mut st = State::new();
+        for i in 0..(MAX_EVENTS + 7) {
+            st.push_event("warn", "warning", &format!("w{i}"));
+        }
+        st.plays.push(json!({ "outcome": "quit" }));
+        let v = st.to_json(json!({}));
+        for k in ["schema", "session", "plays", "in_progress", "events", "events_dropped"] {
+            assert!(v.get(k).is_some(), "missing {k}");
+        }
+        assert_eq!(v["events"].as_array().unwrap().len(), MAX_EVENTS);
+        assert_eq!(v["events_dropped"], 7);
+        assert_eq!(v["events"][0]["msg"], "w7");
+        assert!(v["session"].get("settings").is_some());
+        let play = PlayDiag::default().to_json();
+        for k in ["frame_interval", "frame_interval_over", "frame_work", "input_delay", "clock_backwards", "memory_mb", "cpu_ms", "wall_ms"] {
+            assert!(play.contains_key(k), "play lacks {k}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_written_whole_and_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("sub").join("run-1.json");
+        write_atomic(&p, b"{\"a\":1}").unwrap();
+        write_atomic(&p, b"{\"a\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"a\":2}");
+        assert!(!p.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn dates_come_out_right() {
+        assert_eq!(utc_parts(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(utc_parts(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(utc_parts(1_000_000_000), (2001, 9, 9, 1, 46, 40));
+    }
+
+    #[test]
+    fn an_export_writes_the_run_file_and_latest() {
+        let d = tempfile::tempdir().unwrap();
+        init_in(Some(d.path().join("diagnostics")));
+        let mut p = PlayDiag::default();
+        p.begin();
+        p.frame_interval(Duration::from_millis(5));
+        end_play(json!({ "outcome": "quit", "play": p.to_json() }));
+        info("test", "a note");
+        let latest = export().unwrap();
+        assert_eq!(latest.file_name().unwrap(), "latest.json");
+        let v: Value = serde_json::from_slice(&std::fs::read(&latest).unwrap()).unwrap();
+        for k in ["schema", "session", "plays", "events"] {
+            assert!(v.get(k).is_some(), "missing {k}");
+        }
+        assert!(v["session"]["app"]["version"].is_string());
+        assert!(v["session"]["started_utc"].as_str().unwrap().ends_with('Z'));
+        assert!(v["plays"][0]["play"]["frame_interval"]["count"] == 1);
+        let runs: Vec<_> = std::fs::read_dir(latest.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("run-")).collect();
+        assert_eq!(runs.len(), 1);
+    }
+
+    #[test]
+    fn long_event_text_is_cut() {
+        let mut st = State::new();
+        st.push_event("info", "k", &"x".repeat(5000));
+        assert_eq!(st.events[0].msg.chars().count(), MAX_EVENT_CHARS);
+    }
+}

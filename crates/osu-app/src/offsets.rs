@@ -153,8 +153,8 @@ impl OffsetStore {
                     }
                 }
                 Err(why) => match move_aside(p) {
-                    Some(to) => eprintln!("offsets: {} is damaged ({why}); moved to {}, starting empty", p.display(), to.display()),
-                    None => eprintln!("offsets: {} is damaged ({why}) and could not be moved aside", p.display()),
+                    Some(to) => crate::diag_warn!("offsets: {} is damaged ({why}); moved to {}, starting empty", p.display(), to.display()),
+                    None => crate::diag_warn!("offsets: {} is damaged ({why}) and could not be moved aside", p.display()),
                 },
             }
         }
@@ -190,7 +190,7 @@ impl OffsetStore {
         if self.dirty_since.take().is_some()
             && let Err(e) = self.save()
         {
-            eprintln!("offsets: not saved: {e}");
+            crate::diag_warn!("offsets: not saved: {e}");
         }
     }
 

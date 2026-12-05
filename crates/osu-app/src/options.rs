@@ -76,6 +76,7 @@ pub enum Field {
     LightenBreaks,
     OpenFolder,
     ClearCache,
+    ExportDiagnostics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +134,7 @@ const SECTIONS: &[SectionDef] = &[
             ("KEYBOARD", &[(Field::KeyLeft, Kind::Button, "Left key", ""), (Field::KeyRight, Kind::Button, "Right key", "")]),
         ],
     ),
-    ("MAINTENANCE", 8, &[("GENERAL", &[(Field::ClearCache, Kind::Button, "Clear cache", "")])]),
+    ("MAINTENANCE", 8, &[("GENERAL", &[(Field::ClearCache, Kind::Button, "Clear cache", ""), (Field::ExportDiagnostics, Kind::Button, "Export diagnostics", "")])]),
 ];
 
 /// The longest search text.
@@ -664,6 +665,11 @@ impl Options {
                                     Err(e) => e,
                                 });
                             }
+                            Field::ExportDiagnostics => {
+                                let mut shown = None;
+                                crate::diag::export_and_reveal(|m| shown = Some(m));
+                                self.message = shown;
+                            }
                             f => self.capture = Some(f),
                         }
                     }
@@ -1022,7 +1028,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }

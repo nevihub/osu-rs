@@ -76,7 +76,7 @@ impl<'a> Shell<'a> {
     /// A play could not start or went wrong: the menu is on again and says why.
     pub fn play_failed(&mut self, message: impl Into<String>) {
         let message = message.into();
-        eprintln!("osu-app: {message}");
+        crate::diag_warn!("osu-app: {message}");
         self.screen = Screen::Menu;
         self.notice = Some(Notice::new(message));
     }

@@ -7,6 +7,7 @@ use crate::app::{self, App, Kit, BLACK};
 use crate::args::Args;
 use crate::loader::{self, Loaded};
 use crate::menu_screen::{MenuApp, MenuExit};
+use crate::diag;
 use crate::hub;
 use crate::settings::{self, DisplayMode, FrameLimit, Settings};
 use crate::shell::Shell;
@@ -114,7 +115,9 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         options_was_open: false,
     };
-    el.run_app_on_demand(&mut game).map_err(|e| e.to_string())?;
+    let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
+    diag::flush();
+    ran?;
     game.failed.take().map_or(Ok(()), Err)
 }
 
@@ -132,7 +135,7 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
             kit.audio_exclusive = with.exclusive;
             kit.audio = Some(e);
         }
-        Err(e) => eprintln!("music preview off: {e}"),
+        Err(e) => crate::diag_warn!("music preview off: {e}"),
     }
     let menu = MenuApp::new(lib, shell, with, args.menu_script.clone(), kit.audio.clone());
     let mut game = Game {
@@ -154,7 +157,9 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         options_was_open: false,
     };
-    el.run_app_on_demand(&mut game).map_err(|e| e.to_string())?;
+    let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
+    diag::flush();
+    ran?;
     game.failed.take().map_or(Ok(()), Err)
 }
 
@@ -216,6 +221,13 @@ impl Game<'_, '_, '_> {
                         }
                         true
                     }
+                    // Ctrl+Shift+D: write the diagnostics log and show where it is (menu, pause, results).
+                    PhysicalKey::Code(KeyCode::KeyD) if self.mods.control_key() && self.mods.shift_key() => {
+                        if pressed && !ke.repeat {
+                            self.export_diagnostics();
+                        }
+                        true
+                    }
                     PhysicalKey::Code(KeyCode::KeyO) if self.mods.control_key() => {
                         if pressed && !ke.repeat {
                             self.toggle_options();
@@ -241,6 +253,22 @@ impl Game<'_, '_, '_> {
         self.sync_settings();
         self.sync_options_cursor();
         used
+    }
+
+    /// Ctrl+Shift+D: exports the diagnostics log and says where it went. During gameplay itself nothing happens (the
+    /// file write would be a hitch); pause first.
+    fn export_diagnostics(&mut self) {
+        if self.play.as_ref().is_some_and(|p| !p.can_export()) {
+            return;
+        }
+        let mut shown = None;
+        diag::export_and_reveal(|m| shown = Some(m));
+        let Some(text) = shown else { return };
+        if let Some(p) = self.play.as_mut() {
+            p.notify(text);
+        } else if let Some(menu) = self.menu.as_mut() {
+            menu.shell.notice = Some(crate::notice::Notice::new(text));
+        }
     }
 
     fn toggle_options(&mut self) {
@@ -323,7 +351,7 @@ impl Game<'_, '_, '_> {
     }
 
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
-        eprintln!("osu-app: {msg}");
+        crate::diag_warn!("osu-app: {msg}");
         self.failed = Some(msg);
         el.exit();
     }
@@ -364,6 +392,7 @@ impl Game<'_, '_, '_> {
             let Some(gfx) = self.take_gfx() else { return el.exit() };
             let mut play = self.play.take().expect("a play that just ended");
             hub::set_background(None);
+            play.record_diag();
             play.report();
             play.release(&mut self.kit);
             let failure = play.take_failure();
@@ -388,6 +417,7 @@ impl Game<'_, '_, '_> {
             Some(MenuExit::Quit) => el.exit(),
             Some(MenuExit::Play(launch)) => {
                 let picked = Instant::now();
+                diag::load_begin();
                 println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
                 // The command line with the settings as they are now (the panel may have changed them since the start).
                 let mut a = with_settings(&self.base_args);
@@ -401,6 +431,7 @@ impl Game<'_, '_, '_> {
                     Err(e) => return menu.shell.play_failed(e),
                 };
                 println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
                 // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first.
                 if self.kit.engine_stale(&a) {
                     menu.release_audio();
@@ -418,8 +449,10 @@ impl Game<'_, '_, '_> {
                 let Some(menu) = self.menu.as_mut() else { return };
                 let Some(gfx) = menu.detach() else { return };
                 println!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                diag::load_stage("prepared_ms", picked.elapsed().as_secs_f64() * 1000.0);
                 self.start_play(el, play, gfx);
                 println!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                diag::load_stage("attached_ms", picked.elapsed().as_secs_f64() * 1000.0);
             }
         }
     }
@@ -456,10 +489,31 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         };
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
         println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
+        diag::session_set(
+            "gfx",
+            serde_json::json!({
+                "adapter": r.adapter_name(),
+                "backend": format!("{:?}", r.backend()),
+                "driver": r.adapter_driver(),
+                "present_mode": format!("{:?}", r.present_mode()),
+                "surface_format": format!("{:?}", r.surface_format()),
+                "renderer_ready_ms": hub::since_start_ms(),
+            }),
+        );
         if set.display != DisplayMode::Windowed {
             window.set_fullscreen(fullscreen_of(set.display, &window));
         }
         self.started = true;
+        diag::session_set(
+            "window",
+            serde_json::json!({
+                "width": r.size().0,
+                "height": r.size().1,
+                "mode": set.display.label(),
+                "fullscreen": window.fullscreen().is_some(),
+                "monitor_refresh_hz": window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| f64::from(mhz) / 1000.0),
+            }),
+        );
         let ui_started = Instant::now();
         self.kit.ui = Some(UiAssets::load(&mut r));
         println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());

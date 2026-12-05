@@ -197,7 +197,7 @@ pub fn aller() -> Option<Aller> {
             Some(Aller { light, regular, bold })
         })();
         if a.is_none() {
-            eprintln!("ui: Aller fonts not found in .assets/fonts; pause and results use the Torus fonts");
+            crate::diag_warn!("ui: Aller fonts not found in .assets/fonts; pause and results use the Torus fonts");
         }
         a
     })
@@ -282,7 +282,7 @@ impl UiAssets {
             })
         })();
         if fonts.is_none() {
-            eprintln!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
+            crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
         let star = r.add_image(&star_pixels(), 64, 64).map(|id| Img { id, size: [64.0, 64.0] });
         let mut tex = HashMap::new();

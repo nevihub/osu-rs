@@ -69,7 +69,7 @@ impl Prewarm {
                 }
             });
             if let Err(e) = spawned {
-                eprintln!("slider meshes: cannot start a worker ({e}); its sliders are made when they are first drawn");
+                crate::diag_warn!("slider meshes: cannot start a worker ({e}); its sliders are made when they are first drawn");
             }
         }
         Prewarm { rx, total, added: 0, budget_mib, budget_set: false, started: Instant::now(), add_time: Duration::ZERO, reported: false }

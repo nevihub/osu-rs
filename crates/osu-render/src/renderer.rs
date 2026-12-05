@@ -120,6 +120,8 @@ pub struct Renderer {
     cfg: RenderConfig,
     present_mode: Option<wgpu::PresentMode>,
     adapter_name: String,
+    /// The driver's name and version text (for the diagnostics log).
+    adapter_driver: String,
     backend: wgpu::Backend,
     /// Present modes the surface supports (empty offscreen).
     supported_present: Vec<wgpu::PresentMode>,
@@ -654,6 +656,7 @@ impl Renderer {
             height: h,
             cfg,
             present_mode,
+            adapter_driver: format!("{} {}", info.driver, info.driver_info).trim().to_string(),
             adapter_name: info.name,
             backend: info.backend,
             supported_present: Vec::new(),
@@ -754,6 +757,16 @@ impl Renderer {
 
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
+    }
+
+    /// The graphics driver's name and version text (may be empty).
+    pub fn adapter_driver(&self) -> &str {
+        &self.adapter_driver
+    }
+
+    /// The swap chain's pixel format (the format of the offscreen target for an offscreen renderer).
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.format
     }
 
     /// The graphics API in use (`Dx12`, `Vulkan`, ...).
