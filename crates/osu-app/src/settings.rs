@@ -407,7 +407,18 @@ pub fn file_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("OSU_RS_SETTINGS") {
         return Some(PathBuf::from(p));
     }
+    // Test and example builds (cargo puts them in `deps` and `examples`) never use the player's file: a test that
+    // loaded it and saved later wrote back stale values over what the player had just changed in the game.
+    if built_for_tests() {
+        return None;
+    }
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("settings.json"))
+}
+
+/// Whether this program is a cargo test or example binary (its folder is `deps` or `examples`).
+pub(crate) fn built_for_tests() -> bool {
+    cfg!(test)
+        || std::env::current_exe().ok().and_then(|e| e.parent().and_then(|d| d.file_name()).map(|n| n == "deps" || n == "examples")).unwrap_or(false)
 }
 
 /// The hit keys of stable's config file `cfg` (`keyOsuLeft`, `keyOsuRight`; only `key` lines are read, see

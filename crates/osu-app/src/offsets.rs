@@ -129,6 +129,10 @@ fn move_aside(p: &Path) -> Option<PathBuf> {
 impl OffsetStore {
     /// `%APPDATA%\osu-rs\beatmap-offsets.json`, next to the settings of this program.
     pub fn default_path() -> Option<PathBuf> {
+        // Test and example builds never touch the player's file.
+        if crate::settings::built_for_tests() {
+            return None;
+        }
         std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("beatmap-offsets.json"))
     }
 

@@ -209,6 +209,10 @@ pub struct ScoreStore {
 impl ScoreStore {
     /// `%APPDATA%\osu-rs\scores\scores-v1.log`.
     pub fn default_path() -> Option<PathBuf> {
+        // Test and example builds never touch the player's file.
+        if crate::settings::built_for_tests() {
+            return None;
+        }
         std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("scores").join("scores-v1.log"))
     }
 
