@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "dialog" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -561,6 +561,29 @@ namespace LazerOracle
                         }
 
                         deferredPush = () => stack.Push(player);
+                        break;
+                    }
+
+                    case "dialog":
+                    {
+                        // lazer's DialogOverlay with the dialog the main menu pushes on a plain Escape press (ConfirmExitDialog), pushed at t=0
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        var music = new osu.Game.Overlays.MusicController();
+                        var dialogs = new osu.Game.Overlays.DialogOverlay();
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                                (typeof(osu.Game.Overlays.MusicController), music),
+                            },
+                            Children = new Drawable[] { notifications, music, dialogs },
+                        });
+                        root = dialogs;
+                        ready = () => dialogs.LoadState >= LoadState.Loaded && settled(dialogs);
+                        onStart = () => dialogs.Push(new osu.Game.Screens.Menu.ConfirmExitDialog(() => { }, () => { }));
+                        RootDescription = "DialogOverlay with a ConfirmExitDialog pushed at t=0";
                         break;
                     }
 

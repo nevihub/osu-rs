@@ -20,7 +20,7 @@ use osu_lazer::triangles::TrianglesTextures;
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene};
 use osu_ui::icons::{fa, IconStore};
-use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, ClockId, Easing, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
 use std::path::Path;
 use std::time::Instant;
 
@@ -109,7 +109,10 @@ pub fn skin_kind(skin_choice: Option<&str>) -> SkinKind {
 
 /// What one play has built.
 struct Built {
+    /// `FailAnimationContainer.Content`: holds the black box and the playfield's host.
     host: NodeId,
+    black: NodeId,
+    flash: NodeId,
     playfield: Playfield,
     epoch: u64,
     /// Objects left out of this field (skipped or judged before it was built): they never get a drawable.
@@ -139,6 +142,8 @@ pub struct LazerField {
     applied: u64,
     /// The trail's stopwatch: lazer's `CursorTrail` fades with its own real-time clock.
     started: Instant,
+    /// The fail animation's effects are on the playfield (see [`LazerField::set_fail_progress`]).
+    fail_active: bool,
 }
 
 impl LazerField {
@@ -155,7 +160,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false }
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
@@ -168,12 +173,50 @@ impl LazerField {
         self.end_play();
         self.builds = 0;
         self.applied = 0;
+        self.fail_active = false;
+    }
+
+    /// `FailAnimationContainer.Start` and what it runs for 2.5 s, `ms` after it started (`None`: no fail animation): the content scales to 0.85 and
+    /// turns by 1 degree (`OutQuart`), fades to grey (linear) over a black box, and the red flash layer fades out over a second.
+    // shortcut: lazer also slows the track to a stop, filters it, drops and fades every hit object (`applyToPlayfield`, `HitObjectContainer.FadeOut`)
+    // and greys the background; here the play stands still (it is paused) and only the content's own effects run. Upgrade when the playfield
+    // module exposes its hit object container.
+    pub fn set_fail_progress(&mut self, ms: Option<f64>) {
+        let Some(b) = self.built.as_ref() else { return };
+        let (host, black, flash) = (b.host, b.black, b.flash);
+        match ms {
+            Some(ms) => {
+                self.fail_active = true;
+                let p = (ms / 2500.0).clamp(0.0, 1.0);
+                let e = Easing::OutQuart.apply(p) as f32;
+                self.tree.set_masking(host, true);
+                self.tree.set_scale(host, v2(1.0 + (0.85 - 1.0) * e, 1.0 + (0.85 - 1.0) * e));
+                self.tree.set_rotation(host, e);
+                // Color4.Gray is (128, 128, 128)
+                let grey = 1.0 + (128.0 / 255.0 - 1.0) * p as f32;
+                self.tree.set_colour(host, ColourInfo::from_color4(Color4::new(grey, grey, grey, 1.0)));
+                self.tree.set_alpha(black, 1.0);
+                // redFlashLayer.FadeOutFromOne(1000): the layer's alpha 1 -> 0 over its Red 0.6 colour
+                self.tree.set_alpha(flash, (1.0 - ms / 1000.0).clamp(0.0, 1.0) as f32);
+            }
+            None if self.fail_active => {
+                self.fail_active = false;
+                self.tree.set_masking(host, false);
+                self.tree.set_scale(host, v2(1.0, 1.0));
+                self.tree.set_rotation(host, 0.0);
+                self.tree.set_colour(host, ColourInfo::from_color4(Color4::WHITE));
+                self.tree.set_alpha(black, 0.0);
+                self.tree.set_alpha(flash, 0.0);
+            }
+            None => {}
+        }
     }
 
     /// The play is over: the playfield's nodes are freed.
     pub fn end_play(&mut self) {
         if let Some(b) = self.built.take() {
             self.tree.remove(b.host);
+            self.tree.remove(b.flash);
         }
     }
 
@@ -264,7 +307,24 @@ impl LazerField {
             })
             .collect();
         let root = self.tree.root();
-        let host = container(&mut self.tree, root);
+        // FailAnimationContainer: Content (anchored in the centre), the black box under the ruleset, the red flash layer above it
+        let content = container(&mut self.tree, root);
+        self.tree.set_anchor(content, Anchor::CENTRE);
+        self.tree.set_origin(content, Anchor::CENTRE);
+        let black = self.tree.add(content, Kind::Box);
+        self.tree.set_relative_size_axes(black, Axes::BOTH);
+        self.tree.set_width(black, 1.0);
+        self.tree.set_height(black, 1.0);
+        self.tree.set_colour(black, ColourInfo::from_color4(Color4::BLACK));
+        self.tree.set_alpha(black, 0.0);
+        let host = container(&mut self.tree, content);
+        let flash = self.tree.add(root, Kind::Box);
+        self.tree.set_relative_size_axes(flash, Axes::BOTH);
+        self.tree.set_width(flash, 1.0);
+        self.tree.set_height(flash, 1.0);
+        self.tree.set_colour(flash, ColourInfo::from_color4(Color4::new(1.0, 0.0, 0.0, 0.6)));
+        self.tree.set_blending(flash, BlendingParameters::ADDITIVE);
+        self.tree.set_alpha(flash, 0.0);
         let skin = match (self.skin, &self.triangles) {
             (SkinKind::Triangles, Some(t)) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
             _ => ArgonSkin::new(self.approach_circle.clone()),
@@ -272,7 +332,7 @@ impl LazerField {
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
         let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
         self.builds += 1;
-        self.built = Some(Built { host, playfield, epoch, left_out });
+        self.built = Some(Built { host: content, black, flash, playfield, epoch, left_out });
     }
 }
 

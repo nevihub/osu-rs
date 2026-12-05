@@ -199,7 +199,7 @@ impl PauseSlice {
             &mut tree,
             &mut input,
             oc2,
-            MenuActions { on_resume: Some(resume), on_retry: Some(Box::new(|_, _| {})), on_quit: Some(Box::new(|_, _| {})) },
+            MenuActions { on_resume: Some(resume), on_retry: Some(Box::new(|_, _| {})), on_quit: Some(Box::new(|_, _| {})), footer_icon: None },
             Rc::default(),
             || PlayInfo { progress: Some(0), accuracy: Some(1.0) },
         );

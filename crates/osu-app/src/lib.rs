@@ -25,6 +25,7 @@ pub mod lazer_field;
 pub mod lazer_flow;
 pub mod lazer_hud;
 pub mod lazer_menu;
+pub mod lazer_play;
 pub mod lazer_select;
 pub mod legacy;
 pub mod menu_images;

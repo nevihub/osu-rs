@@ -775,6 +775,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    /// `Player.Restart` from lazer's pause or fail overlay: the same map again through the loader.
+    pub fn retry_through_loader(&mut self, l: Launch) {
+        self.shell.screen = crate::shell::Screen::Play(l.difficulty);
+        self.exit = Some(MenuExit::Play(l));
+    }
+
     /// A key on the loader or the results screen (repeats are not sent).
     fn flow_key(&mut self, event: &winit::event::KeyEvent) {
         if event.repeat {

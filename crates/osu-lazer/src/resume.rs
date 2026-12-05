@@ -1,0 +1,176 @@
+//! `OsuResumeOverlay`: after Continue, the play waits until the player clicks the orange cursor that stands where the gameplay cursor was.
+//!
+//! lazer: osu.Game/Screens/Play/ResumeOverlay.cs ResumeOverlay (the message, `PopIn` / `PopOut`)
+//! lazer: osu.Game.Rulesets.Osu/UI/OsuResumeOverlay.cs OsuResumeOverlay, OsuResumeOverlay.OsuClickToResumeCursor
+//!
+//! Labels: STRONG (read in the source); there is no oracle target for this overlay (it needs a `DrawableOsuRuleset`).
+//!
+//! shortcut: the click-to-resume cursor is the playfield module's Argon cursor (`playfield::cursor::Cursor`), and its appear / click
+//! scale runs on that cursor's expand target instead of `scaleTransitionContainer` (the ring scales, the dot does not). Upgrade when the
+//! cursor module exposes its content container.
+//! shortcut: the local `OsuCursorContainer` (the cursor that follows the mouse while the overlay is up) is the window's own cursor, which
+//! the host keeps visible; the gameplay cursor is not hidden (`ActiveCursor.Hide()`).
+//! shortcut: only the mouse buttons resume (`OsuAction.LeftButton` / `RightButton` also come from the hit keys in lazer).
+//! shortcut: `OsuResumeOverlayInputBlocker` (the click that resumes must not hit a circle behind) is the host's: it swallows the press.
+
+use crate::button::ButtonAction;
+use crate::colour::OsuColour;
+use crate::playfield::cursor::Cursor;
+use crate::text::init_osu_sprite_text;
+use osu_ui::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// lazer: ResumeOverlay.TRANSITION_TIME
+const TRANSITION_TIME: f64 = 500.0;
+/// lazer: OsuClickToResumeCursor.updateColour
+const COLOUR_DURATION: f64 = 400.0;
+
+struct Inner {
+    node: NodeId,
+    /// `cursorScaleContainer`
+    scale_container: NodeId,
+    cursor: RefCell<Cursor>,
+    visible: Cell<bool>,
+    hovered: Cell<bool>,
+    /// `ResumeAction`
+    on_resume: RefCell<ButtonAction>,
+}
+
+/// An `OsuResumeOverlay` in the tree. Cloning gives another handle to the same overlay.
+#[derive(Clone)]
+pub struct ResumeOverlay {
+    i: Rc<Inner>,
+}
+
+fn orange() -> Color4 {
+    Color4::new(1.0, 165.0 / 255.0, 0.0, 1.0)
+}
+
+impl ResumeOverlay {
+    pub fn node(&self) -> NodeId {
+        self.i.node
+    }
+
+    /// `State.Value == Visible`
+    pub fn is_visible(&self) -> bool {
+        self.i.visible.get()
+    }
+
+    /// `CircularContainer.Update` of the cursor's circles; call after `Tree::update` each frame the overlay is up.
+    pub fn update_circulars(&self, tree: &mut Tree) {
+        self.i.cursor.borrow().update_circulars(tree);
+    }
+
+    /// `RequestResume` + `Show()`: `PopIn` fades the overlay in, puts the orange cursor at `at` (the gameplay cursor's centre, in the overlay's
+    /// space) and runs `Appear` (scale 4, then 1 over a second).
+    pub fn show(&self, tree: &mut Tree, at: Vec2) {
+        let i = &self.i;
+        if i.visible.get() {
+            return;
+        }
+        i.visible.set(true);
+        i.hovered.set(false);
+        let mut input = tree.node(i.node).input;
+        input.propagate_input = true;
+        tree.set_input(i.node, input);
+        tree.apply_op(i.node, Op::FadeIn { duration: TRANSITION_TIME, easing: Easing::OutQuint });
+        tree.set_position(i.scale_container, at);
+        // Appear: updateColour(); ScaleTo(4).Then().ScaleTo(1, 1000, OutQuint)
+        let cursor = i.cursor.borrow();
+        tree.apply_op(cursor.cursor, Op::FadeColour { colour: ColourInfo::from_color4(orange()), duration: COLOUR_DURATION, easing: Easing::OutQuint });
+        let s = tree.apply_op(cursor.expand_target, Op::ScaleTo { scale: v2(4.0, 4.0), duration: 0.0, easing: Easing::None });
+        tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });
+    }
+
+    /// `CancelResume` / `Hide()`: `PopOut`.
+    pub fn hide(&self, tree: &mut Tree) {
+        let i = &self.i;
+        if !i.visible.get() {
+            return;
+        }
+        i.visible.set(false);
+        let mut input = tree.node(i.node).input;
+        input.propagate_input = false;
+        tree.set_input(i.node, input);
+        tree.apply_op(i.node, Op::FadeOut { duration: TRANSITION_TIME, easing: Easing::OutQuint });
+    }
+}
+
+/// `new OsuResumeOverlay()` added to `parent`; `on_resume` is the `ResumeAction` (it runs before the overlay hides, as `Resume()` does).
+/// The overlay starts hidden.
+pub fn add_resume_overlay(tree: &mut Tree, input: &mut InputManager, parent: NodeId, on_resume: ButtonAction) -> ResumeOverlay {
+    let colours = OsuColour::new();
+    let node = tree.add(parent, Kind::Container);
+    tree.set_type_name(node, "OsuResumeOverlay");
+    tree.set_relative_size_axes(node, Axes::BOTH);
+    tree.set_width(node, 1.0);
+    tree.set_height(node, 1.0);
+    tree.set_alpha(node, 0.0);
+
+    // ResumeOverlay.load: the message
+    let text = tree.add(node, Kind::Text);
+    init_osu_sprite_text(tree, text);
+    tree.set_text(text, "Click the orange cursor to resume");
+    tree.set_font(text, OsuFont::get_font(Typeface::Torus, 30.0, FontWeight::Regular, false, false));
+    tree.set_relative_position_axes(text, Axes::BOTH);
+    tree.set_y(text, 0.4);
+    tree.set_spacing(text, v2(5.0, 0.0));
+    tree.set_origin(text, Anchor::TOP_CENTRE);
+    tree.set_anchor(text, Anchor::TOP_CENTRE);
+    tree.set_colour(text, ColourInfo::from_color4(colours.yellow));
+    tree.set_shadow_colour(text, Color4::new(0.0, 0.0, 0.0, 0.25));
+
+    // OsuResumeOverlay.load: Add(cursorScaleContainer = new Container { Child = clickToResumeCursor })
+    let scale_container = tree.add(node, Kind::Container);
+    // lazer: OsuResumeOverlay.OsuClickToResumeCursor is an `OsuCursor` alone, with no trail: the reused cursor's trail is turned off and
+    // given a blank 1x1 picture
+    let blank = Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("a 1x1 picture fits a UI page");
+    let mut cursor = Cursor::add(tree, scale_container, false, blank);
+    cursor.set_trail_enabled(false);
+    tree.set_colour(cursor.cursor, ColourInfo::from_color4(orange()));
+    let cursor_node = cursor.cursor;
+
+    let overlay = ResumeOverlay {
+        i: Rc::new(Inner { node, scale_container, cursor: RefCell::new(cursor), visible: Cell::new(false), hovered: Cell::new(false), on_resume: RefCell::new(on_resume) }),
+    };
+
+    // ReceivePositionalInputAt => true, OnHover => true (the overlay takes the pointer), VisibilityContainer: no input while hidden
+    tree.set_input(node, InputProps { handle_positional_input: true, receive_positional_everywhere: true, propagate_input: false, ..InputProps::DEFAULT });
+    input.set_handler(
+        node,
+        Box::new(move |_, _, ev| matches!(ev.kind, EventKind::Hover | EventKind::MouseDown { .. } | EventKind::MouseUp { .. })),
+    );
+
+    // OsuClickToResumeCursor: HandlePositionalInput => true; hover colours it, a press while hovered requests the resume
+    tree.set_input(cursor_node, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    let o = overlay.clone();
+    input.set_handler(
+        cursor_node,
+        Box::new(move |tree, ctx, ev| match &ev.kind {
+            EventKind::Hover => {
+                o.i.hovered.set(true);
+                tree.apply_op(cursor_node, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: COLOUR_DURATION, easing: Easing::OutQuint });
+                false
+            }
+            EventKind::HoverLost => {
+                o.i.hovered.set(false);
+                tree.apply_op(cursor_node, Op::FadeColour { colour: ColourInfo::from_color4(orange()), duration: COLOUR_DURATION, easing: Easing::OutQuint });
+                false
+            }
+            EventKind::MouseDown { .. } => {
+                if !o.i.hovered.get() {
+                    return false;
+                }
+                let target = o.i.cursor.borrow().expand_target;
+                // scaleTransitionContainer.ScaleTo(2, TRANSITION_TIME, OutQuint); ResumeRequested -> Resume()
+                tree.apply_op(target, Op::ScaleTo { scale: v2(2.0, 2.0), duration: TRANSITION_TIME, easing: Easing::OutQuint });
+                (o.i.on_resume.borrow_mut())(tree, ctx);
+                o.hide(tree);
+                true
+            }
+            _ => false,
+        }),
+    );
+    overlay
+}

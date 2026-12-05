@@ -3,9 +3,11 @@
 //!
 //! lazer: osu.Game/Screens/Play/GameplayMenuOverlay.cs GameplayMenuOverlay
 //! lazer: osu.Game/Screens/Play/PauseOverlay.cs PauseOverlay
+//! lazer: osu.Game/Screens/Play/FailOverlay.cs FailOverlay
 //! framework: osu.Framework/Graphics/Containers/VisibilityContainer.cs, OverlayContainer.cs
 //!
-//! Not modelled: the `Footer` content (an empty container here), localisation (the English strings), `windowActive` (always active:
+//! Not modelled: the failed score's save button is a picture only (`SaveFailedScoreButton`: this client saves no replays, lazer shows
+//! it disabled as "replay unavailable" when the play has no `SaveReplay`), localisation (the English strings), `windowActive` (always active:
 //! the pause loop's target volume is 1 while visible), and the sample volume transform (only its completion matters: the loop stops
 //! then, and until then the overlay is present). Scrolling over the overlay (`Handle(ScrollEvent)`) is `todo!`.
 
@@ -39,6 +41,8 @@ pub type MenuAction = Box<dyn FnMut(&mut Tree, &mut dyn Reporter)>;
 
 #[derive(Default)]
 pub struct MenuActions {
+    /// `FailOverlay` footer: the glyph of the save button (`FontAwesome.Solid.Download`, U+F019).
+    pub footer_icon: Option<Texture>,
     pub on_resume: Option<MenuAction>,
     pub on_retry: Option<MenuAction>,
     pub on_quit: Option<MenuAction>,
@@ -73,6 +77,7 @@ pub struct GameplayMenuOverlay {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuKind {
     Pause,
+    Fail,
 }
 
 impl GameplayMenuOverlay {
@@ -250,6 +255,84 @@ pub fn format_accuracy(accuracy: f64) -> String {
     format!("{:.2}%", accuracy * 100.0)
 }
 
+/// `new FailOverlay { OnRetry, OnQuit }` (`Header` is `GameplayMenuOverlayStrings.FailedHeader`, "failed"): no Continue button, `Back` presses the
+/// last button, and the footer holds the failed score's save button.
+pub fn add_fail_overlay(tree: &mut Tree, input: &mut InputManager, parent: NodeId, actions: MenuActions, last_hover_playback: LastHoverPlayback, play_info: impl FnMut() -> PlayInfo + 'static) -> GameplayMenuOverlay {
+    add_menu_overlay(tree, input, parent, MenuKind::Fail, "FailOverlay", "failed", actions, last_hover_playback, Box::new(play_info))
+}
+
+/// lazer: FailOverlay.load: the footer's grey bar with the `SaveFailedScoreButton`.
+// shortcut: the button is its picture (`DownloadButton`'s nodes that are present, in lazer's order) and does nothing: no replay is
+// saved by this client. Upgrade when failed plays are kept as local scores.
+fn add_fail_footer(tree: &mut Tree, footer: NodeId, icon: Option<Texture>) {
+    let bar = tree.add(footer, Kind::Container);
+    tree.set_anchor(bar, Anchor::BOTTOM_LEFT);
+    tree.set_origin(bar, Anchor::BOTTOM_LEFT);
+    tree.set_relative_size_axes(bar, Axes::X);
+    tree.set_width(bar, 1.0);
+    // TwoLayerButton.SIZE_EXTENDED.Y
+    tree.set_height(bar, 50.0);
+    let bg = tree.add(bar, Kind::Box);
+    tree.set_relative_size_axes(bg, Axes::BOTH);
+    tree.set_width(bg, 1.0);
+    tree.set_height(bg, 1.0);
+    tree.set_colour(bg, ColourInfo::from_color4(color4_bytes(0x33, 0x33, 0x33, 255)));
+    let flow = tree.add(bar, Kind::FillFlow);
+    tree.set_anchor(flow, Anchor::CENTRE);
+    tree.set_origin(flow, Anchor::CENTRE);
+    tree.set_auto_size_axes(flow, Axes::X);
+    tree.set_relative_size_axes(flow, Axes::Y);
+    tree.set_height(flow, 1.0);
+    tree.set_spacing(flow, v2(5.0, 5.0));
+    tree.set_padding(flow, MarginPadding { left: 10.0, right: 10.0, top: 10.0, bottom: 10.0 });
+    tree.set_direction(flow, FillDirection::Horizontal);
+    let save = tree.add(flow, Kind::Container);
+    tree.set_type_name(save, "SaveFailedScoreButton");
+    tree.set_size(save, v2(300.0, 30.0));
+    let download = tree.add(save, Kind::Container);
+    tree.set_type_name(download, "DownloadButton");
+    tree.set_relative_size_axes(download, Axes::BOTH);
+    tree.set_width(download, 1.0);
+    tree.set_height(download, 1.0);
+    let sounds = tree.add(download, Kind::Container);
+    tree.set_type_name(sounds, "HoverClickSounds");
+    tree.set_relative_size_axes(sounds, Axes::BOTH);
+    tree.set_width(sounds, 1.0);
+    tree.set_height(sounds, 1.0);
+    let wrap = tree.add(download, Kind::Container);
+    tree.set_relative_size_axes(wrap, Axes::BOTH);
+    tree.set_width(wrap, 1.0);
+    tree.set_height(wrap, 1.0);
+    let content = tree.add(wrap, Kind::Container);
+    tree.set_anchor(content, Anchor::CENTRE);
+    tree.set_origin(content, Anchor::CENTRE);
+    tree.set_relative_size_axes(content, Axes::BOTH);
+    tree.set_width(content, 1.0);
+    tree.set_height(content, 1.0);
+    tree.set_corner_radius(content, 10.0);
+    tree.set_corner_exponent(content, 2.5);
+    tree.set_masking(content, true);
+    // OsuAnimatedButton: `EdgeEffect` (Shadow, radius 5, black at 0.04), then the hover box (alpha 0)
+    tree.set_edge_effect(content, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 5.0, colour: Color4::new(0.0, 0.0, 0.0, 0.04), ..EdgeEffect::default() });
+    // GrayButton: Background (Gray4, `NotDownloaded`), then the icon
+    let back = tree.add(content, Kind::Box);
+    tree.set_relative_size_axes(back, Axes::BOTH);
+    tree.set_width(back, 1.0);
+    tree.set_height(back, 1.0);
+    tree.set_colour(back, ColourInfo::from_color4(color4_bytes(0x44, 0x44, 0x44, 255)));
+    let hover = tree.add(content, Kind::Box);
+    tree.set_relative_size_axes(hover, Axes::BOTH);
+    tree.set_width(hover, 1.0);
+    tree.set_height(hover, 1.0);
+    tree.set_alpha(hover, 0.0);
+    tree.set_blending(hover, BlendingParameters::ADDITIVE);
+    tree.set_colour(hover, ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.1)));
+    let glyph = osu_ui::icons::add_sprite_icon(tree, content, icon);
+    tree.set_anchor(glyph, Anchor::CENTRE);
+    tree.set_origin(glyph, Anchor::CENTRE);
+    tree.set_size(glyph, v2(13.0, 13.0));
+}
+
 /// `new PauseOverlay { OnResume, OnRetry, OnQuit }` added to `parent` (`Header` is `GameplayMenuOverlayStrings.PausedHeader`, "paused").
 /// The overlay starts hidden (alpha 0, as `LoadAsyncComplete` leaves it). Call `load_complete` when it is added to a running tree, after
 /// `show` if the play is paused already.
@@ -369,6 +452,9 @@ fn add_menu_overlay(
     add_button(tree, input, "Continue", colours.green, actions.on_resume);
     add_button(tree, input, "Retry", colours.yellow_dark, actions.on_retry);
     add_button(tree, input, "Quit", color4_bytes(170, 27, 39, 255), actions.on_quit);
+    if kind == MenuKind::Fail {
+        add_fail_footer(tree, footer, actions.footer_icon.clone());
+    }
 
     // updateInfoText() in load
     overlay.update_info_text(tree);

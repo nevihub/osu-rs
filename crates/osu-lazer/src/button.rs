@@ -152,6 +152,17 @@ impl DialogButton {
         tree.set_text(self.inner.sprite_text, text);
     }
 
+    /// `DialogButton.TextSize = size` (`spriteText.Font = spriteText.Font.With(size: size)`)
+    pub fn set_text_size(&self, tree: &mut Tree, size: f32) {
+        let font = tree.node(self.inner.sprite_text).text.as_ref().map(|t| t.font.clone()).unwrap_or_else(OsuFont::default_font);
+        tree.set_font(self.inner.sprite_text, font.with_size(size));
+    }
+
+    /// `Drawable.TriggerClick()`: the button's own `OnClick` (a click from code, not through the input manager).
+    pub fn trigger_click(&self, tree: &mut Tree, rep: &mut dyn Reporter) -> bool {
+        self.on_click(tree, rep)
+    }
+
     /// lazer: DialogButton.updateColour
     fn update_colour(&self, tree: &mut Tree) {
         let c = if self.inner.enabled.get() { self.inner.button_colour.get() } else { darken(self.inner.button_colour.get(), 0.8) };

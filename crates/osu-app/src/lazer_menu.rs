@@ -10,13 +10,18 @@
 use crate::lazer_select::SampleBank;
 use osu_audio::MusicLevels;
 use osu_lazer::actions::global_action_bindings;
+use osu_lazer::dialog::{add_dialog_overlay, confirm_exit_content, DialogOverlay};
+use osu_lazer::hover::LastHoverPlayback;
+use osu_lazer::results::accuracy::Fixups;
 use osu_lazer::main_menu::{Amplitudes, Assets, BeatSource, EffectPoint, MainMenuEvent, MainMenuScreen, MenuConfig, OsuLogo, ScreenConfig, TimingPoint};
 use osu_lazer::main_menu::events::Outbox;
 use osu_lazer::report::Pending;
 use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
@@ -193,6 +198,13 @@ pub struct LazerMenu {
     pub cursor_visible: bool,
     fade: BackgroundFade,
     assets: PathBuf,
+    /// lazer's `DialogOverlay` (above the screens): the exit confirmation.
+    dialog: DialogOverlay,
+    fixups: Fixups,
+    icon: Option<Texture>,
+    sink: Rc<RefCell<Vec<TraceEvent>>>,
+    /// What the dialog's buttons answered since the last frame: `true` is the Ok button (`onConfirm`).
+    answers: Rc<RefCell<Vec<bool>>>,
 }
 
 impl LazerMenu {
@@ -201,6 +213,11 @@ impl LazerMenu {
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let mut input = InputManager::new();
+        let sink: Rc<RefCell<Vec<TraceEvent>>> = Rc::default();
+        {
+            let sink = sink.clone();
+            input.set_sink(move |t| sink.borrow_mut().push(t.clone()));
+        }
         let root = tree.root();
         tree.set_size(root, size);
         let content = scaling_content(&mut tree, root);
@@ -222,9 +239,12 @@ impl LazerMenu {
         let mut a = Assets::load(assets);
         let out = Outbox::default();
         let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut a, &out);
-        // shortcut: `ConfirmExitDialog` (a `PopupDialog`) is not ported: the exit it asks for is confirmed at once (see `confirm_exit`).
         let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT) };
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
+        // lazer: OsuGame adds the `DialogOverlay` to the overlay content above the screen stack
+        let dialog = add_dialog_overlay(&mut tree, &mut input, game);
+        dialog.load_complete();
+        let icon = osu_ui::icons::IconStore::load(assets).ok().and_then(|mut s| s.solid('\u{f071}'));
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
         let cursor = tree.add(content, Kind::Sprite);
         tree.set_type_name(cursor, "MenuCursor");
@@ -253,6 +273,11 @@ impl LazerMenu {
             cursor_visible: true,
             fade: BackgroundFade { from: 1.0, to: 1.0, start: 0.0 },
             assets: assets.to_path_buf(),
+            dialog,
+            fixups: Fixups::default(),
+            icon,
+            sink,
+            answers: Rc::default(),
         }
     }
 
@@ -296,11 +321,21 @@ impl LazerMenu {
 
     // ---- frames ----
 
-    /// The player accepted the exit (`ConfirmExitDialog` is not shown: `exit_confirmed`).
-    pub fn confirm_exit(&mut self) {
-        let t = self.now();
-        let mut p = Pending::default();
-        self.screen.exit_confirmed(&mut self.tree, &mut p, t);
+    /// `MainMenu.exitConfirmed`: lazer pushes `ConfirmExitDialog` to the dialog overlay; its buttons answer in a later frame.
+    fn push_confirm_exit(&mut self) {
+        let (yes, no) = (self.answers.clone(), self.answers.clone());
+        let content = confirm_exit_content(
+            self.icon.clone(),
+            Box::new(move |_, _| yes.borrow_mut().push(true)),
+            Some(Box::new(move |_, _| no.borrow_mut().push(false))),
+        );
+        let dialog = self.dialog.create_dialog(&mut self.tree, &mut self.input, content, LastHoverPlayback::default(), &self.fixups);
+        self.dialog.push(&dialog);
+    }
+
+    /// Whether the exit dialog is up (the window sends the keys to it as to any overlay).
+    pub fn dialog_visible(&self) -> bool {
+        self.dialog.is_visible()
     }
 
     /// The screen is shown again after the song select (`MainMenu.OnResuming`).
@@ -329,11 +364,14 @@ impl LazerMenu {
         self.input.update(&mut self.tree, t, &inputs);
         let mouse = Some(self.input.state.mouse_position);
         self.screen.update(&mut self.tree, src, &mut p, mouse, t, dt);
+        self.dialog.update(&mut self.tree, &mut self.input, &mut p);
         if let Some(m) = self.mouse {
             let local = self.tree.to_local_space(self.content, m);
             self.tree.set_position(self.cursor, local);
         }
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        self.tree.update();
+        self.fixups.update(&mut self.tree);
         self.tree.update();
         if self.screen.update_after_children(&mut self.tree, t) {
             self.tree.update();
@@ -346,7 +384,7 @@ impl LazerMenu {
                 MainMenuEvent::Settings => out.push(MenuAction::Settings),
                 MainMenuEvent::Exit => out.push(MenuAction::Exit),
                 MainMenuEvent::ExitStarted => out.push(MenuAction::ExitStarted),
-                MainMenuEvent::ExitConfirmRequested => self.confirm_exit(),
+                MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(),
                 MainMenuEvent::Sound(s) => out.push(MenuAction::Sound(HostSample { name: s.name, frequency: s.frequency, volume: s.volume, balance: s.balance })),
                 MainMenuEvent::AdjustVolume { delta, precise } => out.push(MenuAction::AdjustVolume { delta, precise }),
                 MainMenuEvent::HoldVolume(v) => out.push(MenuAction::HoldVolume(v)),
@@ -358,6 +396,26 @@ impl LazerMenu {
                 }
             }
         }
+        // the dialog's buttons and the overlay: answers and the samples they and the handlers reported
+        for answer in std::mem::take(&mut *self.answers.borrow_mut()) {
+            if answer {
+                let mut p = Pending::default();
+                self.screen.exit_confirmed(&mut self.tree, &mut p, t);
+            } else {
+                self.screen.exit_cancelled(t);
+            }
+        }
+        // shortcut: `DialogOverlay` ducks the music (`musicController.Duck`); the host does not duck it
+        let _ = self.dialog.take_events();
+        let number = |d: &[(String, String)], k: &str, default: f64| d.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse().ok()).unwrap_or(default);
+        let mut samples: Vec<HostSample> = Vec::new();
+        for e in p.0.drain(..).filter(|e| e.kind == "sample") {
+            samples.push(HostSample { name: e.event, frequency: number(&e.details, "frequency", 1.0), volume: number(&e.details, "volume", 1.0), balance: number(&e.details, "balance", 0.0) });
+        }
+        for e in self.sink.borrow_mut().drain(..).filter(|e| e.kind == "sample") {
+            samples.push(HostSample { name: e.event, frequency: number(&e.details, "frequency", 1.0), volume: number(&e.details, "volume", 1.0), balance: number(&e.details, "balance", 0.0) });
+        }
+        out.extend(samples.into_iter().map(MenuAction::Sound));
         out
     }
 

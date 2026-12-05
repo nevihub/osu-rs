@@ -129,7 +129,7 @@ impl<'a> Shell<'a> {
     /// program goes on: a closed window or `--exit-after` ends it.
     pub fn play_ended(&mut self, end: PlayEnd) -> bool {
         self.screen = Screen::Menu;
-        matches!(end, PlayEnd::Esc | PlayEnd::Finished | PlayEnd::Results)
+        matches!(end, PlayEnd::Esc | PlayEnd::Finished | PlayEnd::Results | PlayEnd::Retry)
     }
 }
 

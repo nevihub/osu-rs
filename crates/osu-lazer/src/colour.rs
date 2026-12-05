@@ -45,11 +45,13 @@ pub struct OsuColour {
     pub yellow: Color4,
     pub yellow_dark: Color4,
     pub green: Color4,
+    pub pink: Color4,
+    pub blue: Color4,
 }
 
 impl OsuColour {
     pub fn new() -> OsuColour {
-        OsuColour { yellow: from_hex("ffcc22"), yellow_dark: from_hex("eeaa00"), green: from_hex("88b300") }
+        OsuColour { yellow: from_hex("ffcc22"), yellow_dark: from_hex("eeaa00"), green: from_hex("88b300"), pink: from_hex("ff66aa"), blue: from_hex("66ccff") }
     }
 }
 

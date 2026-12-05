@@ -538,6 +538,12 @@ impl Game<'_, '_, '_> {
                             menu.shell.play_failed(e);
                         }
                         menu.attach(gfx.0, gfx.1, &self.kit);
+                        // Retry on lazer's pause or fail overlay: the same map again through the loader
+                        if end == crate::app::PlayEnd::Retry
+                            && let Some(l) = self.last_launch
+                        {
+                            menu.retry_through_loader(l);
+                        }
                         // Presentation=Lazer: the map ended, lazer's results screen shows the score
                         if let (Some(h), Some(l)) = (handoff, self.last_launch) {
                             let t = Instant::now();
