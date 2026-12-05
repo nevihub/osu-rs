@@ -46,6 +46,14 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 5. Council 2 (2026-12-04, Fable 8/10, Sol 7, Neon 7): all 13 main findings fixed (image page binding, restart after speed change, skin change + skin image leak, Hidden hit flash, .osz same-name import, fail+results, hit lighting / cursor size at play start, OS cursor after Options, empty slider path segment, NaN slider arc, imported length, AudioLeadIn). Shortcuts: a swapped-out skin's images are freed at the next play start; imported length uses the slider's pixel length as lazer's Path.Distance.
    - Small findings fixed too (menu audio recover, preview per audio file, first key seeds the cursor, lead-in needs no decode, damaged offsets file kept as .bad, --fps-cap kept, offset/slider saves debounced, score log tail read, unread summary removed, end_ms cached, make-pack fails on missing blobs). Left: slider stencil wraps after 255 bodies in one frame (`shortcut:` in renderer.rs). Not yet seen in a real run: menu audio recover, first-key cursor.
 
+6. Stable look audit 2026-12-05 (PADORU [AF's Extreme], Auto, Aristia(Edit)+trail, both recorded at 1080p60; ours = stable - 0.21 s; scratch `strip.py`, `align2.py`). Playfield matches frame by frame at 50 ms steps (circles, approach, sliders, follow points, ball, trail, hit fades). Differences:
+   - Results screen: stable's skin ranking panel (ranking-* images, 8-digit score, hit counts with judgement icons, PERFECT, grade, Retry / Watch replay, accuracy graph, header with title/mapper/played by); ours is a different panel. Reference shots: `.assets/stable-shots/results-*.jpg`.
+   - To results: stable holds ~2.5 s after the last object (background brightens), fades to black, then results; ours cuts after ~1 s.
+   - HUD: no key overlay (stable KeyOverlay = 1), no mod icons under the score, score not padded to 8 digits, hit error bar half stable's size and without the down-arrow marker (ours adds a UR/mean line), no Tab scoreboard.
+   - Intro: stable shows the map background brighter during the lead-in and dims as play starts; ours is black from the start.
+   - Our window flashes white for one frame when it opens.
+   - Not covered (map has none): spinner, breaks, fail, pause menu, combo burst, kiai.
+
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.
 - osu-stretch detector constants tuned on one song.
