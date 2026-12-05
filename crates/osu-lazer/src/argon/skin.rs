@@ -1,25 +1,48 @@
 //! What the Argon hit circle takes from its surroundings: the skin (combo colours, the approach circle picture) and the two settings
-//! it reads (`OsuSetting.HitLighting`, `OsuSetting.ComboColourNormalisationAmount`).
+//! it reads (`OsuSetting.HitLighting`, `OsuSetting.ComboColourNormalisationAmount`). The same struct carries the Triangles skin's
+//! (`SkinKind::Triangles`): the playfield picks the skin's pieces by `kind`.
 
-use super::colour::argon_combo_colours;
+use super::colour::{argon_combo_colours, triangles_combo_colours};
+use crate::triangles::TrianglesTextures;
 use osu_ui::{Color4, Texture};
+
+/// Which of lazer's built-in skins the playfield draws with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkinKind {
+    /// lazer: osu.Game/Skinning/ArgonSkin.cs and osu.Game.Rulesets.Osu/Skinning/Argon.
+    Argon,
+    /// lazer: osu.Game/Skinning/TrianglesSkin.cs and osu.Game.Rulesets.Osu/Skinning/Default.
+    Triangles,
+}
 
 /// lazer: osu.Game/Skinning/ArgonSkin.cs plus the defaults of `OsuConfigManager` (what the oracle's `--skin argon` run has).
 pub struct ArgonSkin {
+    pub kind: SkinKind,
     /// `textures.Get("Gameplay/osu/approachcircle")` of lazer's own resource store.
     pub approach_circle: Texture,
     /// lazer: OsuConfigManager `OsuSetting.HitLighting` (default `true`).
     pub hit_lighting: bool,
     /// lazer: `OsuRulesetSetting.HitAnimations` (default `true`).
     pub hit_animations: bool,
-    /// lazer: `ArgonSkin.Configuration.ComboColours`.
-    pub combo_colours: [Color4; 6],
+    /// lazer: `ArgonSkin.Configuration.ComboColours` (or the Triangles skin's, `SkinConfiguration.DEFAULT_COMBO_COLOURS`).
+    pub combo_colours: Vec<Color4>,
     /// lazer: OsuConfigManager `OsuSetting.ComboColourNormalisationAmount` (default 0.2).
     pub combo_colour_normalisation: f32,
+    /// The Triangles skin's pictures (`Some` for `SkinKind::Triangles`).
+    pub triangles: Option<TrianglesTextures>,
 }
 
 impl ArgonSkin {
     pub fn new(approach_circle: Texture) -> ArgonSkin {
-        ArgonSkin { approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours(), combo_colour_normalisation: 0.2 }
+        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None }
+    }
+
+    /// The Triangles (default) skin with lazer's default settings (what the oracle's `--skin triangles` run has).
+    pub fn triangles(approach_circle: Texture, textures: TrianglesTextures) -> ArgonSkin {
+        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures) }
+    }
+
+    pub fn is_triangles(&self) -> bool {
+        self.kind == SkinKind::Triangles
     }
 }

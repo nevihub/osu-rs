@@ -75,6 +75,8 @@ pub struct DrawableSlider {
     sliding: NodeId,
     body: Body,
     ball: Ball,
+    /// the Triangles skin's pieces (`DefaultSliderBody`, `DefaultFollowCircle`, `DefaultSliderBall`)
+    triangles: bool,
     pub head: DrawableHitCircle,
     pub tail: Nested,
     pub repeats: Vec<Nested>,
@@ -99,6 +101,10 @@ pub struct DrawableSlider {
     anchors_valid: bool,
     /// how often the body's path was rebuilt (see `path_rebuilds`)
     rebuilds: u64,
+    /// the time of the previous `set_tracking`
+    last_tracking_time: f64,
+    /// when the last fade of the Triangles ball's box ends
+    box_fade_end: f64,
 }
 
 impl DrawableSlider {
@@ -136,10 +142,11 @@ impl DrawableSlider {
         let body_skin = tree.add(shake, Kind::Container);
         tree.set_type_name(body_skin, "SkinnableDrawable");
         let body_node = tree.add(body_skin, Kind::Container);
-        tree.set_type_name(body_node, "ArgonSliderBody");
+        let triangles = skin.is_triangles();
+        tree.set_type_name(body_node, if triangles { "DefaultSliderBody" } else { "ArgonSliderBody" });
         centre(tree, body_node);
         let path = tree.add(body_node, Kind::Path);
-        tree.set_type_name(path, "DrawableSliderPath");
+        tree.set_type_name(path, if triangles { "DefaultDrawableSliderPath" } else { "DrawableSliderPath" });
         // `tailContainer.CreateProxy()`: lazer draws the tail here, under the ticks and repeats. The oracle dump leaves the proxy out
         // (it is not present), so this keeps the child index; linked to the tail container below.
         let tail_proxy = tree.add(shake, Kind::Container);
@@ -165,13 +172,20 @@ impl DrawableSlider {
         tree.set_type_name(follow_skin, "SkinnableDrawable");
         centre(tree, follow_skin);
         let follow = tree.add(follow_skin, Kind::Container);
-        tree.set_type_name(follow, "ArgonFollowCircle");
+        tree.set_type_name(follow, if triangles { "DefaultFollowCircle" } else { "ArgonFollowCircle" });
         centre(tree, follow);
         let follow_circle = add_circular_container(tree, follow, &mut circulars);
-        tree.set_border_thickness(follow_circle, 4.0);
+        // DefaultFollowCircle: border 5 orange; ArgonFollowCircle: border 4
+        tree.set_border_thickness(follow_circle, if triangles { 5.0 } else { 4.0 });
         tree.set_blending(follow_circle, BlendingParameters::ADDITIVE);
         let follow_fill = tree.add(follow_circle, Kind::Box);
-        tree.set_alpha(follow_fill, 0.3);
+        tree.set_alpha(follow_fill, if triangles { 0.2 } else { 0.3 });
+        if triangles {
+            // DefaultFollowCircle: Color4.Orange (osuTK: 255, 165, 0)
+            let orange = Color4::new(1.0, 165.0 / 255.0, 0.0, 1.0);
+            tree.set_border_colour(follow_circle, ColourInfo::from_color4(orange));
+            tree.set_colour(follow_fill, ColourInfo::from_color4(orange));
+        }
         tree.set_relative_size_axes(follow_fill, Axes::BOTH);
         tree.set_relative_size_axes(follow_circle, Axes::BOTH);
         tree.set_relative_size_axes(follow, Axes::BOTH);
@@ -179,22 +193,44 @@ impl DrawableSlider {
         let ball_skin = tree.add(ball_root, Kind::Container);
         tree.set_type_name(ball_skin, "SkinnableDrawable");
         centre(tree, ball_skin);
-        let ball = add_circular_container(tree, ball_skin, &mut circulars);
-        tree.set_type_name(ball, "ArgonSliderBall");
-        centre(tree, ball);
-        let ball_fill = tree.add(ball, Kind::Box);
-        centre(tree, ball_fill);
-        tree.set_relative_size_axes(ball_fill, Axes::BOTH);
-        let icon = tree.add(ball, Kind::Sprite);
-        tree.set_type_name(icon, "SpriteIcon");
-        tree.set_sprite_icon(icon, true);
-        tree.set_texture(icon, Some(assets.angle_right.clone()));
-        tree.set_size(icon, v2(48.0, 48.0));
-        tree.set_scale(icon, v2(0.6, 0.8));
-        centre(tree, icon);
-        tree.set_size(ball, v2(OUTER_GRADIENT_SIZE, OUTER_GRADIENT_SIZE));
-        tree.set_border_thickness(ball, GRADIENT_THICKNESS);
-        tree.set_border_colour(ball, ColourInfo::from_color4(Color4::WHITE));
+        let (ball, ball_fill, icon) = if triangles {
+            // DefaultSliderBall (a CompositeDrawable) > CircularContainer (additive, border 10) > Box (additive, white, AlwaysPresent)
+            let ball = tree.add(ball_skin, Kind::Container);
+            tree.set_type_name(ball, "DefaultSliderBall");
+            centre(tree, ball);
+            tree.set_relative_size_axes(ball, Axes::BOTH);
+            let circle = add_circular_container(tree, ball, &mut circulars);
+            centre(tree, circle);
+            tree.set_relative_size_axes(circle, Axes::BOTH);
+            tree.set_blending(circle, BlendingParameters::ADDITIVE);
+            tree.set_border_thickness(circle, 10.0);
+            tree.set_border_colour(circle, ColourInfo::from_color4(Color4::WHITE));
+            let fill = tree.add(circle, Kind::Box);
+            tree.set_relative_size_axes(fill, Axes::BOTH);
+            tree.set_blending(fill, BlendingParameters::ADDITIVE);
+            tree.set_colour(fill, ColourInfo::from_color4(Color4::WHITE));
+            tree.set_always_present(fill, true);
+            tree.set_alpha(fill, 0.0);
+            (ball, fill, circle)
+        } else {
+            let ball = add_circular_container(tree, ball_skin, &mut circulars);
+            tree.set_type_name(ball, "ArgonSliderBall");
+            centre(tree, ball);
+            let ball_fill = tree.add(ball, Kind::Box);
+            centre(tree, ball_fill);
+            tree.set_relative_size_axes(ball_fill, Axes::BOTH);
+            let icon = tree.add(ball, Kind::Sprite);
+            tree.set_type_name(icon, "SpriteIcon");
+            tree.set_sprite_icon(icon, true);
+            tree.set_texture(icon, Some(assets.angle_right.clone()));
+            tree.set_size(icon, v2(48.0, 48.0));
+            tree.set_scale(icon, v2(0.6, 0.8));
+            centre(tree, icon);
+            tree.set_size(ball, v2(OUTER_GRADIENT_SIZE, OUTER_GRADIENT_SIZE));
+            tree.set_border_thickness(ball, GRADIENT_THICKNESS);
+            tree.set_border_colour(ball, ColourInfo::from_color4(Color4::WHITE));
+            (ball, ball_fill, icon)
+        };
         tree.set_relative_size_axes(ball_skin, Axes::BOTH);
         let sliding = add_samples(tree, root, &slider.sliding_samples);
         tree.set_type_name(sliding, "PausableSkinnableSound");
@@ -231,7 +267,7 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, d);
+            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, d);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -281,6 +317,7 @@ impl DrawableSlider {
             sliding,
             body,
             ball,
+            triangles,
             head,
             tail,
             repeats,
@@ -302,6 +339,8 @@ impl DrawableSlider {
             timing: Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: 0.0 },
             anchors_valid: false,
             rebuilds: 0,
+            last_tracking_time: f64::MIN,
+            box_fade_end: f64::MIN,
         };
         s.load_body(tree, mesh_id);
         // AccentColour.BindValueChanged(.., true): the nested objects take the slider's colour (they already have it from the combo)
@@ -311,7 +350,15 @@ impl DrawableSlider {
         tree.set_hit_object(root, Some(s.info()));
         // FollowCircle.load / LoadComplete: `tracking.BindValueChanged(.., true)` then `onHitObjectApplied` then the state callback
         s.follow_initial(tree);
-        if recycled {
+        if recycled && triangles {
+            // DefaultSliderBall is not a DrawableHitObject either: it keeps what the last use left, a fade out (and, after a hit, a scale of
+            // 1.4) that the new slider's own start undoes. PROVEN: oracle repeat_sliders.osu at 3924 ms has no DefaultSliderBall under the
+            // not yet started slider at 2282.
+            // shortcut: the scale is 1.4 as after a hit; a recycled drawable of a missed slider would keep scale 1, when it matters
+            // (the scale is not visible while the alpha is 0).
+            tree.apply_op(s.ball.ball, Op::FadeTo { alpha: 0.0, duration: 0.0, easing: Easing::None });
+            scale_to(tree, s.ball.ball, v2(1.4, 1.4), 0.0, Easing::None);
+        } else if recycled {
             tree.set_alpha(s.ball.ball, 0.0);
             tree.set_scale(s.ball.icon, v2(0.6 * 0.9, 0.8 * 0.9));
         }
@@ -328,6 +375,15 @@ impl DrawableSlider {
     /// lazer: SnakingSliderBody.Refresh (the load part) with PlaySliderBody / ArgonSliderBody.LoadComplete.
     fn load_body(&mut self, tree: &mut Tree, mesh_id: u64) {
         let b = &mut self.body;
+        if self.triangles {
+            // PlaySliderBody.load: `PathRadius = OBJECT_RADIUS * scale`, `BorderColour = White`, the body takes the object's accent colour;
+            // DefaultDrawableSliderPath.ColourAt: the border (BorderSize 1) up to BORDER_PORTION, inside it an alpha from 0.8 at the edge
+            // to 0.3 at the centre (linear in the position).
+            // shortcut: the path's 1D colour texture is flat here (`set_path_colours`), so the body takes the mean alpha 0.55 of that
+            // gradient; when the renderer has a gradient body (a ramp of `ColourAt` over the radius) set it from `body_alpha_at`.
+            tree.set_path_radius(b.path, OBJECT_DIMENSIONS.x / 2.0 * self.scale);
+            tree.set_path_colours(b.path, Color4::WHITE, opacity(self.accent, 0.55), BORDER_PORTION);
+        } else {
         // ArgonSliderBody.LoadComplete: `PathRadius = path_radius * scale`
         let path_radius = OUTER_GRADIENT_SIZE / 2.0;
         tree.set_path_radius(b.path, path_radius * self.scale);
@@ -337,6 +393,7 @@ impl DrawableSlider {
         let border_portion = border_size * BORDER_PORTION;
         let body_colour = darken(opacity(self.accent, 0.98), 4.0);
         tree.set_path_colours(b.path, self.accent, body_colour, border_portion);
+        }
 
         // the whole curve
         let calc: Vec<Vec2> = self.slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
@@ -405,6 +462,11 @@ impl DrawableSlider {
 
     fn apply_accent(&mut self, tree: &mut Tree) {
         let accent = self.accent;
+        if self.triangles {
+            // the Triangles pieces do not take the accent colour (the body does: `AccentColour = GetBodyAccentColour`)
+            tree.set_path_colours(self.body.path, Color4::WHITE, opacity(accent, 0.55), BORDER_PORTION);
+            return;
+        }
         // ArgonSliderBall: fill gradient
         tree.set_colour(self.ball.ball_fill, gradient_vertical(accent, darken(accent, 0.5)));
         // ArgonFollowCircle
@@ -438,11 +500,40 @@ impl DrawableSlider {
     /// FollowCircle.load (`tracking.BindValueChanged(.., true)`) and LoadComplete (`onHitObjectApplied`).
     fn follow_initial(&mut self, tree: &mut Tree) {
         let now = tree.time_of(self.ball.root);
+        self.ball_tracking_changed(tree, false, true);
         self.on_tracking_changed(tree, false, now);
         // onHitObjectApplied: `this.ScaleTo(1f).FadeOut(); FinishTransforms(true)`
         scale_to(tree, self.ball.follow, v2(1.0, 1.0), 0.0, Easing::None);
         fade_out(tree, self.ball.follow, 0.0, Easing::None);
         tree.finish_transforms(self.ball.follow, None);
+    }
+
+    /// lazer: DefaultSliderBall.trackingChanged (the Triangles ball's box brightens while tracking).
+    fn ball_tracking_changed(&mut self, tree: &mut Tree, tracking: bool, initial: bool) {
+        if self.triangles {
+            // PROVEN (oracle `--skin triangles`): the first call (the box is loaded long before the slider is alive) is done by then
+            let duration = if initial { 0.0 } else { 200.0 };
+            let alpha = if tracking { 0.3 } else { 0.05 };
+            if initial {
+                tree.apply_op(self.ball.ball_fill, Op::FadeTo { alpha, duration, easing: Easing::OutQuint });
+            } else {
+                // (a press that hits the head is seen in the frame before the slider's start time: the fade starts at the start time, as
+                // the follow circle's does)
+                // PROVEN (oracle `--skin triangles`, spinner_heavy.osu at 5100 ms: the head is hit early, `Tracking` flips true at 5032, false
+                // at 5084; the box is at 0.173, the value of a fade down that starts from the alpha of the frame before, 5080): a fade down
+                // that cuts a fade up starts from the box's alpha as of the frame before.
+                // shortcut: a fade up that cuts a fade down (repeat_sliders.osu at 408 ms) matches the value at the frame's time instead (the
+                // plain transform); which lazer rule gives both is not found, when it matters read `Transformable.AddTransform`.
+                let now = tree.time_of(self.ball.ball_fill);
+                if !tracking && now < self.box_fade_end {
+                    let from = tree.node(self.ball.ball_fill).alpha;
+                    tree.clear_transforms_after(self.ball.ball_fill, f64::MIN, false, Some(Member::Alpha));
+                    tree.set_alpha(self.ball.ball_fill, from);
+                }
+                self.box_fade_end = now + duration;
+                tree.apply_op(self.ball.ball_fill, Op::FadeTo { alpha, duration, easing: Easing::OutQuint });
+            }
+        }
     }
 
     /// The `tracking.BindValueChanged` callback of `FollowCircle`.
@@ -483,8 +574,14 @@ impl DrawableSlider {
     /// lazer: DrawableSlider.Update: `Tracking.Value = SliderInputManager.Tracking`.
     /// Returns whether the tracking changed (the follow circle's transforms were rebuilt).
     pub fn set_tracking(&mut self, tree: &mut Tree, tracking: bool, now: f64) -> bool {
+        // lazer: SliderInputManager.updateTracking: `Tracking = (!allJudged || Time.Current <= HitObject.EndTime) && ...`; the judge stops
+        // updating a finished slider, so its last value is read as false after the end.
+        // (the manager's value is the one of the frame before)
+        let tracking = tracking && self.last_tracking_time <= self.end_time;
+        self.last_tracking_time = now;
         if self.ball.tracking != tracking {
             self.ball.tracking = tracking;
+            self.ball_tracking_changed(tree, tracking, false);
             self.on_tracking_changed(tree, tracking, now);
             return true;
         }
@@ -599,8 +696,10 @@ impl DrawableSlider {
             tree.set_rotation(self.ball.ball_skin, rot);
         }
         // the ball's fill undoes the rotation of its parent (ArgonSliderBall.Update)
-        let applied = tree.node(self.ball.ball_skin).rotation;
-        tree.set_rotation(self.ball.ball_fill, -applied);
+        if !self.triangles {
+            let applied = tree.node(self.ball.ball_skin).rotation;
+            tree.set_rotation(self.ball.ball_fill, -applied);
+        }
 
         // SliderBody?.UpdateProgress(HeadCircle.IsHit ? completionProgress : 0)
         let p = if self.head.result().is_hit() { completion } else { 0.0 };
@@ -763,7 +862,19 @@ impl StateHooks for DrawableSlider {
         tree.set_hit_object(self.root, Some(self.info()));
     }
 
-    fn custom(&mut self, tree: &mut Tree, hit_time: f64, _state: ArmedState) {
+    fn custom(&mut self, tree: &mut Tree, hit_time: f64, state: ArmedState) {
+        if self.triangles {
+            // DefaultSliderBall.updateStateTransforms, the `HitStateUpdateTime` block
+            const FADE_DURATION: f64 = 450.0;
+            let seq = tree.begin_absolute_sequence(self.ball.ball, hit_time, true);
+            // intentionally pile on an extra FadeOut to make it happen much faster
+            fade_out(tree, self.ball.ball, FADE_DURATION / 4.0, Easing::Out);
+            if state == ArmedState::Hit {
+                scale_to(tree, self.ball.ball, v2(1.4, 1.4), FADE_DURATION, Easing::Out);
+            }
+            tree.end_absolute_sequence(seq);
+            return;
+        }
         // ArgonSliderBall.updateStateTransforms, HitStateUpdateTime part
         let seq = tree.begin_absolute_sequence(self.ball.ball, hit_time, true);
         const DURATION: f64 = 200.0;
@@ -781,6 +892,12 @@ impl StateHooks for DrawableSlider {
 impl DrawableSlider {
     /// ArgonSliderBall.updateStateTransforms, the `StateUpdateTime` block.
     fn ball_state_start(&mut self, tree: &mut Tree) {
+        if self.triangles {
+            // DefaultSliderBall.updateStateTransforms, the `StateUpdateTime` block: `this.FadeIn().ScaleTo(1f)`
+            tree.apply_op(self.ball.ball, Op::FadeIn { duration: 0.0, easing: Easing::None });
+            scale_to(tree, self.ball.ball, v2(1.0, 1.0), 0.0, Easing::None);
+            return;
+        }
         const DURATION: f64 = 200.0;
         let default_icon = v2(0.6, 0.8);
         fade_in_from_zero(tree, self.ball.ball, DURATION, Easing::OutQuint);

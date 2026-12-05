@@ -2,7 +2,8 @@
 //! `DrawableSliderTick` (with the Argon score point).
 //!
 //! lazer: osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSliderTail.cs, DrawableSliderRepeat.cs, DrawableSliderTick.cs,
-//! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonReverseArrow.cs, ArgonSliderScorePoint.cs.
+//! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonReverseArrow.cs, ArgonSliderScorePoint.cs; for the Triangles skin
+//! osu.Game.Rulesets.Osu/Skinning/Default/DefaultReverseArrow.cs and the default `SliderScorePoint` of DrawableSliderTick.
 
 use super::dho::{apply_dim, apply_repeat_fade_in, base_initial, result_name, run_update_state, StateHooks, Timing};
 use super::PlayfieldAssets;
@@ -40,6 +41,8 @@ pub struct Nested {
     arrow_icon: Option<NodeId>,
     arrow_root: Option<NodeId>,
     circulars: Vec<NodeId>,
+    /// the Triangles skin's pieces
+    triangles: bool,
 
     pub nested: SliderNested,
     span_duration: f64,
@@ -79,6 +82,7 @@ impl Nested {
         accent: Color4,
         hit_animations: bool,
         assets: &PlayfieldAssets,
+        triangles: bool,
         depth: f32,
     ) -> Nested {
         let type_name = match n.kind {
@@ -113,6 +117,7 @@ impl Nested {
             arrow_icon: None,
             arrow_root: None,
             circulars: Vec::new(),
+            triangles,
             nested: *n,
             span_duration: slider.span_duration,
             slider_preempt,
@@ -146,6 +151,25 @@ impl Nested {
                     let arrow = tree.add(sc, Kind::Container);
                     tree.set_type_name(arrow, "SkinnableDrawable");
                     centre(tree, arrow);
+                    if triangles {
+                        // DefaultReverseArrow: Size = OBJECT_DIMENSIONS, one SpriteIcon (ChevronRight, additive, relative size 0.35)
+                        let ar = tree.add(arrow, Kind::Container);
+                        tree.set_type_name(ar, "DefaultReverseArrow");
+                        centre(tree, ar);
+                        tree.set_size(ar, OBJECT_DIMENSIONS);
+                        let icon = tree.add(ar, Kind::Sprite);
+                        tree.set_type_name(icon, "SpriteIcon");
+                        tree.set_sprite_icon(icon, true);
+                        tree.set_texture(icon, Some(assets.chevron_right.clone()));
+                        tree.set_relative_size_axes(icon, Axes::BOTH);
+                        tree.set_size(icon, v2(0.35, 0.35));
+                        tree.set_blending(icon, osu_ui::BlendingParameters::ADDITIVE);
+                        centre(tree, icon);
+                        tree.set_relative_size_axes(arrow, Axes::BOTH);
+                        me.arrow = Some(arrow);
+                        me.arrow_root = Some(ar);
+                        me.arrow_icon = Some(icon);
+                    } else {
                     // ArgonReverseArrow
                     let ar = tree.add(arrow, Kind::Container);
                     tree.set_type_name(ar, "ArgonReverseArrow");
@@ -175,6 +199,7 @@ impl Nested {
                     me.arrow_main = Some(main);
                     me.arrow_side = Some(side);
                     me.arrow_icon = Some(icon);
+                    }
                 }
                 tree.set_relative_size_axes(cp, Axes::BOTH);
                 tree.set_relative_size_axes(sc, Axes::BOTH);
@@ -186,16 +211,24 @@ impl Nested {
                 tree.set_type_name(sc, "SkinnableDrawable");
                 centre(tree, sc);
                 let p = add_circular_container(tree, sc, &mut circulars);
-                tree.set_type_name(p, "ArgonSliderScorePoint");
                 tree.set_origin(p, Anchor::CENTRE);
-                tree.set_size(p, v2(SCORE_POINT_SIZE, SCORE_POINT_SIZE));
-                tree.set_border_thickness(p, 3.0);
-                tree.set_border_colour(p, ColourInfo::from_color4(accent));
                 let b = tree.add(p, Kind::Box);
-                tree.set_always_present(b, true);
-                tree.set_alpha(b, 0.0);
                 tree.set_relative_size_axes(b, Axes::BOTH);
-                let _ = DEFAULT_TICK_SIZE;
+                if triangles {
+                    // the default `SliderScorePoint`: CircularContainer (size 16, border 4 white) > Box (accent, alpha 0.3)
+                    tree.set_size(p, v2(DEFAULT_TICK_SIZE, DEFAULT_TICK_SIZE));
+                    tree.set_border_thickness(p, DEFAULT_TICK_SIZE / 4.0);
+                    tree.set_border_colour(p, ColourInfo::from_color4(Color4::WHITE));
+                    tree.set_colour(b, ColourInfo::from_color4(accent));
+                    tree.set_alpha(b, 0.3);
+                } else {
+                    tree.set_type_name(p, "ArgonSliderScorePoint");
+                    tree.set_size(p, v2(SCORE_POINT_SIZE, SCORE_POINT_SIZE));
+                    tree.set_border_thickness(p, 3.0);
+                    tree.set_border_colour(p, ColourInfo::from_color4(accent));
+                    tree.set_always_present(b, true);
+                    tree.set_alpha(b, 0.0);
+                }
                 me.scale_container = sc;
             }
             NestedKind::Head => unreachable!(),
@@ -349,11 +382,14 @@ impl Nested {
     /// Whether the reverse arrow's nodes are still in the tree. The tree frees a node whose lifetime has ended, and its id is then
     /// handed to the next node added, so a freed arrow must not be written to again.
     fn arrow_exists(&self, tree: &Tree) -> bool {
-        self.arrow_root.is_some_and(|ar| tree.node(ar).type_name == Some("ArgonReverseArrow"))
+        self.arrow_root.is_some_and(|ar| matches!(tree.node(ar).type_name, Some("ArgonReverseArrow" | "DefaultReverseArrow")))
     }
 
     /// lazer: ArgonReverseArrow.Update
     fn update_arrow(&mut self, tree: &mut Tree, now: f64) {
+        if self.triangles {
+            return self.update_default_arrow(tree, now);
+        }
         let (Some(root), Some(main), Some(side)) = (self.arrow_root, self.arrow_main, self.arrow_side) else { return };
         if !self.arrow_exists(tree) {
             return;
@@ -383,6 +419,32 @@ impl Nested {
         };
         tree.set_scale(main, v2(s as f32, s as f32));
         tree.set_x(side, x as f32);
+    }
+
+    /// lazer: DefaultReverseArrow.Update
+    fn update_default_arrow(&mut self, tree: &mut Tree, now: f64) {
+        let Some(root) = self.arrow_root else { return };
+        if !self.arrow_exists(tree) {
+            return;
+        }
+        if now >= self.hit_state_update_time() && self.state == ArmedState::Hit {
+            let anim = 300f64.min(self.span_duration);
+            let t = Easing::Out.apply(((now - self.hit_state_update_time()) / anim).clamp(0.0, 1.0));
+            let s = (1.0 + (1.5 - 1.0) * t) as f32;
+            tree.set_scale(root, v2(s, s));
+            return;
+        }
+        const SCALE_AMOUNT: f64 = 1.3;
+        const MOVE_OUT: f64 = 35.0;
+        const MOVE_IN: f64 = 250.0;
+        const TOTAL: f64 = 300.0;
+        let t = (now - self.animation_start) % TOTAL;
+        let lerp = |a: f64, b: f64, t0: f64, t1: f64| -> f64 {
+            let p = Easing::Out.apply(((t - t0) / (t1 - t0)).clamp(0.0, 1.0));
+            a + (b - a) * p
+        };
+        let s = if t < MOVE_OUT { lerp(1.0, SCALE_AMOUNT, 0.0, MOVE_OUT) } else { lerp(SCALE_AMOUNT, 1.0, MOVE_OUT, MOVE_OUT + MOVE_IN) };
+        tree.set_scale(root, v2(s as f32, s as f32));
     }
 
     /// `DrawableSlider.applyDimToDrawableHitObject` for this (tail) object, at the clock's current time.

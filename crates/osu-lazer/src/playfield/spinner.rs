@@ -22,6 +22,7 @@ use crate::argon::fx::fade_out;
 use crate::argon::pieces::update_circulars;
 use crate::argon::samples::{add_samples, samples_length};
 use crate::argon::spinner::{damp, ArgonSpinner, SpinnerFrame, SpinnerTiming};
+use crate::triangles::spinner::{DefaultSpinner, SpinnerPiece};
 use crate::argon::{ArgonSkin, ArmedState};
 use osu_core::{HitObject, HitObjectKind, Spinner};
 use osu_judge::{HitResult as JResult, Judgement, SpinnerView};
@@ -187,7 +188,8 @@ pub struct DrawableSpinner {
     pub tracker: NodeId,
     spinning_sample: NodeId,
     max_bonus_sample: NodeId,
-    pub argon: ArgonSpinner,
+    /// the skin's spinner (`ArgonSpinner` or `DefaultSpinner`)
+    pub piece: SpinnerPiece,
     ticks: Vec<SpinnerTick>,
     circulars: Vec<NodeId>,
 
@@ -227,7 +229,7 @@ fn spinner_of(obj: &HitObject) -> &Spinner {
 
 impl DrawableSpinner {
     /// lazer: `new DrawableSpinner(spinner)`, loaded and applied (`load`, `OnApply`, `LoadComplete`) at the current time of its clock.
-    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, _skin: &ArgonSkin, depth: f32) -> DrawableSpinner {
+    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, depth: f32) -> DrawableSpinner {
         let sp = spinner_of(obj);
         let root = tree.add_with_depth(parent, Kind::Container, depth);
         tree.set_type_name(root, "DrawableSpinner");
@@ -253,7 +255,10 @@ impl DrawableSpinner {
         let body = tree.add(aspect, Kind::Container);
         tree.set_type_name(body, "SkinnableDrawable");
         let spinner_timing = SpinnerTiming { start_time: obj.start_time, time_preempt: obj.time_preempt, duration: sp.duration, time_fade_in: obj.time_fade_in };
-        let argon = ArgonSpinner::add(tree, body, spinner_timing);
+        let piece = match &skin.triangles {
+            Some(textures) => SpinnerPiece::Default(DefaultSpinner::add(tree, body, spinner_timing, textures)),
+            None => SpinnerPiece::Argon(ArgonSpinner::add(tree, body, spinner_timing)),
+        };
         tree.set_relative_size_axes(body, Axes::BOTH);
         // SpinnerRotationTracker: a CircularContainer, `RelativeSizeAxes = Axes.Both`
         let tracker = tree.add(aspect, Kind::Container);
@@ -278,7 +283,7 @@ impl DrawableSpinner {
             tracker,
             spinning_sample,
             max_bonus_sample,
-            argon,
+            piece,
             ticks: Vec::new(),
             circulars,
             start_time: obj.start_time,
@@ -321,9 +326,9 @@ impl DrawableSpinner {
         s.update_state(tree, ArmedState::Idle, true);
         // ArgonSpinnerDisc.LoadComplete: `ApplyCustomUpdateState += updateStateTransforms; updateStateTransforms(.., State.Value)`
         s.custom_enabled = true;
-        s.argon.update_state_transforms(tree, ArmedState::Idle, 0.0);
+        s.piece.update_state_transforms(tree, ArmedState::Idle, 0.0, None);
         // ArgonSpinner.LoadComplete: `spinsPerMinute.BindValueChanged(.., true)`
-        s.argon.set_spins_per_minute(tree, 0.0);
+        s.piece.set_spins_per_minute(tree, 0.0);
         s
     }
 
@@ -406,7 +411,7 @@ impl DrawableSpinner {
             time_started: self.time_started,
             time_completed: self.time_completed,
         };
-        self.argon.update(tree, &frame);
+        self.piece.update(tree, &frame);
 
         // SpinnerRotationTracker.Update: `Rotation = (float)Interpolation.Damp(Rotation, currentRotation, 0.99, Math.Abs(Time.Elapsed))`
         let rotation = damp(tracker_rotation as f64, view.rotation as f64, 0.99, elapsed.abs()) as f32;
@@ -440,7 +445,7 @@ impl DrawableSpinner {
         if now <= self.end_time
             && let Some(spm) = self.spm.set_rotation(view.total_rotation, now)
         {
-            self.argon.set_spins_per_minute(tree, spm);
+            self.piece.set_spins_per_minute(tree, spm);
         }
         self.update_bonus_score(tree, view);
         self.prev_view = *view;
@@ -461,14 +466,14 @@ impl DrawableSpinner {
             self.completed_spins += 1;
             // CurrentBonusScore: `score_per_tick * Math.Clamp(completedFullSpins.Value - SpinsRequiredForBonus, 0, MaximumBonusSpins)`
             let bonus = SCORE_PER_TICK * (self.completed_spins - self.spins_required_for_bonus).clamp(0, self.maximum_bonus_spins.max(0));
-            self.argon.on_completed_spins_changed(tree, bonus as f64, max_bonus as f64);
+            self.piece.on_completed_spins_changed(tree, bonus as f64, max_bonus as f64);
         }
     }
 
     /// framework: CircularContainer.GenerateDrawNodeSubtree for every circular piece.
     pub fn update_circulars(&mut self, tree: &mut Tree) {
         update_circulars(tree, &self.circulars);
-        self.argon.update_circulars(tree);
+        self.piece.update_circulars(tree);
     }
 
     pub fn samples_node(&self) -> NodeId {
@@ -549,7 +554,7 @@ impl StateHooks for DrawableSpinner {
     fn custom(&mut self, tree: &mut Tree, _hit_time: f64, state: ArmedState) {
         if self.custom_enabled {
             let offset = self.abs_time.map_or(0.0, |t| t - self.end_time);
-            self.argon.update_state_transforms(tree, state, offset);
+            self.piece.update_state_transforms(tree, state, offset, self.time_completed);
         }
     }
 }

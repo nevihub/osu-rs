@@ -8,6 +8,7 @@
 //! geometry caches). The random numbers come from `rng` (the caller's `RNG.NextSingle` or a seeded `Random.NextDouble` cast to float).
 
 use crate::colour::{ColourInfo, DrawColourInfo};
+use crate::Color4;
 use crate::emit::{blend_of, corners};
 use crate::math::*;
 use crate::node::*;
@@ -52,6 +53,46 @@ pub struct TrianglesState {
     pub(crate) started: bool,
     /// What `Draw` hands to the renderer, valid with the geometry caches.
     pub(crate) quads: Vec<UiQuad>,
+    /// Set for lazer's older `Triangles` (`Tree::set_triangles_legacy`): its particles and settings, which the V2 fields above do not
+    /// have. The fields `spawn_ratio`, `clamp_axes`, `velocity`, `create_new_triangles`, `aim_count`, `rng` and `started` are shared.
+    pub legacy: Option<Box<LegacyTriangles>>,
+}
+
+/// `Triangles.TriangleParticle`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LegacyParticle {
+    /// The position of the top vertex of the triangle (relative to the node's draw size).
+    pub position: Vec2,
+    pub scale: f32,
+    /// `ColourShade`
+    pub colour_shade: f32,
+    pub colour: Color4,
+}
+
+/// The properties and particles of lazer's `Triangles` (osu.Game/Graphics/Backgrounds/Triangles.cs), the older class the osu! hit
+/// circle's `TrianglesPiece` derives from.
+pub struct LegacyTriangles {
+    /// `TriangleScale`
+    pub triangle_scale: f32,
+    /// `ColourLight` / `ColourDark`
+    pub colour_light: Color4,
+    pub colour_dark: Color4,
+    /// `HideAlphaDiscrepancies`
+    pub hide_alpha_discrepancies: bool,
+    pub parts: Vec<LegacyParticle>,
+}
+
+impl LegacyTriangles {
+    /// `Triangles` as constructed: `TriangleScale = 1`, light white, dark black, `HideAlphaDiscrepancies = true`.
+    pub fn new() -> LegacyTriangles {
+        LegacyTriangles { triangle_scale: 1.0, colour_light: Color4::WHITE, colour_dark: Color4::BLACK, hide_alpha_discrepancies: true, parts: Vec::new() }
+    }
+}
+
+impl Default for LegacyTriangles {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Default for TrianglesState {
@@ -68,6 +109,7 @@ impl Default for TrianglesState {
             rng: Box::new(|| panic!("TrianglesV2 needs a random source: call Tree::set_triangles_rng")),
             started: false,
             quads: Vec::new(),
+            legacy: None,
         }
     }
 }
@@ -151,6 +193,108 @@ impl TrianglesState {
     }
 }
 
+/// lazer: osu.Game/Graphics/Backgrounds/Triangles.cs (the older class; `TrianglesV2` is above). Random numbers are the state's `rng`.
+impl TrianglesState {
+    /// lazer: Triangles.getRandomPosition
+    fn legacy_random_position(&mut self, random_y: bool, scale: f32, draw_height: f32) -> Vec2 {
+        let mut y = 1.0f32;
+        if random_y {
+            // since triangles are drawn from the top - allow them to be positioned a bit above the screen
+            let max_offset = TRIANGLE_SIZE * scale * EQUILATERAL_TRIANGLE_RATIO / draw_height;
+            // Interpolation.ValueAt(nextRandom(), -maxOffset, 1f, 0f, 1f): the float overload computes in double
+            let time = self.next_random() as f64;
+            let (v1, v2_) = (-max_offset as f64, 1.0f64);
+            y = (v1 + time * (v2_ - v1)) as f32;
+        }
+        v2(self.next_random(), y)
+    }
+
+    /// lazer: Triangles.CreateTriangle (the scale) and createTriangle
+    fn legacy_create_triangle(&mut self, random_y: bool, draw_height: f32) -> LegacyParticle {
+        const STD_DEV: f32 = 0.16;
+        const MEAN: f32 = 0.5;
+        let triangle_scale = self.legacy.as_ref().expect("legacy triangles").triangle_scale;
+        let u1 = 1.0 - self.next_random(); // uniform(0,1] random floats
+        let u2 = 1.0 - self.next_random();
+        let rand_std_normal = ((-2.0 * (u1 as f64).ln()).sqrt() * (2.0 * std::f64::consts::PI * u2 as f64).sin()) as f32; // random normal(0,1)
+        let scale = (triangle_scale * (MEAN + STD_DEV * rand_std_normal)).max(0.1); // random normal(mean,stdDev^2)
+        let position = self.legacy_random_position(random_y, scale, draw_height);
+        let colour_shade = self.next_random();
+        let lg = self.legacy.as_ref().expect("legacy triangles");
+        // CreateTriangleShade: Interpolation.ValueAt(shade, colourDark, colourLight, 0, 1)
+        let colour = crate::colour::lerp_color4(colour_shade as f64, lg.colour_dark, lg.colour_light, 0.0, 1.0, |x| x);
+        LegacyParticle { position, scale, colour_shade, colour }
+    }
+
+    /// lazer: Triangles.Reset(seed); `seeded` is the `stableRandom` of a new seed.
+    fn legacy_reset(&mut self, draw_size: Vec2, seeded: Option<Box<dyn FnMut() -> f32>>) {
+        if let Some(r) = seeded {
+            self.rng = r;
+        }
+        // Limited by the maximum size of QuadVertexBuffer for safety.
+        let triangle_scale = self.legacy.as_ref().expect("legacy triangles").triangle_scale;
+        let aim = (MAX_TRIANGLES as f32).min(draw_size.x * draw_size.y * 0.002 / (triangle_scale * triangle_scale) * self.spawn_ratio);
+        self.aim_count = aim as i32;
+        let current = self.legacy.as_ref().expect("legacy triangles").parts.len() as i32;
+        if current == self.aim_count {
+            for i in 0..current as usize {
+                let scale = self.legacy.as_ref().expect("legacy triangles").parts[i].scale;
+                let p = self.legacy_random_position(true, scale, draw_size.y);
+                self.legacy.as_mut().expect("legacy triangles").parts[i].position = p;
+            }
+        } else {
+            self.legacy.as_mut().expect("legacy triangles").parts.clear();
+            for _ in 0..self.aim_count {
+                let p = self.legacy_create_triangle(true, draw_size.y);
+                self.legacy.as_mut().expect("legacy triangles").parts.push(p);
+            }
+            // parts.Sort(Comparer<TriangleParticle>.Default): `other.Scale.CompareTo(Scale)`, largest first. (.NET's introsort is an
+            // insertion sort below 17 elements, which is stable, as `sort_by` is; ties of larger lists may differ.)
+            self.legacy.as_mut().expect("legacy triangles").parts.sort_by(|a, b| b.scale.total_cmp(&a.scale));
+        }
+    }
+
+    /// lazer: Triangles.Update with `Time.Elapsed` in milliseconds.
+    fn legacy_update(&mut self, draw_size: Vec2, elapsed: f64) {
+        let (hide, triangle_scale) = {
+            let lg = self.legacy.as_ref().expect("legacy triangles");
+            (lg.hide_alpha_discrepancies, lg.triangle_scale)
+        };
+        if hide {
+            // MathF.Pow(DrawColourInfo.Colour.AverageColour.Linear.A, 3)
+            todo!("Triangles.HideAlphaDiscrepancies = true (no gameplay piece uses it): needs the node's DrawColourInfo average alpha");
+        }
+        let adjusted_alpha = 1.0f32;
+        let elapsed_seconds = (elapsed as f32) / 1000.0;
+        if elapsed_seconds == 0.0 {
+            return;
+        }
+        // Since position is relative, the velocity needs to scale inversely with DrawHeight.
+        // Since we will later multiply by the scale of individual triangles we normalize by dividing by triangleScale.
+        let moved_distance = -elapsed_seconds * self.velocity * BASE_VELOCITY / (draw_size.y * triangle_scale);
+        let mut i = self.legacy.as_ref().expect("legacy triangles").parts.len() as i32 - 1;
+        while i >= 0 {
+            let mut particle = self.legacy.as_ref().expect("legacy triangles").parts[i as usize];
+            // Scale moved distance by the size of the triangle. Smaller triangles should move more slowly.
+            let new_y = particle.position.y + 0.5f32.max(particle.scale) * moved_distance;
+            let bottom_y = new_y + TRIANGLE_SIZE * particle.scale * EQUILATERAL_TRIANGLE_RATIO / draw_size.y;
+            if bottom_y < 0.0 {
+                if !self.create_new_triangles {
+                    self.legacy.as_mut().expect("legacy triangles").parts.remove(i as usize);
+                    i -= 1;
+                    continue;
+                }
+                particle.position = self.legacy_random_position(false, particle.scale, draw_size.y);
+            } else {
+                particle.position.y = new_y;
+            }
+            particle.colour.a = adjusted_alpha;
+            self.legacy.as_mut().expect("legacy triangles").parts[i as usize] = particle;
+            i -= 1;
+        }
+    }
+}
+
 impl Tree {
     /// Gives a `Kind::Triangles` node its random source (`RNG.NextSingle`, or a seeded generator's `NextDouble` as `float`).
     pub fn set_triangles_rng(&mut self, id: NodeId, rng: Box<dyn FnMut() -> f32>) {
@@ -167,6 +311,32 @@ impl Tree {
 
     /// A drawing property of the triangles (`Thickness`, `ScaleAdjust`, `ClampAxes`) changed.
     pub fn triangles_changed(&mut self, id: NodeId) {
+        self.inv_geo(id);
+    }
+
+    /// Makes a `Kind::Triangles` node lazer's older `Triangles` (what `TrianglesPiece` derives from) with the properties its
+    /// constructor sets: `triangle_scale`, `spawn_ratio`, `hide_alpha_discrepancies`, `clamp_axes`, and `create_new_triangles`
+    /// (`CreateNewTriangles`, a virtual property). `rng` is `nextRandom` (`RNG.NextSingle()` or a seeded `NextDouble` as `float`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_triangles_legacy(&mut self, id: NodeId, triangle_scale: f32, spawn_ratio: f32, hide_alpha_discrepancies: bool, clamp_axes: Axes, create_new_triangles: bool, rng: Box<dyn FnMut() -> f32>) {
+        let st = self.triangles_mut(id);
+        let mut lg = LegacyTriangles::new();
+        lg.triangle_scale = triangle_scale;
+        lg.hide_alpha_discrepancies = hide_alpha_discrepancies;
+        st.legacy = Some(Box::new(lg));
+        st.spawn_ratio = spawn_ratio;
+        st.clamp_axes = clamp_axes;
+        st.create_new_triangles = create_new_triangles;
+        st.rng = rng;
+    }
+
+    /// lazer: Triangles.Reset(seed) for a legacy node: `seeded` is the new `stableRandom` (`new Random(seed)`'s `NextDouble` as
+    /// `float`), `None` for `Reset()`. The draw size is the node's now (`DrawWidth`, `DrawHeight`).
+    pub fn triangles_legacy_reset(&mut self, id: NodeId, seeded: Option<Box<dyn FnMut() -> f32>>) {
+        let ds = self.draw_size(id);
+        let st = self.triangles_mut(id);
+        assert!(st.legacy.is_some(), "not a legacy Triangles");
+        st.legacy_reset(ds, seeded);
         self.inv_geo(id);
     }
 
@@ -187,6 +357,16 @@ impl Tree {
     pub(crate) fn update_triangles(&mut self, id: NodeId, elapsed: f64) {
         let ds = self.draw_size(id);
         let st = self.triangles_mut(id);
+        if st.legacy.is_some() {
+            if !st.started {
+                st.started = true;
+                // LoadComplete: triangleScale.BindValueChanged(_ => Reset(), true)
+                st.legacy_reset(ds, None);
+            }
+            st.legacy_update(ds, elapsed);
+            self.inv_geo(id);
+            return;
+        }
         if !st.started {
             st.started = true;
             // LoadComplete: spawnRatio.BindValueChanged(_ => Reset(), true)
@@ -202,6 +382,10 @@ pub(crate) fn triangle_quads_into(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &D
     out.clear();
     let n = tree.node(id);
     let Some(st) = n.triangles.as_deref() else { return };
+    if let Some(lg) = st.legacy.as_deref() {
+        legacy_quads_into(tree, id, st, lg, di, ci, strict, approx, out);
+        return;
+    }
     if st.aim_count == 0 || st.thickness == 0.0 {
         return;
     }
@@ -258,4 +442,42 @@ fn interpolate_quad(c: &ColourInfo, q: &Quad) -> ColourInfo {
         return *c;
     }
     ColourInfo { tl: c.interpolate_at(q.tl), tr: c.interpolate_at(q.tr), bl: c.interpolate_at(q.bl), br: c.interpolate_at(q.br), has_single_colour: false }
+}
+
+/// lazer: Triangles.TrianglesDrawNode.ApplyState / Draw: the quads of one frame, in draw order.
+#[allow(clippy::too_many_arguments)]
+fn legacy_quads_into(tree: &Tree, id: NodeId, st: &TrianglesState, lg: &LegacyTriangles, di: &DrawInfo, ci: &DrawColourInfo, strict: bool, approx: &mut bool, out: &mut Vec<UiQuad>) {
+    // fill = 1, TexelSize = 0 (see the comment in `Draw`)
+    const FILL: f32 = 1.0;
+    let n = tree.node(id);
+    let size = tree.draw_size(id);
+    let triangle_size = v2(1.0, EQUILATERAL_TRIANGLE_RATIO) * TRIANGLE_SIZE;
+    let m = &di.matrix;
+    let (blend, approximated) = blend_of(&ci.blending, strict, &n.name);
+    *approx |= approximated;
+    for p in &lg.parts {
+        let relative_size = v2(triangle_size.x * p.scale / size.x, triangle_size.y * p.scale / size.y);
+        let top_left = p.position - v2(relative_size.x * 0.5, 0.0);
+        let (cl_tl, cl_size) = clamped_quad(st.clamp_axes, top_left, relative_size);
+        let quad = Quad::from_rect(RectF::new(cl_tl.x, cl_tl.y, cl_size.x, cl_size.y));
+        let draw_quad = Quad {
+            tl: m.transform(quad.tl * size),
+            tr: m.transform(quad.tr * size),
+            bl: m.transform(quad.bl * size),
+            br: m.transform(quad.br * size),
+        };
+        let coords = [(quad.tl.x - top_left.x) / relative_size.x, (quad.tl.y - top_left.y) / relative_size.y, quad.width() / relative_size.x, quad.height() / relative_size.y];
+        // ColourInfo colourInfo = DrawColourInfo.Colour; colourInfo.ApplyChild(particle.Colour);
+        let mut colour = ci.colour;
+        colour.apply_child(ColourInfo::from_color4(p.colour));
+        let mut q = UiQuad::new(
+            UiTexture::White,
+            Corners { tl: [draw_quad.tl.x, draw_quad.tl.y], tr: [draw_quad.tr.x, draw_quad.tr.y], bl: [draw_quad.bl.x, draw_quad.bl.y], br: [draw_quad.br.x, draw_quad.br.y] },
+            corners(&colour),
+        );
+        q.texture_coords = Some(coords);
+        q.blend = blend;
+        q.triangle = Some([FILL, 0.0]);
+        out.push(q);
+    }
 }

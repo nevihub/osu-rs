@@ -16,9 +16,9 @@
 //! order of births in that one frame. Upgrade when a fixture starts that late.
 
 use crate::argon::colour::color4_bytes;
-use crate::argon::pieces::gradient_vertical;
+use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars};
 use osu_core::{HitObject, HitObjectKind, PREEMPT_MIN};
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, Kind, NodeId, Op, Texture, Tree};
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, Kind, NodeId, Op, Texture, Tree, Vec2};
 
 /// lazer: FollowPointConnection.SPACING
 const SPACING: i32 = 32;
@@ -34,6 +34,9 @@ struct Entry {
     state: State,
     /// the connection while the entry is alive
     connection: Option<NodeId>,
+    /// the `CircularContainer`s of the connection's points (the Triangles skin's follow point) and the time the connection was built at
+    circulars: Vec<NodeId>,
+    born_time: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,8 @@ enum State {
 pub struct FollowPointRenderer {
     root: NodeId,
     chevron: Texture,
+    /// the Triangles skin's follow point (`FollowPoint`'s default `CircularContainer` with a box) instead of the Argon one
+    triangles: bool,
     entries: Vec<Entry>,
     /// the entries not yet alive, by `(LifetimeStart, order added)` (`LifetimeEntryManager.futureEntries`)
     future: Vec<usize>,
@@ -58,7 +63,7 @@ impl FollowPointRenderer {
     /// `OsuPlayfield.FollowPoints` after `load` and `OnHitObjectAdded` for every object of the map.
     ///
     /// `root` is the `FollowPointRenderer` node; its first children are the two pools (`connectionPool`, `pointPool`).
-    pub fn new(tree: &mut Tree, root: NodeId, objects: &[HitObject], chevron: Texture) -> FollowPointRenderer {
+    pub fn new(tree: &mut Tree, root: NodeId, objects: &[HitObject], chevron: Texture, triangles: bool) -> FollowPointRenderer {
         // load: InternalChildren = { connectionPool = new DrawablePool<FollowPointConnection>, pointPool = new DrawablePool<FollowPoint> }
         for _ in 0..2 {
             let pool = tree.add(root, Kind::Container);
@@ -67,7 +72,7 @@ impl FollowPointRenderer {
         let mut entries: Vec<Entry> = objects
             .iter()
             .enumerate()
-            .map(|(i, o)| Entry { start: i, end: None, life_start: o.start_time, life_end: o.start_time, state: State::Future, connection: None })
+            .map(|(i, o)| Entry { start: i, end: None, life_start: o.start_time, life_end: o.start_time, state: State::Future, connection: None, circulars: Vec::new(), born_time: f64::MIN })
             .collect();
         // addEntry for each object in order: the new entry's End is null and the previous entry's End is the new entry's Start
         for i in 0..entries.len().saturating_sub(1) {
@@ -76,7 +81,7 @@ impl FollowPointRenderer {
         }
         let mut future: Vec<usize> = (0..entries.len()).collect();
         future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
-        FollowPointRenderer { root, chevron, entries, future, active: Vec::new(), last_time: f64::MIN }
+        FollowPointRenderer { root, chevron, triangles, entries, future, active: Vec::new(), last_time: f64::MIN }
     }
 
     /// `CheckChildrenLife` at `time` (`Time.Current` of the playfield's clock): entries that have become alive get a connection
@@ -97,6 +102,7 @@ impl FollowPointRenderer {
             if state == State::Current {
                 let conn = self.build_connection(tree, objects, i, time);
                 self.entries[i].connection = Some(conn);
+                self.entries[i].born_time = time;
                 self.active.push(i);
             }
         }
@@ -109,6 +115,7 @@ impl FollowPointRenderer {
                 if let Some(conn) = self.entries[i].connection.take() {
                     tree.remove(conn);
                 }
+                self.entries[i].circulars.clear();
                 self.active.remove(k);
             } else {
                 k += 1;
@@ -145,7 +152,8 @@ impl FollowPointRenderer {
             let point_end = (start_position.x + fraction * dx, start_position.y + fraction * dy);
             let (fade_in_time, fade_out_time) = get_fade_times(start, end, d as f32 / distance as f32);
 
-            let fp = self.add_point(tree, conn);
+            let (fp, circular) = self.add_point(tree, conn);
+            self.entries[entry].circulars.extend(circular);
             tree.clear_transforms(fp, None);
             tree.set_position(fp, v2(point_start.0, point_start.1));
             tree.set_rotation(fp, rotation);
@@ -172,8 +180,20 @@ impl FollowPointRenderer {
         conn
     }
 
-    /// `FollowPoint` (a `PoolableDrawable` with `Origin = Centre`) holding a `SkinnableDrawable` with the Argon follow point.
-    fn add_point(&self, tree: &mut Tree, parent: NodeId) -> NodeId {
+    /// `CircularContainer.Update` of the Triangles skin's follow points, for the draw tree generation of the pass at `time` (a
+    /// connection built in this pass is not visited yet, see `Playfield::finish_frame`).
+    pub fn update_circulars(&self, tree: &mut Tree, time: f64) {
+        for &i in &self.active {
+            let e = &self.entries[i];
+            if e.born_time != time {
+                update_circulars(tree, &e.circulars);
+            }
+        }
+    }
+
+    /// `FollowPoint` (a `PoolableDrawable` with `Origin = Centre`) holding a `SkinnableDrawable` with the skin's follow point. Also
+    /// returns the `CircularContainer` of the Triangles skin's.
+    fn add_point(&self, tree: &mut Tree, parent: NodeId) -> (NodeId, Option<NodeId>) {
         let fp = tree.add(parent, Kind::Container);
         tree.set_type_name(fp, "FollowPoint");
         tree.set_remove_when_not_alive(fp, false);
@@ -181,6 +201,24 @@ impl FollowPointRenderer {
         let skin = tree.add(fp, Kind::Container);
         tree.set_type_name(skin, "SkinnableDrawable");
         tree.set_relative_size_axes(skin, Axes::BOTH);
+        if self.triangles {
+            // the default of `SkinnableDrawable(FollowPoint, _ => new CircularContainer { Masking, AutoSizeAxes = Both, EdgeEffect = Glow
+            // (white 0.2, radius 4), Child = new Box { Size = 8, Additive, Origin/Anchor = Centre, Alpha = 0.5 } })`
+            let mut circulars = Vec::new();
+            let c = add_circular_container(tree, skin, &mut circulars);
+            let b = tree.add(c, Kind::Box);
+            tree.set_size(b, v2(8.0, 8.0));
+            tree.set_blending(b, BlendingParameters::ADDITIVE);
+            tree.set_origin(b, Anchor::CENTRE);
+            tree.set_anchor(b, Anchor::CENTRE);
+            tree.set_alpha(b, 0.5);
+            tree.set_auto_size_axes(c, Axes::BOTH);
+            tree.set_edge_effect(c, EdgeEffect { kind: EdgeEffectType::Glow, radius: 4.0, roundness: 0.0, offset: Vec2::ZERO, colour: Color4::new(1.0, 1.0, 1.0, 0.2), hollow: false });
+            // SkinnableDrawable: the drawable is centred in its container
+            tree.set_anchor(c, Anchor::CENTRE);
+            tree.set_origin(c, Anchor::CENTRE);
+            return (fp, Some(c));
+        }
         // ArgonFollowPoint
         let argon = tree.add(skin, Kind::Container);
         tree.set_type_name(argon, "ArgonFollowPoint");
@@ -202,7 +240,7 @@ impl FollowPointRenderer {
                 tree.set_x(icon, 4.0);
             }
         }
-        fp
+        (fp, None)
     }
 }
 

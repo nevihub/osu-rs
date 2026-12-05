@@ -1,10 +1,13 @@
 //! `DrawableOsuJudgement` with the Argon skin's judgement pieces: the text and ring explosion of a hit, the dot of a missed slider tick,
-//! the hit lighting, and the proxied content that is drawn above the hit objects.
+//! the hit lighting, and the proxied content that is drawn above the hit objects. With the Triangles skin the pieces are lazer's
+//! `DefaultJudgementPiece` (`OsuJudgementPiece`) and `DefaultJudgementPieceSliderTickMiss`.
 //!
 //! lazer: osu.Game.Rulesets.Osu/UI/OsuPlayfield.cs (`onNewResult`, `onJudgementLoaded`), osu.Game/Rulesets/Judgements/DrawableJudgement.cs,
 //! osu.Game/Rulesets/Judgements/TextJudgementPiece.cs, osu.Game.Rulesets.Osu/Objects/Drawables/DrawableOsuJudgement.cs,
 //! osu.Game.Rulesets.Osu/Objects/Drawables/SkinnableLighting.cs, osu.Game.Rulesets.Osu/Skinning/Argon/ArgonJudgementPiece.cs,
-//! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonJudgementPieceSliderTickMiss.cs, osu.Game.Rulesets.Osu/Skinning/Argon/OsuArgonSkinTransformer.cs.
+//! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonJudgementPieceSliderTickMiss.cs, osu.Game.Rulesets.Osu/Skinning/Argon/OsuArgonSkinTransformer.cs,
+//! osu.Game/Rulesets/Judgements/DefaultJudgementPiece.cs, TextJudgementPiece.cs,
+//! osu.Game.Rulesets.Osu/Skinning/Default/DefaultJudgementPieceSliderTickMiss.cs, OsuTrianglesSkinTransformer.cs.
 //!
 //! Each shown judgement is a new node tree (lazer takes one from a pool: nothing drawn differs). The tree frees the node when its
 //! lifetime has ended; the owner then removes the proxy in the layer above the hit objects (`Judgements::prune`).
@@ -22,6 +25,8 @@ use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, F
 const JUDGEMENT_SIZE: f32 = 128.0;
 /// ArgonSliderScorePoint.SIZE
 const SCORE_POINT_SIZE: f32 = 12.0;
+/// DrawableSliderTick.DEFAULT_TICK_SIZE
+const DEFAULT_TICK_SIZE: f32 = 16.0;
 
 /// Whether `OsuPlayfield`'s judgement pooler has a pool for `result` (`judgementPooler.Get` returns null for any other).
 pub fn is_pooled(result: HitResult) -> bool {
@@ -76,6 +81,8 @@ enum Body {
     Empty(NodeId),
     Dot(NodeId),
     Text { piece: NodeId, text: NodeId, ring: Option<NodeId> },
+    /// The Triangles skin's `OsuJudgementPiece` (nothing is proxied above the hit objects)
+    Default { piece: NodeId, text: NodeId },
 }
 
 /// The judgements on screen.
@@ -95,6 +102,8 @@ pub struct Judged {
     pub scale: f32,
     /// the judged object's `AccentColour`
     pub accent: Color4,
+    /// the Triangles skin's pieces
+    pub triangles: bool,
 }
 
 impl Judgements {
@@ -126,14 +135,30 @@ impl Judgements {
             HitResult::IgnoreMiss | HitResult::LargeTickMiss => {
                 // ArgonJudgementPieceSliderTickMiss: a CompositeDrawable holding a Circle
                 let piece = tree.add(body, Kind::Container);
-                tree.set_type_name(piece, "ArgonJudgementPieceSliderTickMiss");
+                tree.set_type_name(piece, if j.triangles { "DefaultJudgementPieceSliderTickMiss" } else { "ArgonJudgementPieceSliderTickMiss" });
                 centre(tree, piece);
                 let dot = add_circle(tree, piece, &mut circulars);
                 centre(tree, dot);
                 tree.set_blending(dot, BlendingParameters::ADDITIVE);
                 tree.set_colour(dot, ColourInfo::from_color4(colour_for_hit_result(result)));
-                tree.set_size(dot, v2(SCORE_POINT_SIZE, SCORE_POINT_SIZE));
+                let dot_size = if j.triangles { DEFAULT_TICK_SIZE } else { SCORE_POINT_SIZE };
+                tree.set_size(dot, v2(dot_size, dot_size));
                 Body::Dot(dot)
+            }
+            _ if j.triangles => {
+                // OsuJudgementPiece (a DefaultJudgementPiece): AutoSizeAxes Both, Origin Centre; TextJudgementPiece.load adds the text
+                let piece = tree.add(body, Kind::Container);
+                tree.set_type_name(piece, "OsuJudgementPiece");
+                tree.set_origin(piece, Anchor::CENTRE);
+                tree.set_anchor(piece, Anchor::CENTRE);
+                tree.set_auto_size_axes(piece, Axes::BOTH);
+                let text = add_osu_sprite_text(tree, piece);
+                centre(tree, text);
+                tree.set_font(text, OsuFont::get_font(Typeface::Venera, 20.0, FontWeight::Bold, false, false));
+                tree.set_scale(text, v2(0.85, 1.0));
+                tree.set_colour(text, ColourInfo::from_color4(colour_for_hit_result(result)));
+                tree.set_text(text, &description(result).to_uppercase());
+                Body::Default { piece, text }
             }
             _ => {
                 // ArgonJudgementPiece: AutoSizeAxes Both, Origin Centre; TextJudgementPiece.load adds the text, ArgonJudgementPiece.load the ring
@@ -173,6 +198,8 @@ impl Judgements {
             Body::Text { text, .. } => {
                 tree.create_proxy(above_content, text);
             }
+            // DefaultJudgementPiece.GetAboveHitObjectsProxiedContent => null
+            Body::Default { .. } => {}
         }
 
         // DrawableOsuJudgement.Apply (the position is set by `PrepareForUse`, see `start_pending`)
@@ -214,6 +241,24 @@ impl Judgements {
             }
             let drawable = match p.content {
                 Body::Empty(e) => e,
+                Body::Default { piece, text } => {
+                    // OsuJudgementPiece.PlayAnimation
+                    if result != HitResult::Miss {
+                        let q = tree.apply_op(text, Op::ScaleTo { scale: v2(0.8, 1.0), duration: 0.0, easing: Easing::None });
+                        tree.seq_append_op(q, Op::ScaleTo { scale: v2(1.2, 1.0), duration: 1800.0, easing: Easing::OutQuint });
+                    }
+                    // DefaultJudgementPiece.PlayAnimation
+                    if !is_hit(result) {
+                        tree.apply_op(piece, Op::ScaleTo { scale: v2(1.6, 1.6), duration: 0.0, easing: Easing::None });
+                        tree.apply_op(piece, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 100.0, easing: Easing::In });
+                        tree.apply_op(piece, Op::MoveTo { position: v2(0.0, 0.0), duration: 0.0, easing: Easing::None });
+                        tree.apply_op(piece, Op::MoveToOffset { offset: v2(0.0, 100.0), duration: 800.0, easing: Easing::InQuint });
+                        tree.apply_op(piece, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+                        tree.apply_op(piece, Op::RotateTo { rotation: 40.0, duration: 800.0, easing: Easing::InQuint });
+                    }
+                    tree.apply_op(piece, Op::FadeOutFromOne { duration: 800.0, easing: Easing::None });
+                    piece
+                }
                 Body::Dot(dot) => {
                     let piece = tree.node(dot).parent.expect("the dot's piece");
                     // ArgonJudgementPieceSliderTickMiss.PlayAnimation

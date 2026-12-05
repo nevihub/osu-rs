@@ -38,6 +38,11 @@ pub fn argon_combo_colours() -> [Color4; 6] {
     ]
 }
 
+/// lazer: osu.Game/Skinning/SkinConfiguration.cs `DEFAULT_COMBO_COLOURS` (the Triangles skin has no colours of its own).
+pub fn triangles_combo_colours() -> [Color4; 4] {
+    [color4_bytes(255, 192, 0, 255), color4_bytes(0, 202, 0, 255), color4_bytes(18, 124, 255, 255), color4_bytes(242, 24, 57, 255)]
+}
+
 const P_R: f32 = 0.299;
 const P_G: f32 = 0.587;
 const P_B: f32 = 0.114;

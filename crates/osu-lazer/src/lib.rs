@@ -2,6 +2,7 @@
 //! `osu-render`. Every class carries a `// lazer: <file> <Class.Method>` mark.
 //!
 //! - `argon`: the Argon skin's hit circle (`DrawableHitCircle`, `ArgonMainCirclePiece`, the approach circle).
+//! - `triangles`: the Triangles (default) skin's gameplay pieces, picked by the playfield when its skin is `SkinKind::Triangles`.
 //! - the pause menu slice (`PauseOverlay`, `GameplayMenuOverlay`, `DialogButton`, `HoverSounds`, `TrianglesV2`, `OsuColour`):
 //!   modules are added as they are ported.
 //!
@@ -24,3 +25,4 @@ pub mod slice;
 pub mod song_select;
 pub mod sound;
 pub mod text;
+pub mod triangles;

@@ -168,12 +168,12 @@ impl Playfield {
     /// range so a map's meshes are never taken for another's.
     pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, objects: &[HitObject], skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
         let stage = Stage::new(tree, parent);
-        let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone());
+        let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(), skin.is_triangles());
         let slots = objects.iter().map(|_| Slot::Pending).collect();
         let mut pending: Vec<usize> = (0..objects.len()).collect();
         pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
-        let cursor = Cursor::add(tree, stage.playfield);
+        let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles());
         Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, mesh_id_base }
     }
 
@@ -302,7 +302,7 @@ impl Playfield {
             (_, _) => (o.stacked_position(), o.end_time + j.time_offset),
         };
         let accent = accent_colour(&self.skin.combo_colours, o.combo_index, self.skin.combo_colour_normalisation);
-        let judged = Judged { result: j.result, time, position, scale: o.scale, accent };
+        let judged = Judged { result: j.result, time, position, scale: o.scale, accent, triangles: self.skin.is_triangles() };
         self.queued.push(judged);
     }
 
@@ -467,6 +467,7 @@ impl Playfield {
         // SpriteText.Size computes the characters when it is read (the draw and anything that reads a size afterwards): a text that changed in
         // `UpdateAfterChildren` is laid out here
         self.judgements.update_circulars(tree, self.pass);
+        self.follow_points.update_circulars(tree, self.time);
         self.cursor.update_circulars(tree);
         tree.flush_text();
         tree.refresh();

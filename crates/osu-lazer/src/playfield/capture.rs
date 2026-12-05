@@ -1,7 +1,8 @@
 //! Headless capture of the playfield's tree at the oracle's snapshot times: what the `playfield_check` example and
 //! `tests/argon_playfield.rs` compare with the oracle's `ui-tree player --skin argon --step-ms 4` dump. No GPU needed.
 
-use crate::argon::ArgonSkin;
+use crate::argon::{ArgonSkin, SkinKind};
+use crate::triangles::TrianglesTextures;
 use crate::playfield::{Playfield, PlayfieldAssets};
 use osu_core::{load_playable, Mods};
 use osu_judge::{golden, Judge, Judgement, ReplayPasses};
@@ -36,6 +37,10 @@ pub fn fonts() -> FontStore {
     let mut store = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         store.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).expect("lazer fonts in .assets/lazer");
+    }
+    // `OsuFont.Numeric` (the Triangles skin's hit circle numbers and judgements)
+    for w in ["Bold", "Light", "Black"] {
+        store.add_font_files(&dir, &format!("Fonts.Venera.Venera-{w}")).expect("lazer fonts in .assets/lazer");
     }
     store
 }
@@ -169,6 +174,11 @@ pub struct Capture {
 impl Capture {
     /// `map`: the name of `reference/maps/<map>.osu` and `reference/golden/<map>.NM.autoplay.json`.
     pub fn new(map: &str, width: u32, height: u32) -> Capture {
+        Self::with_skin(map, width, height, SkinKind::Argon)
+    }
+
+    /// `new` with the skin of the oracle's `--skin` (`argon` or `triangles`).
+    pub fn with_skin(map: &str, width: u32, height: u32, kind: SkinKind) -> Capture {
         let root = root();
         let map_bytes = std::fs::read(root.join(format!("reference/maps/{map}.osu"))).expect("reference map");
         let playable = Arc::new(load_playable(&map_bytes, &Mods::none()).expect("map"));
@@ -179,7 +189,17 @@ impl Capture {
         let driver = ReplayPasses::new(&frames, first.start_time, first.time_preempt, STEP_MS);
 
         let mut textures = TextureStore::new(assets(), "resources", 2.0);
-        let skin = ArgonSkin::new(textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer"));
+        let approach = textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer");
+        let skin = match kind {
+            SkinKind::Argon => ArgonSkin::new(approach),
+            SkinKind::Triangles => {
+                let disc = textures.get("Gameplay/osu/disc").expect("disc texture in .assets/lazer");
+                let ring_glow = textures.get("Gameplay/osu/ring-glow").expect("ring-glow texture in .assets/lazer");
+                let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
+                let asterisk = crate::triangles::load_asterisk(&fa).expect("asterisk glyph");
+                ArgonSkin::triangles(approach, TrianglesTextures { disc, ring_glow, asterisk })
+            }
+        };
         let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
         let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
 
@@ -187,9 +207,11 @@ impl Capture {
         // and whatever else is not ported); the numbers are fitted per map to the oracle's ring explosions (PROVEN by the explosions'
         // directions: linear 14, repeat_sliders 10, spinner_heavy 14). Upgrade when those drawables are ported and draw for themselves.
         crate::rng::reseed(crate::rng::ORACLE_SEED);
-        let predraws = match map {
-            "linear" | "spinner_heavy" => 14,
-            "repeat_sliders" => 10,
+        // (the Triangles skin's pieces draw from seeded generators, and its judgements from none)
+        let predraws = match (kind, map) {
+            (SkinKind::Triangles, _) => 0,
+            (_, "linear" | "spinner_heavy") => 14,
+            (_, "repeat_sliders") => 10,
             _ => 10,
         };
         for _ in 0..predraws {
@@ -237,8 +259,14 @@ impl Capture {
 
 /// One snapshot of the document `playfield_check` writes (`first`: the document's head comes with it).
 pub fn snapshot_json(map: &str, width: u32, height: u32, snap: &Snap, png: &str, lines: &[String], first: bool) -> String {
+    snapshot_json_skin("argon", map, width, height, snap, png, lines, first)
+}
+
+/// `snapshot_json` for the oracle's `--skin` named `skin`.
+#[allow(clippy::too_many_arguments)]
+pub fn snapshot_json_skin(skin: &str, map: &str, width: u32, height: u32, snap: &Snap, png: &str, lines: &[String], first: bool) -> String {
     let head = if first {
-        format!("{{\"schema\":1,\"target\":\"player\",\"size\":[{width},{height}],\"skin\":\"argon\",\"root\":\"osu-lazer playfield_check ({map})\",\"snapshots\":[")
+        format!("{{\"schema\":1,\"target\":\"player\",\"size\":[{width},{height}],\"skin\":\"{skin}\",\"root\":\"osu-lazer playfield_check ({map})\",\"snapshots\":[")
     } else {
         ",".to_string()
     };

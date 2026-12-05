@@ -16,6 +16,7 @@ use super::main_circle_piece::{ArgonMainCirclePiece, ArmedState};
 use super::pieces::{add_default_approach_circle, update_circulars, OBJECT_DIMENSIONS};
 use super::samples::add_samples;
 use super::skin::ArgonSkin;
+use crate::triangles::main_circle_piece::MainCirclePiece as TrianglesMainCirclePiece;
 use osu_core::{HitObject, HitObjectKind, HitWindows};
 use osu_ui::node::HitObjectInfo;
 use osu_ui::{v2, Anchor, Axes, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree};
@@ -77,6 +78,56 @@ fn disallow_zero_alpha(c: Color4) -> Color4 {
     }
 }
 
+/// The body of a hit circle: the skin's `MainCirclePiece`.
+pub enum CirclePieceKind {
+    /// lazer: ArgonMainCirclePiece
+    Argon(ArgonMainCirclePiece),
+    /// lazer: Skinning/Default/MainCirclePiece (the Triangles skin's)
+    Triangles(TrianglesMainCirclePiece),
+}
+
+impl CirclePieceKind {
+    /// lazer: `indexInCurrentCombo.BindValueChanged(..., true)`
+    pub fn set_index_in_combo(&self, tree: &mut Tree, index: i32) {
+        match self {
+            CirclePieceKind::Argon(p) => p.set_index_in_combo(tree, index),
+            CirclePieceKind::Triangles(p) => p.set_index_in_combo(tree, index),
+        }
+    }
+
+    /// lazer: the `accentColour.BindValueChanged` of the piece's `LoadComplete`
+    pub fn set_accent_colour(&mut self, tree: &mut Tree, colour: Color4) {
+        match self {
+            CirclePieceKind::Argon(p) => p.set_accent_colour(tree, colour),
+            CirclePieceKind::Triangles(p) => p.set_accent_colour(tree, colour),
+        }
+    }
+
+    /// The transforms the piece makes when its first frame has run (`ArgonMainCirclePiece`'s scheduled rebuild; the Triangles piece
+    /// makes them in `LoadComplete` and the drawable's `UpdateState` makes them again).
+    pub fn rebuild_state_transforms(&mut self, tree: &mut Tree, state_update_time: f64, hit_state_update_time: f64, state: ArmedState) {
+        match self {
+            CirclePieceKind::Argon(p) => p.rebuild_state_transforms(tree, hit_state_update_time, state),
+            CirclePieceKind::Triangles(p) => p.update_state_transforms(tree, state_update_time, hit_state_update_time, state),
+        }
+    }
+
+    /// lazer: the piece's `updateStateTransforms` (`ApplyCustomUpdateState`)
+    pub fn update_state_transforms(&mut self, tree: &mut Tree, state_update_time: f64, hit_state_update_time: f64, state: ArmedState) {
+        match self {
+            CirclePieceKind::Argon(p) => p.update_state_transforms(tree, hit_state_update_time, state),
+            CirclePieceKind::Triangles(p) => p.update_state_transforms(tree, state_update_time, hit_state_update_time, state),
+        }
+    }
+
+    /// lazer: ArgonMainCirclePiece.FlashPiece.Update (the Triangles piece has no per-frame work)
+    pub fn update_flash(&mut self, tree: &mut Tree) {
+        if let CirclePieceKind::Argon(p) = self {
+            p.flash.update(tree);
+        }
+    }
+}
+
 /// One `DrawableHitCircle` and the hit object data its state machine reads.
 pub struct DrawableHitCircle {
     pub root: NodeId,
@@ -89,7 +140,7 @@ pub struct DrawableHitCircle {
     pub approach_circle: NodeId,
     approach_sprite: NodeId,
     pub samples: NodeId,
-    pub piece: ArgonMainCirclePiece,
+    pub piece: CirclePieceKind,
     circulars: Vec<NodeId>,
 
     start_time: f64,
@@ -183,7 +234,10 @@ impl DrawableHitCircle {
         let circle_piece = tree.add(shake_container, Kind::Container);
         tree.set_type_name(circle_piece, "SkinnableDrawable");
         centre(tree, circle_piece);
-        let mut piece = ArgonMainCirclePiece::add(tree, circle_piece, obj.outer_fill, skin.hit_lighting, &mut circulars);
+        let mut piece = match &skin.triangles {
+            Some(textures) if skin.is_triangles() => CirclePieceKind::Triangles(TrianglesMainCirclePiece::add(tree, circle_piece, obj.start_time, textures, &mut circulars)),
+            _ => CirclePieceKind::Argon(ArgonMainCirclePiece::add(tree, circle_piece, obj.outer_fill, skin.hit_lighting, &mut circulars)),
+        };
         tree.set_relative_size_axes(circle_piece, Axes::BOTH);
         let approach_circle = tree.add(shake_container, Kind::Container);
         tree.set_type_name(approach_circle, "ProxyableSkinnableDrawable");
@@ -243,7 +297,7 @@ impl DrawableHitCircle {
         c.update_state(tree, ArmedState::Idle, true);
         // the piece's scheduled `ApplyTransformsAt / ClearTransformsAfter / updateStateTransforms` of its first frame
         let t = c.hit_state_update_time();
-        c.piece.rebuild_state_transforms(tree, t, ArmedState::Idle);
+        c.piece.rebuild_state_transforms(tree, c.start_time, t, ArmedState::Idle);
         c
     }
 
@@ -313,7 +367,7 @@ impl DrawableHitCircle {
         }
 
         // ApplyCustomUpdateState: the piece's `updateStateTransforms`
-        self.piece.update_state_transforms(tree, hit_time, new_state);
+        self.piece.update_state_transforms(tree, self.start_time, hit_time, new_state);
     }
 
     fn write_hit_object_info(&self, tree: &mut Tree) {
@@ -426,7 +480,7 @@ impl DrawableHitCircle {
 
     /// lazer: ArgonMainCirclePiece.FlashPiece.Update (after the frame's transforms).
     pub fn update_flash(&mut self, tree: &mut Tree) {
-        self.piece.flash.update(tree);
+        self.piece.update_flash(tree);
     }
 
     /// framework: CircularContainer.GenerateDrawNodeSubtree (`CornerRadius = min(DrawSize) / 2`), for every circular piece.
