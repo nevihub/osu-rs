@@ -3,6 +3,7 @@
 use crate::cursor::{auto_cursor, Trail};
 use crate::hud::{self, HudData, HudInfo};
 use crate::input::InputFrame;
+use crate::lazer_hud::LazerHud;
 use crate::legacy::Legacy;
 use crate::playfield::{DrawCtx, Playfield};
 use crate::skin;
@@ -19,7 +20,11 @@ const LEGACY_ERROR_BAR_MS: f64 = 10_100.0;
 pub const RESULT_DELAY_MS: f64 = 1000.0;
 
 /// Fills `scene` (cleared first) with everything visible at map time `t`.
-pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx) {
+///
+/// `lazer` is lazer's HUD when the play has one (its `update` ran for this frame): it is drawn after the playfield and the cursor
+/// and the legacy HUD's skin pieces are left out; the practice read-outs go on top either way.
+#[allow(clippy::too_many_arguments)]
+pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx, lazer: Option<&mut LazerHud>) {
     scene.clear();
     // 100 % background dim: black behind everything. The renderer's clear colour is black for a play (no full-screen
     // quad is drawn for it, see `Renderer::set_clear_color`).
@@ -67,7 +72,11 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
         first_hit_ms: pf.first_hit_ms(),
         last_hit_ms: pf.end_ms(),
     };
-    hud::draw(scene, info, &data, ctx.assets, ctx.legacy);
+    let lazer_drawn = lazer.is_some_and(|h| {
+        h.draw(scene);
+        h.is_built()
+    });
+    hud::draw(scene, info, &data, ctx.assets, ctx.legacy, lazer_drawn);
     pf.errors = errors;
     if let Some(l) = ctx.legacy {
         let (in_break, kiai) = (pf.in_break(t), pf.kiai_tracking(t, ctx));

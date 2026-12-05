@@ -103,6 +103,17 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let mut section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
     judge.set_section(section.range());
     judge.set_enforce_fail(args.fail);
+    // Presentation=Lazer with an Argon or Triangles skin: lazer's HUD, as in the window.
+    let mut lazer_hud = match crate::lazer_hud::choose(crate::settings::presentation(), legacy.is_some(), args.skin.as_deref()) {
+        Some(skin) => {
+            let dir = crate::skin::asset_dir().ok_or("lazer's HUD needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
+            let mut h = crate::lazer_hud::LazerHud::load(&dir)?;
+            h.begin_play(skin);
+            Some(h)
+        }
+        None => None,
+    };
+    let mut hud_at: Option<f64> = None;
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
     let mut trail = Trail::new();
@@ -161,7 +172,6 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 trail.push(f.time, input.cursor);
             });
         }
-        let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         let info = HudInfo {
             time_ms: t,
             rate: args.rate.unwrap_or(args.mods.rate),
@@ -191,7 +201,21 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             mods: mod_list,
             board: board.clone(),
         };
-        compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx);
+        if let Some(h) = lazer_hud.as_mut() {
+            // The HUD's own animations run on the clock: a picture takes the frames before it too (every 20 ms from 600 ms
+            // earlier when the last one is further back than that).
+            // shortcut: those frames see the judge as it is at `t`, not as it was then; upgrade when a picture needs a HUD in flight.
+            let from = hud_at.filter(|a| t - a < 100.0 && t > *a).map_or(t - 600.0, |a| a + 1e-3);
+            let mut at = from;
+            while at < t {
+                h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: info.window, mods: &args.mods, auto: replay.is_some() });
+                at += 20.0;
+            }
+            h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, auto: replay.is_some() });
+            hud_at = Some(t);
+        }
+        let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
+        compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut());
         // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits.
         if std::env::var_os("OSU_RS_STATS").is_some() {
             if !crate::hub::with(|h| h.overlay.visible()) {

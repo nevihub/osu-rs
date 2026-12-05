@@ -288,6 +288,24 @@ pub trait Judging {
     /// Combo and accuracy as they stood at map time `time_ms`.
     fn stats(&self, time_ms: f64) -> HudStats;
 
+    /// Changes whenever the judge forgets what happened (reset, seek) and differs between judges: lazer's HUD is built again then.
+    fn hud_epoch(&self) -> u64 {
+        0
+    }
+
+    /// Whether the judge keeps the judgements it raises for lazer's HUD ([`Judging::take_hud_judgements`]); off, it keeps none.
+    fn set_hud_feed(&mut self, _on: bool) {}
+
+    /// Appends the judgements raised since the last call, in order, each stamped with the map time of the update that applied it.
+    fn take_hud_judgements(&mut self, _out: &mut Vec<osu_lazer::hud::HudJudgement>) {}
+
+    /// What lazer's HUD reads from the score and health processors at map time `time_ms` (keys and performance points are the
+    /// host's). Health has drained to `time_ms`, as lazer's `DrainingHealthProcessor` does at every frame.
+    fn hud_state(&self, time_ms: f64) -> osu_lazer::hud::HudState {
+        let s = self.stats(time_ms);
+        osu_lazer::hud::HudState { total_score: s.score as i64, accuracy: s.accuracy, combo: s.combo as i32, health: s.health, ..Default::default() }
+    }
+
     /// Appends the hits made in the `window_ms` before `time_ms`, oldest first.
     fn hit_errors(&self, time_ms: f64, window_ms: f64, out: &mut Vec<HitErrorMark>);
 

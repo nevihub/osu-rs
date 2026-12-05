@@ -1,0 +1,275 @@
+//! lazer's gameplay HUD (`osu_lazer::hud`) in a play: the host side of its feed.
+//!
+//! Under Presentation=Lazer and an Argon or Triangles skin the play draws `HUDOverlay` as lazer builds it instead of the legacy
+//! HUD of `hud.rs`. The fonts and textures load once per session ([`LazerHud::load`], kept in the `Kit`); each play builds only
+//! the node tree of its HUD ([`LazerHud::begin_play`] drops the last one). The HUD is built again when the judge forgets
+//! (instant restart, seek) or is replaced (a difficulty change), which `Judging::hud_epoch` tells.
+//!
+//! The tree lives in window pixels under lazer's `ScalingContainer` (1366x768 target); the play's `Scene` gets the HUD after the
+//! playfield and the cursor, and the practice read-outs of `hud.rs` after that.
+
+use crate::input::{InputFrame, Judging};
+use crate::legacy::overlay::KeyOverlay;
+use crate::legacy::BuiltinHud;
+use crate::playfield::Playfield;
+use osu_core::Mods;
+use osu_lazer::hud::counter_text::CounterStores;
+use osu_lazer::hud::fonts::CounterFonts;
+use osu_lazer::hud::overlay::HudConfig;
+use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
+use osu_render::{FontStore, Layout, Scene};
+use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
+use std::path::Path;
+
+/// `OsuHitObject.OBJECT_RADIUS`
+const OBJECT_RADIUS: f32 = 64.0;
+/// The leaderboard row of a player who is not logged in (`APIAccess.LocalUser` offline).
+const GUEST: &str = "Guest";
+
+/// Which HUD a play draws: lazer's, with the layout of the skin, or the legacy one (`None`).
+///
+/// `presentation` is the player's choice; `legacy_skin` is true when a skin of image files is loaded; `skin_choice` is the skin
+/// setting (`--skin`). Stable presentation and file skins keep the legacy HUD.
+pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, skin_choice: Option<&str>) -> Option<HudSkin> {
+    if presentation != crate::settings::Presentation::Lazer || legacy_skin {
+        return None;
+    }
+    Some(match crate::legacy::builtin_hud(skin_choice)? {
+        BuiltinHud::Argon => HudSkin::Argon,
+        BuiltinHud::Triangles => HudSkin::Triangles,
+    })
+}
+
+/// What a play gives the HUD for one frame.
+pub struct PlayView<'a> {
+    pub pf: &'a Playfield,
+    /// Map time (ms): the gameplay clock.
+    pub t: f64,
+    pub input: &'a InputFrame,
+    pub keys: &'a KeyOverlay,
+    pub window: [f32; 2],
+    pub mods: &'a Mods,
+    /// The game plays itself (a replay is loaded).
+    pub auto: bool,
+}
+
+/// What loads from disk: lazer's fonts, the counter glyphs and the textures of the HUD. It is `Send`, so a thread can read it while
+/// the menu is up ([`LazerHud::from_parts`] then costs nothing).
+pub struct Parts {
+    fonts: FontStore,
+    counter: CounterFonts,
+    textures: HudTextures,
+}
+
+impl Parts {
+    /// Reads the files of `assets` (`.assets/lazer`).
+    pub fn read(assets: &Path) -> Result<Parts, String> {
+        let mut fonts = FontStore::new(100.0);
+        for w in ["Regular", "Light", "SemiBold", "Bold"] {
+            fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
+            fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).map_err(|e| e.to_string())?;
+        }
+        for w in ["Light", "Bold", "Black"] {
+            fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
+        }
+        let counter = CounterFonts::load(assets).map_err(|e| e.to_string())?;
+        let textures = HudTextures::load(assets);
+        Ok(Parts { fonts, counter, textures })
+    }
+}
+
+/// What one play has built.
+struct Built {
+    host: NodeId,
+    hud: Hud,
+    epoch: u64,
+}
+
+/// The fonts, textures and node tree of lazer's HUD, and the HUD of the play in progress.
+pub struct LazerHud {
+    tree: Tree,
+    clock: ClockId,
+    stores: CounterStores,
+    textures: HudTextures,
+    emitter: Emitter,
+    /// `ScalingContainer`'s content: where the HUD of a play goes.
+    content: NodeId,
+    size: [f32; 2],
+    skin: HudSkin,
+    built: Option<Built>,
+    /// Reused each frame.
+    judgements: Vec<HudJudgement>,
+}
+
+impl LazerHud {
+    /// Loads lazer's fonts and textures from `assets` (`.assets/lazer`). Once per session.
+    pub fn load(assets: &Path) -> Result<LazerHud, String> {
+        Ok(LazerHud::from_parts(Parts::read(assets)?))
+    }
+
+    /// The tree around loaded parts: cheap.
+    pub fn from_parts(parts: Parts) -> LazerHud {
+        let Parts { fonts, counter, textures } = parts;
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let stores = CounterStores { text: tree.add_font_store(counter.text), wireframes: tree.add_font_store(counter.wireframes) };
+        let clock = tree.add_clock(0.0);
+        let root = tree.root();
+        let size = [1920.0, 1080.0];
+        tree.set_size(root, v2(size[0], size[1]));
+        let content = scaling_content(&mut tree, root);
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, judgements: Vec::with_capacity(64) }
+    }
+
+    pub fn skin(&self) -> HudSkin {
+        self.skin
+    }
+
+    /// A new play with the layout of `skin`: the HUD of the last play goes, the next `update` builds this play's.
+    pub fn begin_play(&mut self, skin: HudSkin) {
+        self.end_play();
+        self.skin = skin;
+    }
+
+    /// The play is over: its HUD's nodes are freed.
+    pub fn end_play(&mut self) {
+        if let Some(b) = self.built.take() {
+            self.tree.remove(b.host);
+        }
+    }
+
+    /// Whether a HUD is built (after the first `update` of a play).
+    pub fn is_built(&self) -> bool {
+        self.built.is_some()
+    }
+
+    /// The tree, for tests.
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// Feeds one frame: builds the HUD when the play has none or the judge forgot, takes the judge's judgements, runs the update.
+    pub fn update(&mut self, judge: &mut dyn Judging, v: &PlayView) {
+        judge.set_hud_feed(true);
+        self.resize(v);
+        let epoch = judge.hud_epoch();
+        if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
+            self.end_play();
+        }
+        if self.built.is_none() {
+            // judgements of before the HUD existed belong to no frame
+            self.judgements.clear();
+            judge.take_hud_judgements(&mut self.judgements);
+            self.judgements.clear();
+            self.build(v, epoch);
+        }
+        self.judgements.clear();
+        judge.take_hud_judgements(&mut self.judgements);
+        let mut state = judge.hud_state(v.t);
+        state.keys = [
+            KeyState { count: (v.keys.count[0] + v.keys.count[2]) as i32, down: v.keys.down[0] || v.keys.down[2] },
+            KeyState { count: (v.keys.count[1] + v.keys.count[3]) as i32, down: v.keys.down[1] || v.keys.down[3] },
+            KeyState::default(),
+        ];
+        let layout = Layout::for_window(v.window[0], v.window[1]);
+        let at = if v.input.mouse_seen { v.input.cursor } else { crate::cursor::auto_cursor(v.pf, v.t) };
+        let p = layout.to_screen(at);
+        self.tree.set_clock_time(self.clock, v.t);
+        let Some(b) = self.built.as_mut() else { return };
+        b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
+    }
+
+    /// Appends the HUD's drawing to `scene` in window pixels (after the playfield).
+    pub fn draw(&mut self, scene: &mut Scene) {
+        if self.built.is_none() {
+            return;
+        }
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+    }
+
+    fn build(&mut self, v: &PlayView, epoch: u64) {
+        let pf = v.pf;
+        let objects: Vec<(f64, f64)> = pf.map.objects.iter().map(|o| (o.start_time, o.end_time)).collect();
+        let mut mods = v.mods.codes();
+        if v.auto {
+            mods.push("AT");
+        }
+        let setup = HudSetup {
+            replay_loaded: v.auto,
+            first_hit_time: pf.first_hit_ms(),
+            last_hit_time: pf.end_ms(),
+            objects,
+            clock_start_time: pf.lead_in_ms(),
+            mods,
+            breaks: pf.map.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
+            hit_windows: pf.hit_windows().unwrap_or_else(|| osu_core::HitWindows::for_overall_difficulty(f64::from(pf.map.difficulty.od))),
+            username: if v.auto { "Autoplay".to_string() } else { GUEST.to_string() },
+        };
+        let host = container(&mut self.tree, self.content, "Container");
+        let layer = playfield_layer(pf, v.window);
+        let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer });
+        self.built = Some(Built { host, hud, epoch });
+    }
+
+    /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).
+    fn resize(&mut self, v: &PlayView) {
+        if v.window == self.size {
+            return;
+        }
+        self.size = v.window;
+        let root = self.tree.root();
+        self.tree.set_size(root, v2(v.window[0], v.window[1]));
+        set_scaling(&mut self.tree, self.content, v.window);
+        if let Some(b) = &self.built {
+            let (pos, size) = playfield_layer(v.pf, v.window);
+            self.tree.set_position(b.hud.playfield_layer, pos);
+            self.tree.set_size(b.hud.playfield_layer, size);
+        }
+    }
+}
+
+/// `DrawableRuleset.Playfield.SkinnableComponentScreenSpaceDrawQuad` in the HUD's own units: the playfield's border, which is the
+/// playfield grown by an object radius at the map's circle size on every side.
+// lazer: osu.Game.Rulesets.Osu/UI/OsuPlayfield.cs OsuPlayfield.SkinnableComponentScreenSpaceDrawQuad (PlayfieldBorder) and
+// OsuPlayfield.ApplyBeatmap (`borderContainer.Padding`)
+fn playfield_layer(pf: &Playfield, window: [f32; 2]) -> (Vec2, Vec2) {
+    let l = Layout::for_window(window[0], window[1]);
+    let pad = OBJECT_RADIUS * pf.map.objects.first().map_or(0.5, |o| o.scale) * l.scale;
+    let k = ui_scale(window);
+    let pos = v2((l.offset[0] - pad) / k, (l.offset[1] - pad) / k);
+    let size = v2((512.0 * l.scale + 2.0 * pad) / k, (384.0 * l.scale + 2.0 * pad) / k);
+    (pos, size)
+}
+
+/// `ScalingContainer`'s scale: `DrawSizePreservingFillContainer` with a 1366x768 target fills the window.
+fn ui_scale(window: [f32; 2]) -> f32 {
+    (window[0] / 1366.0).max(window[1] / 768.0)
+}
+
+fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
+    let n = tree.add(parent, Kind::Container);
+    tree.set_type_name(n, type_name);
+    tree.set_relative_size_axes(n, Axes::BOTH);
+    tree.set_width(n, 1.0);
+    tree.set_height(n, 1.0);
+    n
+}
+
+/// osu.Game's `ScalingContainer` + `DrawSizePreservingFillContainer` (target 1366x768): the node the game's screens go to.
+fn scaling_content(tree: &mut Tree, root: NodeId) -> NodeId {
+    let sizeable = container(tree, root, "SizeableAlwaysInputContainer");
+    let scaling = container(tree, sizeable, "ScalingDrawSizePreservingFillContainer");
+    let content = container(tree, scaling, "Container");
+    let size = tree.node(tree.root()).size;
+    set_scaling(tree, content, [size.x, size.y]);
+    content
+}
+
+fn set_scaling(tree: &mut Tree, content: NodeId, window: [f32; 2]) {
+    let scale = ui_scale(window);
+    tree.set_scale(content, v2(scale, scale));
+    let inv = 1.0 / scale;
+    tree.set_width(content, inv);
+    tree.set_height(content, inv);
+}

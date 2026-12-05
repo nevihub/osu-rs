@@ -151,6 +151,54 @@ fn cached_index(path: &Path) -> Result<Arc<SkinIndex>, String> {
     Ok(index)
 }
 
+/// A built-in skin whose HUD layout lazer's own code gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinHud {
+    Argon,
+    Triangles,
+}
+
+/// The layout of a lazer skin class (`osu.Game.Skinning.ArgonSkin`, ...); `None` for a file skin or a built-in skin without one here.
+pub fn builtin_of_class(class: &str) -> Option<BuiltinHud> {
+    let c = class.rsplit('.').next().unwrap_or("");
+    if c.starts_with("Argon") {
+        Some(BuiltinHud::Argon)
+    } else if c == "TrianglesSkin" {
+        Some(BuiltinHud::Triangles)
+    } else {
+        None
+    }
+}
+
+/// Which of lazer's built-in HUD layouts the chosen skin gives (`choice` is `--skin` as for [`pick`]): `Argon` for the Argon look,
+/// `Triangles` for the Triangles skin, `None` for a file skin (its HUD stays the legacy one).
+pub fn builtin_hud(choice: Option<&str>) -> Option<BuiltinHud> {
+    if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
+        return Some(BuiltinHud::Argon);
+    }
+    if choice.map(Path::new).is_some_and(Path::is_dir) {
+        return None;
+    }
+    // No index (no lazer data): the Argon look is what is drawn, as `pick` has it.
+    let Some(index) = crate::paths::skin_index().ok().and_then(|p| cached_index(&p).ok()) else {
+        return choice.is_none().then_some(BuiltinHud::Argon);
+    };
+    let entry = match choice {
+        Some(c) => {
+            let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
+            index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
+                let n = s.name.to_lowercase();
+                words.iter().all(|w| n.contains(w))
+            })?
+        }
+        None => match index.selected() {
+            Some(s) => s,
+            None => return Some(BuiltinHud::Argon),
+        },
+    };
+    builtin_of_class(&entry.class)
+}
+
 /// Chooses and opens the skin. `choice` is `--skin`: `None` is the selected skin of lazer, `argon` the Argon look,
 /// anything else the words of a skin name.
 pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {

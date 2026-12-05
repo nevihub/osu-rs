@@ -238,7 +238,7 @@ fn trace_here() {
     let was = ARMED.try_with(|a| a.replace(false)).unwrap_or(false);
     if was {
         let bt = std::backtrace::Backtrace::force_capture().to_string();
-        let lines: Vec<&str> = bt.lines().filter(|l| l.contains("osu_app::") || l.contains("osu_render::")).take(4).collect();
+        let lines: Vec<&str> = bt.lines().filter(|l| l.contains("osu_app::") || l.contains("osu_render::") || l.contains("osu_lazer::") || l.contains("osu_ui::")).take(5).collect();
         let key = lines.iter().map(|l| l.trim().split_once(": ").map_or(*l, |x| x.1)).collect::<Vec<_>>().join(" <- ");
         let _ = TRACES.try_with(|t| {
             if let Ok(mut t) = t.try_borrow_mut()
@@ -351,10 +351,10 @@ fn composing_a_play_frame_never_allocates() {
                     board: Some(board.clone()),
                 };
                 if count_it {
-                    let (_, calls) = count(|| compose(scene, pf, t, input, trail, &info, &ctx));
+                    let (_, calls) = count(|| compose(scene, pf, t, input, trail, &info, &ctx, None));
                     heap += calls;
                 } else {
-                    compose(scene, pf, t, input, trail, &info, &ctx);
+                    compose(scene, pf, t, input, trail, &info, &ctx, None);
                 }
             }
             heap
@@ -377,4 +377,104 @@ fn composing_a_play_frame_never_allocates() {
         }
     }
     assert!(failures.is_empty(), "composing a frame touched the heap: {failures:?}");
+}
+
+/// lazer's HUD in a play (`LazerHud::update` and `compose` with it): a frame that shows nothing new touches the heap not at all
+/// (the play stopped mid-map: the same state frame after frame, a play's frames at 4 ms steps with no input and no new second on
+/// the song clock), and a play of frames 4 ms apart allocates only in frames where something shown changes (a number, a time).
+/// The text of a counter is laid out again when it changes, which allocates in osu-ui; that is not steady state.
+#[test]
+fn a_frame_with_lazers_hud_that_changes_nothing_never_allocates() {
+    use osu_app::cursor::Trail;
+    use osu_app::frame::compose;
+    use osu_app::hud::{HudInfo, PracticeView};
+    use osu_app::input::{InputFrame, Judging};
+    use osu_app::lazer_hud::{LazerHud, PlayView};
+    use osu_app::legacy::overlay::{KeyOverlay, ModList};
+    use osu_app::play::PlayMode;
+    use osu_app::playfield::{DrawCtx, Playfield};
+    use osu_app::skin::Assets;
+    use osu_lazer::hud::HudSkin;
+    use osu_render::Scene;
+
+    let bytes = std::fs::read(root().join("reference/maps/long_hard.osu")).unwrap();
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).unwrap());
+    let assets_dir = osu_app::skin::asset_dir().expect("lazer's extracted resources: set OSU_RS_ASSETS to the .assets/lazer folder");
+    let assets = Assets::default();
+    let mods = Mods::none();
+    let window = [1280.0f32, 960.0];
+    TRACE_ON.store(usize::from(std::env::var_os("NO_ALLOC_TRACE").is_some()), Ordering::Relaxed);
+    let mut failures = Vec::new();
+    for skin in [HudSkin::Argon, HudSkin::Triangles] {
+        let mut hud = LazerHud::load(&assets_dir).expect("lazer's HUD fonts and textures");
+        hud.begin_play(skin);
+        let mut pf = Playfield::new((*map).clone());
+        let mut play = PlayMode::new(Arc::clone(&map));
+        let mut scene = Scene::new();
+        let trail = Trail::new();
+        let keys = KeyOverlay::new();
+        let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+        let mut frame = |t: f64, play: &mut PlayMode, hud: &mut LazerHud, pf: &mut Playfield, scene: &mut Scene| {
+            play.frame(t, &input);
+            let info = HudInfo {
+                time_ms: t,
+                rate: 1.0,
+                paused: false,
+                fps: 240.0,
+                frame_ms: 4.2,
+                window,
+                offset_ms: 0.0,
+                offset_age_ms: None,
+                auto: false,
+                debug: false,
+                practice: PracticeView::default(),
+                keys,
+                mods: ModList::default(),
+                board: None,
+            };
+            hud.update(play, &PlayView { pf, t, input: &input, keys: &keys, window, mods: &mods, auto: false });
+            let ctx = DrawCtx { assets: &assets, judge: &*play, legacy: None };
+            compose(scene, pf, t, &input, &trail, &info, &ctx, Some(hud));
+        };
+        // A play: the lead-in and the first object, 4 ms apart, then the same instant over and over.
+        let first = map.objects[0].start_time;
+        let start = first - 3000.0;
+        let play_of = |play: &mut PlayMode, hud: &mut LazerHud, pf: &mut Playfield, scene: &mut Scene, frame: &mut dyn FnMut(f64, &mut PlayMode, &mut LazerHud, &mut Playfield, &mut Scene)| {
+            let mut t = start;
+            while t < first + 600.0 {
+                frame(t, play, hud, pf, scene);
+                t += 4.0;
+            }
+        };
+        play_of(&mut play, &mut hud, &mut pf, &mut scene, &mut frame);
+        play.reset();
+        play_of(&mut play, &mut hud, &mut pf, &mut scene, &mut frame);
+        play.reset();
+        // the third play: the first frame builds the HUD
+        let t_end = first + 600.0;
+        frame(start, &mut play, &mut hud, &mut pf, &mut scene);
+        let mut t = start + 4.0;
+        let (mut frames, mut dirty) = (0usize, 0usize);
+        while t < t_end {
+            let (_, calls) = count(|| frame(t, &mut play, &mut hud, &mut pf, &mut scene));
+            frames += 1;
+            dirty += usize::from(calls > 0);
+            t += 4.0;
+        }
+        println!("{skin:?} HUD: {frames} frames of 4 ms, {dirty} of them allocated (a number or a time shown changed)");
+        // the same instant again: nothing changes
+        let heap: usize = (0..200).map(|_| count(|| frame(t_end, &mut play, &mut hud, &mut pf, &mut scene)).1).skip(2).sum();
+        println!("{skin:?} HUD: 198 identical frames, {heap} heap calls");
+        if heap != 0 {
+            failures.push(format!("{skin:?}: {heap}"));
+        }
+        if std::env::var_os("NO_ALLOC_TRACE").is_some() {
+            TRACES.with(|t| {
+                for s in t.borrow_mut().drain(..) {
+                    println!("  alloc site ({skin:?} HUD): {s}");
+                }
+            });
+        }
+    }
+    assert!(failures.is_empty(), "an unchanged frame with lazer's HUD touched the heap: {failures:?}");
 }

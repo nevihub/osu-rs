@@ -93,6 +93,17 @@ pub struct PlayMode {
     sec: SectionAcc,
     /// Slider ends that were missed (the tail's own result is `IgnoreMiss`; other results also use that name).
     tail_misses: u32,
+    /// Judgements raised since lazer's HUD last took them (only kept while `hud_feed` is on).
+    hud_pending: Vec<osu_lazer::hud::HudJudgement>,
+    hud_feed: bool,
+    /// See [`Judging::hud_epoch`].
+    epoch: u64,
+}
+
+static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_epoch() -> u64 {
+    NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Running numbers of the practice section.
@@ -177,6 +188,9 @@ impl PlayMode {
             section: None,
             sec: SectionAcc::default(),
             tail_misses: 0,
+            hud_pending: Vec::with_capacity(64),
+            hud_feed: false,
+            epoch: next_epoch(),
         }
     }
 
@@ -217,6 +231,8 @@ impl PlayMode {
         self.last_miss = f64::NEG_INFINITY;
         self.sec = SectionAcc::default();
         self.tail_misses = 0;
+        self.hud_pending.clear();
+        self.epoch = next_epoch();
     }
 
     fn feed(&mut self, time: f64, input: &InputFrame) {
@@ -232,6 +248,10 @@ impl PlayMode {
         self.judge.update_stepped(time, cursor, left, right, &mut self.raised);
         let mut raised = std::mem::take(&mut self.raised);
         for j in &raised {
+            if self.hud_feed {
+                // lazer: the HUD sees a judgement in the frame the playfield applied it in.
+                self.hud_pending.push(osu_lazer::hud::HudJudgement::from_judge(j, time, &self.map.objects));
+            }
             self.note_health_and_section(time, j);
             self.apply(j);
             self.note_spinner_tick(j);
@@ -507,6 +527,27 @@ impl Judging for PlayMode {
             flash: st.flash,
             result_at: self.judge.object_result(index).map(|(_, at)| at),
         })
+    }
+
+    fn hud_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn set_hud_feed(&mut self, on: bool) {
+        self.hud_feed = on;
+        if !on {
+            self.hud_pending.clear();
+        }
+    }
+
+    fn take_hud_judgements(&mut self, out: &mut Vec<osu_lazer::hud::HudJudgement>) {
+        out.append(&mut self.hud_pending);
+    }
+
+    fn hud_state(&self, time_ms: f64) -> osu_lazer::hud::HudState {
+        // lazer: osu.Game/Rulesets/Scoring/DrainingHealthProcessor.cs Update: health drains at every frame, the judge at its passes.
+        let state = osu_lazer::hud::HudState::from_judge(&self.judge);
+        if self.last_time.is_finite() { state.with_drain(self.judge.health_setup(), self.last_time, time_ms) } else { state }
     }
 
     fn stats(&self, _time_ms: f64) -> HudStats {

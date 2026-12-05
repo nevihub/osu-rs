@@ -140,6 +140,7 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
     // The sound engine of the whole run: the preview uses it here, and every play after it. Opened once.
     let mut kit = Kit::default();
+    kit.preload_lazer_hud();
     match crate::session::open_engine(with) {
         Ok(e) => {
             kit.audio_exclusive = with.exclusive;
