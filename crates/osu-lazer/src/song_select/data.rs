@@ -1,0 +1,141 @@
+//! What song select shows: sets of difficulties with metadata, behind a small adapter trait. The screen never opens a library
+//! itself; a caller gives it a [`SongSource`] (osu-library, a test list, a synthetic 82k list).
+//!
+//! lazer: osu.Game/Beatmaps/BeatmapSetInfo.cs, BeatmapInfo.cs, BeatmapMetadata.cs (only the fields song select reads)
+
+use std::path::PathBuf;
+
+/// lazer: osu.Game/Beatmaps/BeatmapOnlineStatus.cs (the values the filter and the pill use)
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
+pub enum OnlineStatus {
+    None,
+    #[default]
+    LocallyModified,
+    Graveyard,
+    Wip,
+    Pending,
+    Ranked,
+    Approved,
+    Qualified,
+    Loved,
+}
+
+/// One difficulty (`BeatmapInfo`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DifficultyInfo {
+    /// `DifficultyName`
+    pub name: String,
+    /// `Ruleset.OnlineID` (0 = osu!standard). Song select shows osu!standard only (`FilterCriteria.Ruleset`).
+    pub ruleset: i32,
+    /// `StarRating`. shortcut: the caller supplies it (osu-library has lazer's stored value or nothing; 0 is shown as "0.00").
+    pub star_rating: f64,
+    /// `Length` in ms
+    pub length_ms: f64,
+    pub bpm: f64,
+    pub approach_rate: f32,
+    pub drain_rate: f32,
+    pub circle_size: f32,
+    pub overall_difficulty: f32,
+    /// `OnlineID`; `-1` when the difficulty has none
+    pub online_id: i32,
+    /// `Hidden`
+    pub hidden: bool,
+    /// `LastPlayed` (ms since 1970)
+    pub last_played_ms: Option<i64>,
+    /// `MD5Hash`
+    pub md5: String,
+    /// The background picture's file name inside the set (`BeatmapMetadata.BackgroundFile`); empty when none.
+    pub background_file: String,
+    /// `BeatDivisor`
+    pub beat_divisor: i32,
+}
+
+impl Default for DifficultyInfo {
+    fn default() -> Self {
+        DifficultyInfo {
+            name: String::new(),
+            ruleset: 0,
+            star_rating: 0.0,
+            length_ms: 0.0,
+            bpm: 0.0,
+            approach_rate: 5.0,
+            drain_rate: 5.0,
+            circle_size: 5.0,
+            overall_difficulty: 5.0,
+            online_id: -1,
+            hidden: false,
+            last_played_ms: None,
+            md5: String::new(),
+            background_file: String::new(),
+            beat_divisor: 4,
+        }
+    }
+}
+
+/// One set (`BeatmapSetInfo` with its `BeatmapMetadata`; the metadata is the set's, as in the library).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetInfo {
+    /// A stable id that orders ties like `BeatmapSetInfo.ID` (a Guid in lazer; its compare is only the last tie-break).
+    pub id: u64,
+    pub online_id: i32,
+    pub title: String,
+    pub title_unicode: String,
+    pub artist: String,
+    pub artist_unicode: String,
+    pub creator: String,
+    pub source: String,
+    pub tags: String,
+    /// `BeatmapMetadata.UserTags` (online-assigned; empty offline)
+    pub user_tags: Vec<String>,
+    /// `DateAdded` (ms since 1970)
+    pub date_added_ms: i64,
+    pub date_ranked_ms: Option<i64>,
+    pub date_submitted_ms: Option<i64>,
+    pub status: OnlineStatus,
+    pub difficulties: Vec<DifficultyInfo>,
+}
+
+impl SetInfo {
+    pub fn new(id: u64, title: &str, artist: &str, creator: &str) -> SetInfo {
+        SetInfo {
+            id,
+            online_id: -1,
+            title: title.into(),
+            title_unicode: title.into(),
+            artist: artist.into(),
+            artist_unicode: artist.into(),
+            creator: creator.into(),
+            source: String::new(),
+            tags: String::new(),
+            user_tags: Vec::new(),
+            date_added_ms: 0,
+            date_ranked_ms: None,
+            date_submitted_ms: None,
+            status: OnlineStatus::None,
+            difficulties: Vec::new(),
+        }
+    }
+}
+
+/// The adapter a caller implements to feed song select. Read-only.
+pub trait SongSource {
+    /// Every set, in any order (song select sorts them).
+    fn sets(&self) -> Vec<SetInfo>;
+    /// The path of the picture behind a difficulty (the panel and the wedge background), `None` when it has none.
+    fn background_path(&self, set: &SetInfo, difficulty: &DifficultyInfo) -> Option<PathBuf>;
+}
+
+/// A source that is a plain list (tests, the synthetic benchmark).
+pub struct VecSource {
+    pub sets: Vec<SetInfo>,
+}
+
+impl SongSource for VecSource {
+    fn sets(&self) -> Vec<SetInfo> {
+        self.sets.clone()
+    }
+
+    fn background_path(&self, _set: &SetInfo, _difficulty: &DifficultyInfo) -> Option<PathBuf> {
+        None
+    }
+}

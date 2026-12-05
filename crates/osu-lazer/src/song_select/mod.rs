@@ -1,0 +1,12 @@
+//! lazer's solo song select (`osu.Game/Screens/Select/SoloSongSelect.cs`, `SongSelect.cs`): the beatmap carousel with its set and
+//! difficulty panels, the title wedge, the filter control and keyboard navigation, ported onto `osu-ui`.
+//!
+//! - `data`: the adapter (`SongSource`) a caller feeds with sets and difficulties.
+//! - `criteria`, `filter`: `FilterCriteria` with the search syntax, matching and sorting (lazer's carousel filters).
+//! - `carousel`: the carousel model (items, Y positions, selection, traversal, scroll, the virtualised display range).
+
+pub mod carousel;
+pub mod criteria;
+pub mod data;
+pub mod filter;
+pub mod synthetic;

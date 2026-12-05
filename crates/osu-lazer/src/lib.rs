@@ -21,5 +21,6 @@ pub mod report;
 pub mod rng;
 pub mod selection;
 pub mod slice;
+pub mod song_select;
 pub mod sound;
 pub mod text;
