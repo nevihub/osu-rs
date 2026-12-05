@@ -8,6 +8,7 @@ Updated 2026-12-04 (night). Rules: `AGENTS.md`. Versions: `reference/upstream.lo
 - The top-model session orchestrates. Helpers run on Sonnet 5.5 (never Fable). Gemini 4 Neon only for audits and a little speed work.
 - HR+EZ together is refused, as in lazer (user confirmed).
 - Opens borderless fullscreen like the real game; `--windowed` for tests.
+- Break background fade follows lazer (800 ms OutQuint, -0.3 dim, ends 140 ms early), not stable's slower curve (user, 2026-12-04).
 
 ## Proven against lazer (oracle files in `reference/golden`, hash-locked in `reference/golden.lock`, 169 files)
 | Part | Proof |
@@ -36,7 +37,6 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 - Stable side by side (repeat_sliders map, Aristia(Edit)+trail, `--skin <folder>`): cursor and trail now playfield-scaled like lazer (match stable); lighten during breaks added.
 
 ## Running / next, in order
-1. Break dim curve: stable fades over ~1.2 s in / ~1 s out from the exact break edges and is a bit brighter; ours is lazer's 800 ms OutQuint ending 140 ms early. Decide which to follow.
 2. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
 3. Our private memory in play is 803 MB vs 314 MB working set: find what reserves it.
 4. Frame times / input delay vs lazer and Vulkan vs DX12 need PresentMon (admin or Performance Log Users).
