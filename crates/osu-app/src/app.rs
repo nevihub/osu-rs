@@ -768,7 +768,7 @@ impl App {
         self.offset_changed = Some(Instant::now());
     }
 
-    /// Alt and Plus or Minus: the beatmap's own offset moves by `delta` ms, shows for a moment and is saved by MD5 in
+    /// Plus or Minus (Alt: finer): the beatmap's own offset moves by `delta` ms, shows for a moment and is saved by MD5 in
     /// our own file (lazer's data is never written).
     fn nudge_beatmap_offset(&mut self, delta: f64) {
         let ms = ((self.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
@@ -910,8 +910,8 @@ impl App {
             KeyCode::Escape => {
                 self.finish(PlayEnd::Esc);
             }
-            KeyCode::Equal | KeyCode::NumpadAdd if self.alt => self.nudge_beatmap_offset(offsets::STEP_MS),
-            KeyCode::Minus | KeyCode::NumpadSubtract if self.alt => self.nudge_beatmap_offset(-offsets::STEP_MS),
+            KeyCode::Equal | KeyCode::NumpadAdd => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
+            KeyCode::Minus | KeyCode::NumpadSubtract => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
             KeyCode::Space if !repeat => self.toggle_pause(),
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
             KeyCode::ArrowRight if live => self.seek_by(SEEK_MS),

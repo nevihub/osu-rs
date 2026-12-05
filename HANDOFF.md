@@ -23,7 +23,7 @@ Updated 2026-12-04 (night). Rules: `AGENTS.md`. Versions: `reference/upstream.lo
 - One window for menu, play, pause and results; raw input stamped with QPC (~0.5 ms), presses judged at their own time even through stalls.
 - Song preview off-thread (~0.2 s). Song select and mods overlay matched to stable (1080p and 720p, ~1-3 px).
 - Council audit (Fable 5.2, GPT-6.2 Sol, Gemini 4 Neon; all scored 7/10): 14 verified findings, all fixed.
-- Stats overlay (Ctrl+F11), options panel (Ctrl+O, `%APPDATA%\osu-rs\settings.json`, seeded read-only from lazer), Alt+Plus/Minus per-map offset (`%APPDATA%\osu-rs\beatmap-offsets.json`), fullscreen default with Alt+Enter.
+- Stats overlay (Ctrl+F11), options panel (Ctrl+O, `%APPDATA%\osu-rs\settings.json`, seeded read-only from lazer), Plus/Minus per-map offset (5 ms, Alt: 1 ms, as stable) (`%APPDATA%\osu-rs\beatmap-offsets.json`), fullscreen default with Alt+Enter.
 - Rust Anything trial: works on Windows, found nothing new on DifficultyRange and PathApproximator (~80k cases). Use only for new pure static functions.
 
 - Speed (busy-PC numbers): first menu frame ~0.63 s; menu pick to first gameplay frame 66-103 ms (streaming song load, one sound engine per session); options open ~5 ms; built with `target-cpu=native` (golden tests unchanged).
@@ -40,7 +40,7 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 2. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
 3. Our private memory in play is 803 MB vs 314 MB working set: find what reserves it.
 4. Frame times / input delay vs lazer and Vulkan vs DX12 need PresentMon (admin or Performance Log Users).
-5. Small: stable's offset step size, results curve scale (stable results screen captured is an Auto play), oracle `preview_time_ms`, Argon HUD unscaled.
+5. Small: stable's offset step size, results curve scale (stable results screen captured is an Auto play), Argon HUD unscaled.
 
 ## Known open points
 - `--offset` now uses lazer's sign (positive = notes earlier). The settings offset is the global offset (rate-scaled); `--offset` adds per run.

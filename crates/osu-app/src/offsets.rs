@@ -8,16 +8,18 @@
 //!
 //! The numbers come from `reference/library/offsets.json` (made from lazer's data, read-only): the global offset,
 //! the platform offset of this PC (Windows, -10 ms with lazer's experimental WASAPI on) and the beatmap offsets by
-//! MD5. A change made in a play with Alt and Plus or Minus is saved in a small file of our own
+//! MD5. A change made in a play with Plus or Minus (Alt for 1 ms steps) is saved in a small file of our own
 //! (`%APPDATA%\osu-rs\beatmap-offsets.json`), never in lazer's data, and wins over lazer's value for that map.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// How much one press of Alt+Plus or Alt+Minus moves the beatmap offset.
-// shortcut: stable's step was not checked against its source (5 ms is what its offset keys are remembered to do);
-// look it up when the numbers matter.
+/// How much one press of Plus or Minus moves the beatmap offset; with Alt held it is `FINE_STEP_MS`.
+// lazer: BeatmapOffsetControl.OnPressed says "To match stable, this should adjust by 5 ms, or 1 ms when holding alt"
+// (lazer itself uses 1 ms); the look and feel follow stable here.
 pub const STEP_MS: f64 = 5.0;
+/// One press of Alt and Plus or Minus.
+pub const FINE_STEP_MS: f64 = 1.0;
 
 /// The offsets in force in one play.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
