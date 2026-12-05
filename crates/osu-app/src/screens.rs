@@ -138,6 +138,7 @@ fn button(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32, s:
 
 /// The pause screen (Continue, Retry, Back to Menu) or the fail screen (Retry, Back to Menu) over the frozen play.
 #[allow(clippy::too_many_arguments)]
+// shortcut: drawn the same under Presentation=Lazer and Stable (stable's look); upgrade when osu-lazer's PauseOverlay/FailOverlay is wired.
 pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) {
     scene.set_window_space(true);
     ui.stable_look(Some(v.s * 1080.0 / 768.0));
@@ -262,6 +263,7 @@ fn shadowed(scene: &mut Scene, ui: &UiAssets, x: f32, cy: f32, size: f32, color:
 
 /// The results screen: the map's picture dimmed, the score box, the 300/100/50 grid, combo and accuracy, the rank letter,
 /// and our practice numbers where stable has its replay button.
+// shortcut: drawn and timed (RESULTS_OPEN_MS, black_after_end) the same under Presentation=Lazer and Stable; upgrade when osu-lazer's ResultsScreen is wired.
 pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
     if ui.skin_results {
         draw_results_skin(scene, ui, v, r, hover_back);

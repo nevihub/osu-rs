@@ -446,6 +446,7 @@ fn hit_error_meter(scene: &mut U, w: f32, h: f32, left: bool, d: &HudData, time_
     scene.chevron([ax, ay], if left { 0.0 } else { std::f32::consts::PI }, 8.0, 2.0, WHITE);
 }
 
+// shortcut: the legacy HUD positions are used under Presentation=Lazer and Stable alike; upgrade when osu-lazer's HUD is wired.
 pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy: Option<&crate::legacy::Legacy>) {
     use std::fmt::Write;
     scene.set_window_space(true);

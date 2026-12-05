@@ -50,6 +50,26 @@ pub fn intro_level(t: f64, start: f64, first_hit: f64, preempt: f64) -> f32 {
     phase1(mid_at) * (1.0 - out_quad(((t - mid_at) / INTRO_FADE_MS).clamp(0.0, 1.0)) as f32)
 }
 
+/// lazer's intro: PlayerLoader shows the picture undimmed, and when the Player appears the container's colour fades
+/// from white to `Gray(1 - dim)` in 800 ms OutQuint. `normal` is that target's brightness (with the break lightening),
+/// `start` the play's first map time. Brightness is never below `normal`.
+// lazer: PlayerLoader.ContentIn (FadeColour White 800 OutQuint), Player.StartGameplay / UserDimContainer.UpdateVisuals
+// (FadeColour Gray(1 - DimLevel) 800 OutQuint)
+// shortcut: assumes the target is constant over the first 800 ms (true while the lead-in is longer than that);
+// upgrade by starting `BreakDim` from white.
+pub fn lazer_intro(normal: f32, t: f64, start: f64) -> f32 {
+    let left = 1.0 - out_quint(((t - start) / FADE_MS).clamp(0.0, 1.0)) as f32;
+    normal + (1.0 - normal) * left
+}
+
+/// The picture's brightness at `t` for the chosen presentation: stable's measured intro curve, or lazer's fade.
+pub fn intro_brightness(p: crate::settings::Presentation, normal: f32, user_dim: f32, t: f64, start: f64, first_hit: f64, preempt: f64) -> f32 {
+    match p {
+        crate::settings::Presentation::Stable => with_intro(normal, user_dim, intro_level(t, start, first_hit, preempt)),
+        crate::settings::Presentation::Lazer => lazer_intro(normal, t, start),
+    }
+}
+
 /// Brightness of the picture given the normal fade's `normal` and the intro `level`: the intro only lightens.
 pub fn with_intro(normal: f32, user_dim: f32, level: f32) -> f32 {
     normal.max((1.0 - user_dim) + user_dim * level)
@@ -110,6 +130,25 @@ mod tests {
         assert!((with_intro(0.0, 1.0, 0.4) - 0.4).abs() < 1e-6);
         assert_eq!(with_intro(1.0, 0.0, 0.0), 1.0);
         assert_eq!(with_intro(0.3, 0.7, 0.0), 0.3);
+    }
+
+    #[test]
+    fn stable_presentation_keeps_the_measured_intro() {
+        let (s, f, p) = (-989.0, 1011.0, 555.0);
+        for t in [s, -500.0, f - p, f, f + 3000.0] {
+            let want = with_intro(0.1, 1.0, intro_level(t, s, f, p));
+            assert_eq!(intro_brightness(crate::settings::Presentation::Stable, 0.1, 1.0, t, s, f, p), want);
+        }
+    }
+
+    #[test]
+    fn lazer_intro_starts_undimmed_and_fades_to_the_dim_in_800_ms() {
+        use crate::settings::Presentation::Lazer;
+        assert_eq!(intro_brightness(Lazer, 0.0, 1.0, -989.0, -989.0, 1011.0, 555.0), 1.0);
+        let mid = intro_brightness(Lazer, 0.0, 1.0, -589.0, -989.0, 1011.0, 555.0);
+        assert!((mid - (1.0 - out_quint(0.5) as f32)).abs() < 1e-6);
+        assert_eq!(intro_brightness(Lazer, 0.2, 0.8, -189.0, -989.0, 1011.0, 555.0), 0.2);
+        assert_eq!(intro_brightness(Lazer, 0.2, 0.8, 5000.0, -989.0, 1011.0, 555.0), 0.2);
     }
 
     #[test]

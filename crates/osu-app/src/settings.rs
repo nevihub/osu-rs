@@ -14,7 +14,7 @@ use crate::args::Args;
 use crate::sounds::AudioSettings;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// What limits the frame rate.
@@ -89,6 +89,63 @@ impl DisplayMode {
     }
 }
 
+/// Where the screens, HUD and transitions come from (docs/LAZER-PORT.md, "Three separate choices").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Presentation {
+    /// lazer's rules (the default).
+    #[default]
+    Lazer,
+    /// What was copied from stable earlier: the intro background curve, the results layout and timing, the legacy HUD
+    /// positions, the pause and fail screens.
+    Stable,
+}
+
+/// Which input rules apply: Esc, retry and the key bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Controls {
+    /// lazer's default bindings and back rules (the default).
+    #[default]
+    Lazer,
+    /// The user's osu! stable bindings and stable's Esc.
+    Stable,
+}
+
+macro_rules! lazer_or_stable {
+    ($t:ident) => {
+        impl $t {
+            pub const CHOICES: [$t; 2] = [$t::Lazer, $t::Stable];
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $t::Lazer => "Lazer",
+                    $t::Stable => "Stable",
+                }
+            }
+
+            fn name(self) -> &'static str {
+                match self {
+                    $t::Lazer => "lazer",
+                    $t::Stable => "stable",
+                }
+            }
+
+            fn from_name(s: &str) -> Option<Self> {
+                Self::CHOICES.into_iter().find(|m| m.name().eq_ignore_ascii_case(s))
+            }
+
+            fn from_bits(b: u8) -> Self {
+                if b == 1 { $t::Stable } else { $t::Lazer }
+            }
+
+            fn bits(self) -> u8 {
+                u8::from(self == $t::Stable)
+            }
+        }
+    };
+}
+lazer_or_stable!(Presentation);
+lazer_or_stable!(Controls);
+
 /// The file format's version. 2: the hit keys were taken from the user's osu! stable once (see [`load_from`]).
 pub const SCHEMA: u64 = 2;
 
@@ -123,6 +180,10 @@ pub struct Settings {
     pub hit_lighting: bool,
     /// The background gets 30 % lighter in breaks (lazer: `LightenDuringBreaks`, default on).
     pub lighten_during_breaks: bool,
+    /// Lazer or Stable screens (a file without the field: Lazer).
+    pub presentation: Presentation,
+    /// Lazer or Stable Esc and key bindings (a file without the field: Lazer).
+    pub controls: Controls,
 }
 
 impl Default for Settings {
@@ -146,6 +207,8 @@ impl Default for Settings {
             display: DisplayMode::Fullscreen,
             hit_lighting: true,
             lighten_during_breaks: true,
+            presentation: Presentation::Lazer,
+            controls: Controls::Lazer,
         }
     }
 }
@@ -178,6 +241,8 @@ impl Settings {
             "display_mode": self.display.name(),
             "hit_lighting": self.hit_lighting,
             "lighten_during_breaks": self.lighten_during_breaks,
+            "presentation": self.presentation.name(),
+            "controls": self.controls.name(),
         })
     }
 
@@ -232,6 +297,12 @@ impl Settings {
         }
         if let Some(b) = v.get("lighten_during_breaks").and_then(Value::as_bool) {
             s.lighten_during_breaks = b;
+        }
+        if let Some(m) = v.get("presentation").and_then(Value::as_str).and_then(Presentation::from_name) {
+            s.presentation = m;
+        }
+        if let Some(m) = v.get("controls").and_then(Value::as_str).and_then(Controls::from_name) {
+            s.controls = m;
         }
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
@@ -417,6 +488,9 @@ static DIM: AtomicU32 = AtomicU32::new(0x3F80_0000);
 
 /// `lighten_during_breaks` as an atomic: read every frame.
 static LIGHTEN: AtomicBool = AtomicBool::new(true);
+/// `Presentation` and `Controls` as bits (0 Lazer, 1 Stable): read every frame and on every key.
+static PRESENTATION: AtomicU8 = AtomicU8::new(0);
+static CONTROLS: AtomicU8 = AtomicU8::new(0);
 
 fn cell() -> &'static Mutex<Settings> {
     CURRENT.get_or_init(|| {
@@ -428,6 +502,8 @@ fn cell() -> &'static Mutex<Settings> {
         SCAN_RIGHT.store(s.key_right.scan, Ordering::Relaxed);
         DIM.store(s.dim.to_bits(), Ordering::Relaxed);
         LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
+        PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
+        CONTROLS.store(s.controls.bits(), Ordering::Relaxed);
         Mutex::new(s)
     })
 }
@@ -498,6 +574,8 @@ pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
     SCAN_RIGHT.store(g.key_right.scan, Ordering::Relaxed);
     DIM.store(g.dim.to_bits(), Ordering::Relaxed);
     LIGHTEN.store(g.lighten_during_breaks, Ordering::Relaxed);
+    PRESENTATION.store(g.presentation.bits(), Ordering::Relaxed);
+    CONTROLS.store(g.controls.bits(), Ordering::Relaxed);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     g.clone()
 }
@@ -512,6 +590,18 @@ pub fn dim() -> f32 {
 pub fn lighten_during_breaks() -> bool {
     let _ = cell();
     LIGHTEN.load(Ordering::Relaxed)
+}
+
+/// The presentation choice now. Starts the settings (file read) on the first call.
+pub fn presentation() -> Presentation {
+    let _ = cell();
+    Presentation::from_bits(PRESENTATION.load(Ordering::Relaxed))
+}
+
+/// The controls choice now. Starts the settings (file read) on the first call.
+pub fn controls() -> Controls {
+    let _ = cell();
+    Controls::from_bits(CONTROLS.load(Ordering::Relaxed))
 }
 
 /// Whether the map's picture can show at some time of a play: below 100 % dim, or lightened in breaks.
@@ -588,6 +678,31 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);
+    }
+
+    #[test]
+    fn presentation_and_controls_default_to_lazer_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!((d.presentation, d.controls), (Presentation::Lazer, Controls::Lazer));
+        let s = Settings { presentation: Presentation::Stable, controls: Controls::Stable, ..Settings::default() };
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.presentation, back.controls), (Presentation::Stable, Controls::Stable));
+        assert_eq!(Presentation::from_bits(Presentation::Stable.bits()), Presentation::Stable);
+        assert_eq!(Controls::from_bits(0), Controls::Lazer);
+    }
+
+    #[test]
+    fn an_old_file_without_the_choices_loads_as_lazer() {
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        std::fs::write(&file, r#"{"schema": 2, "volume_master": 0.3}"#).unwrap();
+        let s = load_from(&file, None, None);
+        assert_eq!((s.presentation, s.controls), (Presentation::Lazer, Controls::Lazer));
+        assert_eq!(s.master, 0.3);
+        // An unknown value keeps the default too.
+        let v = json!({"presentation": "bogus", "controls": 3});
+        let s = Settings::from_json(&v, &Settings::default());
+        assert_eq!((s.presentation, s.controls), (Presentation::Lazer, Controls::Lazer));
     }
 
     #[test]

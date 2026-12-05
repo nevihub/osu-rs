@@ -653,7 +653,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     PhysicalKey::Code(c) => Some(c),
                     _ => None,
                 };
-                let hotkey = code.filter(|_| self.shell.menu.overlay_open()).and_then(|c| crate::keys::stable().mod_of(c));
+                let hotkey = code.filter(|_| self.shell.menu.overlay_open()).and_then(|c| crate::keys::active().mod_of(c));
                 if let Some(m) = hotkey {
                     // stable's mod select hotkeys (the user's own bindings): the same toggles as the icons.
                     if !event.repeat {

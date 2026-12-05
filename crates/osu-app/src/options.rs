@@ -12,7 +12,7 @@
 //! The panel changes [`crate::settings`] live; the window owner applies the change (see `game`). A row says in grey
 //! what an option needs to take effect when it is not immediate.
 
-use crate::settings::{self, DisplayMode, FrameLimit, Settings};
+use crate::settings::{self, Controls, DisplayMode, Presentation, FrameLimit, Settings};
 use crate::ui_assets::{self, Aller, W};
 use osu_render::{rgb8, Align, BmFont, Blend, Color, FontId, Renderer, Scene, SpriteId};
 use std::sync::OnceLock;
@@ -66,6 +66,8 @@ pub enum Field {
     Exclusive,
     FrameLimit,
     Display,
+    Presentation,
+    Controls,
     Dim,
     CursorSize,
     Skin,
@@ -105,10 +107,20 @@ const SECTIONS: &[SectionDef] = &[
         &[
             ("RENDERER", &[(Field::FrameLimit, Kind::Dropdown, "Frame limiter:", "VSync: restart")]),
             ("LAYOUT", &[(Field::Display, Kind::Dropdown, "Display mode:", "")]),
+            // osu-rs's own choice (docs/LAZER-PORT.md): lazer's screens and HUD, or what was copied from stable.
+            ("PRESENTATION", &[(Field::Presentation, Kind::Dropdown, "Screens and HUD:", "")]),
             ("DETAIL SETTINGS", &[(Field::HitLighting, Kind::Check, "Hit lighting", "next play")]),
         ],
     ),
-    ("GAMEPLAY", 2, &[("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", ""), (Field::LightenBreaks, Kind::Check, "Lighten playfield during breaks", "")])]),
+    (
+        "GAMEPLAY",
+        2,
+        &[
+            ("GENERAL", &[(Field::Dim, Kind::Slider, "Background dim:", ""), (Field::LightenBreaks, Kind::Check, "Lighten playfield during breaks", "")]),
+            // osu-rs's own choice (docs/LAZER-PORT.md): lazer's Esc and bindings, or stable's.
+            ("CONTROLS", &[(Field::Controls, Kind::Dropdown, "Esc and bindings:", "")]),
+        ],
+    ),
     (
         "AUDIO",
         3,
@@ -219,6 +231,8 @@ fn choices(f: Field, set: &Settings, skins: &[String]) -> (Vec<String>, usize) {
     match f {
         Field::FrameLimit => (FrameLimit::CHOICES.iter().map(|c| c.label()).collect(), FrameLimit::CHOICES.iter().position(|c| *c == set.frame_limit).unwrap_or(0)),
         Field::Display => (DisplayMode::CHOICES.iter().map(|c| c.label().to_string()).collect(), DisplayMode::CHOICES.iter().position(|c| *c == set.display).unwrap_or(0)),
+        Field::Presentation => (Presentation::CHOICES.iter().map(|c| c.label().to_string()).collect(), Presentation::CHOICES.iter().position(|c| *c == set.presentation).unwrap_or(0)),
+        Field::Controls => (Controls::CHOICES.iter().map(|c| c.label().to_string()).collect(), Controls::CHOICES.iter().position(|c| *c == set.controls).unwrap_or(0)),
         _ => {
             let mut v = vec!["lazer's selected skin".to_string()];
             v.extend(skins.iter().cloned());
@@ -238,6 +252,16 @@ fn choose(f: Field, i: usize, skins: &[String]) {
         Field::Display => {
             if let Some(c) = DisplayMode::CHOICES.get(i) {
                 settings::update(|s| s.display = *c);
+            }
+        }
+        Field::Presentation => {
+            if let Some(c) = Presentation::CHOICES.get(i) {
+                settings::update(|s| s.presentation = *c);
+            }
+        }
+        Field::Controls => {
+            if let Some(c) = Controls::CHOICES.get(i) {
+                settings::update(|s| s.controls = *c);
             }
         }
         _ => {
@@ -1028,7 +1052,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::HitLighting, Field::LightenBreaks, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }

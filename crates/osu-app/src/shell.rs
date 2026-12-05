@@ -109,7 +109,7 @@ impl<'a> Shell<'a> {
                 // Escape (empty search) or the Back button. In osu! these lead back to the main menu, never out of
                 // the game; this app has no main menu, so they stay here and say how to quit (Alt+F4 closes the
                 // window, as in osu!).
-                Action::Quit => self.notice = Some(Notice::new("Alt+F4 to quit")),
+                Action::Quit => self.notice = Some(Notice::new(back_notice(crate::settings::controls()))),
                 Action::SelectionChanged(sel) => self.changes.push(sel),
             }
         }
@@ -124,6 +124,18 @@ impl<'a> Shell<'a> {
     }
 }
 
+/// What Esc with an empty search says in song select.
+/// Stable: Esc leads back to the main menu; lazer: `GlobalAction.Back` does (`FocusedTextBox.OnPressed` clears a
+/// non-empty search first, which the menu does under both choices).
+/// shortcut: this app has no main menu, so both choices show the same line; upgrade when osu-lazer's main menu is
+/// wired and Back can leave song select for it.
+// lazer: SongSelect.OnExiting / OsuScreen back handling (GlobalAction.Back)
+pub fn back_notice(controls: crate::settings::Controls) -> &'static str {
+    match controls {
+        crate::settings::Controls::Stable | crate::settings::Controls::Lazer => "Alt+F4 to quit",
+    }
+}
+
 /// Runs the menu and the plays it starts, in one window, until the player quits.
 pub fn run(args: Args) -> Result<(), String> {
     let lib = std::sync::Arc::new(loader::open_library(&args)?);
@@ -131,4 +143,16 @@ pub fn run(args: Args) -> Result<(), String> {
     loader::refresh_stable_in_background(&args);
     let mut shell = Shell::new(&lib, args.mods);
     crate::game::run_menu(&lib, &mut shell, &args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::back_notice;
+    use crate::settings::Controls;
+
+    #[test]
+    fn esc_in_song_select_says_the_same_under_stable_as_before() {
+        assert_eq!(back_notice(Controls::Stable), "Alt+F4 to quit");
+        assert_eq!(back_notice(Controls::Lazer), "Alt+F4 to quit");
+    }
 }

@@ -996,7 +996,7 @@ impl App {
                 None => {}
             }
         }
-        let keys = crate::keys::stable();
+        let keys = crate::keys::active();
         if !pressed {
             if code == keys.quick_retry {
                 self.retry_hold.release(self.clock_ms());
@@ -1154,16 +1154,16 @@ impl App {
     /// Keys while the pause, fail or results screen is up.
     fn menu_key(&mut self, code: KeyCode) {
         let Some(kind) = self.menu_kind() else {
-            // Results: Esc or Enter go back, R plays again.
-            match code {
-                KeyCode::Escape | KeyCode::Enter => {
+            // Results.
+            match results_key(crate::settings::controls(), code, crate::keys::active().quick_retry) {
+                Some(ResultsKey::Back) => {
                     self.finish(PlayEnd::Finished);
                 }
-                KeyCode::KeyR => {
+                Some(ResultsKey::Retry) => {
                     self.restart();
                     self.close_menu();
                 }
-                _ => {}
+                None => {}
             }
             return;
         };
@@ -1172,8 +1172,8 @@ impl App {
             KeyCode::ArrowUp => self.sel = (self.sel + n - 1) % n,
             KeyCode::ArrowDown => self.sel = (self.sel + 1) % n,
             KeyCode::Enter => self.choose(kind.choices()[self.sel]),
-            KeyCode::KeyR => self.choose(crate::screens::Choice::Retry),
-            code if code == KeyCode::Escape || code == crate::keys::stable().pause => {
+            KeyCode::KeyR if overlay_retry_key(crate::settings::controls()) => self.choose(crate::screens::Choice::Retry),
+            code if code == KeyCode::Escape || code == crate::keys::active().pause => {
                 if kind == crate::screens::PauseKind::Pause {
                     self.close_menu();
                 } else {
@@ -1975,6 +1975,35 @@ impl App {
 
 /// Whether the results screen opens now. lazer: Player.checkScoreCompleted / the fail path: a failed play goes to the
 /// fail screen only, it never completes (no results, no pass saved).
+/// Whether R picks Retry on the pause and fail screens. Stable: yes. Lazer: no (`GameplayMenuOverlay.OnPressed` binds
+/// only Back, Select and the previous/next arrows; retrying is the quick-retry key or the Retry button).
+// lazer: GameplayMenuOverlay.OnPressed
+fn overlay_retry_key(controls: crate::settings::Controls) -> bool {
+    controls == crate::settings::Controls::Stable
+}
+
+/// What a key does on the results screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResultsKey {
+    Back,
+    Retry,
+}
+
+/// Stable: Esc or Enter go back, R plays again. Lazer: Esc goes back (`GlobalAction.Back`), the quick-retry key plays
+/// again, Enter (`GlobalAction.Select`) only toggles the statistics panel, and R is not bound.
+// lazer: ResultsScreen.OnPressed (QuickExit, Select), HotkeyRetryOverlay (retry on the QuickRetry key)
+// shortcut: the quick-retry key retries on a press here (lazer: hold it for 500 ms); Enter does nothing (no statistics
+// panel); upgrade when osu-lazer's results screen is wired.
+fn results_key(controls: crate::settings::Controls, code: KeyCode, quick_retry: KeyCode) -> Option<ResultsKey> {
+    use crate::settings::Controls;
+    match (controls, code) {
+        (_, KeyCode::Escape) | (Controls::Stable, KeyCode::Enter) => Some(ResultsKey::Back),
+        (Controls::Stable, KeyCode::KeyR) => Some(ResultsKey::Retry),
+        (Controls::Lazer, c) if c == quick_retry => Some(ResultsKey::Retry),
+        _ => None,
+    }
+}
+
 /// The screen opens `RESULTS_OPEN_MS` (real time) after the last object, as stable's does; the fade to black before it
 /// is [`black_after_end`].
 fn results_due(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64, rate: f64) -> bool {
@@ -1994,7 +2023,29 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{results_due, scorable_after_restart, skin_reusable, RESULTS_OPEN_MS};
+    use super::{overlay_retry_key, results_due, results_key, scorable_after_restart, skin_reusable, ResultsKey, RESULTS_OPEN_MS};
+    use crate::settings::Controls;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn stable_controls_keep_todays_results_and_overlay_keys() {
+        let q = KeyCode::Backquote;
+        assert_eq!(results_key(Controls::Stable, KeyCode::Escape, q), Some(ResultsKey::Back));
+        assert_eq!(results_key(Controls::Stable, KeyCode::Enter, q), Some(ResultsKey::Back));
+        assert_eq!(results_key(Controls::Stable, KeyCode::KeyR, q), Some(ResultsKey::Retry));
+        assert_eq!(results_key(Controls::Stable, q, q), None);
+        assert!(overlay_retry_key(Controls::Stable));
+    }
+
+    #[test]
+    fn lazer_controls_follow_lazers_results_and_overlay_keys() {
+        let q = KeyCode::Backquote;
+        assert_eq!(results_key(Controls::Lazer, KeyCode::Escape, q), Some(ResultsKey::Back));
+        assert_eq!(results_key(Controls::Lazer, KeyCode::Enter, q), None);
+        assert_eq!(results_key(Controls::Lazer, KeyCode::KeyR, q), None);
+        assert_eq!(results_key(Controls::Lazer, q, q), Some(ResultsKey::Retry));
+        assert!(!overlay_retry_key(Controls::Lazer));
+    }
 
     #[test]
     fn a_failed_play_never_opens_the_results() {

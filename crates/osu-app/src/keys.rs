@@ -249,6 +249,27 @@ pub fn stable() -> &'static StableKeys {
     STABLE.get_or_init(StableKeys::load)
 }
 
+static LAZER: OnceLock<StableKeys> = OnceLock::new();
+
+/// lazer's default bindings for the actions this client has (the user's stable file is not read).
+// lazer: GlobalActionContainer.globalKeyBindings / inGameKeyBindings / editorKeyBindings: Back = Escape (pauses a
+// play), SkipCutscene = Space, QuickRetry = Tilde, ToggleInGameLeaderboard = Tab, IncreaseOffset = Plus,
+// DecreaseOffset = Minus, ToggleGameplayMouseButtons = F10, hit keys Z and X.
+// shortcut: the mod select hotkeys stay stable's letters (lazer's mod select has no per-mod keys in the same shape),
+// the frame limiter (F7) and the screenshot key (F12) have no lazer action here; upgrade when osu-lazer's mod select
+// is wired.
+pub fn lazer() -> &'static StableKeys {
+    LAZER.get_or_init(StableKeys::default)
+}
+
+/// The bindings in force: stable's own file under Controls=Stable, lazer's defaults under Controls=Lazer.
+pub fn active() -> &'static StableKeys {
+    match crate::settings::controls() {
+        crate::settings::Controls::Stable => stable(),
+        crate::settings::Controls::Lazer => lazer(),
+    }
+}
+
 /// The scan code and label of the key a stable name stands for, for the settings' hit keys.
 pub fn binding_of_name(name: &str) -> Option<crate::settings::KeyBinding> {
     let code = key_of_name(name)?;
@@ -259,6 +280,15 @@ pub fn binding_of_name(name: &str) -> Option<crate::settings::KeyBinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazer_bindings_are_lazers_defaults_and_ignore_the_stable_file() {
+        let (stable_keys, _) = StableKeys::from_pairs(&[("keyPause".to_string(), "P".to_string()), ("keySkip".to_string(), "S".to_string())]);
+        assert_eq!(stable_keys.pause, KeyCode::KeyP);
+        let l = lazer();
+        assert_eq!((l.pause, l.skip, l.quick_retry, l.toggle_scoreboard), (KeyCode::Escape, KeyCode::Space, KeyCode::Backquote, KeyCode::Tab));
+        assert_eq!((l.increase_offset, l.decrease_offset, l.disable_mouse), (KeyCode::Equal, KeyCode::Minus, KeyCode::F10));
+    }
 
     const CFG: &str = "Username = someone\nPassword = secret\nkeyOsuLeft = V\nkeyOsuRight = B\nkeyPause = Escape\nkeyQuickRetry = OemTilde\n\
         keyToggleFrameLimiter = F7\nkeyHidden = F\nkeyAuto = V\nkeyIncreaseAudioOffset = OemPlus\nkeyScreenshot = Weird\nToken = hunter2\n";

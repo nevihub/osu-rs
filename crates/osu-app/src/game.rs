@@ -268,7 +268,7 @@ impl Game<'_, '_, '_> {
                         }
                         true
                     }
-                    PhysicalKey::Code(code) if code == crate::keys::stable().screenshot && !self.mods.control_key() => {
+                    PhysicalKey::Code(code) if code == crate::keys::active().screenshot && !self.mods.control_key() => {
                         if pressed && !ke.repeat {
                             crate::screenshot::request();
                         }
