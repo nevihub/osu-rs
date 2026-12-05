@@ -92,11 +92,10 @@ fn escape_clears_then_quits_and_enter_plays_with_options() {
     assert!(m.handle(Event::Key(Key::Escape)).is_empty());
     assert_eq!(m.query(), "");
     assert!(matches!(m.handle(Event::Key(Key::Escape)).as_slice(), [Action::Quit]));
-    // options: speed 1.25, EZ then HR (exclusive), HD, AR 9.3 override
+    // options: speed 1.25 (F12), HR, HD, AR 9.3 override
     for _ in 0..5 {
-        m.handle(Event::Key(Key::F(2)));
+        m.handle(Event::Key(Key::F(12)));
     }
-    m.handle(Event::Key(Key::F(3)));
     m.handle(Event::Key(Key::F(4)));
     m.handle(Event::Key(Key::F(5)));
     assert_eq!(m.options().speed, 1.25);
@@ -416,4 +415,26 @@ fn scan_note_is_drawn_only_when_set() {
     scene.clear();
     m.build(&mut scene, 1920, 1080);
     assert_eq!(scene.len(), plain);
+}
+
+/// As in osu!: F2 picks a random set, F3 opens the beatmap options and Esc closes them.
+#[test]
+fn f2_random_and_f3_beatmap_options() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = small(tmp.path());
+    let mut m = Menu::new(&lib);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..40 {
+        m.handle(Event::Key(Key::F(2)));
+        seen.insert(m.selection());
+    }
+    assert!(seen.len() > 1, "F2 moves to other sets");
+    assert!(!m.bm_menu_open());
+    m.handle(Event::Key(Key::F(3)));
+    assert!(m.bm_menu_open());
+    assert!(m.handle(Event::Key(Key::Escape)).is_empty(), "Esc closes the options, not the menu");
+    assert!(!m.bm_menu_open());
+    let speed = m.options().speed;
+    m.handle(Event::Key(Key::F(12)));
+    assert!(m.options().speed > speed, "F12 speeds up");
 }

@@ -92,6 +92,7 @@ pub fn map_key(code: KeyCode) -> Option<Key> {
         KeyCode::F9 => Key::F(9),
         KeyCode::F10 => Key::F(10),
         KeyCode::F11 => Key::F(11),
+        KeyCode::F12 => Key::F(12),
         _ => return None,
     })
 }

@@ -51,7 +51,7 @@ fn menu_play_menu_keeps_selection_and_options() {
     // Pick the second set, speed 1.25, Hidden, AR 9.5.
     assert_eq!(key(&mut shell, Key::Down), Next::Nothing);
     for _ in 0..5 {
-        key(&mut shell, Key::F(2));
+        key(&mut shell, Key::F(12));
     }
     key(&mut shell, Key::F(5)); // HD
     for _ in 0..45 {

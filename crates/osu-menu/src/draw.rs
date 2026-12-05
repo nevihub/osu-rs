@@ -660,7 +660,7 @@ fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mou
     let ux = 999.0 * s;
     p.st(ux, g.h - 85.0 * s, 19, WHITE, Align::Left, Weight::Light, "Practice", 500.0 * s);
     p.st(ux, g.h - 62.0 * s, 14, WHITE, Align::Left, Weight::Regular, &parts.join("   "), 640.0 * s);
-    p.st(ux, g.h - 40.0 * s, 11, [1.0, 1.0, 1.0, 0.55], Align::Left, Weight::Regular, &format!("F1 mods   Tab sort   Enter play   picking {}", focus.label()), 640.0 * s);
+    p.st(ux, g.h - 40.0 * s, 11, [1.0, 1.0, 1.0, 0.55], Align::Left, Weight::Regular, &format!("F1 mods   F2 random   F3 options   Tab sort   Enter play   picking {}", focus.label()), 640.0 * s);
     // The bar at the bottom middle.
     p.pill(1057.0 * s, g.h - 15.0 * s, 276.0 * s, 12.0 * s, 6.0 * s, rgb8(150, 150, 150));
     p.pill(1058.0 * s, g.h - 14.0 * s, 274.0 * s, 10.0 * s, 5.0 * s, rgb8(52, 52, 52));

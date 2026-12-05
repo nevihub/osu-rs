@@ -429,6 +429,11 @@ impl<'a> Menu<'a> {
         &self.options
     }
 
+    /// The beatmap options menu (F3 or the Options button) is open.
+    pub fn bm_menu_open(&self) -> bool {
+        self.bm_menu
+    }
+
     pub fn set_options(&mut self, o: PlayOptions) {
         self.options = o;
     }
@@ -825,6 +830,7 @@ impl<'a> Menu<'a> {
                 None => self.play(out),
             },
             Key::Escape if self.overlay => self.overlay = false,
+            Key::Escape if self.bm_menu => self.bm_menu = false,
             Key::Escape => {
                 if self.query.is_empty() {
                     out.push(Action::Quit);
@@ -854,9 +860,12 @@ impl<'a> Menu<'a> {
 
     fn function_key(&mut self, n: u8) {
         match n {
+            // As osu! (stable and lazer's song select footer): F1 mods, F2 random, F3 beatmap options.
             1 => self.overlay = !self.overlay,
-            2 => self.options.step_speed(1),
-            3 => self.options.toggle_easy(),
+            2 => self.random(),
+            3 => self.bm_menu = !self.bm_menu,
+            // Our practice keys (not in osu!): Easy is in the mods screen (F1); F12 speeds up, F11 slows down.
+            12 => self.options.step_speed(1),
             4 => self.options.toggle_hard_rock(),
             5 => self.options.toggle_hidden(),
             6 => self.focus = self.focus.next(),
