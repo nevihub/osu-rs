@@ -644,8 +644,13 @@ impl App {
         let key_overlay = &mut self.key_overlay;
         self.feeder.run(self.judge.as_mut(), &mut self.input, events, self.mouse_buttons, |judge, input, ev, t| {
             key_overlay.observe(input, t);
+            // The stamps of a key press, for the audio latency breakdown: the raw-input thread's reading and ours now.
+            let mut stamps = osu_audio::HitStamps::default();
             if let InputKind::Button { button, down } = ev.kind {
                 let seen = rawinput::qpc_now();
+                if down {
+                    stamps = osu_audio::HitStamps { input_qpc: ev.stamp_qpc, seen_qpc: seen };
+                }
                 if path == probe::Path::Raw {
                     let d = qpc.ms_between(ev.stamp_qpc, seen);
                     stats.raw_buttons += 1;
@@ -662,7 +667,7 @@ impl App {
             }
             if let Some(p) = sounds.as_mut() {
                 judge.take_sounds(sound_buf);
-                p.apply(audio, sound_buf);
+                p.apply_timed(audio, sound_buf, stamps);
                 sound_buf.clear();
             }
             if input.mouse_seen {
@@ -1658,6 +1663,18 @@ impl App {
             "audio: callbacks {}, max callback gap {:.2} ms, buffer {} frames, re-opened {} times",
             a.callback_count, a.max_callback_gap_ms, a.buffer_frames, s.audio_reopens
         );
+        let hl = self.audio.hit_latency();
+        if hl.keyed > 0 {
+            for l in crate::latency_view::overlay_lines(&hl) {
+                println!("{l}");
+            }
+            println!(
+                "  device: Windows stream latency {} ms, period {:.2} ms, buffer {:.2} ms",
+                a.windows_stream_latency_ms.map_or("n/a".to_string(), |v| format!("{v:.2}")),
+                a.period_ms,
+                f64::from(a.buffer_frames) / f64::from(a.sample_rate.max(1)) * 1000.0
+            );
+        }
         println!(
             "practice: {} loop jumps, {} section attempts, {} pitch mode switches, failed {}",
             s.loop_jumps,
@@ -1710,6 +1727,7 @@ impl App {
                 "sound_one_shots_dropped": self.sounds.as_ref().map(|p| p.stats.dropped),
             }),
         );
+        m.insert("audio_latency".into(), crate::latency_view::to_json(&self.audio.hit_latency(), &a));
         if let Some(r) = &self.result {
             m.insert("result".into(), json!({ "accuracy": r.accuracy, "score": r.total_score, "max_combo": r.max_combo, "miss": r.miss }));
         }

@@ -5,6 +5,7 @@
 //! worked out four times a second and each frame only draws the finished lines; the overlay times its own
 //! drawing (`own_ms` in the last line) so the cost is a measured number.
 
+use osu_audio::HitLatency;
 use osu_render::{Align, Scene};
 use std::time::Instant;
 
@@ -53,6 +54,9 @@ pub struct StatsOverlay {
     in_since: f64,
     // The audio side.
     audio: Option<AudioSample>,
+    /// The key press to hit sound breakdown and when it was last taken (`hit_latency_due`).
+    hit: Option<HitLatency>,
+    hit_at: f64,
     drift_prev: Option<(f64, f64)>,
     drift_first: Option<(f64, f64)>,
     drift_worst: f64,
@@ -85,6 +89,8 @@ impl Default for StatsOverlay {
             in_prev: None,
             in_since: 0.0,
             audio: None,
+            hit: None,
+            hit_at: -10.0,
             drift_prev: None,
             drift_first: None,
             drift_worst: 0.0,
@@ -201,6 +207,17 @@ impl StatsOverlay {
         self.audio = Some(a);
     }
 
+    /// Whether the breakdown should be fetched again (the lines are rebuilt this often; taking it scans histograms).
+    pub fn hit_latency_due(&self) -> bool {
+        self.shown && self.now_s() - self.hit_at >= REFRESH_S
+    }
+
+    /// The audio latency breakdown, as fetched after [`hit_latency_due`](Self::hit_latency_due).
+    pub fn hit_latency(&mut self, h: HitLatency) {
+        self.hit_at = self.now_s();
+        self.hit = Some(h);
+    }
+
     fn window(&self, now: f64) -> (u32, f64, f64, f64, f64) {
         let (mut n, mut sum_i, mut worst_i, mut sum_c, mut worst_c) = (0u32, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for k in 0..self.len {
@@ -251,6 +268,14 @@ impl StatsOverlay {
                 lines.push(("Sound voices", "-".into()));
             }
         }
+        // The audio latency, key press to hit sound: full-width lines (empty label).
+        if let Some(h) = &self.hit {
+            for l in crate::latency_view::overlay_lines(h) {
+                if !l.is_empty() {
+                    lines.push(("", l));
+                }
+            }
+        }
         // The input delay is a second long: the finished second, or the one in progress before there is one.
         if now - self.in_since >= WINDOW_S {
             self.in_prev = (self.in_n > 0).then_some((self.in_sum, self.in_max, self.in_n));
@@ -287,7 +312,9 @@ impl StatsOverlay {
         let pad = 8.0 * k;
         let label_w = 200.0 * k;
         let value_w = 215.0 * k;
-        let w = label_w + value_w + pad * 2.0;
+        // A line without a label runs across the box; the box grows to the longest (about 0.55 em per character).
+        let wide = self.lines.iter().filter(|(l, _)| l.is_empty()).map(|(_, v)| v.chars().count() as f32 * px * 0.55).fold(0.0f32, f32::max);
+        let w = (label_w + value_w).max(wide) + pad * 2.0;
         let h = self.lines.len() as f32 * line + pad * 2.0 - (line - px);
         // lazer: OsuGame.cs `fpsCounter`: Anchor and Origin BottomRight, Margin 5 (units; STRONG).
         let u = crate::legacy::hud::hud_scale(size.0 as f32, size.1 as f32);
@@ -297,8 +324,12 @@ impl StatsOverlay {
         scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.38]);
         let mut cy = y + pad;
         for (label, value) in &self.lines {
-            scene.text([x + pad, cy], px, [0.78, 0.9, 1.0, 0.9], Align::Left, label);
-            scene.text([x + w - pad, cy], px, [1.0, 1.0, 1.0, 0.95], Align::Right, value);
+            if label.is_empty() {
+                scene.text([x + pad, cy], px, [1.0, 1.0, 1.0, 0.95], Align::Left, value);
+            } else {
+                scene.text([x + pad, cy], px, [0.78, 0.9, 1.0, 0.9], Align::Left, label);
+                scene.text([x + w - pad, cy], px, [1.0, 1.0, 1.0, 0.95], Align::Right, value);
+            }
             cy += line;
         }
         scene.set_window_space(false);

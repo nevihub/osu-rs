@@ -19,6 +19,7 @@ pub mod hud;
 pub mod hud_anim;
 pub mod input;
 pub mod keys;
+pub mod latency_view;
 pub mod lazer_field;
 pub mod lazer_hud;
 pub mod legacy;

@@ -754,3 +754,40 @@ fn clearing_samples_keeps_the_ones_before() {
     assert!(!engine.play_sample_with(skin_a, 1.0, 0.0));
     let _ = render(&mut dev, 480);
 }
+
+// ---- key press to hit sound latency breakdown ---------------------------------------
+
+#[test]
+fn hit_latency_splits_a_keyed_hit_into_input_game_mix_and_device() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 4_800, 0.5)).unwrap();
+    dev.step();
+    let freq = qpc_freq();
+    let ms = |v: f64| (v * freq as f64 / 1000.0) as i64;
+    let delay_ms = 10.0; // `fake`'s output delay
+    for _ in 0..50 {
+        // Synthetic stamps: the key was stamped 4 ms ago and the game saw it 1.5 ms ago.
+        let now = qpc_now();
+        let stamps = HitStamps { input_qpc: now - ms(4.0), seen_qpc: now - ms(1.5) };
+        assert!(engine.play_sample_timed(id, 1.0, 0.0, stamps));
+        std::thread::sleep(Duration::from_millis(2));
+        dev.step();
+        render(&mut dev, 5_000);
+    }
+    // And one hit nobody pressed a key for.
+    engine.play_sample_with(id, 1.0, 0.0);
+    dev.step();
+    let h = engine.hit_latency();
+    assert_eq!((h.hits, h.keyed), (51, 50));
+    // input is exactly seen - input: 2.5 ms (to the tick).
+    assert!((h.input.mean_ms - 2.5).abs() < 0.001 && (h.input.max_ms - 2.5).abs() < 0.001, "{h:?}");
+    // game: from `seen` 1.5 ms ago to the push, at least 1.5 ms.
+    assert!(h.game.mean_ms >= 1.5 && h.game.mean_ms < 50.0, "{h:?}");
+    // mix: the 2 ms sleep before the callback took the trigger.
+    assert!(h.mix.mean_ms >= 1.9 && h.mix.mean_ms < 50.0, "{h:?}");
+    assert!((h.device.mean_ms - delay_ms).abs() < 1e-3, "device {} want {delay_ms}", h.device.mean_ms);
+    let sum = h.input.mean_ms + h.game.mean_ms + h.mix.mean_ms + h.device.mean_ms;
+    assert!((sum - h.total.mean_ms).abs() < 0.001, "the parts add up to the total");
+    assert!(h.total.p99_ms >= h.total.mean_ms * 0.99 && h.total.p99_ms <= h.total.max_ms + 1e-9);
+    assert_eq!(h.mix_all.n, 51);
+}

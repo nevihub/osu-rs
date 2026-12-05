@@ -4,7 +4,7 @@
 use super::director::{LoopKey, SoundEvent, TimedSound};
 use super::plan::{CueKind, Layer, SoundPlan};
 use crate::session::SampleCache;
-use osu_audio::{AudioEngine, LoopHandle, SampleId, MAX_LOOPS};
+use osu_audio::{AudioEngine, HitStamps, LoopHandle, SampleId, MAX_LOOPS};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -137,13 +137,19 @@ impl SoundPlayer {
     }
 
     pub fn apply(&mut self, audio: &AudioEngine, events: &[TimedSound]) {
+        self.apply_timed(audio, events, HitStamps::default());
+    }
+
+    /// Like [`apply`](Self::apply) for the sounds a key press caused: each one-shot carries the press's `stamps`, so
+    /// the audio latency breakdown covers it (`osu_audio::HitLatency`).
+    pub fn apply_timed(&mut self, audio: &AudioEngine, events: &[TimedSound], stamps: HitStamps) {
         for e in events {
             match e.event {
                 SoundEvent::Shot { cue } => {
                     let c = &self.plan.cues[cue as usize];
                     match self.sample(cue) {
                         Some(id) => {
-                            if audio.play_sample_with(id, c.volume, c.balance) {
+                            if audio.play_sample_timed(id, c.volume, c.balance, stamps) {
                                 self.stats.shots[c.kind.index()] += 1;
                             } else {
                                 self.stats.dropped += 1;

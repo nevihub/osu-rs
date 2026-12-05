@@ -9,6 +9,7 @@
 mod backend;
 mod clock;
 mod decode;
+mod latency;
 mod mixer;
 mod resample;
 mod riff_fallback;
@@ -27,6 +28,7 @@ use thiserror::Error;
 
 pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
 pub use crate::clock::Clock;
+pub use crate::latency::{HitLatency, HitStamps, PartStats, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
 pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
 
@@ -290,6 +292,9 @@ pub struct AudioStats {
     pub active_loops: u32,
     /// The shared stream bypasses the Windows audio effects (`AUDCLNT_STREAMOPTIONS_RAW`).
     pub raw_mode: bool,
+    /// `IAudioClient::GetStreamLatency` of the open WASAPI stream, ms (`None` on other paths): what Windows reports
+    /// for the engine, driver and DAC after the buffer (shared), or the hardware path including one buffer (exclusive).
+    pub windows_stream_latency_ms: Option<f64>,
 }
 
 /// Handle to a looping sound started with [`AudioEngine::start_loop`]. Copy it
@@ -1064,6 +1069,13 @@ impl AudioEngine {
     /// (plus the time the current callback needs to finish) before it is mixed, and
     /// then the device's output delay before it is heard.
     pub fn play_sample_with(&self, id: SampleId, volume: f32, balance: f32) -> bool {
+        self.play_sample_timed(id, volume, balance, HitStamps::default())
+    }
+
+    /// Like [`play_sample_with`](Self::play_sample_with), for a hit sound a key press caused: `stamps` are the QPC
+    /// readings of the press (see [`HitStamps`]), so the audio latency breakdown ([`hit_latency`](Self::hit_latency))
+    /// can cover it. Costs one QPC read more; allocates nothing.
+    pub fn play_sample_timed(&self, id: SampleId, volume: f32, balance: f32, stamps: HitStamps) -> bool {
         if id.0 >= self.sample_count.load(Ordering::Acquire) {
             return false;
         }
@@ -1071,7 +1083,15 @@ impl AudioEngine {
             sample: id.0,
             volume: clean_volume(volume),
             balance: clean_balance(balance),
+            stamps,
+            queued_qpc: qpc_now(),
         })
+    }
+
+    /// The delay from key press to hit sound, split into input, game, mix and device parts, over every hit sound
+    /// since the engine was made (it survives a re-open of the device). Method and limits: see the `latency` module.
+    pub fn hit_latency(&self) -> HitLatency {
+        self.shared.stats.hits.snapshot()
     }
 
     /// Starts a looping sound (slider slide, spinner spin) at `volume`, `balance`
@@ -1350,8 +1370,25 @@ impl AudioEngine {
             active_voices: st.active_voices.load(Ordering::Relaxed),
             active_loops: st.active_loops.load(Ordering::Relaxed),
             raw_mode,
+            windows_stream_latency_ms: matches!(
+                output_path,
+                OutputPath::WasapiSharedLowLatency | OutputPath::WasapiShared | OutputPath::WasapiExclusive
+            )
+            .then(wasapi_stream_latency_ms)
+            .flatten(),
         }
     }
+}
+
+#[cfg(windows)]
+fn wasapi_stream_latency_ms() -> Option<f64> {
+    let us = crate::wasapi::STREAM_LATENCY_US.load(Ordering::Relaxed);
+    (us != u32::MAX).then(|| f64::from(us) / 1000.0)
+}
+
+#[cfg(not(windows))]
+fn wasapi_stream_latency_ms() -> Option<f64> {
+    None
 }
 
 #[cfg(test)]

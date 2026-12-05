@@ -256,13 +256,14 @@ impl Mixer {
         debug_assert!(res.is_ok(), "garbage ring overflowed on audio thread");
     }
 
-    fn start_voice(&mut self, t: Trigger) {
+    /// Starts the voice; `false` when there was nothing to start (unknown or empty sample).
+    fn start_voice(&mut self, t: Trigger) -> bool {
         let idx = t.sample as usize;
         let Some(sample) = self.samples.get(idx).and_then(|s| s.as_ref()) else {
-            return;
+            return false;
         };
         if sample.frames == 0 {
-            return;
+            return false;
         }
         let id = SampleId(t.sample);
         let volume = clean_volume(t.volume);
@@ -277,7 +278,7 @@ impl Mixer {
         };
         if self.voices.len() < self.voices.capacity() {
             self.voices.push(voice);
-            return;
+            return true;
         }
         // Full: replace the oldest voice of the same sample, else the oldest voice.
         let oldest = |same: bool| {
@@ -291,6 +292,7 @@ impl Mixer {
         if let Some(i) = oldest(true).or_else(|| oldest(false)) {
             self.voices[i] = voice;
         }
+        true
     }
 
     fn drain_commands(&mut self, callback_now_ns: u64) -> Option<PendingTransport> {
@@ -590,8 +592,16 @@ impl Mixer {
 
         // 3. Start the sounds the game asked for since the last callback. They begin
         // with the first frame of this block (this is the trigger-to-mix latency).
+        // The first trigger of the block reads the clock once; the voice starts with this block's first frame, and
+        // `reported_delay` is the delay of that frame (see `latency`).
+        let mut rendered_qpc = 0i64;
         while let Some(t) = self.triggers.pop() {
-            self.start_voice(t);
+            if rendered_qpc == 0 {
+                rendered_qpc = crate::latency::qpc_now();
+            }
+            if self.start_voice(t) {
+                self.stats.hits.record(t.stamps, t.queued_qpc, rendered_qpc, reported_delay.as_nanos() as u64);
+            }
         }
         for (player, slot) in self.loops.iter_mut().zip(self.loop_bank.slots.iter()) {
             player.sync(slot);

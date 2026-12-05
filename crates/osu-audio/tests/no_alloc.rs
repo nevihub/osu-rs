@@ -108,7 +108,7 @@ fn callback_and_game_thread_triggers_never_allocate() {
     for i in 0..3_000u32 {
         let (_, g) = count(|| {
             for k in 0..6 {
-                engine.play_sample_with(hit, 0.7, (k as f32 - 3.0) / 3.0);
+                engine.play_sample_timed(hit, 0.7, (k as f32 - 3.0) / 3.0, osu_audio::HitStamps { input_qpc: 5, seen_qpc: 6 });
             }
             if i % 100 == 0 {
                 // Start two loops, retune them every callback, stop and start again.

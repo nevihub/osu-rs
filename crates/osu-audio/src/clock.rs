@@ -345,6 +345,8 @@ pub(crate) struct StatsShared {
     pub active_voices: AtomicU32,
     /// Looping sounds running at the end of the last callback.
     pub active_loops: AtomicU32,
+    /// Key press to hit sound breakdown ([`crate::latency`]).
+    pub hits: crate::latency::LatencyRecorder,
 }
 
 impl StatsShared {
@@ -359,6 +361,7 @@ impl StatsShared {
             dropped_commands: AtomicU64::new(0),
             active_voices: AtomicU32::new(0),
             active_loops: AtomicU32::new(0),
+            hits: crate::latency::LatencyRecorder::new(),
         }
     }
 

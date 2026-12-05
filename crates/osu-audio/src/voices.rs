@@ -12,6 +12,7 @@
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use crate::latency::HitStamps;
 use crate::mixer::SampleBuffer;
 use crate::resample::catmull_rom;
 
@@ -52,6 +53,9 @@ pub(crate) struct Trigger {
     pub sample: u32,
     pub volume: f32,
     pub balance: f32,
+    /// Key press stamps the game passed (zero when none) and the QPC reading when the game queued the trigger.
+    pub stamps: HitStamps,
+    pub queued_qpc: i64,
 }
 
 struct Cell {
@@ -84,6 +88,8 @@ impl TriggerQueue {
                     sample: 0,
                     volume: 0.0,
                     balance: 0.0,
+                    stamps: HitStamps { input_qpc: 0, seen_qpc: 0 },
+                    queued_qpc: 0,
                 }),
             })
             .collect();
@@ -444,15 +450,15 @@ mod tests {
     fn trigger_queue_is_fifo_and_bounded() {
         let q = TriggerQueue::new(4);
         for i in 0..4 {
-            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0 }));
+            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }));
         }
-        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0 }));
+        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }));
         for i in 0..4 {
             assert_eq!(q.pop().unwrap().sample, i);
         }
         assert!(q.pop().is_none());
         for round in 0..20u32 {
-            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0 }));
+            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }));
             assert_eq!(q.pop().unwrap().sample, round);
         }
     }
@@ -466,7 +472,7 @@ mod tests {
                 let q = Arc::clone(&q);
                 std::thread::spawn(move || {
                     for i in 0..200u32 {
-                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0 }) {
+                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }) {
                             std::thread::yield_now();
                         }
                     }

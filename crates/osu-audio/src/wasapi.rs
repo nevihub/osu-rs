@@ -158,6 +158,9 @@ pub(crate) struct FillDiag {
 #[cfg(test)]
 pub(crate) static TEST_FULL_FILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `GetStreamLatency` of the stream opened last, microseconds (`u32::MAX`: none yet), for the latency read-out.
+pub(crate) static STREAM_LATENCY_US: AtomicU32 = AtomicU32::new(u32::MAX);
+
 pub(crate) static FILL_DIAG: FillDiag = FillDiag {
     wakeups: AtomicU32::new(0),
     min_padding: AtomicU32::new(u32::MAX),
@@ -1493,6 +1496,7 @@ fn run_wasapi_thread<F>(
     // SAFETY: `audio_client` is initialized; returns downstream stream latency in 100ns units.
     let stream_latency_hns = unsafe { init.audio_client.GetStreamLatency() }.unwrap_or(0);
     let stream_latency_secs = stream_latency_hns.max(0) as f64 * 1e-7;
+    STREAM_LATENCY_US.store((stream_latency_hns.max(0) / 10).min(i64::from(u32::MAX - 1)) as u32, Ordering::Relaxed);
 
     let mut qpc_freq_i64: i64 = 0;
     // SAFETY: `qpc_freq_i64` is a valid out-parameter.
