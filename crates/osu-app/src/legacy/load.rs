@@ -462,18 +462,20 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
         star,
         star_colour,
         hud,
-        cursor_state: std::cell::Cell::new((f64::NEG_INFINITY, 1.0, false)),
         spinner_clear: std::cell::Cell::new((usize::MAX, 0.0)),
     })
 }
 
 /// A number font (`LegacySpriteText`): the glyph images of `prefix`, `0-9 , . % x`.
-fn number_font(up: &mut Uploader, stack: &SkinStack, font: Font) -> Result<Option<SpriteFont>, String> {
+fn number_font(up: &mut Uploader, stack: &SkinStack, font: Font, fixed: bool) -> Result<Option<SpriteFont>, String> {
     let spec = stack.font(font);
     if !stack.has_font(font).map_err(err)? {
         return Ok(None);
     }
-    let mut f = SpriteFont::new(-spec.overlap).fixed_width('5', &[',', '.', '%', 'x']);
+    let mut f = SpriteFont::new(-spec.overlap);
+    if fixed {
+        f = f.fixed_width('5', &[',', '.', '%', 'x']);
+    }
     for ch in "0123456789,.%x".chars() {
         if let Some(g) = stack.glyph(&spec.prefix, ch, None).map_err(err)? {
             let img = up.img(&g.value)?;
@@ -486,8 +488,8 @@ fn number_font(up: &mut Uploader, stack: &SkinStack, font: Font) -> Result<Optio
 }
 
 fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
-    let combo = number_font(up, stack, Font::Combo)?;
-    let score = number_font(up, stack, Font::Score)?;
+    let combo = number_font(up, stack, Font::Combo, true)?;
+    let score = number_font(up, stack, Font::Score, true)?;
     let health = match stack.health_bar().map_err(err)? {
         Some(h) => {
             let bg = up.img(&h.bg)?;
@@ -507,7 +509,10 @@ fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
     hud.key_bg = stack.texture("inputoverlay-background").map_err(err)?.map(|l| up.img(&l.value)).transpose()?;
     hud.key = stack.texture("inputoverlay-key").map_err(err)?.map(|l| up.img(&l.value)).transpose()?;
     hud.key_text = stack.custom_colour("InputOverlayText").map_or([0.0, 0.0, 0.0, 1.0], |c| colour(c.value));
-    hud.key_count = number_font(up, stack, Font::ScoreEntry)?;
+    // lazer: LegacySpinner's bonus and rpm texts are `LegacySpriteText`s without `FixedWidth` (only the score and accuracy
+    // counters set it).
+    hud.spinner_score = number_font(up, stack, Font::Score, false)?;
+    hud.key_count = number_font(up, stack, Font::ScoreEntry, true)?;
     for code in super::overlay::MOD_CODES {
         if let Some(name) = super::overlay::mod_picture(code)
             && let Some(l) = stack.texture(name).map_err(err)?

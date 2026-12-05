@@ -479,6 +479,13 @@ impl Judge {
         self.st.objs[index].phase == Phase::Alive
     }
 
+    /// Whether object `index` holds a drawable in lazer's `HitObjectContainer`: alive, and not yet gone after its result
+    /// (a judged slider stays until its fade-out ends). The pooled drawable of a slider is rented while this is true.
+    pub fn holds_drawable(&self, index: usize) -> bool {
+        let o = &self.st.objs[index];
+        o.phase == Phase::Alive && (o.res.is_none() || self.st.now < o.expire)
+    }
+
     pub fn is_skipped(&self, index: usize) -> bool {
         self.st.objs[index].skipped
     }

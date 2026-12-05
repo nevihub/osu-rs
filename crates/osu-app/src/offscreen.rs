@@ -21,13 +21,24 @@ use std::sync::Arc;
 pub struct Replay {
     inputs: Vec<ReplayFrame>,
     next: usize,
+    /// The replay played live, host frame by host frame ([`Replay::advance`]).
+    stepper: osu_judge::ReplayStepper,
 }
 
 impl Replay {
     /// A replay made of `frames`: the passes lazer's replay playback would make over them, with the input at each.
     pub fn from_frames(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame]) -> Replay {
         let passes = osu_judge::run_replay(Arc::clone(map), frames).passes;
-        Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), next: 0 }
+        // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
+        let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - 2000.0);
+        Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+    }
+
+    /// One host frame of a live play at reference time `t`: `pass` is called for each update pass lazer's frame
+    /// stability would run (see [`osu_judge::ReplayStepper`]), with the replay's cursor interpolated at the pass's time.
+    /// Use this or [`Replay::take_until`], not both.
+    pub fn advance(&mut self, t: f64, pass: impl FnMut(&ReplayFrame)) {
+        self.stepper.step(t, pass);
     }
 
     /// The next pass at or before map time `t`, if any.
@@ -40,6 +51,7 @@ impl Replay {
     /// Goes on from map time `t` (after a seek or restart).
     pub fn seek_to(&mut self, t: f64) {
         self.next = self.inputs.partition_point(|f| f.time < t);
+        self.stepper.seek(t);
     }
 
     /// The last pass's time.
@@ -140,13 +152,14 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
 
     for (t, path) in times {
         if let Some(rp) = replay.as_mut() {
-            // Every pass up to `t` goes to the judge, as the game would have fed it.
-            while let Some(f) = rp.take_until(t) {
-                input = Replay::input_of(&f);
+            // Every pass up to `t` goes to the judge, as the game would have fed it: a pass for each replay frame met on
+            // the way and a last one at `t`, the cursor interpolated.
+            rp.advance(t, |f| {
+                input = Replay::input_of(f);
                 keys.observe(&input, f.time);
                 judge.frame(f.time, &input);
                 trail.push(f.time, input.cursor);
-            }
+            });
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         let info = HudInfo {

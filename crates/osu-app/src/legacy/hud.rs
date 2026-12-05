@@ -28,6 +28,8 @@ pub struct HealthSet {
 pub struct HudSet {
     pub combo: Option<SpriteFont>,
     pub score: Option<SpriteFont>,
+    /// The score font with glyphs as wide as their pictures: the spinner's texts.
+    pub spinner_score: Option<SpriteFont>,
     pub health: Option<HealthSet>,
     /// lazer: LegacyKeyCounterDisplay's `inputoverlay-background` and LegacyKeyCounter's `inputoverlay-key`.
     pub key_bg: Option<Img>,
@@ -46,7 +48,7 @@ pub struct HudSet {
 
 impl HudSet {
     pub fn new(combo: Option<SpriteFont>, score: Option<SpriteFont>, health: Option<HealthSet>) -> Self {
-        Self { combo, score, health, key_bg: None, key: None, key_text: [0.0, 0.0, 0.0, 1.0], key_count: None, mod_icons: Vec::new(), combo_state: Cell::new((0, f64::NEG_INFINITY, 0)), anim: Default::default() }
+        Self { combo, score, spinner_score: None, health, key_bg: None, key: None, key_text: [0.0, 0.0, 0.0, 1.0], key_count: None, mod_icons: Vec::new(), combo_state: Cell::new((0, f64::NEG_INFINITY, 0)), anim: Default::default() }
     }
 }
 

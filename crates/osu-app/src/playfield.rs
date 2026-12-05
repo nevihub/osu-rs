@@ -459,7 +459,8 @@ impl Playfield {
             return;
         }
         let (disc, centre) = anim::spinner_scales(t, o.start_time, o.end_time, o.time_preempt);
-        let (rotation, progress, tracking, spm, bonus) = match ctx.judge.spinner(i) {
+        let look = ctx.judge.spinner(i);
+        let (rotation, progress, tracking, spm, bonus) = match look {
             Some(l) => (f64::from(l.rotation), f64::from(l.progress), f64::from(l.tracking), l.spm, l.bonus),
             None => {
                 let (rotation, progress) = spinner_state(o, sp, t);
@@ -483,6 +484,11 @@ impl Playfield {
                 hide_approach: self.map.mods.hidden,
                 spm,
                 bonus,
+                completed_at: look.and_then(|l| l.completed_at),
+                spin_fade: look.and_then(|l| l.spin_fade),
+                flash: look.and_then(|l| l.flash),
+                result_at: look.and_then(|l| l.result_at),
+                judged: look.is_some(),
             };
             l.spinner(scene, &a);
             return;

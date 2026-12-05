@@ -70,6 +70,15 @@ pub struct SpinnerLook {
     pub completed_spins: i32,
     /// The latest time `completed_spins` changed to a state that shows a bonus (`CurrentBonusScore > 0`), if ever.
     pub bonus: Option<SpinnerBonus>,
+    /// The pass at which the body first saw the spinner complete (`LegacySpinner.completed`), if it has.
+    pub completed_at: Option<f64>,
+    /// The latest hit spinner tick and the alpha the legacy `spin` picture had then: each hit starts a `FadeOut(300)` from
+    /// where the picture stood, so a run of ticks keeps stretching the fade. `None` before the first.
+    pub spin_fade: Option<(f64, f32)>,
+    /// When the latest bonus tick was hit (the legacy glow flashes white), if any.
+    pub flash: Option<f64>,
+    /// `HitStateUpdateTime`: when the spinner got its result, if it has.
+    pub result_at: Option<f64>,
 }
 
 /// One update of the spinner's bonus counter: `completedFullSpins` changed and `CurrentBonusScore` was above 0

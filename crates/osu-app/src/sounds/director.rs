@@ -67,7 +67,11 @@ pub struct TimedSound {
 #[derive(Clone, Copy, Default)]
 struct Slide {
     running: bool,
+    /// lazer: `slidingSample.Balance` of the slider's pooled `DrawableSlider`: what was last set on it, which can be
+    /// from another slider that used the drawable before.
     balance: f32,
+    /// Whether the slider is alive, i.e. holds a pooled drawable.
+    alive: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +94,9 @@ struct Spin {
     completed: i32,
     last_volume: f32,
     last_ratio: f32,
+    /// lazer: `DrawableSpinner.progressUnclamped` as the previous pass left it. `DrawableSpinner.Update` sets the sample's
+    /// frequency before the rotation tracker (a child) moves the rotation in the same pass.
+    prev_progress: f32,
 }
 
 impl Default for Spin {
@@ -108,6 +115,7 @@ impl Default for Spin {
             completed: 0,
             last_volume: -1.0,
             last_ratio: -1.0,
+            prev_progress: 0.0,
         }
     }
 }
@@ -136,6 +144,10 @@ pub struct Director {
     longest_slider: f64,
     longest_spinner: f64,
     slides: Vec<Slide>,
+    /// lazer: the `Balance` of each free `DrawableSlider` in its pool (`DrawablePool` is a stack: the drawable freed last
+    /// is rented first; a drawable that was never used has 0).
+    free_balances: Vec<f32>,
+    longest_preempt: f64,
     spins: Vec<Spin>,
     /// Objects with a running loop.
     running: Vec<u32>,
@@ -165,6 +177,8 @@ impl Director {
             }
         }
         let n = map.objects.len();
+        let sliders_n = sliders.len();
+        let longest_preempt = map.objects.iter().map(|o| o.time_preempt).fold(0.0, f64::max);
         Self {
             plan,
             map,
@@ -173,6 +187,8 @@ impl Director {
             longest_slider,
             longest_spinner,
             slides: vec![Slide::default(); n],
+            free_balances: Vec::with_capacity(sliders_n),
+            longest_preempt,
             spins: vec![Spin::default(); n],
             running: Vec::with_capacity(8),
             combo: 0,
@@ -210,6 +226,7 @@ impl Director {
     pub fn reset(&mut self, time: f64, out: &mut Vec<TimedSound>) {
         self.pause(time, out);
         self.slides.iter_mut().for_each(|s| *s = Slide::default());
+        self.free_balances.clear();
         self.spins.iter_mut().for_each(|s| *s = Spin::default());
         self.combo = 0;
         self.first_break_done = false;
@@ -285,11 +302,21 @@ impl Director {
                 k += 1;
             }
         }
-        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time);
+        // A slider holds a pooled drawable from the moment it is alive (before its start) until it is dead.
+        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time + self.longest_preempt);
         let lo = self.sliders.partition_point(|&i| objs[i as usize].start_time < time - self.longest_slider - 1000.0);
         for n in lo..hi.max(lo) {
             let i = self.sliders[n] as usize;
             let (HitObjectKind::Slider(s), looping) = (&objs[i].kind, plan.objects[i].looping) else { continue };
+            let alive = judge.holds_drawable(i);
+            if alive != self.slides[i].alive {
+                self.slides[i].alive = alive;
+                if alive {
+                    self.slides[i].balance = self.free_balances.pop().unwrap_or(0.0);
+                } else {
+                    self.free_balances.push(self.slides[i].balance);
+                }
+            }
             if looping.len == 0 || judge.is_skipped(i) {
                 continue;
             }
@@ -300,19 +327,21 @@ impl Director {
             let want = judge.slider_tracking(i).unwrap_or(false) && time >= o.start_time && !judged_at.is_some_and(|t| time > t);
             let st = self.slides[i];
             if want {
-                // lazer: the balance of the ball's position.
+                // lazer: `DrawableSlider.Update` plays the sample, then sets the balance of the ball's position: the play
+                // (and the trace of it) carries the balance the drawable had before.
                 let balance = playback_balance(plan.positional, o.stacked_position().x + s.position_at_time(time).x);
                 if !st.running {
                     for (part, c) in looping.range().enumerate() {
                         let volume = plan.cues[c].volume;
                         out.push(TimedSound {
                             time,
-                            event: SoundEvent::LoopStart { key: LoopKey { object: i as u32, part: part as u8 }, cue: c as u32, volume, balance, ratio: 1.0 },
+                            event: SoundEvent::LoopStart { key: LoopKey { object: i as u32, part: part as u8 }, cue: c as u32, volume, balance: st.balance, ratio: 1.0 },
                         });
                     }
                     self.running.push(i as u32);
-                    self.slides[i] = Slide { running: true, balance };
-                } else if balance != st.balance {
+                    self.slides[i].running = true;
+                }
+                if balance != st.balance {
                     for (part, c) in looping.range().enumerate() {
                         let volume = plan.cues[c].volume;
                         out.push(TimedSound { time, event: SoundEvent::LoopSet { key: LoopKey { object: i as u32, part: part as u8 }, volume, balance, ratio: 1.0 } });
@@ -354,6 +383,7 @@ impl Director {
             st.completed = view.completed_spins;
 
             let st = &mut self.spins[i];
+            let progress_before = std::mem::replace(&mut st.prev_progress, view.progress_unclamped);
             // lazer: IsSpinning is set before the disc catches up with the cursor, so it sees last update's disc.
             let spinnable = o.start_time <= time && o.end_time > time;
             let spinning = spinnable && (view.rotation - st.disc).abs() > SPINNING_DEGREES;
@@ -388,7 +418,8 @@ impl Director {
                 continue;
             }
             // lazer: DrawableSpinner.Update.
-            let progress = view.progress_unclamped; // lazer: DrawableSpinner.Update uses progressUnclamped for the spinning sample frequency.
+            // lazer: DrawableSpinner.Update uses progressUnclamped for the spinning sample frequency, as the pass before left it.
+            let progress = progress_before;
             let ratio = if plan.spinner_frequency_modulate { SPIN_MAX.min(SPIN_BASE + progress * SPIN_RATIO) } else { 1.0 };
             let vol = st.vol(time);
             let c = cues.looping.start as usize;

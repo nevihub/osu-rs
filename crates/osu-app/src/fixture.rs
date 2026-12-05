@@ -7,9 +7,11 @@
 //! - time is *gameplay time* (the map clock of `Snapshot.gameplay_time`). The oracle's own clock `time` runs 256 ms
 //!   ahead for a map whose clock starts at 0 (`player.GameplayClockContainer` starts 64 frames after the screen
 //!   settled); `ui_compare`-side scripts pair by `gameplay_time`, so a requested time here is a gameplay time.
-//! - the clock moves in steps of [`STEP_MS`] from the lead-in start; each step feeds the replay passes up to it to
-//!   the judge, runs one judge frame, and collects the sounds the director raised. A sound's trace time is the step
-//!   it was raised in (the oracle's trace time is the host step of the `SampleChannel.Play` call).
+//! - the clock moves in steps of [`STEP_MS`] from the lead-in start (a wanted time off that grid gets a step of its
+//!   own); each step is one host frame of lazer's frame stability: the replay's passes up to it run through the judge
+//!   (a pass for each replay frame met and a last one at the step, the cursor interpolated, see
+//!   [`crate::offscreen::Replay::advance`]), and the sounds the director raised are collected. A sound's trace time is
+//!   the step it was raised in (the oracle's trace time is the host step of the `SampleChannel.Play` call).
 //! - at a capture time the frame is composed, drawn and read back as a PNG (the window size, `--size`), and the
 //!   drawing code's own record of what it put on screen ([`crate::drawlog`]) is written with it: every picture with
 //!   the hit object and skin element it belongs to, its quad in window pixels, tint and blend.
@@ -151,12 +153,15 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         pf.recolour(l);
     }
 
-    // The oracle snaps a requested time to the first step at or after it.
-    let mut want: Vec<f64> = args.fixture_times.iter().map(|t| (t / STEP_MS).ceil() * STEP_MS).collect();
+    // A requested time is captured exactly: the oracle's own gameplay clock is not always on its 4 ms grid (the hand-over
+    // from the lead-in clock to the track's clock leaves it up to 2 ms off for a while), so a time off the grid gets a
+    // host frame of its own and the grid goes on after it.
+    let mut want: Vec<f64> = args.fixture_times.clone();
     want.sort_by(f64::total_cmp);
     want.dedup();
-    let last = *want.last().ok_or("--times names no capture time")?;
+    want.last().ok_or("--times names no capture time")?;
     let first_step = (pf.lead_in_ms().min(0.0) / STEP_MS).ceil() * STEP_MS;
+    let schedule = schedule(first_step, &want);
 
     let layout = Layout::for_window(w as f32, h as f32);
     let mut scene = Scene::new();
@@ -172,17 +177,16 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let mut trace: Vec<Value> = Vec::new();
     let mut snapshots: Vec<Value> = Vec::new();
 
-    let mut step = 0i64;
-    let mut t = first_step;
     let mut next = 0usize;
-    while t <= last + 1e-9 {
-        while let Some(f) = replay.take_until(t) {
-            input = Replay::input_of(&f);
+    for &t in &schedule {
+        // lazer: the game loop's update at `t` runs a pass for each replay frame it meets and a last one at `t`, the cursor
+        // interpolated between the frames around each pass (`OsuFramedReplayInputHandler`).
+        replay.advance(t, |f| {
+            input = Replay::input_of(f);
             keys.observe(&input, f.time);
             play.frame(f.time, &input);
             trail.push(f.time, input.cursor);
-        }
-        play.frame(t, &input);
+        });
         sounds.clear();
         play.take_sounds(&mut sounds);
         trace.extend(sounds.iter().filter_map(|e| trace_entry(&plan, t, e)));
@@ -236,8 +240,6 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             println!("{}: t={t} ms, {} pictures, {} slider bodies", path.display(), drawn.len(), bodies.len());
             next += 1;
         }
-        step += 1;
-        t = first_step + step as f64 * STEP_MS;
     }
 
     let doc = json!({
@@ -257,6 +259,29 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     std::fs::write(&out, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     println!("{}: {} snapshots, {} samples", out.display(), want.len(), doc["trace"].as_array().map_or(0, Vec::len));
     Ok(())
+}
+
+/// Every host frame of a fixture run: the grid of [`STEP_MS`] steps from `first` up to the last wanted time, and each
+/// wanted time that is not on the grid, in order.
+fn schedule(first: f64, want: &[f64]) -> Vec<f64> {
+    let last = want.last().copied().unwrap_or(first);
+    let mut v: Vec<f64> = Vec::with_capacity(((last - first) / STEP_MS) as usize + want.len() + 2);
+    let mut k = 0i64;
+    loop {
+        let t = first + k as f64 * STEP_MS;
+        if t > last + 1e-9 {
+            break;
+        }
+        v.push(t);
+        k += 1;
+    }
+    for &w in want {
+        if !v.iter().any(|&t| (t - w).abs() < 1e-9) {
+            v.push(w);
+        }
+    }
+    v.sort_by(f64::total_cmp);
+    v
 }
 
 /// A time in a file name: `5644`, or `5644.5`.

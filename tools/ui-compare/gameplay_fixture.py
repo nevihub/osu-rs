@@ -35,6 +35,10 @@ def run(cmd, env=None):
     return r.stdout
 
 
+def OSU_EXE():
+    return os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w2/debug/osu-app.exe")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--map", required=True)
@@ -72,6 +76,17 @@ def main():
         if args.mods:
             print("note: the oracle `player` target has no --mods; mods are not applied on its side", file=sys.stderr)
         run(cmd, env)
+    if os.path.exists(oracle_json):
+        # The oracle's gameplay clock is not always on its 4 ms grid (right after the lead-in it runs up to 2 ms off, see
+        # lazer's InterpolatingFramedClock hand-over): ours captures at the gameplay times the oracle really had.
+        if not args.no_ours:
+            snaps = json.load(open(oracle_json))["snapshots"]
+            exact = sorted(s["gameplay_time"] for s in snaps if s["time"] != BG_TIME_MS)
+            if len(exact) == len(times) and any(abs(e - t) > 1e-3 for e, t in zip(exact, sorted(times))):
+                cmd = [OSU_EXE(), "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:.4f}" for t in exact)]
+                if args.mods:
+                    cmd += ["--mods", args.mods]
+                run(cmd)
 
     report = os.path.join(out, "report.json")
     bg = os.path.join(out, f"oracle.t{BG_TIME_MS:g}.png")

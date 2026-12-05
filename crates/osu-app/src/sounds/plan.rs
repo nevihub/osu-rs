@@ -357,6 +357,10 @@ pub fn beatmap_skin(map: &PlayableBeatmap, read: &dyn Fn(&str) -> Option<Vec<u8>
 ///
 /// `level` is `PositionalHitsoundsLevel`. lazer works in float for the level and the relative position, in double
 /// for the product, and rounds to two decimals (to even on a tie, as `Math.Round` does).
+// shortcut: lazer's relative position is a float32 screen-space ratio (at 1920x1080 the playfield starts at
+// 383.99993896484375 and is 1152.0000610351562 wide), which pushes the exact ties x = 96, 160, 224 up by one hundredth;
+// here they round to even. 6 of 167 paired samples on the three fixture maps differ by 0.01. Upgrade: port the float32 layout
+// chain of OsuPlayfieldAdjustmentContainer for the window size in use.
 pub fn playback_balance(level: f32, x: f32) -> f32 {
     let rel = x / PLAYFIELD_SIZE.x;
     let adjust = f64::from(level * 2.0);

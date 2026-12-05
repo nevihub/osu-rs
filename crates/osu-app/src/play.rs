@@ -27,13 +27,25 @@ struct SpinnerState {
     completed_spins: i32,
     /// The latest change of it that showed a bonus.
     bonus: Option<SpinnerBonus>,
+    /// lazer: `SpinnerRotationTracker.Rotation` (degrees) as the last pass left it: the disc, damped towards the rotation.
+    disc: f32,
+    /// lazer: `DrawableSpinner.Progress` as the last pass left it.
+    progress: f32,
+    /// What the body draws: `disc` and `progress` as the pass before the last one left them. The legacy body
+    /// (`LegacySpinner.Update`) runs before `RotationTracker.Update` in a pass, so it reads the values of the pass before.
+    shown_disc: f32,
+    shown_progress: f32,
+    /// The pass at which the body first saw the spinner complete (`Result.TimeCompleted` was set a pass before).
+    completed_at: Option<f64>,
+    /// The latest hit spinner tick and the alpha of the `spin` picture then (see [`SpinnerLook::spin_fade`]).
+    spin_fade: Option<(f64, f32)>,
+    /// The latest bonus tick that was hit (`LegacyNewStyleSpinner` flashes the glow).
+    flash: Option<f64>,
 }
 
 impl SpinnerState {
     fn reset(&mut self) {
-        self.spm.reset();
-        self.completed_spins = 0;
-        self.bonus = None;
+        *self = Self::default();
     }
 }
 
@@ -222,6 +234,7 @@ impl PlayMode {
         for j in &raised {
             self.note_health_and_section(time, j);
             self.apply(j);
+            self.note_spinner_tick(j);
         }
         if let Some(d) = self.director.as_mut() {
             d.on_update(time, &self.judge, &raised, &mut self.sound_out);
@@ -229,6 +242,26 @@ impl PlayMode {
         raised.clear();
         self.raised = raised;
         self.after_update(time);
+    }
+
+    /// lazer: `LegacySpinner.UpdateStateTransforms` / `LegacyNewStyleSpinner.UpdateStateTransforms` act on the hit
+    /// state of a spinner tick (a bonus tick is a `DrawableSpinnerTick` too). The state starts at the result's time,
+    /// `Result.TimeAbsolute` = the pass's `Time.Current` = the tick's time plus its offset.
+    fn note_spinner_tick(&mut self, j: &Judgement) {
+        if j.nested != Some(NestedKind::SpinnerTick) || !j.result.is_hit() {
+            return;
+        }
+        let now = j.time + j.time_offset;
+        let o = &self.map.objects[j.index];
+        let st = &mut self.spinner_state[j.index];
+        let from = match st.spin_fade {
+            None => anim::spin_idle_alpha(now, o.start_time, o.end_time, o.time_fade_in),
+            Some((at, v)) => anim::spin_tick_fade(now, at, f64::from(v)),
+        };
+        st.spin_fade = Some((now, from as f32));
+        if j.max_result == HitResult::LargeBonus {
+            st.flash = Some(now);
+        }
     }
 
     /// Records one judgement the judge raised.
@@ -351,12 +384,29 @@ impl PlayMode {
 
         let dt = if self.last_time.is_finite() { (time - self.last_time).clamp(0.0, 200.0) } else { 0.0 };
         let k = (1.0 - SPINNER_DAMP.powf(dt)) as f32;
-        let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time <= time);
+        // lazer: a spinner is updated from `LifetimeStart = StartTime - TimePreempt` (its rate sampler records the rest of the
+        // window the rate reading looks back over).
+        let hi = self.spinners.partition_point(|&i| objs[i as usize].start_time - objs[i as usize].time_preempt <= time);
         let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < time - self.longest_spinner - 500.0);
         for &i in &self.spinners[lo..hi.max(lo)] {
             let i = i as usize;
             let on = self.judge.spinner_view(i).is_some_and(|v| v.spinning);
             self.spin[i] += (if on { 1.0 } else { 0.0 } - self.spin[i]) * k;
+            if let Some(v) = self.judge.spinner_view(i) {
+                let st = &mut self.spinner_state[i];
+                // lazer: the body's `Update` (disc angles, glow, scale) reads `RotationTracker.Rotation` and `Progress`
+                // before the tracker's own `Update` of this pass changes them.
+                st.shown_disc = st.disc;
+                st.shown_progress = st.progress;
+                if st.completed_at.is_none() && st.shown_progress >= 1.0 {
+                    st.completed_at = Some(time);
+                }
+                // lazer: SpinnerRotationTracker.Update: `Rotation = Interpolation.Damp(Rotation, currentRotation, 0.99, |Elapsed|)`,
+                // `currentRotation` being the sum of the rotation deltas the judge keeps (rate scaled).
+                let amount = 1.0 - 0.99f64.powf(dt);
+                st.disc = (f64::from(st.disc) + (f64::from(v.rotation) - f64::from(st.disc)) * amount) as f32;
+                st.progress = v.progress;
+            }
             // lazer: DrawableSpinner.UpdateAfterChildren: the rate sees the rotation until the end time, then the
             // bonus score follows the completed spins.
             // shortcut: sampled once per frame, not at each 1/60 s catch-up pass of the judge; only matters when
@@ -446,12 +496,16 @@ impl Judging for PlayMode {
         let v = self.judge.spinner_view(index)?;
         let st = &self.spinner_state[index];
         Some(SpinnerLook {
-            rotation: v.rotation.to_radians(),
-            progress: v.progress.clamp(0.0, 1.0),
+            rotation: st.shown_disc.to_radians(),
+            progress: st.shown_progress.clamp(0.0, 1.0),
             tracking: self.spin[index],
             spm: st.spm.result(),
             completed_spins: v.completed_spins,
             bonus: st.bonus,
+            completed_at: st.completed_at,
+            spin_fade: st.spin_fade,
+            flash: st.flash,
+            result_at: self.judge.object_result(index).map(|(_, at)| at),
         })
     }
 

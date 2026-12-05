@@ -186,8 +186,6 @@ pub struct Legacy {
     pub star: Option<Img>,
     pub star_colour: Color,
     pub hud: hud::HudSet,
-    /// Cursor expand state: `(map time of the last change, scale then)`; the scale is eased from there.
-    pub cursor_state: std::cell::Cell<(f64, f32, bool)>,
     /// The spinner whose `clear` picture is up and when it first showed: `(index, map time)`.
     pub(crate) spinner_clear: std::cell::Cell<(usize, f64)>,
 }

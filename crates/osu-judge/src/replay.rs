@@ -102,17 +102,23 @@ pub struct ReplayOutcome {
 }
 
 /// lazer: FramedReplayInputHandler, with every frame already received.
-struct FrameCursor<'a> {
-    frames: &'a [ReplayFrame],
+struct FrameCursor {
+    frames: Arc<[ReplayFrame]>,
     /// lazer: currentFrameIndex.
     index: isize,
     /// lazer: CurrentTime.
     current_time: f64,
 }
 
-impl<'a> FrameCursor<'a> {
-    fn new(frames: &'a [ReplayFrame]) -> Self {
-        Self { frames, index: -1, current_time: f64::NEG_INFINITY }
+impl FrameCursor {
+    fn new(frames: &[ReplayFrame]) -> Self {
+        Self { frames: Arc::from(frames), index: -1, current_time: f64::NEG_INFINITY }
+    }
+
+    /// Puts the handler where a seek to `time` leaves it: on the last frame at or before `time`.
+    fn seek(&mut self, time: f64) {
+        self.index = self.frames.partition_point(|f| f.time <= time) as isize - 1;
+        self.current_time = time.max(self.frame_time(self.index));
     }
 
     fn frame_time(&self, index: isize) -> f64 {
@@ -181,6 +187,75 @@ fn interpolate(time: f64, start: &ReplayFrame, end: &ReplayFrame) -> Vec2 {
 
     let t = (current / duration) as f64 as f32;
     v1 + t * (v2 - v1)
+}
+
+/// A replay played live: lazer's `FrameStabilityContainer.UpdateSubTree` over a `FramedReplayInputHandler`, for a
+/// game loop with its own frame times (the app's window, the fixture's 4 ms steps).
+///
+/// Each host frame gives the reference clock's time to [`ReplayStepper::step`], which runs one update pass for every
+/// step lazer would make: the replay handler snaps to each replay frame it meets, a gap over 1.2 sixtieths of a second
+/// is crossed one sixtieth at a time, and the passes repeat until the clock has caught up with the reference. Every pass
+/// carries the replay's input at its time: the cursor interpolated between the two frames around it, and the buttons of
+/// the frame behind it.
+///
+/// lazer: FrameStabilityContainer.updateClock / applyFrameStability / updateReplay,
+/// FramedReplayInputHandler.SetFrameFromTime, OsuFramedReplayInputHandler.CollectReplayInputs.
+pub struct ReplayStepper {
+    cursor: FrameCursor,
+    /// lazer: `manualClock.CurrentTime`, the time of the last pass.
+    manual: f64,
+    /// lazer: `firstConsumption`.
+    first: bool,
+    /// lazer: `DrawableRuleset.GameplayStartTime`.
+    gameplay_start: f64,
+}
+
+impl ReplayStepper {
+    /// `gameplay_start` is lazer's `GameplayStartTime`: the first object's start minus 2000 ms.
+    pub fn new(frames: &[ReplayFrame], gameplay_start: f64) -> Self {
+        Self { cursor: FrameCursor::new(frames), manual: f64::NEG_INFINITY, first: true, gameplay_start }
+    }
+
+    /// One host frame at reference time `reference`: calls `pass(frame)` for each update pass, the last one at
+    /// `reference` unless the replay clock could not get there. Does not allocate.
+    pub fn step(&mut self, reference: f64, mut pass: impl FnMut(&ReplayFrame)) {
+        loop {
+            let mut proposed = reference;
+
+            // lazer: applyFrameStability. The first update seeks straight to the proposed time.
+            if self.first {
+                self.first = false;
+            } else if self.manual < self.gameplay_start {
+                proposed = self.gameplay_start.min(proposed);
+            } else if (self.manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+                proposed = if proposed > self.manual { proposed.min(self.manual + SIXTY_FRAME_TIME) } else { proposed.max(self.manual - SIXTY_FRAME_TIME) };
+            }
+
+            let (before, at) = (self.manual, self.cursor.index);
+            let time = self.cursor.set_frame_from_time(proposed);
+            self.manual = time;
+            let (pos, left, right) = self.cursor.input();
+            pass(&ReplayFrame { time, x: pos.x, y: pos.y, left, right });
+
+            // lazer: RequiresCatchUp while the replay clock is behind the reference clock. A pass that moved neither
+            // the time nor the frame cannot get any closer (lazer's own limit is 10 ms of real time).
+            if time == reference || (time == before && self.cursor.index == at) {
+                break;
+            }
+        }
+    }
+
+    /// A seek or restart to `time`: the replay clock stands there, the handler on the frame at or before it.
+    pub fn seek(&mut self, time: f64) {
+        self.cursor.seek(time);
+        self.manual = time;
+        self.first = false;
+    }
+
+    /// The last pass's time (negative infinity before the first).
+    pub fn time(&self) -> f64 {
+        self.manual
+    }
 }
 
 /// Plays `frames` through a fresh [`Judge`], generating the update passes the way lazer's replay playback does.
@@ -322,4 +397,61 @@ pub fn replay_inputs_at(frames: &[ReplayFrame], passes: &[f64]) -> Vec<ReplayFra
     }
 
     inputs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(time: f64, x: f32, y: f32, left: bool) -> ReplayFrame {
+        ReplayFrame { time, x, y, left, right: false }
+    }
+
+    fn collect(s: &mut ReplayStepper, reference: f64) -> Vec<ReplayFrame> {
+        let mut v = Vec::new();
+        s.step(reference, |f| v.push(*f));
+        v
+    }
+
+    #[test]
+    fn a_host_frame_ends_on_the_reference_with_the_cursor_interpolated() {
+        let frames = [frame(0.0, 0.0, 0.0, false), frame(100.0, 100.0, 0.0, true), frame(200.0, 100.0, 100.0, false)];
+        let mut s = ReplayStepper::new(&frames, f64::NEG_INFINITY);
+        // first consumption: the handler snaps to the first frame, then catches up one sixtieth at a time
+        let first = collect(&mut s, 50.0);
+        assert_eq!(first.first().map(|f| f.time), Some(0.0));
+        let last = first.last().unwrap();
+        assert_eq!(last.time, 50.0);
+        assert!((last.x - 50.0).abs() < 1e-4 && last.y == 0.0, "{last:?}");
+        assert!(!last.left, "the buttons are those of the frame behind (the one at 0)");
+        // a small step is one pass, at the reference
+        let next = collect(&mut s, 60.0);
+        assert_eq!(next.len(), 1);
+        assert!((next[0].x - 60.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_pass_stops_on_each_replay_frame_it_crosses() {
+        let frames = [frame(0.0, 0.0, 0.0, false), frame(10.0, 10.0, 0.0, true), frame(15.0, 10.0, 5.0, false)];
+        let mut s = ReplayStepper::new(&frames, f64::NEG_INFINITY);
+        collect(&mut s, 0.0);
+        // 0 -> 18 ms in one host frame: frames at 10 and 15 are met on the way, none is skipped
+        let passes = collect(&mut s, 18.0);
+        let times: Vec<f64> = passes.iter().map(|f| f.time).collect();
+        assert_eq!(times, vec![10.0, 15.0, 18.0]);
+        assert!(passes[0].left && !passes[1].left, "{passes:?}");
+        assert_eq!(passes[2].y, 5.0, "past the last frame the cursor stays there");
+    }
+
+    #[test]
+    fn a_seek_puts_the_handler_on_the_frame_at_or_before_it() {
+        let frames = [frame(0.0, 0.0, 0.0, false), frame(100.0, 100.0, 0.0, true), frame(200.0, 100.0, 100.0, false)];
+        let mut s = ReplayStepper::new(&frames, f64::NEG_INFINITY);
+        collect(&mut s, 50.0);
+        s.seek(150.0);
+        let p = collect(&mut s, 160.0);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].left);
+        assert!((p[0].y - 60.0).abs() < 1e-4, "{:?}", p[0]);
+    }
 }

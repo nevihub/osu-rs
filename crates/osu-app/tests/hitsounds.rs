@@ -309,7 +309,7 @@ fn recorded(plan: &SoundPlan, map: &PlayableBeatmap, events: &[TimedSound]) -> (
         Outcome::Found(_) => basename(&c.lookup).to_string(),
         _ => String::new(),
     };
-    for e in events {
+    for (n, e) in events.iter().enumerate() {
         match e.event {
             SoundEvent::Shot { cue } => {
                 let c = &plan.cues[cue as usize];
@@ -321,7 +321,17 @@ fn recorded(plan: &SoundPlan, map: &PlayableBeatmap, events: &[TimedSound]) -> (
                     continue;
                 }
                 let c = &plan.cues[cue as usize];
-                out.push(Rec { time: e.time, what: format!("loop:{}", c.kind.name()), file: file(c), volume, balance });
+                // lazer sets the balance right after Play(): the start carries the pooled drawable's old balance (the
+                // fixture's sample trace checks that), the settled one is the LoopSet of the same update.
+                let settled = events[n + 1..]
+                    .iter()
+                    .take_while(|f| f.time == e.time)
+                    .find_map(|f| match f.event {
+                        SoundEvent::LoopSet { key: k, balance, .. } if k == key => Some(balance),
+                        _ => None,
+                    })
+                    .unwrap_or(balance);
+                out.push(Rec { time: e.time, what: format!("loop:{}", c.kind.name()), file: file(c), volume, balance: settled });
             }
             SoundEvent::LoopStop { key } => {
                 if matches!(map.objects[key.object as usize].kind, HitObjectKind::Spinner(_)) {
@@ -521,9 +531,16 @@ fn check_spinners(map: &PlayableBeatmap, plan: &SoundPlan, trace: &[Update], eve
                 SoundEvent::LoopStart { volume, ratio, .. } | SoundEvent::LoopSet { volume, ratio, .. } => (volume, ratio),
                 _ => continue,
             };
-            // lazer: DrawableSpinner.Update: the frequency follows the progress.
-            let progress = by_time[&e.time.to_bits()].spins.iter().find(|(k, _)| *k == i).map(|(_, v)| v.progress_unclamped).unwrap();
-            // lazer: DrawableSpinner.Update uses progressUnclamped for the frequency (DrawableSpinner.cs:287).
+            // lazer: DrawableSpinner.Update uses progressUnclamped for the frequency (DrawableSpinner.cs:287). It runs before
+            // the rotation tracker's Update of the same pass, so it sees the progress the pass before left.
+            assert!(by_time.contains_key(&e.time.to_bits()));
+            let progress = trace
+                .iter()
+                .take_while(|u| u.time < e.time)
+                .filter(|u| u.time >= o.start_time) // before its start a spinner has not turned (the director sees it from then on)
+                .filter_map(|u| u.spins.iter().find(|(k, _)| *k == i).map(|(_, v)| v.progress_unclamped))
+                .last()
+                .unwrap_or(0.0);
             let want = (100_000.0f32 / 44_100.0).min(20_000.0f32 / 44_100.0 + progress * (40_000.0f32 / 44_100.0));
             if (ratio - want).abs() > 1e-6 {
                 return Err(format!("{case}: spinner {i} at {}: frequency {ratio}, expected {want}", e.time));

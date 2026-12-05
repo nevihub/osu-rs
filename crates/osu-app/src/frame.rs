@@ -105,7 +105,7 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
         l.cursor_stars(scene, unit, stars.alive(t));
     }
     let map_scale = pf.map.objects.first().map_or(0.5, |o| o.scale);
-    l.cursor(scene, at(pos), t, input.any_button(), map_scale, unit);
+    l.cursor(scene, at(pos), [t, pf.lead_in_ms().min(0.0)], info.keys.cursor.scale(t), map_scale, unit);
     crate::drawlog::clear();
     scene.set_window_space(false);
 }

@@ -62,7 +62,9 @@ impl Legacy {
     /// growing to 1.4 (Out), as `updateStateTransforms` does.
     pub fn circle_back(&self, scene: &mut Scene, set: &CircleSet, p: &PieceArgs) {
         let (alpha, k) = hit_look(p);
-        let col = [p.accent[0] * p.dim, p.accent[1] * p.dim, p.accent[2] * p.dim, alpha * p.fade];
+        // lazer: the dim is the object's colour and the combo colour the picture's: the framework multiplies them in linear light.
+        let tint = crate::anim::tinted([p.accent[0], p.accent[1], p.accent[2]], p.dim);
+        let col = [tint[0], tint[1], tint[2], alpha * p.fade];
         crate::drawlog::layer("circle");
         set.circle.draw_k(scene, p.center, p.scale * k, 0.0, col, Blend::Alpha);
         if p.kiai > 0.0 {
@@ -71,7 +73,8 @@ impl Legacy {
             // inside the same container (`CircleSprite.Colour` = the combo colour), so its colour is combo colour times
             // tint, and it shares the piece's hit transform and the object's dim.
             let t = crate::anim::kiai_tint([p.accent[0], p.accent[1], p.accent[2]]);
-            let c = [p.accent[0] * t[0] * p.dim, p.accent[1] * t[1] * p.dim, p.accent[2] * t[2] * p.dim, alpha * p.fade * p.kiai];
+            let t = crate::anim::tinted(crate::anim::tinted_by([p.accent[0], p.accent[1], p.accent[2]], t), p.dim);
+            let c = [t[0], t[1], t[2], alpha * p.fade * p.kiai];
             set.circle.draw_k(scene, p.center, p.scale * k, 0.0, c, Blend::Additive);
         }
     }
@@ -473,6 +476,16 @@ pub struct SpinnerArgs {
     pub spm: f64,
     /// The latest change of the completed spins that shows a bonus (the counter above the `spin` picture).
     pub bonus: Option<SpinnerBonus>,
+    /// The pass at which the body first saw the spinner complete.
+    pub completed_at: Option<f64>,
+    /// The latest hit spinner tick and the alpha of the `spin` picture then.
+    pub spin_fade: Option<(f64, f32)>,
+    /// When the latest bonus tick was hit.
+    pub flash: Option<f64>,
+    /// `HitStateUpdateTime`: when the spinner got its result.
+    pub result_at: Option<f64>,
+    /// Whether the judge drives this spinner (without it the times above are not known and the end time stands in).
+    pub judged: bool,
 }
 
 impl Legacy {
@@ -480,7 +493,9 @@ impl Legacy {
     /// LegacyOldStyleSpinner or LegacyNewStyleSpinner, as the skin's pictures say.
     pub fn spinner(&self, scene: &mut Scene, a: &SpinnerArgs) {
         let Some(s) = &self.spinner else { return };
-        let fade = progress(a.t, a.start - a.fade_in, a.fade_in) * (1.0 - progress(a.t, a.end, 240.0));
+        // lazer: `DrawableSpinner.UpdateHitStateTransforms`: `FadeOut(240)` from `HitStateUpdateTime`, the result's time.
+        let gone = if a.judged { a.result_at.map_or(0.0, |r| progress(a.t, r, 240.0)) } else { progress(a.t, a.end, 240.0) };
+        let fade = progress(a.t, a.start - a.fade_in, a.fade_in) * (1.0 - gone);
         if fade <= 0.0 {
             return;
         }
@@ -498,10 +513,13 @@ impl Legacy {
             let c = at(320.0, Y_CENTRE);
             if let Some(g) = &s.glow {
                 crate::drawlog::layer("spinner-glow");
-                // Alpha = Progress; after a hit (any result but a miss) it fades out over 300 ms.
-                // shortcut: a hit is taken as progress above 0.25 (lazer's Meh threshold) and bonus tick flashes are not drawn.
-                let out = if a.progress > 0.25 { 1.0 - progress(a.t, a.end, 300.0) as f32 } else { 1.0 };
-                g.draw_k(scene, c, k, 0.0, [3.0 / 255.0, 151.0 / 255.0, 1.0, fade * a.progress.clamp(0.0, 1.0) * out], Blend::Additive);
+                // lazer: `glow.Alpha = DrawableSpinner.Progress` in every `Update`, which runs after the transforms: the
+                // `FadeOut(300)` of a hit never shows. A bonus tick's `FlashColour(White, 200)` goes from white back to the
+                // glow colour in linear light.
+                let base = [3.0 / 255.0, 151.0 / 255.0, 1.0];
+                let flash = a.flash.map_or(1.0, |f| progress(a.t, f, 200.0) as f32);
+                let tint = base.map(|b| if flash >= 1.0 { b } else { srgb_from_linear(linear_from_srgb(1.0) * (1.0 - flash) + linear_from_srgb(b) * flash) });
+                g.draw_k(scene, c, k, 0.0, [tint[0], tint[1], tint[2], fade * a.progress.clamp(0.0, 1.0)], Blend::Additive);
             }
             // turnRatio: the top disc turns at half speed when the skin has a `spinner-middle2` picture.
             let top_rot = a.rotation * if s.middle2.is_some() { 0.5 } else { 1.0 };
@@ -573,7 +591,7 @@ impl Legacy {
         // rpm panel. Each change of the completed spins that leaves a bonus score above 0 sets the text and restarts
         // the animation: the maximum one is scaled 1.4 to 1.8 over 1000 ms and fades over 500 ms (both Out), a
         // lower one is scaled 2 x to 1.28 x the sprite scale over 800 ms and fades over 800 ms (both Out).
-        if let (Some(font), Some(b)) = (&self.hud.score, a.bonus) {
+        if let (Some(font), Some(b)) = (&self.hud.spinner_score, a.bonus) {
             let e = a.t - b.time_ms;
             if e >= 0.0 {
                 let (scale, alpha) = if b.max {
@@ -597,24 +615,33 @@ impl Legacy {
             let c = at(233.0 + r.size[0] * SCALE / 2.0, 445.0 + slide + r.size[1] * SCALE / 2.0);
             r.draw_k(scene, c, SCALE, 0.0, white, Blend::Alpha);
         }
-        if let Some(font) = &self.hud.score {
+        if let Some(font) = &self.hud.spinner_score {
             let mut buf = [0u8; 12];
             crate::drawlog::layer("spinner-rpm-text");
             if crate::drawlog::on() {
-                crate::drawlog::text(at(400.0, 448.0 + slide), SCALE * 0.9, [1.0; 4], false, digits(a.spm.trunc() as u32, &mut buf));
+                // the log notes the centre of the text; the origin is the top right corner
+                let txt = digits(a.spm.trunc() as u32, &mut buf);
+                let [w, h] = font.measure(txt);
+                let corner = at(400.0, 448.0 + slide);
+                crate::drawlog::text([corner[0] - w * SCALE * 0.9 / 2.0, corner[1] + h * SCALE * 0.9 / 2.0], SCALE * 0.9, [1.0; 4], false, txt);
             }
             // Origin top right at (400, 448); scale 0.625 * 0.9. lazer: `Math.Truncate(spm).ToString("#0")`.
             scene.sprite_text(font, at(400.0, 448.0 + slide), [1.0, 0.0], SCALE * 0.9, white, Blend::Alpha, digits(a.spm.trunc() as u32, &mut buf));
         }
         if let Some(sp) = &s.spin {
-            crate::drawlog::layer("spinner-spin");
-            let k = progress(a.t, a.start - a.fade_in / 2.0, a.fade_in / 2.0) as f32 * (1.0 - progress(a.t, a.end - 400.0f64.min(a.end - a.start), 400.0f64.min(a.end - a.start)) as f32);
-            sp.draw_k(scene, at(320.0, TOP + 335.0), SCALE, 0.0, [1.0, 1.0, 1.0, fade * k], Blend::Alpha);
+            // lazer: `Drawable.IsPresent` needs an alpha above 0.0001, so a picture faded that far is not drawn at all.
+            let k = fade * spin_alpha(a);
+            if k > 0.0001 {
+                crate::drawlog::layer("spinner-spin");
+                sp.draw_k(scene, at(320.0, TOP + 335.0), SCALE, 0.0, [1.0, 1.0, 1.0, k], Blend::Alpha);
+            }
         }
         if let Some(c) = &s.clear
             && a.progress >= 1.0
         {
-            let done = self.spinner_done(a.index, a.t);
+            // lazer: LegacySpinner.onCompletedChanged: from the pass that saw `completed`, but not later than 400 ms before the
+            // hit state's time (the end time while the spinner has no result).
+            let done = a.completed_at.unwrap_or_else(|| self.spinner_done(a.index, a.t)).min(a.end - 400.0);
             let e = a.t - done;
             let k = if e < 0.0 {
                 SCALE * 2.0
@@ -646,28 +673,20 @@ fn hash01(seed: u32) -> f32 {
 
 impl Legacy {
     /// lazer: LegacyCursor (the `cursor` picture, rotating once per 10 s when `CursorRotate`, 1.3 times larger
-    /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space.
-    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], t: f64, pressed: bool, map_scale: f32, unit: f32) {
+    /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space. `clock` is the map time and the
+    /// gameplay clock's start, where the rotation begins; `expand` the scale the buttons give it (1 to 1.3).
+    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], clock: [f64; 2], expand: f32, map_scale: f32, unit: f32) {
+        let [t, spin_from] = clock;
         let Some(c) = &self.cursor else { return };
         // lazer: the cursor sits in the playfield (Playfield.Cursor), so its picture, already shrunk by
         // STABLE_MAGIC_SCALE_FACTOR, is drawn at the playfield's scale `unit` (OsuPlayfieldAdjustmentContainer: 1.6 *
         // min(w/1024, h/768)) times the cursor size.
         let size = self.cursor_size * unit * if self.auto_cursor_size { 1.8 * map_scale } else { 1.0 };
-        // Expand: ScaleTo(1) then ScaleTo(1.3, 100, Out) on press; ScaleTo(1, 100, Out) on release.
-        let (t0, from, was) = self.cursor_state.get();
-        let target = if pressed { 1.3 } else { 1.0 };
-        let mut cur = from;
-        if c.expand {
-            if was != pressed || t < t0 {
-                let v_now = from + (if was { 1.3 } else { 1.0 } - from) * out_quad(progress(t, t0, 100.0)) as f32;
-                let start = if pressed { 1.0f32.min(v_now) } else { v_now };
-                self.cursor_state.set((t, start, pressed));
-                cur = start;
-            } else {
-                cur = from + (target - from) * out_quad(progress(t, t0, 100.0)) as f32;
-            }
-        }
-        let angle = if c.rotate { ((t / 10_000.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32 } else { 0.0 };
+        // lazer: LegacyCursor.Expand / Contract (`overlay::CursorExpand` follows the inputs at their own times).
+        let cur = if c.expand { expand } else { 1.0 };
+        // lazer: `Spin(REVOLUTION_DURATION)` starts in `LoadComplete`, when the gameplay clock stands at its start (the
+        // lead-in start `spin_from`), not at map time 0.
+        let angle = if c.rotate { (((t - spin_from) / 10_000.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32 } else { 0.0 };
         let k = size * cur;
         let origin = |img: &Img, k: f32| {
             if c.centre {
@@ -729,6 +748,28 @@ impl Legacy {
     }
 }
 
+/// lazer: the alpha of `LegacySpinner.spin` (the `spin` picture) at `a.t`. Its transforms: `FadeInFromZero` over half the
+/// fade-in time before the start; `FadeOutFromOne` over the last `min(400, duration)` ms; and `FadeOut(300)` from every
+/// hit tick, each starting from where the picture stands then (a run of ticks stretches the fade), whose insertion
+/// removes the transforms that start later, the end fade among them. The result re-adds the fade-in and the end fade,
+/// which removes the tick fades: after it only those two remain.
+fn spin_alpha(a: &SpinnerArgs) -> f32 {
+    let fade_in = progress(a.t, a.start - a.fade_in / 2.0, a.fade_in / 2.0);
+    if let Some(r) = a.result_at.filter(|_| a.judged) {
+        let len = 400.0f64.min(a.end - a.start);
+        return (fade_in * (1.0 - progress(a.t, r - len, len))) as f32;
+    }
+    match a.spin_fade {
+        Some((at, from)) if a.t >= at => crate::anim::spin_tick_fade(a.t, at, f64::from(from)) as f32,
+        _ => crate::anim::spin_idle_alpha(a.t, a.start, a.end, a.fade_in) as f32,
+    }
+}
+
+/// The linear-light value of an sRGB-encoded channel.
+fn linear_from_srgb(c: f32) -> f32 {
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
 /// The sRGB-encoded value of a linear-light channel.
 fn srgb_from_linear(c: f32) -> f32 {
     if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
@@ -767,5 +808,62 @@ mod hidden_tests {
         assert!((srgb_from_linear(1.0 - 0.9288) - 0.296).abs() < 2e-3);
         assert_eq!(srgb_from_linear(0.0), 0.0);
         assert!((srgb_from_linear(1.0) - 1.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod spinner_tests {
+    use super::*;
+
+    fn args(t: f64, spin_fade: Option<(f64, f32)>, result_at: Option<f64>) -> SpinnerArgs {
+        SpinnerArgs {
+            t,
+            start: 1000.0,
+            end: 3000.0,
+            fade_in: 400.0,
+            rotation: 0.0,
+            progress: 0.0,
+            seed: 0,
+            index: 0,
+            hide_approach: false,
+            spm: 0.0,
+            bonus: None,
+            completed_at: None,
+            spin_fade,
+            flash: None,
+            result_at,
+            judged: true,
+        }
+    }
+
+    #[test]
+    fn the_spin_picture_fades_in_and_out_with_no_tick() {
+        assert_eq!(spin_alpha(&args(700.0, None, None)), 0.0);
+        assert!((spin_alpha(&args(900.0, None, None)) - 0.5).abs() < 1e-6);
+        assert_eq!(spin_alpha(&args(2000.0, None, None)), 1.0);
+        // the last 400 ms of a 2000 ms spinner
+        assert!((spin_alpha(&args(2800.0, None, None)) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_hit_tick_fades_the_spin_picture_over_300_ms_and_the_next_one_stretches_it() {
+        // the tick at 1500 starts from 1; 100 ms in it stands at 2/3
+        assert!((spin_alpha(&args(1600.0, Some((1500.0, 1.0)), None)) - 2.0 / 3.0).abs() < 1e-6);
+        // a second tick 150 ms later found it at 0.5 and fades from there: 0.25 another 150 ms on
+        assert!((crate::anim::spin_tick_fade(1650.0, 1500.0, 1.0) - 0.5).abs() < 1e-9);
+        assert!((spin_alpha(&args(1800.0, Some((1650.0, 0.5)), None)) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_result_replaces_the_tick_fades_with_the_end_fade() {
+        // result at 3000: the end fade runs 2600..3000, whatever the ticks did before
+        assert_eq!(spin_alpha(&args(2500.0, Some((1500.0, 1.0)), Some(3000.0))), 1.0);
+        assert!((spin_alpha(&args(2800.0, Some((1500.0, 1.0)), Some(3000.0))) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_glow_flash_goes_back_through_linear_light() {
+        assert!((linear_from_srgb(srgb_from_linear(0.3)) - 0.3).abs() < 1e-5);
+        assert!((linear_from_srgb(1.0) - 1.0).abs() < 1e-6);
     }
 }

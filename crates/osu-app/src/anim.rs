@@ -101,9 +101,51 @@ pub fn circle_look(t: f64, start: f64, preempt: f64, fade_in: f64) -> Option<Cir
 
 /// Colour factor of a fresh circle: lazer dims it to 195/255 until 400 ms before its hit time, then ramps
 /// to white over 100 ms. lazer: DrawableOsuHitObject.applyDim.
+///
+/// The framework interpolates colours in linear light (PROVEN on the spinner's middle: oracle G 0.876 and 0.296), so the
+/// ramp runs in linear light and the factor is its sRGB value. lazer: `SRGBColour` interpolation.
 pub fn dim_at(t: f64, start: f64) -> f32 {
     let k = progress(t, start - MISS_WINDOW, 100.0);
-    (195.0 / 255.0 + (1.0 - 195.0 / 255.0) * k) as f32
+    if k >= 1.0 {
+        return 1.0;
+    }
+    let from = linear_from_srgb(195.0 / 255.0);
+    srgb_from_linear(from + (1.0 - from) * k) as f32
+}
+
+/// A colour times a grey factor the way the framework multiplies colours: in linear light, unless one side is white.
+/// lazer: `SRGBColour.operator *` (what a child's colour does to its parent's in `DrawColourInfo`).
+pub fn tinted(c: [f32; 3], factor: f32) -> [f32; 3] {
+    if factor == 1.0 {
+        return c;
+    }
+    let f = linear_from_srgb(f64::from(factor));
+    c.map(|v| if v == 1.0 { factor } else { srgb_from_linear(linear_from_srgb(f64::from(v)) * f) as f32 })
+}
+
+/// A colour times another one, channel by channel, in linear light (white on either side leaves the other).
+pub fn tinted_by(c: [f32; 3], t: [f32; 3]) -> [f32; 3] {
+    let mut out = c;
+    for i in 0..3 {
+        out[i] = if t[i] == 1.0 {
+            c[i]
+        } else if c[i] == 1.0 {
+            t[i]
+        } else {
+            srgb_from_linear(linear_from_srgb(f64::from(c[i])) * linear_from_srgb(f64::from(t[i]))) as f32
+        };
+    }
+    out
+}
+
+/// The linear-light value of an sRGB-encoded channel (0..1).
+pub fn linear_from_srgb(c: f64) -> f64 {
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// The sRGB-encoded value of a linear-light channel (0..1).
+pub fn srgb_from_linear(c: f64) -> f64 {
+    if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
 /// `circle_look` for a circle hit at `hit` (map time) instead of exactly on time.
@@ -475,6 +517,19 @@ pub fn kiai_tint(c: [f32; 3]) -> [f32; 3] {
     [f(c[0]), f(c[1]), f(c[2])]
 }
 
+/// lazer: the alpha of the legacy spinner's `spin` picture with no tick hit yet (`LegacySpinner.UpdateStateTransforms`):
+/// `FadeInFromZero` over half the fade-in time before the start, then `FadeOutFromOne` over the last `min(400, duration)` ms.
+pub fn spin_idle_alpha(t: f64, start: f64, end: f64, fade_in: f64) -> f64 {
+    let len = 400.0f64.min(end - start);
+    progress(t, start - fade_in / 2.0, fade_in / 2.0) * (1.0 - progress(t, end - len, len))
+}
+
+/// lazer: `spin.FadeOut(300)` of a hit spinner tick at `at`, where the `spin` picture's alpha was `from` (the framework
+/// reads the start value when the transform first applies): the value of that fade at `t`.
+pub fn spin_tick_fade(t: f64, at: f64, from: f64) -> f64 {
+    from * (1.0 - progress(t, at, 300.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,10 +576,25 @@ mod tests {
     }
 
     #[test]
+    fn a_dimmed_combo_colour_is_the_product_in_linear_light() {
+        // lazer's oracle: the combo colour (0.0734, 0.5065, 1.0417) under the dim 195/255 draws (0.0448, 0.3812, 0.7971)
+        let t = tinted([0.0734, 0.5065, 1.0417], 195.0 / 255.0);
+        for (got, want) in t.iter().zip([0.0448, 0.3812, 0.7971]) {
+            assert!((got - want).abs() < 6e-4, "{t:?}");
+        }
+        assert_eq!(tinted([0.2, 0.4, 0.6], 1.0), [0.2, 0.4, 0.6]);
+        assert_eq!(tinted([1.0, 1.0, 1.0], 0.5), [0.5, 0.5, 0.5]);
+        assert_eq!(tinted_by([0.2, 1.0, 0.6], [1.0, 0.5, 1.0]), [0.2, 0.5, 0.6]);
+    }
+
+    #[test]
     fn dim_ramp_midpoint() {
         let l = look(650.0).unwrap();
-        let want = (195.0 / 255.0 + (1.0 - 195.0 / 255.0) * 0.5) as f32;
+        // halfway in linear light, not in the encoded value
+        let from = linear_from_srgb(195.0 / 255.0);
+        let want = srgb_from_linear(from + (1.0 - from) * 0.5) as f32;
         assert!((l.dim - want).abs() < 1e-6);
+        assert!(l.dim > ((195.0 / 255.0 + 1.0) / 2.0) as f32, "linear-light midpoint is brighter than the encoded one");
     }
 
     #[test]

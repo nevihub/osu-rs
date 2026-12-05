@@ -25,6 +25,58 @@ const KEY_TRANSITION_MS: f64 = 160.0;
 /// lazer: the pressed key's container scale.
 const KEY_PRESSED_SCALE: f32 = 0.8;
 
+/// lazer: LegacyCursor.Expand / Contract as `OsuCursorContainer` calls them: every press of a button action
+/// (`LeftButton` is K1 or M1, `RightButton` K2 or M2) calls `Expand` (`ScaleTo(1)`, then `ScaleTo(1.3, 100, Out)`, so a
+/// press with the other button held starts over) and a release calls `Contract` (`ScaleTo(1, 100, Out)`) once no button
+/// is down. The transforms start at the time of the input, so it is noted per pass, not per drawn frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CursorExpand {
+    /// Map time of the last change and the scale then.
+    t0: f64,
+    from: f32,
+    buttons: [bool; 2],
+}
+
+impl CursorExpand {
+    const fn new() -> Self {
+        Self { t0: f64::NEG_INFINITY, from: 1.0, buttons: [false; 2] }
+    }
+
+    fn target(&self) -> f32 {
+        if self.buttons[0] || self.buttons[1] { CURSOR_PRESSED_SCALE } else { 1.0 }
+    }
+
+    /// The scale at `t`.
+    pub fn scale(&self, t: f64) -> f32 {
+        if t < self.t0 {
+            return self.target();
+        }
+        self.from + (self.target() - self.from) * out_quad(((t - self.t0) / CURSOR_EXPAND_MS).clamp(0.0, 1.0)) as f32
+    }
+
+    fn observe(&mut self, now: [bool; 2], t: f64) {
+        if t < self.t0 {
+            // time went back (a seek or a restart): stand where the buttons say
+            *self = Self { t0: f64::NEG_INFINITY, from: if now[0] || now[1] { CURSOR_PRESSED_SCALE } else { 1.0 }, buttons: now };
+            return;
+        }
+        let pressed = (now[0] && !self.buttons[0]) || (now[1] && !self.buttons[1]);
+        let released_all = (self.buttons[0] || self.buttons[1]) && !now[0] && !now[1];
+        if pressed {
+            *self = Self { t0: t, from: 1.0, buttons: now };
+        } else if released_all {
+            *self = Self { t0: t, from: self.scale(t), buttons: now };
+        } else {
+            self.buttons = now;
+        }
+    }
+}
+
+/// lazer: LegacyCursor `pressed_scale`.
+const CURSOR_PRESSED_SCALE: f32 = 1.3;
+/// lazer: LegacyCursor.Expand / Contract duration.
+const CURSOR_EXPAND_MS: f64 = 100.0;
+
 /// How many times each key was pressed this play, whether it is down, and the little animation state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyOverlay {
@@ -35,6 +87,8 @@ pub struct KeyOverlay {
     from: [f32; 4],
     /// Map time of the first press (the name text gives way to the count, 160 ms).
     first: [f64; 4],
+    /// The cursor's expand state, which follows the same inputs.
+    pub cursor: CursorExpand,
 }
 
 impl Default for KeyOverlay {
@@ -45,13 +99,15 @@ impl Default for KeyOverlay {
 
 impl KeyOverlay {
     pub const fn new() -> Self {
-        Self { down: [false; 4], count: [0; 4], changed: [f64::NEG_INFINITY; 4], from: [1.0; 4], first: [f64::NEG_INFINITY; 4] }
+        Self { down: [false; 4], count: [0; 4], changed: [f64::NEG_INFINITY; 4], from: [1.0; 4], first: [f64::NEG_INFINITY; 4], cursor: CursorExpand::new() }
     }
 
     /// A new play: counts back to 0. Keys held right now are held, not pressed.
     pub fn reset(&mut self, input: &InputFrame) {
         *self = Self::new();
         self.down = Self::pressed(input);
+        self.cursor.buttons = [self.down[0] || self.down[2], self.down[1] || self.down[3]];
+        self.cursor.from = self.cursor.target();
     }
 
     fn pressed(input: &InputFrame) -> [bool; 4] {
@@ -62,6 +118,7 @@ impl KeyOverlay {
     /// lazer: KeyCounter.Activate counts each press (`CountPresses`).
     pub fn observe(&mut self, input: &InputFrame, t: f64) {
         let now = Self::pressed(input);
+        self.cursor.observe([now[0] || now[2], now[1] || now[3]], t);
         #[allow(clippy::needless_range_loop)]
         for i in 0..4 {
             if now[i] == self.down[i] {
@@ -383,6 +440,31 @@ mod tests {
 
     fn input(z: bool, x: bool, l: bool, r: bool) -> InputFrame {
         InputFrame { z, x, mouse_left: l, mouse_right: r, ..Default::default() }
+    }
+
+    #[test]
+    fn the_cursor_expands_from_the_time_of_the_press_and_starts_over_on_a_second_button() {
+        let mut k = KeyOverlay::new();
+        assert_eq!(k.cursor.scale(0.0), 1.0);
+        k.observe(&input(true, false, false, false), 1000.0);
+        assert_eq!(k.cursor.scale(1000.0), 1.0);
+        assert!((k.cursor.scale(1100.0) - 1.3).abs() < 1e-6);
+        // 50 ms in: 1 + 0.3 * (1 - 0.5^2)
+        assert!((k.cursor.scale(1050.0) - 1.225).abs() < 1e-5);
+        // the other button goes down while the first is held: Expand again, from 1
+        k.observe(&input(true, true, false, false), 1200.0);
+        assert_eq!(k.cursor.scale(1200.0), 1.0);
+        // letting go of one keeps it expanded
+        k.observe(&input(false, true, false, false), 1400.0);
+        assert!((k.cursor.scale(1400.0) - 1.3).abs() < 1e-6);
+        // the mouse button is the same action as the key: pressing it is a new press of the left button
+        k.observe(&input(false, true, true, false), 1450.0);
+        assert_eq!(k.cursor.scale(1450.0), 1.0);
+        assert!((k.cursor.scale(1500.0) - 1.225).abs() < 1e-5);
+        // both gone: contract from where it stood
+        k.observe(&input(false, false, false, false), 1500.0);
+        assert!((k.cursor.scale(1550.0) - 1.05625).abs() < 1e-4);
+        assert_eq!(k.cursor.scale(1700.0), 1.0);
     }
 
     #[test]

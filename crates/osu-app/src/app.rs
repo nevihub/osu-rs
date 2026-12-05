@@ -149,6 +149,8 @@ pub(crate) struct App {
     sound_buf: Vec<TimedSound>,
     /// A recorded replay drives the judge instead of the mouse and keys.
     replay: Option<Replay>,
+    /// The passes one host frame of the replay ran (kept to avoid allocating every frame).
+    replay_passes: Vec<osu_judge::ReplayFrame>,
     /// The debug read-out and key hints (F1).
     debug: bool,
     trail: Trail,
@@ -486,6 +488,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         sounds,
         sound_buf: Vec::with_capacity(64),
         replay,
+        replay_passes: Vec::with_capacity(64),
         debug: false,
         trail: Trail::new(),
         offsets,
@@ -1329,20 +1332,24 @@ impl App {
             print_audio_output(&self.audio, "audio output re-opened");
         }
         if self.replay.is_some() {
-            // A replay is fed pass by pass, the way lazer's replay playback would; nothing while paused.
-            while !self.paused
-                && let Some(f) = self.replay.as_mut().and_then(|r| r.take_until(t))
-            {
-                self.input = Replay::input_of(&f);
-                self.key_overlay.observe(&self.input, f.time);
-                self.judge.frame(f.time, &self.input);
-                self.trail.push(f.time, self.input.cursor);
-                self.play_sounds();
-            }
-            // Past the last frame the replay's input stays as it was and the judge goes on to `t`, so the objects
-            // after it are judged (missed) and the result comes.
-            if !self.paused && self.replay.as_ref().is_some_and(|r| t > r.end_time()) {
-                self.judge.frame(t, &self.input);
+            // A replay is fed pass by pass, the way lazer's frame stability runs it: a pass for each replay frame met on
+            // the way and a last one at `t`, the cursor interpolated between the frames around each. Nothing while paused.
+            // Past the last frame the cursor stays where it was and the passes go on to `t`, so the objects after it are
+            // judged (missed) and the result comes.
+            if !self.paused {
+                let mut passes = std::mem::take(&mut self.replay_passes);
+                passes.clear();
+                if let Some(r) = self.replay.as_mut() {
+                    r.advance(t, |f| passes.push(*f));
+                }
+                for f in &passes {
+                    self.input = Replay::input_of(f);
+                    self.key_overlay.observe(&self.input, f.time);
+                    self.judge.frame(f.time, &self.input);
+                    self.trail.push(f.time, self.input.cursor);
+                    self.play_sounds();
+                }
+                self.replay_passes = passes;
             }
         } else {
             self.feeder.frame(self.judge.as_mut(), &self.input, t);
