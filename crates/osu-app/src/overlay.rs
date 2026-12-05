@@ -65,6 +65,8 @@ pub struct StatsOverlay {
     mem_mb: Option<f64>,
     gpu_ms: Option<f64>,
     mem_at: f64,
+    /// The pen rows (`tablet_view`), rebuilt each frame by the hub while shown.
+    pen: Vec<(&'static str, String)>,
     // The text shown.
     lines: Vec<(&'static str, String)>,
     refreshed_at: f64,
@@ -98,6 +100,7 @@ impl Default for StatsOverlay {
             mem_mb: None,
             gpu_ms: None,
             mem_at: -10.0,
+            pen: Vec::new(),
             lines: Vec::new(),
             refreshed_at: -10.0,
             own_ms: 0.0,
@@ -163,6 +166,11 @@ impl StatsOverlay {
         self.in_sum += ms;
         self.in_max = self.in_max.max(ms);
         self.in_n += 1;
+    }
+
+    /// The pen timing rows, as `Tablet::overlay_rows` gives them.
+    pub fn pen_rows(&mut self, rows: Vec<(&'static str, String)>) {
+        self.pen = rows;
     }
 
     /// The GPU time of the last timed frame (render pass, from timestamp queries).
@@ -287,6 +295,7 @@ impl StatsOverlay {
             "Input delay avg / max",
             shown.map_or("-".into(), |(s, m, c)| format!("{:.2} / {:.2} ms", s / f64::from(c), m)),
         ));
+        lines.extend(self.pen.iter().cloned());
         if self.own_samples > 0 {
             self.own_ms = self.own_sum / f64::from(self.own_samples);
             self.own_sum = 0.0;
@@ -350,7 +359,7 @@ impl StatsOverlay {
 
 /// The first row of each group after the first, which gets a small gap above it.
 fn group_start(label: &str) -> bool {
-    matches!(label, "Audio delay / period" | "Hit sound" | "Hit sound avg / p99" | "Input delay avg / max" | "Overlay build")
+    matches!(label, "Audio delay / period" | "Hit sound" | "Hit sound avg / p99" | "Input delay avg / max" | "Pen reports/s" | "Overlay build")
 }
 
 #[cfg(test)]

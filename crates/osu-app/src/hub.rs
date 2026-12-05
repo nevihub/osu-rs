@@ -5,6 +5,7 @@
 use crate::options::Options;
 use crate::overlay::StatsOverlay;
 use crate::overlay::AudioSample;
+use crate::tablet_view::Tablet;
 use osu_audio::AudioEngine;
 use osu_render::{Renderer, Scene};
 use std::cell::RefCell;
@@ -18,6 +19,13 @@ pub struct Hub {
     pub background: Option<osu_menu::Img>,
     /// Whether GPU timing is switched on in the renderer (only while the overlay shows).
     pub gpu_on: bool,
+    /// Pen report timing (see `tablet_view`); runs whether or not the overlay shows, since the run file wants the whole run.
+    pub tablet: Tablet,
+    /// The tablet was fed this frame by [`feed_tablet`], so `paint` need not.
+    tablet_fed: bool,
+    /// Counter ticks per ms, read once.
+    ticks_per_ms: f64,
+    tablet_epoch: std::time::Instant,
 }
 
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -33,7 +41,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), background: None, gpu_on: false });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -53,6 +61,12 @@ pub fn set_pointer(p: [f32; 2]) {
 /// Draws the options panel and the stats overlay on top of `scene`. Costs nothing but two flag checks while both are
 /// hidden. Call it after the screen has built its scene and before `Renderer::render`.
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
+    // A frame whose screen did not call `feed_tablet` is read here, a little after it read input.
+    with(|h| {
+        if !std::mem::take(&mut h.tablet_fed) {
+            h.feed_tablet(crate::rawinput::qpc_now());
+        }
+    });
     with(|h| {
         let want = h.overlay.visible();
         if want != h.gpu_on {
@@ -86,6 +100,30 @@ pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) 
             }
         }
     });
+}
+
+impl Hub {
+    fn feed_tablet(&mut self, frame_qpc: i64) {
+        let now_s = self.tablet_epoch.elapsed().as_secs_f64();
+        self.tablet.update(&crate::tablet_view::RING, frame_qpc, self.ticks_per_ms, now_s);
+        if self.overlay.visible() {
+            self.overlay.pen_rows(self.tablet.overlay_rows());
+        }
+    }
+}
+
+/// The frame read input at counter value `frame_qpc`: the pen reports stamped up to then are taken (once per frame;
+/// without the call `paint` does it with its own time).
+pub fn feed_tablet(frame_qpc: i64) {
+    with(|h| {
+        h.tablet_fed = true;
+        h.feed_tablet(frame_qpc);
+    });
+}
+
+/// The `tablet` object of the run file (the whole run so far).
+pub fn tablet_json() -> serde_json::Value {
+    with(|h| h.tablet.to_json())
 }
 
 /// A button was judged `ms` after the raw-input thread stamped it.

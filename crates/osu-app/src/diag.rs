@@ -325,6 +325,7 @@ impl PlayDiag {
         input["cumulative_count_le_ms"] = Value::Object(cumulative);
         m.insert("input_delay".into(), input);
         m.insert("input_to_present".into(), self.present.to_json());
+        m.insert("tablet".into(), crate::hub::tablet_json());
         m.insert("clock_backwards".into(), json!({ "count": self.back_count, "worst_ms": r3(self.back_worst_ms) }));
         m.insert(
             "memory_mb".into(),

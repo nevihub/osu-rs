@@ -1353,6 +1353,8 @@ impl App {
         }
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
+        // The pen reports this frame's input took (the stats overlay's pen timing).
+        crate::hub::feed_tablet(rawinput::qpc_now());
         let now = Instant::now();
         let dt = now - self.last_frame;
         self.last_frame = now;

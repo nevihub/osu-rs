@@ -41,7 +41,7 @@ pub const QUEUE_CAPACITY: usize = 16384;
 /// Moves are dropped when fewer than this many slots are free, so a flood of them never crowds out a button.
 const KEEP_FREE_FOR_BUTTONS: usize = 1024;
 
-pub use imp::{qpc_now, QpcBase, RawInput};
+pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
 
 #[cfg(windows)]
 mod imp {
@@ -74,6 +74,11 @@ mod imp {
         // SAFETY: `c` is a valid, writable i64 for the whole call.
         let _ = unsafe { QueryPerformanceCounter(&mut c) };
         c
+    }
+
+    /// Counter ticks per millisecond.
+    pub fn qpc_ticks_per_ms() -> f64 {
+        qpc_frequency() as f64 / 1000.0
     }
 
     fn qpc_frequency() -> i64 {
@@ -364,6 +369,10 @@ mod imp {
                 return;
             }
             let Some(client) = cursor_client(shared) else { return };
+            if moved {
+                // Pen timing (tablet_view): one stamp per report that moved the cursor; MOUSE_MOVE_ABSOLUTE is bit 0 of usFlags.
+                crate::tablet_view::RING.note(qpc, u32::from(m.usFlags.0) & 1 != 0);
+            }
             // The position first: a report's movement happens before its click.
             push(out, shared, RawEvent { qpc, kind: RawKind::Move { client } });
             for (f, button, down) in buttons {
@@ -386,6 +395,10 @@ mod imp {
 
     pub fn qpc_now() -> i64 {
         0
+    }
+
+    pub fn qpc_ticks_per_ms() -> f64 {
+        1.0
     }
 
     #[derive(Clone, Copy, Debug, Default)]
