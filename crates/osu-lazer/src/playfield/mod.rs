@@ -8,10 +8,12 @@
 //! said at that time, and the playfield applies the results, creates the objects whose lifetime has begun, runs the tree's
 //! transforms and the objects' `Update` / `UpdateAfterChildren` work.
 
+pub mod capture;
 pub mod dho;
 pub mod nested;
 pub mod replay;
 pub mod slider;
+pub mod spinner;
 
 use crate::argon::circle::HitResult as CircleResult;
 use crate::argon::{ArgonSkin, DrawableHitCircle, Stage};
@@ -20,6 +22,7 @@ use osu_judge::{HitResult as JResult, Judge, Judgement};
 use osu_render::FontStore;
 use osu_ui::{ClockId, NodeId, Texture, TextureStore, Tree};
 use slider::DrawableSlider;
+use spinner::DrawableSpinner;
 use std::path::Path;
 
 /// The pictures the playfield needs beyond the hit circle's: FontAwesome glyphs (`SpriteIcon`s) and lazer's resource textures.
@@ -65,6 +68,7 @@ enum Slot {
     Pending,
     Circle(Box<DrawableHitCircle>),
     Slider(Box<DrawableSlider>),
+    Spinner(Box<DrawableSpinner>),
     /// Created and gone (its lifetime ended and the tree removed it).
     Dead,
 }
@@ -147,7 +151,7 @@ impl Playfield {
                             self.free_sliders = self.free_sliders.saturating_sub(1);
                             Slot::Slider(Box::new(DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, i as u64 + 1, recycled)))
                         }
-                        HitObjectKind::Spinner(_) => todo!("DrawableSpinner (Argon spinner pieces) is not ported yet"),
+                        HitObjectKind::Spinner(_) => Slot::Spinner(Box::new(DrawableSpinner::add(tree, container, o, &self.skin, depth))),
                     };
                 }
             }
@@ -163,6 +167,8 @@ impl Playfield {
                 match &mut self.slots[j.index] {
                     Slot::Circle(c) => c.apply_result(tree, circle_result(j.result), abs),
                     Slot::Slider(s) => s.apply_result(tree, j.result, abs),
+                    // a spinner's results are applied after the tree's update (`UpdateAfterChildren`): see `begin_frame`
+                    Slot::Spinner(_) => panic!("a spinner's judgement goes through begin_frame"),
                     Slot::Dead => {}
                     Slot::Pending => panic!("a judgement for object {} that has no drawable yet", j.index),
                 }
@@ -208,7 +214,22 @@ impl Playfield {
             }
         }
         for j in judgements {
+            // lazer: DrawableSpinner results come from `CheckForResult` in `UpdateAfterChildren`, after the tree's update
+            if matches!(self.slots[j.index], Slot::Spinner(_)) {
+                continue;
+            }
             self.apply_judgement(tree, j);
+        }
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            match slot {
+                Slot::Slider(s) => s.load_complete_nested(tree),
+                Slot::Spinner(s) => {
+                    if let Some(view) = judge.spinner_view(i) {
+                        s.update(tree, time, elapsed, &view);
+                    }
+                }
+                _ => {}
+            }
         }
         tree.update();
         for (i, slot) in self.slots.iter_mut().enumerate() {
@@ -230,6 +251,16 @@ impl Playfield {
                         continue;
                     }
                     s.update_after_children(tree, time, elapsed);
+                }
+                Slot::Spinner(s) => {
+                    if tree.node(s.root).type_name != Some("DrawableSpinner") {
+                        *slot = Slot::Dead;
+                        self.structure_pass = self.pass;
+                        continue;
+                    }
+                    if let Some(view) = judge.spinner_view(i) {
+                        s.update_after_children(tree, i, time, &view, judgements);
+                    }
                 }
                 _ => {}
             }
@@ -253,9 +284,13 @@ impl Playfield {
             match slot {
                 Slot::Circle(c) => c.update_circulars(tree),
                 Slot::Slider(s) => s.update_circulars(tree),
+                Slot::Spinner(s) => s.update_circulars(tree),
                 _ => {}
             }
         }
+        // SpriteText.Size computes the characters when it is read (the draw and anything that reads a size afterwards): a text that changed in
+        // `UpdateAfterChildren` is laid out here
+        tree.flush_text();
         tree.refresh();
     }
 }

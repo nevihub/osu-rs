@@ -272,9 +272,9 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
         if t.truncate {
             s.push_str(",\"truncate\":true");
         }
-    } else if matches!(n.kind, Kind::Box | Kind::Sprite) && n.sprite.as_deref().is_some_and(|sp| sp.icon) {
+    } else if matches!(n.kind, Kind::Box | Kind::Sprite | Kind::CircularProgress) && n.sprite.as_deref().is_some_and(|sp| sp.icon) {
         // a SpriteIcon is not a Sprite: the oracle writes no texture
-    } else if matches!(n.kind, Kind::Box | Kind::Sprite) {
+    } else if matches!(n.kind, Kind::Box | Kind::Sprite | Kind::CircularProgress) {
         let default_state = SpriteState::default();
         let sp = n.sprite.as_deref().unwrap_or(&default_state);
         match (&sp.texture, n.kind) {
@@ -289,7 +289,7 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
                 fv(s, t.scale_adjust());
                 s.push('}');
             }
-            (None, Kind::Box) => s.push_str(",\"texture\":{\"name\":\"\",\"width\":1,\"height\":1,\"scale_adjust\":1}"),
+            (None, Kind::Box | Kind::CircularProgress) => s.push_str(",\"texture\":{\"name\":\"\",\"width\":1,\"height\":1,\"scale_adjust\":1}"),
             _ => {}
         }
         let r = crate::emit::draw_texture_rectangle(sp, tree.draw_size(id));

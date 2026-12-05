@@ -57,6 +57,8 @@ pub struct Nested {
     has_rotation: bool,
     timing: Timing,
     animation_start: f64,
+    /// `LoadComplete` has not run yet: the object was not alive when it was created (`Drawable.UpdateSubTree` loads an alive child)
+    pending_load: bool,
 }
 
 impl Nested {
@@ -122,8 +124,9 @@ impl Nested {
             abs_time: None,
             arrow_rotation: 0.0,
             has_rotation: false,
-            timing: Timing { start_time: n.start_time, time_preempt: n.time_preempt, empty_windows: false },
+            timing: Timing { start_time: n.start_time, time_preempt: n.time_preempt, empty_windows: false, sample_length: 0.0 },
             animation_start: n.start_time - n.time_preempt,
+            pending_load: false,
         };
 
         match n.kind {
@@ -216,7 +219,30 @@ impl Nested {
         tree.set_lifetime(root, n.start_time - n.time_preempt, f64::MAX);
         tree.set_hit_object(root, Some(me.info()));
         me.update_state(tree, ArmedState::Idle, true);
+        // A child that is not alive is not loaded yet: its `LoadComplete` (`updateStateFromResult`) runs in the first update that finds it
+        // alive, see `load_complete`.
+        me.pending_load = n.start_time - n.time_preempt > tree.time_of(root);
         me
+    }
+
+    /// lazer: DrawableHitObject.LoadComplete (`updateStateFromResult`), run by `Drawable.UpdateSubTree` when the object is first alive.
+    /// PROVEN (oracle spinner_heavy.osu, the tail at 5913.8 ms keeps the dim of the tail's `applyDimToDrawableHitObject` at 5756 ms: it
+    /// ran when the tail came alive, not when the slider was created). Called before the tree's update of the pass.
+    pub fn load_complete(&mut self, tree: &mut Tree) {
+        if !self.pending_load {
+            return;
+        }
+        let now = tree.time_of(self.root);
+        let n = tree.node(self.root);
+        if now >= n.lifetime_start && now < n.lifetime_end {
+            self.pending_load = false;
+            let state = match self.result {
+                None => ArmedState::Idle,
+                Some(r) if r.is_hit() => ArmedState::Hit,
+                Some(_) => ArmedState::Miss,
+            };
+            self.update_state(tree, state, true);
+        }
     }
 
     fn info(&self) -> HitObjectInfo {

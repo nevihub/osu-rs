@@ -132,6 +132,18 @@ impl FlashPiece {
 
     /// lazer: FlashPiece.Update (after Circle's)
     pub fn update(&self, tree: &mut Tree) {
+        // `Update` is only run on drawables that are alive in every ancestor (a removed slider head is not updated any more)
+        if tree.node(self.node).type_name != Some("FlashPiece") {
+            return;
+        }
+        let mut at = Some(self.node);
+        while let Some(n) = at {
+            let node = tree.node(n);
+            if !node.is_alive {
+                return;
+            }
+            at = node.parent;
+        }
         let colour = tree.node(self.node).colour.tl.0;
         let effect = EdgeEffect {
             kind: EdgeEffectType::Glow,

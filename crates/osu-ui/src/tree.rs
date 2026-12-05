@@ -1071,6 +1071,29 @@ impl Tree {
             self.set_size(id, size);
         }
     }
+    // ---- CircularProgress ----
+
+    fn circular_mut(&mut self, id: NodeId) -> &mut ProgressState {
+        self.nodes[id.0 as usize].circular.as_mut().expect("not a CircularProgress")
+    }
+
+    /// `CircularProgress.Progress`
+    pub fn set_progress(&mut self, id: NodeId, progress: f64) {
+        assert!(progress.is_finite(), "Progress must be finite, but is {progress}.");
+        self.circular_mut(id).progress = progress;
+    }
+
+    /// `CircularProgress.InnerRadius`
+    pub fn set_inner_radius(&mut self, id: NodeId, inner_radius: f32) {
+        assert!(inner_radius.is_finite(), "InnerRadius must be finite, but is {inner_radius}.");
+        self.circular_mut(id).inner_radius = inner_radius.clamp(0.0, 1.0);
+    }
+
+    /// `CircularProgress.RoundedCaps`
+    pub fn set_rounded_caps(&mut self, id: NodeId, rounded_caps: bool) {
+        self.circular_mut(id).rounded_caps = rounded_caps;
+    }
+
     /// Makes this sprite a `SpriteIcon` (its texture is fitted and centred in the draw rectangle).
     pub fn set_sprite_icon(&mut self, id: NodeId, icon: bool) {
         let sp = self.sprite_mut(id);
@@ -1107,6 +1130,10 @@ impl Tree {
     }
 
     /// `RemoveCompletedTransforms` of this node (as an overridden property); children added later inherit it.
+    /// `Drawable.RemoveWhenNotAlive` (an override in the framework; false for a `DrawableHitObject`).
+    pub fn set_remove_when_not_alive(&mut self, id: NodeId, v: bool) {
+        self.n(id).remove_when_not_alive = v;
+    }
     pub fn set_remove_completed_transforms(&mut self, id: NodeId, v: bool) {
         let was = self.nodes[id.0 as usize].remove_completed_transforms;
         if was && !v {
@@ -1670,7 +1697,7 @@ impl Tree {
                 }
             } else {
                 // Drawable.RemoveWhenNotAlive => Parent == null || Time.Current > LifetimeStart
-                let remove_when_not_alive = time > child.lifetime_start;
+                let remove_when_not_alive = child.remove_when_not_alive && time > child.lifetime_start;
                 if child.is_alive || remove_when_not_alive {
                     self.nodes[id.0 as usize].alive.retain(|a| *a != c);
                     self.nodes[c.0 as usize].is_alive = false;

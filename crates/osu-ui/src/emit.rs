@@ -57,6 +57,22 @@ pub trait Sink {
     fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend);
     /// A `Path` (a slider body): drawn by the renderer's slider mesh. Tests that record calls may ignore it.
     fn path(&mut self, _p: &PathDraw) {}
+    /// A `CircularProgress`: a ring arc (`Scene::arc`). Tests that record calls may ignore it.
+    fn progress(&mut self, _p: &ProgressDraw) {}
+}
+
+/// What a `CircularProgress` leaf hands to `Sink::progress`.
+pub struct ProgressDraw {
+    pub matrix: Matrix3,
+    pub layout: Layout,
+    /// the node's draw size (the arc fills its square)
+    pub size: Vec2,
+    pub progress: f64,
+    pub inner_radius: f32,
+    pub rounded_caps: bool,
+    /// the node's draw colour (single colour: the top-left one)
+    pub colour: [f32; 4],
+    pub blend: Blend,
 }
 
 /// What a `Path` leaf hands to `Sink::path`.
@@ -96,6 +112,33 @@ impl Sink for SceneSink<'_> {
     #[inline]
     fn text(&mut self, parts: &[SpriteTextPart], colour: Corners<[f32; 4]>, shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, blend: Blend) {
         self.0.ui_sprite_text(parts, colour, shadow, blend);
+    }
+    fn progress(&mut self, p: &ProgressDraw) {
+        // framework: CircularProgressDrawNode.Blit (the triangulated ring: `sh_CircularProgress`'s `distanceToProgress`)
+        if p.inner_radius == 0.0 || (!p.rounded_caps && p.progress == 0.0) {
+            return;
+        }
+        if !p.rounded_caps {
+            todo!("osu-render: a CircularProgress without rounded caps (square ends) has no shape in the Scene");
+        }
+        // The arc starts at the top and runs clockwise by `progress` turns; its end caps are circles of the stroke's half width
+        // on the centre line, which is what `Scene::arc` draws around its middle direction with the angle `half_angle`.
+        let progress = (p.progress.abs() as f32).min(1.0);
+        let local = |x: f32, y: f32| p.matrix.transform(v2(x, y));
+        let origin = local(0.0, 0.0);
+        let unit = {
+            let ex = local(1.0, 0.0);
+            ((ex.x - origin.x) * (ex.x - origin.x) + (ex.y - origin.y) * (ex.y - origin.y)).sqrt()
+        };
+        let centre = local(p.size.x * 0.5, p.size.y * 0.5);
+        let mid = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * progress;
+        let dir = local(mid.cos(), mid.sin());
+        let angle = (dir.y - origin.y).atan2(dir.x - origin.x);
+        let radius = p.size.x * 0.5 * unit / p.layout.scale;
+        // stroke width: 2 * pathRadius = 0.5 * InnerRadius of the draw width
+        let thickness = (0.5 * p.inner_radius * p.size.x * unit / p.layout.scale).min(radius);
+        let c = p.layout.to_playfield([centre.x, centre.y]);
+        self.0.arc(c, radius, thickness, angle, std::f32::consts::PI * progress, p.colour, 0.0, p.blend);
     }
     fn path(&mut self, p: &PathDraw) {
         // the node's vertices to the renderer's playfield space (window pixels through the node's matrix, then the layout's inverse)
@@ -168,6 +211,16 @@ pub(crate) enum Rec {
     Triangles,
     /// A `Path`: its vertices are the node's own; this is what the cache keeps of the draw matrix and colour.
     Path(PathRec),
+    /// A `CircularProgress`: its arc is the node's own (`Node::circular`); this is the draw matrix, size, colour and blending.
+    Progress(ProgressRec),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProgressRec {
+    pub matrix: Matrix3,
+    pub size: Vec2,
+    pub colour: [f32; 4],
+    pub blend: Blend,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -301,6 +354,11 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
         Kind::Text => Rec::Text(text_rec(tree, id, di, ci, strict, approx)),
         Kind::Triangles => Rec::Triangles,
         Kind::Path => Rec::Path(PathRec { matrix: di.matrix, colour: ci.colour.tl.0.to_array() }),
+        Kind::CircularProgress => {
+            let (blend, approximated) = blend_of(&ci.blending, strict, &tree.node(id).name);
+            *approx |= approximated;
+            Rec::Progress(ProgressRec { matrix: di.matrix, size: tree.draw_size(id), colour: ci.colour.tl.0.to_array(), blend })
+        }
         Kind::Container | Kind::FillFlow | Kind::Grid => unreachable!("composites are walked, not drawn"),
     }
 }
@@ -310,7 +368,7 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
 pub(crate) fn composite_masking(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo) -> Option<CompositeMasking> {
     let n = tree.node(id);
     if !n.masking {
-        assert!(!(n.border_thickness != 0.0 || n.edge_effect.kind != EdgeEffectType::None), "Can not have border effects/edge effects if masking is disabled.");
+        assert!(!(n.border_thickness != 0.0 || n.edge_effect.kind != EdgeEffectType::None), "Can not have border effects/edge effects if masking is disabled. ({:?} {:?} {:?} {} {:?})", n.name, n.type_name, id, n.border_thickness, n.edge_effect.kind);
         return None;
     }
     let ds = tree.draw_size(id);
@@ -380,6 +438,12 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
                     colour: r.colour,
                     range: p.range,
                 });
+            }
+        }
+        Rec::Progress(r) => {
+            if let Some(c) = node.circular {
+                stats.quads += 1;
+                sink.progress(&ProgressDraw { matrix: r.matrix, layout, size: r.size, progress: c.progress, inner_radius: c.inner_radius, rounded_caps: c.rounded_caps, colour: r.colour, blend: r.blend });
             }
         }
         Rec::Triangles => {

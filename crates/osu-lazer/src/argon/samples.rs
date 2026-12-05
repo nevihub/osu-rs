@@ -31,10 +31,28 @@ pub fn add_samples(tree: &mut Tree, parent: NodeId, samples: &[HitSample]) -> No
     sound
 }
 
+/// `PausableSkinnableSound.Length`: the longest of the samples, in ms (`DrawableSample.Length`).
+// shortcut: only the Argon spinner samples are known (PROVEN: the oracle's alive flags of the bonus ticks in spinner_heavy.osu; the lengths
+// are those of the Argon resource files, 13251 and 41345 frames at 44100 Hz), the others count as 0, when the sample files of a skin are read.
+pub fn samples_length(samples: &[HitSample]) -> f64 {
+    samples
+        .iter()
+        .map(|s| match sample_name(s).as_str() {
+            "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
+            "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
+            _ => 0.0,
+        })
+        .fold(0.0, f64::max)
+}
+
 /// The name of the sample the Argon skin resolves (`Gameplay/Argon/<bank>-<name>`): the best lookup name, in the skin's folder.
 // shortcut: the first lookup name is taken as found (no check against the skin's sample list), when the sample set of a skin is ported.
 pub fn sample_name(s: &HitSample) -> String {
-    let first = s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default();
+    // PROVEN (oracle `player --skin argon`, spinner_heavy.osu): the Argon resources have no banked spinner samples; `spinnerspin` and
+    // `spinnerbonus-max` resolve to the bankless `Gameplay/Argon/<name>`.
+    // shortcut: the spinner lookups are matched by name, not against the Argon sample list, when the sample set of a skin is ported.
+    let spinner = s.lookup_names().map(|n| n.to_string()).find(|n| n.strip_prefix("Gameplay/").is_some_and(|r| r.starts_with("spinner")));
+    let first = spinner.or_else(|| s.lookup_names().next().map(|n| n.to_string())).unwrap_or_default();
     match first.strip_prefix("Gameplay/") {
         Some(rest) => format!("Gameplay/Argon/{rest}"),
         None => first,

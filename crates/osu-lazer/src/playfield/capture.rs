@@ -1,0 +1,197 @@
+//! Headless capture of the playfield's tree at the oracle's snapshot times: what the `playfield_check` example and
+//! `tests/argon_playfield.rs` compare with the oracle's `ui-tree player --skin argon --step-ms 4` dump. No GPU needed.
+
+use crate::argon::ArgonSkin;
+use crate::playfield::replay::PassDriver;
+use crate::playfield::{Playfield, PlayfieldAssets};
+use osu_core::{load_playable, Mods};
+use osu_judge::{golden, Judge, Judgement};
+use osu_render::FontStore;
+use osu_ui::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The oracle's frame step (`--step-ms 4`).
+pub const STEP_MS: f64 = 4.0;
+
+/// The repository root (the folder with `reference/`): the nearest ancestor of the crate that has `reference/maps`, so a git
+/// worktree whose `reference/` is a link to the main checkout's works as well.
+pub fn root() -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for _ in 0..8 {
+        if dir.join("reference/maps").is_dir() {
+            return dir;
+        }
+        dir = dir.join("..");
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+pub fn assets() -> PathBuf {
+    root().join(".assets/lazer")
+}
+
+pub fn fonts() -> FontStore {
+    let dir = assets();
+    let mut store = FontStore::new(100.0);
+    for w in ["Regular", "Light", "SemiBold", "Bold"] {
+        store.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).expect("lazer fonts in .assets/lazer");
+    }
+    store
+}
+
+pub struct Snap {
+    pub time: f64,
+    pub gameplay: f64,
+}
+
+/// The snapshot times of an oracle dump (`time`, `gameplay_time`).
+pub fn oracle_snaps(path: &Path) -> Vec<Snap> {
+    let text = std::fs::read_to_string(path).expect("oracle dump");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("oracle json");
+    v["snapshots"].as_array().expect("snapshots").iter().map(|s| Snap { time: s["time"].as_f64().expect("time"), gameplay: s["gameplay_time"].as_f64().expect("gameplay_time") }).collect()
+}
+
+/// The hit object subtrees of the tree, as the oracle writes them with `--only-present` (a node that is not present is left out
+/// with everything under it).
+pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>) -> Vec<String> {
+    let mut all = Vec::new();
+    osu_ui::dump::dump_node(tree, tree.root(), &|id| osu_ui::dump::lifetime_state(tree, id), &mut all);
+    let mut out = Vec::new();
+    let mut top: Option<String> = None;
+    let mut top_ho = String::new();
+    let mut skip: Option<String> = None;
+    for line in all {
+        let v: serde_json::Value = serde_json::from_str(&line).expect("dump line");
+        let path = v["path"].as_str().expect("path").to_string();
+        let ty = v["type"].as_str().unwrap_or("");
+        if v.get("hit_object").is_some() && matches!(ty, "DrawableHitCircle" | "DrawableSlider" | "DrawableSpinner") && top.as_ref().is_none_or(|t| !path.starts_with(&format!("{t}."))) {
+            top = Some(path.clone());
+            top_ho = v["hit_object"].to_string();
+            skip = None;
+        } else if top.as_ref().is_some_and(|c| !path.starts_with(&format!("{c}."))) {
+            top = None;
+        }
+        if top.is_none() {
+            continue;
+        }
+        if let Some(s) = &skip {
+            if path.starts_with(s.as_str()) {
+                continue;
+            }
+            skip = None;
+        }
+        if v["present"] != true && std::env::var_os("DUMP_ALL").is_none() {
+            skip = Some(format!("{path}."));
+            continue;
+        }
+        // shortcut: lazer creates a `SkinnableSound`'s pooled samples in `LoadComplete`; our `add_samples` makes them at construction, so
+        // under a node that is only `Ready` (never alive yet) they are left out of the dump, as the oracle's tree has none there.
+        if ty == "PoolableSkinnableSample" && v["load_state"] == "Ready" {
+            skip = Some(format!("{path}."));
+            continue;
+        }
+        // shortcut: a node that was never alive keeps the `DrawColourInfo` it had when it was first read: the framework does not carry
+        // colour invalidations to children that are not alive. The oracle first reads it in its first dump that shows the node, so
+        // the first dump's value is kept for the later ones (PROVEN: linear.osu, repeat at 6213 ms, dim 0.7647 still shown at 5900 ms
+        // when its container is white).
+        let top_path = top.clone().expect("inside an object");
+        let rel = path.strip_prefix(top_path.as_str()).unwrap_or(&path).to_string();
+        let key = format!("{top_ho}|{rel}");
+        if v["load_state"] == "Ready" && v.get("draw_colour").is_some() {
+            match stale.get(&key) {
+                Some(colour) => {
+                    let mut v2 = v.clone();
+                    v2["draw_colour"] = colour.clone();
+                    out.push(v2.to_string());
+                    continue;
+                }
+                None => {
+                    stale.insert(key, v["draw_colour"].clone());
+                }
+            }
+        } else {
+            stale.remove(&key);
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// A map played by lazer's autoplay replay through the playfield.
+pub struct Capture {
+    pub tree: Tree,
+    pub playfield: Playfield,
+    pub judge: Judge,
+    pub driver: PassDriver,
+    pub out: Vec<Judgement>,
+    pub passes: u64,
+    stale: HashMap<String, serde_json::Value>,
+}
+
+impl Capture {
+    /// `map`: the name of `reference/maps/<map>.osu` and `reference/golden/<map>.NM.autoplay.json`.
+    pub fn new(map: &str, width: u32, height: u32) -> Capture {
+        let root = root();
+        let map_bytes = std::fs::read(root.join(format!("reference/maps/{map}.osu"))).expect("reference map");
+        let playable = Arc::new(load_playable(&map_bytes, &Mods::none()).expect("map"));
+        let frames_doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(format!("reference/golden/{map}.NM.autoplay.json"))).expect("autoplay golden")).expect("autoplay json");
+        let frames = golden::parse_frames(&frames_doc).expect("autoplay frames").frames;
+        let judge = Judge::new(Arc::clone(&playable));
+        let first = &playable.objects[0];
+        let driver = PassDriver::new(&frames, first.start_time, first.time_preempt, STEP_MS);
+
+        let mut textures = TextureStore::new(assets(), "resources", 2.0);
+        let skin = ArgonSkin::new(textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer"));
+        let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
+        let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
+
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts());
+        let tree_root = tree.root();
+        tree.set_size(tree_root, v2(width as f32, height as f32));
+        let playfield = Playfield::new(&mut tree, tree_root, ClockId(0), &playable.objects, skin, pf_assets);
+        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, stale: HashMap::new() }
+    }
+
+    /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
+    pub fn pass(&mut self) -> f64 {
+        let pass = self.driver.next_pass();
+        let from = self.out.len();
+        self.judge.update(pass.time, pass.cursor, pass.left, pass.right, &mut self.out);
+        self.playfield.set_clock(&mut self.tree, pass.time);
+        self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
+        self.passes += 1;
+        pass.time
+    }
+
+    /// Passes up to the first one at or after `gameplay` (ms); returns the oracle-shaped lines of the hit object subtrees there
+    /// (the frame is finished, so the tree is ready to emit).
+    pub fn advance_to(&mut self, gameplay: f64) -> Vec<String> {
+        loop {
+            let time = self.pass();
+            if time >= gameplay - 1e-6 {
+                if (time - gameplay).abs() > 1e-3 {
+                    eprintln!("note: wanted gameplay time {gameplay}, the passes went to {time}");
+                }
+                // SpriteText.Size computes the characters when it is read (the oracle reads every node)
+                self.tree.flush_text();
+                let lines = object_lines(&self.tree, &mut self.stale);
+                self.playfield.finish_frame(&mut self.tree);
+                return lines;
+            }
+            self.playfield.finish_frame(&mut self.tree);
+        }
+    }
+}
+
+/// One snapshot of the document `playfield_check` writes (`first`: the document's head comes with it).
+pub fn snapshot_json(map: &str, width: u32, height: u32, snap: &Snap, png: &str, lines: &[String], first: bool) -> String {
+    let head = if first {
+        format!("{{\"schema\":1,\"target\":\"player\",\"size\":[{width},{height}],\"skin\":\"argon\",\"root\":\"osu-lazer playfield_check ({map})\",\"snapshots\":[")
+    } else {
+        ",".to_string()
+    };
+    format!("{head}{{\"time\":{},\"gameplay_time\":{},\"png\":\"{png}\",\"node_count\":{},\"nodes\":[{}]}}", snap.time, snap.gameplay, lines.len(), lines.join(","))
+}

@@ -31,6 +31,8 @@ pub enum Kind {
     Triangles,
     /// osu-framework's `Path` (a slider body's `DrawableSliderPath`, `path.rs`).
     Path,
+    /// osu-framework's `CircularProgress` (a `Sprite` with the white pixel that draws a ring arc; `Node::circular`).
+    CircularProgress,
 }
 
 impl Kind {
@@ -49,6 +51,7 @@ impl Kind {
             Kind::Grid => "GridContainer",
             Kind::Triangles => "TrianglesV2",
             Kind::Path => "Path",
+            Kind::CircularProgress => "CircularProgress",
         }
     }
 }
@@ -127,6 +130,21 @@ impl Default for SpriteState {
     }
 }
 
+/// framework: osu.Framework/Graphics/UserInterface/CircularProgress.cs (`Progress`, `InnerRadius`, `RoundedCaps`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ProgressState {
+    pub progress: f64,
+    /// relative to the draw size, 0 to 1 (1: a whole disc)
+    pub inner_radius: f32,
+    pub rounded_caps: bool,
+}
+
+impl Default for ProgressState {
+    fn default() -> Self {
+        ProgressState { progress: 0.0, inner_radius: 1.0, rounded_caps: false }
+    }
+}
+
 /// What the input managers read from a node: which events it takes part in and its input state.
 /// framework: Drawable.HandlePositionalInput, HandleNonPositionalInput, RequestsFocus, AcceptsFocus, ChangeFocusOnClick, DragBlocksClick,
 /// IsHovered, HasFocus, IsDragged. The framework derives the two `Handle*` flags from which `On...` methods a class overrides; here the
@@ -199,6 +217,8 @@ pub struct Node {
     pub child_id: u64,
     pub next_child_id: u64,
     pub is_alive: bool,
+    /// `Drawable.RemoveWhenNotAlive` (false for every `DrawableHitObject`: a dead nested object stays a child).
+    pub remove_when_not_alive: bool,
     /// Has been alive at some time (the framework runs `LoadComplete` on the first `UpdateSubTree`, which only an alive child gets).
     pub ever_alive: bool,
     /// Set by the first `Tree::update` after the node was added (`Drawable.LoadState == Loaded`).
@@ -271,6 +291,8 @@ pub struct Node {
     pub triangles: Option<Box<crate::triangles::TrianglesState>>,
     /// A `Path`'s vertices and drawing parameters (`path.rs`).
     pub path: Option<Box<crate::path::PathState>>,
+    /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
+    pub circular: Option<ProgressState>,
     /// `TextFlowContainer.InnerFlow`: the text layout of a `FillFlow` (`textflow.rs`).
     pub text_flow: Option<Box<crate::textflow::TextFlowState>>,
     /// `TextFlowContainer.NewLineContainer`: `Some(IndicatesNewParagraph)`.
@@ -320,6 +342,7 @@ impl Node {
             child_id: 0,
             next_child_id: 0,
             is_alive: false,
+            remove_when_not_alive: true,
             ever_alive: false,
             loaded: false,
             depth: 0.0,
@@ -371,6 +394,7 @@ impl Node {
             grid_cell: false,
             triangles: None,
             path: None,
+            circular: if kind == Kind::CircularProgress { Some(ProgressState::default()) } else { None },
             text_flow: None,
             new_line: None,
             trackers: Vec::new(),

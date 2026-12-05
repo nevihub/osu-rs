@@ -298,7 +298,7 @@ impl DrawableSlider {
             state: ArmedState::Idle,
             result: None,
             abs_time: None,
-            timing: Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false },
+            timing: Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: 0.0 },
             anchors_valid: false,
             rebuilds: 0,
         };
@@ -461,6 +461,17 @@ impl DrawableSlider {
             tree.seq_append_op(s, Op::FadeTo { alpha: 0.0, duration: DURATION, easing: Easing::OutQuint });
         }
         tree.end_absolute_sequence(seq);
+    }
+
+    /// `LoadComplete` of the nested objects that came alive in this pass (see `Nested::load_complete`); before the tree's update.
+    pub fn load_complete_nested(&mut self, tree: &mut Tree) {
+        self.tail.load_complete(tree);
+        for r in &mut self.repeats {
+            r.load_complete(tree);
+        }
+        for t in &mut self.ticks {
+            t.load_complete(tree);
+        }
     }
 
     /// lazer: DrawableSlider.Update: `Tracking.Value = SliderInputManager.Tracking`.

@@ -7,6 +7,7 @@ pub mod main_circle_piece;
 pub mod pieces;
 pub mod samples;
 pub mod scene;
+pub mod spinner;
 pub mod skin;
 
 pub use circle::{CircleInit, DrawableHitCircle, HitResult};

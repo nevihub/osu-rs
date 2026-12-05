@@ -1,0 +1,555 @@
+//! `DrawableSpinner` with its nested ticks, rotation tracker and spins-per-minute calculator, around the Argon spinner pieces.
+//!
+//! lazer: osu.Game.Rulesets.Osu/Objects/Drawables/DrawableSpinner.cs, DrawableSpinnerTick.cs, DrawableSpinnerBonusTick.cs,
+//! osu.Game.Rulesets.Osu/Skinning/Default/SpinnerRotationTracker.cs, SpinnerSpmCalculator.cs,
+//! osu.Game/Screens/Ranking/AspectContainer.cs, osu.Game/Rulesets/Objects/Drawables/DrawableHitObject.cs (`UpdateState`).
+//!
+//! The rotation itself (the mouse angle, `SpinnerSpinHistory`, the ticks' results) is `osu-judge`'s: it runs lazer's
+//! `DrawableSpinner.Update`, `SpinnerRotationTracker.Update` and `DrawableSpinner.UpdateAfterChildren` logic once per pass and
+//! hands out a `SpinnerView`. This drawable draws it: `update` is the `Update` phase of a frame (before `Tree::update`), and
+//! `update_after_children` is `UpdateAfterChildren` (after it, with the judgements the judge raised in the pass).
+//!
+//! What the pieces see of the rotation: lazer's `AspectContainer` holds the body before the `SpinnerRotationTracker`, so in a frame
+//! the body's `Update` reads the history of the frame before (`Progress`, `TotalRotation`) and the tracker's `Rotation` of the frame
+//! before, while `Tracking` is already the one `DrawableSpinner.Update` set in this frame. `prev_view` keeps the view of the pass
+//! before.
+//!
+//! Not ported: the spinning and bonus samples are not played (no audio here; the nodes exist), `Result.TimeStarted` and
+//! `TimeCompleted` are the pass times, the rewind branches of `SpinnerSpinHistory` (the judge never rewinds).
+
+use super::dho::{base_initial, clear_all, result_name, run_update_state, StateHooks, Timing};
+use crate::argon::fx::fade_out;
+use crate::argon::pieces::update_circulars;
+use crate::argon::samples::{add_samples, samples_length};
+use crate::argon::spinner::{damp, ArgonSpinner, SpinnerFrame, SpinnerTiming};
+use crate::argon::{ArgonSkin, ArmedState};
+use osu_core::{HitObject, HitObjectKind, Spinner};
+use osu_judge::{HitResult as JResult, Judgement, SpinnerView};
+use osu_ui::node::HitObjectInfo;
+use osu_ui::{v2, Anchor, Axes, Easing, Kind, NodeId, Tree};
+use std::collections::VecDeque;
+
+/// `DrawableSpinner.score_per_tick` (`OsuScoreProcessor.GetBaseScoreForResult(LargeBonus)`)
+const SCORE_PER_TICK: i32 = 50;
+
+/// lazer: SpinnerSpmCalculator
+struct SpmCalculator {
+    records: VecDeque<(f32, f64)>,
+    last_record: (f32, f64),
+    result: f64,
+}
+
+impl SpmCalculator {
+    /// `spm_count_duration`: not using hundreds to avoid frame rounding issues
+    const SPM_COUNT_DURATION: f64 = 595.0;
+
+    fn new() -> SpmCalculator {
+        SpmCalculator { records: VecDeque::with_capacity(512), last_record: (0.0, 0.0), result: 0.0 }
+    }
+
+    /// lazer: SpinnerSpmCalculator.SetRotation. Returns the new `Result` when it changed.
+    fn set_rotation(&mut self, current_rotation: f32, now: f64) -> Option<f64> {
+        // If we've gone back in time, it's fine to work with a fresh set of records for now
+        if !self.records.is_empty() && now < self.last_record.1 {
+            self.records.clear();
+        }
+        // Never calculate SPM by same time of record to avoid 0 / 0 = NaN or X / 0 = Infinity result.
+        if !self.records.is_empty() && (now - self.last_record.1).abs() <= 1e-7 {
+            return None;
+        }
+        let mut changed = None;
+        if let Some(&first) = self.records.front() {
+            let mut record = first;
+            while let Some(&front) = self.records.front() {
+                if now - front.1 > Self::SPM_COUNT_DURATION {
+                    record = self.records.pop_front().expect("a front");
+                } else {
+                    break;
+                }
+            }
+            let value = (current_rotation - record.0) as f64 / (now - record.1) * 1000.0 * 60.0 / 360.0;
+            if value != self.result {
+                self.result = value;
+                changed = Some(value);
+            }
+        }
+        self.last_record = (current_rotation, now);
+        self.records.push_back(self.last_record);
+        changed
+    }
+}
+
+/// `DrawableSpinnerTick` / `DrawableSpinnerBonusTick`.
+struct SpinnerTick {
+    root: NodeId,
+    bonus: bool,
+    start_time: f64,
+    combo_index: i32,
+    index_in_combo: i32,
+    timing: Timing,
+    state: ArmedState,
+    result: Option<JResult>,
+    /// `Result.TimeAbsolute`
+    abs_time: Option<f64>,
+}
+
+impl SpinnerTick {
+    fn add(tree: &mut Tree, parent: NodeId, spinner: &Spinner, k: usize, obj: &HitObject) -> SpinnerTick {
+        let t = spinner.ticks[k];
+        let root = tree.add(parent, Kind::Container);
+        tree.set_type_name(root, if t.bonus { "DrawableSpinnerBonusTick" } else { "DrawableSpinnerTick" });
+        tree.set_remove_completed_transforms(root, false);
+        tree.set_remove_when_not_alive(root, false);
+        // DrawableHitObject.IsPresent: `base.IsPresent || (State == Idle && Clock.CurrentTime >= LifetimeStart)`.
+        // PROVEN (oracle spinner_heavy.osu at 44156 ms): the ticks that have not started are present with alpha 0 (their LifetimeStart is
+        // not the `double.MaxValue` the spinner sets for its own bookkeeping as far as this check goes).
+        // shortcut: written as AlwaysPresent while the tick is Idle (see `commit`), when osu-ui has the conditional presence.
+        // DrawableHitObject.load: `Samples`; DrawableOsuHitObject.load: `Alpha = 0`; DrawableSpinnerTick: `Anchor = Origin = Centre`
+        add_samples(tree, root, spinner.tick_samples(k));
+        tree.set_alpha(root, 0.0);
+        tree.set_anchor(root, Anchor::CENTRE);
+        tree.set_origin(root, Anchor::CENTRE);
+
+        let mut tick = SpinnerTick {
+            root,
+            bonus: t.bonus,
+            start_time: t.start_time,
+            combo_index: obj.combo_index,
+            index_in_combo: obj.index_in_combo,
+            timing: Timing { start_time: t.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: samples_length(spinner.tick_samples(k)) },
+            state: ArmedState::Idle,
+            result: None,
+            abs_time: None,
+        };
+        // OnApply: `LifetimeStart = double.MaxValue` (`DrawableSpinner` starts the next tick's life)
+        tree.set_lifetime(root, f64::MAX, f64::MAX);
+        tree.set_hit_object(root, Some(tick.info()));
+        let hit_time = tick.hit_state_update_time();
+        let timing = tick.timing;
+        run_update_state(tree, root, &timing, hit_time, ArmedState::Idle, &mut tick);
+        tick
+    }
+
+    fn info(&self) -> HitObjectInfo {
+        HitObjectInfo {
+            kind: if self.bonus { "SpinnerBonusTick" } else { "SpinnerTick" },
+            start_time: self.start_time,
+            combo_index: self.combo_index,
+            index_in_combo: self.index_in_combo,
+            state: self.state.name(),
+            result: result_name(self.result),
+        }
+    }
+
+    fn hit_state_update_time(&self) -> f64 {
+        self.abs_time.unwrap_or(self.start_time)
+    }
+
+    /// lazer: DrawableHitObject.ApplyResult (`DrawableSpinnerTick.TriggerResult`)
+    fn apply_result(&mut self, tree: &mut Tree, result: JResult, abs_time: f64) {
+        assert!(self.result.is_none(), "Cannot apply result on a hitobject that already has a result.");
+        self.result = Some(result);
+        self.abs_time = Some(abs_time);
+        let state = if result.is_hit() { ArmedState::Hit } else { ArmedState::Miss };
+        let (timing, hit_time, root) = (self.timing, self.hit_state_update_time(), self.root);
+        run_update_state(tree, root, &timing, hit_time, state, self);
+    }
+}
+
+impl StateHooks for SpinnerTick {
+    fn clear(&mut self, tree: &mut Tree) {
+        let root = self.root;
+        clear_all(tree, root);
+    }
+    fn initial(&mut self, tree: &mut Tree) {
+        base_initial(tree, self.root);
+    }
+    fn start(&mut self, _tree: &mut Tree) {}
+    fn hit(&mut self, _tree: &mut Tree, _state: ArmedState) {}
+    fn commit(&mut self, tree: &mut Tree, state: ArmedState) {
+        self.state = state;
+        tree.set_always_present(self.root, state == ArmedState::Idle);
+        tree.set_hit_object(self.root, Some(self.info()));
+    }
+    fn custom(&mut self, _tree: &mut Tree, _hit_time: f64, _state: ArmedState) {}
+}
+
+/// One `DrawableSpinner`.
+pub struct DrawableSpinner {
+    pub root: NodeId,
+    samples: NodeId,
+    spm_node: NodeId,
+    ticks_container: NodeId,
+    aspect: NodeId,
+    /// `Body`: the `SkinnableDrawable` holding the `ArgonSpinner`
+    pub body: NodeId,
+    /// `RotationTracker`
+    pub tracker: NodeId,
+    spinning_sample: NodeId,
+    max_bonus_sample: NodeId,
+    pub argon: ArgonSpinner,
+    ticks: Vec<SpinnerTick>,
+    circulars: Vec<NodeId>,
+
+    start_time: f64,
+    end_time: f64,
+    time_fade_in: f64,
+    duration: f64,
+    spins_required_for_bonus: i32,
+    maximum_bonus_spins: i32,
+    combo_index: i32,
+    index_in_combo: i32,
+    timing: Timing,
+    spinner_timing: SpinnerTiming,
+
+    state: ArmedState,
+    result: Option<JResult>,
+    /// `Result.TimeAbsolute`
+    abs_time: Option<f64>,
+    /// `Result.TimeStarted`, `Result.TimeCompleted`
+    time_started: Option<f64>,
+    time_completed: Option<f64>,
+    spm: SpmCalculator,
+    /// `completedFullSpins`
+    completed_spins: i32,
+    /// the view of the pass before (see the module docs)
+    prev_view: SpinnerView,
+    /// `ApplyCustomUpdateState` is subscribed by the disc's `LoadComplete`, after the first `UpdateState`
+    custom_enabled: bool,
+}
+
+fn spinner_of(obj: &HitObject) -> &Spinner {
+    match &obj.kind {
+        HitObjectKind::Spinner(s) => s,
+        _ => panic!("DrawableSpinner is for spinners"),
+    }
+}
+
+impl DrawableSpinner {
+    /// lazer: `new DrawableSpinner(spinner)`, loaded and applied (`load`, `OnApply`, `LoadComplete`) at the current time of its clock.
+    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, _skin: &ArgonSkin, depth: f32) -> DrawableSpinner {
+        let sp = spinner_of(obj);
+        let root = tree.add_with_depth(parent, Kind::Container, depth);
+        tree.set_type_name(root, "DrawableSpinner");
+        tree.set_remove_completed_transforms(root, false);
+        // DrawableHitObject.load: `Samples`
+        let samples = add_samples(tree, root, &obj.samples);
+        // DrawableOsuHitObject.load
+        tree.set_alpha(root, 0.0);
+
+        // DrawableSpinner.load
+        tree.set_origin(root, Anchor::CENTRE);
+        tree.set_relative_size_axes(root, Axes::BOTH);
+
+        let spm_node = tree.add(root, Kind::Container);
+        tree.set_type_name(spm_node, "SpinnerSpmCalculator");
+        let ticks_container = tree.add(root, Kind::Container);
+        tree.set_relative_size_axes(ticks_container, Axes::BOTH);
+        let aspect = tree.add(root, Kind::Container);
+        tree.set_type_name(aspect, "AspectContainer");
+        tree.set_anchor(aspect, Anchor::CENTRE);
+        tree.set_origin(aspect, Anchor::CENTRE);
+        tree.set_relative_size_axes(aspect, Axes::Y);
+        let body = tree.add(aspect, Kind::Container);
+        tree.set_type_name(body, "SkinnableDrawable");
+        let spinner_timing = SpinnerTiming { start_time: obj.start_time, time_preempt: obj.time_preempt, duration: sp.duration, time_fade_in: obj.time_fade_in };
+        let argon = ArgonSpinner::add(tree, body, spinner_timing);
+        tree.set_relative_size_axes(body, Axes::BOTH);
+        // SpinnerRotationTracker: a CircularContainer, `RelativeSizeAxes = Axes.Both`
+        let tracker = tree.add(aspect, Kind::Container);
+        tree.set_type_name(tracker, "SpinnerRotationTracker");
+        tree.set_relative_size_axes(tracker, Axes::BOTH);
+        let spinning_sample = add_samples(tree, root, &sp.spinning_samples);
+        let max_bonus_sample = add_samples(tree, root, std::slice::from_ref(&sp.bonus_max_sample));
+        // PositionBindable.BindValueChanged(pos => Position = pos.NewValue)
+        let p = obj.stacked_position();
+        tree.set_position(root, v2(p.x, p.y));
+
+        let circulars = vec![tracker];
+
+        let timing = Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: 0.0 };
+        let mut s = DrawableSpinner {
+            root,
+            samples,
+            spm_node,
+            ticks_container,
+            aspect,
+            body,
+            tracker,
+            spinning_sample,
+            max_bonus_sample,
+            argon,
+            ticks: Vec::new(),
+            circulars,
+            start_time: obj.start_time,
+            end_time: obj.end_time,
+            time_fade_in: obj.time_fade_in,
+            duration: sp.duration,
+            spins_required_for_bonus: sp.spins_required_for_bonus(),
+            maximum_bonus_spins: sp.maximum_bonus_spins,
+            combo_index: obj.combo_index,
+            index_in_combo: obj.index_in_combo,
+            timing,
+            spinner_timing,
+            state: ArmedState::Idle,
+            result: None,
+            abs_time: None,
+            time_started: None,
+            time_completed: None,
+            spm: SpmCalculator::new(),
+            completed_spins: 0,
+            prev_view: SpinnerView {
+                total_rotation: 0.0,
+                progress: if sp.spins_required == 0 { 1.0 } else { 0.0 },
+                progress_unclamped: if sp.spins_required == 0 { 1.0 } else { 0.0 },
+                completed_spins: 0,
+                bonus_score: 0,
+                max_bonus_score: SCORE_PER_TICK * sp.maximum_bonus_spins,
+                spinning: false,
+                rotation: 0.0,
+            },
+            custom_enabled: false,
+        };
+        // nested hit objects (`CreateNestedHitObject`, `AddNestedHitObject`: `ticks.Add(tick)`)
+        for k in 0..sp.ticks.len() {
+            let tick = SpinnerTick::add(tree, ticks_container, sp, k, obj);
+            s.ticks.push(tick);
+        }
+
+        tree.set_lifetime(root, obj.start_time - obj.time_preempt, f64::MAX);
+        tree.set_hit_object(root, Some(s.info()));
+        s.update_state(tree, ArmedState::Idle, true);
+        // ArgonSpinnerDisc.LoadComplete: `ApplyCustomUpdateState += updateStateTransforms; updateStateTransforms(.., State.Value)`
+        s.custom_enabled = true;
+        s.argon.update_state_transforms(tree, ArmedState::Idle, 0.0);
+        // ArgonSpinner.LoadComplete: `spinsPerMinute.BindValueChanged(.., true)`
+        s.argon.set_spins_per_minute(tree, 0.0);
+        s
+    }
+
+    fn info(&self) -> HitObjectInfo {
+        HitObjectInfo { kind: "Spinner", start_time: self.start_time, combo_index: self.combo_index, index_in_combo: self.index_in_combo, state: self.state.name(), result: result_name(self.result) }
+    }
+
+    pub fn start_time(&self) -> f64 {
+        self.start_time
+    }
+
+    pub fn state(&self) -> ArmedState {
+        self.state
+    }
+
+    /// lazer: DrawableHitObject.HitStateUpdateTime
+    pub fn hit_state_update_time(&self) -> f64 {
+        self.abs_time.unwrap_or(self.end_time)
+    }
+
+    pub fn is_judged(&self) -> bool {
+        self.result.is_some()
+    }
+
+    fn update_state(&mut self, tree: &mut Tree, new_state: ArmedState, force: bool) {
+        if self.state == new_state && !force {
+            return;
+        }
+        let (t, hit_time, root) = (self.timing, self.hit_state_update_time(), self.root);
+        run_update_state(tree, root, &t, hit_time, new_state, self);
+    }
+
+    /// lazer: ApplyResult of the spinner itself (`Result.TimeOffset` is `abs_time - end_time`).
+    pub fn apply_result(&mut self, tree: &mut Tree, result: JResult, abs_time: f64) {
+        assert!(self.result.is_none(), "Cannot apply result on a hitobject that already has a result.");
+        self.result = Some(result);
+        self.abs_time = Some(abs_time);
+        let s = if result.is_hit() { ArmedState::Hit } else { ArmedState::Miss };
+        self.update_state(tree, s, false);
+    }
+
+    /// lazer: ApplyResult of tick `k` (`DrawableSpinnerTick.TriggerResult`).
+    pub fn apply_tick_result(&mut self, tree: &mut Tree, k: usize, result: JResult, abs_time: f64) {
+        self.ticks[k].apply_result(tree, result, abs_time);
+    }
+
+    /// The `StartTime` of tick `k` of the spinner (for the absolute time of its result).
+    pub fn tick_start_time(&self, k: usize) -> f64 {
+        self.ticks[k].start_time
+    }
+
+    /// The `Update` phase of a frame, before `Tree::update`: `DrawableSpinner.Update`, `AspectContainer.Update`, the body's pieces
+    /// and `SpinnerRotationTracker.Update`, in tree order. `view`: what the judge computed in this pass.
+    pub fn update(&mut self, tree: &mut Tree, now: f64, elapsed: f64, view: &SpinnerView) {
+        // DrawableSpinner.Update: the first tick that is not judged gets its life started
+        // (Ticks can theoretically be judged at any point in the spinner's duration. A tick must be alive to correctly play back
+        // samples, but for performance reasons, we only want to keep the next tick alive.)
+        if let Some(next) = self.ticks.iter().find(|t| t.result.is_none()) {
+            let n = tree.node(next.root);
+            if n.lifetime_start == f64::MAX {
+                let end = n.lifetime_end;
+                tree.set_lifetime(next.root, self.start_time, end);
+            }
+        }
+
+        // AspectContainer.Update: `Width = DrawHeight`
+        let height = tree.draw_size(self.aspect).y;
+        tree.set_width(self.aspect, height);
+
+        // the body: it sees the history and the tracker rotation of the frame before, and the `Tracking` of this frame
+        let prev = self.prev_view;
+        let tracker_rotation = tree.node(self.tracker).rotation;
+        let frame = SpinnerFrame {
+            time: now,
+            elapsed,
+            progress: prev.progress,
+            total_rotation: prev.total_rotation,
+            tracking: view.spinning,
+            tracker_rotation,
+            time_started: self.time_started,
+            time_completed: self.time_completed,
+        };
+        self.argon.update(tree, &frame);
+
+        // SpinnerRotationTracker.Update: `Rotation = (float)Interpolation.Damp(Rotation, currentRotation, 0.99, Math.Abs(Time.Elapsed))`
+        let rotation = damp(tracker_rotation as f64, view.rotation as f64, 0.99, elapsed.abs()) as f32;
+        tree.set_rotation(self.tracker, rotation);
+    }
+
+    /// `DrawableHitObject.UpdateAfterChildren` (`CheckForResult`) and `DrawableSpinner.UpdateAfterChildren`, after `Tree::update`.
+    /// `judgements`: what the judge raised in this pass; the ones of this spinner are applied here.
+    pub fn update_after_children(&mut self, tree: &mut Tree, index: usize, now: f64, view: &SpinnerView, judgements: &[Judgement]) {
+        // CheckForResult: `if (Time.Current < HitObject.StartTime) return; if (Progress >= 1) Result.TimeCompleted ??= Time.Current;`
+        if self.result.is_none() && now >= self.start_time && view.progress >= 1.0 && self.time_completed.is_none() {
+            self.time_completed = Some(now);
+        }
+        // the results of the ticks and of the spinner (`ApplyResult`), in the judge's order
+        for j in judgements.iter().filter(|j| j.index == index) {
+            match (j.nested, j.nested_index) {
+                (None, _) => self.apply_result(tree, j.result, self.end_time + j.time_offset),
+                (Some(_), Some(k)) => {
+                    let abs = self.tick_start_time(k) + j.time_offset;
+                    self.apply_tick_result(tree, k, j.result, abs);
+                }
+                (Some(_), None) => panic!("a nested judgement without its index"),
+            }
+        }
+
+        // DrawableSpinner.UpdateAfterChildren
+        if self.time_started.is_none() && view.spinning {
+            self.time_started = Some(now);
+        }
+        // don't update after end time to avoid the rate display dropping during fade out.
+        if now <= self.end_time
+            && let Some(spm) = self.spm.set_rotation(view.total_rotation, now)
+        {
+            self.argon.set_spins_per_minute(tree, spm);
+        }
+        self.update_bonus_score(tree, view);
+        self.prev_view = *view;
+    }
+
+    /// lazer: DrawableSpinner.updateBonusScore (the `completedFullSpins` binding of `ArgonSpinner`; the ticks' results are the judge's).
+    fn update_bonus_score(&mut self, tree: &mut Tree, view: &SpinnerView) {
+        if self.ticks.is_empty() {
+            return;
+        }
+        if view.completed_spins < self.completed_spins {
+            // rewinding, silently handle
+            self.completed_spins = view.completed_spins;
+            return;
+        }
+        let max_bonus = SCORE_PER_TICK * self.maximum_bonus_spins;
+        while self.completed_spins != view.completed_spins {
+            self.completed_spins += 1;
+            // CurrentBonusScore: `score_per_tick * Math.Clamp(completedFullSpins.Value - SpinsRequiredForBonus, 0, MaximumBonusSpins)`
+            let bonus = SCORE_PER_TICK * (self.completed_spins - self.spins_required_for_bonus).clamp(0, self.maximum_bonus_spins.max(0));
+            self.argon.on_completed_spins_changed(tree, bonus as f64, max_bonus as f64);
+        }
+    }
+
+    /// framework: CircularContainer.GenerateDrawNodeSubtree for every circular piece.
+    pub fn update_circulars(&mut self, tree: &mut Tree) {
+        update_circulars(tree, &self.circulars);
+        self.argon.update_circulars(tree);
+    }
+
+    pub fn samples_node(&self) -> NodeId {
+        self.samples
+    }
+
+    pub fn spinning_samples_node(&self) -> NodeId {
+        self.spinning_sample
+    }
+
+    pub fn max_bonus_sample_node(&self) -> NodeId {
+        self.max_bonus_sample
+    }
+
+    pub fn spm_node(&self) -> NodeId {
+        self.spm_node
+    }
+
+    pub fn timing(&self) -> SpinnerTiming {
+        self.spinner_timing
+    }
+
+    pub fn time_fade_in(&self) -> f64 {
+        self.time_fade_in
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    pub fn tick_container(&self) -> NodeId {
+        self.ticks_container
+    }
+}
+
+impl StateHooks for DrawableSpinner {
+    fn clear(&mut self, tree: &mut Tree) {
+        // clearExistingStateTransforms: every child propagates as the default does; a nested `DrawableHitObject` ignores the calls of
+        // its parent (`DrawableHitObject.ClearTransformsAfter` / `ApplyTransformsAt` are empty).
+        fn visit(tree: &mut Tree, n: NodeId, apply: bool) {
+            if matches!(tree.node(n).type_name, Some("DrawableSpinnerTick" | "DrawableSpinnerBonusTick")) {
+                return;
+            }
+            if apply {
+                tree.apply_transforms_at(n, f64::MIN, false);
+            } else {
+                tree.clear_transforms_after(n, f64::MIN, false, None);
+            }
+            let kids = tree.node(n).children.clone();
+            for c in kids {
+                visit(tree, c, apply);
+            }
+        }
+        let root = self.root;
+        visit(tree, root, true);
+        visit(tree, root, false);
+    }
+
+    fn initial(&mut self, tree: &mut Tree) {
+        // DrawableHitObject / DrawableOsuHitObject: `this.FadeInFromZero()`; `DimmablePieces` is empty for a spinner
+        base_initial(tree, self.root);
+    }
+
+    fn start(&mut self, _tree: &mut Tree) {}
+
+    fn hit(&mut self, tree: &mut Tree, _state: ArmedState) {
+        // DrawableSpinner.UpdateHitStateTransforms: `this.FadeOut(fade_out_duration).OnComplete(.. spinningSample.Stop()); Expire();`
+        const FADE_OUT_DURATION: f64 = 240.0;
+        fade_out(tree, self.root, FADE_OUT_DURATION, Easing::None);
+        tree.expire(self.root, false);
+    }
+
+    fn commit(&mut self, tree: &mut Tree, state: ArmedState) {
+        self.state = state;
+        tree.set_hit_object(self.root, Some(self.info()));
+    }
+
+    fn custom(&mut self, tree: &mut Tree, _hit_time: f64, state: ArmedState) {
+        if self.custom_enabled {
+            let offset = self.abs_time.map_or(0.0, |t| t - self.end_time);
+            self.argon.update_state_transforms(tree, state, offset);
+        }
+    }
+}

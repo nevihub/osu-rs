@@ -22,6 +22,8 @@ pub struct Timing {
     pub time_preempt: f64,
     /// `HitObject.HitWindows == HitWindows.Empty`
     pub empty_windows: bool,
+    /// `Samples.Length`: the longest of the hit object's samples, in ms (`PausableSkinnableSound.Length`)
+    pub sample_length: f64,
 }
 
 /// The three transform phases and the custom state callback of one object.
@@ -63,9 +65,9 @@ pub fn run_update_state<H: StateHooks>(tree: &mut Tree, root: NodeId, t: &Timing
     h.commit(tree, new_state);
 
     if tree.node(root).lifetime_end == f64::MAX && (new_state != ArmedState::Idle || t.empty_windows) {
-        // `HitStateUpdateTime + (Samples?.Length ?? 0)`: the samples have no length here.
-        // shortcut: sample length 0 (no audio), when sample lengths are known.
-        let end = tree.latest_transform_end_time(root).max(hit_time);
+        // `HitStateUpdateTime + (Samples?.Length ?? 0)`
+        // shortcut: only the Argon spinner samples have a length (`argon::samples::samples_length`), the others count as 0.
+        let end = tree.latest_transform_end_time(root).max(hit_time + t.sample_length);
         set_lifetime_end(tree, root, end);
     }
 
