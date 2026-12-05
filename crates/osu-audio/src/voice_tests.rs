@@ -791,3 +791,106 @@ fn hit_latency_splits_a_keyed_hit_into_input_game_mix_and_device() {
     assert!(h.total.p99_ms >= h.total.mean_ms * 0.99 && h.total.p99_ms <= h.total.max_ms + 1e-9);
     assert_eq!(h.mix_all.n, 51);
 }
+
+// ---- pitched one-shots ---------------------------------------------------------------
+
+#[test]
+fn a_pitched_one_shot_plays_at_the_ratio_in_pitch_and_length() {
+    // 440 Hz, 0.5 s. Ratio 1.5: 660 Hz in a third less time; ratio 0.5: 220 Hz for twice as long.
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(sine_loop_wav(48_000, 440.0, 24_000, 0.5)).unwrap();
+    dev.step();
+    for (ratio, hz, frames) in [(1.5f32, 660.0, 16_000usize), (0.5, 220.0, 48_000), (2.0, 880.0, 12_000)] {
+        assert!(engine.play_sample_pitched(id, 1.0, 0.0, ratio));
+        let out = left(&render(&mut dev, frames + 4_800));
+        let sounding = out.iter().rposition(|s| s.abs() > 1e-4).unwrap() + 1;
+        assert!(sounding.abs_diff(frames) <= 3, "ratio {ratio}: sounded for {sounding} frames, want {frames}");
+        let got = measure_hz(&out[..frames - 50], 48_000);
+        assert!((got - hz).abs() < hz * 0.002, "ratio {ratio}: {got} Hz, want {hz}");
+        // the resampled sine is smooth across the 480-frame callbacks (no restart, no gap)
+        let ideal = 0.5 * 2.0 * std::f32::consts::PI * hz as f32 / 48_000.0;
+        // (the first frames and the last ones hold the sample edge, which bends the curve a little)
+        let ms = max_step(&out[4..frames - 8]);
+        assert!(ms < ideal * 1.02, "ratio {ratio}: steps {ms} vs {ideal}");
+    }
+    assert_eq!(engine.stats().active_voices, 0, "a finished pitched voice is dropped");
+}
+
+#[test]
+fn ratio_one_is_the_plain_play_and_bad_ratios_are_clamped() {
+    let sine = sine_loop_wav(48_000, 440.0, 4_800, 0.5);
+    let plain = {
+        let (engine, mut dev) = fake(48_000, 480);
+        let id = engine.load_sample(sine.clone()).unwrap();
+        engine.play_sample_with(id, 0.7, -0.3);
+        render(&mut dev, 4_800)
+    };
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(sine).unwrap();
+    engine.play_sample_pitched(id, 0.7, -0.3, 1.0);
+    assert_eq!(render(&mut dev, 4_800), plain, "ratio 1.0 must be bit-identical to the plain play");
+    // NaN and infinity play at 1.0; 0, negative and huge ratios are clamped to 0.25 and 4.0 (never a stuck voice)
+    for (r, frames) in [(f32::NAN, 4_800usize), (0.0, 19_200), (-3.0, 19_200), (100.0, 1_200), (f32::INFINITY, 4_800)] {
+        engine.play_sample_pitched(id, 1.0, 0.0, r);
+        let out = left(&render(&mut dev, 20_000));
+        let sounding = out.iter().rposition(|s| s.abs() > 1e-4).map_or(0, |p| p + 1);
+        assert!(sounding.abs_diff(frames) <= 4, "ratio {r}: {sounding} frames, want {frames}");
+    }
+    assert!(!engine.play_sample_pitched(SampleId(77), 1.0, 0.0, 1.2));
+}
+
+#[test]
+fn pitched_voices_replace_like_plain_ones_when_the_bank_is_full() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let id = engine.load_sample(const_wav(48_000, 48_000, 0.001)).unwrap();
+    for i in 0..(64 + 10) {
+        assert!(engine.play_sample_pitched(id, 1.0, 0.0, 0.9 + (i % 5) as f32 * 0.05));
+    }
+    dev.step();
+    assert_eq!(engine.stats().active_voices, 64);
+}
+
+// ---- the music's levels ----------------------------------------------------------------
+
+#[test]
+fn music_levels_follow_the_playing_music_and_empty_when_it_stops() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let mut lv = MusicLevels::default();
+    engine.music_levels(&mut lv);
+    assert!(!lv.active, "no music: Empty");
+    // 48 kHz, 18.75 kHz/512 ... a sine exactly on bin 32 (3000 Hz), 0.5 left and 0.25 right
+    let bin_hz = 48_000.0 / FFT_SIZE as f64;
+    let hz = 32.0 * bin_hz;
+    let music = wav(48_000, 2, Fmt::F32, 48_000, |i| {
+        let v = (TAU * hz * i as f64 / 48_000.0).sin() as f32;
+        vec![v * 0.5, v * 0.25]
+    });
+    engine.load_music(music).unwrap();
+    for _ in 0..10 {
+        dev.step();
+    }
+    engine.music_levels(&mut lv);
+    assert!(!lv.active, "loaded but paused: Empty");
+    engine.play();
+    for _ in 0..10 {
+        dev.step();
+    }
+    engine.music_levels(&mut lv);
+    assert!(lv.active);
+    assert!((lv.left - 0.5).abs() < 0.01 && (lv.right - 0.25).abs() < 0.01, "peaks {} {}", lv.left, lv.right);
+    assert_eq!(lv.maximum(), lv.left);
+    let top = lv.frequency.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+    assert_eq!(top.0, 32);
+    assert!((top.1 - 0.375).abs() < 0.01, "mixed channels: (0.5 + 0.25) / 2, got {}", top.1);
+    // the music volume does not change the levels (they are taken before it)
+    engine.set_volumes(1.0, 0.0, 1.0);
+    for _ in 0..10 {
+        dev.step();
+    }
+    engine.music_levels(&mut lv);
+    assert!((lv.left - 0.5).abs() < 0.01);
+    engine.pause();
+    dev.step();
+    engine.music_levels(&mut lv);
+    assert_eq!(lv, MusicLevels::default());
+}

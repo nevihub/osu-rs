@@ -102,6 +102,10 @@ fn callback_and_game_thread_triggers_never_allocate() {
     for _ in 0..200 {
         dev.step_into(&mut out);
     }
+    // The levels' tables are built on the first read (outside the count, like any first use).
+    let mut levels = osu_audio::MusicLevels::default();
+    engine.music_levels(&mut levels);
+    assert!(levels.active && levels.maximum() > 0.0, "the music plays, so it has levels");
 
     let (mut cb_calls, mut game_calls) = (0usize, 0usize);
     let mut loops = Vec::with_capacity(4);
@@ -110,6 +114,13 @@ fn callback_and_game_thread_triggers_never_allocate() {
             for k in 0..6 {
                 engine.play_sample_timed(hit, 0.7, (k as f32 - 3.0) / 3.0, osu_audio::HitStamps { input_qpc: 5, seen_qpc: 6 });
             }
+            // pitched one-shots: voices that resample (the callback side is counted below)
+            for k in 0..3 {
+                engine.play_sample_pitched(hit, 0.6, 0.0, 0.8 + ((i + k) % 9) as f32 * 0.05);
+            }
+            // the meter, as the UI reads it once per frame
+            engine.music_levels(&mut levels);
+            std::hint::black_box(&levels);
             if i % 100 == 0 {
                 // Start two loops, retune them every callback, stop and start again.
                 for h in loops.drain(..) {
@@ -140,7 +151,7 @@ fn callback_and_game_thread_triggers_never_allocate() {
             dev.step_into(&mut out);
         }
     });
-    println!("heap calls: callback {cb_calls} (+{c} after seek/set_rate), game-thread triggers and loop calls {game_calls}, seek+set_rate {t}");
+    println!("heap calls: callback {cb_calls} (+{c} after seek/set_rate), game-thread triggers, pitched plays, level reads and loop calls {game_calls}, seek+set_rate {t}");
     assert_eq!(cb_calls, 0, "the sound callback touched the heap");
     assert_eq!(c, 0, "the sound callback touched the heap after seek/set_rate");
     assert_eq!(game_calls, 0, "play_sample_with / loop calls touched the heap");

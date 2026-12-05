@@ -8,6 +8,7 @@
 //! lazer: osu.Game/OsuGame.cs (ScalingContainer, the logo container above the screens), osu.Game/Screens/Menu/MainMenu.cs
 
 use crate::lazer_select::SampleBank;
+use osu_audio::MusicLevels;
 use osu_lazer::actions::global_action_bindings;
 use osu_lazer::main_menu::{Amplitudes, Assets, BeatSource, EffectPoint, MainMenuEvent, MainMenuScreen, MenuConfig, OsuLogo, ScreenConfig, TimingPoint};
 use osu_lazer::main_menu::events::Outbox;
@@ -121,10 +122,7 @@ pub fn set_clock(src: &mut BeatSource, track_ms: Option<f64>) {
 }
 
 /// The beatmap's control points into the beat source (`IBeatSyncProvider.ControlPoints`).
-// shortcut: no amplitudes (the audio engine has no output meter), so the logo's amplitude pulse and the visualiser stay still; the beat
-// pulse, the side flashes and the kiai flash follow the clock. Upgrade when osu-audio gives the levels of the music bus.
 pub fn set_points(src: &mut BeatSource, points: Option<(Vec<TimingPoint>, Vec<EffectPoint>)>) {
-    src.amplitudes = Amplitudes::default();
     match points {
         Some((t, e)) => {
             src.timing_points = Some(t);
@@ -135,6 +133,15 @@ pub fn set_points(src: &mut BeatSource, points: Option<(Vec<TimingPoint>, Vec<Ef
             src.effect_points = None;
         }
     }
+}
+
+/// The music's output levels into the beat source (`IBeatSyncProvider.CurrentAmplitudes`, `Track.CurrentAmplitudes`): the peaks the
+/// logo's pulse reads and the 256 frequency bins the visualiser reads. A paused or missing track is all zeros (`ChannelAmplitudes.Empty`).
+/// Allocates only the first time (the bins' vector).
+pub fn set_levels(src: &mut BeatSource, levels: &MusicLevels) {
+    src.amplitudes = Amplitudes { maximum: levels.maximum(), left: levels.left, right: levels.right };
+    src.frequency_amplitudes.resize(levels.frequency.len(), 0.0);
+    src.frequency_amplitudes.copy_from_slice(&levels.frequency);
 }
 
 /// `OsuLogo`'s colour fade of the background (`Buttons.StateChanged`): from `from` to `to` over 500 ms, `OutSine`.
@@ -423,6 +430,23 @@ mod tests {
         assert!(src.clock_running);
         assert_eq!(src.clock_time, 1234.0);
         assert_eq!(src.timing_points.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn levels_reach_the_beat_source_and_a_silent_track_clears_them() {
+        let mut src = BeatSource::default();
+        let mut l = MusicLevels { active: true, left: 0.3, right: 0.6, ..MusicLevels::default() };
+        l.frequency[7] = 0.25;
+        set_levels(&mut src, &l);
+        assert_eq!((src.amplitudes.left, src.amplitudes.right, src.amplitudes.maximum), (0.3, 0.6, 0.6));
+        assert_eq!(src.frequency_amplitudes.len(), 256);
+        assert_eq!(src.frequency_amplitudes[7], 0.25);
+        // the control points changing does not touch the levels
+        set_points(&mut src, None);
+        assert_eq!(src.amplitudes.maximum, 0.6);
+        set_levels(&mut src, &MusicLevels::default());
+        assert_eq!(src.amplitudes, Amplitudes::default());
+        assert!(src.frequency_amplitudes.iter().all(|v| *v == 0.0));
     }
 
     #[test]

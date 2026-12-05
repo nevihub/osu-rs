@@ -15,9 +15,9 @@ use rtrb::{Consumer, Producer};
 
 use crate::SampleId;
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
-use crate::resample::{MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
+use crate::resample::{catmull_rom, MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
 use crate::voices::{
-    LoopBank, LoopPlayer, MAX_LOOPS, Trigger, TriggerQueue, clean_balance, clean_volume, pan_gains,
+    LoopBank, LoopPlayer, MAX_LOOPS, Trigger, TriggerQueue, clean_balance, clean_ratio, clean_volume, pan_gains,
 };
 
 pub(crate) const MAX_SAMPLES: usize = 256;
@@ -118,9 +118,53 @@ pub(crate) enum Garbage {
     Bin(Vec<Arc<SampleBuffer>>),
 }
 
+/// Bits of a one-shot voice's fractional position.
+const FRAC_BITS: u32 = 32;
+/// One frame in the voice's fixed-point position.
+const ONE_FRAME: u64 = 1 << FRAC_BITS;
+
+/// Adds a one-shot sample played at a frequency ratio to the interleaved stereo `bus` (as many frames as `bus` holds, fewer when
+/// the sample ends first) starting at the fractional frame `pos` (32.32 fixed point), stepping `step` per output frame; returns the
+/// position after the block. Catmull-Rom between the frames like the loop voices, with the edges held (a one-shot does not wrap).
+// lazer: SampleChannelBass.Frequency (BASS_ATTRIB_FREQ: the sample is played at `ratio` times its own rate, pitch and speed together)
+fn add_pitched(bus: &mut [f32], sample: &SampleBuffer, mut pos: u64, step: u64, gl: f32, gr: f32) -> u64 {
+    let nfr = sample.frames;
+    let d = &sample.samples;
+    for o in bus.chunks_exact_mut(2) {
+        let idx = (pos >> FRAC_BITS) as usize;
+        if idx >= nfr {
+            break;
+        }
+        // the top 24 bits of the fraction are exact in an `f32`
+        let t = ((pos as u32) >> 8) as i32 as f32 * (1.0 / 16_777_216.0);
+        if idx >= 1 && idx + 2 < nfr {
+            // inside the sample: the four frames around `idx` are one slice, the weights are shared by both channels
+            let f = &d[(idx - 1) * 2..(idx + 3) * 2];
+            let (t2, t3) = (t * t, t * t * t);
+            let w0 = 0.5 * (-t + 2.0 * t2 - t3);
+            let w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
+            let w2 = 0.5 * (t + 4.0 * t2 - 3.0 * t3);
+            let w3 = 0.5 * (t3 - t2);
+            o[0] += (f[0] * w0 + f[2] * w1 + f[4] * w2 + f[6] * w3) * gl;
+            o[1] += (f[1] * w0 + f[3] * w1 + f[5] * w2 + f[7] * w3) * gr;
+        } else {
+            let i0 = idx.saturating_sub(1);
+            let i2 = (idx + 1).min(nfr - 1);
+            let i3 = (idx + 2).min(nfr - 1);
+            o[0] += catmull_rom(d[i0 * 2], d[idx * 2], d[i2 * 2], d[i3 * 2], t) * gl;
+            o[1] += catmull_rom(d[i0 * 2 + 1], d[idx * 2 + 1], d[i2 * 2 + 1], d[i3 * 2 + 1], t) * gr;
+        }
+        pos += step;
+    }
+    pos
+}
+
 struct Voice {
     id: SampleId,
-    pos: usize,
+    /// Next frame to play, 32.32 fixed point (a whole number while `step` is `ONE_FRAME`: a plain copy; otherwise resampled).
+    pos: u64,
+    /// Frames to advance per output frame, 32.32 fixed point: the playback frequency ratio (`ONE_FRAME` is the file's own pitch).
+    step: u64,
     /// Left and right gain (volume and balance already applied).
     gain_l: f32,
     gain_r: f32,
@@ -272,6 +316,7 @@ impl Mixer {
         let voice = Voice {
             id,
             pos: 0,
+            step: (f64::from(clean_ratio(t.ratio)) * ONE_FRAME as f64).round() as u64,
             gain_l: volume * pl,
             gain_r: volume * pr,
             seq: self.voice_seq,
@@ -615,6 +660,9 @@ impl Mixer {
         let base_segment_frames = self.segment_frames;
         let render_music = self.playing && self.music.is_some();
 
+        if !render_music {
+            self.stats.levels.idle(now_ns);
+        }
         let mut done = 0usize;
         while done < frame_count {
             let n = (frame_count - done).min(MUSIC_CHUNK_FRAMES);
@@ -628,6 +676,8 @@ impl Mixer {
                     base_segment_frames + done as u64,
                     bus,
                 );
+                // the levels are taken before the music volume (see `levels`)
+                self.stats.levels.push(bus, now_ns, self.device_rate);
                 // `x * 1.0 == x`: a full-volume music bus needs no pass over the samples.
                 if music_gain != 1.0 {
                     for x in bus.iter_mut() {
@@ -640,14 +690,20 @@ impl Mixer {
 
             for v in &mut self.voices {
                 if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
-                    let left = sample.frames.saturating_sub(v.pos);
-                    let m = left.min(n);
-                    let src = &sample.samples[v.pos * 2..(v.pos + m) * 2];
-                    for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
-                        o[0] += s[0] * v.gain_l * sfx_gain;
-                        o[1] += s[1] * v.gain_r * sfx_gain;
+                    let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
+                    if v.step == ONE_FRAME {
+                        let pos = (v.pos >> FRAC_BITS) as usize;
+                        let left = sample.frames.saturating_sub(pos);
+                        let m = left.min(n);
+                        let src = &sample.samples[pos * 2..(pos + m) * 2];
+                        for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+                            o[0] += s[0] * gl;
+                            o[1] += s[1] * gr;
+                        }
+                        v.pos += (m as u64) << FRAC_BITS;
+                    } else {
+                        v.pos = add_pitched(bus, sample, v.pos, v.step, gl, gr);
                     }
-                    v.pos += m;
                 }
             }
 
@@ -692,7 +748,7 @@ impl Mixer {
             self.voices.retain(|v| {
                 samples[v.id.0 as usize]
                     .as_ref()
-                    .is_some_and(|s| v.pos < s.frames)
+                    .is_some_and(|s| (v.pos >> FRAC_BITS) < s.frames as u64)
             });
         }
         let loops = self.loops.iter().filter(|l| l.is_running()).count();
@@ -787,6 +843,54 @@ mod tests {
         let mut out = vec![0.0f32; 256];
         m.render(&mut out, Duration::from_millis(5));
         (m, tx)
+    }
+
+    /// Rough cost of one 128-frame callback with 16 one-shot voices sounding, plain (ratio 1.0) and pitched (run with `--ignored
+    /// --nocapture --test-threads=1`; set `CARGO_PROFILE_DEV_OPT_LEVEL=3` for a number closer to the release build). No music.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_render_128_frames_with_16_voices() {
+        for (label, ratio) in [("0 voices      ", None), ("16 plain      ", Some(1.0f32)), ("16 pitched 1.1", Some(1.1))] {
+            let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
+            let (mut tx, rx) = RingBuffer::new(64);
+            let (g_tx, _g_rx) = RingBuffer::new(16);
+            let mut m = Mixer::new(
+                rx,
+                g_tx,
+                shared.clock.clone(),
+                shared.stats.clone(),
+                shared.volumes.clone(),
+                shared.triggers.clone(),
+                shared.loops.clone(),
+                48_000,
+                2,
+                0.0,
+                SpeedMode::default(),
+                false,
+            );
+            let frames = 48_000 * 60;
+            let samples: Vec<f32> = (0..frames * 2).map(|i| ((i / 2) as f32 * 0.03).sin() * 0.1).collect();
+            tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples, frames }) }).unwrap();
+            let mut out = vec![0.0f32; 128 * 2];
+            m.render(&mut out, Duration::from_millis(5));
+            if let Some(ratio) = ratio {
+                for _ in 0..16 {
+                    shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio, stamps: Default::default(), queued_qpc: 0 });
+                }
+            }
+            m.render(&mut out, Duration::from_millis(5));
+            let calls = 4_000u32;
+            let mut best = f64::MAX;
+            for _ in 0..4 {
+                let t0 = std::time::Instant::now();
+                for _ in 0..calls {
+                    m.render(&mut out, Duration::from_millis(5));
+                }
+                std::hint::black_box(&out);
+                best = best.min(t0.elapsed().as_secs_f64() / f64::from(calls) * 1e6);
+            }
+            eprintln!("{label}: {best:.3} us per 128-frame callback ({} voices at the end)", m.voices.len());
+        }
     }
 
     /// Rough cost of one 128-frame callback at 1.0 speed (run with `--ignored --nocapture`; set

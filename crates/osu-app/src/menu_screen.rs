@@ -430,6 +430,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     screen: LazerScreen,
     /// What the menu music's beat reads: the clock of the preview and the control points of the selected map.
     beat: BeatSource,
+    /// The preview music's output levels, read once per frame into `beat`.
+    levels: osu_audio::MusicLevels,
     /// The difficulty `beat` has the control points of.
     beat_of: Option<DifficultyRef>,
     /// The hold-to-exit overlay's volume factor (`HoldToConfirmOverlay`).
@@ -475,6 +477,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             lazer_menu: None,
             screen: LazerScreen::Select,
             beat: BeatSource::default(),
+            levels: osu_audio::MusicLevels::default(),
             beat_of: None,
             hold_volume: 1.0,
             script_release: None,
@@ -534,6 +537,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         self.sync_beat();
         lazer_menu::set_clock(&mut self.beat, self.preview.track_time_ms());
+        match self.preview.engine.as_ref() {
+            Some(e) => e.music_levels(&mut self.levels),
+            None => self.levels = osu_audio::MusicLevels::default(),
+        }
+        lazer_menu::set_levels(&mut self.beat, &self.levels);
         let Some(r) = self.renderer.as_mut() else {
             self.lazer_menu = Some(m);
             return;

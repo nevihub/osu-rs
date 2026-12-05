@@ -283,9 +283,11 @@ fn prepare_background(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(image::imageops::blur(&small, background::blur_sigma_px()).into_raw())
 }
 
-/// UI samples by lazer's name (`UI/cursor-tap`), loaded from the extracted resources the first time they play.
-// shortcut: only `Samples.UI.cursor-tap.wav` is extracted into `.assets/lazer` (the hover, click and song select samples are not), so only
-// the cursor tap sounds; a missing file is remembered and stays silent. Upgrade by extracting `Samples.*` with `extract-lazer-assets`.
+/// UI samples by lazer's name (`UI/cursor-tap`, `SongSelect/select-difficulty`), loaded from the extracted resources
+/// (`Samples.<name with dots>.wav`, or `.mp3`) the first time they play; a name with no file is remembered and stays silent.
+///
+/// A sample's `frequency` is lazer's `SampleChannel.Frequency` (the hover and select pitch variations, the random spin's rising pitch):
+/// the sound plays through the engine's pitched one-shot at that ratio, pitch and speed together as BASS's frequency does.
 #[derive(Default)]
 pub struct SampleBank {
     dir: Option<PathBuf>,
@@ -299,12 +301,18 @@ impl SampleBank {
 
     pub fn play(&mut self, engine: &AudioEngine, s: &HostSample) {
         let Some(dir) = self.dir.as_ref() else { return };
-        let id = *self.loaded.entry(s.name.clone()).or_insert_with(|| {
-            let file = dir.join(format!("Samples.{}.wav", s.name.replace('/', ".")));
-            std::fs::read(file).ok().and_then(|b| engine.load_sample(b).ok())
-        });
+        // a name that was seen costs no allocation (the lookup borrows it)
+        let id = match self.loaded.get(s.name.as_str()) {
+            Some(id) => *id,
+            None => {
+                let stem = format!("Samples.{}", s.name.replace('/', "."));
+                let id = ["wav", "mp3"].iter().find_map(|ext| std::fs::read(dir.join(format!("{stem}.{ext}"))).ok()).and_then(|b| engine.load_sample(b).ok());
+                self.loaded.insert(s.name.clone(), id);
+                id
+            }
+        };
         if let Some(id) = id {
-            engine.play_sample_with(id, s.volume as f32, s.balance as f32);
+            engine.play_sample_pitched(id, s.volume as f32, s.balance as f32, s.frequency as f32);
         }
     }
 }
@@ -536,6 +544,62 @@ mod tests {
         let osu = b"osu file format v14\n[TimingPoints]\n0,400,4,1,0,100,1,0\n1000,-50,4,1,0,100,0,0\n2000,500,3,1,0,100,1,1\n[Colours]\n";
         let t = parse_timing(osu);
         assert_eq!(t, vec![Timing { time: 0.0, beat_length: 400.0, meter: 4 }, Timing { time: 2000.0, beat_length: 500.0, meter: 3 }]);
+    }
+
+    /// A 440 Hz sine as a WAV (stereo, 32-bit float, 48 kHz).
+    fn sine_wav(frames: usize) -> Vec<u8> {
+        let mut o = Vec::new();
+        let data = frames * 8;
+        o.extend_from_slice(b"RIFF");
+        o.extend_from_slice(&(36 + data as u32).to_le_bytes());
+        o.extend_from_slice(b"WAVEfmt ");
+        o.extend_from_slice(&16u32.to_le_bytes());
+        o.extend_from_slice(&3u16.to_le_bytes());
+        o.extend_from_slice(&2u16.to_le_bytes());
+        o.extend_from_slice(&48_000u32.to_le_bytes());
+        o.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
+        o.extend_from_slice(&8u16.to_le_bytes());
+        o.extend_from_slice(&32u16.to_le_bytes());
+        o.extend_from_slice(b"data");
+        o.extend_from_slice(&(data as u32).to_le_bytes());
+        for i in 0..frames {
+            let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
+            o.extend_from_slice(&v.to_le_bytes());
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o
+    }
+
+    /// How many frames of the left channel sound after a play: the position of the last loud frame.
+    fn sounding_frames(dev: &mut osu_audio::FakeAudioDevice, at_least: usize) -> usize {
+        let mut left = Vec::new();
+        while left.len() < at_least {
+            left.extend(dev.step().chunks_exact(2).map(|f| f[0]));
+        }
+        left.iter().rposition(|s| s.abs() > 1e-3).map_or(0, |p| p + 1)
+    }
+
+    #[test]
+    fn a_sample_with_a_frequency_plays_pitched_by_the_ratio() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Samples.SongSelect.tone.wav"), sine_wav(9_600)).unwrap();
+        let (engine, mut dev) = AudioEngine::new_fake(
+            osu_audio::AudioConfig::default(),
+            osu_audio::FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: std::time::Duration::from_millis(5) },
+        );
+        let mut bank = SampleBank::new(Some(dir.path().to_path_buf()));
+        let sample = |frequency: f64| HostSample { name: "SongSelect/tone".into(), frequency, volume: 1.0, balance: 0.0 };
+        dev.step();
+        // 9600 frames at the file's own pitch, half of that at twice the frequency, double at half (lazer's `Frequency` on the channel)
+        for (frequency, want) in [(1.0, 9_600usize), (2.0, 4_800), (0.5, 19_200), (1.25, 7_680)] {
+            bank.play(&engine, &sample(frequency));
+            let got = sounding_frames(&mut dev, want + 4_800);
+            assert!(got.abs_diff(want) <= 6, "frequency {frequency}: {got} frames, want {want}");
+        }
+        // a name with no file stays silent and is not looked for again
+        bank.play(&engine, &HostSample { name: "SongSelect/nothing".into(), frequency: 1.5, volume: 1.0, balance: 0.0 });
+        assert_eq!(sounding_frames(&mut dev, 960), 0);
+        assert_eq!(bank.loaded.len(), 2);
     }
 
     #[test]

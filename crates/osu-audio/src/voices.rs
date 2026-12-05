@@ -42,6 +42,12 @@ pub(crate) fn clean_volume(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+/// A playback frequency ratio inside the limits loops use; anything not finite plays at the file's own pitch.
+#[inline]
+pub(crate) fn clean_ratio(r: f32) -> f32 {
+    if r.is_finite() { r.clamp(LOOP_MIN_RATIO, LOOP_MAX_RATIO) } else { 1.0 }
+}
+
 #[inline]
 pub(crate) fn clean_balance(b: f32) -> f32 {
     if b.is_finite() { b.clamp(-1.0, 1.0) } else { 0.0 }
@@ -53,6 +59,8 @@ pub(crate) struct Trigger {
     pub sample: u32,
     pub volume: f32,
     pub balance: f32,
+    /// Playback frequency ratio (1.0 is the file's own pitch).
+    pub ratio: f32,
     /// Key press stamps the game passed (zero when none) and the QPC reading when the game queued the trigger.
     pub stamps: HitStamps,
     pub queued_qpc: i64,
@@ -88,6 +96,7 @@ impl TriggerQueue {
                     sample: 0,
                     volume: 0.0,
                     balance: 0.0,
+                    ratio: 1.0,
                     stamps: HitStamps { input_qpc: 0, seen_qpc: 0 },
                     queued_qpc: 0,
                 }),
@@ -205,9 +214,7 @@ impl LoopSlot {
         self.balance.store(clean_balance(b).to_bits(), Ordering::Relaxed);
     }
     pub fn set_ratio(&self, r: f32) {
-        let r = if r.is_finite() { r } else { 1.0 };
-        self.ratio
-            .store(r.clamp(LOOP_MIN_RATIO, LOOP_MAX_RATIO).to_bits(), Ordering::Relaxed);
+        self.ratio.store(clean_ratio(r).to_bits(), Ordering::Relaxed);
     }
     fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed))
@@ -450,15 +457,15 @@ mod tests {
     fn trigger_queue_is_fifo_and_bounded() {
         let q = TriggerQueue::new(4);
         for i in 0..4 {
-            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }));
+            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }));
         }
-        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }));
+        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }));
         for i in 0..4 {
             assert_eq!(q.pop().unwrap().sample, i);
         }
         assert!(q.pop().is_none());
         for round in 0..20u32 {
-            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }));
+            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }));
             assert_eq!(q.pop().unwrap().sample, round);
         }
     }
@@ -472,7 +479,7 @@ mod tests {
                 let q = Arc::clone(&q);
                 std::thread::spawn(move || {
                     for i in 0..200u32 {
-                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0, stamps: HitStamps::default(), queued_qpc: 0 }) {
+                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }) {
                             std::thread::yield_now();
                         }
                     }

@@ -10,6 +10,7 @@ mod backend;
 mod clock;
 mod decode;
 mod latency;
+mod levels;
 mod mixer;
 mod resample;
 mod riff_fallback;
@@ -28,6 +29,7 @@ use thiserror::Error;
 
 pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
 pub use crate::clock::Clock;
+pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
 pub use crate::latency::{HitLatency, HitStamps, PartStats, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
 pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
@@ -46,7 +48,7 @@ use crate::mixer::{
 };
 use crate::resample::make_speed_processor;
 use crate::voices::{
-    LoopBank, TRIGGER_QUEUE_CAPACITY, Trigger, TriggerQueue, clean_balance, clean_volume,
+    LoopBank, TRIGGER_QUEUE_CAPACITY, Trigger, TriggerQueue, clean_balance, clean_ratio, clean_volume,
 };
 
 /// Smallest wait between two automatic re-open attempts of [`AudioEngine::recover`].
@@ -1113,6 +1115,19 @@ impl AudioEngine {
     /// readings of the press (see [`HitStamps`]), so the audio latency breakdown ([`hit_latency`](Self::hit_latency))
     /// can cover it. Costs one QPC read more; allocates nothing.
     pub fn play_sample_timed(&self, id: SampleId, volume: f32, balance: f32, stamps: HitStamps) -> bool {
+        self.play_sample_full(id, volume, balance, 1.0, stamps)
+    }
+
+    /// Plays a sample once at a playback frequency `ratio` (1.0 is the file's own pitch; clamped to [`LOOP_MIN_RATIO`]..=
+    /// [`LOOP_MAX_RATIO`], anything not finite plays at 1.0). The voice is resampled, so pitch and speed change together and a
+    /// ratio of 2.0 sounds an octave up and ends in half the time: what lazer's `SampleChannel.Frequency` does to a UI sound
+    /// (the hover and select pitch variations of song select, the menu buttons). Otherwise the same as
+    /// [`play_sample_with`](Self::play_sample_with): never allocates, locks or waits, callable from any thread.
+    pub fn play_sample_pitched(&self, id: SampleId, volume: f32, balance: f32, ratio: f32) -> bool {
+        self.play_sample_full(id, volume, balance, ratio, HitStamps::default())
+    }
+
+    fn play_sample_full(&self, id: SampleId, volume: f32, balance: f32, ratio: f32, stamps: HitStamps) -> bool {
         if id.0 >= self.sample_count.load(Ordering::Acquire) {
             return false;
         }
@@ -1120,6 +1135,7 @@ impl AudioEngine {
             sample: id.0,
             volume: clean_volume(volume),
             balance: clean_balance(balance),
+            ratio: clean_ratio(ratio),
             stamps,
             queued_qpc: qpc_now(),
         })
@@ -1180,6 +1196,15 @@ impl AudioEngine {
         if let Some(s) = self.shared.loops.live(handle.slot, handle.generation) {
             s.set_ratio(ratio);
         }
+    }
+
+    /// The music's output levels now: left and right peak over the newest 1/60 s and 256 frequency bins of a 512-point FFT of the
+    /// newest 512 frames (osu-framework's `Track.CurrentAmplitudes`; see the `levels` module for what is copied from BASS and how
+    /// sure that is). Call it once per frame from the game thread; it reads the callback's ring, runs the FFT on the calling
+    /// thread (about 10 microseconds) and allocates, locks and waits for nothing. `out.active` is false (and everything zero) while
+    /// the music is paused, stopped or not loaded, like `ChannelAmplitudes.Empty`.
+    pub fn music_levels(&self, out: &mut MusicLevels) {
+        self.shared.stats.levels.read(self.shared.clock.time.now_ns(), out);
     }
 
     /// Sets linear gain multipliers (`>= 0.0`) for master, music, and effects buses.

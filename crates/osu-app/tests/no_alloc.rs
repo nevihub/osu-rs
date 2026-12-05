@@ -20,15 +20,15 @@ use std::time::Duration;
 
 struct Counting;
 
-static HEAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) };
+    /// Heap calls of this thread while armed. Per thread, so tests running in parallel never count each other's calls.
+    static HEAP_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn note() {
     if ARMED.try_with(Cell::get).unwrap_or(false) {
-        HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
+        let _ = HEAP_CALLS.try_with(|c| c.set(c.get() + 1));
         trace_here();
     }
 }
@@ -53,11 +53,11 @@ unsafe impl GlobalAlloc for Counting {
 static A: Counting = Counting;
 
 fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    HEAP_CALLS.store(0, Ordering::SeqCst);
+    HEAP_CALLS.with(|c| c.set(0));
     ARMED.with(|a| a.set(true));
     let r = f();
     ARMED.with(|a| a.set(false));
-    (r, HEAP_CALLS.load(Ordering::SeqCst))
+    (r, HEAP_CALLS.with(Cell::get))
 }
 
 fn root() -> PathBuf {
@@ -477,4 +477,61 @@ fn a_frame_with_lazers_hud_that_changes_nothing_never_allocates() {
         }
     }
     assert!(failures.is_empty(), "an unchanged frame with lazer's HUD touched the heap: {failures:?}");
+}
+
+// ---- the main menu's sounds and levels -------------------------------------------------------------------------
+
+/// What the menu does every frame while its music plays and a UI sound is asked for now and then: the song select's and the main menu's
+/// sample bank plays a pitched sample (after the first load of its file), the meter is read and handed to the logo's beat source, and
+/// the sound callback mixes the pitched voices and fills the meter's ring. Neither side may touch the heap.
+#[test]
+fn pitched_ui_sounds_and_the_music_meter_never_allocate() {
+    use osu_app::lazer_menu::set_levels;
+    use osu_app::lazer_select::SampleBank;
+    use osu_audio::MusicLevels;
+    use osu_lazer::main_menu::BeatSource;
+    use osu_lazer::song_select::host::HostSample;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Samples.SongSelect.select-difficulty.wav"), wav(3_000)).unwrap();
+    std::fs::write(dir.path().join("Samples.UI.default-hover.wav"), wav(1_500)).unwrap();
+    let (engine, mut dev) = AudioEngine::new_fake(
+        AudioConfig::default(),
+        FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 128, output_delay: Duration::from_millis(5) },
+    );
+    engine.load_music(wav(44_100 * 30)).unwrap();
+    engine.play();
+    let mut bank = SampleBank::new(Some(dir.path().to_path_buf()));
+    let names = ["SongSelect/select-difficulty", "UI/default-hover"];
+    // the requests are made outside the count (the menu gets them from its own events)
+    let asks: Vec<HostSample> = (0..22u32).map(|i| HostSample { name: names[(i % 2) as usize].into(), frequency: 0.9 + f64::from(i % 11) * 0.02, volume: 1.0, balance: 0.0 }).collect();
+    let sample = |i: u32| &asks[(i % 22) as usize];
+    let mut out = vec![0.0f32; 128 * 2];
+    let mut src = BeatSource::default();
+    let mut levels = MusicLevels::default();
+    // warm-up: the files load, the meter's tables and the beat source's bins are made
+    for i in 0..4 {
+        bank.play(&engine, sample(i));
+        dev.step_into(&mut out);
+    }
+    for _ in 0..100 {
+        dev.step_into(&mut out);
+    }
+    engine.music_levels(&mut levels);
+    set_levels(&mut src, &levels);
+
+    let (mut game, mut callback) = (0usize, 0usize);
+    for i in 0..2_000u32 {
+        let (_, g) = count(|| {
+            bank.play(&engine, sample(i));
+            engine.music_levels(&mut levels);
+            set_levels(&mut src, &levels);
+        });
+        game += g;
+        callback += count(|| dev.step_into(&mut out)).1;
+    }
+    println!("pitched UI sounds and meter: game thread {game} heap calls, sound callback {callback}; logo amplitude {:.3}", src.amplitudes.maximum);
+    assert!(src.amplitudes.maximum > 0.01 && src.frequency_amplitudes.iter().any(|v| *v > 0.001), "the meter saw nothing");
+    assert_eq!(game, 0, "a pitched UI sound or a meter read touched the heap");
+    assert_eq!(callback, 0, "the sound callback touched the heap with pitched voices and the meter");
 }

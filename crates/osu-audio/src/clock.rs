@@ -347,6 +347,8 @@ pub(crate) struct StatsShared {
     pub active_loops: AtomicU32,
     /// Key press to hit sound breakdown ([`crate::latency`]).
     pub hits: crate::latency::LatencyRecorder,
+    /// The newest music frames, for [`crate::AudioEngine::music_levels`].
+    pub levels: crate::levels::LevelRing,
 }
 
 impl StatsShared {
@@ -362,6 +364,7 @@ impl StatsShared {
             active_voices: AtomicU32::new(0),
             active_loops: AtomicU32::new(0),
             hits: crate::latency::LatencyRecorder::new(),
+            levels: crate::levels::LevelRing::new(),
         }
     }
 
