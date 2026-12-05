@@ -268,13 +268,9 @@ impl StatsOverlay {
                 lines.push(("Sound voices", "-".into()));
             }
         }
-        // The audio latency, key press to hit sound: full-width lines (empty label).
+        // The audio latency, key press to hit sound.
         if let Some(h) = &self.hit {
-            for l in crate::latency_view::overlay_lines(h) {
-                if !l.is_empty() {
-                    lines.push(("", l));
-                }
-            }
+            lines.extend(crate::latency_view::overlay_rows(h));
         }
         // The input delay is a second long: the finished second, or the one in progress before there is one.
         if now - self.in_since >= WINDOW_S {
@@ -287,7 +283,7 @@ impl StatsOverlay {
         let shown = if self.in_n > 0 { Some((self.in_sum, self.in_max, self.in_n)) } else { self.in_prev };
         lines.push((
             "Input delay avg / worst",
-            shown.map_or("- (no presses)".into(), |(s, m, c)| format!("{:.2} / {:.2} ms ({c})", s / f64::from(c), m)),
+            shown.map_or("-".into(), |(s, m, c)| format!("{:.2} / {:.2} ms ({c})", s / f64::from(c), m)),
         ));
         if self.own_samples > 0 {
             self.own_ms = self.own_sum / f64::from(self.own_samples);
@@ -312,30 +308,38 @@ impl StatsOverlay {
         let pad = 8.0 * k;
         let label_w = 200.0 * k;
         let value_w = 215.0 * k;
-        // A line without a label runs across the box; the box grows to the longest (about 0.55 em per character).
-        let wide = self.lines.iter().filter(|(l, _)| l.is_empty()).map(|(_, v)| v.chars().count() as f32 * px * 0.55).fold(0.0f32, f32::max);
-        let w = (label_w + value_w).max(wide) + pad * 2.0;
-        let h = self.lines.len() as f32 * line + pad * 2.0 - (line - px);
+        // A small gap starts each group (frame, audio, hit sound, input).
+        let gap = px * 0.6;
+        let gaps = self.lines.iter().filter(|(l, _)| group_start(l)).count() as f32;
+        let w = label_w + value_w + pad * 2.0;
+        let h = self.lines.len() as f32 * line + gaps * gap + pad * 2.0 - (line - px);
         // lazer: OsuGame.cs `fpsCounter`: Anchor and Origin BottomRight, Margin 5 (units; STRONG).
         let u = crate::legacy::hud::hud_scale(size.0 as f32, size.1 as f32);
         let x = size.0 as f32 - w - 5.0 * u;
         let y = size.1 as f32 - h - 5.0 * u;
         scene.set_window_space(true);
-        scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.38]);
+        scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.72]);
         let mut cy = y + pad;
         for (label, value) in &self.lines {
-            if label.is_empty() {
-                scene.text([x + pad, cy], px, [1.0, 1.0, 1.0, 0.95], Align::Left, value);
-            } else {
-                scene.text([x + pad, cy], px, [0.78, 0.9, 1.0, 0.9], Align::Left, label);
-                scene.text([x + w - pad, cy], px, [1.0, 1.0, 1.0, 0.95], Align::Right, value);
+            if group_start(label) {
+                cy += gap;
             }
+            // Sub-rows (indented labels) are dimmer so the group's main row stands out.
+            let sub = label.starts_with(' ');
+            let (lc, vc) = if sub { ([0.6, 0.7, 0.8, 0.8], [0.85, 0.85, 0.85, 0.85]) } else { ([0.78, 0.9, 1.0, 0.95], [1.0, 1.0, 1.0, 0.95]) };
+            scene.text([x + pad, cy], px, lc, Align::Left, label);
+            scene.text([x + w - pad, cy], px, vc, Align::Right, value);
             cy += line;
         }
         scene.set_window_space(false);
         self.own_sum += t0.elapsed().as_secs_f64() * 1000.0;
         self.own_samples += 1;
     }
+}
+
+/// The first row of each group after the first, which gets a small gap above it.
+fn group_start(label: &str) -> bool {
+    matches!(label, "Audio delay / period" | "Hit sound latency" | "Hit sound latency avg / p99" | "Input delay avg / worst" | "Overlay build")
 }
 
 #[cfg(test)]

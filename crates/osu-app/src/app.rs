@@ -1665,9 +1665,10 @@ impl App {
         );
         let hl = self.audio.hit_latency();
         if hl.keyed > 0 {
-            for l in crate::latency_view::overlay_lines(&hl) {
-                println!("{l}");
+            for (label, value) in crate::latency_view::overlay_rows(&hl) {
+                println!("{label}: {value}");
             }
+            println!("  (device = Windows-reported; speakers/headphones not included)");
             println!(
                 "  device: Windows stream latency {} ms, period {:.2} ms, buffer {:.2} ms",
                 a.windows_stream_latency_ms.map_or("n/a".to_string(), |v| format!("{v:.2}")),

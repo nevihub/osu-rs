@@ -1,4 +1,4 @@
-//! How the audio latency breakdown of `osu_audio::HitLatency` is shown: the three lines of the stats overlay
+//! How the audio latency breakdown of `osu_audio::HitLatency` is shown: the rows of the stats overlay
 //! (Ctrl+F11) and the `audio_latency` object of the diagnostics run file. The measuring is in `osu-audio`
 //! (`latency` module: method, clocks and limits); this file only formats.
 //!
@@ -11,20 +11,21 @@
 use osu_audio::{AudioStats, HitLatency, PartStats};
 use serde_json::{json, Value};
 
-/// The line shown when no key press has caused a hit sound yet.
-pub const NO_DATA: &str = "audio latency: no key hits yet";
+/// The value shown when no key press has caused a hit sound yet.
+pub const NO_DATA: &str = "- (no key hits yet)";
 
-/// The three overlay lines: averages, p99, and the note about what the device part is.
-pub fn overlay_lines(h: &HitLatency) -> [String; 3] {
+/// The overlay rows, label and value like the rest of the stats overlay: the total (average and p99) and the four
+/// parts' averages. The device part is what Windows reports; speaker and headphone time is not in it (the run file's
+/// `note` says so in full).
+pub fn overlay_rows(h: &HitLatency) -> Vec<(&'static str, String)> {
     if h.keyed == 0 {
-        return [NO_DATA.into(), String::new(), String::new()];
+        return vec![("Hit sound latency", NO_DATA.into())];
     }
-    let parts = |f: fn(&PartStats) -> f64| format!("input {:.1}, game {:.1}, mix {:.1}, device {:.1}", f(&h.input), f(&h.game), f(&h.mix), f(&h.device));
-    [
-        // `~` and not the approx sign: the overlay's plain font is ASCII.
-        format!("audio latency ~ {:.1} ms ({})", h.total.mean_ms, parts(|p| p.mean_ms)),
-        format!("  p99 {:.1} ms ({}) over {} hits", h.total.p99_ms, parts(|p| p.p99_ms), h.keyed),
-        "  device = Windows-reported; speakers/headphones not included".into(),
+    let hits = if h.keyed == 1 { "1 hit".to_string() } else { format!("{} hits", h.keyed) };
+    vec![
+        ("Hit sound latency avg / p99", format!("{:.1} / {:.1} ms ({hits})", h.total.mean_ms, h.total.p99_ms)),
+        ("  input / game", format!("{:.1} / {:.1} ms", h.input.mean_ms, h.game.mean_ms)),
+        ("  mix / device (Windows)", format!("{:.1} / {:.1} ms", h.mix.mean_ms, h.device.mean_ms)),
     ]
 }
 
@@ -103,16 +104,16 @@ mod tests {
             total: part(17.3, 20.5),
             ..Default::default()
         };
-        let l = overlay_lines(&h);
-        assert_eq!(l[0], "audio latency ~ 17.3 ms (input 0.4, game 0.1, mix 1.6, device 15.2)");
-        assert_eq!(l[1], "  p99 20.5 ms (input 1.0, game 0.3, mix 3.0, device 17.0) over 10 hits");
-        assert!(l[2].contains("Windows-reported") && l[2].contains("not included"));
-        assert!(l.iter().all(|s| s.is_ascii()));
+        let l = overlay_rows(&h);
+        assert_eq!(l[0].1, "17.3 / 20.5 ms (10 hits)");
+        assert_eq!(l[1].1, "0.4 / 0.1 ms");
+        assert_eq!(l[2].1, "1.6 / 15.2 ms");
+        assert!(l.iter().all(|(a, b)| a.is_ascii() && b.is_ascii()));
     }
 
     #[test]
     fn no_key_hits_says_so() {
-        assert_eq!(overlay_lines(&HitLatency::default())[0], NO_DATA);
+        assert_eq!(overlay_rows(&HitLatency::default())[0].1, NO_DATA);
     }
 
     #[test]
@@ -158,10 +159,9 @@ mod tests {
             dev.step();
             dev.step();
         }
-        let l = overlay_lines(&audio.hit_latency());
-        assert!(l[0].starts_with("audio latency ~ "), "{}", l[0]);
-        assert!(l[0].contains("input 2.0,"), "{}", l[0]);
-        assert!(l[0].contains("device 10.0)"), "{}", l[0]);
-        assert!(l[1].ends_with("over 20 hits"), "{}", l[1]);
+        let l = overlay_rows(&audio.hit_latency());
+        assert!(l[0].1.ends_with("(20 hits)"), "{}", l[0].1);
+        assert!(l[1].1.starts_with("2.0 / "), "{}", l[1].1);
+        assert!(l[2].1.ends_with(" / 10.0 ms"), "{}", l[2].1);
     }
 }
