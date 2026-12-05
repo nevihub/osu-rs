@@ -103,6 +103,40 @@ fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandl
     }
 }
 
+/// Makes the window class paint black wherever nothing is drawn yet (winit registers it with no background brush,
+/// so Windows showed white there, for example while the window left fullscreen on exit).
+fn black_background(window: &Window) {
+    #[cfg(windows)]
+    if let Some(id) = crate::rawinput::window_id(window) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject};
+        use windows::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
+        // SAFETY: `id` is this window's live handle; the stock brush is owned by the system and never freed.
+        unsafe {
+            let brush = GetStockObject(BLACK_BRUSH);
+            SetClassLongPtrW(HWND(id as *mut _), GCLP_HBRBACKGROUND, brush.0 as isize);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Hides the window at once (Win32 `ShowWindow`, not winit's `set_visible`, which posts the change to an event
+/// loop that is already ending).
+fn hide_now(window: &Window) {
+    #[cfg(windows)]
+    if let Some(id) = crate::rawinput::window_id(window) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        // SAFETY: `id` is this window's live handle, called on the thread that owns it.
+        unsafe {
+            let _ = ShowWindow(HWND(id as *mut _), SW_HIDE);
+        }
+        return;
+    }
+    window.set_visible(false);
+}
+
 /// Plays the one map the command line named, in a window of its own.
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
     crate::ui_assets::warm_up();
@@ -603,6 +637,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         // The first frame (the screen's own background colour) is presented before the window is shown, so the
         // window never appears white. The window was created in its final mode, so it never shows at the wrong size.
         let _ = r.render(&osu_render::Scene::new());
+        black_background(&window);
         window.set_visible(true);
         self.started = true;
         diag::session_set(
@@ -637,7 +672,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     /// window's empty (white) client area for a moment on the way out.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         if let Some(w) = &self.window {
-            w.set_visible(false);
+            hide_now(w);
         }
     }
 
