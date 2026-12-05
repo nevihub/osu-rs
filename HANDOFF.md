@@ -37,6 +37,13 @@ Start: `play.cmd` (menu) or `play.cmd <song words>`; `--auto`, `--mute`, `--wind
 - Offset keys as stable (Plus/Minus 5 ms, Alt 1 ms); library-index has lazer's PreviewTime; Argon HUD in lazer UI units.
 - Stable side by side (repeat_sliders map, Aristia(Edit)+trail, `--skin <folder>`): cursor and trail now playfield-scaled like lazer (match stable); lighten during breaks added.
 
+## Lazer port progress (plan: `docs/LAZER-PORT.md`)
+- Step 1 contract: done (2f9dd9b).
+- Step 2 oracle: `ui-tree` dumps lazer's real screens and gameplay headlessly on a fixed 4 ms clock (3541650); `--pixels` renders the same frames on a hidden D3D11 window, 11/12 targets byte-identical across runs; `tools/ui-compare` tree/png checks proven by planted errors (8a81ec0). Events check (input/sound traces): running.
+- Base for step 3: `crates/osu-ui` (osu-framework layout/transforms, 845 oracle snapshots exact, 2k static nodes 14 us, 10 % animating 42 us; 2df9357, bb8ddbb); osu-render lazer drawing (masking, edge effects, gradients, Torus BMFont; 733652a). Running: osu-ui drawing through that API, SpriteText/TextBuilder, input.
+- Speed pass 2026-12-05: slider meshes freed between maps, prewarm <= 0.3 ms/frame, one pie shape (dff1915); menu paced, search ~1-2.5 ms on 82k diffs (38d8916); shared-mode audio 8.5 -> 6.0 ms (11750b7). Audit claim "music head 61 ms" was a mislabelled diag stage (real ~4-9 ms); attach (30-80 ms) is the load cost left.
+- LEAD: osu-render assumes osuTK Matrix3.ExtractScale = row lengths; Torus .bin lists kerning (47,47) twice, later record kept.
+
 ## Running / next, in order
 1. Slider ball over the head at the hit moment (tinted `sliderb`, full alpha) looks unlike stable's frame; lazer-faithful today (LEAD).
 2. Private memory: adopted wgpu `MemoryHints::MemoryUsage` (2026-12-05): private 730 -> 500 MB, PresentMon frame times equal (p99 1.02-1.06 ms vs 1.02-1.03, 2 runs each, Megalovania Auto uncapped).
