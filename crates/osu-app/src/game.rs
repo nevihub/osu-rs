@@ -615,6 +615,14 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         }
     }
 
+    /// Hides the window before the renderer and the window are dropped: without it, leaving fullscreen showed the
+    /// window's empty (white) client area for a moment on the way out.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let Some(text) = crate::screenshot::take_message() {
             if let Some(p) = self.play.as_mut() {
