@@ -10,6 +10,7 @@
 
 pub mod capture;
 pub mod cursor;
+pub mod cursor_trail;
 pub mod dho;
 pub mod follow_points;
 pub mod judgement;
@@ -41,6 +42,8 @@ pub struct PlayfieldAssets {
     pub repeat_edge_piece: Texture,
     /// `FontAwesome.Solid.ChevronRight` (the Argon follow point)
     pub chevron_right: Texture,
+    /// `Cursor/cursortrail` (`ArgonCursorTrail` and `DefaultCursorTrail`)
+    pub cursor_trail: Texture,
 }
 
 impl PlayfieldAssets {
@@ -68,6 +71,7 @@ impl PlayfieldAssets {
             angle_double_right: glyph("FontAwesome-Solid/angle-double-right", '\u{f101}')?,
             chevron_right: glyph("FontAwesome-Solid/chevron-right", osu_ui::icons::fa::CHEVRON_RIGHT)?,
             repeat_edge_piece: textures.get("Gameplay/osu/repeat-edge-piece").ok_or("Gameplay/osu/repeat-edge-piece missing in .assets/lazer")?,
+            cursor_trail: textures.get("Cursor/cursortrail").ok_or("Cursor/cursortrail missing in .assets/lazer")?,
         })
     }
 }
@@ -119,6 +123,8 @@ pub struct Playfield {
     /// their update, after the judgement layer's)
     queued: Vec<Judged>,
     cursor: Cursor,
+    /// the cursor trail's own clock (ms), when the host has one (lazer's trail runs on a stopwatch, not the gameplay clock); else the gameplay clock
+    trail_clock: Option<f64>,
     /// the renderer's slider mesh ids of this playfield's sliders are `mesh_id_base + index + 1` (see [`slider_mesh_id`])
     mesh_id_base: u64,
 }
@@ -173,13 +179,30 @@ impl Playfield {
         let mut pending: Vec<usize> = (0..objects.len()).collect();
         pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
-        let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles());
-        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, mesh_id_base }
+        let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
+        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base }
     }
 
     /// The replay's input of the pass (the cursor's position and keys), at the clock's time: the input phase of the frame.
     pub fn set_input(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool) {
         self.cursor.set_input(tree, x, y, left, right);
+    }
+
+    /// The time (ms) of the cursor trail's own clock for this frame. lazer's `CursorTrail` fades its parts with a stopwatch (`new
+    /// FramedClock()`), so the trail keeps fading while the gameplay clock is paused or runs at another rate. Without a call the trail
+    /// takes the gameplay clock.
+    pub fn set_trail_clock(&mut self, ms: f64) {
+        self.trail_clock = Some(ms);
+    }
+
+    /// Turns the cursor trail's drawing off or on (measurements; it is on).
+    pub fn set_trail_enabled(&mut self, on: bool) {
+        self.cursor.set_trail_enabled(on);
+    }
+
+    /// How many cursor trail parts the last frame draws (tests, `playfield_check`).
+    pub fn trail_parts_drawn(&self, tree: &Tree) -> usize {
+        self.cursor.trail_drawn(tree)
     }
 
     pub fn objects(&self) -> &[HitObject] {
@@ -381,6 +404,8 @@ impl Playfield {
                 _ => {}
             }
         }
+        // OsuCursorContainer.Update and CursorTrail.Update run in the tree's update
+        self.cursor.pre_update(tree, self.trail_clock.unwrap_or(time));
         tree.update();
         self.judgements.prune(tree);
         self.flush_judgements(tree);
@@ -471,6 +496,8 @@ impl Playfield {
         self.cursor.update_circulars(tree);
         tree.flush_text();
         tree.refresh();
+        // the trail's draw node (it reads the node's final matrix and colour)
+        self.cursor.build_trail(tree);
     }
 }
 

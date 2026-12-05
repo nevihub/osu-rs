@@ -34,6 +34,10 @@ pub enum Kind {
     Path,
     /// osu-framework's `CircularProgress` (a `Sprite` with the white pixel that draws a ring arc; `Node::circular`).
     CircularProgress,
+    /// A leaf whose owner fills its quads each frame in window pixels (`Node::quads`; `Tree::quads_mut`): drawn in tree order with the
+    /// node's place in the paint order, like `Triangles`, but with no logic of its own. For drawables with a custom draw node
+    /// (lazer's `CursorTrail`).
+    Quads,
 }
 
 impl Kind {
@@ -53,6 +57,7 @@ impl Kind {
             Kind::Triangles => "TrianglesV2",
             Kind::Path => "Path",
             Kind::CircularProgress => "CircularProgress",
+            Kind::Quads => "Drawable",
         }
     }
 }
@@ -399,6 +404,8 @@ pub struct Node {
     pub triangles: Option<Box<crate::triangles::TrianglesState>>,
     /// A `Path`'s vertices and drawing parameters (`path.rs`).
     pub path: Option<Box<crate::path::PathState>>,
+    /// The quads of a `Kind::Quads` leaf, in window pixels, put by its owner each frame.
+    pub quads: Vec<osu_render::UiQuad>,
     /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
     pub circular: Option<ProgressState>,
     /// A `SegmentedGraph`'s segments (a childless container; `segmented.rs`).
@@ -508,6 +515,7 @@ impl Node {
             grid_cell: false,
             triangles: None,
             path: None,
+            quads: Vec::new(),
             circular: if kind == Kind::CircularProgress { Some(ProgressState::default()) } else { None },
             segmented: None,
             text_flow: None,

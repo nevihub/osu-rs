@@ -421,7 +421,8 @@ impl FrameBuilder {
             arcs: [arc0, arc1],
             misc: [radius, base, self.slab * 0.99, border_frac],
             inner: grad.map_or([0.0; 4], |g| [g.inner[0], g.inner[1], g.inner[2], g.inner[3] * alpha]),
-            ramp: grad.map_or([0.0; 4], |g| [g.shadow, g.border, g.shadow_alpha * alpha, 1.0]),
+            // ramp.w: 1 radial ramp, 2 lazer's path texture edge, 3 both
+            ramp: grad.map_or([0.0; 4], |g| [g.shadow, g.border, g.shadow_alpha * alpha, g.legacy as u8 as f32 + 2.0 * g.lazer_edge as u8 as f32]),
         });
         let snaking = start > 0.0 || end < 1.0;
         let ranges = e.draw_ranges((i0, i1), snaking).map(|(a, b)| (e.istart + a, b - a));

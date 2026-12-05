@@ -31,6 +31,10 @@ pub(crate) struct Gradient {
     pub shadow: f32,
     pub border: f32,
     pub shadow_alpha: f32,
+    /// the radial ramp is used (else the flat border and body colours)
+    pub legacy: bool,
+    /// lazer's 1D path texture edge: coverage grows from 0 at the path's edge to 1 over `aa_portion` (0.02) of the radius
+    pub lazer_edge: bool,
 }
 
 /// A picture uploaded with `Renderer::add_sprite`.
@@ -216,8 +220,35 @@ impl Scene {
         let pts = self.points.len() as u32;
         self.points.extend_from_slice(points);
         self.slider_count += 1;
-        let grad = Some(Gradient { inner, shadow, border: border_portion, shadow_alpha });
+        let grad = Some(Gradient { inner, shadow, border: border_portion, shadow_alpha, legacy: true, lazer_edge: false });
         self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body: outer, alpha, border_frac: 0.0, start, end, grad });
+    }
+
+    /// Slider body as lazer's `SmoothPath` draws it (`DrawableSliderPath`): the path's 1D colour texture is the border colour up to
+    /// `border_portion` of the radius from the outer edge, then `body` (flat, with `inner` `None`) or a straight ramp from `body` at the
+    /// border to `inner` on the centre line (`DefaultDrawableSliderPath.ColourAt`), with the texture's anti-aliasing ramp at the edge
+    /// (alpha from 0 at the edge to full at `aa_portion` 0.02 of the radius, no coverage outside it). `alpha` multiplies everything.
+    /// An empty `points` reuses the mesh of an id drawn before.
+    /// lazer: osu-framework `SmoothPath.validateTexture`, osu.Game.Rulesets.Osu/Skinning/SliderBody.cs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_body_lazer(
+        &mut self,
+        id: SliderId,
+        points: &[[f32; 2]],
+        radius: f32,
+        border: Color,
+        body: Color,
+        inner: Option<Color>,
+        border_portion: f32,
+        alpha: f32,
+        start: f32,
+        end: f32,
+    ) {
+        let pts = self.points.len() as u32;
+        self.points.extend_from_slice(points);
+        self.slider_count += 1;
+        let grad = Some(Gradient { inner: inner.unwrap_or(body), shadow: -1.0, border: border_portion, shadow_alpha: 0.0, legacy: inner.is_some(), lazer_edge: true });
+        self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body, alpha, border_frac: border_portion, start, end, grad });
     }
 
     /// Slider body whose id was drawn before. Rendering fails with `RenderError::UnknownSlider` if the

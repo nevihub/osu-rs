@@ -239,6 +239,14 @@ impl Tree {
         }
     }
 
+    /// The quads a `Kind::Quads` leaf draws (window pixels, in the order drawn). The owner clears and refills them each frame, after the
+    /// frame's `refresh` (the quads are read at emit time, not cached).
+    pub fn quads_mut(&mut self, id: NodeId) -> &mut Vec<osu_render::UiQuad> {
+        let n = &mut self.nodes[id.0 as usize];
+        assert!(n.kind == Kind::Quads, "not a Quads node");
+        &mut n.quads
+    }
+
     /// What a new node of its kind needs besides its fields.
     pub(crate) fn init_kind(&mut self, id: NodeId) {
         let kind = self.nodes[id.0 as usize].kind;

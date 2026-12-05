@@ -22,6 +22,7 @@ use osu_render::{FontStore, Scene};
 use osu_ui::icons::{fa, IconStore};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
 use std::path::Path;
+use std::time::Instant;
 
 /// What loads from disk: the Torus fonts and the textures of the playfield. It is `Send`, so a thread can read it while the menu
 /// is up ([`LazerField::from_parts`] then costs nothing).
@@ -32,6 +33,8 @@ pub struct Parts {
     angle_double_right: Texture,
     chevron_right: Texture,
     repeat_edge_piece: Texture,
+    /// `Cursor/cursortrail`
+    cursor_trail: Texture,
     /// The Triangles skin's pictures (`None` when the files are missing: that skin then cannot be drawn).
     triangles: Option<TrianglesTextures>,
 }
@@ -47,6 +50,7 @@ impl Parts {
         let mut get = |name: &str| textures.get(name).ok_or_else(|| format!("{name} is missing in {}", assets.display()));
         let approach_circle = get("Gameplay/osu/approachcircle")?;
         let repeat_edge_piece = get("Gameplay/osu/repeat-edge-piece")?;
+        let cursor_trail = get("Cursor/cursortrail")?;
         let mut icons = IconStore::load(assets)?;
         let angle_right = icons.solid(fa::ANGLE_RIGHT).ok_or("FontAwesome-Solid has no angle-right")?;
         let angle_double_right = icons.solid(fa::ANGLE_DOUBLE_RIGHT).ok_or("FontAwesome-Solid has no angle-double-right")?;
@@ -59,7 +63,7 @@ impl Parts {
             (Some(disc), Some(ring_glow), Some(asterisk)) => Some(TrianglesTextures { disc, ring_glow, asterisk }),
             _ => None,
         };
-        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, triangles })
+        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles })
     }
 }
 
@@ -121,6 +125,7 @@ pub struct LazerField {
     angle_double_right: Texture,
     chevron_right: Texture,
     repeat_edge_piece: Texture,
+    cursor_trail: Texture,
     triangles: Option<TrianglesTextures>,
     /// The skin of the play in progress (see [`LazerField::set_skin`]).
     skin: SkinKind,
@@ -132,6 +137,8 @@ pub struct LazerField {
     builds: u32,
     /// Judgements the playfield has applied in this play.
     applied: u64,
+    /// The trail's stopwatch: lazer's `CursorTrail` fades with its own real-time clock.
+    started: Instant,
 }
 
 impl LazerField {
@@ -142,13 +149,13 @@ impl LazerField {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerField {
-        let Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, triangles } = parts;
+        let Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0 }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now() }
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
@@ -221,6 +228,7 @@ impl LazerField {
             raised.retain(|r| !b.left_out[r.index] && v.t >= v.objects[r.index].start_time - v.objects[r.index].time_preempt);
             self.applied += raised.len() as u64;
             b.playfield.set_clock(&mut self.tree, v.t);
+            b.playfield.set_trail_clock(self.started.elapsed().as_secs_f64() * 1000.0);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
             b.playfield.begin_frame(&mut self.tree, j, &raised);
             b.playfield.finish_frame(&mut self.tree);
@@ -261,7 +269,7 @@ impl LazerField {
             (SkinKind::Triangles, Some(t)) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
             _ => ArgonSkin::new(self.approach_circle.clone()),
         };
-        let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone() };
+        let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
         let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
         self.builds += 1;
         self.built = Some(Built { host, playfield, epoch, left_out });

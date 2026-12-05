@@ -6,17 +6,18 @@
 //! ArgonCursorTrail.cs, osu.Game/Rulesets/UI/GameplayCursorContainer.cs; for the Triangles skin OsuCursor.DefaultCursor and
 //! OsuCursorContainer.DefaultCursorTrail.
 //!
+//! The trail (`cursor_trail.rs`) is one `Kind::Quads` node, as the oracle's tree has one drawable `ArgonCursorTrail`; its parts, fade and
+//! quads are `CursorTrail`'s, the renderer draws them as textured quads.
+//!
 //! Unfinished:
-//! - the trail: `ArgonCursorTrail` is one node (as in the oracle's tree) whose quads come from lazer's `CursorTrail` draw node and its
-//!   `CursorTrail` shader. Neither `osu-ui` nor `osu-render` has a primitive for it, so the trail is not drawn. `Cursor::draw_trail`
-//!   stops with `todo!`. Upgrade with a `Kind::CursorTrail` in `osu-ui` and a shader in `osu-render` (proposal for their owners).
 //! - ripples: `OsuRulesetSetting.ShowCursorRipples` is off by default; the visualiser holds its pool only (as in the oracle's dump).
 //! - the cursor scale (`GameplayCursorSize`, `AutoCursorSize`, `ModScaleAdjust`) is 1, lazer's default for the offline player.
 //! - the popped-out state (`PopOut`: fade to 0.05, scale 0.8) is not reached by a replay.
 
+use super::cursor_trail::CursorTrail;
 use crate::argon::colour::{color4_bytes, darken, opacity};
 use crate::argon::pieces::{add_circle, add_circular_container, gradient_vertical, update_circulars};
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, Kind, NodeId, Op, Tree, Vec2};
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, Kind, NodeId, Op, Texture, Tree, Vec2};
 
 /// lazer: OsuCursor.SIZE
 pub const SIZE: f32 = 28.0;
@@ -32,7 +33,12 @@ pub struct Cursor {
     /// `SkinnableCursor.ExpandTarget`
     pub expand_target: NodeId,
     /// the trail node (`ArgonCursorTrail`)
-    pub trail: NodeId,
+    pub trail_node: NodeId,
+    /// `OsuCursorContainer.fadeContainer`: the space the cursor's position is in
+    fade: NodeId,
+    trail: CursorTrail,
+    /// the last mouse position the trail was given (a move event comes only when it changes)
+    last_mouse: Option<(f32, f32)>,
     circulars: Vec<NodeId>,
     /// lazer: OsuCursorContainer.downCount
     down_count: i32,
@@ -42,7 +48,7 @@ pub struct Cursor {
 
 impl Cursor {
     /// `OsuCursorContainer` as the oracle's tree has it, under `parent` (the playfield).
-    pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool) -> Cursor {
+    pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture) -> Cursor {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "OsuCursorContainer");
         tree.set_relative_size_axes(root, Axes::BOTH);
@@ -54,7 +60,9 @@ impl Cursor {
         let trail_skin = tree.add(fade, Kind::Container);
         tree.set_type_name(trail_skin, "SkinnableDrawable");
         tree.set_relative_size_axes(trail_skin, Axes::BOTH);
-        let trail = tree.add(trail_skin, Kind::Container);
+        // CursorTrail is a Drawable with its own draw node: a `Kind::Quads` leaf (`IsPresent => true`)
+        let trail = tree.add(trail_skin, Kind::Quads);
+        tree.set_always_present(trail, true);
         centre(tree, trail);
         tree.set_relative_size_axes(trail, Axes::BOTH);
         if triangles {
@@ -139,13 +147,21 @@ impl Cursor {
 
         // OsuCursor(): Size = SIZE (after the children, see `argon::pieces`)
         tree.set_size(cursor, v2(SIZE, SIZE));
-        Cursor { root, cursor, expand_target, trail, circulars, down_count: 0, left: false, right: false }
+        let trail_state = CursorTrail::new(tree, trail, trail_texture, triangles);
+        Cursor { root, cursor, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, circulars, down_count: 0, left: false, right: false }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
     /// for the left and right button. Call it in the input phase of the pass, with the clock at the pass's time.
     pub fn set_input(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool) {
         tree.set_position(self.cursor, v2(x, y));
+        // CursorTrail.OnMouseMove (IRequireHighFrequencyMousePosition): a move event comes when the mouse position changed, with the
+        // position in window pixels (the cursor container's own space, `GameplayCursorContainer`, in screen space)
+        if self.last_mouse != Some((x, y)) {
+            self.last_mouse = Some((x, y));
+            let screen = tree.to_screen_space(self.fade, v2(x, y));
+            self.trail.add_trail(tree, screen);
+        }
         for (button, now) in [(0, left), (1, right)] {
             let was = if button == 0 { self.left } else { self.right };
             if now && !was {
@@ -178,14 +194,32 @@ impl Cursor {
         }
     }
 
+    /// The update of `OsuCursorContainer` and the trail, before the tree's update: `trail.NewPartScale = ActiveCursor.CurrentExpandedScale`
+    /// (what the expand target had after the last update, as the container's `Update` runs before its children's) and `CursorTrail.Update`
+    /// (the trail's own clock, in ms).
+    pub fn pre_update(&mut self, tree: &Tree, trail_clock: f64) {
+        self.trail.new_part_scale = tree.node(self.expand_target).scale;
+        self.trail.update(trail_clock);
+    }
+
+    /// `CursorTrail`'s draw node: the quads of the parts that have not faded, into the trail node (after the frame's update).
+    pub fn build_trail(&self, tree: &mut Tree) {
+        self.trail.build_quads(tree);
+    }
+
+    /// Turns the trail's drawing off or on (measurements).
+    pub fn set_trail_enabled(&mut self, on: bool) {
+        self.trail.enabled = on;
+    }
+
+    /// Trail parts drawn in the last built frame (tests).
+    pub fn trail_drawn(&self, tree: &Tree) -> usize {
+        self.trail.drawn(tree)
+    }
+
     /// `CircularContainer.Update` of the cursor's circles, for the draw tree generation of this pass.
     pub fn update_circulars(&self, tree: &mut Tree) {
         update_circulars(tree, &self.circulars);
-    }
-
-    /// `CursorTrail`'s draw node: quads of the parts that have not faded.
-    pub fn draw_trail(&self) -> ! {
-        todo!("CursorTrail: no draw primitive for lazer's `CursorTrail` shader in osu-ui / osu-render")
     }
 }
 

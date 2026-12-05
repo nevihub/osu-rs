@@ -28,6 +28,17 @@ use std::sync::Arc;
 pub const FOLLOW_AREA: f32 = 2.4;
 /// lazer: Default/DrawableSliderPath.BORDER_PORTION
 const BORDER_PORTION: f32 = 0.128;
+/// lazer: Default/DrawableSliderPath.GRADIENT_PORTION
+const GRADIENT_PORTION: f32 = 1.0 - BORDER_PORTION;
+/// lazer: SliderBody.DefaultDrawableSliderPath.opacity_at_centre / opacity_at_edge
+const OPACITY_AT_CENTRE: f32 = 0.3;
+const OPACITY_AT_EDGE: f32 = 0.8;
+
+/// lazer: SliderBody.DefaultDrawableSliderPath.ColourAt (the alpha of the body colour, for a position past the border portion: 0 at the
+/// outer edge of the path, 1 on the centre line).
+pub fn body_alpha_at(position: f32) -> f32 {
+    OPACITY_AT_EDGE - (OPACITY_AT_EDGE - OPACITY_AT_CENTRE) * (position - BORDER_PORTION) / GRADIENT_PORTION
+}
 
 /// `ArgonSliderBody` with its `DrawableSliderPath`, and the snaking state of `SnakingSliderBody`.
 struct Body {
@@ -378,11 +389,11 @@ impl DrawableSlider {
         if self.triangles {
             // PlaySliderBody.load: `PathRadius = OBJECT_RADIUS * scale`, `BorderColour = White`, the body takes the object's accent colour;
             // DefaultDrawableSliderPath.ColourAt: the border (BorderSize 1) up to BORDER_PORTION, inside it an alpha from 0.8 at the edge
-            // to 0.3 at the centre (linear in the position).
-            // shortcut: the path's 1D colour texture is flat here (`set_path_colours`), so the body takes the mean alpha 0.55 of that
-            // gradient; when the renderer has a gradient body (a ramp of `ColourAt` over the radius) set it from `body_alpha_at`.
+            // to 0.3 at the centre (linear in the position): the renderer's gradient body (`set_path_gradient`, `body_alpha_at`).
+            // shortcut: the 1D texture's anti-aliasing ramp (`aa_portion` 0.02 of the radius) and its texel steps are the renderer's own
+            // one pixel of edge coverage, when pixels differ at the edge of a body.
             tree.set_path_radius(b.path, OBJECT_DIMENSIONS.x / 2.0 * self.scale);
-            tree.set_path_colours(b.path, Color4::WHITE, opacity(self.accent, 0.55), BORDER_PORTION);
+            Self::set_triangles_colours(tree, b.path, self.accent);
         } else {
         // ArgonSliderBody.LoadComplete: `PathRadius = path_radius * scale`
         let path_radius = OUTER_GRADIENT_SIZE / 2.0;
@@ -415,6 +426,13 @@ impl DrawableSlider {
         b.snaked_start = None;
         b.snaked_end = None;
         self.set_range(tree, 0.0, 0.0);
+    }
+
+    /// lazer: SliderBody.DefaultDrawableSliderPath.ColourAt over the path's radius: the white border up to `BORDER_PORTION`, then the accent
+    /// colour with an alpha that runs from `OPACITY_AT_EDGE` there to `OPACITY_AT_CENTRE` on the centre line (the renderer interpolates
+    /// straight between the two ends, which is `body_alpha_at` between them).
+    fn set_triangles_colours(tree: &mut Tree, path: NodeId, accent: Color4) {
+        tree.set_path_gradient(path, Color4::WHITE, opacity(accent, body_alpha_at(BORDER_PORTION)), opacity(accent, body_alpha_at(1.0)), BORDER_PORTION);
     }
 
     /// lazer: SnakingSliderBody.setRange
@@ -464,7 +482,7 @@ impl DrawableSlider {
         let accent = self.accent;
         if self.triangles {
             // the Triangles pieces do not take the accent colour (the body does: `AccentColour = GetBodyAccentColour`)
-            tree.set_path_colours(self.body.path, Color4::WHITE, opacity(accent, 0.55), BORDER_PORTION);
+            Self::set_triangles_colours(tree, self.body.path, accent);
             return;
         }
         // ArgonSliderBall: fill gradient

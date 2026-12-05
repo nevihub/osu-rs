@@ -95,8 +95,29 @@ fn dist_norm(i: VOut) -> f32 {
     return d;
 }
 
-fn coverage(d: f32, rad: f32) -> f32 {
-    return clamp((1.0 - d) * rad * g.misc.x + 0.5, 0.0, 1.0);
+// `mode` is `ramp.w`: 1 radial ramp, 2 lazer's path texture edge, 3 both. lazer's triangles stop at the path's edge (no
+// coverage outside the radius, the fragment is a hit at its pixel centre); the edge's softness is the texture's own alpha ramp
+// (`lazer_texture_alpha`).
+fn coverage(d: f32, rad: f32, mode: f32) -> f32 {
+    let from_edge = (1.0 - d) * rad * g.misc.x;
+    if (mode > 1.5) {
+        return select(0.0, 1.0, from_edge > 0.0);
+    }
+    return clamp(from_edge + 0.5, 0.0, 1.0);
+}
+
+// lazer: osu-framework SmoothPath.validateTexture: a 1D texture of `w = 2 * (int)max(PathRadius, 1)` texels, texel `i` at position
+// `i / (w - 1)` (0 at the outer edge, 1 on the centre line) with alpha `min(position / aa_portion, 1)`, aa_portion 0.02, sampled
+// with linear filtering and clamping at the ends (texel centres at `(i + 0.5) / w`). `u` is the position, `rad` the PathRadius.
+fn lazer_texture_alpha(u: f32, rad: f32) -> f32 {
+    let w = 2.0 * floor(max(rad, 1.0));
+    let k = 1.0 / (0.02 * (w - 1.0));
+    let t = u * w - 0.5;
+    if (t <= 0.0) {
+        return 0.0;
+    }
+    let i = floor(t);
+    return mix(min(i * k, 1.0), min((i + 1.0) * k, 1.0), t - i);
 }
 
 fn depth_of(d: f32, misc: vec4<f32>) -> f32 {
@@ -119,7 +140,7 @@ struct DepthOut {
 @fragment
 fn fs_depth(i: VOut) -> DepthOut {
     let d = dist_norm(i);
-    if (coverage(d, i.misc.x) <= 0.0) {
+    if (coverage(d, i.misc.x, i.ramp.w) <= 0.0) {
         discard;
     }
     var o: DepthOut;
@@ -135,7 +156,7 @@ struct ColorOut {
 @fragment
 fn fs_color(i: VOut) -> ColorOut {
     let d = dist_norm(i);
-    let cov = coverage(d, i.misc.x);
+    let cov = coverage(d, i.misc.x, i.ramp.w);
     if (cov <= 0.0) {
         discard;
     }
@@ -144,11 +165,14 @@ fn fs_color(i: VOut) -> ColorOut {
     let edge = (1.0 - d) * i.misc.x * g.misc.x; // screen pixels from the outer edge
     let to_body = clamp((edge - i.misc.w * i.misc.x * g.misc.x) + 0.5, 0.0, 1.0);
     var c = mix(i.color, i.body, to_body);
-    if (i.ramp.w > 0.5) {
+    if (i.ramp.w == 1.0 || i.ramp.w == 3.0) {
         c = legacy_colour(clamp(1.0 - d, 0.0, 1.0), i);
     }
     let rgb = c.rgb;
-    let a = c.a * cov;
+    var a = c.a * cov;
+    if (i.ramp.w > 1.5) {
+        a = a * lazer_texture_alpha(clamp(1.0 - d, 0.0, 1.0), i.misc.x);
+    }
     var o: ColorOut;
     o.color = vec4<f32>(rgb, a);
     // Slightly nearer than the pre-pass value so the winning fragment passes LessEqual.

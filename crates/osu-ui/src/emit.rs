@@ -97,6 +97,8 @@ pub struct PathDraw<'a> {
     pub radius: f32,
     pub border: [f32; 4],
     pub body: [f32; 4],
+    /// a gradient body's colour on the centre line (`PathState::inner_colour`)
+    pub inner: Option<[f32; 4]>,
     pub border_portion: f32,
     /// the node's draw colour (single colour: the top-left one)
     pub colour: [f32; 4],
@@ -176,7 +178,8 @@ impl Sink for SceneSink<'_> {
         let alpha = c[3];
         // one mesh per slider and layout
         let id = p.id ^ (u64::from(p.layout.scale.to_bits()) << 32) ^ u64::from(p.layout.offset[0].to_bits()) ^ (u64::from(p.layout.offset[1].to_bits()) << 16);
-        self.0.slider_body(SliderId(id), self.1, radius, tint(p.border), tint(p.body), p.border_portion, alpha, p.range[0], p.range[1]);
+        // lazer's `SmoothPath` texture: the path's flat or gradient colours with its own edge ramp
+        self.0.slider_body_lazer(SliderId(id), self.1, radius, tint(p.border), tint(p.body), p.inner.map(tint), p.border_portion, alpha, p.range[0], p.range[1]);
     }
 }
 
@@ -229,6 +232,8 @@ pub(crate) enum Rec {
     Text(TextRec),
     /// A `TrianglesV2`: its quads are the node's own (`TrianglesState::quads`).
     Triangles,
+    /// A `Kind::Quads` leaf: its quads are the node's own (`Node::quads`).
+    Quads,
     /// A `Path`: its vertices are the node's own; this is what the cache keeps of the draw matrix and colour.
     Path(PathRec),
     /// A `CircularProgress`: its arc is the node's own (`Node::circular`); this is the draw matrix, size, colour and blending.
@@ -373,6 +378,7 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
         Kind::Box | Kind::Sprite => sprite_rec(tree, id, di, ci, strict, approx),
         Kind::Text => Rec::Text(text_rec(tree, id, di, ci, strict, approx)),
         Kind::Triangles => Rec::Triangles,
+        Kind::Quads => Rec::Quads,
         Kind::Path => Rec::Path(PathRec { matrix: di.matrix, colour: ci.colour.tl.0.to_array() }),
         Kind::CircularProgress => {
             let (blend, approximated) = blend_of(&ci.blending, strict, &tree.node(id).name);
@@ -537,6 +543,7 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
                     radius: p.path_radius,
                     border: p.border_colour.to_array(),
                     body: p.body_colour.to_array(),
+                    inner: p.inner_colour.map(|c| c.to_array()),
                     border_portion: p.border_portion,
                     colour: r.colour,
                     range: p.range,
@@ -547,6 +554,12 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
             if let Some(c) = node.circular {
                 stats.quads += 1;
                 sink.progress(&ProgressDraw { matrix: r.matrix, layout, size: r.size, progress: c.progress, inner_radius: c.inner_radius, rounded_caps: c.rounded_caps, colour: r.colour, blend: r.blend });
+            }
+        }
+        Rec::Quads => {
+            for q in &node.quads {
+                stats.quads += 1;
+                sink.quad(q);
             }
         }
         Rec::Triangles => {

@@ -32,6 +32,9 @@ pub struct PathState {
     pub border_colour: Color4,
     /// the texture colour inside the border
     pub body_colour: Color4,
+    /// With a gradient body (`set_path_gradient`): the texture colour on the centre line. The colour then runs linearly from
+    /// `body_colour` at the border to this one at the centre line (lazer: `SliderBody.DefaultDrawableSliderPath.ColourAt`).
+    pub inner_colour: Option<Color4>,
     /// `CalculatedBorderPortion`
     pub border_portion: f32,
     /// the polyline to draw (the whole path), in the same coordinates as `vertices`
@@ -49,6 +52,7 @@ impl Default for PathState {
             path_radius: 10.0,
             border_colour: Color4::WHITE,
             body_colour: Color4::WHITE,
+            inner_colour: None,
             border_portion: 0.0,
             full: None,
             range: [0.0, 1.0],
@@ -114,11 +118,26 @@ impl Tree {
     /// The colours `ColourAt` gives: the border up to `border_portion`, the body inside.
     pub fn set_path_colours(&mut self, id: NodeId, border: Color4, body: Color4, border_portion: f32) {
         let p = self.path_state(id);
-        if p.border_colour == border && p.body_colour == body && p.border_portion == border_portion {
+        if p.border_colour == border && p.body_colour == body && p.inner_colour.is_none() && p.border_portion == border_portion {
             return;
         }
         p.border_colour = border;
         p.body_colour = body;
+        p.inner_colour = None;
+        p.border_portion = border_portion;
+        self.inv_geo(id);
+    }
+
+    /// The colours of a gradient body: the border up to `border_portion`, then a straight ramp from `body` (at the border) to `inner`
+    /// (on the centre line), as `DefaultDrawableSliderPath.ColourAt` gives (`opacity_at_edge` to `opacity_at_centre` over `GRADIENT_PORTION`).
+    pub fn set_path_gradient(&mut self, id: NodeId, border: Color4, body: Color4, inner: Color4, border_portion: f32) {
+        let p = self.path_state(id);
+        if p.border_colour == border && p.body_colour == body && p.inner_colour == Some(inner) && p.border_portion == border_portion {
+            return;
+        }
+        p.border_colour = border;
+        p.body_colour = body;
+        p.inner_colour = Some(inner);
         p.border_portion = border_portion;
         self.inv_geo(id);
     }

@@ -82,6 +82,8 @@ namespace LazerOracle
                     options["--trace"] = "1";
                 else if (a == "--hud-only")
                     UiTreeCommand.HudOnly = true;
+                else if (a == "--playfield-only")
+                    UiTreeCommand.PlayfieldOnly = true;
                 else if (a.StartsWith('-'))
                     throw new ArgumentException($"Unknown option {a}.");
                 else

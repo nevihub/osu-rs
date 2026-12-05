@@ -35,6 +35,10 @@ struct Args {
     bench: Option<u32>,
     /// gameplay time (ms) the timing run starts at (passes before it are run untimed)
     bench_from: f64,
+    /// `--no-trail`: the cursor trail is not drawn (the frame without it, for before/after pixel numbers)
+    no_trail: bool,
+    /// `--skin triangles` (default argon)
+    triangles: bool,
 }
 
 fn parse_args() -> Args {
@@ -43,9 +47,13 @@ fn parse_args() -> Args {
     let mut oracle = None;
     let mut bench = None;
     let mut bench_from = 0.0;
+    let mut no_trail = false;
+    let mut triangles = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--no-trail" => no_trail = true,
+            "--skin" => triangles = it.next().expect("--skin argon|triangles") == "triangles",
             "--map" => map = it.next().expect("--map <name>"),
             "--oracle" => oracle = Some(PathBuf::from(it.next().expect("--oracle <json>"))),
             "--bench-from" => bench_from = it.next().expect("--bench-from <ms>").parse().expect("ms"),
@@ -54,14 +62,15 @@ fn parse_args() -> Args {
         }
     }
     assert!(positional.len() == 3 && (oracle.is_some() || bench.is_some()), "usage: playfield_check <out dir> <width> <height> --map <name> [--oracle <dump.json>] [--bench <frames> [--bench-from <ms>]] (--oracle may be left out with --bench)");
-    Args { out: PathBuf::from(&positional[0]), width: positional[1].parse().expect("width"), height: positional[2].parse().expect("height"), map, oracle, bench, bench_from }
+    Args { out: PathBuf::from(&positional[0]), width: positional[1].parse().expect("width"), height: positional[2].parse().expect("height"), map, oracle, bench, bench_from, no_trail, triangles }
 }
 
 fn main() {
     let args = parse_args();
     std::fs::create_dir_all(&args.out).expect("create the out dir");
     let snaps = args.oracle.as_deref().map(oracle_snaps).unwrap_or_default();
-    let mut cap = Capture::new(&args.map, args.width, args.height);
+    let mut cap = Capture::with_skin(&args.map, args.width, args.height, if args.triangles { osu_lazer::argon::SkinKind::Triangles } else { osu_lazer::argon::SkinKind::Argon });
+    cap.playfield.set_trail_enabled(!args.no_trail);
 
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let mut renderer = pollster::block_on(Renderer::new_offscreen(args.width, args.height, cfg)).expect("no usable GPU adapter");
@@ -77,7 +86,7 @@ fn main() {
         renderer.render(&gpu_scene).expect("render");
         renderer.read_pixels().expect("read pixels").save(args.out.join(&png)).expect("save png");
         json.push_str(&snapshot_json(&args.map, args.width, args.height, s, &png, &lines, i == 0));
-        println!("{} t={} gameplay={}: {} object nodes, {} scene commands, {} passes", args.map, s.time, s.gameplay, lines.len(), gpu_scene.len(), cap.passes);
+        println!("{} t={} gameplay={}: {} object nodes, {} scene commands, {} passes, {} trail parts", args.map, s.time, s.gameplay, lines.len(), gpu_scene.len(), cap.passes, cap.playfield.trail_parts_drawn(&cap.tree));
     }
     if !snaps.is_empty() {
         json.push_str("]}");
