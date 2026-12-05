@@ -351,10 +351,10 @@ fn composing_a_play_frame_never_allocates() {
                     board: Some(board.clone()),
                 };
                 if count_it {
-                    let (_, calls) = count(|| compose(scene, pf, t, input, trail, &info, &ctx, None));
+                    let (_, calls) = count(|| compose(scene, pf, t, input, trail, &info, &ctx, None, None));
                     heap += calls;
                 } else {
-                    compose(scene, pf, t, input, trail, &info, &ctx, None);
+                    compose(scene, pf, t, input, trail, &info, &ctx, None, None);
                 }
             }
             heap
@@ -434,7 +434,7 @@ fn a_frame_with_lazers_hud_that_changes_nothing_never_allocates() {
             };
             hud.update(play, &PlayView { pf, t, input: &input, keys: &keys, window, mods: &mods, auto: false });
             let ctx = DrawCtx { assets: &assets, judge: &*play, legacy: None };
-            compose(scene, pf, t, &input, &trail, &info, &ctx, Some(hud));
+            compose(scene, pf, t, &input, &trail, &info, &ctx, Some(hud), None);
         };
         // A play: the lead-in and the first object, 4 ms apart, then the same instant over and over.
         let first = map.objects[0].start_time;

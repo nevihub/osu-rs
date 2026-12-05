@@ -210,13 +210,13 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         let ctx = DrawCtx { assets: &assets, judge: &play, legacy: legacy.as_deref() };
         // lazer runs every frame: state the painters keep between frames (cursor expand, trail) must see the steps between captures too
         if !(next < want.len() && (t - want[next]).abs() < 1e-9) {
-            compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, None);
+            compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, None, None);
             // the renderer is told about each slider's points by the first scene that carries them
             r.render(&scene).map_err(|e| e.to_string())?;
         } else {
             let png = format!("{name}.t{}.png", fmt_time(want[next]));
             drawlog::begin();
-            compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, None);
+            compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, None, None);
             let (drawn, bodies) = drawlog::end();
             r.render(&scene).map_err(|e| e.to_string())?;
             let img = r.read_pixels().map_err(|e| e.to_string())?;

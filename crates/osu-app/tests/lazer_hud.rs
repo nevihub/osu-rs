@@ -84,10 +84,10 @@ fn a_lazer_play_builds_lazer_hud_and_a_stable_play_the_old_one() {
             println!("first frame of a play (HUD built): {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
         let ctx = DrawCtx { assets: &assets_none, judge: &play, legacy: None };
-        compose(&mut lazer_scene, &mut pf, t, &input, &trail, &hi, &ctx, Some(&mut hud));
-        compose(&mut stable_scene, &mut pf, t, &input, &trail, &hi, &ctx, None);
+        compose(&mut lazer_scene, &mut pf, t, &input, &trail, &hi, &ctx, Some(&mut hud), None);
+        compose(&mut stable_scene, &mut pf, t, &input, &trail, &hi, &ctx, None, None);
         // a HUD that is not built draws nothing and the legacy one stays
-        compose(&mut unbuilt_scene, &mut pf, t, &input, &trail, &hi, &ctx, Some(&mut unbuilt));
+        compose(&mut unbuilt_scene, &mut pf, t, &input, &trail, &hi, &ctx, Some(&mut unbuilt), None);
     }
     assert!(hud.is_built());
     assert!(!unbuilt.is_built());

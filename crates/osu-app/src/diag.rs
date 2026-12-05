@@ -225,6 +225,13 @@ pub struct PlayDiag {
     pub interval: Hist,
     /// Time from the start of a frame (after the swap chain wait) to the return of the present call.
     pub work: Hist,
+    /// The part of the frame that updates lazer's playfield (`lazer_field`): the pass over the tree.
+    pub field_update: Hist,
+    /// The rest of the frame, for the speed budget: lazer's HUD update, `compose` (scene building, lazer's playfield and HUD
+    /// emitted into it) and `Renderer::render_to`.
+    pub hud_update: Hist,
+    pub compose: Hist,
+    pub render: Hist,
     /// Raw stamp of a button to the moment the judge got it.
     pub input: Hist,
     /// Raw stamp of a button to the return of the present call of the frame that showed it.
@@ -306,6 +313,14 @@ impl PlayDiag {
         m.insert("frame_interval".into(), self.interval.to_json());
         m.insert("frame_interval_over".into(), json!({ "8_3_ms": self.over[0], "16_7_ms": self.over[1], "33_ms": self.over[2] }));
         m.insert("frame_work".into(), self.work.to_json());
+        if self.field_update.count() > 0 {
+            m.insert("field_update".into(), self.field_update.to_json());
+        }
+        if self.hud_update.count() > 0 {
+            m.insert("hud_update".into(), self.hud_update.to_json());
+        }
+        m.insert("compose".into(), self.compose.to_json());
+        m.insert("render".into(), self.render.to_json());
         let mut input = self.input.to_json();
         input["cumulative_count_le_ms"] = Value::Object(cumulative);
         m.insert("input_delay".into(), input);

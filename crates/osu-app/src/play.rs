@@ -96,6 +96,9 @@ pub struct PlayMode {
     /// Judgements raised since lazer's HUD last took them (only kept while `hud_feed` is on).
     hud_pending: Vec<osu_lazer::hud::HudJudgement>,
     hud_feed: bool,
+    /// Judgements raised since lazer's playfield last took them (only kept while `field_feed` is on).
+    field_pending: Vec<Judgement>,
+    field_feed: bool,
     /// See [`Judging::hud_epoch`].
     epoch: u64,
 }
@@ -190,6 +193,8 @@ impl PlayMode {
             tail_misses: 0,
             hud_pending: Vec::with_capacity(64),
             hud_feed: false,
+            field_pending: Vec::with_capacity(64),
+            field_feed: false,
             epoch: next_epoch(),
         }
     }
@@ -232,6 +237,7 @@ impl PlayMode {
         self.sec = SectionAcc::default();
         self.tail_misses = 0;
         self.hud_pending.clear();
+        self.field_pending.clear();
         self.epoch = next_epoch();
     }
 
@@ -247,6 +253,9 @@ impl PlayMode {
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
         self.judge.update_stepped(time, cursor, left, right, &mut self.raised);
         let mut raised = std::mem::take(&mut self.raised);
+        if self.field_feed {
+            self.field_pending.extend_from_slice(&raised);
+        }
         for j in &raised {
             if self.hud_feed {
                 // lazer: the HUD sees a judgement in the frame the playfield applied it in.
@@ -538,6 +547,21 @@ impl Judging for PlayMode {
         if !on {
             self.hud_pending.clear();
         }
+    }
+
+    fn field_judge(&self) -> Option<&Judge> {
+        Some(&self.judge)
+    }
+
+    fn set_field_feed(&mut self, on: bool) {
+        self.field_feed = on;
+        if !on {
+            self.field_pending.clear();
+        }
+    }
+
+    fn take_field_judgements(&mut self, out: &mut Vec<Judgement>) {
+        out.append(&mut self.field_pending);
     }
 
     fn take_hud_judgements(&mut self, out: &mut Vec<osu_lazer::hud::HudJudgement>) {

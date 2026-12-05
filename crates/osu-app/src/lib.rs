@@ -19,6 +19,7 @@ pub mod hud;
 pub mod hud_anim;
 pub mod input;
 pub mod keys;
+pub mod lazer_field;
 pub mod lazer_hud;
 pub mod legacy;
 pub mod menu_images;

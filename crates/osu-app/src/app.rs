@@ -196,6 +196,8 @@ pub(crate) struct App {
     legacy: Option<crate::legacy::Legacy>,
     /// lazer's HUD, when this play draws it (Presentation=Lazer with an Argon or Triangles skin); its fonts live in the `Kit`.
     lazer_hud: Option<crate::lazer_hud::LazerHud>,
+    /// lazer's playfield, when this play draws it (Presentation=Lazer with the Argon skin); its fonts live in the `Kit`.
+    lazer_field: Option<crate::lazer_field::LazerField>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Scene,
@@ -285,9 +287,22 @@ pub struct Kit {
     pub(crate) lazer_hud_failed: bool,
     /// The thread reading lazer's HUD files while the menu is up (see [`Kit::preload_lazer_hud`]).
     pub(crate) lazer_hud_parts: Option<std::thread::JoinHandle<Result<crate::lazer_hud::Parts, String>>>,
+    /// lazer's playfield, fonts and textures loaded, and its tree.
+    pub(crate) lazer_field: Option<crate::lazer_field::LazerField>,
+    pub(crate) lazer_field_failed: bool,
+    pub(crate) lazer_field_parts: Option<std::thread::JoinHandle<Result<crate::lazer_field::Parts, String>>>,
 }
 
 impl Kit {
+    /// [`Kit::preload_lazer_hud`] for lazer's playfield (the Torus fonts and the FontAwesome pages take about as long to read).
+    pub(crate) fn preload_lazer_field(&mut self) {
+        if self.lazer_field.is_some() || self.lazer_field_parts.is_some() || self.lazer_field_failed || crate::settings::presentation() != crate::settings::Presentation::Lazer {
+            return;
+        }
+        let Some(dir) = crate::skin::asset_dir() else { return };
+        self.lazer_field_parts = std::thread::Builder::new().name("lazer-field-load".into()).spawn(move || crate::lazer_field::Parts::read(&dir)).ok();
+    }
+
     /// Reads lazer's HUD fonts and textures on a thread, so the first play that draws that HUD finds them ready (they take about
     /// 75 ms to read, which a pick to first frame under 100 ms cannot spare). Under Presentation=Stable nothing is read.
     pub(crate) fn preload_lazer_hud(&mut self) {
@@ -533,6 +548,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         assets: Assets::default(),
         legacy: None,
         lazer_hud: None,
+        lazer_field: None,
         window: None,
         renderer: None,
         scene: Scene::new(),
@@ -1459,12 +1475,21 @@ impl App {
             mods: mod_list,
             board: self.show_board.then(|| Arc::clone(&self.board_scores)),
         };
+        if let Some(f) = self.lazer_field.as_mut() {
+            let started = Instant::now();
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, t, window: info.window });
+            self.stats.d.field_update.record_us(started.elapsed().as_micros() as u64);
+        }
         if let Some(h) = self.lazer_hud.as_mut() {
             let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, auto: self.args.auto };
+            let started = Instant::now();
             h.update(self.judge.as_mut(), &view);
+            self.stats.d.hud_update.record_us(started.elapsed().as_micros() as u64);
         }
         let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
-        compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut());
+        let started = Instant::now();
+        compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut());
+        self.stats.d.compose.record_us(started.elapsed().as_micros() as u64);
         if self.screen != Screen::Play
             && let Some(ui) = self.ui.as_ref()
         {
@@ -1528,7 +1553,9 @@ impl App {
         // hook (options/overlay): the stats overlay and the options panel go on top
         crate::hub::paint(&mut self.scene, r);
         crate::screenshot::before_frame(r);
+        let render_started = Instant::now();
         let rendered = r.render_to(image, &self.scene);
+        self.stats.d.render.record_us(render_started.elapsed().as_micros() as u64);
         crate::screenshot::after_frame(r);
         let presented = rawinput::qpc_now();
         if let Ok(s) = &rendered {
@@ -1799,6 +1826,7 @@ impl App {
         let argon_started = Instant::now();
         self.assets.ensure(&mut r, self.legacy.is_none());
         self.attach_lazer_hud(kit);
+        self.attach_lazer_field(kit);
         let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
         println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
         crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
@@ -1863,12 +1891,54 @@ impl App {
         self.lazer_hud = Some(hud);
     }
 
+    /// Presentation=Lazer with the Argon skin (and no Hidden): this play draws lazer's playfield. Its fonts and textures are loaded on
+    /// the first such play of the run and kept in `kit`; each play builds only its playfield.
+    // shortcut: a file skin, the Triangles skin and Hidden keep the legacy painter; upgrade when lazer's legacy and triangles
+    // playfields and OsuModHidden are ported.
+    fn attach_lazer_field(&mut self, kit: &mut Kit) {
+        self.lazer_field = None;
+        if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref(), self.pf.map.mods.hidden) {
+            return;
+        }
+        let mut field = match kit.lazer_field.take() {
+            Some(f) => f,
+            None if kit.lazer_field_failed => return,
+            None => {
+                let started = Instant::now();
+                let ahead = kit.lazer_field_parts.is_some();
+                let parts = match kit.lazer_field_parts.take() {
+                    Some(t) => t.join().unwrap_or_else(|_| Err("the loading thread stopped".to_string())),
+                    None => crate::skin::asset_dir().ok_or_else(|| "the folder .assets/lazer is missing".to_string()).and_then(|d| crate::lazer_field::Parts::read(&d)),
+                };
+                match parts.map(crate::lazer_field::LazerField::from_parts) {
+                    Ok(f) => {
+                        let ms = started.elapsed().as_secs_f64() * 1000.0;
+                        println!("startup: lazer playfield fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
+                        crate::diag::load_stage("lazer_field_load_ms", ms);
+                        f
+                    }
+                    Err(e) => {
+                        kit.lazer_field_failed = true;
+                        crate::diag_warn!("osu-app: lazer's playfield is not available ({e}); the legacy painter draws");
+                        return;
+                    }
+                }
+            }
+        };
+        field.begin_play();
+        self.lazer_field = Some(field);
+    }
+
     /// Gives the window and renderer back (the play has ended) and puts what was uploaded into `kit`.
     pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
         kit.assets = Some(std::mem::take(&mut self.assets));
         if let Some(mut h) = self.lazer_hud.take() {
             h.end_play();
             kit.lazer_hud = Some(h);
+        }
+        if let Some(mut f) = self.lazer_field.take() {
+            f.end_play();
+            kit.lazer_field = Some(f);
         }
         kit.ui = self.ui.take();
         if !self.skin_failed {

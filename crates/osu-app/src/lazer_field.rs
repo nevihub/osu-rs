@@ -1,0 +1,230 @@
+//! lazer's osu!standard playfield with the Argon skin (`osu_lazer::playfield`) in a play: the host side of its feed.
+//!
+//! Under Presentation=Lazer with the Argon skin the play draws the hit objects (circles, sliders, spinners) as lazer's
+//! `OsuPlayfield` builds them, on a node tree of its own, instead of the legacy painter of `playfield.rs`. The painter stays
+//! for Stable presentation, for file skins, for Hidden (not ported) and for the pieces `osu-lazer` has no port of yet: follow
+//! points, judgements and the cursor (see `frame::compose`).
+//!
+//! The judge stays the one of the play (`Judging`, backed by `osu_judge::Judge`): each frame the field takes the judgements it
+//! raised since the last frame (every judge update, input events included), runs one pass of lazer's playfield at the gameplay
+//! clock's time, and applies them in order, each at its own result time. The field is built again when the judge forgets
+//! (`Judging::hud_epoch`: instant restart, seek, a difficulty change) or the window changes size; objects the judge skipped
+//! (practice seek) or has a result for already are left out of the new field, so a rebuilt field is the field a fresh play at
+//! that time has.
+
+use crate::input::Judging;
+use osu_core::HitObject;
+use osu_judge::Judgement;
+use osu_lazer::argon::ArgonSkin;
+use osu_lazer::playfield::{Playfield, PlayfieldAssets};
+use osu_render::{FontStore, Scene};
+use osu_ui::icons::{fa, IconStore};
+use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
+use std::path::Path;
+
+/// What loads from disk: the Torus fonts and the textures of the playfield. It is `Send`, so a thread can read it while the menu
+/// is up ([`LazerField::from_parts`] then costs nothing).
+pub struct Parts {
+    fonts: FontStore,
+    approach_circle: Texture,
+    angle_right: Texture,
+    angle_double_right: Texture,
+    repeat_edge_piece: Texture,
+}
+
+impl Parts {
+    /// Reads the files of `assets` (`.assets/lazer`).
+    pub fn read(assets: &Path) -> Result<Parts, String> {
+        let mut fonts = FontStore::new(100.0);
+        for w in ["Regular", "Light", "SemiBold", "Bold"] {
+            fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
+        }
+        let mut textures = TextureStore::new(assets, "resources", 2.0);
+        let mut get = |name: &str| textures.get(name).ok_or_else(|| format!("{name} is missing in {}", assets.display()));
+        let approach_circle = get("Gameplay/osu/approachcircle")?;
+        let repeat_edge_piece = get("Gameplay/osu/repeat-edge-piece")?;
+        let mut icons = IconStore::load(assets)?;
+        let angle_right = icons.solid(fa::ANGLE_RIGHT).ok_or("FontAwesome-Solid has no angle-right")?;
+        let angle_double_right = icons.solid(fa::ANGLE_DOUBLE_RIGHT).ok_or("FontAwesome-Solid has no angle-double-right")?;
+        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, repeat_edge_piece })
+    }
+}
+
+/// What a play gives the field for one frame.
+pub struct FieldView<'a> {
+    pub objects: &'a [HitObject],
+    /// Map time (ms): the gameplay clock.
+    pub t: f64,
+    pub window: [f32; 2],
+}
+
+/// Whether a play draws lazer's playfield: Presentation=Lazer, the Argon skin and no file skin loaded, and no Hidden (not ported).
+pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, skin_choice: Option<&str>, hidden: bool) -> bool {
+    // OSU_RS_LEGACY_PLAYFIELD (any value) keeps the legacy painter, to measure one against the other.
+    presentation == crate::settings::Presentation::Lazer
+        && std::env::var_os("OSU_RS_LEGACY_PLAYFIELD").is_none()
+        && !legacy_skin
+        && !hidden
+        && matches!(crate::legacy::builtin_hud(skin_choice), Some(crate::legacy::BuiltinHud::Argon))
+}
+
+/// What one play has built.
+struct Built {
+    host: NodeId,
+    playfield: Playfield,
+    epoch: u64,
+    /// Objects left out of this field (skipped or judged before it was built): they never get a drawable.
+    left_out: Vec<bool>,
+}
+
+/// The fonts, textures and node tree of lazer's playfield, and the playfield of the play in progress.
+pub struct LazerField {
+    tree: Tree,
+    emitter: Emitter,
+    approach_circle: Texture,
+    angle_right: Texture,
+    angle_double_right: Texture,
+    repeat_edge_piece: Texture,
+    size: [f32; 2],
+    built: Option<Built>,
+    /// Reused each frame.
+    judgements: Vec<Judgement>,
+    /// Times a playfield was built in this play (tests and the timing line).
+    builds: u32,
+    /// Judgements the playfield has applied in this play.
+    applied: u64,
+}
+
+impl LazerField {
+    /// Loads the fonts and textures from `assets` (`.assets/lazer`). Once per session.
+    pub fn load(assets: &Path) -> Result<LazerField, String> {
+        Ok(LazerField::from_parts(Parts::read(assets)?))
+    }
+
+    /// The tree around loaded parts: cheap.
+    pub fn from_parts(parts: Parts) -> LazerField {
+        let Parts { fonts, approach_circle, angle_right, angle_double_right, repeat_edge_piece } = parts;
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let size = [1920.0, 1080.0];
+        let root = tree.root();
+        tree.set_size(root, v2(size[0], size[1]));
+        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, repeat_edge_piece, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0 }
+    }
+
+    /// A new play: the playfield of the last play goes, the next `update` builds this play's.
+    pub fn begin_play(&mut self) {
+        self.end_play();
+        self.builds = 0;
+        self.applied = 0;
+    }
+
+    /// The play is over: the playfield's nodes are freed.
+    pub fn end_play(&mut self) {
+        if let Some(b) = self.built.take() {
+            self.tree.remove(b.host);
+        }
+    }
+
+    /// Whether a playfield is built (after the first `update` of a play).
+    pub fn is_built(&self) -> bool {
+        self.built.is_some()
+    }
+
+    /// How many times a playfield was built since `begin_play`.
+    pub fn builds(&self) -> u32 {
+        self.builds
+    }
+
+    /// How many judgements the playfield has applied since `begin_play`.
+    pub fn applied(&self) -> u64 {
+        self.applied
+    }
+
+    /// The tree, for tests.
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// The playfield of the play, for tests.
+    pub fn playfield(&self) -> Option<&Playfield> {
+        self.built.as_ref().map(|b| &b.playfield)
+    }
+
+    /// Feeds one frame: builds the playfield when the play has none or the judge forgot, takes the judgements, runs one pass.
+    pub fn update(&mut self, judge: &mut dyn Judging, v: &FieldView) {
+        judge.set_field_feed(true);
+        if v.window != self.size {
+            // shortcut: a resized window builds the playfield again (the finished hit animations of the objects in view are lost),
+            // lazer rescales the same drawables; upgrade when a resize in play matters.
+            self.size = v.window;
+            let root = self.tree.root();
+            self.tree.set_size(root, v2(v.window[0], v.window[1]));
+            self.end_play();
+        }
+        let epoch = judge.hud_epoch();
+        if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
+            self.end_play();
+        }
+        let mut raised = std::mem::take(&mut self.judgements);
+        raised.clear();
+        judge.take_field_judgements(&mut raised);
+        if self.built.is_none() {
+            self.build(judge, v, epoch);
+        }
+        if let (Some(b), Some(j)) = (self.built.as_mut(), judge.field_judge()) {
+            // an object that has no drawable (left out, or not yet due) takes no result
+            raised.retain(|r| !b.left_out[r.index] && v.t >= v.objects[r.index].start_time - v.objects[r.index].time_preempt);
+            self.applied += raised.len() as u64;
+            b.playfield.set_clock(&mut self.tree, v.t);
+            b.playfield.begin_frame(&mut self.tree, j, &raised);
+            b.playfield.finish_frame(&mut self.tree);
+        }
+        raised.clear();
+        self.judgements = raised;
+    }
+
+    /// Appends the playfield's drawing to `scene` in window pixels.
+    pub fn draw(&mut self, scene: &mut Scene) {
+        if self.built.is_none() {
+            return;
+        }
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        scene.set_window_space(false);
+    }
+
+    fn build(&mut self, judge: &dyn Judging, v: &FieldView, epoch: u64) {
+        let Some(j) = judge.field_judge() else { return };
+        let left_out: Vec<bool> = (0..v.objects.len()).map(|i| j.is_skipped(i) || j.object_result(i).is_some()).collect();
+        let objects: Vec<HitObject> = v
+            .objects
+            .iter()
+            .zip(&left_out)
+            .map(|(o, &out)| {
+                let mut o = o.clone();
+                if out {
+                    // never due: `Playfield::create_due` makes an object when `time >= start_time - time_preempt`
+                    o.start_time = f64::INFINITY;
+                }
+                o
+            })
+            .collect();
+        let root = self.tree.root();
+        let host = container(&mut self.tree, root);
+        let skin = ArgonSkin::new(self.approach_circle.clone());
+        let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone() };
+        let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets);
+        self.builds += 1;
+        self.built = Some(Built { host, playfield, epoch, left_out });
+    }
+}
+
+fn container(tree: &mut Tree, parent: NodeId) -> NodeId {
+    let n = tree.add(parent, Kind::Container);
+    tree.set_type_name(n, "Container");
+    tree.set_relative_size_axes(n, Axes::BOTH);
+    tree.set_width(n, 1.0);
+    tree.set_height(n, 1.0);
+    n
+}

@@ -33,6 +33,17 @@ const FOLLOW_FADE: f64 = 400.0;
 /// lazer: OsuHitObject.PREEMPT_MIN.
 const PREEMPT_MIN: f64 = 450.0;
 
+/// Which shapes `Playfield::build_pieces` draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pieces {
+    /// Everything (`build_scene`).
+    All,
+    /// Only the follow points: they go under lazer's hit objects.
+    FollowPoints,
+    /// Only the judgements (rings, texts, missed slider parts): they go over lazer's hit objects.
+    Judgements,
+}
+
 /// What the painter needs besides the map: the loaded pictures and the judge.
 pub struct DrawCtx<'a> {
     pub assets: &'a Assets,
@@ -246,40 +257,58 @@ impl Playfield {
 
     /// Adds the shapes visible at `t` to `scene`.
     pub fn build_scene(&mut self, scene: &mut Scene, t: f64, ctx: &DrawCtx) {
+        self.build_pieces(scene, t, ctx, Pieces::All);
+    }
+
+    /// Adds some of the shapes visible at `t`: with lazer's playfield drawing the hit objects (`lazer_field`), this painter keeps
+    /// the follow points (before it) and the judgements (after it).
+    pub fn build_pieces(&mut self, scene: &mut Scene, t: f64, ctx: &DrawCtx, pieces: Pieces) {
+        if pieces == Pieces::FollowPoints {
+            self.draw_follow_points(scene, t, ctx);
+            crate::drawlog::clear();
+            return;
+        }
+        let all = pieces == Pieces::All;
         self.frame += 1;
         self.kiai = if ctx.legacy.is_some() { anim::kiai_flash(t, &self.map.control_points) } else { 0.0 };
         let mut vis = std::mem::take(&mut self.scratch);
         self.index.at(t, &mut vis);
 
-        for &i in vis.iter().rev() {
-            if let HitObjectKind::Spinner(_) = &self.map.objects[i as usize].kind {
-                self.draw_spinner(scene, i as usize, t, ctx);
+        if all {
+            for &i in vis.iter().rev() {
+                if let HitObjectKind::Spinner(_) = &self.map.objects[i as usize].kind {
+                    self.draw_spinner(scene, i as usize, t, ctx);
+                }
             }
+            self.draw_follow_points(scene, t, ctx);
         }
-        self.draw_follow_points(scene, t, ctx);
         for &i in vis.iter().rev() {
             self.draw_rings(scene, i as usize, t, ctx);
         }
-        for &i in vis.iter().rev() {
-            if let HitObjectKind::Slider(_) = &self.map.objects[i as usize].kind {
-                self.draw_slider_body(scene, i as usize, t, ctx);
+        if all {
+            for &i in vis.iter().rev() {
+                if let HitObjectKind::Slider(_) = &self.map.objects[i as usize].kind {
+                    self.draw_slider_body(scene, i as usize, t, ctx);
+                }
             }
-        }
-        for &i in vis.iter().rev() {
-            let i = i as usize;
-            match &self.map.objects[i].kind {
-                HitObjectKind::Circle => self.draw_circle(scene, i, t, ctx),
-                HitObjectKind::Slider(_) if ctx.legacy.is_some() => self.draw_slider_parts_legacy(scene, i, t, ctx),
-                HitObjectKind::Slider(_) => self.draw_slider_parts(scene, i, t, ctx),
-                HitObjectKind::Spinner(_) => {}
+            for &i in vis.iter().rev() {
+                let i = i as usize;
+                match &self.map.objects[i].kind {
+                    HitObjectKind::Circle => self.draw_circle(scene, i, t, ctx),
+                    HitObjectKind::Slider(_) if ctx.legacy.is_some() => self.draw_slider_parts_legacy(scene, i, t, ctx),
+                    HitObjectKind::Slider(_) => self.draw_slider_parts(scene, i, t, ctx),
+                    HitObjectKind::Spinner(_) => {}
+                }
             }
         }
         for &i in vis.iter().rev() {
             self.draw_judgement_text(scene, i as usize, t, ctx);
             self.draw_part_misses(scene, i as usize, t, ctx);
         }
-        for &i in vis.iter().rev() {
-            self.draw_approach(scene, i as usize, t, ctx);
+        if all {
+            for &i in vis.iter().rev() {
+                self.draw_approach(scene, i as usize, t, ctx);
+            }
         }
         crate::drawlog::clear();
         self.scratch = vis;

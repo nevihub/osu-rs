@@ -299,6 +299,18 @@ pub trait Judging {
     /// Appends the judgements raised since the last call, in order, each stamped with the map time of the update that applied it.
     fn take_hud_judgements(&mut self, _out: &mut Vec<osu_lazer::hud::HudJudgement>) {}
 
+    /// The judge itself, for lazer's playfield (`lazer_field`), which reads slider tracking and spinner state from it. `None`: the
+    /// judge is no `osu_judge::Judge` (watch mode of the headless painter).
+    fn field_judge(&self) -> Option<&osu_judge::Judge> {
+        None
+    }
+
+    /// Whether the judge keeps the judgements it raises for lazer's playfield ([`Judging::take_field_judgements`]); off, it keeps none.
+    fn set_field_feed(&mut self, _on: bool) {}
+
+    /// Appends the judgements raised since the last call, in order (each pass of the judge, input events included).
+    fn take_field_judgements(&mut self, _out: &mut Vec<osu_judge::Judgement>) {}
+
     /// What lazer's HUD reads from the score and health processors at map time `time_ms` (keys and performance points are the
     /// host's). Health has drained to `time_ms`, as lazer's `DrainingHealthProcessor` does at every frame.
     fn hud_state(&self, time_ms: f64) -> osu_lazer::hud::HudState {

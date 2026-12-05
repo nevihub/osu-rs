@@ -1,0 +1,261 @@
+//! Presentation=Lazer with the Argon skin draws lazer's playfield in a play; Stable presentation, file skins and Hidden keep the
+//! legacy painter. Seek and retry give the playfield a fresh play at that time has.
+//!
+//! Needs lazer's extracted resources (`.assets/lazer`, or `OSU_RS_ASSETS`) and the reference maps.
+
+use osu_app::cursor::Trail;
+use osu_app::frame::compose;
+use osu_app::hud::{HudInfo, PracticeView};
+use osu_app::input::{InputFrame, Judging};
+use osu_app::lazer_field::{choose, FieldView, LazerField};
+use osu_app::legacy::overlay::{KeyOverlay, ModList};
+use osu_app::offscreen::Replay;
+use osu_app::play::PlayMode;
+use osu_app::playfield::{DrawCtx, Playfield};
+use osu_app::settings::Presentation;
+use osu_app::skin::Assets;
+use osu_core::{load_playable, Mods, PlayableBeatmap};
+use osu_lazer::playfield::capture::object_lines;
+use osu_render::Scene;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+fn assets() -> std::path::PathBuf {
+    osu_app::skin::asset_dir().expect("lazer's extracted resources: set OSU_RS_ASSETS to the .assets/lazer folder")
+}
+
+fn load(map: &str) -> Arc<PlayableBeatmap> {
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/maps/{map}.osu"))).expect("reference map");
+    Arc::new(load_playable(&bytes, &Mods::none()).expect("map"))
+}
+
+fn info(t: f64, window: [f32; 2]) -> HudInfo {
+    HudInfo {
+        time_ms: t,
+        rate: 1.0,
+        paused: false,
+        fps: 240.0,
+        frame_ms: 4.2,
+        window,
+        offset_ms: 0.0,
+        offset_age_ms: None,
+        auto: false,
+        debug: false,
+        practice: PracticeView::default(),
+        keys: KeyOverlay::new(),
+        mods: ModList::default(),
+        board: None,
+    }
+}
+
+const WINDOW: [f32; 2] = [1280.0, 720.0];
+
+fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &PlayableBeatmap, t: f64) {
+    f.update(play, &FieldView { objects: &map.objects, t, window: WINDOW });
+}
+
+/// The hit object subtrees of the field's tree, as the oracle dump has them.
+fn dump(f: &LazerField) -> Vec<String> {
+    object_lines(f.tree(), &mut HashMap::new())
+}
+
+/// Plays `map` with the perfect autoplay up to map time `to` in steps of `step` ms; the field is fed each frame.
+fn autoplay(map: &Arc<PlayableBeatmap>, play: &mut PlayMode, field: &mut LazerField, replay: &mut Replay, from: f64, to: f64, step: f64) {
+    let mut t = from;
+    while t <= to {
+        replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+        field_at(field, play, map, t);
+        t += step;
+    }
+}
+
+#[test]
+fn the_skin_the_presentation_and_hidden_choose_the_playfield() {
+    assert!(choose(Presentation::Lazer, false, Some("argon"), false));
+    assert!(!choose(Presentation::Stable, false, Some("argon"), false), "Stable keeps the legacy painter");
+    assert!(!choose(Presentation::Lazer, true, Some("argon"), false), "a loaded file skin keeps the legacy painter");
+    assert!(!choose(Presentation::Lazer, false, Some("argon"), true), "Hidden is not ported");
+}
+
+/// A Lazer play builds lazer's playfield and draws it; without it (Stable) the legacy painter draws, as before.
+#[test]
+fn a_lazer_play_builds_lazer_playfield_and_a_stable_play_the_old_one() {
+    let map = load("repeat_sliders");
+    let mut pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let assets_none = Assets::default();
+    let trail = Trail::new();
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    assert!(!field.is_built(), "nothing is built before the first frame");
+    let (mut lazer_scene, mut stable_scene, mut unbuilt_scene) = (Scene::new(), Scene::new(), Scene::new());
+    let mut unbuilt = LazerField::load(&assets()).expect("second copy");
+    let t0 = map.objects[0].start_time;
+    for i in 0..120 {
+        let t = t0 - 500.0 + f64::from(i) * 25.0;
+        let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+        play.frame(t, &input);
+        field_at(&mut field, &mut play, &map, t);
+        let hi = info(t, WINDOW);
+        let ctx = DrawCtx { assets: &assets_none, judge: &play, legacy: None };
+        compose(&mut lazer_scene, &mut pf, t, &input, &trail, &hi, &ctx, None, Some(&mut field));
+        compose(&mut stable_scene, &mut pf, t, &input, &trail, &hi, &ctx, None, None);
+        // a playfield that is not built draws nothing and the legacy painter stays
+        compose(&mut unbuilt_scene, &mut pf, t, &input, &trail, &hi, &ctx, None, Some(&mut unbuilt));
+    }
+    assert!(field.is_built());
+    assert_eq!(field.builds(), 1);
+    assert!(!unbuilt.is_built());
+    assert_eq!(stable_scene.len(), unbuilt_scene.len(), "without lazer's playfield the legacy painter draws");
+    assert_ne!(lazer_scene.len(), stable_scene.len(), "lazer's playfield replaces the legacy painter");
+    let nodes = field.tree().node_count();
+    assert!(nodes > 100, "lazer's objects are trees of nodes, got {nodes}");
+    println!("lazer scene {} commands, legacy scene {} commands, {nodes} nodes", lazer_scene.len(), stable_scene.len());
+}
+
+/// Every judgement the judge raises reaches the playfield once, in autoplay as with no input at all.
+#[test]
+fn the_playfield_gets_every_judgement_the_judge_makes() {
+    let map = load("repeat_sliders");
+    let end = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 1000.0;
+    let first = map.objects[0].start_time - 2000.0;
+    for auto in [true, false] {
+        let mut play = PlayMode::new(Arc::clone(&map));
+        play.set_hud_feed(true);
+        let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+        field.begin_play();
+        let mut replay = osu_app::autoplay::replay(&map);
+        let mut t = first;
+        let mut kept = Vec::new();
+        while t <= end {
+            if auto {
+                replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+            } else {
+                play.frame(t, &InputFrame::default());
+            }
+            field_at(&mut field, &mut play, &map, t);
+            play.take_hud_judgements(&mut kept);
+            t += 16.0;
+        }
+        assert!(!kept.is_empty());
+        assert_eq!(field.applied() as usize, kept.len(), "autoplay={auto}: the judge raised {} judgements", kept.len());
+        let state = play.hud_state(end);
+        println!("autoplay={auto}: {} judgements, combo {}, misses {}", kept.len(), state.combo, state.miss_count);
+        if auto {
+            assert_eq!(state.miss_count, 0, "autoplay misses nothing");
+        } else {
+            assert_eq!(state.miss_count as usize, map.objects.len(), "no input misses every object");
+        }
+    }
+}
+
+/// After a seek or an instant restart the playfield is the one a fresh play at that time builds, and goes on as it does.
+#[test]
+fn seek_and_retry_give_the_tree_of_a_fresh_play_at_that_time() {
+    let map = load("repeat_sliders");
+    let first = map.objects[0].start_time - 2000.0;
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let mut replay = osu_app::autoplay::replay(&map);
+    autoplay(&map, &mut play, &mut field, &mut replay, first, 4200.0, 16.0);
+    assert_eq!(field.builds(), 1);
+    let before = dump(&field);
+    assert!(!before.is_empty());
+
+    // seek back, then forward, as the practice keys do: the judge forgets, the field is built again
+    for target in [1500.0, 3000.0, 800.0] {
+        play.seek(target);
+        replay.seek_to(target);
+        field_at(&mut field, &mut play, &map, target);
+
+        let mut fresh_play = PlayMode::new(Arc::clone(&map));
+        fresh_play.seek(target);
+        let mut fresh = LazerField::load(&assets()).expect("fresh field");
+        fresh.begin_play();
+        field_at(&mut fresh, &mut fresh_play, &map, target);
+        let (a, b) = (dump(&field), dump(&fresh));
+        assert!(!a.is_empty(), "seek to {target}: objects are on show");
+        assert_eq!(a, b, "seek to {target}: the tree of a fresh play");
+
+        // and both go on alike with the same autoplay input
+        let mut fresh_replay = osu_app::autoplay::replay(&map);
+        fresh_replay.seek_to(target);
+        let mut t = target + 16.0;
+        for _ in 0..40 {
+            replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+            fresh_replay.advance(t, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
+            field_at(&mut field, &mut play, &map, t);
+            field_at(&mut fresh, &mut fresh_play, &map, t);
+            t += 16.0;
+        }
+        let (a, b) = (dump(&field), dump(&fresh));
+        assert!(a.len() > 20, "{target} + 640 ms: objects are on show ({} lines)", a.len());
+        assert_eq!(a, b, "{target} + 640 ms: the same after going on");
+    }
+    assert_eq!(field.builds(), 4, "one build at the start and one per seek");
+
+    // instant restart (the judge's reset)
+    play.reset();
+    replay.seek_to(first);
+    field_at(&mut field, &mut play, &map, first);
+    let mut fresh_play = PlayMode::new(Arc::clone(&map));
+    let mut fresh = LazerField::load(&assets()).expect("fresh field");
+    fresh.begin_play();
+    field_at(&mut fresh, &mut fresh_play, &map, first);
+    assert_eq!(dump(&field), dump(&fresh), "retry: the tree of a fresh play");
+    // the lead-in shows nothing yet: go on to the first objects
+    let mut fresh_replay = osu_app::autoplay::replay(&map);
+    fresh_replay.seek_to(first);
+    let mut t = first;
+    for _ in 0..140 {
+        t += 16.0;
+        replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+        fresh_replay.advance(t, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
+        field_at(&mut field, &mut play, &map, t);
+        field_at(&mut fresh, &mut fresh_play, &map, t);
+    }
+    let (a, b) = (dump(&field), dump(&fresh));
+    assert!(a.len() > 20, "retry + 2240 ms: objects are on show ({} lines)", a.len());
+    assert_eq!(a, b, "retry: the same after going on");
+    assert_eq!(field.builds(), 5);
+}
+
+/// A changed window size builds the playfield again at the new size without panicking, and a new play frees the old one.
+#[test]
+fn a_resize_and_a_new_play_build_again() {
+    let map = load("linear");
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let t = map.objects[0].start_time - 300.0;
+    field.update(&mut play, &FieldView { objects: &map.objects, t, window: [1280.0, 720.0] });
+    field.update(&mut play, &FieldView { objects: &map.objects, t: t + 16.0, window: [1920.0, 1080.0] });
+    assert_eq!(field.builds(), 2);
+    let nodes = field.tree().node_count();
+    field.begin_play();
+    assert!(!field.is_built());
+    assert!(field.tree().node_count() < nodes, "the old play's nodes are freed");
+}
+
+/// The circular pieces of the objects on show are round: every `Circle` node that is drawn has its corner radius (set in the
+/// frame after its object was made).
+#[test]
+fn the_circles_on_show_are_round() {
+    let map = load("repeat_sliders");
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let mut replay = osu_app::autoplay::replay(&map);
+    autoplay(&map, &mut play, &mut field, &mut replay, map.objects[0].start_time - 2000.0, 1500.0, 16.0);
+    let mut shown = 0;
+    for l in dump(&field) {
+        let v: serde_json::Value = serde_json::from_str(&l).expect("dump line");
+        if v["type"] == "Circle" && v["alpha"].as_f64().is_some_and(|a| a > 0.5) {
+            shown += 1;
+            assert!(v["corner_radius"].as_f64().is_some_and(|r| r > 0.0), "a square circle piece: {}", v["path"]);
+        }
+    }
+    assert!(shown > 3, "circle pieces are on show ({shown})");
+}

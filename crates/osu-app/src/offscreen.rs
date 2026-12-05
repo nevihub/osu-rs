@@ -113,6 +113,18 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         None => None,
     };
+    // Presentation=Lazer with the Argon skin: lazer's playfield, as in the window. It sees every pass of the replay (a picture at
+    // `t` is the end of the play so far); without a replay the judge-less watch mode has none and the legacy painter draws.
+    // shortcut: a picture far into a long map runs every pass up to it through the field; upgrade with a seek that builds it there.
+    let mut lazer_field = match crate::lazer_field::choose(crate::settings::presentation(), legacy.is_some(), args.skin.as_deref(), map.mods.hidden) {
+        true if replay.is_some() => {
+            let dir = crate::skin::asset_dir().ok_or("lazer's playfield needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
+            let mut f = crate::lazer_field::LazerField::load(&dir)?;
+            f.begin_play();
+            Some(f)
+        }
+        _ => None,
+    };
     let mut hud_at: Option<f64> = None;
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
@@ -153,6 +165,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 input = Replay::input_of(&f);
                 keys.observe(&input, f.time);
                 judge.frame(f.time, &input);
+                if let Some(lf) = lazer_field.as_mut() {
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, t: f.time, window: [w as f32, h as f32] });
+                }
             }
             let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
             judge.seek(target);
@@ -169,6 +184,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 input = Replay::input_of(f);
                 keys.observe(&input, f.time);
                 judge.frame(f.time, &input);
+                if let Some(lf) = lazer_field.as_mut() {
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, t: f.time, window: [w as f32, h as f32] });
+                }
                 trail.push(f.time, input.cursor);
             });
         }
@@ -214,8 +232,11 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, auto: replay.is_some() });
             hud_at = Some(t);
         }
+        if let Some(lf) = lazer_field.as_mut() {
+            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, t, window: info.window });
+        }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
-        compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut());
+        compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());
         // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits.
         if std::env::var_os("OSU_RS_STATS").is_some() {
             if !crate::hub::with(|h| h.overlay.visible()) {
