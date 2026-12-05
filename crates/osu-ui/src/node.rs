@@ -1,0 +1,235 @@
+//! One drawable of the tree. A node is a `Drawable`, and for containers also a `CompositeDrawable` / `FillFlowContainer`.
+//! Write properties through the `Tree` setters (they keep framework's side effects); fields are public to read.
+
+use crate::colour::{BlendingParameters, Color4, ColourInfo};
+use crate::math::{Anchor, Axes, FillMode, MarginPadding, Vec2};
+use crate::transform::Tracker;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NodeId(pub u32);
+
+/// A clock of the tree (for example the UI clock and the gameplay clock). Its time is set by the owner each frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ClockId(pub u32);
+
+/// What a node is. Containers have children and padding; `Box` is a filled rectangle (a `Sprite` with the white pixel).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Container,
+    Box,
+    FillFlow,
+    Text,
+}
+
+impl Kind {
+    pub fn is_composite(self) -> bool {
+        matches!(self, Kind::Container | Kind::FillFlow)
+    }
+
+    /// The C# class name the oracle writes.
+    pub fn type_name(self) -> &'static str {
+        match self {
+            Kind::Container => "Container",
+            Kind::Box => "Box",
+            Kind::FillFlow => "FillFlowContainer",
+            Kind::Text => "SpriteText",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FillDirection {
+    #[default]
+    Full,
+    Horizontal,
+    Vertical,
+}
+
+impl FillDirection {
+    pub fn parse(s: &str) -> FillDirection {
+        match s {
+            "Full" => FillDirection::Full,
+            "Horizontal" => FillDirection::Horizontal,
+            "Vertical" => FillDirection::Vertical,
+            other => panic!("unknown FillDirection {other:?}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EdgeEffectType {
+    #[default]
+    None,
+    Shadow,
+    Glow,
+}
+
+/// framework: osu.Framework/Graphics/Effects/EdgeEffectParameters.cs
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EdgeEffect {
+    pub kind: EdgeEffectType,
+    pub radius: f32,
+    pub roundness: f32,
+    pub offset: Vec2,
+    pub colour: Color4,
+    pub hollow: bool,
+}
+
+impl Default for EdgeEffect {
+    fn default() -> Self {
+        EdgeEffect { kind: EdgeEffectType::None, radius: 0.0, roundness: 0.0, offset: Vec2::ZERO, colour: Color4::new(0.0, 0.0, 0.0, 0.0), hollow: false }
+    }
+}
+
+pub struct Node {
+    pub kind: Kind,
+    pub name: String,
+    pub parent: Option<NodeId>,
+    /// All children, in draw order (`Depth` descending, then insertion order).
+    pub children: Vec<NodeId>,
+    /// The children whose lifetime has started and not ended, in the same order.
+    pub alive: Vec<NodeId>,
+    /// 0 while not in a parent (`Drawable.ChildID`).
+    pub child_id: u64,
+    pub next_child_id: u64,
+    pub is_alive: bool,
+    /// Set by the first `Tree::update` after the node was added (`Drawable.LoadState == Loaded`).
+    pub loaded: bool,
+    pub depth: f32,
+
+    pub position: Vec2,
+    pub size: Vec2,
+    pub relative_position_axes: Axes,
+    pub relative_size_axes: Axes,
+    pub fill_mode: FillMode,
+    pub fill_aspect_ratio: f32,
+    pub scale: Vec2,
+    pub shear: Vec2,
+    pub rotation: f32,
+    pub origin: Anchor,
+    pub custom_origin: Vec2,
+    pub anchor: Anchor,
+    pub custom_relative_anchor: Vec2,
+    pub margin: MarginPadding,
+    pub bypass_auto_size_additional: Axes,
+
+    pub colour: ColourInfo,
+    pub alpha: f32,
+    pub always_present: bool,
+    pub blending: BlendingParameters,
+
+    pub lifetime_start: f64,
+    pub lifetime_end: f64,
+    /// A clock of its own; `None` uses the parent's.
+    pub clock: Option<ClockId>,
+
+    // CompositeDrawable
+    pub padding: MarginPadding,
+    pub relative_child_size: Vec2,
+    pub relative_child_offset: Vec2,
+    pub auto_size_axes: Axes,
+    pub auto_size_duration: f32,
+    pub masking: bool,
+    pub masking_smoothness: f32,
+    pub corner_radius: f32,
+    pub corner_exponent: f32,
+    pub border_thickness: f32,
+    pub border_colour: ColourInfo,
+    pub edge_effect: EdgeEffect,
+
+    // FillFlowContainer
+    pub direction: FillDirection,
+    pub spacing: Vec2,
+    pub maximum_size: Vec2,
+    pub layout_duration: f32,
+    /// `FlowContainer.layoutChildren[this]`, kept on the child.
+    pub layout_position: f32,
+
+    // Text
+    pub text: String,
+    pub font_size: f32,
+
+    pub handle_positional_input: bool,
+
+    // transforms
+    pub trackers: Vec<Tracker>,
+    pub transform_delay: f64,
+    pub last_update_transforms_time: f64,
+    /// `Transformable.RemoveCompletedTransforms`: inherited from the parent when added, unless `remove_completed_overridden`.
+    pub remove_completed_transforms: bool,
+    pub remove_completed_overridden: bool,
+}
+
+impl Node {
+    pub(crate) fn new(kind: Kind) -> Node {
+        Node {
+            kind,
+            name: String::new(),
+            parent: None,
+            children: Vec::new(),
+            alive: Vec::new(),
+            child_id: 0,
+            next_child_id: 0,
+            is_alive: false,
+            loaded: false,
+            depth: 0.0,
+            position: Vec2::ZERO,
+            size: Vec2::ZERO,
+            relative_position_axes: Axes::NONE,
+            relative_size_axes: Axes::NONE,
+            fill_mode: FillMode::Stretch,
+            fill_aspect_ratio: 1.0,
+            scale: Vec2::ONE,
+            shear: Vec2::ZERO,
+            rotation: 0.0,
+            origin: Anchor::TOP_LEFT,
+            custom_origin: Vec2::ZERO,
+            anchor: Anchor::TOP_LEFT,
+            custom_relative_anchor: Vec2::ZERO,
+            margin: MarginPadding::ZERO,
+            bypass_auto_size_additional: Axes::NONE,
+            colour: ColourInfo::WHITE,
+            alpha: 1.0,
+            always_present: false,
+            blending: BlendingParameters::INHERIT,
+            lifetime_start: f64::MIN,
+            lifetime_end: f64::MAX,
+            clock: None,
+            padding: MarginPadding::ZERO,
+            relative_child_size: Vec2::ONE,
+            relative_child_offset: Vec2::ZERO,
+            auto_size_axes: Axes::NONE,
+            auto_size_duration: 0.0,
+            masking: false,
+            masking_smoothness: 1.0,
+            corner_radius: 0.0,
+            corner_exponent: 2.0,
+            border_thickness: 0.0,
+            border_colour: ColourInfo::from_color4(Color4::BLACK),
+            edge_effect: EdgeEffect::default(),
+            direction: FillDirection::Full,
+            spacing: Vec2::ZERO,
+            maximum_size: Vec2::ZERO,
+            layout_duration: 0.0,
+            layout_position: 0.0,
+            text: String::new(),
+            font_size: 20.0,
+            handle_positional_input: false,
+            trackers: Vec::new(),
+            transform_delay: 0.0,
+            last_update_transforms_time: 0.0,
+            remove_completed_transforms: true,
+            remove_completed_overridden: false,
+        }
+    }
+
+    /// `Drawable.BypassAutoSizeAxes`
+    pub fn bypass_auto_size_axes(&self) -> Axes {
+        self.relative_position_axes | self.relative_size_axes | self.bypass_auto_size_additional
+    }
+
+    /// `Drawable.IsPresent`
+    pub fn is_present(&self) -> bool {
+        self.always_present || (self.alpha > 0.0001 && self.scale.x != 0.0 && self.scale.y != 0.0)
+    }
+}

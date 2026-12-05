@@ -1,0 +1,153 @@
+//! Small checks that need no oracle file: ends of the easing curves, hit-testing, the input queue, lifetime removal,
+//! scene emission and the loud failures of what is not ported. (Geometry, flow, autosize, colour, transforms and lifetime
+//! against lazer's framework are in `framework_fixtures.rs`.)
+
+use osu_render::Scene;
+use osu_ui::*;
+
+#[test]
+fn easings_start_at_zero_and_end_at_one() {
+    for e in osu_ui::easing::ALL_EASINGS {
+        let (a, b) = (e.apply(0.0), e.apply(1.0));
+        assert!(a.abs() < 1e-3, "{e:?}(0) = {a}");
+        assert!((b - 1.0).abs() < 1e-3, "{e:?}(1) = {b}");
+    }
+}
+
+#[test]
+fn contains_follows_rotation_and_scale() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(400.0, 400.0));
+    let b = tree.add(root, Kind::Box);
+    tree.set_position(b, v2(100.0, 100.0));
+    tree.set_size(b, v2(100.0, 20.0));
+    tree.set_origin(b, Anchor::CENTRE);
+    tree.set_rotation(b, 90.0);
+    tree.update();
+    // origin at the centre of the box: it now stands upright around (100, 100)
+    assert!(tree.contains(b, v2(100.0, 140.0)));
+    assert!(tree.contains(b, v2(100.0, 60.0)));
+    assert!(!tree.contains(b, v2(140.0, 100.0)));
+    let q = tree.screen_space_draw_quad(b);
+    assert!((q.tl.x - 110.0).abs() < 1e-3 && (q.tl.y - 50.0).abs() < 1e-3, "tl {:?}", q.tl);
+}
+
+#[test]
+fn positional_queue_is_topmost_first_and_respects_masking() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(200.0, 200.0));
+    let masked = tree.add(root, Kind::Container);
+    tree.set_size(masked, v2(50.0, 50.0));
+    tree.set_masking(masked, true);
+    let back = tree.add(masked, Kind::Box);
+    tree.set_size(back, v2(100.0, 100.0));
+    tree.set_handle_positional_input(back, true);
+    let front = tree.add(masked, Kind::Box);
+    tree.set_size(front, v2(100.0, 100.0));
+    tree.set_handle_positional_input(front, true);
+    tree.update();
+    let mut queue = Vec::new();
+    tree.positional_input_queue(v2(10.0, 10.0), &mut queue);
+    assert_eq!(queue, vec![front, back]);
+    // outside the masking container nothing under it receives input, even where the boxes are
+    tree.positional_input_queue(v2(75.0, 75.0), &mut queue);
+    assert!(queue.is_empty());
+}
+
+#[test]
+fn a_child_past_its_lifetime_is_removed_and_a_future_child_waits() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let old = tree.add(root, Kind::Box);
+    tree.set_lifetime(old, f64::MIN, 100.0);
+    let later = tree.add(root, Kind::Box);
+    tree.set_lifetime(later, 200.0, f64::MAX);
+    for (time, alive, count) in [(0.0, 1, 2), (150.0, 0, 1), (250.0, 1, 1)] {
+        tree.set_clock_time(ClockId(0), time);
+        tree.update();
+        assert_eq!(tree.node(root).alive.len(), alive, "alive at {time}");
+        assert_eq!(tree.node(root).children.len(), count, "children at {time}");
+    }
+}
+
+#[test]
+fn a_second_clock_drives_its_subtree() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let gameplay = tree.add_clock(1000.0);
+    let panel = tree.add(root, Kind::Container);
+    tree.set_clock(panel, Some(gameplay));
+    let b = tree.add(panel, Kind::Box);
+    tree.apply_op(b, Op::FadeTo { alpha: 0.0, duration: 100.0, easing: Easing::None });
+    tree.set_clock_time(ClockId(0), 5000.0);
+    tree.set_clock_time(gameplay, 1050.0);
+    tree.update();
+    assert!((tree.node(b).alpha - 0.5).abs() < 1e-6, "alpha {}", tree.node(b).alpha);
+}
+
+#[test]
+fn box_emits_one_rotated_rectangle_in_window_pixels() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let b = tree.add(root, Kind::Box);
+    tree.set_position(b, v2(10.0, 20.0));
+    tree.set_size(b, v2(30.0, 40.0));
+    tree.set_rotation(b, 30.0);
+    tree.update();
+    let mut scene = Scene::new();
+    let stats = Emitter::new().emit(&tree, &mut scene, EmitOptions { strict: true });
+    assert_eq!((scene.len(), stats.boxes), (1, 1));
+}
+
+#[test]
+#[should_panic(expected = "per-corner colour gradient")]
+fn strict_emit_stops_at_a_gradient() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let b = tree.add(root, Kind::Box);
+    tree.set_size(b, v2(30.0, 40.0));
+    tree.set_colour(b, ColourInfo::gradient_horizontal(SrgbColour(Color4::WHITE), SrgbColour(Color4::BLACK)));
+    tree.update();
+    Emitter::new().emit(&tree, &mut Scene::new(), EmitOptions { strict: true });
+}
+
+#[test]
+fn lenient_emit_counts_what_it_could_not_draw() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let c = tree.add(root, Kind::Container);
+    tree.set_masking(c, true);
+    tree.set_corner_radius(c, 8.0);
+    tree.set_edge_effect(c, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 4.0, ..EdgeEffect::default() });
+    let b = tree.add(c, Kind::Box);
+    tree.set_size(b, v2(30.0, 40.0));
+    tree.set_shear(b, v2(0.3, 0.0));
+    tree.update();
+    let stats = Emitter::new().emit(&tree, &mut Scene::new(), EmitOptions::default());
+    assert_eq!((stats.masking_unclipped, stats.edge_effects_skipped, stats.sheared_as_bounds), (1, 1, 1));
+}
+
+#[test]
+#[should_panic(expected = "LayoutDuration")]
+fn animated_layout_is_not_ported() {
+    let mut tree = Tree::new();
+    let f = tree.add(tree.root(), Kind::FillFlow);
+    tree.set_layout_duration(f, 200.0);
+}
+
+#[test]
+fn dump_has_the_oracle_line_shape() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(100.0, 100.0));
+    let t = tree.add(root, Kind::Text);
+    tree.set_text(t, "hi \"there\"", 20.0);
+    tree.update();
+    let mut lines = Vec::new();
+    dump::dump(&tree, root, &mut lines);
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].starts_with("{\"path\":\"0\",\"depth\":0,\"type\":\"Container\""), "{}", lines[0]);
+    assert!(lines[1].contains("\"path\":\"0.0\"") && lines[1].contains("\"type\":\"SpriteText\"") && lines[1].contains("\"text\":\"hi \\\"there\\\"\""), "{}", lines[1]);
+}

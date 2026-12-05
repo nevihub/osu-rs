@@ -160,6 +160,8 @@ namespace LazerOracle
                     DecodeSampleCommand.Run(positional.ToArray(), outPath());
                     return 0;
 
+                case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
+
                 case "ui-tree":
                 {
                     var inv = System.Globalization.CultureInfo.InvariantCulture;

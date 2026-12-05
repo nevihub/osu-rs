@@ -1,0 +1,5106 @@
+{
+ "doc": "Spec shared by tools/lazer-oracle framework-fixtures and crates/osu-ui tests/framework_fixtures.rs. Generated; keys are snake_case; colours are sRGB [r,g,b,a]; padding and margin are [top,right,bottom,left]; times in ms.",
+ "fixtures": [
+  {
+   "name": "layout-basic",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "abs",
+      "position": [
+       10,
+       20
+      ],
+      "size": [
+       100,
+       50
+      ],
+      "colour": [
+       1,
+       0,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "centre",
+      "anchor": "Centre",
+      "origin": "Centre",
+      "size": [
+       40,
+       40
+      ],
+      "colour": [
+       0,
+       1,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "bottom-right",
+      "anchor": "BottomRight",
+      "origin": "BottomRight",
+      "size": [
+       60,
+       30
+      ],
+      "position": [
+       -5,
+       -7
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "custom-origin",
+      "position": [
+       300,
+       300
+      ],
+      "size": [
+       80,
+       40
+      ],
+      "origin_position": [
+       10,
+       5
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "custom-anchor",
+      "relative_anchor_position": [
+       0.25,
+       0.75
+      ],
+      "origin": "Centre",
+      "size": [
+       20,
+       20
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "rel-size",
+      "relative_size_axes": "Both",
+      "size": [
+       0.5,
+       0.25
+      ],
+      "position": [
+       400,
+       0
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "rel-x",
+      "relative_size_axes": "X",
+      "size": [
+       0.1,
+       30
+      ],
+      "position": [
+       0,
+       500
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "rel-pos",
+      "relative_position_axes": "Both",
+      "position": [
+       0.25,
+       0.5
+      ],
+      "size": [
+       30,
+       30
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "rel-both",
+      "relative_position_axes": "Both",
+      "relative_size_axes": "Both",
+      "position": [
+       0.6,
+       0.6
+      ],
+      "size": [
+       0.2,
+       0.3
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "margin",
+      "position": [
+       500,
+       400
+      ],
+      "size": [
+       50,
+       50
+      ],
+      "margin": [
+       5,
+       10,
+       15,
+       20
+      ],
+      "origin": "Centre"
+     },
+     {
+      "type": "Box",
+      "name": "fit-box",
+      "relative_size_axes": "Both",
+      "fill_mode": "Fit",
+      "size": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       0,
+       300
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "fit",
+      "relative_size_axes": "Both",
+      "fill_mode": "Fit",
+      "fill_aspect_ratio": 2.0,
+      "size": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       0,
+       300
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "fill",
+      "relative_size_axes": "Both",
+      "fill_mode": "Fill",
+      "fill_aspect_ratio": 0.5,
+      "size": [
+       0.1,
+       0.1
+      ],
+      "position": [
+       600,
+       300
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "fit-tall",
+      "relative_size_axes": "Both",
+      "fill_mode": "Fit",
+      "fill_aspect_ratio": 0.25,
+      "size": [
+       0.9,
+       0.2
+      ],
+      "position": [
+       400,
+       100
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "hidden",
+      "alpha": 0,
+      "size": [
+       10,
+       10
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "zero-scale",
+      "scale": [
+       0,
+       1
+      ],
+      "size": [
+       10,
+       10
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "always-present",
+      "alpha": 0,
+      "always_present": true,
+      "size": [
+       10,
+       10
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "z-back",
+      "depth": 5,
+      "position": [
+       50,
+       50
+      ],
+      "size": [
+       30,
+       30
+      ],
+      "colour": [
+       0,
+       0,
+       1,
+       1
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "z-front",
+      "depth": -5,
+      "position": [
+       60,
+       60
+      ],
+      "size": [
+       30,
+       30
+      ],
+      "colour": [
+       1,
+       0,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "padded",
+      "position": [
+       200,
+       100
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "padding": [
+       10,
+       20,
+       30,
+       40
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "in-padded",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "in-padded-pos",
+        "relative_position_axes": "Both",
+        "position": [
+         0.5,
+         0.5
+        ],
+        "size": [
+         10,
+         10
+        ],
+        "anchor": "TopLeft"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "relchild",
+      "position": [
+       200,
+       300
+      ],
+      "size": [
+       200,
+       100
+      ],
+      "relative_child_size": [
+       2,
+       4
+      ],
+      "relative_child_offset": [
+       0.5,
+       1
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "in-relchild",
+        "relative_size_axes": "Both",
+        "relative_position_axes": "Both",
+        "position": [
+         0.5,
+         1
+        ],
+        "size": [
+         0.5,
+         1
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "in-relchild-abs",
+        "position": [
+         1,
+         1
+        ],
+        "size": [
+         2,
+         2
+        ]
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   },
+   "probes": [
+    [
+     15,
+     25
+    ],
+    [
+     105,
+     70
+    ],
+    [
+     400,
+     300
+    ],
+    [
+     399,
+     299
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     799,
+     599
+    ],
+    [
+     250,
+     120
+    ],
+    [
+     215,
+     105
+    ],
+    [
+     205,
+     230
+    ]
+   ]
+  },
+  {
+   "name": "transform-geometry",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "scaled",
+      "position": [
+       100,
+       100
+      ],
+      "size": [
+       40,
+       20
+      ],
+      "scale": [
+       2,
+       3
+      ],
+      "colour": [
+       1,
+       0,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "rotated",
+      "position": [
+       300,
+       100
+      ],
+      "size": [
+       40,
+       20
+      ],
+      "rotation": 30,
+      "origin": "Centre",
+      "colour": [
+       0,
+       1,
+       0,
+       1
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "sheared",
+      "position": [
+       500,
+       100
+      ],
+      "size": [
+       40,
+       20
+      ],
+      "shear": [
+       0.5,
+       0
+      ],
+      "colour": [
+       0,
+       0,
+       1,
+       1
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "sheared-y",
+      "position": [
+       600,
+       100
+      ],
+      "size": [
+       40,
+       20
+      ],
+      "shear": [
+       0.2,
+       0.3
+      ],
+      "origin": "Centre"
+     },
+     {
+      "type": "Box",
+      "name": "all",
+      "position": [
+       100,
+       300
+      ],
+      "size": [
+       40,
+       20
+      ],
+      "scale": [
+       1.5,
+       0.5
+      ],
+      "rotation": -45,
+      "shear": [
+       0.1,
+       -0.2
+      ],
+      "origin": "Centre"
+     },
+     {
+      "type": "Box",
+      "name": "neg-scale",
+      "position": [
+       300,
+       300
+      ],
+      "size": [
+       40,
+       20
+      ],
+      "scale": [
+       -1,
+       2
+      ],
+      "origin": "Centre"
+     },
+     {
+      "type": "Container",
+      "name": "parent",
+      "position": [
+       500,
+       300
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "rotation": 15,
+      "scale": [
+       1.2,
+       0.8
+      ],
+      "origin": "Centre",
+      "anchor": "Centre",
+      "children": [
+       {
+        "type": "Box",
+        "name": "child",
+        "anchor": "Centre",
+        "origin": "Centre",
+        "size": [
+         30,
+         30
+        ],
+        "rotation": 20,
+        "shear": [
+         0.1,
+         0
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "child-rel",
+        "relative_size_axes": "Both",
+        "size": [
+         0.5,
+         0.5
+        ],
+        "anchor": "BottomRight",
+        "origin": "BottomRight"
+       },
+       {
+        "type": "Container",
+        "name": "grandparent-ish",
+        "size": [
+         50,
+         50
+        ],
+        "rotation": 10,
+        "shear": [
+         0,
+         0.2
+        ],
+        "children": [
+         {
+          "type": "Box",
+          "name": "grandchild",
+          "position": [
+           5,
+           5
+          ],
+          "size": [
+           20,
+           20
+          ],
+          "rotation": -25,
+          "scale": [
+           0.5,
+           2
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   },
+   "probes": [
+    [
+     110,
+     105
+    ],
+    [
+     95,
+     95
+    ],
+    [
+     310,
+     100
+    ],
+    [
+     315,
+     120
+    ],
+    [
+     520,
+     105
+    ],
+    [
+     545,
+     100
+    ],
+    [
+     105,
+     305
+    ],
+    [
+     320,
+     310
+    ],
+    [
+     330,
+     320
+    ],
+    [
+     500,
+     300
+    ],
+    [
+     560,
+     330
+    ]
+   ]
+  },
+  {
+   "name": "hit-rounded",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "round",
+      "position": [
+       100,
+       100
+      ],
+      "size": [
+       100,
+       60
+      ],
+      "masking": true,
+      "corner_radius": 20,
+      "children": [
+       {
+        "type": "Box",
+        "name": "in",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "round-exp",
+      "position": [
+       300,
+       100
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "masking": true,
+      "corner_radius": 30,
+      "corner_exponent": 4,
+      "children": [
+       {
+        "type": "Box",
+        "name": "in2",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "round-rot",
+      "position": [
+       500,
+       100
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "rotation": 45,
+      "origin": "Centre",
+      "corner_radius": 25,
+      "children": [
+       {
+        "type": "Box",
+        "name": "in3",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "round-tiny",
+      "position": [
+       100,
+       300
+      ],
+      "size": [
+       30,
+       30
+      ],
+      "corner_radius": 50
+     }
+    ],
+    "name": "root"
+   },
+   "probes": [
+    [
+     101,
+     101
+    ],
+    [
+     105,
+     105
+    ],
+    [
+     110,
+     110
+    ],
+    [
+     199,
+     159
+    ],
+    [
+     195,
+     155
+    ],
+    [
+     150,
+     130
+    ],
+    [
+     301,
+     101
+    ],
+    [
+     310,
+     110
+    ],
+    [
+     345,
+     150
+    ],
+    [
+     399,
+     199
+    ],
+    [
+     500,
+     100
+    ],
+    [
+     500,
+     150
+    ],
+    [
+     550,
+     100
+    ],
+    [
+     570,
+     140
+    ],
+    [
+     100,
+     300
+    ],
+    [
+     115,
+     315
+    ],
+    [
+     129,
+     301
+    ]
+   ]
+  },
+  {
+   "name": "autosize",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "auto-both",
+      "position": [
+       10,
+       10
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Box",
+        "name": "a",
+        "position": [
+         0,
+         0
+        ],
+        "size": [
+         50,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "b",
+        "position": [
+         40,
+         30
+        ],
+        "size": [
+         30,
+         60
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "rel-ignored",
+        "relative_size_axes": "Both",
+        "size": [
+         1,
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-x",
+      "position": [
+       200,
+       10
+      ],
+      "size": [
+       100,
+       70
+      ],
+      "auto_size_axes": "X",
+      "padding": [
+       5,
+       10,
+       15,
+       20
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c",
+        "position": [
+         0,
+         0
+        ],
+        "size": [
+         60,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "d",
+        "anchor": "BottomRight",
+        "origin": "BottomRight",
+        "size": [
+         30,
+         30
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-anchor",
+      "position": [
+       400,
+       10
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Box",
+        "name": "e",
+        "anchor": "Centre",
+        "origin": "Centre",
+        "size": [
+         40,
+         40
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "f",
+        "anchor": "BottomRight",
+        "origin": "TopLeft",
+        "size": [
+         10,
+         10
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-rotated",
+      "position": [
+       600,
+       100
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Box",
+        "name": "g",
+        "size": [
+         40,
+         20
+        ],
+        "rotation": 30,
+        "position": [
+         10,
+         10
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "h",
+        "size": [
+         20,
+         20
+        ],
+        "scale": [
+         2,
+         1
+        ],
+        "position": [
+         50,
+         0
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-nested",
+      "position": [
+       10,
+       300
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Container",
+        "name": "inner",
+        "position": [
+         10,
+         10
+        ],
+        "auto_size_axes": "Both",
+        "children": [
+         {
+          "type": "Box",
+          "name": "i",
+          "size": [
+           30,
+           30
+          ]
+         },
+         {
+          "type": "Box",
+          "name": "j",
+          "position": [
+           30,
+           30
+          ],
+          "size": [
+           30,
+           30
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-margin",
+      "position": [
+       300,
+       300
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Box",
+        "name": "k",
+        "size": [
+         30,
+         30
+        ],
+        "margin": [
+         5,
+         6,
+         7,
+         8
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto-hidden-child",
+      "position": [
+       500,
+       300
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Box",
+        "name": "l",
+        "size": [
+         30,
+         30
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "m",
+        "size": [
+         100,
+         100
+        ],
+        "alpha": 0
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "flow-full",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "FillFlowContainer",
+      "name": "full",
+      "position": [
+       10,
+       10
+      ],
+      "size": [
+       200,
+       300
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c0",
+        "size": [
+         20,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c1",
+        "size": [
+         30,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c2",
+        "size": [
+         40,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c3",
+        "size": [
+         50,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c4",
+        "size": [
+         20,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c5",
+        "size": [
+         30,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c6",
+        "size": [
+         40,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c7",
+        "size": [
+         50,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c8",
+        "size": [
+         20,
+         25
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "full-spaced",
+      "position": [
+       250,
+       10
+      ],
+      "size": [
+       200,
+       300
+      ],
+      "spacing": [
+       5,
+       7
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c0",
+        "size": [
+         20,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c1",
+        "size": [
+         30,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c2",
+        "size": [
+         40,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c3",
+        "size": [
+         50,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c4",
+        "size": [
+         20,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c5",
+        "size": [
+         30,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c6",
+        "size": [
+         40,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c7",
+        "size": [
+         50,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c8",
+        "size": [
+         20,
+         25
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "full-auto",
+      "position": [
+       500,
+       10
+      ],
+      "auto_size_axes": "Y",
+      "size": [
+       150,
+       0
+      ],
+      "spacing": [
+       3,
+       3
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c0",
+        "size": [
+         20,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c1",
+        "size": [
+         30,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c2",
+        "size": [
+         40,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c3",
+        "size": [
+         50,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c4",
+        "size": [
+         20,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c5",
+        "size": [
+         30,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c6",
+        "size": [
+         40,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c7",
+        "size": [
+         50,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c8",
+        "size": [
+         20,
+         25
+        ]
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "flow-directions",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "FillFlowContainer",
+      "name": "horizontal",
+      "position": [
+       10,
+       10
+      ],
+      "direction": "Horizontal",
+      "auto_size_axes": "Both",
+      "spacing": [
+       4,
+       0
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c0",
+        "size": [
+         20,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c1",
+        "size": [
+         30,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c2",
+        "size": [
+         40,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c3",
+        "size": [
+         50,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c4",
+        "size": [
+         20,
+         20
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "vertical",
+      "position": [
+       10,
+       100
+      ],
+      "direction": "Vertical",
+      "auto_size_axes": "Both",
+      "spacing": [
+       0,
+       4
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c0",
+        "size": [
+         20,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c1",
+        "size": [
+         30,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c2",
+        "size": [
+         40,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c3",
+        "size": [
+         50,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c4",
+        "size": [
+         20,
+         20
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "max-size",
+      "position": [
+       300,
+       10
+      ],
+      "direction": "Full",
+      "maximum_size": [
+       90,
+       0
+      ],
+      "auto_size_axes": "Both",
+      "spacing": [
+       2,
+       2
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "c0",
+        "size": [
+         20,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c1",
+        "size": [
+         30,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c2",
+        "size": [
+         40,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c3",
+        "size": [
+         50,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c4",
+        "size": [
+         20,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c5",
+        "size": [
+         30,
+         25
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c6",
+        "size": [
+         40,
+         15
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c7",
+        "size": [
+         50,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "c8",
+        "size": [
+         20,
+         25
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "vertical-centre",
+      "position": [
+       500,
+       10
+      ],
+      "size": [
+       120,
+       200
+      ],
+      "direction": "Vertical",
+      "children": [
+       {
+        "type": "Box",
+        "name": "v0",
+        "size": [
+         20,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "v1",
+        "size": [
+         30,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "v2",
+        "size": [
+         40,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "v3",
+        "size": [
+         50,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "horizontal-right",
+      "position": [
+       500,
+       300
+      ],
+      "size": [
+       200,
+       40
+      ],
+      "direction": "Horizontal",
+      "children": [
+       {
+        "type": "Box",
+        "name": "h0",
+        "size": [
+         20,
+         20
+        ],
+        "anchor": "TopRight",
+        "origin": "TopRight"
+       },
+       {
+        "type": "Box",
+        "name": "h1",
+        "size": [
+         30,
+         20
+        ],
+        "anchor": "TopRight",
+        "origin": "TopRight"
+       },
+       {
+        "type": "Box",
+        "name": "h2",
+        "size": [
+         40,
+         20
+        ],
+        "anchor": "TopRight",
+        "origin": "TopRight"
+       },
+       {
+        "type": "Box",
+        "name": "h3",
+        "size": [
+         50,
+         20
+        ],
+        "anchor": "TopRight",
+        "origin": "TopRight"
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "full-centre",
+      "position": [
+       100,
+       400
+      ],
+      "size": [
+       200,
+       150
+      ],
+      "direction": "Full",
+      "children": [
+       {
+        "type": "Box",
+        "name": "m0",
+        "size": [
+         40,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "m1",
+        "size": [
+         45,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "m2",
+        "size": [
+         50,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "m3",
+        "size": [
+         55,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "m4",
+        "size": [
+         60,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "m5",
+        "size": [
+         65,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       },
+       {
+        "type": "Box",
+        "name": "m6",
+        "size": [
+         70,
+         20
+        ],
+        "anchor": "TopCentre",
+        "origin": "TopCentre"
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "flow-children",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "FillFlowContainer",
+      "name": "mixed",
+      "position": [
+       10,
+       10
+      ],
+      "direction": "Horizontal",
+      "auto_size_axes": "Both",
+      "spacing": [
+       5,
+       5
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "a",
+        "size": [
+         30,
+         30
+        ],
+        "margin": [
+         2,
+         3,
+         4,
+         5
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "b",
+        "size": [
+         30,
+         30
+        ],
+        "rotation": 45,
+        "origin": "Centre"
+       },
+       {
+        "type": "Box",
+        "name": "c",
+        "size": [
+         30,
+         30
+        ],
+        "scale": [
+         2,
+         1
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "hidden",
+        "size": [
+         30,
+         30
+        ],
+        "alpha": 0
+       },
+       {
+        "type": "Box",
+        "name": "d",
+        "size": [
+         30,
+         30
+        ],
+        "depth": 3
+       },
+       {
+        "type": "Box",
+        "name": "e",
+        "size": [
+         20,
+         40
+        ],
+        "shear": [
+         0.5,
+         0
+        ]
+       },
+       {
+        "type": "Container",
+        "name": "nested",
+        "auto_size_axes": "Both",
+        "children": [
+         {
+          "type": "Box",
+          "name": "n",
+          "size": [
+           25,
+           25
+          ],
+          "position": [
+           3,
+           3
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "FillFlowContainer",
+      "name": "vertical-nested",
+      "position": [
+       10,
+       200
+      ],
+      "direction": "Vertical",
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "FillFlowContainer",
+        "name": "row1",
+        "direction": "Horizontal",
+        "auto_size_axes": "Both",
+        "children": [
+         {
+          "type": "Box",
+          "name": "r1a",
+          "size": [
+           20,
+           20
+          ]
+         },
+         {
+          "type": "Box",
+          "name": "r1b",
+          "size": [
+           30,
+           10
+          ]
+         }
+        ]
+       },
+       {
+        "type": "FillFlowContainer",
+        "name": "row2",
+        "direction": "Horizontal",
+        "auto_size_axes": "Both",
+        "children": [
+         {
+          "type": "Box",
+          "name": "r2a",
+          "size": [
+           40,
+           20
+          ]
+         },
+         {
+          "type": "Box",
+          "name": "r2b",
+          "size": [
+           10,
+           30
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "easings",
+   "samples": [
+    0,
+    1,
+    130,
+    333,
+    500,
+    870,
+    1000,
+    1100
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "ease-None",
+      "position": [
+       10,
+       5
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "None"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "None"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "None"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "None"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "None"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-Out",
+      "position": [
+       10,
+       20
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "Out"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "Out"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "Out"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "Out"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "Out"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-In",
+      "position": [
+       10,
+       35
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "In"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "In"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "In"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "In"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "In"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InQuad",
+      "position": [
+       10,
+       50
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InQuad"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InQuad"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InQuad"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InQuad"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InQuad"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutQuad",
+      "position": [
+       10,
+       65
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutQuad"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutQuad"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutQuad"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutQuad"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutQuad"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutQuad",
+      "position": [
+       10,
+       80
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutQuad"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutQuad"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutQuad"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutQuad"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutQuad"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InCubic",
+      "position": [
+       10,
+       95
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InCubic"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InCubic"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InCubic"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InCubic"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InCubic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutCubic",
+      "position": [
+       10,
+       110
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutCubic"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutCubic"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutCubic"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutCubic"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutCubic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutCubic",
+      "position": [
+       10,
+       125
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutCubic"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutCubic"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutCubic"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutCubic"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutCubic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InQuart",
+      "position": [
+       10,
+       140
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InQuart"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InQuart"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InQuart"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InQuart"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InQuart"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutQuart",
+      "position": [
+       10,
+       155
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutQuart"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutQuart"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutQuart"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutQuart"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutQuart"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutQuart",
+      "position": [
+       10,
+       170
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutQuart"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutQuart"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutQuart"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutQuart"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutQuart"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InQuint",
+      "position": [
+       10,
+       185
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InQuint"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InQuint"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InQuint"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InQuint"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InQuint"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutQuint",
+      "position": [
+       10,
+       200
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutQuint"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutQuint"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutQuint"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutQuint"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutQuint"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutQuint",
+      "position": [
+       10,
+       215
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutQuint"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutQuint"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutQuint"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutQuint"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutQuint"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InSine",
+      "position": [
+       10,
+       230
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InSine"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InSine"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InSine"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InSine"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InSine"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutSine",
+      "position": [
+       10,
+       245
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutSine"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutSine"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutSine"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutSine"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutSine"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutSine",
+      "position": [
+       10,
+       260
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutSine"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutSine"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutSine"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutSine"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutSine"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InExpo",
+      "position": [
+       10,
+       275
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InExpo"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InExpo"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InExpo"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InExpo"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InExpo"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutExpo",
+      "position": [
+       10,
+       290
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutExpo"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutExpo"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutExpo"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutExpo"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutExpo"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutExpo",
+      "position": [
+       10,
+       305
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutExpo"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutExpo"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutExpo"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutExpo"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutExpo"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InCirc",
+      "position": [
+       10,
+       320
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InCirc"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InCirc"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InCirc"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InCirc"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InCirc"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutCirc",
+      "position": [
+       10,
+       335
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutCirc"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutCirc"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutCirc"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutCirc"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutCirc"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutCirc",
+      "position": [
+       10,
+       350
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutCirc"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutCirc"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutCirc"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutCirc"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutCirc"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InElastic",
+      "position": [
+       10,
+       365
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InElastic"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InElastic"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InElastic"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InElastic"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InElastic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutElastic",
+      "position": [
+       10,
+       380
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutElastic"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutElastic"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutElastic"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutElastic"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutElastic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutElasticHalf",
+      "position": [
+       10,
+       395
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutElasticHalf"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutElasticHalf"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutElasticHalf"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutElasticHalf"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutElasticHalf"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutElasticQuarter",
+      "position": [
+       10,
+       410
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutElasticQuarter"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutElasticQuarter"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutElasticQuarter"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutElasticQuarter"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutElasticQuarter"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutElastic",
+      "position": [
+       10,
+       425
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutElastic"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutElastic"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutElastic"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutElastic"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutElastic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InBack",
+      "position": [
+       10,
+       440
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InBack"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InBack"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InBack"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InBack"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InBack"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutBack",
+      "position": [
+       10,
+       455
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutBack"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutBack"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutBack"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutBack"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutBack"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutBack",
+      "position": [
+       10,
+       470
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutBack"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutBack"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutBack"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutBack"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutBack"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InBounce",
+      "position": [
+       10,
+       485
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InBounce"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InBounce"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InBounce"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InBounce"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InBounce"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutBounce",
+      "position": [
+       10,
+       500
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutBounce"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutBounce"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutBounce"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutBounce"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutBounce"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-InOutBounce",
+      "position": [
+       10,
+       515
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "InOutBounce"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "InOutBounce"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "InOutBounce"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "InOutBounce"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "InOutBounce"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "ease-OutPow10",
+      "position": [
+       10,
+       530
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "origin": "Centre",
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 300,
+        "duration": 1000,
+        "easing": "OutPow10"
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.25,
+        "duration": 1000,
+        "easing": "OutPow10"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         3
+        ],
+        "duration": 1000,
+        "easing": "OutPow10"
+       },
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 1000,
+        "easing": "OutPow10"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 1000,
+        "easing": "OutPow10"
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "sequences",
+   "samples": [
+    0,
+    50,
+    100,
+    200,
+    250,
+    300,
+    350,
+    400,
+    500,
+    600,
+    750,
+    1000,
+    1500
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "then",
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 100,
+        "duration": 200,
+        "easing": "OutQuint"
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "MoveToY",
+        "value": 50,
+        "duration": 300,
+        "easing": "InOutSine"
+       },
+       {
+        "op": "Then",
+        "delay": 100
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.5,
+        "duration": 100
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "delay-first",
+      "position": [
+       0,
+       100
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "Delay",
+        "duration": 250
+       },
+       {
+        "op": "MoveTo",
+        "value": [
+         200,
+         100
+        ],
+        "duration": 500,
+        "easing": "OutBack"
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "ResizeTo",
+        "value": [
+         50,
+         20
+        ],
+        "duration": 200
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "parallel",
+      "position": [
+       0,
+       150
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 100,
+        "duration": 400
+       },
+       {
+        "op": "RotateTo",
+        "value": 45,
+        "duration": 200
+       },
+       {
+        "op": "FadeTo",
+        "value": 0,
+        "duration": 600
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "override",
+      "position": [
+       0,
+       200
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 100,
+        "duration": 1000
+       },
+       {
+        "op": "Delay",
+        "duration": 300
+       },
+       {
+        "op": "MoveToX",
+        "value": 20,
+        "duration": 400
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "loop-infinite",
+      "position": [
+       0,
+       250
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 100,
+        "duration": 200
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "MoveToX",
+        "value": 0,
+        "duration": 200
+       },
+       {
+        "op": "Loop",
+        "pause": 50
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "loop-finite",
+      "position": [
+       0,
+       300
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "FadeTo",
+        "value": 0.2,
+        "duration": 150
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "FadeTo",
+        "value": 1,
+        "duration": 150
+       },
+       {
+        "op": "Loop",
+        "pause": 100,
+        "iterations": 3
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "loop-ops",
+      "position": [
+       0,
+       350
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "Delay",
+        "duration": 0
+       },
+       {
+        "op": "Loop",
+        "pause": 0,
+        "ops": [
+         {
+          "op": "ScaleTo",
+          "value": [
+           2,
+           2
+          ],
+          "duration": 100
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "move-offset",
+      "position": [
+       20,
+       400
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveToOffset",
+        "value": [
+         30,
+         10
+        ],
+        "duration": 300
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "MoveToOffset",
+        "value": [
+         -10,
+         5
+        ],
+        "duration": 300
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "resize-parts",
+      "position": [
+       0,
+       450
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "ResizeWidthTo",
+        "value": 80,
+        "duration": 300
+       },
+       {
+        "op": "ResizeHeightTo",
+        "value": 40,
+        "duration": 500
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "instant",
+      "position": [
+       0,
+       500
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "Delay",
+        "duration": 100
+       },
+       {
+        "op": "FadeOut"
+       },
+       {
+        "op": "Then",
+        "delay": 100
+       },
+       {
+        "op": "FadeIn"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "fade-in-from-zero",
+      "position": [
+       0,
+       550
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "FadeInFromZero",
+        "duration": 200
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "fade-out-from-one",
+      "position": [
+       50,
+       550
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "Delay",
+        "duration": 100
+       },
+       {
+        "op": "FadeOutFromOne",
+        "duration": 200
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "colour",
+      "position": [
+       100,
+       550
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "FadeColour",
+        "value": [
+         1,
+         0,
+         0,
+         1
+        ],
+        "duration": 200
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         0,
+         0,
+         1,
+         0.5
+        ],
+        "duration": 200
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "colour-gradient",
+      "position": [
+       150,
+       550
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "FadeColour",
+        "value": {
+         "horizontal": [
+          [
+           1,
+           0,
+           0,
+           1
+          ],
+          [
+           0,
+           0,
+           1,
+           1
+          ]
+         ]
+        },
+        "duration": 200
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "transforms-in-layout",
+   "samples": [
+    0,
+    100,
+    200,
+    400,
+    600
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "FillFlowContainer",
+      "name": "flow",
+      "position": [
+       10,
+       10
+      ],
+      "direction": "Vertical",
+      "auto_size_axes": "Both",
+      "spacing": [
+       0,
+       5
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "grow",
+        "size": [
+         20,
+         20
+        ],
+        "transforms": [
+         {
+          "op": "ResizeTo",
+          "value": [
+           60,
+           60
+          ],
+          "duration": 400
+         }
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "shrinking-alpha",
+        "size": [
+         20,
+         20
+        ],
+        "transforms": [
+         {
+          "op": "FadeTo",
+          "value": 0,
+          "duration": 400
+         }
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "after",
+        "size": [
+         20,
+         20
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "auto",
+      "position": [
+       300,
+       10
+      ],
+      "auto_size_axes": "Both",
+      "children": [
+       {
+        "type": "Box",
+        "name": "moving",
+        "size": [
+         20,
+         20
+        ],
+        "transforms": [
+         {
+          "op": "MoveTo",
+          "value": [
+           100,
+           80
+          ],
+          "duration": 400
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "scaled-parent",
+      "position": [
+       300,
+       300
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "transforms": [
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         0.5
+        ],
+        "duration": 400
+       },
+       {
+        "op": "RotateTo",
+        "value": 30,
+        "duration": 400
+       }
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "child",
+        "anchor": "Centre",
+        "origin": "Centre",
+        "size": [
+         30,
+         30
+        ]
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "transforms-rewind",
+   "samples": [
+    0,
+    300,
+    600,
+    1500,
+    200,
+    0,
+    900,
+    2000,
+    1000,
+    450,
+    450,
+    0,
+    1200
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "move",
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveToX",
+        "value": 100,
+        "duration": 1000,
+        "easing": "OutQuad"
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "MoveToX",
+        "value": 20,
+        "duration": 500,
+        "easing": "InCubic"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "fade",
+      "position": [
+       0,
+       50
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "Delay",
+        "duration": 300
+       },
+       {
+        "op": "FadeTo",
+        "value": 0.2,
+        "duration": 400
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "FadeTo",
+        "value": 1,
+        "duration": 200
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "loop",
+      "position": [
+       0,
+       100
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "RotateTo",
+        "value": 90,
+        "duration": 250
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "RotateTo",
+        "value": 0,
+        "duration": 250
+       },
+       {
+        "op": "Loop",
+        "pause": 0
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "instant",
+      "position": [
+       0,
+       150
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "Delay",
+        "duration": 500
+       },
+       {
+        "op": "FadeOut"
+       },
+       {
+        "op": "Then",
+        "delay": 250
+       },
+       {
+        "op": "FadeIn"
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "loop-finite",
+      "position": [
+       0,
+       200
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "ScaleTo",
+        "value": [
+         2,
+         2
+        ],
+        "duration": 100
+       },
+       {
+        "op": "Then"
+       },
+       {
+        "op": "ScaleTo",
+        "value": [
+         1,
+         1
+        ],
+        "duration": 100
+       },
+       {
+        "op": "Loop",
+        "pause": 100,
+        "iterations": 4
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "parallel-members",
+      "position": [
+       0,
+       250
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "MoveTo",
+        "value": [
+         80,
+         260
+        ],
+        "duration": 600
+       },
+       {
+        "op": "FadeColour",
+        "value": [
+         0,
+         1,
+         0,
+         1
+        ],
+        "duration": 300
+       },
+       {
+        "op": "ResizeTo",
+        "value": [
+         30,
+         30
+        ],
+        "duration": 900
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   },
+   "rewind": true
+  },
+  {
+   "name": "lifetime",
+   "samples": [
+    0,
+    150,
+    250,
+    350,
+    450,
+    650,
+    750,
+    100
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Box",
+      "name": "starts-later",
+      "size": [
+       10,
+       10
+      ],
+      "lifetime_start": 300
+     },
+     {
+      "type": "Box",
+      "name": "ends-earlier",
+      "position": [
+       20,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "lifetime_end": 400
+     },
+     {
+      "type": "Box",
+      "name": "window",
+      "position": [
+       40,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "lifetime_start": 200,
+      "lifetime_end": 600
+     },
+     {
+      "type": "Container",
+      "name": "parent-window",
+      "position": [
+       0,
+       50
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "lifetime_start": 100,
+      "lifetime_end": 700,
+      "children": [
+       {
+        "type": "Box",
+        "name": "child",
+        "size": [
+         10,
+         10
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "fade-out-present",
+      "position": [
+       60,
+       0
+      ],
+      "size": [
+       10,
+       10
+      ],
+      "transforms": [
+       {
+        "op": "FadeTo",
+        "value": 0,
+        "duration": 300
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  },
+  {
+   "name": "colour",
+   "samples": [
+    0
+   ],
+   "tree": {
+    "type": "Container",
+    "size": [
+     800,
+     600
+    ],
+    "children": [
+     {
+      "type": "Container",
+      "name": "tinted",
+      "colour": [
+       1,
+       0.5,
+       0.25,
+       1
+      ],
+      "alpha": 0.8,
+      "size": [
+       100,
+       100
+      ],
+      "children": [
+       {
+        "type": "Box",
+        "name": "tinted-child",
+        "size": [
+         50,
+         50
+        ],
+        "colour": [
+         0.5,
+         0.5,
+         1,
+         1
+        ],
+        "alpha": 0.5
+       },
+       {
+        "type": "Box",
+        "name": "tinted-white",
+        "position": [
+         50,
+         50
+        ],
+        "size": [
+         50,
+         50
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "grad-parent",
+      "position": [
+       200,
+       0
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": {
+       "horizontal": [
+        [
+         1,
+         0,
+         0,
+         1
+        ],
+        [
+         0,
+         0,
+         1,
+         1
+        ]
+       ]
+      },
+      "children": [
+       {
+        "type": "Box",
+        "name": "grad-child",
+        "relative_size_axes": "Both",
+        "size": [
+         0.5,
+         1
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "grad-child2",
+        "relative_size_axes": "Both",
+        "size": [
+         0.5,
+         1
+        ],
+        "position": [
+         50,
+         0
+        ],
+        "colour": [
+         1,
+         1,
+         1,
+         0.5
+        ]
+       }
+      ]
+     },
+     {
+      "type": "Box",
+      "name": "vertical-grad",
+      "position": [
+       400,
+       0
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "colour": {
+       "vertical": [
+        [
+         0,
+         1,
+         0,
+         1
+        ],
+        [
+         1,
+         1,
+         0,
+         0.5
+        ]
+       ]
+      }
+     },
+     {
+      "type": "Box",
+      "name": "grad-rotated",
+      "position": [
+       550,
+       50
+      ],
+      "size": [
+       100,
+       50
+      ],
+      "rotation": 20,
+      "colour": {
+       "horizontal": [
+        [
+         1,
+         0,
+         0,
+         1
+        ],
+        [
+         0,
+         1,
+         0,
+         1
+        ]
+       ]
+      }
+     },
+     {
+      "type": "Container",
+      "name": "blend",
+      "position": [
+       0,
+       200
+      ],
+      "size": [
+       100,
+       100
+      ],
+      "blending": "additive",
+      "children": [
+       {
+        "type": "Box",
+        "name": "inherits",
+        "size": [
+         20,
+         20
+        ]
+       },
+       {
+        "type": "Box",
+        "name": "mixture",
+        "position": [
+         30,
+         0
+        ],
+        "size": [
+         20,
+         20
+        ],
+        "blending": "mixture"
+       }
+      ]
+     },
+     {
+      "type": "Container",
+      "name": "alpha-chain",
+      "position": [
+       200,
+       200
+      ],
+      "alpha": 0.5,
+      "size": [
+       100,
+       100
+      ],
+      "children": [
+       {
+        "type": "Container",
+        "name": "mid",
+        "alpha": 0.5,
+        "size": [
+         100,
+         100
+        ],
+        "children": [
+         {
+          "type": "Box",
+          "name": "leaf",
+          "alpha": 0.5,
+          "size": [
+           50,
+           50
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "name": "root"
+   }
+  }
+ ]
+}

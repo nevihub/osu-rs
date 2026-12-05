@@ -1,0 +1,1156 @@
+//! The tree: structure, properties, per-frame update (life, transforms, flow layout, autosize) and geometry.
+//!
+//! framework: osu.Framework/Graphics/{Drawable, Containers/CompositeDrawable, Containers/FillFlowContainer}.cs
+//!
+//! Geometry is computed on demand from the properties (no invalidation caches): `DrawSize`, `DrawInfo`,
+//! `ScreenSpaceDrawQuad` always reflect the current properties. The only state that lags is what the framework
+//! also computes once per frame: flow positions and autosize results, written during `update`.
+
+use crate::colour::{BlendingParameters, ColourInfo, DrawColourInfo};
+use crate::math::*;
+use crate::node::*;
+use crate::transform::{Member, Seq, SeqEvent, Value};
+
+pub struct Tree {
+    pub(crate) nodes: Vec<Node>,
+    free: Vec<u32>,
+    clocks: Vec<f64>,
+    pub(crate) seqs: Vec<Option<Seq>>,
+    pub(crate) free_seqs: Vec<u32>,
+    pub(crate) seq_dirty: bool,
+    pub(crate) seq_live: Vec<bool>,
+    pub(crate) next_uid: u64,
+    pub(crate) events: Vec<SeqEvent>,
+    needs_load: bool,
+    flow_children: Vec<NodeId>,
+    flow_positions: Vec<Vec2>,
+    flow_layout: Vec<Vec2>,
+    flow_rows: Vec<usize>,
+    flow_row_offsets: Vec<f32>,
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tree {
+    /// A tree with one root container (id 0) and one clock (`ClockId(0)`, time 0).
+    pub fn new() -> Tree {
+        let mut root = Node::new(Kind::Container);
+        root.is_alive = true;
+        Tree {
+            nodes: vec![root],
+            free: Vec::new(),
+            clocks: vec![0.0],
+            seqs: Vec::new(),
+            free_seqs: Vec::new(),
+            seq_dirty: false,
+            seq_live: Vec::new(),
+            next_uid: 0,
+            events: Vec::new(),
+            needs_load: true,
+            flow_children: Vec::new(),
+            flow_positions: Vec::new(),
+            flow_layout: Vec::new(),
+            flow_rows: Vec::new(),
+            flow_row_offsets: Vec::new(),
+        }
+    }
+
+    pub fn root(&self) -> NodeId {
+        NodeId(0)
+    }
+
+    pub fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.0 as usize]
+    }
+
+    pub(crate) fn n(&mut self, id: NodeId) -> &mut Node {
+        &mut self.nodes[id.0 as usize]
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len() - self.free.len()
+    }
+
+    // ---- clocks ----
+
+    pub fn add_clock(&mut self, time: f64) -> ClockId {
+        self.clocks.push(time);
+        ClockId(self.clocks.len() as u32 - 1)
+    }
+
+    pub fn set_clock_time(&mut self, c: ClockId, time: f64) {
+        self.clocks[c.0 as usize] = time;
+    }
+
+    pub fn clock_time(&self, c: ClockId) -> f64 {
+        self.clocks[c.0 as usize]
+    }
+
+    /// `Drawable.Clock = ...`: the node and its descendants (without a clock of their own) use this clock.
+    pub fn set_clock(&mut self, id: NodeId, clock: Option<ClockId>) {
+        self.n(id).clock = clock;
+    }
+
+    /// `Time.Current` of a node: the time of its own clock, else of the nearest ancestor with one, else clock 0.
+    pub fn time_of(&self, id: NodeId) -> f64 {
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            let n = &self.nodes[c.0 as usize];
+            if let Some(clock) = n.clock {
+                return self.clocks[clock.0 as usize];
+            }
+            cur = n.parent;
+        }
+        self.clocks[0]
+    }
+
+    // ---- structure ----
+
+    /// Creates a drawable of `kind` and adds it to `parent` (`CompositeDrawable.AddInternal`).
+    pub fn add(&mut self, parent: NodeId, kind: Kind) -> NodeId {
+        self.add_with_depth(parent, kind, 0.0)
+    }
+
+    /// As `add`, with a `Depth` (higher depth draws earlier, behind).
+    pub fn add_with_depth(&mut self, parent: NodeId, kind: Kind, depth: f32) -> NodeId {
+        assert!(self.nodes[parent.0 as usize].kind.is_composite(), "only containers have children");
+        let mut node = Node::new(kind);
+        node.depth = depth;
+        let id = if let Some(i) = self.free.pop() {
+            self.nodes[i as usize] = node;
+            NodeId(i)
+        } else {
+            self.nodes.push(node);
+            NodeId(self.nodes.len() as u32 - 1)
+        };
+        self.add_internal(parent, id);
+        self.needs_load = true;
+        id
+    }
+
+    fn add_internal(&mut self, parent: NodeId, child: NodeId) {
+        let p = &mut self.nodes[parent.0 as usize];
+        p.next_child_id += 1;
+        let child_id = p.next_child_id;
+        let parent_rct = p.remove_completed_transforms;
+        let depth = self.nodes[child.0 as usize].depth;
+        // children are sorted by Depth descending, then ChildID ascending; a new child has the highest ChildID
+        let pos = self.nodes[parent.0 as usize].children.partition_point(|c| self.nodes[c.0 as usize].depth >= depth);
+        self.nodes[parent.0 as usize].children.insert(pos, child);
+        let c = &mut self.nodes[child.0 as usize];
+        c.child_id = child_id;
+        c.parent = Some(parent);
+        if !c.remove_completed_overridden {
+            c.remove_completed_transforms = parent_rct;
+        }
+    }
+
+    /// `CompositeDrawable.RemoveInternal`: removes `child` and everything under it.
+    pub fn remove(&mut self, child: NodeId) {
+        let parent = self.nodes[child.0 as usize].parent.expect("the root can not be removed");
+        let p = &mut self.nodes[parent.0 as usize];
+        p.children.retain(|c| *c != child);
+        p.alive.retain(|c| *c != child);
+        self.free_subtree(child);
+    }
+
+    fn free_subtree(&mut self, id: NodeId) {
+        let kids = std::mem::take(&mut self.nodes[id.0 as usize].children);
+        for k in kids {
+            self.free_subtree(k);
+        }
+        self.nodes[id.0 as usize] = Node::new(Kind::Container);
+        self.free.push(id.0);
+    }
+
+    /// `CompositeDrawable.ChangeInternalChildDepth`
+    pub fn change_child_depth(&mut self, child: NodeId, depth: f32) {
+        let parent = self.nodes[child.0 as usize].parent.expect("not inside a parent");
+        if self.nodes[child.0 as usize].depth == depth {
+            return;
+        }
+        let was_alive = self.nodes[parent.0 as usize].alive.contains(&child);
+        self.nodes[parent.0 as usize].children.retain(|c| *c != child);
+        self.nodes[parent.0 as usize].alive.retain(|c| *c != child);
+        self.nodes[child.0 as usize].depth = depth;
+        self.insert_sorted_children(parent, child);
+        if was_alive {
+            self.insert_alive(parent, child);
+        }
+    }
+
+    fn cmp_key(&self, id: NodeId) -> (f32, u64) {
+        let n = &self.nodes[id.0 as usize];
+        (n.depth, n.child_id)
+    }
+
+    /// `x` sorts before `y`: Depth descending, then ChildID ascending.
+    fn before(&self, x: NodeId, y: NodeId) -> bool {
+        let (xd, xi) = self.cmp_key(x);
+        let (yd, yi) = self.cmp_key(y);
+        xd > yd || (xd == yd && xi < yi)
+    }
+
+    fn insert_sorted_children(&mut self, parent: NodeId, child: NodeId) {
+        let pos = self.nodes[parent.0 as usize].children.partition_point(|c| self.before(*c, child));
+        self.nodes[parent.0 as usize].children.insert(pos, child);
+    }
+
+    fn insert_alive(&mut self, parent: NodeId, child: NodeId) {
+        let pos = self.nodes[parent.0 as usize].alive.partition_point(|c| self.before(*c, child));
+        self.nodes[parent.0 as usize].alive.insert(pos, child);
+    }
+
+    // ---- property setters (framework property semantics) ----
+
+    pub fn set_name(&mut self, id: NodeId, name: &str) {
+        self.n(id).name = name.to_string();
+    }
+
+    pub fn set_position(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite(), "Position must be finite, but is {v:?}.");
+        self.n(id).position = v;
+    }
+    pub fn set_x(&mut self, id: NodeId, x: f32) {
+        assert!(x.is_finite(), "X must be finite, but is {x}.");
+        self.n(id).position.x = x;
+    }
+    pub fn set_y(&mut self, id: NodeId, y: f32) {
+        assert!(y.is_finite(), "Y must be finite, but is {y}.");
+        self.n(id).position.y = y;
+    }
+
+    pub fn set_size(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite(), "Size must be finite, but is {v:?}.");
+        let n = self.n(id);
+        assert!(n.auto_size_axes.0 & 3 == 0, "The Size of a CompositeDrawable with AutoSizeAxes can not be set manually.");
+        n.size = v;
+    }
+    pub fn set_width(&mut self, id: NodeId, w: f32) {
+        assert!(w.is_finite(), "Width must be finite, but is {w}.");
+        let n = self.n(id);
+        assert!(!n.auto_size_axes.has(Axes::X), "The width of a CompositeDrawable with AutoSizeAxes can not be set manually.");
+        n.size.x = w;
+    }
+    pub fn set_height(&mut self, id: NodeId, h: f32) {
+        assert!(h.is_finite(), "Height must be finite, but is {h}.");
+        let n = self.n(id);
+        assert!(!n.auto_size_axes.has(Axes::Y), "The height of a CompositeDrawable with AutoSizeAxes can not be set manually.");
+        n.size.y = h;
+    }
+
+    /// framework: Drawable.RelativeSizeAxes (the size is converted so the drawable keeps its size)
+    pub fn set_relative_size_axes(&mut self, id: NodeId, value: Axes) {
+        let cur = self.nodes[id.0 as usize].relative_size_axes;
+        if value == cur {
+            return;
+        }
+        assert!(self.nodes[id.0 as usize].auto_size_axes.0 & value.0 == 0, "No axis can be relatively sized and automatically sized at the same time.");
+        let fill_mode = self.nodes[id.0 as usize].fill_mode;
+        if fill_mode != FillMode::Stretch && (value == Axes::BOTH || cur == Axes::BOTH) {
+            // size can not be preserved easily: left to the caller
+        } else {
+            let conv = self.relative_factor_of_parent(id);
+            let n = &mut self.nodes[id.0 as usize];
+            if (value.0 & 1) > (cur.0 & 1) {
+                n.size.x = if almost_equals(conv.x, 0.0) { 0.0 } else { n.size.x / conv.x };
+            } else if (cur.0 & 1) > (value.0 & 1) {
+                n.size.x *= conv.x;
+            }
+            if (value.0 & 2) > (cur.0 & 2) {
+                n.size.y = if almost_equals(conv.y, 0.0) { 0.0 } else { n.size.y / conv.y };
+            } else if (cur.0 & 2) > (value.0 & 2) {
+                n.size.y *= conv.y;
+            }
+        }
+        let n = &mut self.nodes[id.0 as usize];
+        n.relative_size_axes = value;
+        if value.has(Axes::X) && n.size.x == 0.0 {
+            n.size.x = 1.0;
+        }
+        if value.has(Axes::Y) && n.size.y == 0.0 {
+            n.size.y = 1.0;
+        }
+    }
+
+    /// framework: Drawable.RelativePositionAxes
+    pub fn set_relative_position_axes(&mut self, id: NodeId, value: Axes) {
+        let cur = self.nodes[id.0 as usize].relative_position_axes;
+        if value == cur {
+            return;
+        }
+        let conv = self.relative_factor_of_parent(id);
+        let n = &mut self.nodes[id.0 as usize];
+        if (value.0 & 1) > (cur.0 & 1) {
+            n.position.x = if almost_equals(conv.x, 0.0) { 0.0 } else { n.position.x / conv.x };
+        } else if (cur.0 & 1) > (value.0 & 1) {
+            n.position.x *= conv.x;
+        }
+        if (value.0 & 2) > (cur.0 & 2) {
+            n.position.y = if almost_equals(conv.y, 0.0) { 0.0 } else { n.position.y / conv.y };
+        } else if (cur.0 & 2) > (value.0 & 2) {
+            n.position.y *= conv.y;
+        }
+        n.relative_position_axes = value;
+    }
+
+    pub fn set_fill_mode(&mut self, id: NodeId, m: FillMode) {
+        self.n(id).fill_mode = m;
+    }
+    pub fn set_fill_aspect_ratio(&mut self, id: NodeId, r: f32) {
+        assert!(r.is_finite() && r != 0.0, "FillAspectRatio must be finite and non-zero");
+        self.n(id).fill_aspect_ratio = r;
+    }
+    pub fn set_scale(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite());
+        self.n(id).scale = v;
+    }
+    pub fn set_shear(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite());
+        self.n(id).shear = v;
+    }
+    pub fn set_rotation(&mut self, id: NodeId, r: f32) {
+        assert!(r.is_finite());
+        self.n(id).rotation = r;
+    }
+    pub fn set_origin(&mut self, id: NodeId, a: Anchor) {
+        assert!(a.0 != 0, "Cannot set origin to 0.");
+        self.n(id).origin = a;
+    }
+    /// `OriginPosition = ...`: a custom origin in the drawable's own units.
+    pub fn set_origin_position(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite());
+        let n = self.n(id);
+        n.custom_origin = v;
+        n.origin = Anchor::CUSTOM;
+    }
+    pub fn set_anchor(&mut self, id: NodeId, a: Anchor) {
+        assert!(a.0 != 0, "Cannot set anchor to 0.");
+        self.n(id).anchor = a;
+    }
+    /// `RelativeAnchorPosition = ...`: a custom anchor as a fraction of the parent's child size.
+    pub fn set_relative_anchor_position(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite());
+        let n = self.n(id);
+        n.custom_relative_anchor = v;
+        n.anchor = Anchor::CUSTOM;
+    }
+    pub fn set_margin(&mut self, id: NodeId, m: MarginPadding) {
+        assert!(m.is_finite());
+        self.n(id).margin = m;
+    }
+    pub fn set_padding(&mut self, id: NodeId, p: MarginPadding) {
+        assert!(p.is_finite());
+        assert!(self.nodes[id.0 as usize].kind.is_composite(), "only containers have padding");
+        self.n(id).padding = p;
+    }
+    pub fn set_colour(&mut self, id: NodeId, c: ColourInfo) {
+        self.n(id).colour = c;
+    }
+    pub fn set_alpha(&mut self, id: NodeId, a: f32) {
+        self.n(id).alpha = a;
+    }
+    pub fn set_always_present(&mut self, id: NodeId, v: bool) {
+        self.n(id).always_present = v;
+    }
+    pub fn set_blending(&mut self, id: NodeId, b: BlendingParameters) {
+        self.n(id).blending = b;
+    }
+    pub fn set_lifetime(&mut self, id: NodeId, start: f64, end: f64) {
+        let n = self.n(id);
+        n.lifetime_start = start;
+        n.lifetime_end = end;
+    }
+    pub fn set_bypass_auto_size_axes(&mut self, id: NodeId, a: Axes) {
+        self.n(id).bypass_auto_size_additional = a;
+    }
+    /// `AutoSizeAxes = ...`
+    pub fn set_auto_size_axes(&mut self, id: NodeId, a: Axes) {
+        let n = self.n(id);
+        assert!(n.kind.is_composite());
+        assert!(n.relative_size_axes.0 & a.0 == 0, "No axis can be relatively sized and automatically sized at the same time.");
+        n.auto_size_axes = a;
+    }
+    pub fn set_masking(&mut self, id: NodeId, m: bool) {
+        self.n(id).masking = m;
+    }
+    pub fn set_corner_radius(&mut self, id: NodeId, r: f32) {
+        self.n(id).corner_radius = r;
+    }
+    pub fn set_corner_exponent(&mut self, id: NodeId, e: f32) {
+        assert!(e > 0.0 && e <= 10.0, "CornerExponent may not be <=0 or >10 for numerical correctness.");
+        self.n(id).corner_exponent = e;
+    }
+    pub fn set_masking_smoothness(&mut self, id: NodeId, s: f32) {
+        self.n(id).masking_smoothness = s.max(0.01);
+    }
+    pub fn set_border_thickness(&mut self, id: NodeId, t: f32) {
+        self.n(id).border_thickness = t;
+    }
+    pub fn set_border_colour(&mut self, id: NodeId, c: ColourInfo) {
+        self.n(id).border_colour = c;
+    }
+    pub fn set_edge_effect(&mut self, id: NodeId, e: EdgeEffect) {
+        self.n(id).edge_effect = e;
+    }
+    pub fn set_relative_child_size(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite() && v.x != 0.0 && v.y != 0.0, "RelativeChildSize must be finite and non-zero, but is {v:?}.");
+        self.n(id).relative_child_size = v;
+    }
+    pub fn set_relative_child_offset(&mut self, id: NodeId, v: Vec2) {
+        assert!(v.is_finite());
+        self.n(id).relative_child_offset = v;
+    }
+    pub fn set_direction(&mut self, id: NodeId, d: FillDirection) {
+        self.n(id).direction = d;
+    }
+    pub fn set_spacing(&mut self, id: NodeId, s: Vec2) {
+        self.n(id).spacing = s;
+    }
+    pub fn set_maximum_size(&mut self, id: NodeId, s: Vec2) {
+        self.n(id).maximum_size = s;
+    }
+    /// `FlowContainer.LayoutDuration`: animated layout is not ported.
+    pub fn set_layout_duration(&mut self, id: NodeId, d: f32) {
+        assert!(d == 0.0, "todo!(LayoutDuration > 0: the FlowTransform that moves children over time is not ported)");
+        self.n(id).layout_duration = d;
+    }
+    /// `FlowContainer.SetLayoutPosition`
+    pub fn set_layout_position(&mut self, id: NodeId, v: f32) {
+        self.n(id).layout_position = v;
+    }
+    pub fn set_text(&mut self, id: NodeId, text: &str, font_size: f32) {
+        let n = self.n(id);
+        n.text = text.to_string();
+        n.font_size = font_size;
+    }
+    pub fn set_handle_positional_input(&mut self, id: NodeId, v: bool) {
+        self.n(id).handle_positional_input = v;
+    }
+    /// `RemoveCompletedTransforms` of this node (as an overridden property); children added later inherit it.
+    pub fn set_remove_completed_transforms(&mut self, id: NodeId, v: bool) {
+        let n = self.n(id);
+        n.remove_completed_transforms = v;
+        n.remove_completed_overridden = true;
+    }
+
+    // ---- reading and writing the members transforms act on ----
+
+    pub(crate) fn read_member(&self, id: NodeId, m: Member) -> Value {
+        let n = &self.nodes[id.0 as usize];
+        match m {
+            Member::Alpha => Value::F32(n.alpha),
+            Member::Colour => Value::Colour(n.colour),
+            Member::Rotation => Value::F32(n.rotation),
+            Member::Scale => Value::V2(n.scale),
+            Member::Shear => Value::V2(n.shear),
+            Member::Size => Value::V2(n.size),
+            Member::Width => Value::F32(n.size.x),
+            Member::Height => Value::F32(n.size.y),
+            Member::Position => Value::V2(n.position),
+            Member::X => Value::F32(n.position.x),
+            Member::Y => Value::F32(n.position.y),
+            Member::Margin => Value::Margin(n.margin),
+            Member::Padding => Value::Margin(n.padding),
+            Member::RelativeChildSize => Value::V2(n.relative_child_size),
+            Member::RelativeChildOffset => Value::V2(n.relative_child_offset),
+            Member::Spacing => Value::V2(n.spacing),
+        }
+    }
+
+    pub(crate) fn write_member(&mut self, id: NodeId, m: Member, v: Value) {
+        match (m, v) {
+            (Member::Alpha, Value::F32(x)) => self.set_alpha(id, x),
+            (Member::Colour, Value::Colour(c)) => self.set_colour(id, c),
+            (Member::Rotation, Value::F32(x)) => self.set_rotation(id, x),
+            (Member::Scale, Value::V2(x)) => self.set_scale(id, x),
+            (Member::Shear, Value::V2(x)) => self.set_shear(id, x),
+            (Member::Size, Value::V2(x)) => self.set_size(id, x),
+            (Member::Width, Value::F32(x)) => self.set_width(id, x),
+            (Member::Height, Value::F32(x)) => self.set_height(id, x),
+            (Member::Position, Value::V2(x)) => self.set_position(id, x),
+            (Member::X, Value::F32(x)) => self.set_x(id, x),
+            (Member::Y, Value::F32(x)) => self.set_y(id, x),
+            (Member::Margin, Value::Margin(x)) => self.set_margin(id, x),
+            (Member::Padding, Value::Margin(x)) => self.set_padding(id, x),
+            (Member::RelativeChildSize, Value::V2(x)) => self.set_relative_child_size(id, x),
+            (Member::RelativeChildOffset, Value::V2(x)) => self.set_relative_child_offset(id, x),
+            (Member::Spacing, Value::V2(x)) => self.set_spacing(id, x),
+            (m, v) => panic!("transform member {m:?} can not take {v:?}"),
+        }
+    }
+
+    // ---- geometry ----
+
+    /// `Parent?.RelativeToAbsoluteFactor ?? Vector2.One`, for the parent of `id`.
+    fn relative_factor_of_parent(&self, id: NodeId) -> Vec2 {
+        match self.nodes[id.0 as usize].parent {
+            Some(p) => self.relative_to_absolute_factor(p),
+            None => Vec2::ONE,
+        }
+    }
+
+    /// `CompositeDrawable.RelativeToAbsoluteFactor`
+    pub fn relative_to_absolute_factor(&self, id: NodeId) -> Vec2 {
+        self.child_size(id) / self.nodes[id.0 as usize].relative_child_size
+    }
+
+    /// `CompositeDrawable.ChildSize`
+    pub fn child_size(&self, id: NodeId) -> Vec2 {
+        self.draw_size(id) - self.nodes[id.0 as usize].padding.total()
+    }
+
+    /// `CompositeDrawable.ChildOffset`
+    pub fn child_offset(&self, id: NodeId) -> Vec2 {
+        let p = &self.nodes[id.0 as usize].padding;
+        v2(p.left, p.top)
+    }
+
+    /// framework: Drawable.ApplyRelativeAxes
+    fn apply_relative_axes(&self, id: NodeId, axes: Axes, mut v: Vec2, fill_mode: FillMode) -> Vec2 {
+        if axes != Axes::NONE {
+            let conv = self.relative_factor_of_parent(id);
+            if axes.has(Axes::X) {
+                v.x *= conv.x;
+            }
+            if axes.has(Axes::Y) {
+                v.y *= conv.y;
+            }
+            let ratio = self.nodes[id.0 as usize].fill_aspect_ratio;
+            // FillMode only makes sense if both axes are relatively sized
+            if axes == Axes::BOTH && fill_mode != FillMode::Stretch {
+                if fill_mode == FillMode::Fill {
+                    v = Vec2::splat(v.x.max(v.y * ratio));
+                } else if fill_mode == FillMode::Fit {
+                    v = Vec2::splat(v.x.min(v.y * ratio));
+                }
+                v.y /= ratio;
+            }
+        }
+        v
+    }
+
+    /// framework: Drawable.DrawSize
+    pub fn draw_size(&self, id: NodeId) -> Vec2 {
+        let n = &self.nodes[id.0 as usize];
+        self.apply_relative_axes(id, n.relative_size_axes, n.size, n.fill_mode)
+    }
+
+    /// framework: Drawable.LayoutSize
+    pub fn layout_size(&self, id: NodeId) -> Vec2 {
+        let n = &self.nodes[id.0 as usize];
+        self.draw_size(id) + v2(n.margin.total_horizontal(), n.margin.total_vertical())
+    }
+
+    pub fn draw_rectangle(&self, id: NodeId) -> RectF {
+        let s = self.draw_size(id);
+        RectF::new(0.0, 0.0, s.x, s.y)
+    }
+
+    /// framework: Drawable.LayoutRectangle
+    pub fn layout_rectangle(&self, id: NodeId) -> RectF {
+        let n = &self.nodes[id.0 as usize];
+        let s = self.layout_size(id);
+        RectF::new(-n.margin.left, -n.margin.top, s.x, s.y)
+    }
+
+    /// framework: Drawable.DrawPosition
+    pub fn draw_position(&self, id: NodeId) -> Vec2 {
+        let n = &self.nodes[id.0 as usize];
+        let mut offset = Vec2::ZERO;
+        if let (Some(p), true) = (n.parent, n.relative_position_axes != Axes::NONE) {
+            offset = self.nodes[p.0 as usize].relative_child_offset;
+            if !n.relative_position_axes.has(Axes::X) {
+                offset.x = 0.0;
+            }
+            if !n.relative_position_axes.has(Axes::Y) {
+                offset.y = 0.0;
+            }
+        }
+        self.apply_relative_axes(id, n.relative_position_axes, n.position - offset, FillMode::Stretch)
+    }
+
+    /// framework: Drawable.RelativeAnchorPosition
+    pub fn relative_anchor_position(&self, id: NodeId) -> Vec2 {
+        let n = &self.nodes[id.0 as usize];
+        if n.anchor == Anchor::CUSTOM {
+            return n.custom_relative_anchor;
+        }
+        let mut r = Vec2::ZERO;
+        if n.anchor.has(Anchor::X1) {
+            r.x = 0.5;
+        } else if n.anchor.has(Anchor::X2) {
+            r.x = 1.0;
+        }
+        if n.anchor.has(Anchor::Y1) {
+            r.y = 0.5;
+        } else if n.anchor.has(Anchor::Y2) {
+            r.y = 1.0;
+        }
+        r
+    }
+
+    /// framework: Drawable.RelativeOriginPosition (throws for custom origins)
+    pub fn relative_origin_position(&self, id: NodeId) -> Vec2 {
+        let n = &self.nodes[id.0 as usize];
+        assert!(n.origin != Anchor::CUSTOM, "Can not obtain relative origin position for custom origins.");
+        let mut r = Vec2::ZERO;
+        if n.origin.has(Anchor::X1) {
+            r.x = 0.5;
+        } else if n.origin.has(Anchor::X2) {
+            r.x = 1.0;
+        }
+        if n.origin.has(Anchor::Y1) {
+            r.y = 0.5;
+        } else if n.origin.has(Anchor::Y2) {
+            r.y = 1.0;
+        }
+        r
+    }
+
+    /// framework: Drawable.AnchorPosition
+    pub fn anchor_position(&self, id: NodeId) -> Vec2 {
+        match self.nodes[id.0 as usize].parent {
+            Some(p) => self.relative_anchor_position(id) * self.child_size(p),
+            None => Vec2::ZERO,
+        }
+    }
+
+    /// framework: Drawable.computeAnchorPosition
+    fn compute_anchor_position(size: Vec2, anchor: Anchor) -> Vec2 {
+        let mut r = Vec2::ZERO;
+        if anchor.has(Anchor::X1) {
+            r.x = size.x / 2.0;
+        } else if anchor.has(Anchor::X2) {
+            r.x = size.x;
+        }
+        if anchor.has(Anchor::Y1) {
+            r.y = size.y / 2.0;
+        } else if anchor.has(Anchor::Y2) {
+            r.y = size.y;
+        }
+        r
+    }
+
+    /// framework: Drawable.OriginPosition
+    pub fn origin_position(&self, id: NodeId) -> Vec2 {
+        let n = &self.nodes[id.0 as usize];
+        let r = if n.origin == Anchor::CUSTOM {
+            n.custom_origin
+        } else if n.origin == Anchor::TOP_LEFT {
+            Vec2::ZERO
+        } else {
+            Self::compute_anchor_position(self.layout_size(id), n.origin)
+        };
+        r - v2(n.margin.left, n.margin.top)
+    }
+
+    /// The position `computeDrawInfo` translates by (own position, anchor, and the parent's padding).
+    fn draw_translation(&self, id: NodeId) -> Vec2 {
+        let mut pos = self.draw_position(id) + self.anchor_position(id);
+        if let Some(p) = self.nodes[id.0 as usize].parent {
+            pos = pos + self.child_offset(p);
+        }
+        pos
+    }
+
+    /// framework: Drawable.computeDrawInfo, from the parent's already computed `DrawInfo`.
+    pub fn child_draw_info(&self, id: NodeId, parent: &DrawInfo) -> DrawInfo {
+        let n = &self.nodes[id.0 as usize];
+        let mut di = *parent;
+        di.apply_transform(self.draw_translation(id), n.scale, n.rotation, n.shear, self.origin_position(id));
+        di
+    }
+
+    /// framework: Drawable.DrawInfo
+    pub fn draw_info(&self, id: NodeId) -> DrawInfo {
+        let parent = match self.nodes[id.0 as usize].parent {
+            Some(p) => self.draw_info(p),
+            None => DrawInfo::IDENTITY,
+        };
+        self.child_draw_info(id, &parent)
+    }
+
+    /// framework: Drawable.computeDrawColourInfo, from the parent's `DrawColourInfo` and the parent's and own `DrawInfo`.
+    pub fn child_draw_colour_info(&self, id: NodeId, parent_ci: &DrawColourInfo, parent_di: &DrawInfo, di: &DrawInfo) -> DrawColourInfo {
+        let n = &self.nodes[id.0 as usize];
+        let mut ci = *parent_ci;
+        let mut local = n.blending;
+        if n.parent.is_some() {
+            local.copy_from_parent(&ci.blending);
+        }
+        local.apply_default_to_inherited();
+        ci.blending = local;
+        let our = if n.alpha != 1.0 { n.colour.multiply_alpha(n.alpha) } else { n.colour };
+        if ci.colour.has_single_colour {
+            ci.colour.apply_child(our);
+        } else {
+            let parent = n.parent.expect("a gradient colour needs a parent");
+            let interp = Quad::from_rect(self.draw_rectangle(id)).mul(&di.matrix.mul(&parent_di.inverse));
+            let ps = self.draw_size(parent);
+            ci.colour.apply_child_quad(our, [interp.tl / ps, interp.tr / ps, interp.bl / ps, interp.br / ps]);
+        }
+        ci
+    }
+
+    /// framework: Drawable.DrawColourInfo
+    pub fn draw_colour_info(&self, id: NodeId) -> DrawColourInfo {
+        let mut chain = [NodeId(0); 64];
+        let mut len = 0;
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            chain[len] = c;
+            len += 1;
+            cur = self.nodes[c.0 as usize].parent;
+        }
+        let mut di = DrawInfo::IDENTITY;
+        let mut ci = DrawColourInfo::ROOT;
+        for k in (0..len).rev() {
+            let n = chain[k];
+            let parent_di = di;
+            di = self.child_draw_info(n, &parent_di);
+            ci = self.child_draw_colour_info(n, &ci, &parent_di, &di);
+        }
+        ci
+    }
+
+    /// framework: Drawable.ScreenSpaceDrawQuad
+    pub fn screen_space_draw_quad(&self, id: NodeId) -> Quad {
+        Quad::from_rect(self.draw_rectangle(id)).mul(&self.draw_info(id).matrix)
+    }
+
+    /// The local-to-parent matrix of `ToParentSpace` (the framework multiplies `DrawInfo.Matrix` by the parent's inverse; this
+    /// applies the same transform to an identity, which is the same up to float rounding).
+    // shortcut: rounding of the result differs from the framework's product by ~1e-7 relative; used for BoundingBox (flow, autosize) only.
+    fn local_matrix(&self, id: NodeId) -> Matrix3 {
+        let n = &self.nodes[id.0 as usize];
+        let mut di = DrawInfo::IDENTITY;
+        di.apply_transform(self.draw_translation(id), n.scale, n.rotation, n.shear, self.origin_position(id));
+        di.matrix
+    }
+
+    pub fn to_parent_space_rect(&self, id: NodeId, r: RectF) -> Quad {
+        Quad::from_rect(r).mul(&self.local_matrix(id))
+    }
+
+    /// framework: Drawable.BoundingBox / CompositeDrawable.BoundingBox
+    pub fn bounding_box(&self, id: NodeId) -> RectF {
+        let n = &self.nodes[id.0 as usize];
+        let c_radius = if n.kind.is_composite() { n.corner_radius } else { 0.0 };
+        if c_radius == 0.0 {
+            return self.to_parent_space_rect(id, self.layout_rectangle(id)).aabb_float();
+        }
+        let draw_rect = self.layout_rectangle(id).shrink(c_radius);
+        let m = self.local_matrix(id);
+        let offset = m.transform(Vec2::ZERO);
+        let u = m.transform(v2(c_radius, 0.0)) - offset;
+        let v = m.transform(v2(0.0, c_radius)) - offset;
+        let inflation = v2((u.x * u.x + v.x * v.x).sqrt(), (u.y * u.y + v.y * v.y).sqrt());
+        let mut result = Quad::from_rect(draw_rect).mul(&m).aabb_float().inflate(inflation);
+        // never larger than the bounding box without rounded corners
+        let ds = self.draw_size(id);
+        if ds.x < n.corner_radius * 2.0 || ds.y < n.corner_radius * 2.0 {
+            result = RectF::intersect(result, self.to_parent_space_rect(id, self.layout_rectangle(id)).aabb_float());
+        }
+        result
+    }
+
+    /// framework: Drawable.RequiredParentSizeToFit
+    fn required_parent_size_to_fit(&self, id: NodeId) -> Vec2 {
+        let ap = self.anchor_position(id);
+        let rap = self.relative_anchor_position(id);
+        let ratio1 = v2(if rap.x <= 0.0 { 0.0 } else { 1.0 / rap.x }, if rap.y <= 0.0 { 0.0 } else { 1.0 / rap.y });
+        let ratio2 = v2(if rap.x >= 1.0 { 0.0 } else { 1.0 / (1.0 - rap.x) }, if rap.y >= 1.0 { 0.0 } else { 1.0 / (1.0 - rap.y) });
+        let bbox = self.bounding_box(id);
+        let top_left_offset = ap - bbox.top_left();
+        let tl1 = top_left_offset * ratio1;
+        let tl2 = -top_left_offset * ratio2;
+        let bottom_right_offset = ap - bbox.bottom_right();
+        let br1 = bottom_right_offset * ratio1;
+        let br2 = -bottom_right_offset * ratio2;
+        Vec2::component_max(Vec2::component_max(tl1, tl2), Vec2::component_max(br1, br2))
+    }
+
+    // ---- hit testing ----
+
+    /// framework: Drawable.ToLocalSpace(Vector2)
+    pub fn to_local_space(&self, id: NodeId, screen: Vec2) -> Vec2 {
+        self.draw_info(id).inverse.transform(screen)
+    }
+
+    /// framework: Drawable.ToScreenSpace(Vector2)
+    pub fn to_screen_space(&self, id: NodeId, local: Vec2) -> Vec2 {
+        self.draw_info(id).matrix.transform(local)
+    }
+
+    /// framework: Drawable.Contains / CompositeDrawable.Contains (rounded corners)
+    pub fn contains(&self, id: NodeId, screen: Vec2) -> bool {
+        let n = &self.nodes[id.0 as usize];
+        let c_radius = if n.kind.is_composite() { n.corner_radius * 0.8 * n.corner_exponent / 2.0 + 0.2 * n.corner_radius } else { 0.0 };
+        let local = self.to_local_space(id, screen);
+        if c_radius == 0.0 {
+            return self.draw_rectangle(id).contains(local);
+        }
+        self.draw_rectangle(id).shrink(c_radius).distance_exponentiated(local, n.corner_exponent) <= c_radius.powf(n.corner_exponent)
+    }
+
+    /// framework: Drawable.ReceivePositionalInputAt (the default: `Contains`)
+    pub fn receive_positional_input_at(&self, id: NodeId, screen: Vec2) -> bool {
+        self.contains(id, screen)
+    }
+
+    /// framework: Drawable/CompositeDrawable.BuildPositionalInputQueue. Fills `queue` with the drawables that handle positional
+    /// input and contain `screen`, topmost first (the order input is offered in). Reuse `queue` to avoid allocation.
+    pub fn positional_input_queue(&self, screen: Vec2, queue: &mut Vec<NodeId>) {
+        queue.clear();
+        self.build_positional_queue(NodeId(0), screen, queue);
+        queue.reverse();
+    }
+
+    fn build_positional_queue(&self, id: NodeId, screen: Vec2, queue: &mut Vec<NodeId>) -> bool {
+        let n = &self.nodes[id.0 as usize];
+        if !n.is_present() {
+            return false;
+        }
+        if n.handle_positional_input && self.receive_positional_input_at(id, screen) {
+            queue.push(id);
+        }
+        if n.kind.is_composite() {
+            // ReceivePositionalInputAtSubTree: !Masking || ReceivePositionalInputAt
+            if n.masking && !self.receive_positional_input_at(id, screen) {
+                return false;
+            }
+            for c in &n.alive {
+                self.build_positional_queue(*c, screen, queue);
+            }
+        }
+        true
+    }
+
+    // ---- per-frame update ----
+
+    /// One frame: transforms, lifetimes, flow layout and autosize, in the framework's order
+    /// (`Drawable.UpdateSubTree` / `CompositeDrawable.UpdateSubTree`). Set the clocks' times first.
+    pub fn update(&mut self) {
+        if self.needs_load {
+            self.needs_load = false;
+            self.load_subtree(NodeId(0), ClockId(0));
+        }
+        self.update_subtree(NodeId(0), ClockId(0));
+        self.sweep_sequences();
+    }
+
+    /// Loading a composite decides which of its children are alive, whether or not the composite itself is ever updated
+    /// (framework: CompositeDrawable.load / LoadComplete -> checkChildrenLife).
+    fn load_subtree(&mut self, id: NodeId, inherited: ClockId) {
+        let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
+        if !self.nodes[id.0 as usize].loaded {
+            self.nodes[id.0 as usize].loaded = true;
+            if self.nodes[id.0 as usize].kind.is_composite() {
+                self.update_children_life(id, clock);
+            }
+        }
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            self.load_subtree(c, clock);
+            i += 1;
+        }
+    }
+
+    fn update_subtree(&mut self, id: NodeId, inherited: ClockId) -> bool {
+        let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
+        let time = self.clocks[clock.0 as usize];
+
+        // Drawable.UpdateTransforms
+        self.nodes[id.0 as usize].transform_delay = 0.0;
+        if !self.nodes[id.0 as usize].trackers.is_empty() {
+            let mut events = std::mem::take(&mut self.events);
+            self.update_transforms_at(id, time, false, &mut events);
+            self.process_events(&mut events);
+            self.events = events;
+        }
+        // Update() of a plain drawable does nothing; a non-present drawable returns here.
+        if !self.nodes[id.0 as usize].kind.is_composite() {
+            return true;
+        }
+
+        // CompositeDrawable.UpdateSubTree: children's life is updated even when we are invisible
+        self.update_children_life(id, clock);
+        if !self.nodes[id.0 as usize].is_present() {
+            return false;
+        }
+
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].alive.len() {
+            let c = self.nodes[id.0 as usize].alive[i];
+            self.update_subtree(c, clock);
+            i += 1;
+        }
+
+        // UpdateAfterChildren
+        if self.nodes[id.0 as usize].kind == Kind::FillFlow {
+            self.perform_layout(id);
+        }
+        // updateChildrenSizeDependencies
+        self.update_auto_size(id);
+        true
+    }
+
+    /// framework: CompositeDrawable.CheckChildrenLife
+    fn update_children_life(&mut self, id: NodeId, clock: ClockId) {
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            let child = &self.nodes[c.0 as usize];
+            let time = self.clocks[child.clock.unwrap_or(clock).0 as usize];
+            let should_be_alive = if child.lifetime_start == f64::MIN && child.lifetime_end == f64::MAX { true } else { time >= child.lifetime_start && time < child.lifetime_end };
+            if should_be_alive {
+                if !child.is_alive {
+                    self.nodes[c.0 as usize].is_alive = true;
+                    self.insert_alive(id, c);
+                }
+            } else {
+                // Drawable.RemoveWhenNotAlive => Parent == null || Time.Current > LifetimeStart
+                let remove_when_not_alive = time > child.lifetime_start;
+                if child.is_alive || remove_when_not_alive {
+                    self.nodes[id.0 as usize].alive.retain(|a| *a != c);
+                    self.nodes[c.0 as usize].is_alive = false;
+                    if remove_when_not_alive {
+                        self.nodes[id.0 as usize].children.remove(i);
+                        self.free_subtree(c);
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// framework: CompositeDrawable.updateAutoSize / computeAutoSize
+    fn update_auto_size(&mut self, id: NodeId) {
+        let axes = self.nodes[id.0 as usize].auto_size_axes;
+        if axes == Axes::NONE {
+            return;
+        }
+        assert!(self.nodes[id.0 as usize].auto_size_duration == 0.0, "todo!(AutoSizeDuration > 0: AutoSizeTransform is not ported)");
+        // computeAutoSize runs with zero padding and margin
+        let original_padding = self.nodes[id.0 as usize].padding;
+        let original_margin = self.nodes[id.0 as usize].margin;
+        self.nodes[id.0 as usize].padding = MarginPadding::ZERO;
+        self.nodes[id.0 as usize].margin = MarginPadding::ZERO;
+        let mut max_bound = Vec2::ZERO;
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].alive.len() {
+            let c = self.nodes[id.0 as usize].alive[i];
+            i += 1;
+            if !self.nodes[c.0 as usize].is_present() {
+                continue;
+            }
+            let bound = self.required_parent_size_to_fit(c);
+            let bypass = self.nodes[c.0 as usize].bypass_auto_size_axes();
+            if !bypass.has(Axes::X) {
+                max_bound.x = max_bound.x.max(bound.x);
+            }
+            if !bypass.has(Axes::Y) {
+                max_bound.y = max_bound.y.max(bound.y);
+            }
+        }
+        let ds = self.draw_size(id);
+        if !axes.has(Axes::X) {
+            max_bound.x = ds.x;
+        }
+        if !axes.has(Axes::Y) {
+            max_bound.y = ds.y;
+        }
+        self.nodes[id.0 as usize].padding = original_padding;
+        self.nodes[id.0 as usize].margin = original_margin;
+
+        let b = max_bound + original_padding.total();
+        let n = &mut self.nodes[id.0 as usize];
+        let new_size = v2(if axes.has(Axes::X) { b.x } else { n.size.x }, if axes.has(Axes::Y) { b.y } else { n.size.y });
+        n.size = new_size;
+    }
+
+    // ---- FillFlowContainer ----
+
+    /// framework: FlowContainer.FlowingChildren: alive and present children ordered by layout position, then ChildID.
+    fn flowing_children(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        out.clear();
+        for c in &self.nodes[id.0 as usize].alive {
+            if self.nodes[c.0 as usize].is_present() {
+                out.push(*c);
+            }
+        }
+        out.sort_unstable_by(|a, b| {
+            let (na, nb) = (&self.nodes[a.0 as usize], &self.nodes[b.0 as usize]);
+            na.layout_position.partial_cmp(&nb.layout_position).expect("layout positions are finite").then(na.child_id.cmp(&nb.child_id))
+        });
+    }
+
+    fn spacing_factor(&self, c: NodeId) -> Vec2 {
+        let mut result = self.relative_origin_position(c);
+        let a = self.nodes[c.0 as usize].anchor;
+        if a.has(Anchor::X2) {
+            result.x = 1.0 - result.x;
+        }
+        if a.has(Anchor::Y2) {
+            result.y = 1.0 - result.y;
+        }
+        result
+    }
+
+    /// framework: FlowContainer.performLayout
+    fn perform_layout(&mut self, id: NodeId) {
+        if self.nodes[id.0 as usize].children.is_empty() {
+            return;
+        }
+        let mut children = std::mem::take(&mut self.flow_children);
+        let mut positions = std::mem::take(&mut self.flow_positions);
+        self.flowing_children(id, &mut children);
+        self.compute_layout_positions(id, &children, &mut positions);
+        assert_eq!(children.len(), positions.len(), "ComputeLayoutPositions must return 1 position per child.");
+        for (c, pos) in children.iter().zip(positions.iter()) {
+            let node = &self.nodes[c.0 as usize];
+            assert!(node.relative_position_axes == Axes::NONE, "A flow container cannot contain a child with relative positioning (it is {}).", node.relative_position_axes.name());
+            if almost_equals(node.position.x, pos.x) && almost_equals(node.position.y, pos.y) {
+                continue;
+            }
+            // LayoutDuration is 0 (set_layout_duration refuses more): set the position directly
+            self.set_position(*c, *pos);
+        }
+        self.flow_children = children;
+        self.flow_positions = positions;
+    }
+
+    /// framework: FillFlowContainer.ComputeLayoutPositions
+    fn compute_layout_positions(&mut self, id: NodeId, children: &[NodeId], out: &mut Vec<Vec2>) {
+        out.clear();
+        if children.is_empty() {
+            return;
+        }
+        let (direction, spacing, auto, maximum, relative_child_size) = {
+            let n = &self.nodes[id.0 as usize];
+            (n.direction, n.spacing, n.auto_size_axes, n.maximum_size, n.relative_child_size)
+        };
+        let mut max = maximum;
+        if max == Vec2::ZERO {
+            let s = self.child_size(id);
+            // If we are autosize and haven't specified a maximum size, allow infinite expansion.
+            max.x = if auto.has(Axes::X) { f32::MAX } else { s.x };
+            max.y = if auto.has(Axes::Y) { f32::MAX } else { s.y };
+        }
+
+        let count = children.len();
+        let mut layout = std::mem::take(&mut self.flow_layout);
+        layout.clear();
+        layout.resize(count, Vec2::ZERO);
+        let mut row_indices = std::mem::take(&mut self.flow_rows);
+        row_indices.clear();
+        row_indices.resize(count, 0);
+        let mut row_offsets = std::mem::take(&mut self.flow_row_offsets);
+        row_offsets.clear();
+        row_offsets.push(0.0);
+
+        let mut row_height = 0.0f32;
+        let mut row_begin_offset = 0.0f32;
+        let mut current = Vec2::ZERO;
+        let mut size = Vec2::ZERO;
+
+        for i in 0..count {
+            let c = children[i];
+            let (crel, cfill, csize) = {
+                let n = &self.nodes[c.0 as usize];
+                (n.relative_size_axes, n.fill_mode, n.size)
+            };
+            let flow_axes = match direction {
+                FillDirection::Full => Axes::BOTH,
+                FillDirection::Horizontal => Axes::X,
+                FillDirection::Vertical => Axes::Y,
+            };
+            // Relatively sized children in the fill direction of an autosizing flow would feed back into the size.
+            if (crel.0 & auto.0 & flow_axes.0) != 0 && (cfill != FillMode::Fit || crel != Axes::BOTH || csize.x > relative_child_size.x || csize.y > relative_child_size.y || auto == Axes::BOTH) {
+                panic!("Drawables inside a fill flow container may not have a relative size axis that the fill flow container is filling in and auto sizing for. The fill flow container is set to flow in the {direction:?} direction and autosize in {} axes and the child is set to relative size in {} axes.", auto.name(), crel.name());
+            }
+
+            if i == 0 {
+                size = self.bounding_box(c).size();
+                row_begin_offset = self.spacing_factor(c).x * size.x;
+            }
+            let sf = self.spacing_factor(c);
+            let row_width = row_begin_offset + current.x + (1.0 - sf.x) * size.x;
+
+            // We've exceeded our allowed width, move to a new row
+            if direction != FillDirection::Horizontal && (row_width - 1e-3 > max.x || direction == FillDirection::Vertical) {
+                current.x = 0.0;
+                current.y += row_height;
+                layout[i] = current;
+                row_offsets.push(0.0);
+                row_begin_offset = sf.x * size.x;
+                row_height = 0.0;
+            } else {
+                layout[i] = current;
+                // offset to the middle of the row, to be applied in case of centre anchor in a second pass
+                *row_offsets.last_mut().expect("row") = row_begin_offset - row_width / 2.0;
+            }
+            row_indices[i] = row_offsets.len() - 1;
+
+            let mut stride = Vec2::ZERO;
+            if i < count - 1 {
+                // the stride depends on the origins of the drawables on both sides of the step
+                stride = (Vec2::ONE - sf) * size;
+                let next = children[i + 1];
+                size = self.bounding_box(next).size();
+                stride = stride + self.spacing_factor(next) * size;
+            }
+            stride = stride + spacing;
+            if stride.y > row_height {
+                row_height = stride.y;
+            }
+            current.x += stride.x;
+        }
+
+        let height = layout[count - 1].y;
+        let our_relative_anchor = self.relative_anchor_position(children[0]);
+
+        // Second pass, adjusting the positions for anchors of children.
+        out.reserve(count);
+        for i in 0..count {
+            let c = children[i];
+            let rap = self.relative_anchor_position(c);
+            match direction {
+                FillDirection::Vertical => assert!(rap.y == our_relative_anchor.y, "All drawables in a FillFlowContainer must use the same RelativeAnchorPosition for the given FillDirection(Vertical) ({} != {}). Consider using multiple instances of FillFlowContainer if this is intentional.", our_relative_anchor.y, rap.y),
+                FillDirection::Horizontal => assert!(rap.x == our_relative_anchor.x, "All drawables in a FillFlowContainer must use the same RelativeAnchorPosition for the given FillDirection(Horizontal) ({} != {}). Consider using multiple instances of FillFlowContainer if this is intentional.", our_relative_anchor.x, rap.x),
+                FillDirection::Full => assert!(rap == our_relative_anchor, "All drawables in a FillFlowContainer must use the same RelativeAnchorPosition for the given FillDirection(Full) ({our_relative_anchor:?} != {rap:?}). Consider using multiple instances of FillFlowContainer if this is intentional."),
+            }
+            let mut p = layout[i];
+            let a = self.nodes[c.0 as usize].anchor;
+            if a.has(Anchor::X1) {
+                // Begin flow at centre of row
+                p.x += row_offsets[row_indices[i]];
+            } else if a.has(Anchor::X2) {
+                // Flow right-to-left
+                p.x = -p.x;
+            }
+            if a.has(Anchor::Y1) {
+                // Begin flow at centre of total height
+                p.y -= height / 2.0;
+            } else if a.has(Anchor::Y2) {
+                // Flow bottom-to-top
+                p.y = -p.y;
+            }
+            out.push(p);
+        }
+        self.flow_layout = layout;
+        self.flow_rows = row_indices;
+        self.flow_row_offsets = row_offsets;
+    }
+
+    pub fn tracker_count(&self, id: NodeId) -> usize {
+        self.nodes[id.0 as usize].trackers.len()
+    }
+}

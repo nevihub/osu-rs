@@ -1,0 +1,187 @@
+//! Debug dump of the tree in the oracle's `ui-tree` line shape (tools/lazer-oracle/UiTreeDump.cs): one JSON object per
+//! drawable, pre-order, children by Depth then insertion. Only the fields the framework tests compare are written
+//! (path, type, name, present, alpha, quad, draw_size, draw_colour, text, ...); same names and units as the oracle.
+
+use crate::colour::{ColourInfo, DrawColourInfo};
+use crate::math::*;
+use crate::node::*;
+use crate::tree::Tree;
+use std::fmt::Write;
+
+/// Appends one JSON line per drawable under `root` to `lines`.
+pub fn dump(tree: &Tree, root: NodeId, lines: &mut Vec<String>) {
+    walk(tree, root, "0".to_string(), 0, &DrawInfo::IDENTITY, &DrawColourInfo::ROOT, lines);
+}
+
+fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, lines: &mut Vec<String>) {
+    let n = tree.node(id);
+    let di = tree.child_draw_info(id, parent_di);
+    let ci = tree.child_draw_colour_info(id, parent_ci, parent_di, &di);
+    let mut s = String::with_capacity(512);
+    node_json(tree, id, &path, depth, &di, &ci, &mut s);
+    lines.push(s);
+    for (i, c) in n.children.iter().enumerate() {
+        walk(tree, *c, format!("{path}.{i}"), depth + 1, &di, &ci, lines);
+    }
+}
+
+fn fv(s: &mut String, v: f32) {
+    if v.is_finite() {
+        // the exact value of the float, as the oracle writes it (widened to double)
+        let _ = write!(s, "{}", v as f64);
+    } else if v.is_nan() {
+        s.push_str("\"nan\"");
+    } else if v > 0.0 {
+        s.push_str("\"inf\"");
+    } else {
+        s.push_str("\"-inf\"");
+    }
+}
+
+fn vec(s: &mut String, name: &str, v: Vec2) {
+    let _ = write!(s, ",\"{name}\":[");
+    fv(s, v.x);
+    s.push(',');
+    fv(s, v.y);
+    s.push(']');
+}
+
+fn srgb(s: &mut String, c: crate::colour::Color4) {
+    s.push('[');
+    fv(s, c.r);
+    s.push(',');
+    fv(s, c.g);
+    s.push(',');
+    fv(s, c.b);
+    s.push(',');
+    fv(s, c.a);
+    s.push(']');
+}
+
+fn colour(s: &mut String, c: &ColourInfo) {
+    if c.has_single_colour {
+        srgb(s, c.tl.0);
+    } else {
+        s.push_str("{\"tl\":");
+        srgb(s, c.tl.0);
+        s.push_str(",\"tr\":");
+        srgb(s, c.tr.0);
+        s.push_str(",\"bl\":");
+        srgb(s, c.bl.0);
+        s.push_str(",\"br\":");
+        srgb(s, c.br.0);
+        s.push('}');
+    }
+}
+
+fn json_str(s: &mut String, v: &str) {
+    s.push('"');
+    for ch in v.chars() {
+        match ch {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            '\n' => s.push_str("\\n"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(s, "\\u{:04x}", c as u32);
+            }
+            c => s.push(c),
+        }
+    }
+    s.push('"');
+}
+
+fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, ci: &DrawColourInfo, s: &mut String) {
+    let n = tree.node(id);
+    let _ = write!(s, "{{\"path\":\"{path}\",\"depth\":{depth},\"type\":\"{}\"", n.kind.type_name());
+    if !n.name.is_empty() {
+        s.push_str(",\"name\":");
+        json_str(s, &n.name);
+    }
+    let _ = write!(s, ",\"present\":{},\"alive\":{}", n.is_present(), n.is_alive);
+    if n.always_present {
+        s.push_str(",\"always_present\":true");
+    }
+    s.push_str(",\"alpha\":");
+    fv(s, n.alpha);
+    s.push_str(",\"z\":");
+    fv(s, n.depth);
+
+    let q = Quad::from_rect(tree.draw_rectangle(id)).mul(&di.matrix);
+    s.push_str(",\"quad\":[");
+    for (i, p) in [q.tl, q.tr, q.br, q.bl].iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        fv(s, p.x);
+        s.push(',');
+        fv(s, p.y);
+    }
+    s.push(']');
+    vec(s, "draw_size", tree.draw_size(id));
+
+    if n.scale != Vec2::ONE {
+        vec(s, "scale", n.scale);
+    }
+    if n.rotation != 0.0 {
+        s.push_str(",\"rotation\":");
+        fv(s, n.rotation);
+    }
+    if n.shear != Vec2::ZERO {
+        vec(s, "shear", n.shear);
+    }
+    vec(s, "position", n.position);
+    vec(s, "size", n.size);
+    let _ = write!(s, ",\"anchor\":\"{}\",\"origin\":\"{}\"", n.anchor.name(), n.origin.name());
+    if n.relative_size_axes != Axes::NONE {
+        let _ = write!(s, ",\"relative_size_axes\":\"{}\"", n.relative_size_axes.name());
+    }
+    if n.relative_position_axes != Axes::NONE {
+        let _ = write!(s, ",\"relative_position_axes\":\"{}\"", n.relative_position_axes.name());
+    }
+    if n.fill_mode != FillMode::Stretch {
+        let _ = write!(s, ",\"fill_mode\":\"{}\"", n.fill_mode.name());
+    }
+    s.push_str(",\"draw_colour\":");
+    colour(s, &ci.colour);
+    if !n.colour.has_single_colour || n.colour.tl.0 != crate::colour::Color4::WHITE {
+        s.push_str(",\"colour\":");
+        colour(s, &n.colour);
+    }
+    let _ = write!(s, ",\"blending\":\"{}/{}/{}\"", ci.blending.source.name(), ci.blending.destination.name(), ci.blending.rgb_equation.name());
+
+    if n.kind.is_composite() {
+        if n.masking {
+            s.push_str(",\"masking\":true,\"corner_radius\":");
+            fv(s, n.corner_radius);
+            if n.corner_exponent != 2.0 {
+                s.push_str(",\"corner_exponent\":");
+                fv(s, n.corner_exponent);
+            }
+            if n.masking_smoothness != 1.0 {
+                s.push_str(",\"masking_smoothness\":");
+                fv(s, n.masking_smoothness);
+            }
+            if n.border_thickness > 0.0 {
+                s.push_str(",\"border_thickness\":");
+                fv(s, n.border_thickness);
+                s.push_str(",\"border_colour\":");
+                colour(s, &n.border_colour);
+            }
+        }
+        if n.padding != MarginPadding::ZERO {
+            s.push_str(",\"padding\":[");
+            for (i, v) in [n.padding.top, n.padding.right, n.padding.bottom, n.padding.left].iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                fv(s, *v);
+            }
+            s.push(']');
+        }
+    }
+    if n.kind == Kind::Text {
+        s.push_str(",\"text\":");
+        json_str(s, &n.text);
+    }
+    s.push('}');
+}

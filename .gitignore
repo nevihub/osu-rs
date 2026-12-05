@@ -9,6 +9,7 @@
 *.png.tmp
 /reference/golden/*.json
 /reference/golden/ui/
+/reference/golden/ui-framework/
 /.assets
 
 # Renders that contain stable skin art: local only

@@ -1616,6 +1616,14 @@ name = "osu-stretch"
 version = "0.1.0"
 
 [[package]]
+name = "osu-ui"
+version = "0.1.0"
+dependencies = [
+ "osu-render",
+ "serde_json",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
