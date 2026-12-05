@@ -64,9 +64,10 @@ impl MusicGate {
     }
 
     /// Whether the music at audio time `a` is decoded: all of it once the load is complete, before that only the first
-    /// seconds from where the load started.
+    /// seconds from where the load started. Lead-in time before the track (negative audio time) is silence and needs
+    /// no decode.
     pub fn ready_at(&self, a: f64) -> bool {
-        self.complete || (a >= self.from_ms && a <= self.from_ms + STREAM_HEAD_MS - 250.0)
+        self.complete || a < 0.0 || (a >= self.from_ms && a <= self.from_ms + STREAM_HEAD_MS - 250.0)
     }
 
     /// Moves the music to audio time `a`. Returns true when the clock now waits for the decode (paused at `a`).
@@ -174,6 +175,7 @@ mod tests {
         assert!(gate.ready_at(1000.0));
         assert!(!gate.ready_at(60_000.0), "far past the head is not decoded");
         assert!(!gate.ready_at(500.0), "before the load's start is not decoded");
+        assert!(gate.ready_at(-2000.0), "lead-in before the track is silence and needs no decode");
 
         let target = 60_000.0;
         assert!(gate.seek(&fake, target, true), "the seek must start a wait");

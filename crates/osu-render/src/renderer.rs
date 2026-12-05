@@ -1264,6 +1264,9 @@ impl Renderer {
                         }
                         pass.set_pipeline(&self.slider_color_pipeline);
                         for d in group {
+                            // shortcut: the 8-bit stencil gives 255 distinct marks, so slider body 256 reuses body 1's mark and
+                            // where the two overlap the later one is not shaded (only with >255 slider bodies in one frame;
+                            // the stencil cannot be cleared inside the pass; upgrade: split the pass or a second stencil bit scheme).
                             pass.set_stencil_reference(d.inst % 255 + 1);
                             draw(&mut pass, &mut stats, d);
                         }

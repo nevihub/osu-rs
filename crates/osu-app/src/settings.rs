@@ -433,6 +433,24 @@ impl Default for Watcher {
 
 /// Changes the settings (the panel calls this) and writes the file.
 pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
+    let s = update_live(f);
+    save_now();
+    s
+}
+
+/// Writes the settings file with the current values.
+pub fn save_now() {
+    let g = cell().lock().expect("settings lock");
+    if let Some(p) = file_path()
+        && let Err(e) = save_to(&p, &g)
+    {
+        eprintln!("settings: {e}");
+    }
+}
+
+/// Changes the settings in memory only (values, `GENERATION` and the atomics move at once, so the change is heard
+/// and seen live); the file is written by `save_now`. A slider drag uses this and saves on release.
+pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut g = cell().lock().expect("settings lock");
     f(&mut g);
     SCAN_LEFT.store(g.key_left.scan, Ordering::Relaxed);
@@ -440,11 +458,6 @@ pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
     DIM.store(g.dim.to_bits(), Ordering::Relaxed);
     LIGHTEN.store(g.lighten_during_breaks, Ordering::Relaxed);
     GENERATION.fetch_add(1, Ordering::Relaxed);
-    if let Some(p) = file_path()
-        && let Err(e) = save_to(&p, &g)
-    {
-        eprintln!("settings: {e}");
-    }
     g.clone()
 }
 

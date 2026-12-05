@@ -27,6 +27,8 @@ pub struct Args {
     pub osu: Option<PathBuf>,
     pub list_only: bool,
     pub fps_cap: Option<f64>,
+    /// `--fps-cap` was given on the command line (an options change must not replace it).
+    pub fps_cap_cli: bool,
     pub exit_after: Option<f64>,
     pub size: (u32, u32),
     pub png: Option<PathBuf>,
@@ -88,6 +90,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// The frame cap after the options changed: a command-line cap stays, otherwise the settings' one.
+    pub fn cap_after_settings(&self, from_settings: Option<f64>) -> Option<f64> {
+        if self.fps_cap_cli { self.fps_cap } else { from_settings }
+    }
+
     pub fn offscreen(&self) -> bool {
         self.png.is_some() || self.png_dir.is_some()
     }
@@ -130,6 +137,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         osu: None,
         list_only: false,
         fps_cap: None,
+        fps_cap_cli: false,
         exit_after: None,
         size: (1280, 720),
         png: None,
@@ -178,7 +186,10 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--osz" => a.osz = Some(value(&mut it, "--osz")?.into()),
             "--osu" => a.osu = Some(value(&mut it, "--osu")?.into()),
             "--list" => a.list_only = true,
-            "--fps-cap" => a.fps_cap = Some(number(&mut it, "--fps-cap")?),
+            "--fps-cap" => {
+                a.fps_cap = Some(number(&mut it, "--fps-cap")?);
+                a.fps_cap_cli = true;
+            }
             "--exit-after" => a.exit_after = Some(number(&mut it, "--exit-after")?),
             "--size" => {
                 let v = value(&mut it, "--size")?;
@@ -291,6 +302,15 @@ mod tests {
 
     fn parse_words(s: &str) -> Result<Args, String> {
         parse(s.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn a_command_line_fps_cap_survives_an_options_change() {
+        let cli = parse_words("song --fps-cap 144").unwrap();
+        assert_eq!(cli.cap_after_settings(Some(60.0)), Some(144.0));
+        let none = parse_words("song").unwrap();
+        assert_eq!(none.cap_after_settings(Some(60.0)), Some(60.0));
+        assert_eq!(none.cap_after_settings(None), None);
     }
 
     #[test]

@@ -788,10 +788,9 @@ impl App {
     fn nudge_beatmap_offset(&mut self, delta: f64) {
         let ms = ((self.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
         self.offsets.beatmap_ms = ms;
-        match self.offset_store.set(&self.md5, ms) {
-            Ok(()) => self.notify(format!("beatmap offset {ms:+.1} ms (saved)")),
-            Err(e) => self.notify(format!("beatmap offset {ms:+.1} ms (not saved: {e})")),
-        }
+        // The file is written once the value rests (or when the play ends), not on every key repeat.
+        self.offset_store.set_deferred(&self.md5, ms);
+        self.notify(format!("beatmap offset {ms:+.1} ms"));
     }
 
     fn toggle_pause(&mut self) {
@@ -1164,6 +1163,7 @@ impl App {
         crate::hub::feed_audio(&self.audio, raw, self.rate, !self.paused);
 
         self.poll_music();
+        self.offset_store.flush_if_idle(offsets::SAVE_IDLE);
         if let Some(Ok(())) = self.audio.recover() {
             self.stats.audio_reopens += 1;
             print_audio_output(&self.audio, "audio output re-opened");
@@ -1659,7 +1659,7 @@ impl App {
             self.settings.music = s.music;
             self.audio.set_volumes(self.settings.master, self.settings.music, 1.0);
         }
-        self.args.fps_cap = s.fps_cap();
+        self.args.fps_cap = self.args.cap_after_settings(s.fps_cap());
         if let Some(l) = self.legacy.as_mut() {
             l.cursor_size = s.cursor_size;
             l.hit_lighting = s.hit_lighting;

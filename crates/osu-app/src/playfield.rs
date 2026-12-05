@@ -76,6 +76,8 @@ static NEXT_SLIDER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Playfield {
     pub map: PlayableBeatmap,
+    /// Last object end (the map does not change during a play), cached.
+    end_ms: f64,
     /// The first of this map's slider mesh ids (see [`NEXT_SLIDER_ID`]).
     slider_id_base: u64,
     /// lazer: `ModWithVisibilityAdjustment.FirstObject`: the first object that is no spinner. With Hidden it keeps its
@@ -140,7 +142,8 @@ impl Playfield {
         let index = VisibleIndex::new(&map.objects);
         let slider_id_base = NEXT_SLIDER_ID.fetch_add(map.objects.len() as u64 + 1, Ordering::Relaxed);
         let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
-        Self { map, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default() }
+        let end_ms = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
+        Self { map, end_ms, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default() }
     }
 
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
@@ -176,7 +179,7 @@ impl Playfield {
 
     /// Time of the last thing that ends, in ms.
     pub fn end_ms(&self) -> f64 {
-        self.map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max)
+        self.end_ms
     }
 
     /// Start of the first object, in ms. lazer: CalculatePlayableBounds.

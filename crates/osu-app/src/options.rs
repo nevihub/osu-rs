@@ -293,8 +293,17 @@ fn slider(f: Field, s: &Settings) -> (f64, f64, f64, f64, String) {
     }
 }
 
+/// A slider's new value is a change (the snapped value differs from the current one).
+fn slider_changed(cur: f64, v: f64) -> bool {
+    (cur - v).abs() > 1e-6
+}
+
+/// Sets a slider live (in memory, heard and seen at once). The file is written when the drag ends.
 fn set_slider(f: Field, v: f64) {
-    settings::update(|s| match f {
+    if !slider_changed(slider(f, &settings::current()).3, v) {
+        return;
+    }
+    settings::update_live(|s| match f {
         Field::Master => s.master = v as f32,
         Field::Music => s.music = v as f32,
         Field::Effects => s.effects = v as f32,
@@ -426,7 +435,7 @@ impl Options {
 
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
-        self.drag = None;
+        self.end_drag();
         self.capture = None;
         self.dropdown = None;
         self.message = None;
@@ -665,7 +674,14 @@ impl Options {
     }
 
     pub fn release(&mut self) {
-        self.drag = None;
+        self.end_drag();
+    }
+
+    /// A drag ends: the slider's value is written to the settings file (it moved live without writing).
+    fn end_drag(&mut self) {
+        if self.drag.take().is_some() {
+            settings::save_now();
+        }
     }
 
     pub fn wheel(&mut self, lines: f32) {
@@ -1140,5 +1156,17 @@ mod tests {
         let v = o.slider_value_at(it, l + (rr - l) / 3.0, &s);
         assert_eq!(v, v.round());
         assert_eq!(o.slider_value_at(it, rr + 500.0, &s), 200.0);
+    }
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::slider_changed;
+
+    #[test]
+    fn an_unchanged_snapped_value_is_not_a_change() {
+        assert!(!slider_changed(0.5, 0.5));
+        assert!(!slider_changed(f64::from(0.37f32), 0.37f32 as f64));
+        assert!(slider_changed(0.5, 0.51));
     }
 }

@@ -264,13 +264,21 @@ impl ScoreStore {
     }
 }
 
+/// The file exists, is not empty and does not end in a newline. Reads the last byte only.
+fn last_byte_is_torn(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut b)).is_ok() && b[0] != b'\n'
+}
+
 /// Appends `line` and a newline in one write. A file that does not end in a newline (a torn last line) gets one first,
 /// so the new play never glues onto the torn one.
 fn append_line(path: &Path, line: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    let torn = std::fs::read(path).map(|b| !b.is_empty() && b.last() != Some(&b'\n')).unwrap_or(false);
+    let torn = last_byte_is_torn(path);
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut data = String::with_capacity(line.len() + 2);
     if torn {

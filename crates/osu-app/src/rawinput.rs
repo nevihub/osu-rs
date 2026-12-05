@@ -340,10 +340,11 @@ mod imp {
             } else {
                 return;
             };
-            if cursor_client(shared).is_none() {
-                return;
-            }
+            let Some(client) = cursor_client(shared) else { return };
             let down = u32::from(kb.Flags) & RI_KEY_BREAK == 0;
+            // The position first, like for a click: a key pressed before any mouse move of this play is judged where
+            // the cursor really is, not at the play's initial [0,0].
+            push(out, shared, RawEvent { qpc, kind: RawKind::Move { client } });
             push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down } });
             woke = true;
         } else if ri.header.dwType == RIM_TYPEMOUSE.0 {

@@ -10,7 +10,7 @@
 
 use crate::hud_anim::format_score;
 use crate::textbuf::{Sink, TextBuf};
-use crate::input::{HitErrorMark, HudStats, SectionStats, Summary};
+use crate::input::{HitErrorMark, HudStats, SectionStats};
 use crate::skin::{self, Assets, CounterFont, Judgement};
 use osu_core::HitWindows;
 use osu_render::{Align, Blend, Color, Scene};
@@ -64,8 +64,6 @@ pub struct HudData<'a> {
     /// lazer: CalculatePlayableBounds (first object start, last object end).
     pub first_hit_ms: f64,
     pub last_hit_ms: f64,
-    /// The result panel, once the play is over.
-    pub summary: Option<Summary>,
 }
 
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];

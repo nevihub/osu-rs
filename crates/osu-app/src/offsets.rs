@@ -105,6 +105,25 @@ impl LazerOffsets {
 pub struct OffsetStore {
     path: Option<PathBuf>,
     offsets: BTreeMap<String, f64>,
+    /// When the in-memory values last changed without being saved (a key held down changes them every repeat).
+    dirty_since: Option<std::time::Instant>,
+}
+
+/// How long the offsets sit unchanged before the file is written.
+pub const SAVE_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Moves a file that cannot be parsed to `<name>.bad` (`.bad-2`, ... when that exists) so a later save does not
+/// destroy it. Returns where it went.
+fn move_aside(p: &Path) -> Option<PathBuf> {
+    let name = p.file_name()?.to_string_lossy().into_owned();
+    let mut to = p.with_file_name(format!("{name}.bad"));
+    let mut n = 2;
+    while to.exists() {
+        to = p.with_file_name(format!("{name}.bad-{n}"));
+        n += 1;
+    }
+    std::fs::rename(p, &to).ok()?;
+    Some(to)
 }
 
 impl OffsetStore {
@@ -113,22 +132,33 @@ impl OffsetStore {
         std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("beatmap-offsets.json"))
     }
 
-    /// Opens the file at `path` (no file yet: an empty store that saves there). A file that cannot be read is
-    /// left alone and an empty store is returned, which will not overwrite it until a value is set.
+    /// Opens the file at `path` (no file yet: an empty store that saves there). A file that exists but cannot be
+    /// parsed is moved aside to `<name>.bad` (a message says so) and an empty store is returned, so the next save
+    /// does not destroy it.
     pub fn open(path: Option<PathBuf>) -> Self {
         let mut offsets = BTreeMap::new();
         if let Some(p) = &path
-            && let Ok(text) = std::fs::read_to_string(p)
-            && let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text)
-            && let Some(m) = doc.get("offsets_ms").and_then(serde_json::Value::as_object)
+            && p.exists()
         {
-            for (k, v) in m {
-                if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
-                    offsets.insert(k.to_ascii_lowercase(), v);
+            let parsed = std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|text| {
+                let doc = serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())?;
+                doc.get("offsets_ms").and_then(serde_json::Value::as_object).cloned().ok_or_else(|| "no \"offsets_ms\" object".to_string())
+            });
+            match parsed {
+                Ok(m) => {
+                    for (k, v) in m {
+                        if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
+                            offsets.insert(k.to_ascii_lowercase(), v);
+                        }
+                    }
                 }
+                Err(why) => match move_aside(p) {
+                    Some(to) => eprintln!("offsets: {} is damaged ({why}); moved to {}, starting empty", p.display(), to.display()),
+                    None => eprintln!("offsets: {} is damaged ({why}) and could not be moved aside", p.display()),
+                },
             }
         }
-        Self { path, offsets }
+        Self { path, offsets, dirty_since: None }
     }
 
     pub fn get(&self, md5: &str) -> Option<f64> {
@@ -139,6 +169,29 @@ impl OffsetStore {
     pub fn set(&mut self, md5: &str, ms: f64) -> Result<(), String> {
         self.offsets.insert(md5.to_ascii_lowercase(), ms);
         self.save()
+    }
+
+    /// Sets the offset of a map in memory; the file is written by `flush_if_idle` / `flush` (or when the store drops),
+    /// so a held key does not write the file on every repeat.
+    pub fn set_deferred(&mut self, md5: &str, ms: f64) {
+        self.offsets.insert(md5.to_ascii_lowercase(), ms);
+        self.dirty_since = Some(std::time::Instant::now());
+    }
+
+    /// Writes the file when values changed and `idle` has passed since the last change.
+    pub fn flush_if_idle(&mut self, idle: std::time::Duration) {
+        if self.dirty_since.is_some_and(|t| t.elapsed() >= idle) {
+            self.flush();
+        }
+    }
+
+    /// Writes the file now if values changed since the last write.
+    pub fn flush(&mut self) {
+        if self.dirty_since.take().is_some()
+            && let Err(e) = self.save()
+        {
+            eprintln!("offsets: not saved: {e}");
+        }
     }
 
     fn save(&self) -> Result<(), String> {
@@ -155,6 +208,12 @@ impl OffsetStore {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+}
+
+impl Drop for OffsetStore {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -204,6 +263,40 @@ mod tests {
         let again = OffsetStore::open(Some(path));
         assert_eq!(again.get(md5), Some(17.1));
         assert_eq!(beatmap_offset(md5, &l, &again), 17.1);
+    }
+
+    #[test]
+    fn a_damaged_file_is_moved_aside_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("beatmap-offsets.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let mut store = OffsetStore::open(Some(path.clone()));
+        assert_eq!(store.get("aa"), None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("beatmap-offsets.json.bad")).unwrap(), "{ not json");
+        store.set("aa", 5.0).unwrap();
+        assert_eq!(OffsetStore::open(Some(path.clone())).get("aa"), Some(5.0));
+        // A second damaged file does not replace the first copy.
+        std::fs::write(&path, "[]").unwrap();
+        let _ = OffsetStore::open(Some(path));
+        assert!(dir.path().join("beatmap-offsets.json.bad-2").exists());
+        assert_eq!(std::fs::read_to_string(dir.path().join("beatmap-offsets.json.bad")).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn deferred_sets_write_once_when_idle_and_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("o.json");
+        let mut store = OffsetStore::open(Some(path.clone()));
+        store.set_deferred("aa", 1.0);
+        store.set_deferred("aa", 2.0);
+        assert!(!path.exists(), "nothing is written while the value is still changing");
+        store.flush_if_idle(std::time::Duration::from_secs(3600));
+        assert!(!path.exists());
+        store.flush_if_idle(std::time::Duration::ZERO);
+        assert_eq!(OffsetStore::open(Some(path.clone())).get("aa"), Some(2.0));
+        store.set_deferred("bb", 3.0);
+        drop(store);
+        assert_eq!(OffsetStore::open(Some(path)).get("bb"), Some(3.0));
     }
 
     #[test]

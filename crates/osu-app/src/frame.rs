@@ -61,8 +61,6 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
         windows: pf.hit_windows(),
         first_hit_ms: pf.first_hit_ms(),
         last_hit_ms: pf.end_ms(),
-        // The result screen comes a second after the last object, with the last animations.
-        summary: if t >= pf.end_ms() + RESULT_DELAY_MS { ctx.judge.summary() } else { None },
     };
     hud::draw(scene, info, &data, ctx.assets, ctx.legacy);
     pf.errors = errors;

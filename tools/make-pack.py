@@ -22,14 +22,15 @@ def store_path(root: Path, h: str) -> Path:
     return root / h[0] / h[0:2] / h
 
 
-def copy_hashes(hashes, src_root: Path, dst_root: Path) -> int:
+def copy_hashes(hashes, src_root: Path, dst_root: Path, missing: list) -> int:
+    """Copies the files; hashes absent from the source store are appended to `missing`."""
     total = 0
     for h in sorted(hashes):
         src, dst = store_path(src_root, h), store_path(dst_root, h)
         if dst.exists():
             continue
         if not src.is_file():
-            print(f"missing in lazer store: {h}", file=sys.stderr)
+            missing.append(h)
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
@@ -43,6 +44,7 @@ def main() -> None:
     ap.add_argument("exe")
     ap.add_argument("--sets", type=int, default=20)
     ap.add_argument("--words", action="append", default=[])
+    ap.add_argument("--allow-missing", action="store_true", help="build the pack even when files are missing in the lazer store")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -62,7 +64,13 @@ def main() -> None:
             if all(x in text for x in words) and s not in chosen:
                 chosen.append(s)
     md5s = {d["md5"] for s in chosen for d in s["difficulties"]}
-    size = copy_hashes({h for s in chosen for h in s["files"].values()}, src_root, files_out)
+    missing: list = []
+    size = copy_hashes({h for s in chosen for h in s["files"].values()}, src_root, files_out, missing)
+    if missing:
+        shown = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
+        print(f"{len(missing)} file(s) missing in the lazer store (first: {shown})", file=sys.stderr)
+        if not a.allow_missing:
+            sys.exit("error: the pack would be incomplete; use --allow-missing to build it anyway")
     index.update(files_root="files", sets=chosen, set_count=len(chosen),
                  difficulty_count=sum(len(s["difficulties"]) for s in chosen),
                  collections=[{"name": c["name"], "md5s": [m for m in c["md5s"] if m in md5s]} for c in index.get("collections", [])])

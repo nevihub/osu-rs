@@ -129,10 +129,18 @@ fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(DecodedMusic
     Ok((music, read_ms))
 }
 
+/// What a preview plays: the set and its audio file (difficulties of one set can use different songs).
+type PreviewKey = (usize, String);
+
+/// A new preview is needed when the set changed or the selection's (set, audio file) is not what plays.
+fn preview_needs_restart(playing: Option<&PreviewKey>, want: &PreviewKey, set_changed: bool) -> bool {
+    set_changed || playing != Some(want)
+}
+
 /// What was asked for last, to say how long it took.
 struct Asked {
     id: u64,
-    set: usize,
+    key: PreviewKey,
     changed_at: Instant,
     rest_ms: f64,
 }
@@ -147,7 +155,7 @@ struct Preview {
     engine: Option<Rc<AudioEngine>>,
     settings: AudioSettings,
     want: Option<(DifficultyRef, Instant)>,
-    playing_set: Option<usize>,
+    playing: Option<PreviewKey>,
     jobs: Option<Sender<Job>>,
     done: Receiver<Done>,
     latest: Arc<AtomicU64>,
@@ -204,7 +212,7 @@ impl Preview {
             engine,
             settings,
             want: None,
-            playing_set: None,
+            playing: None,
             jobs: Some(jtx),
             done: drx,
             latest,
@@ -225,7 +233,7 @@ impl Preview {
         }
         self.segment_ms = 0.0;
         self.want = None;
-        self.playing_set = None;
+        self.playing = None;
         self.asked = None;
         self.next_id += 1;
         self.latest.store(self.next_id, Ordering::Release);
@@ -239,8 +247,13 @@ impl Preview {
         self.engine = engine;
     }
 
+    fn key_of(&self, d: DifficultyRef) -> PreviewKey {
+        (d.set.0, self.lib.difficulty(d).map(|(_, diff)| diff.audio_file.clone()).unwrap_or_default())
+    }
+
     fn selected(&mut self, d: DifficultyRef, set_changed: bool) {
-        if self.engine.is_some() && (set_changed || self.playing_set != Some(d.set.0)) {
+        let key = self.key_of(d);
+        if self.engine.is_some() && preview_needs_restart(self.playing.as_ref(), &key, set_changed) {
             self.want = Some((d, Instant::now()));
             // Whatever is being decoded for an earlier selection is stale.
             self.next_id += 1;
@@ -252,6 +265,12 @@ impl Preview {
     /// Once per frame: hands the wanted preview to the worker when the selection has rested, installs a finished
     /// one, and keeps the playing segment looping.
     fn tick(&mut self) {
+        // The output device may have changed (headphones unplugged): re-open it so the preview keeps playing.
+        if let Some(e) = self.engine.as_ref()
+            && let Some(Ok(())) = e.recover()
+        {
+            println!("audio output re-opened (menu)");
+        }
         self.start_wanted();
         self.install_finished();
         if let Some(e) = self.engine.as_ref()
@@ -278,7 +297,8 @@ impl Preview {
         self.want = None;
         // `selected` already made a new id the latest; the job carries it.
         let id = self.next_id;
-        self.asked = Some(Asked { id, set: d.set.0, changed_at: at, rest_ms: at.elapsed().as_secs_f64() * 1000.0 });
+        let key = self.key_of(d);
+        self.asked = Some(Asked { id, key, changed_at: at, rest_ms: at.elapsed().as_secs_f64() * 1000.0 });
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: PREVIEW_MS });
         }
@@ -303,7 +323,7 @@ impl Preview {
             engine.set_volumes(self.settings.master, self.settings.music, 1.0);
             engine.seek(0.0);
             engine.play();
-            self.playing_set = Some(asked.set);
+            self.playing = Some(asked.key.clone());
             self.segment_ms = len_ms;
             self.segment_done = complete;
             println!(
@@ -621,7 +641,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 impl MenuApp<'_, '_, '_> {
     /// The music preview's volumes. (Frame limit and the rest are the window owner's.)
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
-        self.fps_cap = s.fps_cap().filter(|c| *c > 0.0);
+        self.fps_cap = self.args.cap_after_settings(s.fps_cap()).filter(|c| *c > 0.0);
         if !self.args.mute {
             self.preview.set_volumes(s.master, s.music);
         }
@@ -635,5 +655,20 @@ impl Preview {
         if let Some(e) = &self.engine {
             e.set_volumes(master, music, 1.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_restarts_when_the_audio_file_changes_inside_a_set() {
+        let a: PreviewKey = (3, "a.mp3".into());
+        let b: PreviewKey = (3, "b.mp3".into());
+        assert!(!preview_needs_restart(Some(&a), &a, false));
+        assert!(preview_needs_restart(Some(&a), &b, false), "same set, other song");
+        assert!(preview_needs_restart(None, &a, false));
+        assert!(preview_needs_restart(Some(&a), &a, true), "set changed");
     }
 }
