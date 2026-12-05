@@ -126,7 +126,7 @@ const SECTIONS: &[SectionDef] = &[
         "AUDIO",
         3,
         &[
-            ("DEVICES", &[(Field::Exclusive, Kind::Check, "Exclusive audio output", "next play")]),
+            ("DEVICES", &[(Field::Exclusive, Kind::Check, "Exclusive audio output", "in gameplay only")]),
             (
                 "VOLUME",
                 &[(Field::Master, Kind::Slider, "Master:", ""), (Field::Music, Kind::Slider, "Music:", ""), (Field::Effects, Kind::Slider, "Effect:", "next play")],

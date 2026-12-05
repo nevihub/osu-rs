@@ -3,7 +3,7 @@
 //!
 //! Cost: while hidden only [`StatsOverlay::record`] runs (two array writes per frame). While shown the numbers are
 //! worked out four times a second and each frame only draws the finished lines; the overlay times its own
-//! drawing (`own_ms` in the last line) so the cost is a measured number.
+//! drawing (`own_ms`, kept for diagnostics but not shown) so the cost is a measured number.
 
 use osu_audio::HitLatency;
 use osu_render::{Align, Scene};
@@ -301,7 +301,6 @@ impl StatsOverlay {
             self.own_sum = 0.0;
             self.own_samples = 0;
         }
-        lines.push(("Overlay build", format!("{:.1} us", self.own_ms * 1000.0)));
         self.lines = lines;
         self.refreshed_at = now;
     }
@@ -359,7 +358,7 @@ impl StatsOverlay {
 
 /// The first row of each group after the first, which gets a small gap above it.
 fn group_start(label: &str) -> bool {
-    matches!(label, "Audio delay / period" | "Hit sound" | "Hit sound avg / p99" | "Input delay avg / max" | "Pen reports/s" | "Overlay build")
+    matches!(label, "Audio delay / period" | "Hit sound" | "Hit sound avg / p99" | "Input delay avg / max" | "Pen reports/s")
 }
 
 #[cfg(test)]

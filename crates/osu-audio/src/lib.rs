@@ -393,6 +393,8 @@ struct ControlState {
     music_meta: Option<(ProbeInfo, Option<f64>, usize)>,
     /// The speed mode in use (it can change after the engine is opened).
     speed_mode: SpeedMode,
+    /// Whether the device is (to be) opened in exclusive mode; `set_exclusive` changes it and reopens.
+    exclusive: bool,
     sources: Vec<SampleSource>,
     reopen_count: u64,
     last_recover: Option<Instant>,
@@ -564,6 +566,7 @@ impl AudioEngine {
         garbage_rx: Consumer<Garbage>,
     ) -> Self {
         let speed_mode = cfg.speed_mode;
+        let exclusive = cfg.exclusive;
         Self {
             cfg,
             shared,
@@ -584,6 +587,7 @@ impl AudioEngine {
                 music: None,
                 music_meta: None,
                 speed_mode,
+                exclusive,
                 sources: Vec::new(),
                 reopen_count: 0,
                 last_recover: None,
@@ -971,6 +975,39 @@ impl AudioEngine {
         self.lock().speed_mode
     }
 
+    /// Switches the output between exclusive and shared mode by reopening the device (see [`reopen`](Self::reopen):
+    /// music, position, clock and samples carry over). Returns `Ok(true)` when the device was reopened and
+    /// `Ok(false)` when it already was in that mode. When exclusive mode cannot be opened, the engine goes back to
+    /// shared mode (so sound keeps working) and the error is returned. A fake engine only records the mode.
+    pub fn set_exclusive(&self, on: bool) -> Result<bool, AudioError> {
+        {
+            let mut ctrl = self.lock();
+            if ctrl.exclusive == on {
+                return Ok(false);
+            }
+            ctrl.exclusive = on;
+            if self.fake_time.is_some() {
+                return Ok(false);
+            }
+        }
+        match self.reopen() {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                if on {
+                    self.lock().exclusive = false;
+                    // Back to shared so sound keeps working; its own failure leaves the error slot set for `recover`.
+                    let _ = self.reopen();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether the device is (asked to be) in exclusive mode.
+    pub fn exclusive(&self) -> bool {
+        self.lock().exclusive
+    }
+
     /// Number of hit-sound samples loaded (the next [`load_sample`](Self::load_sample) gets this index).
     pub fn sample_count(&self) -> usize {
         self.sample_count.load(Ordering::Acquire) as usize
@@ -1187,7 +1224,7 @@ impl AudioEngine {
         // exclusive mode needs the device back before a new stream can open it.
         drop(std::mem::replace(&mut ctrl.backend, OutputBackend::Fake));
         let previous_error = self.shared.error_slot.take();
-        match open_stream(&AudioConfig { speed_mode: ctrl.speed_mode, ..self.cfg.clone() }, &self.shared) {
+        match open_stream(&AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, ..self.cfg.clone() }, &self.shared) {
             Ok((backend, info, cmd_tx, garbage_rx)) => {
                 self.install(&mut ctrl, backend, info, cmd_tx, garbage_rx)
             }
@@ -1247,7 +1284,7 @@ impl AudioEngine {
         self.anchor_ctrl_for_reopen(&mut ctrl);
         self.shared.error_slot.take();
         let (mut device, info, cmd_tx, garbage_rx) =
-            Self::fake_stream(&AudioConfig { speed_mode: ctrl.speed_mode, ..self.cfg.clone() }, &self.shared, time_ns, &device_cfg);
+            Self::fake_stream(&AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, ..self.cfg.clone() }, &self.shared, time_ns, &device_cfg);
         during_open(&mut device);
         self.install(&mut ctrl, OutputBackend::Fake, info, cmd_tx, garbage_rx)?;
         Ok(device)
@@ -1431,6 +1468,17 @@ mod tests {
             out.extend_from_slice(&r.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn set_exclusive_records_the_mode_on_a_fake_engine() {
+        let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        assert!(!engine.exclusive());
+        assert!(!engine.set_exclusive(true).unwrap(), "a fake engine is not reopened");
+        assert!(engine.exclusive());
+        assert!(!engine.set_exclusive(true).unwrap());
+        engine.set_exclusive(false).unwrap();
+        assert!(!engine.exclusive());
     }
 
     #[test]

@@ -55,8 +55,11 @@ pub struct Args {
     pub music_volume: Option<f32>,
     /// `--effects-volume`: replaces lazer's hit sound and effect volumes.
     pub effects_volume: Option<f32>,
-    /// Open the sound device in WASAPI exclusive mode.
+    /// Open the sound device in WASAPI exclusive mode (for the whole run).
     pub exclusive: bool,
+    /// Switch the sound device to exclusive mode only while a map plays (the "Exclusive audio output" setting); the
+    /// menus stay in shared mode, so other programs keep their sound there.
+    pub exclusive_in_play: bool,
     /// Play the `--replay` through the judge and the sound director with no window and no device, then print what
     /// sounded.
     pub sound_report: bool,
@@ -163,6 +166,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         music_volume: None,
         effects_volume: None,
         exclusive: false,
+        exclusive_in_play: false,
         sound_report: false,
         replay: None,
         skin: None,

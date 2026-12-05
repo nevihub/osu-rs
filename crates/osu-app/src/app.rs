@@ -368,6 +368,14 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
     let audio = kit.engine(&args)?;
     crate::session::reset_engine(&audio, &settings);
+    // "Exclusive audio output" is for play only: the device switches now (the menus stay shared).
+    if args.exclusive_in_play && !args.exclusive {
+        let t = Instant::now();
+        match audio.set_exclusive(true) {
+            Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+            Err(e) => crate::diag_warn!("audio: exclusive mode is not available ({e}); the play uses shared mode"),
+        }
+    }
     // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
     let play = true;
     let map = Arc::new(loaded.map.clone());

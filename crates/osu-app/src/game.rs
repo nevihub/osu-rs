@@ -421,6 +421,22 @@ impl Game<'_, '_, '_> {
         }
     }
 
+    /// Back in the menus the sound device returns to shared mode (exclusive is for play only, unless `--exclusive`
+    /// asked for the whole run).
+    fn shared_audio_for_menu(&mut self) {
+        if self.args.exclusive {
+            return;
+        }
+        if let Some(a) = &self.kit.audio {
+            let t = Instant::now();
+            match a.set_exclusive(false) {
+                Ok(true) => println!("audio: shared again for the menu ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+                Ok(false) => {}
+                Err(e) => crate::diag_warn!("audio: cannot switch back to shared mode: {e}"),
+            }
+        }
+    }
+
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
         crate::diag_warn!("osu-app: {msg}");
         self.failed = Some(msg);
@@ -466,6 +482,7 @@ impl Game<'_, '_, '_> {
             play.record_diag();
             play.report();
             play.release(&mut self.kit);
+            self.shared_audio_for_menu();
             let failure = play.take_failure();
             match self.menu.as_mut() {
                 Some(menu) => {
@@ -514,6 +531,7 @@ impl Game<'_, '_, '_> {
                 let play = match app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit) {
                     Ok(p) => p,
                     Err(e) => {
+                        self.shared_audio_for_menu();
                         if let Some(menu) = self.menu.as_mut() {
                             menu.shell.play_failed(e);
                         }

@@ -338,7 +338,7 @@ impl Settings {
         if a.skin.is_none() {
             a.skin = self.skin.clone();
         }
-        a.exclusive |= self.exclusive_audio;
+        a.exclusive_in_play |= self.exclusive_audio;
         a.no_raw_input |= !self.raw_input;
     }
 }
