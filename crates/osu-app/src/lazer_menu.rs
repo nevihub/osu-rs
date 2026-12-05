@@ -221,7 +221,11 @@ impl LazerMenu {
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
         let cursor = tree.add(content, Kind::Sprite);
         tree.set_type_name(cursor, "MenuCursor");
-        tree.set_origin(cursor, Anchor::CENTRE);
+        // lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs Cursor.load: the sprite's top-left (the arrow's tip) sits at the
+        // pointer, and the cursor container is scaled by `MenuCursorSize * base_scale` (base_scale 0.15).
+        // shortcut: MenuCursorSize is lazer's default 1.0 (not read from the player's lazer settings yet).
+        tree.set_origin(cursor, Anchor::TOP_LEFT);
+        tree.set_scale(cursor, osu_ui::Vec2::splat(MENU_CURSOR_SIZE * MENU_CURSOR_BASE_SCALE));
         let mut store = TextureStore::new(assets, "resources", 2.0);
         tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
         tree.set_alpha(cursor, 0.0);
@@ -361,6 +365,11 @@ impl LazerMenu {
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
     }
 }
+
+/// lazer: MenuCursorContainer.Cursor `base_scale`.
+const MENU_CURSOR_BASE_SCALE: f32 = 0.15;
+/// lazer: OsuConfigManager `MenuCursorSize` default.
+const MENU_CURSOR_SIZE: f32 = 1.0;
 
 #[cfg(test)]
 mod tests {
