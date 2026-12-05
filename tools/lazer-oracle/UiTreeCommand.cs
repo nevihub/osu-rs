@@ -1,0 +1,544 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using osu.Framework;
+using osu.Framework.Allocation;
+using osu.Framework.Configuration;
+using osu.Framework.Graphics;
+using osu.Framework.Graphics.Containers;
+using osu.Framework.Platform;
+using osu.Framework.Screens;
+using osu.Game;
+using osu.Game.Beatmaps;
+using osu.Game.Configuration;
+using osu.Game.Graphics.Containers;
+using osu.Game.Database;
+using osu.Game.Rulesets.Osu;
+using osu.Game.Rulesets.Osu.Mods;
+using osu.Game.Rulesets.Scoring;
+using osu.Game.Scoring;
+using osu.Game.Screens;
+using osu.Game.Screens.Play;
+using osu.Game.Screens.Play.HUD;
+using osu.Game.Tests.Visual;
+using osuTK;
+
+namespace LazerOracle
+{
+    /// <summary>
+    /// <c>ui-tree</c>: hosts one lazer component or screen in a headless game host (lazer's own OsuGameBase, the way its test scenes do),
+    /// moves the game clock in fixed steps, and writes the drawable tree (type, name, screen-space quad, alpha, colour, text, texture, ...)
+    /// at the requested times, in ms after the target was loaded and first updated.
+    /// </summary>
+    public static class UiTreeCommand
+    {
+        public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
+
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause" };
+
+        public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath)
+        {
+            if (!SKINS.Contains(skin))
+                throw new ArgumentException($"ui-tree: unknown skin {skin}. Skins: {string.Join(", ", SKINS)}.");
+
+            if (!TARGETS.Contains(target))
+                throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
+
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause";
+
+            if (needsMap && mapPath == null)
+                throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
+
+            LoadedMap? map = mapPath != null ? LoadedMap.Load(mapPath, null) : null;
+
+            string scratch = Path.Combine(Path.GetTempPath(), "lazer-oracle-ui-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(scratch);
+            string oldCwd = Environment.CurrentDirectory;
+            string absOut = Path.GetFullPath(outPath, oldCwd);
+            if (File.Exists(absOut)) File.Delete(absOut);
+
+            if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null)
+                osu.Framework.Logging.Logger.NewEntry += e => { if (e.Level >= osu.Framework.Logging.LogLevel.Important && !e.Message.StartsWith("Could not load localisations")) Console.Error.WriteLine($"[log] {e.Message} {e.Exception}"); };
+
+            UiGame game;
+            var wall = System.Diagnostics.Stopwatch.StartNew();
+
+            try
+            {
+                Environment.CurrentDirectory = scratch;
+                game = new UiGame(target, map, mapPath == null ? null : Path.GetFullPath(mapPath, oldCwd), times, maxDepth, onlyPresent, skin);
+
+                var host = new UiHost("lazer-oracle-ui-" + Guid.NewGuid().ToString("N"), stepMs, size);
+                host.OnStep = _ => game.StepTracks();
+                game.StepMs = stepMs;
+                game.FreezeHost = host;
+                host.Run(game);
+
+                // lazer's own Dispose of a half-loaded screen can throw (e.g. ReplayFailIndicator while its player was still loading); the snapshots are already taken
+                try { host.Dispose(); }
+                catch (Exception e) { Console.Error.WriteLine($"ui-tree: note: disposing the host threw {e.GetType().Name} (ignored, snapshots were taken)"); }
+            }
+            finally
+            {
+                Environment.CurrentDirectory = oldCwd;
+                try { Directory.Delete(scratch, true); } catch { }
+            }
+
+            if (game.Failure != null)
+                throw new InvalidOperationException("ui-tree failed: " + game.Failure);
+
+            if (game.Snapshots.Count != times.Length)
+                throw new InvalidOperationException($"ui-tree: the host ended after {game.Snapshots.Count} of {times.Length} snapshots");
+
+            write(absOut, target, map, size, stepMs, game, wall.ElapsedMilliseconds);
+        }
+
+        private static void write(string path, string target, LoadedMap? map, Size size, double stepMs, UiGame game, long wallMs)
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.Append("  \"schema\": 1,\n");
+            sb.Append("  \"lazer_version\": ").Append(JsonOut.Str(LoadedMap.LazerVersion)).Append(",\n");
+            sb.Append("  \"target\": ").Append(JsonOut.Str(target)).Append(",\n");
+            sb.Append("  \"size\": [").Append(size.Width).Append(", ").Append(size.Height).Append("],\n");
+            sb.Append("  \"step_ms\": ").Append(JsonSerializer.Serialize(stepMs)).Append(",\n");
+            sb.Append("  \"map_md5\": ").Append(map == null ? "null" : JsonOut.Str(map.Md5)).Append(",\n");
+            sb.Append("  \"skin\": ").Append(JsonOut.Str(game.SkinName)).Append(",\n");
+            sb.Append("  \"root\": ").Append(JsonOut.Str(game.RootDescription)).Append(",\n");
+            sb.Append("  \"wall_ms\": ").Append(wallMs).Append(",\n");
+            sb.Append("  \"snapshots\": [");
+
+            for (int i = 0; i < game.Snapshots.Count; i++)
+            {
+                Snapshot s = game.Snapshots[i];
+                sb.Append(i == 0 ? "\n    {" : ",\n    {");
+                sb.Append("\"time\": ").Append(JsonSerializer.Serialize(s.Time));
+                sb.Append(", \"host_time\": ").Append(JsonSerializer.Serialize(s.HostTime));
+                if (s.GameplayTime != null) sb.Append(", \"gameplay_time\": ").Append(JsonSerializer.Serialize(s.GameplayTime.Value));
+                sb.Append(", \"node_count\": ").Append(s.Nodes.Count);
+                sb.Append(", \"nodes\": [");
+
+                for (int j = 0; j < s.Nodes.Count; j++)
+                {
+                    sb.Append(j == 0 ? "\n      " : ",\n      ");
+                    sb.Append(s.Nodes[j]);
+                }
+
+                sb.Append("\n    ]}");
+            }
+
+            sb.Append("\n  ]\n}\n");
+
+            string text = sb.ToString();
+            using (JsonDocument.Parse(text)) { }
+
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+        }
+
+        public sealed class Snapshot
+        {
+            public double Time, HostTime;
+            public double? GameplayTime;
+            public List<string> Nodes = new List<string>();
+        }
+
+        /// <summary>A headless host whose game clock moves by exactly one fixed step per update frame, and whose window has the requested size.</summary>
+        private sealed class UiHost : HeadlessGameHost
+        {
+            private sealed class StepClock : osu.Framework.Timing.IClock
+            {
+                private double time;
+                public double CurrentTime => time;
+                public double Rate => 1;
+                public bool IsRunning => true;
+                public void Advance(double ms) => time += ms;
+            }
+
+            private readonly StepClock clock = new StepClock();
+            private readonly osu.Framework.Timing.FramedClock framed;
+            private readonly double stepMs;
+            private readonly Size size;
+
+            public Action<double>? OnStep;
+
+            /// <summary>While true the game clock does not move: async loads run in real time, so without this the clock would be at a different place every time a screen finished loading.</summary>
+            public volatile bool Frozen = true;
+
+            public UiHost(string name, double stepMs, Size size)
+                : base(name, new HostOptions(), realtime: false)
+            {
+                this.stepMs = stepMs;
+                this.size = size;
+                framed = new osu.Framework.Timing.FramedClock(clock);
+            }
+
+            protected override osu.Framework.Timing.IFrameBasedClock SceneGraphClock => framed;
+
+            protected override void SetupConfig(IDictionary<FrameworkSetting, object> defaultOverrides)
+            {
+                // The window size of a headless host is this setting (GameHost.UpdateFrame sets Root.Size from it when there is no window).
+                defaultOverrides[FrameworkSetting.WindowedSize] = size;
+                base.SetupConfig(defaultOverrides);
+            }
+
+            protected override void SetupForRun()
+            {
+                base.SetupForRun();
+
+                var prop = typeof(osu.Framework.Development.DebugUtils).GetProperty("RealtimeClock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                           ?? throw new InvalidOperationException("osu-framework has no DebugUtils.RealtimeClock any more");
+                prop.SetValue(null, clock);
+            }
+
+            public double HostTime => clock.CurrentTime;
+            public osu.Framework.Timing.IClock StepSource => clock;
+
+            protected override void UpdateFrame()
+            {
+                if (!Frozen) clock.Advance(stepMs);
+                framed.ProcessFrame();
+                OnStep?.Invoke(stepMs);
+                base.UpdateFrame();
+            }
+        }
+
+        private sealed class SteppedTrack : osu.Game.Tests.Visual.OsuTestScene.ClockBackedTestWorkingBeatmap.TrackVirtualManual
+        {
+            public SteppedTrack(osu.Framework.Timing.IFrameBasedClock reference, double length)
+                : base(reference)
+            {
+                Length = length;
+            }
+
+            public void StepNow() => UpdateState();
+        }
+
+        private partial class UiGame : OsuGameBase
+        {
+            private readonly string target;
+            private readonly LoadedMap? map;
+            private readonly string? mapFile;
+            private readonly double[] times;
+            private readonly int maxDepth;
+            private readonly bool onlyPresent;
+            private readonly string skin;
+
+            public double StepMs;
+            internal UiHost? FreezeHost;
+            public string? Failure;
+            public string RootDescription = "";
+            public string SkinName => skin;
+            public readonly List<Snapshot> Snapshots = new List<Snapshot>();
+            private readonly List<SteppedTrack> tracks = new List<SteppedTrack>();
+
+            private Drawable? root;
+            private Func<Drawable>? dumpRoot;
+            private Func<bool> ready = () => true;
+            private Action? onStart;
+            private Func<double?> gameplayTime = () => null;
+
+            private OsuScreenStack? stack;
+            private double? startHostTime;
+            private int next;
+            private long wallStart;
+
+            /// <summary>
+            /// The gameplay clock smooths the track time with an InterpolatingFramedClock that has its own real-time stopwatch;
+            /// it is replaced by the host's step clock (same as JudgeCommand), so the gameplay time depends on the steps only.
+            /// </summary>
+            private static void removeRealTimeFromGameplayClock(GameplayClockContainer container, osu.Framework.Timing.IClock stepSource)
+            {
+                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+
+                object beatmapClock = typeof(GameplayClockContainer).GetField("GameplayClock", any)?.GetValue(container)
+                                      ?? throw new InvalidOperationException("GameplayClockContainer.GameplayClock not found");
+                object interpolating = typeof(FramedBeatmapClock).GetField("interpolatedTrack", any)?.GetValue(beatmapClock)
+                                       ?? throw new InvalidOperationException("FramedBeatmapClock.interpolatedTrack not found");
+                var field = typeof(osu.Framework.Timing.InterpolatingFramedClock).GetField("realtimeClock", any)
+                            ?? throw new InvalidOperationException("InterpolatingFramedClock.realtimeClock not found");
+                field.SetValue(interpolating, new osu.Framework.Timing.FramedClock(stepSource));
+            }
+
+            public void StepTracks() { foreach (var t in tracks) t.StepNow(); }
+
+            public UiGame(string target, LoadedMap? map, string? mapFile, double[] times, int maxDepth, bool onlyPresent, string skin)
+            {
+                this.skin = skin;
+                this.target = target;
+                this.map = map;
+                this.mapFile = mapFile;
+                this.times = times;
+                this.maxDepth = maxDepth;
+                this.onlyPresent = onlyPresent;
+            }
+
+            // Same container lazer's OsuGame uses (OsuGame.CreateScalingContainer): 1024x768 target size, UI scale 1, so the layout equals the real game.
+            protected override Container CreateScalingContainer() => new ScalingContainer(ScalingMode.Everything);
+
+            protected override void LoadComplete()
+            {
+                base.LoadComplete();
+                wallStart = Environment.TickCount64;
+
+                // lazer's built-in skins (the legacy ones are the "Classic" and "Retro" skins from osu.Game.Resources)
+                SkinManager.CurrentSkinInfo.Value = skin switch
+                {
+                    "argon" => osu.Game.Skinning.ArgonSkin.CreateInfo().ToLiveUnmanaged(),
+                    "argon-pro" => osu.Game.Skinning.ArgonProSkin.CreateInfo().ToLiveUnmanaged(),
+                    "triangles" => osu.Game.Skinning.TrianglesSkin.CreateInfo().ToLiveUnmanaged(),
+                    "classic" => osu.Game.Skinning.DefaultLegacySkin.CreateInfo().ToLiveUnmanaged(),
+                    "retro" => osu.Game.Skinning.RetroSkin.CreateInfo().ToLiveUnmanaged(),
+                    _ => throw new ArgumentException($"ui-tree: unknown skin {skin}. Skins: argon, argon-pro, triangles, classic, retro."),
+                };
+
+                if (map != null)
+                {
+                    map.Working.TrackFactory = length => { var t = new SteppedTrack(Clock, length); tracks.Add(t); return t; };
+                    map.Working.LoadTrack();
+                    Beatmap.Value = map.Working;
+                    Ruleset.Value = map.Ruleset.RulesetInfo;
+                }
+
+                switch (target)
+                {
+                    case "argon-accuracy":
+                    {
+                        var sp = new ScoreProcessor(new OsuRuleset());
+                        sp.Accuracy.Value = 1;
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[] { (typeof(ScoreProcessor), sp) },
+                            Child = root = new ArgonAccuracyCounter { Anchor = Anchor.Centre, Origin = Anchor.Centre },
+                        });
+                        onStart = () => sp.Accuracy.Value = 0.9654;
+                        RootDescription = "ArgonAccuracyCounter, accuracy 100% then set to 96.54% at t=0 (RollingDuration 250 ms)";
+                        break;
+                    }
+
+                    case "argon-combo":
+                    {
+                        var sp = new ScoreProcessor(new OsuRuleset());
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[] { (typeof(ScoreProcessor), sp) },
+                            Child = root = new ArgonComboCounter { Anchor = Anchor.Centre, Origin = Anchor.Centre },
+                        });
+                        onStart = () => sp.Combo.Value = 42;
+                        RootDescription = "ArgonComboCounter, combo 0 then set to 42 at t=0";
+                        break;
+                    }
+
+                    case "hud":
+                    case "pause":
+                    case "player":
+                    case "player-loader":
+                    {
+                        SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() };
+                        Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
+
+                        var player = new TestReplayPlayer(allowPause: true, showResults: false);
+                        player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);
+
+                        if (target == "player-loader")
+                        {
+                            var loader = new PlayerLoader(() => player);
+                            root = loader;
+                            ready = () => loader.LoadState >= LoadState.Loaded && loader.IsCurrentScreen() && settled(loader);
+                            RootDescription = "PlayerLoader (autoplay of the given map)";
+                            stack.Push(loader);
+                        }
+                        else
+                        {
+                            // the HUD fills itself from async skin loads: zero is the moment its tree stopped growing
+                            ready = () => player.LoadState >= LoadState.Loaded && player.IsCurrentScreen() && settled(player.HUDOverlay);
+                            gameplayTime = () => player.LoadState >= LoadState.Loaded ? player.GameplayClockContainer.CurrentTime : null;
+
+                            if (target == "hud")
+                            {
+                                root = player;
+                                dumpRoot = () => player.HUDOverlay;
+                                RootDescription = "Player.HUDOverlay of an autoplay run (default skin = Argon)";
+                            }
+                            else if (target == "pause")
+                            {
+                                root = player;
+                                dumpRoot = () => (Drawable)typeof(Player).GetProperty("PauseOverlay", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                onStart = () => { if (!player.Pause()) throw new InvalidOperationException("pause: Player.Pause() refused"); };
+                                RootDescription = "Player.PauseOverlay after Player.Pause() at t=0 (autoplay)";
+                            }
+                            else
+                            {
+                                root = player;
+                                RootDescription = "Player screen (autoplay)";
+                            }
+
+                            stack.Push(player);
+                        }
+
+                        break;
+                    }
+
+                    case "song-select":
+                    {
+                        // lazer's song select reads the beatmap database: import the map as an .osz into the scratch realm of this run
+                        string osz = Path.Combine(Environment.CurrentDirectory, "oracle.osz");
+                        using (var zip = System.IO.Compression.ZipFile.Open(osz, System.IO.Compression.ZipArchiveMode.Create))
+                            System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, mapFile!, "map.osu");
+
+                        var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
+                        var leaderboards = new osu.Game.Online.Leaderboards.LeaderboardManager();
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        var volume = new osu.Game.Overlays.VolumeOverlay();
+                        var beatmapStore = new osu.Game.Database.RealmDetachedBeatmapStore();
+                        stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
+
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Screens.Menu.OsuLogo), logo),
+                                (typeof(osu.Game.Online.Leaderboards.LeaderboardManager), leaderboards),
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                                (typeof(osu.Game.Overlays.VolumeOverlay), volume),
+                                (typeof(osu.Game.Database.BeatmapStore), beatmapStore),
+                            },
+                            Children = new Drawable[] { beatmapStore, leaderboards, notifications, logo, volume, stack },
+                        });
+
+                        var import = BeatmapManager.Import(new ImportTask(osz));
+                        var screen = new osu.Game.Screens.Select.SoloSongSelect();
+                        root = screen;
+                        bool pushed = false;
+                        ready = () =>
+                        {
+                            if (!pushed)
+                            {
+                                if (!import.IsCompleted) return false;
+                                if (import.IsFaulted) throw import.Exception!;
+                                pushed = true;
+                                Ruleset.Value = map!.Ruleset.RulesetInfo;
+                                var set = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault() ?? throw new InvalidOperationException("song-select: the import produced no beatmap set");
+                                Beatmap.Value = BeatmapManager.GetWorkingBeatmap(set.Beatmaps.First());
+                                stack!.Push(screen);
+                                return false;
+                            }
+
+                            return screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
+                        };
+                        RootDescription = "SoloSongSelect with the map imported into a scratch realm";
+                        break;
+                    }
+
+                    case "results":
+                    {
+                        Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
+                        var info = new ScoreInfo(map!.Working.BeatmapInfo, map.Ruleset.RulesetInfo)
+                        {
+                            Accuracy = 0.9654,
+                            TotalScore = 1234567,
+                            MaxCombo = 321,
+                            Rank = ScoreRank.A,
+                            Date = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero),
+                            User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = 2 },
+                            Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300, [HitResult.Ok] = 12, [HitResult.Meh] = 3, [HitResult.Miss] = 2, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
+                            MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
+                        };
+                        var screen = new osu.Game.Screens.Ranking.SoloResultsScreen(info);
+                        root = screen;
+                        ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
+                        RootDescription = "SoloResultsScreen with a made-up ScoreInfo";
+                        stack.Push(screen);
+                        break;
+                    }
+                }
+
+                if (root != null && stack == null)
+                {
+                    // components added with Add(...) above: root is their child; ready when loaded
+                    var r = root;
+                    ready = () => r.LoadState >= LoadState.Loaded;
+                }
+            }
+
+            private static readonly int TIMEOUT_S = int.TryParse(Environment.GetEnvironmentVariable("ORACLE_TIMEOUT_S"), out int ts) ? ts : 120;
+            private int lastCount = -1;
+            private long stableSince;
+
+            /// <summary>
+            /// Screens and the HUD fill themselves from async loads that run on thread-pool threads in REAL time while the game clock runs
+            /// as fast as the host can step it, so game time says nothing about whether they are done. The tree counts as settled when its
+            /// drawable count has not changed for SETTLE_WALL_MS of wall time. (shortcut: a load that takes longer than that with no tree
+            /// change in between is missed; raise SETTLE_WALL_MS via ORACLE_SETTLE_MS if a dump comes out half-built.)
+            /// </summary>
+            private bool settled(Drawable tree)
+            {
+                var lines = new List<string>();
+                UiTreeDump.Dump(tree, 1000, false, lines);
+
+                if (lines.Count != lastCount)
+                {
+                    lastCount = lines.Count;
+                    stableSince = Environment.TickCount64;
+                }
+
+                return Environment.TickCount64 - stableSince >= SETTLE_WALL_MS;
+            }
+
+            private static readonly long SETTLE_WALL_MS = long.TryParse(Environment.GetEnvironmentVariable("ORACLE_SETTLE_MS"), out long v) ? v : 1000;
+
+            protected override void Update()
+            {
+                base.Update();
+
+                if (Failure != null || root == null || next >= times.Length)
+                    return;
+
+                if (Environment.TickCount64 - wallStart > TIMEOUT_S * 1000)
+                {
+                    Failure = $"timed out after {TIMEOUT_S} s of wall time (target {target}, root load state {root.LoadState})";
+                    Host.Exit();
+                    return;
+                }
+
+                if (startHostTime == null && ready())
+                {
+                    startHostTime = Clock.CurrentTime;
+                    FreezeHost!.Frozen = false;
+                    onStart?.Invoke();
+                }
+            }
+
+            protected override void UpdateAfterChildren()
+            {
+                base.UpdateAfterChildren();
+
+                if (Failure != null || startHostTime == null || next >= times.Length)
+                    return;
+
+                double t = Clock.CurrentTime - startHostTime.Value;
+
+                if (t + 1e-6 < times[next])
+                    return;
+
+                Drawable dumpRootNow = dumpRoot?.Invoke() ?? root!;
+
+                var snap = new Snapshot { Time = t, HostTime = Clock.CurrentTime, GameplayTime = gameplayTime() };
+                UiTreeDump.Dump(dumpRootNow, maxDepth, onlyPresent, snap.Nodes);
+                Snapshots.Add(snap);
+                next++;
+
+                if (next >= times.Length)
+                    Host.Exit();
+            }
+        }
+    }
+}

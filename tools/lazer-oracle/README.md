@@ -132,6 +132,16 @@ Coverage: `reference/maps` holds ten maps chosen for object shapes and six chose
   "samples": [ 0, 0, ... ] }                                  // 16-bit, interleaved, frames * channels values
 ```
 
+## ui-tree (spike)
+
+`ui-tree <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] -o <out.json>`: hosts one lazer component or screen in a headless game host and writes its drawable tree at each time. Format: `reference/golden/SCHEMA.md`, section `ui-tree`.
+
+Targets (all need no window, sound device or network): `argon-accuracy`, `argon-combo` (a counter changed at t=0), `hud` (Player.HUDOverlay of an autoplay run, default skin Argon), `player` (the whole Player screen incl. the playfield with hit circles, sliders, spinners, approach circles, judgements, cursor; use `--only-present` and times like 3000,6000,10000, gameplay time is in `gameplay_time`), `pause` (PauseOverlay after `Player.Pause()` at t=0), `player-loader`, `results` (`SoloResultsScreen` with a made-up ScoreInfo), `song-select` (`SoloSongSelect`, the map imported from a temp `.osz`). The map targets need `--map`; use `reference/maps/linear.osu`.
+
+How it is made reproducible: the host is lazer's own `OsuGameBase` in a `HeadlessGameHost` (a copy of the `judge` stepped host) with its window size set from the `WindowedSize` setting, inside `ScalingContainer(ScalingMode.Everything)` as in `OsuGame` (UI scale 1, so 1080p shows 1365x768 UI units). The game clock is frozen while the target loads (its async loads run in real time on thread-pool threads), is let go when the tree has not changed in size for one second of wall time (`ORACLE_SETTLE_MS`), and then moves `--step-ms` per update frame; snapshots are taken after the frame's layout. The gameplay clock's real-time stopwatch is replaced as in `judge`. Storage and realm live in a temp folder that is deleted at the end; the user's lazer data is not touched. `ORACLE_DEBUG=1` prints lazer's log, `ORACLE_TIMEOUT_S` (default 120) the wall-time limit.
+
+Known limits: only English text (the oracle runs with `InvariantGlobalization`, so lazer's localisation stores for other languages fail to load: harmless noise in the log); no real background image or logo in screens that need `OsuGame` (menu, toolbar, background stack are not hosted); beat-synced drawables follow lazer's audio track, which is not stepped in `song-select`; disposing a half-loaded screen can throw inside lazer (ignored when the snapshots were taken); a dump takes 1.5 to 5 s of wall time.
+
 ## Safety rule
 
 `client.realm` is the user's real game data. The tool copies that one file to a temp folder and opens the copy in Realm's dynamic, read-only mode (no schema declared, no migration). It never opens the original and never opens anything writable. If the read-only open fails, the command stops with an error.

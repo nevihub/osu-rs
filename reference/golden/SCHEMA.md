@@ -236,6 +236,44 @@ Mods: for the 16 maps in `reference/maps` and the mod sets HR+DT, EZ+HT and HD, 
 
 Tests compare every field exactly, lookup names in order; times (`start_time`, `end_time`, `time`, which only line the file up with `objects`) within `1e-6`. The Rust side does not write `plays`.
 
+## `ui-tree`
+
+Files in `reference/golden/ui/`. lazer's drawable tree (a UI component or a whole screen) at given times, from the oracle command `ui-tree` (README of the oracle: "ui-tree"). Spike status: format may still change; not hash-locked.
+
+```jsonc
+{ "schema": 1, "lazer_version": "", "target": "results", "size": [1920, 1080], "step_ms": 4,
+  "map_md5": "..." /* or null */, "root": "what was hosted", "wall_ms": 0,   // wall_ms varies per run
+  "snapshots": [ { "time": 0, "host_time": 0, "gameplay_time": 0 /* player targets only */, "node_count": 0,
+      "nodes": [ { /* one drawable per entry, pre-order = draw order */ } ] } ] }
+```
+
+`time` is game-clock ms since the target was loaded and settled (the clock is frozen until then), a multiple of `step_ms` (the first step at or after the requested time). `host_time` is not stable between runs: ignore it. A node:
+
+| Field | Meaning |
+|---|---|
+| `path` | `"0.3.1"`: index of each ancestor in its parent's draw-ordered child list. The key to compare a node by. |
+| `depth`, `type`, `name` | nesting depth, C# class name without generics, `Drawable.Name` (only when set) |
+| `load_state`, `present`, `alive`, `always_present` | `present` = lazer's `IsPresent` (alpha > 0 or always present); a node that is not present is not drawn. A node not yet loaded has only `path`, `depth`, `type`, `load_state`. |
+| `alpha`, `z` | own `Alpha`, own `Depth` |
+| `quad` | `ScreenSpaceDrawQuad` in window pixels, 8 numbers: TL, TR, BR, BL as x,y. This is where the drawable ends up (parents' position, scale, rotation, anchors, padding all applied) |
+| `draw_size` | `DrawSize` in the drawable's own units (UI units: 1365.33 x 768 for a 1920x1080 window at UI scale 1) |
+| `position`, `size`, `anchor`, `origin`, `scale`, `rotation`, `shear`, `relative_size_axes`, `relative_position_axes`, `fill_mode` | local layout inputs; `scale`, `rotation`, `shear`, `fill_mode` and the two axes are left out at their default |
+| `draw_colour` | the colour it draws with (own colour times every parent's, alpha included): `[r,g,b,a]` sRGB 0..1, or `{tl,tr,bl,br}` for a gradient |
+| `colour` | own `Colour`, only when not white |
+| `blending` | `Source/Destination/RGBEquation` of the blending in force, e.g. `SrcAlpha/OneMinusSrcAlpha/Add` (normal alpha) |
+| `masking`, `corner_radius`, `corner_exponent`, `masking_smoothness`, `border_thickness`, `border_colour` | containers that clip (and round) their children |
+| `edge_effect` | `{type, radius, roundness, offset, colour, hollow}`: shadow or glow around a container |
+| `buffered` | `{blur_sigma, grayscale}` of a `BufferedContainer` (blur, grayscale of everything under it) |
+| `hit_object` | on a `DrawableHitObject` (circle, slider, head, tail, repeat, tick, spinner): `{type, start_time, combo_index, index_in_combo, state, result}`: the semantic identity, match by `(type, start_time)` instead of by path |
+| `path_radius`, `path_vertices` | on a slider body (`Path`): radius and the flat vertex list `[x0,y0,x1,y1,..]` in the path's own pixels |
+| `padding` | `[top, right, bottom, left]`, containers only |
+| `text`, `font`, `shadow`, `spacing`, `multiline`, `truncate` | `SpriteText`: the text as shown, `{family, weight, size, italics, fixed_width}` |
+| `texture`, `texture_rect` | `Sprite` (also `Box`, `Circle`): `{name, width, height, scale_adjust}` (the name is empty for the white pixel and for atlas pieces without an asset name) and the texture rectangle drawn |
+
+Non-finite floats (an infinite size) are the strings `"inf"`, `"-inf"`, `"nan"`. Floats are exact (widened to double).
+
+Stable between runs (PROVEN, two fresh runs per target, diffed field by field): bit for bit for `argon-accuracy`, `hud`, `results`, `player-loader`, `pause` and the whole playfield of `player` with the classic skin; with the Argon skin the only differences are the wall-clock "Played on" text of the replay overlay and the layout widths that follow it; `song-select` differs in a few alpha values of beat-synced carets (they follow the real audio track). `texture.name` is always empty: osu-framework never sets `Texture.AssetName`, so the skin lookup name is not in the dump (width and height are); match sprites by owner type, `hit_object` and texture size.
+
 ## Comparing
 
 Tests compare integers and strings exactly, times within `1e-6` ms, and positions and sizes within `1e-3` osu! pixels. A test prints the largest difference it saw. Widening a tolerance is a proposal to the orchestrator, with the measured difference.

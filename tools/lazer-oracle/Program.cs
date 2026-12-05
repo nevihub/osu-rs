@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace LazerOracle
 {
@@ -18,6 +19,8 @@ namespace LazerOracle
               offsets       [--data <lazer data folder>] -o <out.json>
               decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
               decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
+              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] -o <out.json>
+                            targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results (lazer's drawable tree, headless)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
             Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.
@@ -56,25 +59,29 @@ namespace LazerOracle
 
             string command = args[0];
             var positional = new List<string>();
+            bool onlyPresent = false;
             var options = new Dictionary<string, string>(StringComparer.Ordinal);
 
             for (int i = 1; i < args.Length; i++)
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
 
                     options[a == "-o" ? "--out" : a] = args[++i];
                 }
+                else if (a == "--only-present")
+                    onlyPresent = true;
                 else if (a.StartsWith('-'))
                     throw new ArgumentException($"Unknown option {a}.");
                 else
                     positional.Add(a);
             }
 
+            // --only-present is a flag without a value
             string outPath() => options.TryGetValue("--out", out string? o) ? o : throw new ArgumentException("-o <out.json> is required.");
             string? mods() => options.GetValueOrDefault("--mods");
 
@@ -152,6 +159,19 @@ namespace LazerOracle
                 case "decode-sample":
                     DecodeSampleCommand.Run(positional.ToArray(), outPath());
                     return 0;
+
+                case "ui-tree":
+                {
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    string sizeText = options.GetValueOrDefault("--size") ?? "1920x1080";
+                    string[] wh = sizeText.Split('x');
+                    if (wh.Length != 2 || !int.TryParse(wh[0], out int sw) || !int.TryParse(wh[1], out int sh)) throw new ArgumentException($"--size must look like 1920x1080, got {sizeText}.");
+                    double[] times = (options.GetValueOrDefault("--times") ?? "0,100,500,2000").Split(',').Select(t => double.Parse(t, inv)).ToArray();
+                    double step = double.Parse(options.GetValueOrDefault("--step-ms") ?? "4", inv);
+                    int depth = int.Parse(options.GetValueOrDefault("--max-depth") ?? "1000", inv);
+                    UiTreeCommand.Run(onePositional("target"), options.GetValueOrDefault("--map"), new System.Drawing.Size(sw, sh), times, step, depth, onlyPresent, options.GetValueOrDefault("--skin") ?? "argon", outPath());
+                    return 0;
+                }
 
                 default:
                     throw new ArgumentException($"Unknown command {command}.\n{usage}");

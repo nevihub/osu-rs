@@ -8,6 +8,7 @@
 *.osz
 *.png.tmp
 /reference/golden/*.json
+/reference/golden/ui/
 /.assets
 
 # Renders that contain stable skin art: local only
