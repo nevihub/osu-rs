@@ -1,31 +1,43 @@
-//! The UI texture atlas: 1024 x 1024 pages with mipmaps, packed like osu-framework's `TextureAtlas`.
+//! The UI texture atlas pages of one renderer: 1024 x 1024 textures with mipmaps, written the way lazer's renderer writes
+//! osu-framework's `TextureAtlas` pages.
 //!
-//! framework: osu.Framework/Graphics/Textures/TextureAtlas.cs (PADDING, page size), TextureAtlas.BackingAtlasTexture.cs
-//! (the padding pixels), Graphics/Rendering/IRenderer.cs (MAX_MIPMAP_LEVELS = 3).
+//! Where a picture sits is decided when it is registered (`ui_place.rs`: the framework's `TextureAtlas.findPosition`); this
+//! file writes its pixels there the first time a scene draws it:
 //!
-//! Each picture sits in a block with `PAD` (12) pixels of padding on every side: the padding carries the colour of the
-//! nearest edge pixel with alpha 0 (`transferBorderPixel` with the default wrap mode), so the one-pixel inflation the
-//! framework draws for edge smoothing and the mipmap levels fade into transparency. Blocks start on multiples of 8, so
-//! the three mipmap levels (2x2 box filters of the level above, as the GPU makes them) never mix two pictures.
+//! * framework: TextureAtlas.BackingAtlasTexture.SetData: the padding around the picture (`PAD` = 12 pixels each side) is
+//!   uploaded before the picture. A corner, or a side, is only written when the pixel it copies is not black (the page starts
+//!   as transparent black); it carries the nearest edge pixel's colour and alpha 0, or the edge pixel's alpha when the
+//!   picture's wrap mode on that axis is not `None`. The white pixel the framework puts at (0, 0) of every page is written
+//!   with its (opaque, `Repeat`) padding when the page is made.
+//! * framework: Graphics/Veldrid/Textures/VeldridTexture.cs Upload: after any upload the whole mip chain is made from level 0
+//!   by the GPU (`CommandList.GenerateMipmaps`); the sampler reads levels 0 to `IRenderer.MAX_MIPMAP_LEVELS` (3). The chain
+//!   is made here on the CPU for the part of the page that changed (a mip texel depends on its 2x2 cell only, so a changed
+//!   region needs only the cells it touches, in every level), with the rule Direct3D11 on the oracle's GPU follows: a plain
+//!   average of the four straight RGBA texels, rounded to nearest; an exact tie goes down, except for the values 15, 31, ...,
+//!   111 (below 127) of a tie `k + 0.5`, which go up (`avg4`; PROVEN on an RTX 2060 by `lazer-oracle atlas-mip-probe`, 87040
+//!   texels of random data and every tie value 0..254, no exception).
 
 use crate::builder::UiRect;
+use crate::registry::UiImageData;
+use crate::ui::Wrap;
+use crate::ui_place::{keeps_alpha, PAD};
+use std::collections::HashMap;
 
-pub(crate) const UI_PAGE: u32 = 1024;
-/// framework: TextureAtlas.PADDING / 2.
-pub(crate) const PAD: u32 = 12;
+pub(crate) use crate::ui_place::UI_PAGE;
 /// Level 0 plus `IRenderer.MAX_MIPMAP_LEVELS`.
 pub(crate) const MIP_LEVELS: u32 = 4;
 /// Pages one bind group shows.
 pub(crate) const PAGES_PER_SET: u32 = 8;
-/// The biggest picture a page holds.
-pub(crate) const MAX_IMAGE: u32 = UI_PAGE - 2 * PAD;
+
+const PAGE_PX: usize = UI_PAGE as usize;
 
 pub(crate) struct UiPage {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
-    x: u32,
-    y: u32,
-    row_h: u32,
+    /// The page number the registry's placement gave it.
+    global: u32,
+    /// Levels 0 to 2 as they are on the GPU (level 3 is written without a copy kept): the pixels the next level is made from.
+    levels: [Vec<u8>; 3],
     /// Pictures on the page not yet removed.
     live: u32,
 }
@@ -33,29 +45,103 @@ pub(crate) struct UiPage {
 #[derive(Default)]
 pub(crate) struct UiAtlas {
     pub pages: Vec<Option<UiPage>>,
+    by_global: HashMap<u32, usize>,
     scratch: Vec<u8>,
-    level: Vec<u8>,
+    level3: Vec<u8>,
 }
 
-fn round8(v: u32) -> u32 {
-    v.div_ceil(8) * 8
+/// A rectangle in whole pixels: left, top, right, bottom (exclusive).
+type Rect = [usize; 4];
+
+/// The Direct3D11 mip rule (see the file header): the value of the average of four 8-bit texels.
+#[inline]
+fn avg4(a: u8, b: u8, c: u8, d: u8) -> u8 {
+    let sum = a as u32 + b as u32 + c as u32 + d as u32;
+    let k = sum >> 2;
+    let up = match sum & 3 {
+        0 | 1 => false,
+        2 => k < 127 && k % 16 == 15,
+        _ => true,
+    };
+    (k + up as u32) as u8
 }
 
-/// Shelf placement of a `bw` x `bh` block in a page; the new shelf state on success.
-fn shelf(p: &UiPage, bw: u32, bh: u32) -> Option<(u32, u32, [u32; 3])> {
-    let (mut x, mut y, mut row_h) = (p.x, p.y, p.row_h);
-    if bw > UI_PAGE {
-        return None;
+/// The texels of `dst` (a level of `dw` x `dh`) inside `rect` made from `src` (the level above, `2 * dw` wide).
+fn downsample(src: &[u8], dst: &mut [u8], dw: usize, rect: Rect) {
+    let sw = dw * 2;
+    for y in rect[1]..rect[3] {
+        for x in rect[0]..rect[2] {
+            let s = (2 * y * sw + 2 * x) * 4;
+            let d = (y * dw + x) * 4;
+            for c in 0..4 {
+                dst[d + c] = avg4(src[s + c], src[s + 4 + c], src[s + sw * 4 + c], src[s + sw * 4 + 4 + c]);
+            }
+        }
     }
-    if x + bw > UI_PAGE {
-        x = 0;
-        y += row_h;
-        row_h = 0;
+}
+
+/// framework: BackingAtlasTexture.SetData on the level-0 copy of a page: the padding of the `w` x `h` picture at (`x`, `y`),
+/// then the picture. Returns the rectangle written (the picture and its padding, clipped to the page).
+fn write_block(l0: &mut [u8], rgba: &[u8], (x, y, w, h): (usize, usize, usize, usize), wrap: (Wrap, Wrap)) -> Rect {
+    let (alpha_s, alpha_t) = (keeps_alpha(wrap.0), keeps_alpha(wrap.1));
+    let pad = PAD as usize;
+    let src = |sx: usize, sy: usize| -> [u8; 4] { rgba[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4].try_into().expect("4 bytes") };
+    // `checkEdgeRGB`: the colour of the page's initial pixels
+    let black = |p: [u8; 4]| p[0] == 0 && p[1] == 0 && p[2] == 0;
+    let carry = |p: [u8; 4], keep_alpha: bool| [p[0], p[1], p[2], if keep_alpha { p[3] } else { 0 }];
+    let clip = |x0: i64, y0: i64, x1: i64, y1: i64| -> Rect {
+        let (cx0, cy0, cx1, cy1) = (x0.max(0), y0.max(0), x1.min(PAGE_PX as i64), y1.min(PAGE_PX as i64));
+        if cx1 <= cx0 || cy1 <= cy0 { [0, 0, 0, 0] } else { [cx0 as usize, cy0 as usize, cx1 as usize, cy1 as usize] }
+    };
+    let put = |l0: &mut [u8], px: usize, py: usize, p: [u8; 4]| {
+        let i = (py * PAGE_PX + px) * 4;
+        l0[i..i + 4].copy_from_slice(&p);
+    };
+    let (xi, yi, wi, hi, padi) = (x as i64, y as i64, w as i64, h as i64, pad as i64);
+
+    // uploadCornerPadding
+    let corners = [
+        (clip(xi - padi, yi - padi, xi, yi), src(0, 0)),
+        (clip(xi + wi, yi - padi, xi + wi + padi, yi), src(w - 1, 0)),
+        (clip(xi - padi, yi + hi, xi, yi + hi + padi), src(0, h - 1)),
+        (clip(xi + wi, yi + hi, xi + wi + padi, yi + hi + padi), src(w - 1, h - 1)),
+    ];
+    for (r, p) in corners {
+        if r[2] > r[0] && r[3] > r[1] && !black(p) {
+            for py in r[1]..r[3] {
+                for px in r[0]..r[2] {
+                    put(l0, px, py, carry(p, alpha_s && alpha_t));
+                }
+            }
+        }
     }
-    if y + bh > UI_PAGE {
-        return None;
+    // uploadHorizontalPadding: left and right, a column of the picture repeated along each row
+    for (r, col) in [(clip(xi - padi, yi, xi, yi + hi), 0usize), (clip(xi + wi, yi, xi + wi + padi, yi + hi), w - 1)] {
+        if r[2] > r[0] && r[3] > r[1] && !(r[1]..r[3]).all(|py| black(src(col, py - y))) {
+            for py in r[1]..r[3] {
+                let p = carry(src(col, py - y), alpha_s);
+                for px in r[0]..r[2] {
+                    put(l0, px, py, p);
+                }
+            }
+        }
     }
-    Some((x, y, [x + bw, y, row_h.max(bh)]))
+    // uploadVerticalPadding: top and bottom, a row of the picture repeated down each column
+    for (r, row) in [(clip(xi, yi - padi, xi + wi, yi), 0usize), (clip(xi, yi + hi, xi + wi, yi + hi + padi), h - 1)] {
+        if r[2] > r[0] && r[3] > r[1] && !(r[0]..r[2]).all(|px| black(src(px - x, row))) {
+            for py in r[1]..r[3] {
+                for px in r[0]..r[2] {
+                    put(l0, px, py, carry(src(px - x, row), alpha_t));
+                }
+            }
+        }
+    }
+    // the picture itself
+    for row in 0..h {
+        let d = ((y + row) * PAGE_PX + x) * 4;
+        l0[d..d + w * 4].copy_from_slice(&rgba[row * w * 4..(row + 1) * w * 4]);
+    }
+    clip(xi - padi, yi - padi, xi + wi + padi, yi + hi + padi)
 }
 
 impl UiAtlas {
@@ -64,7 +150,11 @@ impl UiAtlas {
         self.pages.len()
     }
 
-    fn new_page(&mut self, device: &wgpu::Device) -> usize {
+    /// The slot of the page the registry numbered `global`, made (with its white pixel) when this renderer has none yet.
+    fn page_slot(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, global: u32) -> (usize, bool) {
+        if let Some(&slot) = self.by_global.get(&global) {
+            return (slot, false);
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render ui page"),
             size: wgpu::Extent3d { width: UI_PAGE, height: UI_PAGE, depth_or_array_layers: 1 },
@@ -76,8 +166,9 @@ impl UiAtlas {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let page = Some(UiPage { texture, view, x: 0, y: 0, row_h: 0, live: 0 });
-        match self.pages.iter().position(Option::is_none) {
+        let levels = [vec![0u8; PAGE_PX * PAGE_PX * 4], vec![0u8; PAGE_PX * PAGE_PX], vec![0u8; PAGE_PX * PAGE_PX / 4]];
+        let page = Some(UiPage { texture, view, global, levels, live: 0 });
+        let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
                 i
@@ -86,84 +177,67 @@ impl UiAtlas {
                 self.pages.push(page);
                 self.pages.len() - 1
             }
-        }
+        };
+        self.by_global.insert(global, slot);
+        // framework: TextureAtlas.Reset writes a white pixel with Repeat padding at (0, 0)
+        let white = write_block(&mut self.pages[slot].as_mut().expect("just made").levels[0], &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
+        self.commit(queue, slot, white);
+        (slot, true)
     }
 
-    /// Packs a `w` x `h` picture (with its padding), writes it with its mipmap levels, and returns where it is plus the
-    /// index of the page when that page is new (its bind group set must be made again).
-    pub fn add(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rgba: &[u8], w: u32, h: u32) -> Option<(UiRect, Option<usize>)> {
-        if w == 0 || h == 0 || w > MAX_IMAGE || h > MAX_IMAGE || rgba.len() != w as usize * h as usize * 4 {
-            return None;
-        }
-        let (bw, bh) = (round8(w + 2 * PAD), round8(h + 2 * PAD));
-        let found = self.pages.iter().position(|p| p.as_ref().is_some_and(|p| shelf(p, bw, bh).is_some()));
-        let (index, fresh) = match found {
-            Some(i) => (i, None),
-            None => {
-                let i = self.new_page(device);
-                (i, Some(i))
+    /// Writes the changed rectangle of level 0 to the GPU and makes the three levels below it for the cells it touches.
+    fn commit(&mut self, queue: &wgpu::Queue, slot: usize, rect: Rect) {
+        let page = self.pages[slot].as_mut().expect("page");
+        let write = |queue: &wgpu::Queue, level: u32, r: Rect, row_stride: usize, data: &[u8], scratch: &mut Vec<u8>| {
+            let (w, h) = (r[2] - r[0], r[3] - r[1]);
+            scratch.clear();
+            for y in r[1]..r[3] {
+                scratch.extend_from_slice(&data[(y * row_stride + r[0]) * 4..(y * row_stride + r[2]) * 4]);
             }
-        };
-        let page = self.pages[index].as_mut()?;
-        let (bx, by, [nx, ny, nh]) = shelf(page, bw, bh)?;
-        page.x = nx;
-        page.y = ny;
-        page.row_h = nh;
-        page.live += 1;
-
-        // Level 0: the block with padding.
-        let buf = &mut self.scratch;
-        buf.clear();
-        buf.resize(bw as usize * bh as usize * 4, 0);
-        for by_ in 0..bh as usize {
-            // The nearest row of the picture.
-            let sy = by_.saturating_sub(PAD as usize).min(h as usize - 1);
-            let inside_y = by_ >= PAD as usize && by_ < (PAD + h) as usize;
-            for bx_ in 0..bw as usize {
-                let sx = bx_.saturating_sub(PAD as usize).min(w as usize - 1);
-                let inside = inside_y && bx_ >= PAD as usize && bx_ < (PAD + w) as usize;
-                let s = (sy * w as usize + sx) * 4;
-                let d = (by_ * bw as usize + bx_) * 4;
-                buf[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
-                buf[d + 3] = if inside { rgba[s + 3] } else { 0 };
-            }
-        }
-        let write = |queue: &wgpu::Queue, level: u32, x: u32, y: u32, w: u32, h: u32, data: &[u8]| {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &page.texture,
                     mip_level: level,
-                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    origin: wgpu::Origin3d { x: r[0] as u32, y: r[1] as u32, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                scratch,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
+                wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
             );
         };
-        write(queue, 0, bx, by, bw, bh, &self.scratch);
-        // Levels 1..3: 2x2 box filters.
-        let (mut lw, mut lh) = (bw, bh);
-        for level in 1..MIP_LEVELS {
-            let (nw, nh) = (lw / 2, lh / 2);
-            let src: &[u8] = if level == 1 { &self.scratch } else { &self.level };
-            let mut out = vec![0u8; nw as usize * nh as usize * 4];
-            for y in 0..nh as usize {
-                for x in 0..nw as usize {
-                    for c in 0..4 {
-                        let at = |dx: usize, dy: usize| src[((2 * y + dy) * lw as usize + 2 * x + dx) * 4 + c] as u32;
-                        out[(y * nw as usize + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
-                    }
-                }
+        write(queue, 0, rect, PAGE_PX, &page.levels[0], &mut self.scratch);
+        let mut r = rect;
+        for level in 1..MIP_LEVELS as usize {
+            // the cells of this level that the changed texels of the level above fall in
+            r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
+            let dw = PAGE_PX >> level;
+            if level < 3 {
+                let (above, here) = page.levels.split_at_mut(level);
+                downsample(&above[level - 1], &mut here[0], dw, r);
+                write(queue, level as u32, r, dw, &page.levels[level], &mut self.scratch);
+            } else {
+                self.level3.resize(dw * dw * 4, 0);
+                downsample(&page.levels[2], &mut self.level3, dw, r);
+                write(queue, 3, r, dw, &self.level3, &mut self.scratch);
             }
-            write(queue, level, bx >> level, by >> level, nw, nh, &out);
-            self.level = out;
-            lw = nw;
-            lh = nh;
         }
+    }
+
+    /// Writes a registered picture (with its padding and mipmap levels) at the place its registration gave it, and returns
+    /// where it is plus the index of the page slot when that page is new to this renderer (its bind group set must be made
+    /// again).
+    pub fn add(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &UiImageData) -> Option<(UiRect, Option<usize>)> {
+        let (w, h) = (data.w as usize, data.h as usize);
+        let (slot, fresh) = self.page_slot(device, queue, data.place.page);
+        let (x, y) = (data.place.x as usize, data.place.y as usize);
+        let page = self.pages[slot].as_mut()?;
+        page.live += 1;
+        let rect = write_block(&mut page.levels[0], &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
+        self.commit(queue, slot, rect);
         let s = UI_PAGE as f32;
-        let (x, y) = ((bx + PAD) as f32, (by + PAD) as f32);
-        Some((UiRect { page: index as u32, rect: [x / s, y / s, (x + w as f32) / s, (y + h as f32) / s], size: [w, h] }, fresh))
+        let (fx, fy) = (x as f32, y as f32);
+        Some((UiRect { page: slot as u32, rect: [fx / s, fy / s, (fx + w as f32) / s, (fy + h as f32) / s], size: [data.w, data.h] }, fresh.then_some(slot)))
     }
 
     /// Frees a picture's room count; the page's texture is dropped when its last picture goes. Returns the page index
@@ -172,9 +246,60 @@ impl UiAtlas {
         let p = self.pages.get_mut(page as usize)?.as_mut()?;
         p.live = p.live.saturating_sub(1);
         if p.live == 0 {
+            self.by_global.remove(&p.global);
             self.pages[page as usize] = None;
             return Some(page as usize);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mip_rule_rounds_to_nearest_and_ties_down_except_the_gpus_values() {
+        assert_eq!(avg4(10, 10, 10, 10), 10);
+        // sum 41: 10.25 -> 10; sum 43: 10.75 -> 11
+        assert_eq!(avg4(10, 10, 10, 11), 10);
+        assert_eq!(avg4(10, 11, 11, 11), 11);
+        // ties: 100.5 -> 100, 95.5 -> 96 (k = 95), 127.5 -> 127, 143.5 -> 143 (k = 143 is above 127)
+        assert_eq!(avg4(100, 100, 100, 102), 100);
+        assert_eq!(avg4(95, 95, 95, 97), 96);
+        assert_eq!(avg4(127, 127, 127, 129), 127);
+        assert_eq!(avg4(143, 143, 143, 145), 143);
+        assert_eq!(avg4(255, 255, 255, 255), 255);
+    }
+
+    #[test]
+    fn padding_follows_the_framework() {
+        // a 4 x 2 picture with a bright left edge and a black right edge, wrap None, at (30, 40)
+        let mut rgba = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            rgba[(y * 4) * 4..(y * 4) * 4 + 4].copy_from_slice(&[200, 100, 50, 255]);
+            for x in 1..3 {
+                rgba[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4].copy_from_slice(&[10, 20, 30, 255]);
+            }
+        }
+        let mut page = vec![0u8; PAGE_PX * PAGE_PX * 4];
+        let r = write_block(&mut page, &rgba, (30, 40, 4, 2), (Wrap::None, Wrap::None));
+        assert_eq!(r, [18, 28, 46, 54]);
+        let px = |x: usize, y: usize| -> [u8; 4] { page[(y * PAGE_PX + x) * 4..(y * PAGE_PX + x) * 4 + 4].try_into().unwrap() };
+        // left padding: the left edge colour, alpha 0
+        assert_eq!(px(25, 40), [200, 100, 50, 0]);
+        // right padding: the right edge is black, so nothing is written
+        assert_eq!(px(36, 40), [0, 0, 0, 0]);
+        // top padding: the colour of the top row (columns 30.., the left one bright)
+        assert_eq!(px(30, 35), [200, 100, 50, 0]);
+        assert_eq!(px(31, 35), [10, 20, 30, 0]);
+        // top left corner: the corner pixel
+        assert_eq!(px(20, 30), [200, 100, 50, 0]);
+        // the picture
+        assert_eq!(px(31, 41), [10, 20, 30, 255]);
+        // with Repeat the padding keeps alpha
+        let mut page = vec![0u8; PAGE_PX * PAGE_PX * 4];
+        write_block(&mut page, &rgba, (30, 40, 4, 2), (Wrap::Repeat, Wrap::Repeat));
+        assert_eq!(page[(40 * PAGE_PX + 25) * 4 + 3], 255);
     }
 }

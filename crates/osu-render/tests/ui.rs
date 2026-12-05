@@ -586,10 +586,9 @@ fn textures_are_sampled_with_mipmaps() {
     }
     let m = rgb(&out, 103, 11);
     assert!(m.iter().all(|c| (*c as i32 - 128).abs() <= 4), "8:1 minified checker should be mid grey, got {m:?}");
-    // The picture's place in the atlas is padded by 12 and block aligned to 8.
+    // The picture's place in the atlas is the framework's: at least `PADDING` (24) from the page's left and top edge.
     let place = r.ui_image_place(img).unwrap();
-    assert_eq!((place.1 - 12) % 8, 0);
-    assert_eq!((place.2 - 12) % 8, 0);
+    assert!(place.1 >= 24 && place.2 >= 24, "{place:?}");
     assert_eq!((place.3, place.4), (64, 64));
 }
 

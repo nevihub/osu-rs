@@ -10,7 +10,9 @@
 //! The older `bmfont.rs` draws the stable-era menu with whole page pictures; it does not carry the per-glyph page,
 //! kerning of the framework's kind or the texture per glyph, so this is a separate reader.
 
-use crate::registry::register_ui_image;
+use crate::registry::register_ui_image_in;
+use crate::ui::Wrap;
+use crate::ui_place::UiStore;
 use crate::ui::UiImage;
 use std::collections::HashMap;
 use std::fmt;
@@ -257,7 +259,7 @@ impl FontStore {
                 baseline: font.base as f32 * scale,
                 width: raw.w as f32 * scale,
                 height: raw.h as f32 * scale,
-                texture: load_character(font, &raw),
+                texture: load_character(font, character, &raw),
             };
             font.glyphs.insert(character, glyph);
             return Some(glyph);
@@ -274,7 +276,7 @@ impl FontStore {
 }
 
 /// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
-fn load_character(font: &Font, c: &RawGlyph) -> Option<UiImage> {
+fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage> {
     if c.w == 0 || c.h == 0 {
         return None;
     }
@@ -294,5 +296,6 @@ fn load_character(font: &Font, c: &RawGlyph) -> Option<UiImage> {
             }
         }
     }
-    register_ui_image(rgba, w as u32, h as u32)
+    // framework: FontStore.Get(fontName, character): the texture is `Get("{store.FontName}/{character}")`, in the font store's atlas
+    register_ui_image_in(UiStore::Fonts, Some(&format!("{}/{}", font.name, character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None)
 }

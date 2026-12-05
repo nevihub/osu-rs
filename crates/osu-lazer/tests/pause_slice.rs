@@ -4,9 +4,9 @@
 //! * tree: every node of the overlay at 8 times, geometry 0.5 px (the compare script's defaults are tighter), colour / alpha, text, order.
 //! * trace: 63 entries (samples with their random frequency and balance, hover / click / key events, key-binding actions, probes), exact.
 //! * pixels (needs a GPU adapter): the overlay alone against `reference/golden/ui/events{,720}-iso` (oracle run with `ORACLE_ISOLATE=1`, so
-//!   no game behind the overlay). Region mean 2/255 and edge-tolerant max per the compare script (docs/LAZER-PORT.md). Ignored for now: the glyph edges of the thin Torus weights and the edges of the
-//!   triangles differ because lazer packs its texture atlas in the order the whole game uploaded textures (the oracle itself differs from
-//!   one run to the next by up to 24/255 at some glyph edges), and the slice has its own order.
+//!   no game behind the overlay). Region mean 2/255 and edge-tolerant max per the compare script (docs/LAZER-PORT.md). Lazer packs its texture atlas
+//!   in the order the whole game asked for textures; that order comes from `atlas.jsonl` next to the golden pixels (the oracle's `ORACLE_ATLAS_LOG`,
+//!   see `feed_atlas_order`), and osu-render ports `TextureAtlas` placement and the Direct3D11 mip chain.
 //!
 //! The tests skip (and say so) when the goldens, `.assets/lazer`, python or the GPU are missing. A frame of the idle overlay must not
 //! touch the heap (counting allocator, as in `circle_no_alloc.rs`).
@@ -74,6 +74,35 @@ fn slice_with(width: u32, height: u32, script: serde_json::Value) -> Option<Paus
     Some(PauseSlice::new(SliceConfig { width, height, script, snapshot_times: TIMES.to_vec(), assets }))
 }
 
+/// lazer's texture atlases hold their pictures in the order the whole game asked for textures, which the slice cannot know: the oracle's
+/// `ORACLE_ATLAS_LOG` (one line per `TextureAtlas.Add`, next to the golden pixels) gives it. Every picture the slice registers with a
+/// name in that log takes lazer's place in the atlas (osu-render `set_ui_atlas_script`; pictures in a different place would be cut
+/// differently by the mipmap levels, which shows as glyph-edge differences). The places the log gives are checked against osu-render's
+/// port of `TextureAtlas.findPosition`. `None` (and a message) when the log is missing.
+fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
+    let text = std::fs::read_to_string(golden_dir.join("atlas.jsonl")).ok().or_else(|| {
+        eprintln!("SKIPPED: {} has no atlas.jsonl", golden_dir.display());
+        None
+    })?;
+    let rows: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("atlas log line")).collect();
+    for (kind, store) in [("fonts", osu_render::UiStore::Fonts), ("textures", osu_render::UiStore::Textures)] {
+        let rows: Vec<&serde_json::Value> = rows.iter().filter(|r| r["store"] == kind && !r["page"].is_null()).collect();
+        let entries: Vec<osu_render::UiScriptEntry> = rows
+            .iter()
+            .map(|r| osu_render::UiScriptEntry { name: r["name"].as_str().expect("name").to_string(), width: r["w"].as_u64().expect("w") as u32, height: r["h"].as_u64().expect("h") as u32 })
+            .collect();
+        let placed = osu_render::set_ui_atlas_script(store, &entries);
+        let mut pages = std::collections::HashMap::new();
+        for (r, p) in rows.iter().zip(&placed) {
+            let (page, x, y) = p.expect("a picture of lazer's atlas fits a page");
+            assert_eq!((x as u64, y as u64), (r["x"].as_u64().expect("x"), r["y"].as_u64().expect("y")), "place of {} in lazer's {kind} atlas", r["name"]);
+            // the page numbers differ, but the pictures that shared a page in lazer share one here
+            assert_eq!(*pages.entry(r["page"].as_u64().expect("page")).or_insert(page), page, "page of {} in lazer's {kind} atlas", r["name"]);
+        }
+    }
+    Some(())
+}
+
 fn python() -> Option<&'static str> {
     ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
@@ -132,12 +161,19 @@ fn pause_slice_tree_and_trace_match_oracle_720() {
     check_tree_and_trace(1280, 720, "reference/golden/ui/events720/pause-events.json");
 }
 
+/// The atlas order is process-wide state of osu-render: the two pixel checks must not interleave.
+static PIXEL_CHECKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn check_pixels(width: u32, height: u32, golden_dir: &str) {
+    let _one_at_a_time = PIXEL_CHECKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let golden = root().join(golden_dir);
     let (Some(py), true) = (python(), golden.join("pause-events.json").exists()) else {
         eprintln!("SKIPPED: python or {} is missing", golden.display());
         return;
     };
+    if feed_atlas_order(&golden).is_none() {
+        return;
+    }
     let Some(mut slice) = slice(width, height) else { return };
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(width, height, cfg)) else {
@@ -185,13 +221,11 @@ fn check_pixels(width: u32, height: u32, golden_dir: &str) {
 }
 
 #[test]
-#[ignore = "glyph-edge differences up to 59/255 (region mean up to 2.18/255 at 720p) from texture atlas packing order; re-enable once osu-render packs like osu-framework's TextureAtlas (HANDOFF)"]
 fn pause_slice_pixels_match_oracle_1080() {
     check_pixels(1920, 1080, "reference/golden/ui/events-iso");
 }
 
 #[test]
-#[ignore = "glyph-edge differences up to 59/255 (region mean up to 2.18/255 at 720p) from texture atlas packing order; re-enable once osu-render packs like osu-framework's TextureAtlas (HANDOFF)"]
 fn pause_slice_pixels_match_oracle_720() {
     check_pixels(1280, 720, "reference/golden/ui/events720-iso");
 }

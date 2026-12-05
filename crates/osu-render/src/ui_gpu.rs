@@ -128,7 +128,7 @@ impl UiGpu {
     /// Packs a registered picture into the atlas and records where it is.
     pub fn upload_image(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rects: &mut Vec<Option<UiRect>>, handle: u32) {
         let Some(data) = crate::registry::ui_image_data(handle) else { return };
-        let Some((rect, fresh)) = self.atlas.add(device, queue, &data.rgba, data.w, data.h) else { return };
+        let Some((rect, fresh)) = self.atlas.add(device, queue, &data) else { return };
         if rects.len() <= handle as usize {
             rects.resize(handle as usize + 1, None);
         }

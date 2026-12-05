@@ -49,26 +49,55 @@ pub(crate) fn image_data(i: u32) -> Option<Arc<ImageData>> {
     images().lock().ok()?.get(i as usize).cloned().flatten()
 }
 
-/// Pictures for [`Scene::ui_quad`](crate::Scene::ui_quad), kept the same way as [`register_image`]'s: each renderer packs
-/// one into its UI atlas the first time a scene draws it.
-fn ui_images() -> &'static Mutex<Vec<Option<Arc<ImageData>>>> {
-    static IMAGES: OnceLock<Mutex<Vec<Option<Arc<ImageData>>>>> = OnceLock::new();
+/// A picture of the UI atlas as the registry keeps it: pixels, wrap modes and the place the framework's atlas gave it.
+pub(crate) struct UiImageData {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub wrap_s: crate::ui::Wrap,
+    pub wrap_t: crate::ui::Wrap,
+    pub place: crate::ui_place::Placement,
+}
+
+/// Pictures for [`Scene::ui_quad`](crate::Scene::ui_quad), kept the same way as [`register_image`]'s: each renderer
+/// writes one into its UI atlas pages the first time a scene draws it, at the place the registration gave it.
+fn ui_images() -> &'static Mutex<Vec<Option<Arc<UiImageData>>>> {
+    static IMAGES: OnceLock<Mutex<Vec<Option<Arc<UiImageData>>>>> = OnceLock::new();
     IMAGES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// Keeps a picture for the UI atlas (`w * h * 4` bytes of straight RGBA, the pixels of one framework texture).
-/// Returns `None` for a wrong size or a picture the atlas page cannot hold (more than 1000 pixels on a side).
+/// [`register_ui_image_in`] for an unnamed picture of the game's texture store with no wrap (`WrapMode.None`).
 pub fn register_ui_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<crate::UiImage> {
-    if w == 0 || h == 0 || w > crate::ui_atlas::MAX_IMAGE || h > crate::ui_atlas::MAX_IMAGE || rgba.len() != (w as usize) * (h as usize) * 4 {
+    register_ui_image_in(crate::UiStore::Textures, None, rgba, w, h, crate::Wrap::None, crate::Wrap::None)
+}
+
+/// framework: `TextureStore.loadRaw`: keeps a picture for the UI atlas (`w * h * 4` bytes of straight RGBA, the pixels of one
+/// framework texture) and gives it its place in the atlas of `store` now, as the framework does when it makes the texture
+/// (`TextureAtlas.Add`): the place depends on the order of the registrations, not on when a scene first draws it. `name`
+/// is the texture's lookup name (a glyph: `Torus-Bold/S`); a name that [`set_ui_atlas_script`](crate::set_ui_atlas_script)
+/// knows takes the recorded place. `wrap_s` and `wrap_t` are the wrap modes of the texture (they decide the padding).
+/// Returns `None` for a wrong buffer size or a picture an atlas page cannot hold (more than 976 pixels on a side: the
+/// framework gives such a texture no atlas).
+pub fn register_ui_image_in(
+    store: crate::UiStore,
+    name: Option<&str>,
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    wrap_s: crate::Wrap,
+    wrap_t: crate::Wrap,
+) -> Option<crate::UiImage> {
+    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
         return None;
     }
+    let place = crate::ui_place::place(store, name, w, h)?;
     let mut g = ui_images().lock().ok()?;
-    g.push(Some(Arc::new(ImageData { rgba, w, h })));
+    g.push(Some(Arc::new(UiImageData { rgba, w, h, wrap_s, wrap_t, place })));
     Some(crate::UiImage(g.len() as u32 - 1))
 }
 
 /// Drops the pixels of a registered UI picture. A renderer's atlas copy stays until
-/// [`Renderer::remove_ui_image`](crate::Renderer::remove_ui_image).
+/// [`Renderer::remove_ui_image`](crate::Renderer::remove_ui_image). Its place stays taken, as in the framework.
 pub fn unregister_ui_image(img: crate::UiImage) {
     if let Ok(mut g) = ui_images().lock()
         && let Some(slot) = g.get_mut(img.0 as usize)
@@ -77,7 +106,7 @@ pub fn unregister_ui_image(img: crate::UiImage) {
     }
 }
 
-pub(crate) fn ui_image_data(i: u32) -> Option<Arc<ImageData>> {
+pub(crate) fn ui_image_data(i: u32) -> Option<Arc<UiImageData>> {
     ui_images().lock().ok()?.get(i as usize).cloned().flatten()
 }
 

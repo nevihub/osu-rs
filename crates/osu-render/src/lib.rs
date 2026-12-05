@@ -27,14 +27,16 @@
 //!
 //! Fonts: [`FontStore`] loads lazer's BMFont binaries (`add_font_files(dir, "Fonts.Torus.Torus-Regular")`) and gives the
 //! glyph metrics `TextBuilder` uses (advance, kerning, baseline, x/y offset, size) plus a [`UiImage`] per glyph.
-//! Textures: [`register_ui_image`] returns a [`UiImage`] (RGBA8, at most 1000 x 1000) that is packed into a 1024-pixel
-//! atlas page, padded and mipmapped like the framework's `TextureAtlas`, when a frame first draws it.
+//! Textures: [`register_ui_image`] / [`register_ui_image_in`] return a [`UiImage`] (RGBA8, at most 976 x 976) and place it at
+//! once in a 1024-pixel atlas page exactly as the framework's `TextureAtlas.Add` does (registration order, white pixel,
+//! 24 pixels of padding; [`set_ui_atlas_script`] replays the order of a recorded lazer run); the pixels are written, padded
+//! and mipmapped the way lazer's Direct3D11 renderer does it, when a frame first draws the picture.
 //! Each state change (mask, edge effect, texture page) costs no draw call; a draw call is only added when the blend mode
 //! or the atlas page set changes. Filling a `Scene` and rendering it reuse their buffers, so the steady state allocates
 //! nothing in this crate.
 //!
 //! Not ported: buffered/framebuffer containers, the opaque-interior optimisation of
-//! `ConservativeScreenSpaceQuad`, hardware-identical mip generation (CPU box filter), non-BMP characters.
+//! `ConservativeScreenSpaceQuad`, non-BMP characters, textures larger than an atlas page (the framework's `LargeTextureStore`).
 
 mod bmfont;
 mod builder;
@@ -51,14 +53,16 @@ mod text;
 mod ui;
 mod ui_atlas;
 mod ui_gpu;
+mod ui_place;
 
 pub use bmfont::{BmFont, BmFontData, BmMetrics};
 pub use config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
 pub use lazer_font::{FontError, FontStore, TexturedGlyph};
-pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, register_ui_image, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
+pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, register_ui_image, register_ui_image_in, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
+pub use ui_place::{set_ui_atlas_script, UiScriptEntry, UiStore};
 pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, SpriteTextPart, UiImage, UiQuad, UiTexture, Wrap};

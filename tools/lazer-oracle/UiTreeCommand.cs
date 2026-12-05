@@ -82,6 +82,7 @@ namespace LazerOracle
                 throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
 
             if (traceOn) UiTrace.Install();
+            UiAtlasLog.InstallIfRequested();
 
             string scratch = Path.Combine(Path.GetTempPath(), "lazer-oracle-ui-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
