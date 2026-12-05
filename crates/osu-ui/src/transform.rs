@@ -11,7 +11,7 @@
 
 use crate::colour::{lerp_color4, lerp_colour_info, Color4, ColourInfo};
 use crate::easing::Easing;
-use crate::math::{almost_equals_f64, v2, MarginPadding, Vec2};
+use crate::math::{almost_equals_f64, v2, Axes, MarginPadding, Vec2};
 use crate::node::{EdgeEffect, NodeId};
 use crate::tree::Tree;
 
@@ -38,9 +38,14 @@ pub enum Member {
     BorderColour,
     /// `CompositeDrawable.EdgeEffect` (`TweenEdgeEffectTo` / `FadeEdgeEffectTo`: `TransformTo(nameof(EdgeEffect), ...)`).
     EdgeEffect,
+    /// `CompositeDrawable.BorderThickness` (`TransformTo(nameof(BorderThickness), ...)`; the public setter is on `Container<T>`).
+    BorderThickness,
+    /// `CompositeDrawable.baseSize`, the private member the `AutoSizeTransform` of `AutoSizeDuration > 0` writes: the raw width and height,
+    /// a grouping of its own (not `Size`).
+    BaseSize,
 }
 
-const MEMBER_COUNT: usize = 18;
+const MEMBER_COUNT: usize = 20;
 
 impl Member {
     fn index(self) -> usize {
@@ -108,6 +113,8 @@ pub struct Transform {
     pub applied_to_end: bool,
     pub has_start_value: bool,
     pub rewindable: bool,
+    /// A `FlowContainer.FlowTransform` (a child moving to its layout position over `LayoutDuration`).
+    pub flow: bool,
     pub loop_count: i32,
     pub loop_delay: f64,
     pub completion: Option<SeqId>,
@@ -441,6 +448,7 @@ fn placeholder() -> Transform {
         applied_to_end: false,
         has_start_value: false,
         rewindable: true,
+        flow: false,
         loop_count: 0,
         loop_delay: 0.0,
         completion: None,
@@ -505,6 +513,8 @@ pub enum Op {
     PaddingTo { padding: MarginPadding, duration: f64, easing: Easing },
     MarginTo { margin: MarginPadding, duration: f64, easing: Easing },
     SpacingTo { spacing: Vec2, duration: f64, easing: Easing },
+    /// `TransformTo(nameof(BorderThickness), value, duration, easing)` on a `Container`.
+    BorderThicknessTo { thickness: f32, duration: f64, easing: Easing },
     /// `FadeEdgeEffectTo(float)`: the colour's alpha, the other parameters as they are when the call is made.
     FadeEdgeEffectTo { alpha: f32, duration: f64, easing: Easing },
     /// `FadeEdgeEffectTo(Color4)`
@@ -594,6 +604,15 @@ impl Tree {
         self.process_events(&mut events);
         self.events = events;
         self.sync_busy(node);
+        self.auto_size_after_clear(node);
+    }
+
+    /// framework: CompositeDrawable.ClearTransformsAfter: `if (AutoSizeAxes != Axes.None && AutoSizeDuration > 0) childrenSizeDependencies.Invalidate()`
+    fn auto_size_after_clear(&mut self, node: NodeId) {
+        let n = &self.nodes[node.0 as usize];
+        if n.kind.is_composite() && n.auto_size_axes != Axes::NONE && n.auto_size_duration > 0.0 {
+            self.mark_autosize(node);
+        }
     }
 
     /// framework: Transformable.FinishTransforms
@@ -750,6 +769,55 @@ impl Tree {
         s
     }
 
+    /// `this.TransformTo(this.PopulateTransform(new AutoSizeTransform { Rewindable = false }, newSize, duration, easing))`
+    pub(crate) fn add_auto_size_transform(&mut self, node: NodeId, new_size: Vec2, duration: f64, easing: Easing) {
+        self.add_unrewindable_transform(node, Member::BaseSize, new_size, duration, easing, false);
+    }
+
+    /// `drawable.TransformTo(drawable.PopulateTransform(new FlowTransform { Rewindable = false }, pos, LayoutDuration, LayoutEasing))`
+    pub(crate) fn add_flow_transform(&mut self, node: NodeId, pos: Vec2, duration: f64, easing: Easing) {
+        self.add_unrewindable_transform(node, Member::Position, pos, duration, easing, true);
+    }
+
+    /// A custom transform of a vector member that is not rewindable and has no sequence (`AutoSizeTransform`, `FlowTransform`).
+    fn add_unrewindable_transform(&mut self, node: NodeId, member: Member, to: Vec2, duration: f64, easing: Easing, flow: bool) {
+        let start = self.transform_start_time(node);
+        let tf = Transform {
+            uid: self.next_transform_uid(),
+            id: 0,
+            member,
+            start_time: start,
+            end_time: start + duration,
+            start: Value::V2(to),
+            end: Value::V2(to),
+            easing,
+            offset: None,
+            applied: false,
+            applied_to_end: false,
+            has_start_value: false,
+            rewindable: false,
+            flow,
+            loop_count: 0,
+            loop_delay: 0.0,
+            completion: None,
+            abort: None,
+        };
+        self.add_transform(node, tf, None);
+    }
+
+    /// The end value of the first `FlowTransform` of the node's `Position` transforms.
+    pub(crate) fn flow_transform_end(&self, node: NodeId) -> Option<Vec2> {
+        self.nodes[node.0 as usize]
+            .trackers
+            .iter()
+            .find(|t| t.group == Member::Position)
+            .and_then(|t| t.transforms.iter().find(|t| t.flow))
+            .and_then(|t| match t.end {
+                Value::V2(v) => Some(v),
+                _ => None,
+            })
+    }
+
     /// framework: TransformableExtensions.TransformTo(member, value, duration, easing)
     pub fn transform_to(&mut self, node: NodeId, member: Member, value: Value, duration: f64, easing: Easing) -> SeqId {
         assert!(value.is_finite(), "newValue must be finite, but is {value:?}");
@@ -769,6 +837,7 @@ impl Tree {
             applied_to_end: false,
             has_start_value: false,
             rewindable: true,
+            flow: false,
             loop_count: 0,
             loop_delay: 0.0,
             completion: None,
@@ -834,6 +903,7 @@ impl Tree {
                     applied_to_end: false,
                     has_start_value: false,
                     rewindable: true,
+                    flow: false,
                     loop_count: 0,
                     loop_delay: 0.0,
                     completion: None,
@@ -845,6 +915,7 @@ impl Tree {
             Op::PaddingTo { padding, duration, easing } => self.transform_to(node, Member::Padding, Value::Margin(padding), duration, easing),
             Op::MarginTo { margin, duration, easing } => self.transform_to(node, Member::Margin, Value::Margin(margin), duration, easing),
             Op::SpacingTo { spacing, duration, easing } => self.transform_to(node, Member::Spacing, Value::V2(spacing), duration, easing),
+            Op::BorderThicknessTo { thickness, duration, easing } => self.transform_to(node, Member::BorderThickness, Value::F32(thickness), duration, easing),
             // framework: CompositeDrawable.FadeEdgeEffectTo / TransformableExtensions.FadeEdgeEffectTo read the current EdgeEffect
             Op::FadeEdgeEffectTo { alpha, duration, easing } => {
                 let mut e = self.nodes[node.0 as usize].edge_effect;
@@ -1202,6 +1273,7 @@ impl Tree {
         self.process_events(&mut events);
         self.events = events;
         self.sync_busy(node);
+        self.auto_size_after_clear(node);
         if propagate_children {
             for i in 0..self.nodes[node.0 as usize].children.len() {
                 let c = self.nodes[node.0 as usize].children[i];

@@ -90,12 +90,13 @@ fn tree_check(width: u32, height: u32, dir: &str) {
         let unknown: Vec<_> = fails.iter().filter(|f| f.0 == t && !known_steady(&f.2, &f.3)).collect();
         assert!(unknown.is_empty(), "{width}x{height} t={t}: nodes that differ and are not known to: {unknown:?}\n{text}");
         let n = fails.iter().filter(|f| f.0 == t).count();
-        assert!(n <= 36, "{width}x{height} t={t}: {n} failing nodes, 36 are known");
+        assert!(n <= 32, "{width}x{height} t={t}: {n} failing nodes, 32 are known");
     }
-    // the masked pane differs before the screen has settled; the count may not grow (205 geometry + 15 clip at 0 and 100 ms)
+    // the masked pane differs before the screen has settled (the oracle's three settings groups stand at the heights of their first
+    // frames, partway through the 250 ms auto size, which the slice does not reproduce: 111 geometry at 0 and 100 ms); the count may not grow
     for t in [0.0, 100.0, 500.0] {
         let n = fails.iter().filter(|f| f.0 == t).count();
-        assert!(n <= 220, "{width}x{height} t={t}: {n} failing nodes, 220 are known");
+        assert!(n <= 111, "{width}x{height} t={t}: {n} failing nodes, 111 are known");
         let outside: Vec<_> = fails.iter().filter(|f| f.0 == t && !f.3.starts_with("0.3.") && !known_steady(&f.2, &f.3)).collect();
         assert!(outside.is_empty(), "{width}x{height} t={t}: nodes outside the settings pane differ: {outside:?}");
     }

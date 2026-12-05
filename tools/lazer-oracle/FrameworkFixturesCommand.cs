@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using osu.Framework;
+using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Containers;
@@ -94,6 +95,45 @@ namespace LazerOracle
             public override bool RemoveCompletedTransforms => false;
         }
 
+
+        /// <summary>A composite with <c>AutoSizeDuration</c> / <c>AutoSizeEasing</c> (<c>protected set</c> on CompositeDrawable, set from a spec's <c>auto_size_duration</c>).</summary>
+        private interface IAutoSizeAnim
+        {
+            void SetAutoSizeAnim(float duration, Easing easing);
+        }
+
+        private sealed partial class AutoSizeContainer : Container, IAutoSizeAnim
+        {
+            public void SetAutoSizeAnim(float duration, Easing easing)
+            {
+                AutoSizeDuration = duration;
+                AutoSizeEasing = easing;
+            }
+        }
+
+        private sealed partial class AutoSizeFlow : FillFlowContainer, IAutoSizeAnim
+        {
+            public void SetAutoSizeAnim(float duration, Easing easing)
+            {
+                AutoSizeDuration = duration;
+                AutoSizeEasing = easing;
+            }
+        }
+
+        /// <summary>A container that adds its children in a <c>[BackgroundDependencyLoader]</c> method, as lazer's screens and drawables do (spec <c>load_script</c>).</summary>
+        private sealed partial class LoadScriptContainer : Container
+        {
+            public Action<Container>? Script;
+
+            [BackgroundDependencyLoader]
+            private void load()
+            {
+                Script?.Invoke(this);
+            }
+        }
+
+        private static readonly System.Reflection.PropertyInfo isMaskedAway = typeof(Drawable).GetProperty("IsMaskedAway", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                                                                              ?? throw new InvalidOperationException("Drawable.IsMaskedAway not found");
 
         // ---- input fixtures ----
 
@@ -463,9 +503,11 @@ namespace LazerOracle
 
                             foreach (JsonElement k in l.GetProperty("children").EnumerateArray())
                             {
+                                int before = built.Count;
                                 var added = build(k, false, false);
                                 if (k.TryGetProperty("name", out var ln))
                                     byName[ln.GetString()!] = added;
+                                registerNames(before);
                                 parent.Add(added);
                             }
                         }
@@ -486,6 +528,16 @@ namespace LazerOracle
                 }
             }
 
+            /// <summary>Makes the named drawables built since <paramref name="from"/> (an index of <c>built</c>) findable by the ops.</summary>
+            private void registerNames(int from)
+            {
+                for (int i = from; i < built.Count; i++)
+                {
+                    if (built[i].Item2.TryGetProperty("name", out var bn))
+                        byName.TryAdd(bn.GetString()!, built[i].Item1);
+                }
+            }
+
             /// <summary>The scripted structure changes of a sample (spec <c>ops</c>), done before the frame of that sample.</summary>
             private void runOps(int sample)
             {
@@ -500,6 +552,22 @@ namespace LazerOracle
                         {
                             var d = byName[op.GetProperty("node").GetString()!];
                             ((Container<Drawable>)d.Parent!).Remove(d, false);
+                            break;
+                        }
+
+                        // new drawables built and added to a parent (that is loaded: they are loaded at once, and alive after its next life check)
+                        case "add":
+                        {
+                            var parent = (Container<Drawable>)byName[op.GetProperty("parent").GetString()!];
+
+                            foreach (JsonElement k in op.GetProperty("children").EnumerateArray())
+                            {
+                                int before = built.Count;
+                                var added = build(k, false, false);
+                                registerNames(before);
+                                parent.Add(added);
+                            }
+
                             break;
                         }
 
@@ -624,7 +692,7 @@ namespace LazerOracle
                     var lines = new List<string>();
                     TextureNames.Rebuild(new[] { ("resources", Textures) });
                     UiTreeDump.Dump(root!, 1000, false, lines);
-                    sampleJson.Add("{\"time\":" + JsonSerializer.Serialize(samples[sampleIndex]) + ",\"nodes\":[" + string.Join(",", lines) + "]" + hits(fixtures[index]) + inputSampleJson() + "}");
+                    sampleJson.Add("{\"time\":" + JsonSerializer.Serialize(samples[sampleIndex]) + ",\"nodes\":[" + string.Join(",", lines) + "]" + hits(fixtures[index]) + maskedFlags(fixtures[index]) + inputSampleJson() + "}");
                     sampleIndex++;
 
                     if (sampleIndex >= samples.Length)
@@ -642,6 +710,17 @@ namespace LazerOracle
                     Failure = $"fixture {index}: {e}";
                     Host.Exit();
                 }
+            }
+
+            /// <summary>For a fixture with <c>"masked": true</c>: <c>IsMaskedAway</c> of every composite (pre-order of <c>Children</c>, leaves are <c>null</c>) as it stands while this frame updates (the result of the last frame's masking pass).</summary>
+            private string maskedFlags(JsonElement fx)
+            {
+                if (!fx.TryGetProperty("masked", out var m) || !m.GetBoolean())
+                    return "";
+
+                var order = new List<Drawable>();
+                collect(root!, order);
+                return ",\"masked\":[" + string.Join(",", order.Select(d => d is CompositeDrawable ? ((bool)isMaskedAway.GetValue(d)!) ? "true" : "false" : "null")) + "]";
             }
 
             /// <summary>For each probe point of the fixture: the pre-order indices of the drawables whose ReceivePositionalInputAt is true.</summary>
@@ -773,12 +852,13 @@ namespace LazerOracle
                 ProbeConfig? probe = s.TryGetProperty("probe", out var pb) ? ProbeConfig.Parse(pb) : null;
                 Drawable d = type switch
                 {
-                    "Container" => isRoot && input ? new ScriptInputManager() : isRoot && rewind ? new RewindContainer() : probe != null ? new ProbeContainer(probe) : new Container(),
+                    "Container" => isRoot && input ? new ScriptInputManager() : isRoot && rewind ? new RewindContainer() : probe != null ? new ProbeContainer(probe) : s.TryGetProperty("auto_size_duration", out _) ? new AutoSizeContainer() : new Container(),
+                    "LoadScriptContainer" => new LoadScriptContainer(),
                     "Box" => probe != null ? new ProbeBox(probe) : new Box(),
                     "Sprite" => new Sprite(),
                     "SpriteText" => new SpriteText(),
                     "HitContainer" => new HitContainer(),
-                    "FillFlowContainer" => new FillFlowContainer(),
+                    "FillFlowContainer" => s.TryGetProperty("auto_size_duration", out _) ? new AutoSizeFlow() : new FillFlowContainer(),
                     "GridContainer" => new GridContainer(),
                     "TextFlowContainer" => new TextFlowContainer(),
                     "KeyBindingContainer" => new ProbeBindingContainer(s.GetProperty("key_bindings")),
@@ -910,6 +990,22 @@ namespace LazerOracle
 
                     if (s.TryGetProperty("auto_size_axes", out var asa)) c.AutoSizeAxes = Enum.Parse<Axes>(asa.GetString()!);
 
+                    if (d is IAutoSizeAnim anim && s.TryGetProperty("auto_size_duration", out var asd))
+                        anim.SetAutoSizeAnim(f(asd), s.TryGetProperty("auto_size_easing", out var ase) ? Enum.Parse<Easing>(ase.GetString()!) : Easing.None);
+
+                    if (d is LoadScriptContainer lsc && s.TryGetProperty("load_script", out var script))
+                    {
+                        lsc.Script = target =>
+                        {
+                            int before = built.Count;
+
+                            foreach (JsonElement k in script.GetProperty("children").EnumerateArray())
+                                target.Add(build(k, rewind, false));
+
+                            registerNames(before);
+                        };
+                    }
+
                     if (d is FillFlowContainer ff)
                     {
                         if (s.TryGetProperty("direction", out var dir)) ff.Direction = Enum.Parse<FillDirection>(dir.GetString()!);
@@ -1014,6 +1110,11 @@ namespace LazerOracle
 
                         case "TweenEdgeEffectTo":
                             ((Container)target).TweenEdgeEffectTo(edgeEffect(st.GetProperty("value")), dur(st), easing(st));
+                            break;
+
+                        // Container<T>.BorderThickness is public (CompositeDrawable's is protected): the member of the transform's `nameof`
+                        case "BorderThicknessTo":
+                            ((Container)target).TransformTo(nameof(Container.BorderThickness), f(st.GetProperty("value")), dur(st), easing(st));
                             break;
 
                         case "SpacingTo":

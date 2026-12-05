@@ -9,6 +9,7 @@
 
 use crate::cache::*;
 use crate::colour::{BlendingParameters, Color4, ColourInfo, DrawColourInfo};
+use crate::easing::Easing;
 use crate::math::*;
 use crate::node::*;
 use crate::text::{BuilderMode, FontUsage, TextBuilder, TextBuilderOptions, TextState, DEFAULT_NEVER_FIXED_WIDTH};
@@ -47,6 +48,11 @@ pub struct Tree {
     pub(crate) hot: Vec<Hot>,
     /// Flagged nodes whose parent was clean when they were flagged: where `refresh` starts.
     pub(crate) dirty_roots: Vec<NodeId>,
+    /// Nodes whose `IsMaskedAway` went stale (`mask.rs`): where the masking pass starts.
+    pub(crate) mask_roots: Vec<NodeId>,
+    pub(crate) mask_scratch: Vec<(u32, u32)>,
+    /// The masking bounds of the root (`Game.ChildMaskingBounds`); `None`: the root's own screen-space bounds (`Parent == null`).
+    pub(crate) screen_bounds: Option<RectF>,
     pub(crate) reference: bool,
     /// Each clock's time at the end of the previous update.
     clock_prev: Vec<f64>,
@@ -90,6 +96,9 @@ impl Tree {
             nodes: vec![root],
             hot: vec![Hot::new(false)],
             dirty_roots: vec![NodeId(0)],
+            mask_roots: vec![NodeId(0)],
+            mask_scratch: Vec::new(),
+            screen_bounds: None,
             reference: false,
             clock_prev: vec![0.0],
             unloaded: vec![NodeId(0)],
@@ -732,6 +741,19 @@ impl Tree {
         self.mark_autosize(id);
         self.mark_layout(id);
     }
+    /// `AutoSizeDuration = ...` (`protected set`: a composite sets it on itself, usually in its constructor): the auto size then
+    /// reaches a new size through an `AutoSizeTransform` (`Member::BaseSize`) instead of at once. framework:
+    /// CompositeDrawable.AutoSizeDuration
+    pub fn set_auto_size_duration(&mut self, id: NodeId, duration: f32) {
+        assert!(self.nodes[id.0 as usize].kind.is_composite());
+        assert!(duration >= 0.0, "AutoSizeDuration must not be negative");
+        self.n(id).auto_size_duration = duration;
+    }
+    /// `AutoSizeEasing = ...`. framework: CompositeDrawable.AutoSizeEasing
+    pub fn set_auto_size_easing(&mut self, id: NodeId, easing: Easing) {
+        assert!(self.nodes[id.0 as usize].kind.is_composite());
+        self.n(id).auto_size_easing = easing;
+    }
     pub fn set_masking(&mut self, id: NodeId, m: bool) {
         self.n(id).masking = m;
         self.sync_cflags(id);
@@ -831,10 +853,13 @@ impl Tree {
         n.maximum_size = s;
         self.mark_layout(id);
     }
-    /// `FlowContainer.LayoutDuration`: animated layout is not ported.
+    /// `FlowContainer.LayoutDuration` (`set => AutoSizeDuration = value / 2`): the time a child takes to move to its layout position.
     pub fn set_layout_duration(&mut self, id: NodeId, d: f32) {
-        assert!(d == 0.0, "todo!(LayoutDuration > 0: the FlowTransform that moves children over time is not ported)");
-        self.n(id).layout_duration = d;
+        self.set_auto_size_duration(id, d / 2.0);
+    }
+    /// `FlowContainer.LayoutEasing` (`set => AutoSizeEasing = value`)
+    pub fn set_layout_easing(&mut self, id: NodeId, e: Easing) {
+        self.set_auto_size_easing(id, e);
     }
     /// `FlowContainer.SetLayoutPosition`
     pub fn set_layout_position(&mut self, id: NodeId, v: f32) {
@@ -1301,6 +1326,9 @@ impl Tree {
             Member::Spacing => Value::V2(n.text.as_deref().map_or(n.spacing, |t| t.spacing)),
             Member::BorderColour => Value::Colour(n.border_colour),
             Member::EdgeEffect => Value::EdgeEffect(n.edge_effect),
+            Member::BorderThickness => Value::F32(n.border_thickness),
+            // CompositeDrawable.baseSize: `new Vector2(base.Width, base.Height)`
+            Member::BaseSize => Value::V2(n.size),
         }
     }
 
@@ -1324,6 +1352,9 @@ impl Tree {
             (Member::Spacing, Value::V2(x)) => self.set_spacing(id, x),
             (Member::BorderColour, Value::Colour(c)) => self.set_border_colour(id, c),
             (Member::EdgeEffect, Value::EdgeEffect(e)) => self.set_edge_effect(id, e),
+            (Member::BorderThickness, Value::F32(x)) => self.set_border_thickness(id, x),
+            // `base.Width = v.X; base.Height = v.Y` (what auto size writes: no check of AutoSizeAxes)
+            (Member::BaseSize, Value::V2(x)) => self.write_size(id, x),
             (m, v) => panic!("transform member {m:?} can not take {v:?}"),
         }
     }
@@ -1721,6 +1752,8 @@ impl Tree {
         self.clock_prev.clear();
         self.clock_prev.extend_from_slice(&self.clocks);
         self.refresh();
+        // GameHost: Root.UpdateSubTreeMasking() after Root.UpdateSubTree()
+        self.update_masking();
     }
 
     /// The load of a node added since the last update, if it can be loaded: it is attached to a loaded parent (or is the root).
@@ -1864,6 +1897,12 @@ impl Tree {
             self.sync_busy(id);
         }
 
+        // `if (!IsPresent || !RequiresChildrenUpdate) return false`: a composite masked away at the last masking pass does not update its
+        // children, run UpdateAfterChildren or validate its children's size dependencies
+        if !self.requires_children_update(id) {
+            return;
+        }
+
         let mut i = 0;
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
@@ -1889,9 +1928,10 @@ impl Tree {
             self.sync_busy(id);
         }
         // updateChildrenSizeDependencies
-        if self.nodes[id.0 as usize].autosize_dirty || self.reference {
+        if self.nodes[id.0 as usize].autosize_dirty || self.nodes[id.0 as usize].csd_invalid || self.reference {
             self.update_auto_size(id);
             self.nodes[id.0 as usize].autosize_dirty = false;
+            self.nodes[id.0 as usize].csd_invalid = false;
             self.sync_busy(id);
         }
     }
@@ -1907,12 +1947,19 @@ impl Tree {
             let should_be_alive = if child.lifetime_start == f64::MIN && child.lifetime_end == f64::MAX { true } else { time >= child.lifetime_start && time < child.lifetime_end };
             if should_be_alive {
                 if !child.is_alive {
+                    let first_time = !child.ever_alive;
                     self.nodes[c.0 as usize].is_alive = true;
                     self.nodes[c.0 as usize].ever_alive = true;
                     self.load_dirty = true;
                     self.insert_alive(id, c);
                     // nothing cached about the subtree can be trusted: it was not kept in step while it was not alive
                     self.force_inv(c);
+                    if first_time {
+                        // never evaluated: nothing below it is valid either
+                        self.mask_roots.push(c);
+                    } else {
+                        self.inv_mask_subtree(c);
+                    }
                     changed = true;
                 }
             } else {
@@ -1933,8 +1980,12 @@ impl Tree {
         }
         if changed {
             // FlowContainer.UpdateChildrenLife -> InvalidateLayout; the auto size follows the alive children
+            // (`Invalidate(Invalidation.Presence, InvalidationSource.Child)` of MakeChildAlive / MakeChildDead)
             self.mark_layout(id);
             self.mark_autosize(id);
+            if self.nodes[id.0 as usize].auto_size_axes == Axes::NONE {
+                self.mark_csd_invalid(id);
+            }
         }
     }
 
@@ -1944,13 +1995,41 @@ impl Tree {
             return;
         }
         let new_size = self.compute_auto_size(id);
-        self.write_size(id, new_size);
+        let n = &self.nodes[id.0 as usize];
+        let (duration, easing) = (n.auto_size_duration as f64, n.auto_size_easing);
+        self.auto_size_resize_to(id, new_size, duration, easing);
+    }
+
+    /// framework: CompositeDrawable.autoSizeResizeTo. A zero duration writes the size at once (dropping an `AutoSizeTransform` that is
+    /// still running); otherwise a non-rewindable transform of `baseSize` is added, which starts at the current transform time.
+    fn auto_size_resize_to(&mut self, id: NodeId, new_size: Vec2, duration: f64, easing: Easing) {
+        // TransformsForTargetMember(nameof(baseSize)).FirstOrDefault() as AutoSizeTransform
+        let current = self.nodes[id.0 as usize]
+            .trackers
+            .iter()
+            .find(|t| t.group == Member::BaseSize)
+            .and_then(|t| t.transforms.first())
+            .map(|t| t.end);
+        let current_end = match current {
+            Some(Value::V2(v)) => v,
+            _ => self.nodes[id.0 as usize].size,
+        };
+        if current_end == new_size {
+            return;
+        }
+        if duration == 0.0 {
+            if current.is_some() {
+                self.clear_transforms(id, Some(Member::BaseSize));
+            }
+            self.write_size(id, new_size);
+        } else {
+            self.add_auto_size_transform(id, new_size, duration, easing);
+        }
     }
 
     /// framework: CompositeDrawable.computeAutoSize: the size the children ask for (nothing is written).
     pub(crate) fn compute_auto_size(&mut self, id: NodeId) -> Vec2 {
         let axes = self.nodes[id.0 as usize].auto_size_axes;
-        assert!(self.nodes[id.0 as usize].auto_size_duration == 0.0, "todo!(AutoSizeDuration > 0: AutoSizeTransform is not ported)");
         // computeAutoSize runs with zero padding and margin
         let original_padding = self.nodes[id.0 as usize].padding;
         let original_margin = self.nodes[id.0 as usize].margin;
@@ -2064,11 +2143,23 @@ impl Tree {
         for (c, pos) in children.iter().zip(positions.iter()) {
             let node = &self.nodes[c.0 as usize];
             assert!(node.relative_position_axes == Axes::NONE, "A flow container cannot contain a child with relative positioning (it is {}).", node.relative_position_axes.name());
-            if almost_equals(node.position.x, pos.x) && almost_equals(node.position.y, pos.y) {
+            // the position the child is heading for: its FlowTransform's end value, else where it stands
+            let existing = self.flow_transform_end(*c);
+            let current = existing.unwrap_or(self.nodes[c.0 as usize].position);
+            if almost_equals(current.x, pos.x) && almost_equals(current.y, pos.y) {
                 continue;
             }
-            // LayoutDuration is 0 (set_layout_duration refuses more): set the position directly
-            self.set_position(*c, *pos);
+            // LayoutDuration is AutoSizeDuration * 2
+            let layout_duration = self.nodes[id.0 as usize].auto_size_duration * 2.0;
+            if layout_duration > 0.0 {
+                let easing = self.nodes[id.0 as usize].auto_size_easing;
+                self.add_flow_transform(*c, *pos, layout_duration as f64, easing);
+            } else {
+                if existing.is_some() {
+                    self.clear_transforms(*c, Some(Member::Position));
+                }
+                self.set_position(*c, *pos);
+            }
         }
         self.flow_children = children;
         self.flow_positions = positions;

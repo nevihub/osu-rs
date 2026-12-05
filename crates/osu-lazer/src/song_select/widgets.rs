@@ -130,7 +130,12 @@ impl StatusPill {
             tree.apply_op(self.root, Op::FadeOut { duration, easing: Easing::OutQuint });
             return;
         }
-        // shortcut: `AutoSizeDuration` (the pill's width animates when its text changes) is not modelled; osu-ui has no autosize animation.
+        // The autosize animation on this component is intended to animate horizontal sizing only: the duration applies once there is a size.
+        // lazer: osu.Game BeatmapSetOnlineStatusPill.updateState
+        if tree.draw_size(self.root).y > 0.0 {
+            tree.set_auto_size_duration(self.root, duration as f32);
+            tree.set_auto_size_easing(self.root, Easing::OutQuint);
+        }
         tree.apply_op(self.root, Op::FadeIn { duration, easing: Easing::OutQuint });
         if tree.node(self.root).alpha == 0.0 {
             duration = 0.0;

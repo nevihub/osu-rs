@@ -130,6 +130,7 @@ impl BeatmapPanel {
             icon_colour: None,
             shown_accent: None,
         };
+        PanelCore::keep_updating(tree, p.core.root);
         p.core.load_complete(tree, now);
         p
     }

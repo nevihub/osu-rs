@@ -150,11 +150,28 @@ fn masking_edge_effects_and_shear_are_drawn_not_approximated() {
 }
 
 #[test]
-#[should_panic(expected = "LayoutDuration")]
-fn animated_layout_is_not_ported() {
+fn animated_layout_moves_children_over_the_layout_duration() {
     let mut tree = Tree::new();
-    let f = tree.add(tree.root(), Kind::FillFlow);
+    let root = tree.root();
+    tree.set_size(root, v2(400.0, 400.0));
+    let f = tree.add(root, Kind::FillFlow);
+    tree.set_direction(f, FillDirection::Vertical);
+    tree.set_size(f, v2(100.0, 200.0));
     tree.set_layout_duration(f, 200.0);
+    let a = tree.add(f, Kind::Box);
+    tree.set_size(a, v2(10.0, 30.0));
+    let b = tree.add(f, Kind::Box);
+    tree.set_size(b, v2(10.0, 30.0));
+    tree.update();
+    // the layout puts `b` at y = 30; it is a transform of 200 ms now, not a write
+    assert_eq!(tree.node(b).position.y, 0.0);
+    tree.set_clock_time(ClockId(0), 100.0);
+    tree.update();
+    let mid = tree.node(b).position.y;
+    assert!(mid > 0.0 && mid < 30.0, "{mid}");
+    tree.set_clock_time(ClockId(0), 300.0);
+    tree.update();
+    assert_eq!(tree.node(b).position.y, 30.0);
 }
 
 #[test]

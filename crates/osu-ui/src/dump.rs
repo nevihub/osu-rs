@@ -51,6 +51,16 @@ pub fn dump_node(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<Stri
     walk(tree, root, "0".to_string(), 0, &di, &ci, state, false, lines);
 }
 
+/// `dump_node` of what a `Tree::read_all` left cached (`dump_cached` for the subtree of an inner node): the geometry and colours of the
+/// nodes the update never reached are what they were when last read. Call `read_all` first.
+pub fn dump_node_cached(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<String>) {
+    let (di, ci) = match tree.node(root).parent {
+        Some(p) => (tree.node(p).di, tree.node(p).ci),
+        None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+    };
+    walk(tree, root, "0".to_string(), 0, &di, &ci, state, true, lines);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, state: StateFn, cached: bool, lines: &mut Vec<String>) {
     let n = tree.node(id);

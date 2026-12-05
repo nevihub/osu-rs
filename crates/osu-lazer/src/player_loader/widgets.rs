@@ -299,7 +299,7 @@ const NUB_HEIGHT: f32 = 15.0;
 pub const NUB_EXPANDED_SIZE: f32 = 50.0;
 const NUB_BORDER_WIDTH: f32 = 3.0;
 
-/// lazer: Nub (the checkbox's and the slider's handle). `BorderThickness` has no transform member in `osu-ui`: a tween runs here.
+/// lazer: Nub (the checkbox's and the slider's handle).
 pub struct Nub {
     pub root: NodeId,
     main: NodeId,
@@ -309,7 +309,6 @@ pub struct Nub {
     glow: Color4,
     glowing: bool,
     current: Option<bool>,
-    border: (f64, f32, f32, f64, Easing),
 }
 
 impl Nub {
@@ -333,7 +332,7 @@ impl Nub {
         let (accent, glowing_accent, glow) = (yellow(), yellow_lighter(), yellow_dark());
         tree.set_colour(main, ColourInfo::from_color4(accent));
         tree.set_edge_effect(main, EdgeEffect { kind: EdgeEffectType::Glow, radius: 8.0, roundness: 4.0, offset: Vec2::ZERO, colour: opacity(glow, 0.0), hollow: false });
-        Nub { root, main, fill, accent, glowing_accent, glow, glowing: false, current: None, border: (0.0, NUB_BORDER_WIDTH, NUB_BORDER_WIDTH, 0.0, Easing::None) }
+        Nub { root, main, fill, accent, glowing_accent, glow, glowing: false, current: None }
     }
 
     pub fn main(&self) -> NodeId {
@@ -341,36 +340,20 @@ impl Nub {
     }
 
     /// `onCurrentValueChanged`: the fill, the width and the border follow `filled`.
-    pub fn set_current(&mut self, tree: &mut Tree, now: f64, filled: bool) {
+    pub fn set_current(&mut self, tree: &mut Tree, filled: bool) {
         if self.current == Some(filled) {
             return;
         }
         self.current = Some(filled);
         let duration = 200.0;
         tree.apply_op(self.fill, Op::FadeTo { alpha: if filled { 1.0 } else { 0.0 }, duration, easing: Easing::OutQuint });
-        let from = self.thickness(now);
         if filled {
             tree.apply_op(self.main, Op::ResizeWidthTo { width: 1.0, duration, easing: Easing::OutElasticHalf });
-            self.border = (now, from, 8.5, duration, Easing::OutElasticHalf);
+            tree.apply_op(self.main, Op::BorderThicknessTo { thickness: 8.5, duration, easing: Easing::OutElasticHalf });
         } else {
             tree.apply_op(self.main, Op::ResizeWidthTo { width: 0.75, duration, easing: Easing::OutQuint });
-            self.border = (now, from, NUB_BORDER_WIDTH, duration, Easing::OutQuint);
+            tree.apply_op(self.main, Op::BorderThicknessTo { thickness: NUB_BORDER_WIDTH, duration, easing: Easing::OutQuint });
         }
-    }
-
-    fn thickness(&self, now: f64) -> f32 {
-        let (start, from, to, duration, easing) = self.border;
-        if duration <= 0.0 || now >= start + duration {
-            return to;
-        }
-        let t = ((now - start) / duration).max(0.0);
-        (from as f64 + (to as f64 - from as f64) * easing.apply(t)) as f32
-    }
-
-    /// Writes the border tween's value for `now`.
-    pub fn update(&mut self, tree: &mut Tree, now: f64) {
-        let b = self.thickness(now);
-        tree.set_border_thickness(self.main, b);
     }
 
     /// `Nub.Glowing`
@@ -445,7 +428,7 @@ impl CheckboxControl {
                     }
                     let v = !f.get();
                     f.set(v);
-                    n.borrow_mut().set_current(tree, ev.time, v);
+                    n.borrow_mut().set_current(tree, v);
                     let name = if v { "UI/check-on" } else { "UI/check-off" };
                     let p = crate::report::SamplePlay::new(name);
                     p.report(ctx);
@@ -459,17 +442,16 @@ impl CheckboxControl {
     }
 
     /// Applies a change of the bindable that did not come from a click.
-    pub fn sync(&self, tree: &mut Tree, now: f64) {
+    pub fn sync(&self, tree: &mut Tree, _now: f64) {
         let v = self.flag.get();
         let mut nub = self.nub.borrow_mut();
         if nub.current != Some(v) {
-            nub.set_current(tree, now, v);
+            nub.set_current(tree, v);
         }
     }
 
     pub fn update(&self, tree: &mut Tree, now: f64) {
         self.sync(tree, now);
-        self.nub.borrow_mut().update(tree, now);
     }
 }
 
@@ -531,7 +513,7 @@ impl SliderBar {
         let mut nub = Nub::new(tree, env, nub_container, "SliderNub");
         tree.set_origin(nub.root, Anchor::TOP_CENTRE);
         tree.set_relative_position_axes(nub.root, Axes::X);
-        nub.set_current(tree, 0.0, true);
+        nub.set_current(tree, true);
         let nub = Rc::new(RefCell::new(nub));
         let enabled = Rc::new(Cell::new(true));
         add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.playback.clone(), enabled);
@@ -690,7 +672,7 @@ impl SliderBar {
     }
 
     /// `Scheduler.AddOnce(updateValue)` and the per-frame parts of `RoundedSliderBar` (`Update`).
-    pub fn update(&self, tree: &mut Tree, now: f64) {
+    pub fn update(&self, tree: &mut Tree, _now: f64) {
         // Update: nubContainer.Padding = Horizontal RangePadding (already there)
         let v = self.num.version();
         if self.shown.get() != Some(v) {
@@ -700,7 +682,6 @@ impl SliderBar {
         }
         let dis = self.num.disabled.get();
         tree.set_alpha(self.root, if dis { 0.3 } else { 1.0 });
-        self.nub.borrow_mut().update(tree, now);
     }
 
     /// `UpdateAfterChildren`: the boxes' widths follow the nub.

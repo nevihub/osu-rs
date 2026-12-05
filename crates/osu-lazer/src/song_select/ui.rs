@@ -64,10 +64,14 @@ impl Circulars {
         self.0.borrow_mut().retain(|c| !gone.contains(c));
     }
 
-    /// `CornerRadius = Math.Min(DrawSize.X, DrawSize.Y) / 2f` of every registered node still in the tree.
+    /// `CornerRadius = Math.Min(DrawSize.X, DrawSize.Y) / 2f` (`Update`) of every registered node still in the tree that the update reaches.
     pub fn update(&self, tree: &mut Tree) {
         let list = self.0.borrow();
         for &c in list.iter() {
+            // `Update` runs only where `UpdateSubTree` reaches: not under a composite that is masked away (osu-framework: CompositeDrawable.RequiresChildrenUpdate)
+            if !tree.is_updated(c) {
+                continue;
+            }
             let ds = tree.draw_size(c);
             tree.set_corner_radius(c, ds.x.min(ds.y) / 2.0);
         }

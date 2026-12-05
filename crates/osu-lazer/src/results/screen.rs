@@ -124,6 +124,9 @@ impl ResultsScreen {
         // DismissOnMouseDownContainer of the PopoverContainer
         let dismiss = class(tree, popover, "DismissOnMouseDownContainer");
         rel_both(tree, dismiss);
+        // `InternalChild = new PopoverContainer { ... }` in the screen's `load`: the screen is loading, so `AddInternal` loads the whole
+        // subtree at once; what is added to it afterwards (the score panel, the buttons) is alive after its parent's next life check
+        tree.load_now(popover);
 
         // only show flair / animation when arriving after watching a play that isn't autoplay.
         let should_flair = cfg.has_player && !score.is_bot;

@@ -123,6 +123,8 @@ impl Rig {
         let content = tree.add(r, Kind::Container);
         let scale = (screen.x / 1366.0).max(screen.y / 768.0);
         tree.set_scale(content, v2(scale, scale));
+        // relative to the screen (without the axes the container was 0.7 px wide and the HUD stood outside the screen, masked away)
+        tree.set_relative_size_axes(content, Axes::BOTH);
         tree.set_width(content, 1.0 / scale);
         tree.set_height(content, 1.0 / scale);
         let clock = tree.add_clock(0.0);

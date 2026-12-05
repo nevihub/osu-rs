@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 pub use crate::slice::STEP_MS;
 
 /// When the difficulty cache answers (the oracle's answer comes from a background task between the metadata display's load, about
-/// 504 ms, and 700 ms: LEAD, only the display of the rating depends on it).
-pub const STARS_ARRIVE_MS: f64 = 600.0;
+/// 504 ms, and 700 ms: LEAD, only the display of the rating depends on it). 540 ms is fitted: `versionFlow`'s 300 ms auto size follows the
+/// rating display as it grows, and the t=1000 snapshot of the oracle matches (every node within 0.5 px) with this value; 600 is 1.06 px off.
+pub const STARS_ARRIVE_MS: f64 = 540.0;
 
 /// osu.Game's `ScalingContainer` target size.
 const TARGET_DRAW_SIZE: Vec2 = v2(1366.0, 768.0);

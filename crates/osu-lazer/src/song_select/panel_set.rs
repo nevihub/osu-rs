@@ -102,6 +102,7 @@ impl SetPanel {
         let spread = SpreadDisplay::new(tree, input, row, env.glyphs, env.circulars, env.hover_playback);
 
         let mut p = SetPanel { core, chevron_background, chevron_icon, title, artist, status_pill, update_button, spread, expanded_applied: false, items: Vec::new() };
+        PanelCore::keep_updating(tree, p.core.root);
         p.core.load_complete(tree, now);
         // LoadComplete: Expanded.BindValueChanged(_ => onExpanded(), true)
         p.on_expanded(tree);

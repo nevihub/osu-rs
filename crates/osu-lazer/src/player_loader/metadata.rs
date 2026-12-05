@@ -231,12 +231,12 @@ impl MetadataDisplay {
 
     /// `starDifficulty.BindValueChanged(...)`, when the difficulty cache has the rating (it computes in the background): the rating is
     /// shown, `versionFlow.AutoSizeDuration = 300` (OutQuint) and `starRatingDisplay.FadeIn(300, InQuint)`.
-    // shortcut: the 300 ms auto size animation of `versionFlow` is not in osu-ui: the flow takes its height at once; upgrade with osu-ui's `AutoSizeDuration`
     pub fn set_star_rating(&mut self, tree: &mut Tree, stars: f64) {
         let now = tree.time_of(self.root);
         self.star.set_current(tree, stars, now);
         tree.apply_op(self.star.root, Op::FadeIn { duration: 300.0, easing: Easing::InQuint });
-        let _ = self.version_flow;
+        tree.set_auto_size_duration(self.version_flow, 300.0);
+        tree.set_auto_size_easing(self.version_flow, Easing::OutQuint);
     }
 
     /// `Loading` setter

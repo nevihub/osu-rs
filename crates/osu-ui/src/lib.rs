@@ -19,6 +19,7 @@ pub mod emit;
 pub mod grid;
 pub mod icons;
 pub mod input;
+pub(crate) mod mask;
 pub mod math;
 pub mod node;
 pub mod path;

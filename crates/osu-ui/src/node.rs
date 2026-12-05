@@ -1,6 +1,7 @@
 //! One drawable of the tree. A node is a `Drawable`, and for containers also a `CompositeDrawable` / `FillFlowContainer`.
 //! Write properties through the `Tree` setters (they keep framework's side effects); fields are public to read.
 
+use crate::easing::Easing;
 use crate::colour::{BlendingParameters, Color4, ColourInfo, DrawColourInfo};
 use crate::input::KeyBindingSet;
 use crate::math::{Anchor, Axes, DrawInfo, FillMode, MarginPadding, RectF, Vec2};
@@ -315,6 +316,20 @@ pub struct Node {
     pub proxy_of: Option<NodeId>,
     /// `Drawable.HasProxy`: this node is drawn by its proxy, not where it stands.
     pub proxied: bool,
+    /// `Drawable.IsMaskedAway` as of the last masking pass (`mask.rs`). Only composites are tracked: nothing in the tree reads a leaf's.
+    pub masked_away: bool,
+    /// `Drawable.maskingBacking.IsValid`
+    pub mask_valid: bool,
+    /// `Drawable.lastMaskingBounds`
+    pub mask_last: Option<RectF>,
+    /// `CompositeDrawable.childMaskingBoundsBacking` (`None` = invalid)
+    pub child_mask_bounds: Option<RectF>,
+    /// `!CompositeDrawable.childrenSizeDependencies.IsValid` of a composite without `AutoSizeAxes` (with them `autosize_dirty` says it).
+    pub csd_invalid: bool,
+    /// `protected override bool RequiresChildrenUpdate => true` (`DrawableHitObject`, `CompositeComponent`, ...).
+    pub always_update_children: bool,
+    /// `protected override bool ComputeIsMaskedAway(RectangleF) => false` (`SettingsPanel`'s sidebar, `ShearAligningWrapper`, ...).
+    pub never_masked_away: bool,
 
     pub position: Vec2,
     pub size: Vec2,
@@ -348,6 +363,7 @@ pub struct Node {
     pub relative_child_offset: Vec2,
     pub auto_size_axes: Axes,
     pub auto_size_duration: f32,
+    pub auto_size_easing: Easing,
     pub masking: bool,
     pub masking_smoothness: f32,
     pub corner_radius: f32,
@@ -363,7 +379,6 @@ pub struct Node {
     pub direction: FillDirection,
     pub spacing: Vec2,
     pub maximum_size: Vec2,
-    pub layout_duration: f32,
     /// `FlowContainer.layoutChildren[this]`, kept on the child.
     pub layout_position: f32,
 
@@ -471,6 +486,7 @@ impl Node {
             relative_child_offset: Vec2::ZERO,
             auto_size_axes: Axes::NONE,
             auto_size_duration: 0.0,
+            auto_size_easing: Easing::None,
             masking: false,
             masking_smoothness: 1.0,
             corner_radius: 0.0,
@@ -482,7 +498,6 @@ impl Node {
             direction: FillDirection::Full,
             spacing: Vec2::ZERO,
             maximum_size: Vec2::ZERO,
-            layout_duration: 0.0,
             layout_position: 0.0,
             sprite: None,
             text: if kind == Kind::Text { Some(Box::default()) } else { None },
@@ -514,6 +529,13 @@ impl Node {
             parts: Vec::new(),
             proxy_of: None,
             proxied: false,
+            masked_away: false,
+            mask_valid: false,
+            mask_last: None,
+            child_mask_bounds: None,
+            csd_invalid: false,
+            always_update_children: false,
+            never_masked_away: false,
         }
     }
 

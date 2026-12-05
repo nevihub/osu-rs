@@ -219,6 +219,10 @@ impl CarouselView {
     /// A beat of the beat sync source reaches every panel's `PulsatingBox` (`BeatSyncedContainer.Update` -> `OnNewBeat`).
     pub fn on_new_beat(&mut self, tree: &mut Tree, beat_index: i32, beat_length: f64, beats_per_bar: i32) {
         for l in &self.live {
+            // `BeatSyncedContainer.Update` runs only where `UpdateSubTree` reaches (not under a composite that is masked away)
+            if !tree.is_updated(l.core().selection_layer.node) {
+                continue;
+            }
             l.core().selection_layer.on_new_beat(tree, beat_index, beat_length, beats_per_bar);
         }
     }

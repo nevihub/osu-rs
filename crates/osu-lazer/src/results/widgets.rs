@@ -90,6 +90,8 @@ pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accur
     tree.set_auto_size_axes(root, Axes::BOTH);
     let icon_container = container(tree, root);
     tree.set_size(icon_container, v2(size, size));
+    // `DifficultyIcon.load` adds `iconContainer` to its own children: it is loaded before the icon's first update (osu-ui: LoadState)
+    tree.load_now(icon_container);
     let circle = class(tree, icon_container, "CircularContainer");
     circulars.add(circle);
     centre(tree, circle);

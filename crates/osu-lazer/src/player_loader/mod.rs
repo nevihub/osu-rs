@@ -4,7 +4,6 @@
 //!
 //! See [`screen`] for the frame order and the app's part. `slice` runs it on a stepped clock in the oracle's dump shape.
 
-pub mod autosize;
 pub mod disclaimer;
 pub mod events;
 pub mod metadata;

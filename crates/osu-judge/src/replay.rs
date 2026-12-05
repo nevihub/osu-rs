@@ -173,6 +173,11 @@ impl FrameCursor {
     /// around the current time; the buttons are those of the current frame (none before the first frame).
     fn input(&self) -> (Vec2, bool, bool) {
         let n = self.frames.len();
+        // lazer: FramedReplayInputHandler with no frames (`HasFrames` false) gives no input: an empty replay, such as
+        // Auto on a map without objects, presses nothing.
+        if n == 0 {
+            return (Vec2::default(), false, false);
+        }
         let start = &self.frames[self.index.max(0) as usize];
         let end = &self.frames[((self.index + 1).min(n as isize - 1)) as usize];
         let pos = interpolate(self.current_time, start, end);
@@ -495,6 +500,16 @@ pub fn replay_inputs_at(frames: &[ReplayFrame], passes: &[f64]) -> Vec<ReplayFra
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_empty_replay_presses_nothing() {
+        let mut c = FrameCursor::new(&[]);
+        c.seek(1000.0);
+        c.set_frame_from_time(2000.0);
+        let (_, left, right) = c.input();
+        assert!(!left && !right);
+    }
+
     use super::*;
 
     fn frame(time: f64, x: f32, y: f32, left: bool) -> ReplayFrame {

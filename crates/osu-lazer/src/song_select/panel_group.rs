@@ -135,6 +135,7 @@ impl GroupPanel {
             expanded_applied: false,
         };
         p.core.set_accent(tree, now, Some(provider.highlight1()));
+        PanelCore::keep_updating(tree, p.core.root);
         p.core.load_complete(tree, now);
         // LoadComplete: Expanded.BindValueChanged(_ => onExpanded(), true)
         p.on_expanded(tree);

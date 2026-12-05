@@ -63,6 +63,8 @@ impl Tree {
 
     /// `Drawable.DrawInfo` of `id` and of every alive descendant is stale.
     pub(crate) fn inv_di(&mut self, id: NodeId) {
+        // maskingBacking / childMaskingBoundsBacking: DrawInfo
+        self.inv_mask(id);
         let n = &mut self.nodes[id.0 as usize];
         if n.inv & INV_DI != 0 {
             return;
@@ -107,6 +109,10 @@ impl Tree {
             let n = &mut self.nodes[c.0 as usize];
             if n.inv & bit == 0 {
                 n.inv |= bit;
+                if bit == INV_DI {
+                    n.mask_valid = false;
+                    n.child_mask_bounds = None;
+                }
                 self.inv_children(c, bit);
             }
         }
@@ -181,7 +187,13 @@ impl Tree {
                 self.mark_layout(g);
             }
         }
-        if auto != Axes::NONE {
+        if auto == Axes::NONE {
+            // `Invalidate(.., InvalidationSource.Child)` (not the size and position fast path, which keeps a valid state valid): the
+            // composite's childrenSizeDependencies go stale, which makes a masked away composite update its children once
+            if axes.is_none() {
+                self.mark_csd_invalid(p);
+            }
+        } else {
             if let Some(a) = axes {
                 let bypass = self.nodes[id.0 as usize].bypass_auto_size_axes();
                 if a.0 & !bypass.0 & auto.0 == 0 {
@@ -196,6 +208,15 @@ impl Tree {
         let n = &mut self.nodes[id.0 as usize];
         if (n.kind == Kind::FillFlow || n.kind == Kind::Grid) && !n.layout_dirty {
             n.layout_dirty = true;
+            self.sync_busy(id);
+        }
+    }
+
+    /// `childrenSizeDependencies.Invalidate()` of a composite that is not auto-sized.
+    pub(crate) fn mark_csd_invalid(&mut self, id: NodeId) {
+        let n = &mut self.nodes[id.0 as usize];
+        if !n.csd_invalid {
+            n.csd_invalid = true;
             self.sync_busy(id);
         }
     }
@@ -215,6 +236,8 @@ impl Tree {
             return;
         }
         self.hot[id.0 as usize].present = now;
+        // Invalidation.Presence
+        self.inv_mask(id);
         if now {
             self.load_dirty = true;
             // while not present the subtree was skipped by `refresh`
@@ -237,7 +260,7 @@ impl Tree {
     }
 
     pub(crate) fn wants_busy(n: &Node) -> bool {
-        Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty || n.waiting_prepare
+        Self::tf_active(n) || n.kind == Kind::Triangles || n.timed_children > 0 || n.life_dirty || n.layout_dirty || n.autosize_dirty || n.csd_invalid || n.waiting_prepare
     }
 
     /// Recomputes whether `id` itself has per-frame work and, if that changed, adjusts the counts up the chain.

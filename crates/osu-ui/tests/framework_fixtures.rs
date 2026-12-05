@@ -167,7 +167,7 @@ enum Place {
 
 fn kind_of(s: &Json) -> Kind {
     match str_of(s, "type").expect("type") {
-        "Container" | "KeyBindingContainer" | "TextFlowContainer" | "HitContainer" | "DrawablePool" => Kind::Container,
+        "Container" | "KeyBindingContainer" | "TextFlowContainer" | "HitContainer" | "DrawablePool" | "LoadScriptContainer" => Kind::Container,
         "Box" => Kind::Box,
         "Sprite" => Kind::Sprite,
         "SpriteText" => Kind::Text,
@@ -419,6 +419,12 @@ fn build_in(tree: &mut Tree, place: Place, s: &Json, rewind: bool, ctx: &mut Ctx
                 None => tree.set_auto_size_axes(id, Axes::parse(v)),
             }
         }
+        if let Some(v) = s.get("auto_size_duration") {
+            tree.set_auto_size_duration(id, num(v));
+            if let Some(e) = str_of(s, "auto_size_easing") {
+                tree.set_auto_size_easing(id, Easing::parse(e));
+            }
+        }
         if let Some(f) = text_flow {
             if let Some(v) = str_of(s, "text_anchor") {
                 tree.set_text_anchor(f, Anchor::parse(v));
@@ -466,6 +472,14 @@ fn build_in(tree: &mut Tree, place: Place, s: &Json, rewind: bool, ctx: &mut Ctx
                 build(tree, Some(id), k, rewind, ctx);
             }
         }
+        // a `[BackgroundDependencyLoader]` method adds its children while the drawable is loading: it is loaded (children are loaded as
+        // they are added, alive only after the next life check of this node)
+        if let Some(script) = s.get("load_script") {
+            tree.load_now(id);
+            for k in script["children"].as_array().expect("load_script children") {
+                build(tree, Some(id), k, rewind, ctx);
+            }
+        }
     }
     ctx.list.push((id, s.clone()));
     id
@@ -495,6 +509,7 @@ fn op_of(st: &Json) -> Op {
         "PaddingTo" => Op::PaddingTo { padding: margin(value()), duration, easing },
         "MarginTo" => Op::MarginTo { margin: margin(value()), duration, easing },
         "SpacingTo" => Op::SpacingTo { spacing: vec2(value()), duration, easing },
+        "BorderThicknessTo" => Op::BorderThicknessTo { thickness: num(value()), duration, easing },
         "FadeEdgeEffectTo" => Op::FadeEdgeEffectTo { alpha: num(value()), duration, easing },
         "FadeEdgeEffectColourTo" => Op::FadeEdgeEffectColourTo { colour: c4(value()), duration, easing },
         "TweenEdgeEffectTo" => {
@@ -598,7 +613,8 @@ fn compare_colour(out: &mut Vec<String>, what: &str, ours: &Json, golden: &Json)
 /// The oracle's subclasses of Container / Box that exist only to host the fixture (rewinding root, input root, probes).
 fn our_type(golden_type: &str) -> &str {
     match golden_type {
-        "RewindContainer" | "ScriptInputManager" | "ProbeContainer" | "ProbeBindingContainer" | "HitContainer" | "FixturePool" | "FixturePoolable" => "Container",
+        "RewindContainer" | "ScriptInputManager" | "ProbeContainer" | "ProbeBindingContainer" | "HitContainer" | "FixturePool" | "FixturePoolable" | "AutoSizeContainer" | "LoadScriptContainer" => "Container",
+        "AutoSizeFlow" => "FillFlowContainer",
         "ProbeBox" => "Box",
         other => other,
     }
@@ -771,9 +787,22 @@ fn find(names: &HashMap<String, NodeId>, name: &str) -> NodeId {
     *names.get(name).unwrap_or_else(|| panic!("no node named {name}"))
 }
 
-fn run_ops(tree: &mut Tree, ctx: &Ctx, names: &mut HashMap<String, NodeId>, ops: &Json) {
+fn run_ops(tree: &mut Tree, ctx: &mut Ctx, names: &mut HashMap<String, NodeId>, ops: &Json) {
     for op in ops.as_array().expect("ops list") {
         match str_of(op, "op").expect("op") {
+            // new drawables added to a loaded parent
+            "add" => {
+                let parent = find(names, str_of(op, "parent").expect("parent"));
+                for k in op["children"].as_array().expect("children") {
+                    let before = ctx.list.len();
+                    build(tree, Some(parent), k, false, ctx);
+                    for (id, s) in &ctx.list[before..] {
+                        if let Some(n) = str_of(s, "name") {
+                            names.entry(n.to_string()).or_insert(*id);
+                        }
+                    }
+                }
+            }
             "detach" => tree.detach(find(names, str_of(op, "node").expect("node"))),
             "attach" => tree.attach(find(names, str_of(op, "parent").expect("parent")), find(names, str_of(op, "node").expect("node"))),
             "pool_get" => {
@@ -801,6 +830,8 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
     let input = spec.get("input").and_then(|r| r.as_bool()).unwrap_or(false);
     let mut tree = Tree::new();
     tree.set_reference_mode(reference);
+    // the headless host's window (FrameworkSetting.WindowedSize): what `Game.ChildMaskingBounds` is
+    tree.set_screen_bounds(Some(RectF::new(0.0, 0.0, 1366.0, 768.0)));
     if let Some(f) = common::fonts() {
         tree.set_fonts(f);
     }
@@ -840,9 +871,15 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
         for l in spec.get("late").and_then(|l| l.as_array()).into_iter().flatten() {
             let parent = find(&names, str_of(l, "parent").expect("late parent"));
             for k in l["children"].as_array().expect("late children") {
+                let before = ctx.list.len();
                 let id = build(&mut tree, Some(parent), k, false, &mut ctx);
                 if let Some(n) = str_of(k, "name") {
                     names.insert(n.to_string(), id);
+                }
+                for (nid, ns) in &ctx.list[before..] {
+                    if let Some(n) = str_of(ns, "name") {
+                        names.entry(n.to_string()).or_insert(*nid);
+                    }
                 }
             }
         }
@@ -870,8 +907,14 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
         let time = t.as_f64().expect("number");
         tree.set_clock_time(ClockId(0), time);
         if let Some(o) = ops.get(si) {
-            run_ops(&mut tree, &ctx, &mut names, o);
+            run_ops(&mut tree, &mut ctx, &mut names, o);
         }
+        // the oracle dumps while the frame updates: `IsMaskedAway` is the last frame's masking pass, which is what the tree has now
+        let flags_before: HashMap<NodeId, bool> = {
+            let mut order = Vec::new();
+            preorder(&tree, tree.root(), &mut order);
+            order.iter().map(|id| (*id, tree.is_masked_away(*id))).collect()
+        };
         if input {
             let ins: Vec<Input> = inputs.get(si).map(|l| l.as_array().expect("input list").iter().map(input_of).collect()).unwrap_or_default();
             manager.update(&mut tree, time, &ins);
@@ -896,6 +939,12 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
             }).collect();
             sample["hits"] = Json::Array(hits);
         }
+        if spec.get("masked").and_then(|m| m.as_bool()).unwrap_or(false) {
+            // the oracle dumps while the frame updates: `IsMaskedAway` is the last frame's masking pass; ours is read before the frame
+            let mut order = Vec::new();
+            preorder(&tree, tree.root(), &mut order);
+            sample["masked"] = Json::Array(order.iter().map(|id| if tree.node(*id).kind.is_composite() { Json::Bool(flags_before.get(id).copied().unwrap_or(false)) } else { Json::Null }).collect());
+        }
         if input {
             sample["events"] = Json::Array(std::mem::take(&mut *trace.borrow_mut()));
             let hovered: Vec<Json> = manager.hovered().iter().map(|h| name_json(&tree, Some(*h))).collect();
@@ -907,7 +956,7 @@ fn run_fixture(spec: &Json, reference: bool) -> Vec<Json> {
 }
 
 /// The spec files and their goldens (made by `lazer-oracle framework-fixtures <spec> -o <golden>`). The lifecycle file also compares `load_state`.
-const FILES: [(&str, &str, bool); 2] = [("framework.json", "framework.json", false), ("framework_lifecycle.json", "framework_lifecycle.json", true)];
+const FILES: [(&str, &str, bool); 3] = [("framework.json", "framework.json", false), ("framework_lifecycle.json", "framework_lifecycle.json", true), ("framework_alive.json", "framework_alive.json", true)];
 
 fn compare_file(spec_file: &str, golden_file: &str, check_load_state: bool) {
     let spec_path = root_dir().join("tests/fixtures").join(spec_file);
@@ -936,7 +985,7 @@ fn compare_file(spec_file: &str, golden_file: &str, check_load_state: bool) {
         let gold = g["samples"].as_array().expect("golden samples");
         assert_eq!(ours.len(), gold.len(), "{name}: sample count");
         let mut fixture_errors: Vec<String> = Vec::new();
-        for (o, gs) in ours.iter().zip(gold) {
+        for (si, (o, gs)) in ours.iter().zip(gold).enumerate() {
             let time = o["time"].as_f64().unwrap_or(f64::NAN);
             let (on, gn) = (o["nodes"].as_array().expect("nodes"), gs["nodes"].as_array().expect("nodes"));
             if on.len() != gn.len() {
@@ -945,6 +994,9 @@ fn compare_file(spec_file: &str, golden_file: &str, check_load_state: bool) {
             }
             if o.get("hits") != gs.get("hits") {
                 fixture_errors.push(format!("t={time}: positional hits ours {} golden {}", o.get("hits").unwrap_or(&Json::Null), gs.get("hits").unwrap_or(&Json::Null)));
+            }
+            if gs.get("masked").is_some() && si > 0 && gs.get("masked") != o.get("masked") {
+                fixture_errors.push(format!("t={time}: IsMaskedAway (pre-order, composites) ours {} golden {}", o.get("masked").unwrap_or(&Json::Null), gs["masked"]));
             }
             for key in ["events", "state"] {
                 if gs.get(key).is_some() || o.get(key).is_some() {
@@ -986,6 +1038,14 @@ fn framework_fixtures_match_oracle() {
 #[test]
 fn lifecycle_fixtures_match_oracle() {
     let (spec, golden, load_state) = FILES[1];
+    compare_file(spec, golden, load_state);
+}
+
+/// `BorderThickness` as a transform member, `AutoSizeDuration` / `AutoSizeEasing`, `IsMaskedAway` (its flag and what it skips) and children
+/// added while their parent loads, with `load_state` compared as well.
+#[test]
+fn alive_fixtures_match_oracle() {
+    let (spec, golden, load_state) = FILES[2];
     compare_file(spec, golden, load_state);
 }
 

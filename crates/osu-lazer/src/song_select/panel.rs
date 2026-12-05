@@ -235,6 +235,22 @@ impl PanelCore {
         }
     }
 
+    /// shortcut: lazer's pooled panel runs `PrepareForUse` in its first `Update` and its transforms play when it shows; osu-rs prepares a panel
+    /// when the carousel assigns an item, also in the bleed zone beyond the scroll's mask where parts of the panel are masked away and would
+    /// not update their children: the transforms of every reuse would pile up. Every composite of the panel updates its children as it did
+    /// before masking existed; upgrade by preparing a panel in its first update (`Tree::is_updated`). Call once the panel is built.
+    pub fn keep_updating(tree: &mut Tree, root: NodeId) {
+        if tree.node(root).kind.is_composite() {
+            tree.set_always_update_children(root, true);
+        }
+        let mut i = 0;
+        while i < tree.node(root).children.len() {
+            let c = tree.node(root).children[i];
+            i += 1;
+            Self::keep_updating(tree, c);
+        }
+    }
+
     /// `Panel.LoadComplete`: the bindables' first callbacks (`Selected` and `KeyboardSelected` run immediately).
     pub fn load_complete(&mut self, tree: &mut Tree, now: f64) {
         self.update_selected_state(tree, now, true);

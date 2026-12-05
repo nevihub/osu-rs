@@ -246,7 +246,7 @@ impl ResultsSlice {
     pub fn dump(&self) -> Vec<String> {
         let state = |id: NodeId| (self.tree.node(id).load_state.name(), self.tree.node(id).is_alive);
         let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.screen.node(), &state, &mut lines);
+        osu_ui::dump::dump_node_cached(&self.tree, self.screen.node(), &state, &mut lines);
         lines
     }
 

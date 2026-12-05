@@ -18,7 +18,6 @@
 //! hold-to-exit button's hold logic (it is built, hidden while `allow_user_exit`), the high performance session, the leaderboard fetch,
 //! the touch-device portrait mode, the timing graph of `BeatmapOffsetControl`, scrolling of the settings pane.
 
-use super::autosize::AutoSizeTween;
 use super::disclaimer::{disclaimer_texts, Disclaimer};
 use super::events::*;
 use super::metadata::MetadataDisplay;
@@ -113,12 +112,9 @@ pub struct PlayerLoaderScreen {
     content: NodeId,
     pub metadata: MetadataDisplay,
     disclaimers: NodeId,
-    disclaimers_size: AutoSizeTween,
     disclaimer_items: Vec<Disclaimer>,
     side: NodeId,
     pub groups: Groups,
-    pane_clock: ClockId,
-    pane_cells: [NodeId; 2],
     hold_container: NodeId,
     idle: NodeId,
     sample_restart: SkinnableSound,
@@ -129,7 +125,6 @@ pub struct PlayerLoaderScreen {
     config: LoaderConfig,
     circulars: Circulars,
     hold_circulars: Vec<NodeId>,
-    screen_width: f32,
     // the state of `PlayerLoader`
     scheduled: Vec<(f64, Task)>,
     /// the `ScheduledDelegate(pushWhenLoaded, PlayerPushDelay, 0)`: runs every update from its time on
@@ -145,13 +140,11 @@ pub struct PlayerLoaderScreen {
     last_activity: f64,
     entered: bool,
     is_current: bool,
-    first_update_done: bool,
     late_built: bool,
     brightness_reduction: bool,
     last_background: Option<(bool, f32)>,
     last_user_blocked: bool,
     pane_active: bool,
-    pane_frozen: bool,
     tracking: Option<Tracking>,
     logo: Option<OsuLogo>,
     beatmap: LoaderBeatmap,
@@ -170,7 +163,7 @@ impl PlayerLoaderScreen {
 
     /// `build` with the pictures already loaded (`LoaderAssets::load` once at start-up: reading them takes most of the time of a build).
     #[allow(clippy::too_many_arguments)]
-    pub fn build_with(tree: &mut Tree, input: &mut InputManager, parent: NodeId, assets: &LoaderAssets, beatmap: &LoaderBeatmap, settings: &LoaderSettings, config: LoaderConfig, cover: Option<Texture>, screen_width: f32) -> PlayerLoaderScreen {
+    pub fn build_with(tree: &mut Tree, input: &mut InputManager, parent: NodeId, assets: &LoaderAssets, beatmap: &LoaderBeatmap, settings: &LoaderSettings, config: LoaderConfig, cover: Option<Texture>, _screen_width: f32) -> PlayerLoaderScreen {
         let out = Outbox::default();
         let circulars = Circulars::default();
         let glyphs = assets.glyphs.clone();
@@ -225,8 +218,9 @@ impl PlayerLoaderScreen {
         tree.set_direction(disclaimers, FillDirection::Vertical);
         tree.set_padding(disclaimers, MarginPadding::all(PADDING));
         tree.set_spacing(disclaimers, v2(20.0, 20.0));
-        // AutoSizeAxes = Y, AutoSizeDuration = 250, AutoSizeEasing = OutQuint
-        let disclaimers_size = AutoSizeTween::new(tree, disclaimers, 250.0, Easing::OutQuint, PADDING * 2.0, 20.0);
+        tree.set_auto_size_axes(disclaimers, Axes::Y);
+        tree.set_auto_size_duration(disclaimers, 250.0);
+        tree.set_auto_size_easing(disclaimers, Easing::OutQuint);
 
         // `sideContent`
         let side = tree.add(root, Kind::Grid);
@@ -276,12 +270,6 @@ impl PlayerLoaderScreen {
         let hold = HoldForMenuButton::add(tree, hold_container, &mut hold_circulars);
         tree.set_margin(hold.root, MarginPadding { top: 20.0, left: PADDING, right: PADDING, bottom: PADDING });
         tree.set_alpha(hold.root, 1.0);
-        let cells = [tree.node(hold_container).parent.expect("cell"), tree.node(scroll).parent.expect("cell")];
-
-        // the pane's own clock: framework `CompositeDrawable` skips the children of a masked-away composite
-        let pane_clock = tree.add_clock(0.0);
-        tree.set_clock(cells[0], Some(pane_clock));
-        tree.set_clock(cells[1], Some(pane_clock));
 
         let idle = tree.add(root, Kind::Container);
         tree.set_type_name(idle, "IdleTracker");
@@ -300,12 +288,9 @@ impl PlayerLoaderScreen {
             content,
             metadata,
             disclaimers,
-            disclaimers_size,
             disclaimer_items,
             side,
             groups,
-            pane_clock,
-            pane_cells: cells,
             hold_container,
             idle,
             sample_restart,
@@ -316,7 +301,6 @@ impl PlayerLoaderScreen {
             config,
             circulars,
             hold_circulars,
-            screen_width,
             scheduled: Vec::new(),
             push_check_at: None,
             scheduled_push: None,
@@ -328,13 +312,11 @@ impl PlayerLoaderScreen {
             last_activity: 0.0,
             entered: false,
             is_current: true,
-            first_update_done: false,
             late_built: false,
             brightness_reduction: false,
             last_background: None,
             last_user_blocked: false,
-            pane_active: false,
-            pane_frozen: false,
+            pane_active: true,
             tracking: None,
             logo: None,
             beatmap: beatmap.clone(),
@@ -691,32 +673,17 @@ impl PlayerLoaderScreen {
 
     // ---- the frame ----
 
-    /// The pane is updated once at the first frame and then only while it is on the screen (framework: `RequiresChildrenUpdate`
-    /// is false for a masked-away composite, and `IsMaskedAway` is the bounds test of the frame before).
-    fn update_pane_clock(&mut self, tree: &mut Tree, now: f64) {
-        let q = tree.screen_space_draw_quad(self.side);
-        let min_x = q.tl.x.min(q.bl.x).min(q.tr.x).min(q.br.x);
-        let masked_away = min_x >= self.screen_width;
-        self.pane_active = !self.first_update_done || !masked_away;
-        if self.pane_active {
-            tree.set_clock_time(self.pane_clock, now);
-        }
-        // shortcut: osu-ui has no `IsMaskedAway` (a masked-away composite does not update its children, and keeps what it last
-        // computed), so the two cells are made not alive while the pane is off the screen, which is the same for the tree. Upgrade
-        // when osu-ui gets `IsMaskedAway` (see the report).
-        if self.first_update_done && self.pane_frozen == self.pane_active {
-            self.pane_frozen = !self.pane_active;
-            // a lifetime that starts in the far future: not alive, and not removed (`RemoveWhenNotAlive` needs `Time.Current > LifetimeStart`)
-            let start = if self.pane_frozen { f64::MAX } else { f64::MIN };
-            for c in self.pane_cells {
-                tree.set_lifetime(c, start, f64::MAX);
-            }
-        }
+    /// The pane's children update while the pane is on the screen: `CompositeDrawable.UpdateSubTree` skips the children of a composite that
+    /// `IsMaskedAway` (the result of the frame before) says is off the screen. osu-ui does the same to the tree; this says whether the parts
+    /// of the pane that osu-ui does not hold (their `Update` methods, run by `update_pane`) run this frame as well.
+    fn update_pane_active(&mut self, tree: &Tree) {
+        // lazer: osu.Framework CompositeDrawable.RequiresChildrenUpdate / Drawable.IsMaskedAway
+        self.pane_active = tree.updates_children(self.side);
     }
 
     /// `Update` of the screen and of what lives in it. `beat` is the beat source of the syncers (the menu music, or the idle clock).
     pub fn update(&mut self, tree: &mut Tree, input: &InputManager, host: &LoaderInput, beat: &BeatSource, rep: &mut dyn Reporter, now: f64) {
-        self.update_pane_clock(tree, now);
+        self.update_pane_active(tree);
         // `pushSequence.Schedule(...)`: a transform of the screen (`this.Delay(0)`) that the frame after the push was scheduled applies
         if self.push_next_frame {
             self.push_next_frame = false;
@@ -790,14 +757,12 @@ impl PlayerLoaderScreen {
             self.metadata.load_complete(tree, &self.env, &self.textures);
         }
         self.metadata.update(tree, beat, now, rep);
-        self.disclaimers_size.update(tree, now);
         for d in &self.disclaimer_items {
             d.update(tree);
         }
         if self.pane_active {
             self.update_pane(tree, input, now);
         }
-        self.first_update_done = true;
         self.circulars.update(tree);
         if self.pane_active && tree.node(self.hold_container).alpha > 0.0 {
             crate::hud::util::update_circulars(tree, &self.hold_circulars);
@@ -805,13 +770,13 @@ impl PlayerLoaderScreen {
     }
 
     fn update_pane(&mut self, tree: &mut Tree, input: &InputManager, now: f64) {
-        let pane_now = tree.clock_time(self.pane_clock);
+        let pane_now = now;
         let mouse = input.state.mouse_position;
         let dragged = input.dragged();
         let g = &mut self.groups;
         for grp in [&mut g.visual, &mut g.audio, &mut g.input] {
-            grp.load_complete(pane_now);
             let inside = dragged.map(|d| tree.is_rooted_at(d, grp.root)).unwrap_or(false);
+            grp.load_complete(tree, pane_now, mouse, inside);
             grp.update(tree, pane_now, mouse, inside);
         }
         for s in &g.sliders {
@@ -821,7 +786,6 @@ impl PlayerLoaderScreen {
             c.update(tree, pane_now);
         }
         g.offset.update(tree, pane_now);
-        let _ = now;
     }
 
     /// `UpdateAfterChildren` of the screen's parts. Returns whether the tree needs another update.
@@ -898,16 +862,8 @@ impl PlayerLoaderScreen {
         self.sample_restart
     }
 
-    pub fn pane_cells(&self) -> [NodeId; 2] {
-        self.pane_cells
-    }
-
     pub fn beatmap(&self) -> &LoaderBeatmap {
         &self.beatmap
-    }
-
-    pub fn pane_frozen_clock(&self) -> ClockId {
-        self.pane_clock
     }
 }
 

@@ -83,11 +83,13 @@ impl SettingsGroup {
     }
 
     /// `LoadComplete`: `this.Delay(600).Schedule(updateFadeState)`.
-    pub fn load_complete(&mut self, now: f64) {
+    /// and `updateExpandedState(false)` (no animation: `AutoSizeDuration = 0`).
+    pub fn load_complete(&mut self, tree: &mut Tree, now: f64, mouse: Vec2, dragged_inside: bool) {
         if self.loaded {
             return;
         }
         self.loaded = true;
+        self.update_expanded_state(tree, mouse, dragged_inside, false);
         self.fade_at = Some(now + 600.0);
     }
 
@@ -95,11 +97,11 @@ impl SettingsGroup {
     pub fn update(&mut self, tree: &mut Tree, now: f64, mouse: Vec2, dragged_inside: bool) {
         if self.expand.clicked.replace(false) {
             self.expanded = !self.expanded;
-            self.update_expanded_state(tree, mouse, dragged_inside);
+            self.update_expanded_state(tree, mouse, dragged_inside, true);
         }
         let in_bounds = tree.contains(self.root, mouse);
         if self.last_mouse_in_bounds != Some(in_bounds) {
-            self.update_expanded_state(tree, mouse, dragged_inside);
+            self.update_expanded_state(tree, mouse, dragged_inside, true);
             self.update_fade_state(tree, in_bounds);
             self.last_mouse_in_bounds = Some(in_bounds);
         }
@@ -111,16 +113,17 @@ impl SettingsGroup {
         }
     }
 
-    fn update_expanded_state(&mut self, tree: &mut Tree, mouse: Vec2, dragged_inside: bool) {
+    // lazer: osu.Game SettingsToolboxGroup.updateExpandedState
+    fn update_expanded_state(&mut self, tree: &mut Tree, mouse: Vec2, dragged_inside: bool, animate: bool) {
         let in_bounds = tree.contains(self.root, mouse);
         tree.clear_transforms(self.content, None);
         if self.expanded || in_bounds || dragged_inside {
             tree.set_auto_size_axes(self.content, Axes::Y);
-            // shortcut: `AutoSizeDuration = 250` (OutQuint) is not in osu-ui: the content takes its new height at once; upgrade with osu-ui's
-            // AutoSizeTransform
+            tree.set_auto_size_duration(self.content, if animate { 250.0 } else { 0.0 });
+            tree.set_auto_size_easing(self.content, Easing::OutQuint);
         } else {
             tree.set_auto_size_axes(self.content, Axes::NONE);
-            tree.apply_op(self.content, Op::ResizeHeightTo { height: 0.0, duration: 250.0, easing: Easing::OutQuint });
+            tree.apply_op(self.content, Op::ResizeHeightTo { height: 0.0, duration: if animate { 250.0 } else { 0.0 }, easing: Easing::OutQuint });
         }
         let c = if self.expanded { Color4::WHITE } else { Color4::new(0.7, 0.7, 0.7, 1.0) };
         tree.apply_op(self.header, Op::FadeColour { colour: ColourInfo::from_color4(c), duration: 200.0, easing: Easing::OutQuint });
