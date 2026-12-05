@@ -4,6 +4,9 @@
 //! The first time there is no file, the settings are seeded from the user's lazer settings (`framework.ini`,
 //! `game.ini` and `reference/library/skins.json`, read only, and only the keys named in [`seed_from_lazer`]).
 //!
+//! The hit keys then come from the user's osu! stable config (`keyOsuLeft`, `keyOsuRight`; read only, `key` lines
+//! only, see [`crate::keys`]), and once more for a file written before schema 2.
+//!
 //! The panel ([`crate::options`]) changes the copy kept here with [`update`]; the window owner applies it
 //! (`Settings::apply_to_args` for the next play, `App::apply_settings` for the play that is up).
 
@@ -86,6 +89,9 @@ impl DisplayMode {
     }
 }
 
+/// The file format's version. 2: the hit keys were taken from the user's osu! stable once (see [`load_from`]).
+pub const SCHEMA: u64 = 2;
+
 /// A physical key: its hardware scan code (the numbers `rawinput` reports) and the label shown for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyBinding {
@@ -156,7 +162,7 @@ impl Settings {
     /// The file's content as JSON.
     pub fn to_json(&self) -> Value {
         json!({
-            "schema": 1,
+            "schema": SCHEMA,
             "offset_ms": self.offset_ms,
             "volume_master": self.master,
             "volume_music": self.music,
@@ -326,8 +332,29 @@ pub fn file_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("settings.json"))
 }
 
-/// The settings in `path`, or (no file) seeded from lazer's folder and written to `path`.
-pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
+/// The hit keys of stable's config file `cfg` (`keyOsuLeft`, `keyOsuRight`; only `key` lines are read, see
+/// [`crate::keys`]). A side whose key name cannot be mapped keeps `s`'s value and a warning is printed.
+fn seed_keys_from_stable(s: &mut Settings, cfg: &Path) {
+    let pairs = crate::keys::read_key_lines(cfg);
+    seed_keys_from_pairs(s, &pairs);
+}
+
+fn seed_keys_from_pairs(s: &mut Settings, pairs: &[(String, String)]) {
+    for (name, slot) in [("keyOsuLeft", &mut s.key_left), ("keyOsuRight", &mut s.key_right)] {
+        let Some((_, value)) = pairs.iter().find(|(k, _)| k == name) else { continue };
+        match crate::keys::binding_of_name(value) {
+            Some(b) => *slot = b,
+            None => crate::diag_warn!("settings: stable's {name} is {value:?}, which cannot be mapped to a key; keeping {}", slot.label),
+        }
+    }
+}
+
+/// The settings in `path`, or (no file) seeded from lazer's folder, then the hit keys from stable's config file
+/// `stable_cfg` (stable wins: the player plays stable-style), and written to `path`.
+///
+/// A file older than [`SCHEMA`] 2 gets the hit keys from stable's file once (it was seeded from lazer's keys before);
+/// that is written back so it happens once. Without a stable file the migration waits for a run that has one.
+pub fn load_from(path: &Path, lazer_dir: Option<&Path>, stable_cfg: Option<&Path>) -> Settings {
     if let Ok(text) = std::fs::read_to_string(path) {
         match serde_json::from_str::<Value>(&text) {
             Ok(v) => {
@@ -340,15 +367,27 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>) -> Settings {
                     base.hit_lighting = seeded.hit_lighting;
                     base.lighten_during_breaks = seeded.lighten_during_breaks;
                 }
-                return Settings::from_json(&v, &base);
+                let mut s = Settings::from_json(&v, &base);
+                if v.get("schema").and_then(Value::as_u64).unwrap_or(1) < SCHEMA
+                    && let Some(cfg) = stable_cfg.filter(|c| c.is_file())
+                {
+                    seed_keys_from_stable(&mut s, cfg);
+                    if let Err(e) = save_to(path, &s) {
+                        crate::diag_warn!("settings: {e}");
+                    }
+                }
+                return s;
             }
             Err(e) => crate::diag_warn!("settings: {} is not readable ({e}); starting from the defaults", path.display()),
         }
     }
-    let s = match lazer_dir.filter(|d| d.is_dir()) {
+    let mut s = match lazer_dir.filter(|d| d.is_dir()) {
         Some(d) => seed_from_lazer(d, lazer_skin_name()),
         None => Settings::default(),
     };
+    if let Some(cfg) = stable_cfg.filter(|c| c.is_file()) {
+        seed_keys_from_stable(&mut s, cfg);
+    }
     if let Err(e) = save_to(path, &s) {
         crate::diag_warn!("settings: {e}");
     }
@@ -382,7 +421,7 @@ static LIGHTEN: AtomicBool = AtomicBool::new(true);
 fn cell() -> &'static Mutex<Settings> {
     CURRENT.get_or_init(|| {
         let s = match file_path() {
-            Some(p) => load_from(&p, AudioSettings::lazer_dir().as_deref()),
+            Some(p) => load_from(&p, AudioSettings::lazer_dir().as_deref(), crate::keys::stable_cfg().as_deref()),
             None => Settings::default(),
         };
         SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
@@ -568,7 +607,7 @@ mod tests {
         std::fs::write(dir.path().join("game.ini"), "AudioOffset = -5.5\nGameplayCursorSize = 0.69\nDimLevel = 0.8\nLightenDuringBreaks = False\nToken = SECRET\n").unwrap();
         let out = tempfile::tempdir().unwrap();
         let file = out.path().join("sub").join("settings.json");
-        let s = load_from(&file, Some(dir.path()));
+        let s = load_from(&file, Some(dir.path()), None);
         assert_eq!((s.master, s.music), (0.2, 0.28));
         assert_eq!(s.offset_ms, -5.5);
         assert_eq!(s.cursor_size, 0.69);
@@ -579,7 +618,7 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("SECRET"));
         // The second load reads our file, not lazer's.
-        assert_eq!(load_from(&file, None), s);
+        assert_eq!(load_from(&file, None, None), s);
     }
 
     #[test]
@@ -589,12 +628,68 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let file = out.path().join("settings.json");
         std::fs::write(&file, r#"{"background_dim": 0.5}"#).unwrap();
-        let s = load_from(&file, Some(dir.path()));
+        let s = load_from(&file, Some(dir.path()), None);
         assert!(!s.lighten_during_breaks);
         assert_eq!(s.dim, 0.5);
         // A file that has the key keeps its own value.
         std::fs::write(&file, r#"{"lighten_during_breaks": true}"#).unwrap();
-        assert!(load_from(&file, Some(dir.path())).lighten_during_breaks);
+        assert!(load_from(&file, Some(dir.path()), None).lighten_during_breaks);
+    }
+
+    fn fake_stable(dir: &Path, left: &str) -> PathBuf {
+        let p = dir.join("osu!.me.cfg");
+        std::fs::write(&p, format!("Username = me\nPassword = secret\nkeyOsuLeft = {left}\nkeyOsuRight = B\nkeyPause = Escape\n")).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_new_file_takes_the_hit_keys_from_stable() {
+        let st = tempfile::tempdir().unwrap();
+        let cfg = fake_stable(st.path(), "V");
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        let s = load_from(&file, None, Some(&cfg));
+        assert_eq!((s.key_left.scan, s.key_left.label.as_str()), (0x2F, "V"));
+        assert_eq!((s.key_right.scan, s.key_right.label.as_str()), (0x30, "B"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("secret") && !text.contains("Password") && !text.contains("Username"), "{text}");
+        assert!(text.contains("\"schema\": 2"));
+        // Read again: our file now, stable not needed.
+        assert_eq!(load_from(&file, None, None), s);
+    }
+
+    #[test]
+    fn an_older_file_is_migrated_to_stables_keys_once() {
+        let st = tempfile::tempdir().unwrap();
+        let cfg = fake_stable(st.path(), "V");
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        // The user's file as lazer seeded it: C and X, schema 1, and a volume that must survive.
+        std::fs::write(&file, r#"{"schema": 1, "volume_master": 0.3, "key_left": {"scan": 46, "label": "C"}, "key_right": {"scan": 45, "label": "X"}}"#).unwrap();
+        let s = load_from(&file, None, Some(&cfg));
+        assert_eq!((s.key_left.label.as_str(), s.key_right.label.as_str()), ("V", "B"));
+        assert_eq!(s.master, 0.3);
+        // It was written back as schema 2, so a key the player changes afterwards is kept.
+        let mut mine = s.clone();
+        mine.key_left = KeyBinding { scan: 0x1E, label: "A".into() };
+        save_to(&file, &mine).unwrap();
+        let again = load_from(&file, None, Some(&cfg));
+        assert_eq!(again.key_left.label, "A");
+    }
+
+    #[test]
+    fn the_migration_waits_when_stable_is_not_there_and_unknown_names_keep_the_key() {
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        std::fs::write(&file, r#"{"key_left": {"scan": 46, "label": "C"}}"#).unwrap();
+        let s = load_from(&file, None, None);
+        assert_eq!(s.key_left.label, "C");
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("schema"), "not rewritten, so it migrates later");
+        let st = tempfile::tempdir().unwrap();
+        let cfg = fake_stable(st.path(), "Nonsense");
+        let s = load_from(&file, None, Some(&cfg));
+        assert_eq!(s.key_left.label, "C", "an unknown name keeps the current key");
+        assert_eq!(s.key_right.label, "B");
     }
 
     #[test]

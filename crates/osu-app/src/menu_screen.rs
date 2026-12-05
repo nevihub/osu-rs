@@ -615,9 +615,21 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // Keys the menu navigates with go as keys; anything typed goes to the search box.
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && let Some(k) = map_key(code)
-                {
+                let code = match event.physical_key {
+                    PhysicalKey::Code(c) => Some(c),
+                    _ => None,
+                };
+                let hotkey = code.filter(|_| self.shell.menu.overlay_open()).and_then(|c| crate::keys::stable().mod_of(c));
+                if let Some(m) = hotkey {
+                    // stable's mod select hotkeys (the user's own bindings): the same toggles as the icons.
+                    if !event.repeat {
+                        let mut o = *self.shell.menu.options();
+                        if crate::play_keys::toggle_mod(&mut o, m) {
+                            self.shell.menu.set_options(o);
+                        }
+                        // shortcut: a mod this client cannot play with does nothing (its icon is dimmed in the panel).
+                    }
+                } else if let Some(k) = code.and_then(map_key) {
                     self.dispatch(Event::Key(k));
                 } else if let Some(t) = event.text.as_ref() {
                     self.dispatch(Event::Text(t.to_string()));

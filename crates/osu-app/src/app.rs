@@ -125,6 +125,8 @@ pub(crate) struct App {
     /// The map time failing stopped the play at (`--fail`).
     fail_at: Option<f64>,
     mouse_buttons: bool,
+    /// The held quick-retry key (stable's `keyQuickRetry`) and its black fade.
+    retry_hold: crate::play_keys::RetryHold,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
     sound_buf: Vec<TimedSound>,
@@ -447,6 +449,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         show_ur: true,
         fail_at: None,
         mouse_buttons,
+        retry_hold: crate::play_keys::RetryHold::default(),
         sounds,
         sound_buf: Vec::with_capacity(64),
         replay,
@@ -921,28 +924,63 @@ impl App {
                 None => {}
             }
         }
+        let keys = crate::keys::stable();
         if !pressed {
+            if code == keys.quick_retry {
+                self.retry_hold.release(self.clock_ms());
+            }
             return;
         }
         if self.screen != Screen::Play {
             return self.menu_key(code);
         }
+        // The two hit keys are not hotkeys, whatever they are bound to.
+        if crate::settings::button_of_key(code).is_some() {
+            return;
+        }
         let live = self.fail_at.is_none();
+        // The keys stable binds (the user's own bindings, see [`crate::keys`]).
+        if code == keys.pause {
+            // stable: opens the pause menu (Continue, Retry, Back); leaving is from there.
+            return self.open_pause();
+        }
+        if code == keys.skip {
+            if !repeat {
+                self.skip_intro();
+            }
+            return;
+        }
+        if code == keys.quick_retry {
+            if !repeat && live {
+                self.retry_hold.press(self.clock_ms());
+            }
+            return;
+        }
+        if code == keys.frame_limiter {
+            if !repeat {
+                let next = crate::play_keys::next_frame_limit(crate::settings::current().frame_limit);
+                crate::settings::update(|s| s.frame_limit = next);
+                self.notify(format!("frame limiter: {}{}", next.label(), if next == crate::settings::FrameLimit::VSync { " (after a restart)" } else { "" }));
+            }
+            return;
+        }
+        if code == keys.disable_mouse {
+            if !repeat {
+                self.toggle_mouse_buttons();
+            }
+            return;
+        }
+        // shortcut: stable's keyToggleScoreboard (Tab) and keyScreenshot (F12) have nothing to act on here (no in-play
+        // leaderboard, no screenshot); keyVolumeIncrease / keyVolumeDecrease (Up, Down) stay the practice AR keys below.
         match code {
-            KeyCode::Escape if self.play => {
-                self.open_pause();
-            }
-            KeyCode::Escape => {
-                self.finish(PlayEnd::Esc);
-            }
-            KeyCode::Equal | KeyCode::NumpadAdd => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
-            KeyCode::Minus | KeyCode::NumpadSubtract => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
-            KeyCode::Space if !repeat => self.toggle_pause(),
+            _ if code == keys.increase_offset => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
+            _ if code == keys.decrease_offset => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
+            KeyCode::NumpadAdd => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
+            KeyCode::NumpadSubtract => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
             KeyCode::ArrowRight if live => self.seek_by(SEEK_MS),
             KeyCode::BracketLeft => self.set_rate(self.rate - RATE_STEP),
             KeyCode::BracketRight => self.set_rate(self.rate + RATE_STEP),
-            KeyCode::KeyR if !repeat => self.restart(),
             KeyCode::F1 if !repeat => self.debug = !self.debug,
             KeyCode::Comma => self.nudge_offset(-1.0),
             KeyCode::Period => self.nudge_offset(1.0),
@@ -956,16 +994,38 @@ impl App {
             KeyCode::PageDown if live && !repeat => self.nudge_difficulty(Knob::Cs, -DIFFICULTY_STEP),
             KeyCode::KeyT if !repeat => self.toggle_pitch(),
             KeyCode::KeyU if !repeat => self.show_ur = !self.show_ur,
-            KeyCode::KeyM if !repeat => {
-                self.mouse_buttons = !self.mouse_buttons;
-                // The mouse buttons are where the hardware has them; ones already down are held, not pressed.
-                let hw = self.feeder.mouse_hardware();
-                self.input.mouse_left = self.mouse_buttons && hw[0];
-                self.input.mouse_right = self.mouse_buttons && hw[1];
-                self.feeder.hold_through(&self.input);
-                self.notify(format!("mouse buttons {}", if self.mouse_buttons { "hit" } else { "do not hit" }));
-            }
+            KeyCode::KeyM if !repeat => self.toggle_mouse_buttons(),
             _ => {}
+        }
+    }
+
+    /// Milliseconds on a steady clock, for the quick-retry hold.
+    fn clock_ms(&self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Mouse buttons hit or do not hit (stable: `keyDisableMouseButtons`; here also M).
+    fn toggle_mouse_buttons(&mut self) {
+        self.mouse_buttons = !self.mouse_buttons;
+        // The mouse buttons are where the hardware has them; ones already down are held, not pressed.
+        let hw = self.feeder.mouse_hardware();
+        self.input.mouse_left = self.mouse_buttons && hw[0];
+        self.input.mouse_right = self.mouse_buttons && hw[1];
+        self.feeder.hold_through(&self.input);
+        self.notify(format!("mouse buttons {}", if self.mouse_buttons { "hit" } else { "do not hit" }));
+    }
+
+    /// The skip key: during the intro, to a second before the gameplay start (see [`crate::play_keys::skip_target`]).
+    /// Nothing is skipped over, so the play stays a score (`seek_to` would clear that).
+    fn skip_intro(&mut self) {
+        if self.paused || self.fail_at.is_some() {
+            return;
+        }
+        let first = self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
+        if let Some(target) = crate::play_keys::skip_target(first, self.map_time()) {
+            let scorable = self.scorable;
+            self.seek_to(target);
+            self.scorable = scorable;
         }
     }
 
@@ -1035,7 +1095,7 @@ impl App {
             KeyCode::ArrowDown => self.sel = (self.sel + 1) % n,
             KeyCode::Enter => self.choose(kind.choices()[self.sel]),
             KeyCode::KeyR => self.choose(crate::screens::Choice::Retry),
-            KeyCode::Escape => {
+            code if code == KeyCode::Escape || code == crate::keys::stable().pause => {
                 if kind == crate::screens::PauseKind::Pause {
                     self.close_menu();
                 } else {
@@ -1148,6 +1208,13 @@ impl App {
             None => None,
         };
         self.scripted_keys();
+        // Hold to retry: the restart comes once the key has been held for lazer's hold time.
+        let hold_now = self.clock_ms();
+        if self.screen != Screen::Play {
+            self.retry_hold = crate::play_keys::RetryHold::default();
+        } else if self.retry_hold.fired(hold_now) {
+            self.restart();
+        }
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
         let now = Instant::now();
@@ -1314,6 +1381,12 @@ impl App {
                 let back = crate::screens::back_rect(&v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
             }
+        }
+        // lazer: HotkeyRetryOverlay fades the screen to black while the quick-retry key is held.
+        // shortcut: lazer also fades the music and hit sounds with it; here only the picture goes dark.
+        let fade = self.retry_hold.progress(hold_now) as f32;
+        if fade > 0.0 {
+            self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
         crate::hub::paint(&mut self.scene, r);

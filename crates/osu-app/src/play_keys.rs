@@ -1,0 +1,324 @@
+//! The pure parts of the stable-style play keys: hold to retry, skipping the intro, the frame-limiter cycle and the
+//! mod select hotkeys. The window code in `app.rs` and `menu_screen.rs` only calls these.
+
+use crate::settings::FrameLimit;
+use osu_menu::PlayOptions;
+use winit::keyboard::KeyCode;
+
+// ---- hold to retry ----------------------------------------------------------------------------------------------
+
+/// How long the quick-retry key is held before the play restarts, in ms.
+/// lazer: `OsuSetting.UIHoldActivationDelay` default 200 (range 0 to 500); `HoldToConfirmContainer`.
+pub const RETRY_HOLD_MS: f64 = 200.0;
+/// After a release the black stays this long, then fades out over the same time.
+/// lazer: `HoldToConfirmContainer.AbortConfirm` (`Delay(200)`, then `fadeout_delay` = 200 with `Easing.InSine`).
+pub const RETRY_RELEASE_HOLD_MS: f64 = 200.0;
+pub const RETRY_FADE_OUT_MS: f64 = 200.0;
+
+/// lazer: `Easing.Out` (quad).
+fn ease_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * (2.0 - t)
+}
+
+/// lazer: `Easing.InSine`.
+fn ease_in_sine(t: f64) -> f64 {
+    1.0 - (t.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2).cos()
+}
+
+/// The black fade of a held quick-retry key (lazer: `HotkeyRetryOverlay`; stable shows the same kind of fade). Times
+/// are in ms on any steady clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RetryHold {
+    #[default]
+    Idle,
+    Holding { since: f64 },
+    /// Let go early at `at`, when the fade stood at `progress`.
+    Released { at: f64, progress: f64 },
+}
+
+impl RetryHold {
+    /// The key went down (a repeat is the caller's to ignore).
+    // shortcut: a press while the fade of an earlier release is still going starts from nothing (lazer goes on from the
+    // fade's level); upgrade if a quick double tap should add up.
+    pub fn press(&mut self, now: f64) {
+        if !matches!(self, RetryHold::Holding { .. }) {
+            *self = RetryHold::Holding { since: now };
+        }
+    }
+
+    /// The key went up.
+    pub fn release(&mut self, now: f64) {
+        if let RetryHold::Holding { .. } = *self {
+            *self = RetryHold::Released { at: now, progress: self.progress(now) };
+        }
+    }
+
+    /// How far the hold is, 0 to 1 (the black's opacity).
+    pub fn progress(&self, now: f64) -> f64 {
+        match *self {
+            RetryHold::Idle => 0.0,
+            RetryHold::Holding { since } => ease_out((now - since) / RETRY_HOLD_MS),
+            RetryHold::Released { at, progress } => {
+                let after = now - at - RETRY_RELEASE_HOLD_MS;
+                if after <= 0.0 {
+                    progress
+                } else {
+                    progress * (1.0 - ease_in_sine(after / RETRY_FADE_OUT_MS))
+                }
+            }
+        }
+    }
+
+    /// True once, when the key has been held long enough; the hold is over after that.
+    pub fn fired(&mut self, now: f64) -> bool {
+        if let RetryHold::Holding { since } = *self
+            && now - since >= RETRY_HOLD_MS
+        {
+            *self = RetryHold::Idle;
+            return true;
+        }
+        if let RetryHold::Released { at, .. } = *self
+            && now - at >= RETRY_RELEASE_HOLD_MS + RETRY_FADE_OUT_MS
+        {
+            *self = RetryHold::Idle;
+        }
+        false
+    }
+
+    pub fn active(&self) -> bool {
+        !matches!(self, RetryHold::Idle)
+    }
+}
+
+// ---- skip -------------------------------------------------------------------------------------------------------
+
+/// lazer: `MasterGameplayClockContainer.MINIMUM_SKIP_TIME`.
+pub const MINIMUM_SKIP_MS: f64 = 1000.0;
+
+/// Where the skip key takes the play, when it can: `first` is the first object's `(start_time, time_preempt)`, `now` the
+/// map time. `None` when there is nothing to skip (the play is already within `MINIMUM_SKIP_MS` of the gameplay start).
+/// lazer: `DrawableOsuRuleset.GameplayStartTime` (`first.StartTime - max(2000, first.TimePreempt)`) and
+/// `MasterGameplayClockContainer.Skip`; lazer has no break skip (only the intro, and the outro with a storyboard).
+pub fn skip_target(first: Option<(f64, f64)>, now: f64) -> Option<f64> {
+    let (start, preempt) = first?;
+    let gameplay_start = start - preempt.max(2000.0);
+    let target = gameplay_start - MINIMUM_SKIP_MS;
+    // lazer: `if (CurrentTime > GameplayStartTime - MINIMUM_SKIP_TIME) return;` and the overlay's `inSkipPeriod` is
+    // `progress > 0`, so standing exactly on the target offers nothing.
+    (now < target).then_some(target)
+}
+
+// ---- frame limiter ----------------------------------------------------------------------------------------------
+
+/// The frame limit after `cur` in the options panel's list (wrapping), as stable's F7 cycles its limiter.
+pub fn next_frame_limit(cur: FrameLimit) -> FrameLimit {
+    let c = FrameLimit::CHOICES;
+    let i = c.iter().position(|x| *x == cur).map_or(0, |i| i + 1);
+    c[i % c.len()]
+}
+
+// ---- mod select hotkeys -----------------------------------------------------------------------------------------
+
+/// The mods of stable's mod select screen that have a hotkey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModKey {
+    Easy,
+    NoFail,
+    Half,
+    HardRock,
+    SuddenDeath,
+    Double,
+    Hidden,
+    Flashlight,
+    Relax,
+    Autopilot,
+    SpunOut,
+    Auto,
+    ScoreV2,
+}
+
+impl ModKey {
+    pub const ALL: [ModKey; 13] = [
+        ModKey::Easy, ModKey::NoFail, ModKey::Half, ModKey::HardRock, ModKey::SuddenDeath, ModKey::Double, ModKey::Hidden,
+        ModKey::Flashlight, ModKey::Relax, ModKey::Autopilot, ModKey::SpunOut, ModKey::Auto, ModKey::ScoreV2,
+    ];
+
+    /// The line's name in stable's config file.
+    pub fn cfg_name(self) -> &'static str {
+        match self {
+            ModKey::Easy => "keyEasy",
+            ModKey::NoFail => "keyNoFail",
+            ModKey::Half => "keyHalfTime",
+            ModKey::HardRock => "keyHardRock",
+            ModKey::SuddenDeath => "keySuddenDeath",
+            ModKey::Double => "keyDoubleTime",
+            ModKey::Hidden => "keyHidden",
+            ModKey::Flashlight => "keyFlashlight",
+            ModKey::Relax => "keyRelax",
+            ModKey::Autopilot => "keyAutopilot",
+            ModKey::SpunOut => "keySpunOut",
+            ModKey::Auto => "keyAuto",
+            ModKey::ScoreV2 => "keyScoreV2",
+        }
+    }
+
+    /// Stable's default key.
+    pub fn stable_default(self) -> KeyCode {
+        match self {
+            ModKey::Easy => KeyCode::KeyQ,
+            ModKey::NoFail => KeyCode::KeyW,
+            ModKey::Half => KeyCode::KeyE,
+            ModKey::HardRock => KeyCode::KeyA,
+            ModKey::SuddenDeath => KeyCode::KeyS,
+            ModKey::Double => KeyCode::KeyD,
+            ModKey::Hidden => KeyCode::KeyF,
+            ModKey::Flashlight => KeyCode::KeyG,
+            ModKey::Relax => KeyCode::KeyZ,
+            ModKey::Autopilot => KeyCode::KeyX,
+            ModKey::SpunOut => KeyCode::KeyC,
+            ModKey::Auto => KeyCode::KeyV,
+            ModKey::ScoreV2 => KeyCode::KeyB,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ModKey::Easy => "Easy",
+            ModKey::NoFail => "No Fail",
+            ModKey::Half => "Half Time",
+            ModKey::HardRock => "Hard Rock",
+            ModKey::SuddenDeath => "Sudden Death",
+            ModKey::Double => "Double Time",
+            ModKey::Hidden => "Hidden",
+            ModKey::Flashlight => "Flashlight",
+            ModKey::Relax => "Relax",
+            ModKey::Autopilot => "Autopilot",
+            ModKey::SpunOut => "Spun Out",
+            ModKey::Auto => "Auto",
+            ModKey::ScoreV2 => "ScoreV2",
+        }
+    }
+}
+
+/// The menu's speed step (osu-menu keeps it private).
+const SPEED_STEP: f64 = 0.05;
+
+/// Toggles `m` in the menu's options like a click on its icon does (the menu's own rules: Easy and Hard Rock exclude
+/// each other, Half and Double are the speeds 0.75 and 1.5, a second press goes back to 1.0). Returns false for a mod
+/// this client cannot play with (No Fail, Sudden Death, Flashlight, Relax, Autopilot, Spun Out, ScoreV2), changing nothing.
+pub fn toggle_mod(o: &mut PlayOptions, m: ModKey) -> bool {
+    let speed = |o: &mut PlayOptions, to: f64| {
+        let target = if (o.speed - to).abs() < 1e-9 { 1.0 } else { to };
+        o.step_speed(((target - o.speed) / SPEED_STEP).round() as i32);
+    };
+    match m {
+        ModKey::Easy => o.toggle_easy(),
+        ModKey::HardRock => o.toggle_hard_rock(),
+        ModKey::Hidden => o.toggle_hidden(),
+        ModKey::Half => speed(o, 0.75),
+        ModKey::Double => speed(o, 1.5),
+        ModKey::Auto => o.auto = !o.auto,
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hold_fires_after_the_delay_and_not_before() {
+        let mut h = RetryHold::default();
+        h.press(1000.0);
+        assert!(!h.fired(1100.0));
+        assert!(!h.fired(1199.9));
+        assert!(h.fired(1200.0));
+        assert!(!h.active(), "the hold is over once it fired");
+        assert!(!h.fired(1300.0), "fires once");
+    }
+
+    #[test]
+    fn the_fade_follows_the_ease_out_curve() {
+        let mut h = RetryHold::default();
+        h.press(0.0);
+        assert_eq!(h.progress(0.0), 0.0);
+        // Easing.Out at half time is 0.75.
+        assert!((h.progress(100.0) - 0.75).abs() < 1e-12);
+        assert!((h.progress(200.0) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn letting_go_early_cancels_and_the_fade_goes_out_later() {
+        let mut h = RetryHold::default();
+        h.press(0.0);
+        h.release(100.0);
+        assert!(!h.fired(150.0), "no restart after an early release");
+        // It stays for 200 ms, then fades out over 200 ms.
+        assert!((h.progress(299.0) - 0.75).abs() < 1e-12);
+        assert!(h.progress(400.0) < 0.75 && h.progress(400.0) > 0.0);
+        assert!(h.progress(500.0).abs() < 1e-9);
+        assert!(!h.fired(450.0) && h.active());
+        assert!(!h.fired(500.0) && !h.active());
+    }
+
+    #[test]
+    fn a_release_without_a_press_does_nothing() {
+        let mut h = RetryHold::default();
+        h.release(5.0);
+        assert!(!h.active());
+        h.press(0.0);
+        h.press(50.0);
+        assert!(h.fired(200.0), "a second press does not restart the hold");
+    }
+
+    #[test]
+    fn skip_goes_to_one_second_before_the_gameplay_start() {
+        // First object at 5000 ms with a 600 ms preempt: gameplay starts at 3000, the skip lands on 2000.
+        assert_eq!(skip_target(Some((5000.0, 600.0)), -2000.0), Some(2000.0));
+        // A slow approach rate (preempt 1800 ms, still under 2000) behaves the same; 2400 ms moves it.
+        assert_eq!(skip_target(Some((10_000.0, 2400.0)), 0.0), Some(6600.0));
+        // Already close: nothing to skip, also exactly on the target.
+        assert_eq!(skip_target(Some((5000.0, 600.0)), 2000.0), None);
+        assert_eq!(skip_target(Some((5000.0, 600.0)), 4000.0), None);
+        // A first object that starts right away has no intro.
+        assert_eq!(skip_target(Some((1500.0, 600.0)), -500.0), None);
+        assert_eq!(skip_target(None, 0.0), None);
+    }
+
+    #[test]
+    fn the_frame_limit_cycles_through_the_panels_list() {
+        let mut l = FrameLimit::CHOICES[0];
+        let mut seen = vec![l];
+        for _ in 0..FrameLimit::CHOICES.len() {
+            l = next_frame_limit(l);
+            seen.push(l);
+        }
+        assert_eq!(seen.first(), seen.last(), "comes back round");
+        assert_eq!(&seen[..FrameLimit::CHOICES.len()], &FrameLimit::CHOICES[..]);
+        assert_eq!(next_frame_limit(FrameLimit::Fps(144)), FrameLimit::CHOICES[0], "a value not in the list starts the cycle");
+    }
+
+    #[test]
+    fn mod_hotkeys_toggle_like_the_icons() {
+        let mut o = PlayOptions::default();
+        assert!(toggle_mod(&mut o, ModKey::Easy));
+        assert!(o.easy);
+        assert!(toggle_mod(&mut o, ModKey::HardRock));
+        assert!(o.hard_rock && !o.easy);
+        assert!(toggle_mod(&mut o, ModKey::Hidden) && o.hidden);
+        assert!(toggle_mod(&mut o, ModKey::Double));
+        assert_eq!(o.speed, 1.5);
+        assert!(toggle_mod(&mut o, ModKey::Half));
+        assert_eq!(o.speed, 0.75);
+        assert!(toggle_mod(&mut o, ModKey::Half));
+        assert_eq!(o.speed, 1.0);
+        assert!(toggle_mod(&mut o, ModKey::Auto) && o.auto);
+        let before = o;
+        for m in [ModKey::NoFail, ModKey::SuddenDeath, ModKey::Flashlight, ModKey::Relax, ModKey::Autopilot, ModKey::SpunOut, ModKey::ScoreV2] {
+            assert!(!toggle_mod(&mut o, m), "{m:?}");
+        }
+        assert_eq!(o, before);
+    }
+}
