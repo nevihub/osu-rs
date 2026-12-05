@@ -116,10 +116,18 @@ impl SliderPath {
 
     /// lazer: GetPathToProgress. Path vertices between two progress values (allocates).
     pub fn path_to_progress(&self, p0: f64, p1: f64) -> Vec<Vec2> {
+        let mut path = Vec::new();
+        self.path_to_progress_into(&mut path, p0, p1);
+        path
+    }
+
+    /// lazer: GetPathToProgress. [`SliderPath::path_to_progress`] into the caller's buffer (cleared first); allocates only
+    /// while the buffer's capacity grows.
+    pub fn path_to_progress_into(&self, path: &mut Vec<Vec2>, p0: f64, p1: f64) {
         let d0 = self.progress_to_distance(p0);
         let d1 = self.progress_to_distance(p1);
 
-        let mut path = Vec::new();
+        path.clear();
         let mut i = 0usize;
 
         while i < self.calculated_path.len() && self.cumulative_length[i] < d0 {
@@ -134,7 +142,6 @@ impl SliderPath {
         }
 
         path.push(self.interpolate_vertices(i as i32, d1));
-        path
     }
 
     fn progress_to_distance(&self, progress: f64) -> f64 {
@@ -398,6 +405,49 @@ pub fn approximate_segment(points: &[Vec2], path_type: PathType, optimise_catmul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The function as it was before `path_to_progress_into` (a fresh Vec per call).
+    fn old_path_to_progress(path: &SliderPath, p0: f64, p1: f64) -> Vec<Vec2> {
+        let d0 = path.progress_to_distance(p0);
+        let d1 = path.progress_to_distance(p1);
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i < path.calculated_path.len() && path.cumulative_length[i] < d0 {
+            i += 1;
+        }
+        out.push(path.interpolate_vertices(i as i32, d0));
+        while i < path.calculated_path.len() && path.cumulative_length[i] <= d1 {
+            out.push(path.calculated_path[i]);
+            i += 1;
+        }
+        out.push(path.interpolate_vertices(i as i32, d1));
+        out
+    }
+
+    #[test]
+    fn path_to_progress_into_matches_the_allocating_version_on_every_reference_map() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps");
+        let mut sliders = 0;
+        let mut buf = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("reference/maps") {
+            let p = entry.expect("entry").path();
+            if p.extension().and_then(|e| e.to_str()) != Some("osu") {
+                continue;
+            }
+            let map = crate::load_playable(&std::fs::read(&p).expect("map"), &crate::Mods::none()).expect("map loads");
+            for o in &map.objects {
+                let crate::HitObjectKind::Slider(s) = &o.kind else { continue };
+                sliders += 1;
+                for (p0, p1) in [(0.0, 1.0), (0.0, 0.3), (0.25, 0.75), (0.9, 1.0), (0.5, 0.5), (-0.2, 1.4)] {
+                    let old = old_path_to_progress(&s.path, p0, p1);
+                    s.path.path_to_progress_into(&mut buf, p0, p1);
+                    assert_eq!(buf, old, "{} {p0}..{p1}", p.display());
+                    assert_eq!(s.path.path_to_progress(p0, p1), old);
+                }
+            }
+        }
+        assert!(sliders > 100, "only {sliders} sliders compared");
+    }
 
     fn v(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)

@@ -29,17 +29,29 @@ const DRIFT_RECOVERY_HALF_LIFE: f64 = 80.0;
 /// is the source of an InterpolatingFramedClock (FramedBeatmapClock.interpolatedTrack), which then moves by the
 /// host step and damps its error towards the source (osu.Framework InterpolatingFramedClock.ProcessFrame).
 /// The error at the hand-over is one step, so the clock runs slow for a while and then settles on the source.
+///
+/// The step is the host's frame time: [`HOST_STEP_MS`] (16 ms, the golden files' `step_ms`) by default, 4 ms for the
+/// oracle's `player` runs ([`ReferenceClock::with_step`]).
 pub struct ReferenceClock {
+    step: f64,
     time: f64,
     started: bool,
-    non_negative_passes: u32,
     /// The source (track) time once interpolating.
     source: Option<f64>,
 }
 
+/// The clock time of the pass where the interpolating clock takes over (see [`ReferenceClock::next_time`]).
+const HANDOVER_TIME_MS: f64 = 16.0;
+
 impl ReferenceClock {
+    /// A clock at the default [`HOST_STEP_MS`].
     pub fn new(first_object_time: f64) -> Self {
-        Self { time: (first_object_time - 2000.0).min(0.0), started: false, non_negative_passes: 0, source: None }
+        Self::with_step(first_object_time, HOST_STEP_MS)
+    }
+
+    /// A clock whose host frames are `step` ms apart.
+    pub fn with_step(first_object_time: f64, step: f64) -> Self {
+        Self { step, time: (first_object_time - 2000.0).min(0.0), started: false, source: None }
     }
 
     /// The time of the first update frame, then of each following one.
@@ -48,22 +60,23 @@ impl ReferenceClock {
             self.started = true;
         } else if let Some(source) = &mut self.source {
             // lazer: InterpolatingFramedClock.ProcessFrame while interpolating.
-            *source += HOST_STEP_MS;
-            let current = self.time + HOST_STEP_MS;
+            *source += self.step;
+            let current = self.time + self.step;
             // lazer: Interpolation.DampContinuously -> Damp(current, target, 0.5, elapsed / halfTime) -> Lerp.
-            let amount = 1.0 - 0.5_f64.powf(HOST_STEP_MS / DRIFT_RECOVERY_HALF_LIFE);
+            let amount = 1.0 - 0.5_f64.powf(self.step / DRIFT_RECOVERY_HALF_LIFE);
             self.time = (current + (*source - current) * amount).max(self.time);
         } else {
-            self.time += HOST_STEP_MS;
+            self.time += self.step;
         }
 
-        if self.source.is_none() && self.time >= 0.0 {
-            self.non_negative_passes += 1;
-
-            if self.non_negative_passes == 2 {
-                // The source is one step behind the clock at the hand-over.
-                self.source = Some(self.time - HOST_STEP_MS);
-            }
+        // shortcut: the hand-over to the interpolating clock is fitted, not derived. The oracle's `player --step-ms 4` passes on
+        // repeat_sliders.osu follow `time_k = s_k + 4 * r^((s_k - 12) / 4)` (r = 0.5^(step / half life), s_k the source on the
+        // step grid) to 1e-9: the clock runs undamped until the first pass at or after 16 ms, where the source starts one step
+        // behind it. At a 16 ms step that pass is the second non-negative one, which is what this clock counted before the step
+        // was a parameter. Upgrade when the hand-over is read from InterpolatingFramedClock with the track's start (seek to 0)
+        // modelled.
+        if self.source.is_none() && self.time >= HANDOVER_TIME_MS {
+            self.source = Some(self.time - self.step);
         }
 
         self.time
@@ -255,6 +268,87 @@ impl ReplayStepper {
     /// The last pass's time (negative infinity before the first).
     pub fn time(&self) -> f64 {
         self.manual
+    }
+}
+
+/// One update pass of a replay: what lazer's playfield sees as `Time.Current` and the replay input at it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ReplayPass {
+    /// The pass's time.
+    pub time: f64,
+    /// The replay's input at `time` (its `time` is the same).
+    pub input: ReplayFrame,
+    /// The reference clock's time of the host frame this pass belongs to.
+    pub reference: f64,
+}
+
+/// The update passes of a replay at a chosen host step, one per `next()`, in lazer's order: [`run_replay_observed`]'s loop
+/// as an iterator (that function runs at [`HOST_STEP_MS`]). Endless: the caller stops when it has what it needs, for
+/// example when its [`Judge`] has judged everything. Does not allocate after `new`.
+///
+/// lazer: FrameStabilityContainer.updateClock / applyFrameStability / updateReplay.
+pub struct ReplayPasses {
+    cursor: FrameCursor,
+    clock: ReferenceClock,
+    /// lazer: `DrawableRuleset.GameplayStartTime`.
+    gameplay_start: f64,
+    reference: f64,
+    /// lazer: `manualClock.CurrentTime`.
+    manual: f64,
+    started: bool,
+    /// Whether the last pass reached the reference, so the next one starts a new host frame.
+    host_frame_done: bool,
+}
+
+impl ReplayPasses {
+    /// `first_object_time`: `objects[0].start_time`; `first_object_preempt`: its `time_preempt` (used only for an empty
+    /// replay, which stands on a dummy frame); `step`: the host frame time in ms.
+    pub fn new(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64) -> Self {
+        let dummy = [ReplayFrame { time: first_object_time - first_object_preempt, x: 0.0, y: 0.0, left: false, right: false }];
+        let frames: &[ReplayFrame] = if frames.is_empty() { &dummy } else { frames };
+        Self {
+            cursor: FrameCursor::new(frames),
+            clock: ReferenceClock::with_step(first_object_time, step),
+            gameplay_start: first_object_time - 2000.0,
+            reference: 0.0,
+            manual: 0.0,
+            started: false,
+            host_frame_done: true,
+        }
+    }
+
+    fn pass(&self, time: f64) -> ReplayPass {
+        let (pos, left, right) = self.cursor.input();
+        ReplayPass { time, input: ReplayFrame { time, x: pos.x, y: pos.y, left, right }, reference: self.reference }
+    }
+}
+
+impl Iterator for ReplayPasses {
+    type Item = ReplayPass;
+
+    fn next(&mut self) -> Option<ReplayPass> {
+        if !self.started {
+            // lazer: applyFrameStability, first consumption: jump straight to the reference time.
+            self.started = true;
+            self.reference = self.clock.next_time();
+            self.manual = self.cursor.set_frame_from_time(self.reference);
+            // the loop starts a new host frame after the first pass whatever the first pass reached
+            self.host_frame_done = true;
+            return Some(self.pass(self.manual));
+        }
+        if self.host_frame_done {
+            self.reference = self.clock.next_time();
+        }
+        let mut proposed = self.reference;
+        if self.manual < self.gameplay_start {
+            proposed = self.gameplay_start.min(proposed);
+        } else if (self.manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+            proposed = if proposed > self.manual { proposed.min(self.manual + SIXTY_FRAME_TIME) } else { proposed.max(self.manual - SIXTY_FRAME_TIME) };
+        }
+        let time = self.cursor.set_frame_from_time(proposed);
+        self.manual = time;
+        self.host_frame_done = time == self.reference;
+        Some(self.pass(time))
     }
 }
 
