@@ -218,6 +218,15 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
             srgb(s, e.colour);
             let _ = write!(s, ",\"hollow\":{}}}", e.hollow);
         }
+        if let Some(b) = &n.buffered {
+            s.push_str(",\"buffered\":{\"blur_sigma\":[");
+            fv(s, b.blur_sigma.x);
+            s.push(',');
+            fv(s, b.blur_sigma.y);
+            s.push_str("],\"grayscale\":");
+            fv(s, b.grayscale);
+            s.push('}');
+        }
         if n.padding != MarginPadding::ZERO {
             s.push_str(",\"padding\":[");
             for (i, v) in [n.padding.top, n.padding.right, n.padding.bottom, n.padding.left].iter().enumerate() {

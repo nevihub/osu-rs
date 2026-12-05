@@ -44,6 +44,9 @@ pub struct Tree {
     flow_row_offsets: Vec<f32>,
     /// The glyph store `SpriteText` lays out with (`SpriteText.store`); text is not laid out while there is none.
     pub(crate) fonts: Option<FontStore>,
+    /// Further glyph stores for texts that lay out with a store of their own (`TextState::store` 1..): lazer's `ArgonCounterSpriteText`
+    /// replaces `CreateTextBuilder`'s store with a `GlyphStore` of its own.
+    pub(crate) extra_fonts: Vec<FontStore>,
     /// Text nodes whose layout is stale (`SpriteText.charactersCache`), laid out by `flush_text`.
     pub(crate) text_pending: Vec<NodeId>,
     /// `flush_text` is writing a text node's own size: that must not mark the layout stale again.
@@ -84,6 +87,7 @@ impl Tree {
             flow_rows: Vec::new(),
             flow_row_offsets: Vec::new(),
             fonts: None,
+            extra_fonts: Vec::new(),
             text_pending: Vec::new(),
             in_text_flush: false,
         }
@@ -701,6 +705,10 @@ impl Tree {
         self.sync_cflags(id);
         self.inv_geo(id);
     }
+    /// Makes the node a `BufferedContainer` (with its default effect parameters), or an ordinary container again.
+    pub fn set_buffered(&mut self, id: NodeId, b: Option<Buffered>) {
+        self.n(id).buffered = b;
+    }
     pub fn set_relative_child_size(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite() && v.x != 0.0 && v.y != 0.0, "RelativeChildSize must be finite and non-zero, but is {v:?}.");
         let n = self.n(id);
@@ -782,6 +790,24 @@ impl Tree {
                 self.mark_text(NodeId(i as u32));
             }
         }
+    }
+
+    /// Adds a glyph store that single texts can lay out with (`set_text_store`); returns its number (1-based, 0 is the game's store).
+    /// framework: SpriteText.CreateTextBuilder (a subclass passing its own `ITexturedGlyphLookupStore`).
+    pub fn add_font_store(&mut self, fonts: FontStore) -> u8 {
+        self.extra_fonts.push(fonts);
+        self.extra_fonts.len() as u8
+    }
+
+    /// Makes `id` lay out with store `store` (a number from `add_font_store`, 0 for the game's store).
+    pub fn set_text_store(&mut self, id: NodeId, store: u8) {
+        assert!(store as usize <= self.extra_fonts.len(), "unknown font store");
+        let t = self.text_mut(id);
+        if t.store == store {
+            return;
+        }
+        t.store = store;
+        self.mark_text(id);
     }
 
     pub fn fonts(&self) -> Option<&FontStore> {
@@ -957,7 +983,8 @@ impl Tree {
 
     /// framework: SpriteText.computeCharacters (+ CreateTextBuilder)
     fn layout_text(&mut self, id: NodeId) {
-        let mut fonts = self.fonts.take().expect("fonts");
+        let store = self.nodes[id.0 as usize].text.as_deref().expect("text state").store;
+        let mut fonts = if store == 0 { self.fonts.take().expect("fonts") } else { std::mem::replace(&mut self.extra_fonts[store as usize - 1], FontStore::new(100.0)) };
         let n = &self.nodes[id.0 as usize];
         let t = n.text.as_deref().expect("text state");
         let requires_w = t.explicit_width.is_none() && !n.relative_size_axes.has(Axes::X);
@@ -996,7 +1023,11 @@ impl Tree {
             base = b.try_line_base_height();
             chars = std::mem::take(&mut b.characters);
         }
-        self.fonts = Some(fonts);
+        if store == 0 {
+            self.fonts = Some(fonts);
+        } else {
+            self.extra_fonts[store as usize - 1] = fonts;
+        }
         let n = &mut self.nodes[id.0 as usize];
         let mut size = n.size;
         if requires_w {
@@ -1345,6 +1376,14 @@ impl Tree {
     /// framework: Drawable.computeDrawColourInfo, from the parent's `DrawColourInfo` and the parent's and own `DrawInfo`.
     pub fn child_draw_colour_info(&self, id: NodeId, parent_ci: &DrawColourInfo, parent_di: &DrawInfo, di: &DrawInfo) -> DrawColourInfo {
         let n = &self.nodes[id.0 as usize];
+        // framework: BufferedContainer.DrawColourInfo: "Children should not receive the true colour to avoid colour doubling when the
+        // frame-buffers are rendered to the back-buffer" (`new DrawColourInfo(Color4.White, blending)`, the container's own blending with the
+        // defaults applied and nothing inherited)
+        if n.buffered.is_some() {
+            let mut blending = n.blending;
+            blending.apply_default_to_inherited();
+            return DrawColourInfo { colour: ColourInfo::WHITE, blending };
+        }
         let mut ci = *parent_ci;
         let mut local = n.blending;
         if n.parent.is_some() {
@@ -1393,6 +1432,11 @@ impl Tree {
     /// `screen_space_draw_quad` with the node's `DrawInfo` already at hand.
     pub fn screen_space_draw_quad_with(&self, id: NodeId, di: &DrawInfo) -> Quad {
         let rect = self.draw_rectangle(id);
+        // lazer: GlowingDrawable.ComputeScreenSpaceDrawQuad: `base.ComputeScreenSpaceDrawQuad().AABBFloat.Inflate(KernelSize(BlurSigma))`
+        if let Some(b) = self.nodes[id.0 as usize].buffered.filter(|b| b.glow) {
+            let aabb = Quad::from_rect(rect).mul(&di.matrix).aabb_float();
+            return Quad::from_rect(aabb.inflate(v2(blur_kernel_size(b.blur_sigma.x) as f32, blur_kernel_size(b.blur_sigma.y) as f32)));
+        }
         // framework: Sprite.ComputeScreenSpaceDrawQuad (the smoothed edge is part of the quad)
         match self.nodes[id.0 as usize].sprite.as_deref() {
             Some(sp) if sp.edge_smoothness != Vec2::ZERO => {
@@ -1912,4 +1956,20 @@ impl Tree {
     pub fn tracker_count(&self, id: NodeId) -> usize {
         self.nodes[id.0 as usize].trackers.len()
     }
+}
+
+/// framework: osu.Framework/Utils/Blur.cs Blur.KernelSize (cutoff threshold 0.1)
+pub fn blur_kernel_size(sigma: f32) -> i32 {
+    if sigma == 0.0 {
+        return 0;
+    }
+    const MAX_RADIUS: i32 = 200;
+    let gauss = |x: f32| 0.39894f64 * (-0.5 * f64::from(x) * f64::from(x) / (f64::from(sigma) * f64::from(sigma))).exp() / f64::from(sigma);
+    let threshold = f64::from(0.1f32) * gauss(0.0);
+    for i in 0..MAX_RADIUS {
+        if gauss(i as f32) < threshold {
+            return (i - 1).max(0);
+        }
+    }
+    MAX_RADIUS
 }

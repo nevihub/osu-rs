@@ -570,6 +570,8 @@ pub struct TextState {
     pub fixed_width_exclude: Option<Vec<char>>,
     pub fallback_character: char,
     pub fixed_width_reference_character: char,
+    /// Which glyph store lays the text out: 0 the game's, n the n-th of `Tree::add_font_store`.
+    pub store: u8,
     /// `IsTruncated`, as of the last layout.
     pub is_truncated: bool,
     /// `LineBaseHeight` of the last layout; `None` where the framework throws (more than one line).
@@ -600,6 +602,7 @@ impl Default for TextState {
             fixed_width_exclude: None,
             fallback_character: '•',
             fixed_width_reference_character: 'm',
+            store: 0,
             is_truncated: false,
             line_base_height: Some(0.0),
             characters: Vec::new(),

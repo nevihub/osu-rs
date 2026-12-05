@@ -1,0 +1,574 @@
+//! `HUDOverlay` and the default skin layouts.
+//!
+//! lazer: osu.Game/Screens/Play/HUDOverlay.cs HUDOverlay
+//! lazer: osu.Game/Skinning/ArgonSkin.cs ArgonSkin.GetDrawableComponent, osu.Game/Skinning/TrianglesSkin.cs
+//! TrianglesSkin.GetDrawableComponent (`GlobalSkinnableContainers.MainHUDComponents`, with and without a ruleset),
+//! osu.Game/Skinning/SkinnableContainer.cs, osu.Game/Skinning/DefaultSkinComponentsContainer.cs
+//!
+//! Not modelled: `ShouldBeConsideredForInput` (no input here yet), the `HUDVisibilityMode` setting (fixed `HideDuringGameplay`, whose
+//! result for a replay is `ShowHud = true`), `ToggleInGameInterface` / hold-for-HUD keys, `ScheduleAfterChildren` of the
+//! `DefaultSkinComponentsContainer` (the layout is applied in the first `post_update`, which is the same moment, one frame in).
+
+use super::breaks::BreakOverlay;
+use super::counter_text::CounterStores;
+use super::counters::*;
+use super::default_progress::DefaultSongProgress;
+use super::failing::FailingLayer;
+use super::feed::*;
+use super::health::{HealthDisplay, MAIN_PATH_RADIUS};
+use super::hit_error::BarHitErrorMeter;
+use super::hold::HoldForMenuButton;
+use super::keys::KeyCounterDisplay;
+use super::leaderboard::GameplayLeaderboard;
+use super::mods::ModDisplay;
+use super::progress::SongProgress;
+use super::skip::SkipOverlay;
+use super::spectators::SpectatorList;
+use super::textures::HudTextures;
+use super::triangles::*;
+use super::util::*;
+use osu_ui::*;
+
+/// Which skin's default layout the HUD takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HudSkin {
+    Argon,
+    Triangles,
+}
+
+/// `HUDOverlay.FADE_DURATION` and `FADE_EASING`.
+pub const FADE_DURATION: f64 = 300.0;
+pub const FADE_EASING: Easing = Easing::OutQuint;
+
+/// What the host chooses when it builds a HUD.
+pub struct HudConfig {
+    pub skin: HudSkin,
+    pub setup: HudSetup,
+    /// The glyph stores of `ArgonCounterSpriteText` (`fonts::CounterFonts`, added with `Tree::add_font_store`).
+    pub counter_stores: CounterStores,
+    /// The textures of the key counters, the mod icons and the avatars.
+    pub textures: HudTextures,
+    /// The gameplay clock the HUD's transforms run on (`IGameplayClock`).
+    pub clock: ClockId,
+    /// `PlayfieldSkinLayer`'s place in the HUD's own units (`DrawableRuleset.Playfield.SkinnableComponentScreenSpaceDrawQuad` mapped
+    /// into the HUD): position and size. The playfield decides it; the host passes it on.
+    pub playfield_skin_layer: (Vec2, Vec2),
+}
+
+/// The components of `ArgonSkin`'s `MainHUDComponents` (without a ruleset).
+struct ArgonParts {
+    wedges: [NodeId; 2],
+    health_line: NodeId,
+    score: ScoreCounter,
+    accuracy: AccuracyCounter,
+    pp: PerformancePointsCounter,
+    combo: ComboCounter,
+    health: HealthDisplay,
+    song_progress: SongProgress,
+    key_counter: KeyCounterDisplay,
+}
+
+/// The components of `TrianglesSkin`'s `MainHUDComponents` (without a ruleset).
+struct TrianglesParts {
+    combo: DefaultComboCounter,
+    score: DefaultScoreCounter,
+    accuracy: DefaultAccuracyCounter,
+    health: DefaultHealthDisplay,
+    song_progress: DefaultSongProgress,
+    key_counter: DefaultKeyCounterDisplay,
+    pp: TrianglesPerformancePointsCounter,
+}
+
+enum Parts {
+    Argon(Box<ArgonParts>),
+    Triangles(Box<TrianglesParts>),
+}
+
+pub struct Hud {
+    pub root: NodeId,
+    pub setup: HudSetup,
+    pub skin: HudSkin,
+    /// `mainComponents` and `rulesetComponents` (the `HUDComponentsContainer`s) and the layouts' own containers.
+    pub main_components: NodeId,
+    pub ruleset_components: NodeId,
+    pub main_content: NodeId,
+    pub ruleset_content: NodeId,
+    pub playfield_layer: NodeId,
+    pub top_right: NodeId,
+    pub bottom_right: NodeId,
+    pub top_left: NodeId,
+    parts: Parts,
+    leaderboard: NodeId,
+    pub gameplay_leaderboard: GameplayLeaderboard,
+    /// `Player`'s `BreakOverlay` and `SkipIntroOverlay`, siblings of the HUD in `parent`.
+    pub break_overlay: BreakOverlay,
+    pub skip: Option<SkipOverlay>,
+    parent: NodeId,
+    skip_built: bool,
+    cursor: Vec2,
+    clock: ClockId,
+    pub mod_display: ModDisplay,
+    pub hold: HoldForMenuButton,
+    spectators: SpectatorList,
+    hit_errors: [BarHitErrorMeter; 2],
+    uprights: Uprights,
+    circulars: Vec<NodeId>,
+    failing: FailingLayer,
+    layout_applied: bool,
+    last_time: Option<f64>,
+    show_hud: bool,
+    /// The components of each `SkinnableContainer` (`Components`), for `HUDOverlay.Update`.
+    main_list: Vec<NodeId>,
+    ruleset_list: Vec<NodeId>,
+}
+
+impl Hud {
+    /// `new HUDOverlay(drawableRuleset, mods, configuration)` and its children, loaded, in `parent`.
+    pub fn new(tree: &mut Tree, parent: NodeId, cfg: HudConfig) -> Hud {
+        let root = composite(tree, parent, "HUDOverlay");
+        tree.set_clock(root, Some(cfg.clock));
+        tree.set_anchor(root, Anchor::CENTRE);
+        tree.set_origin(root, Anchor::CENTRE);
+        fill_parent(tree, root);
+
+        // Container { Alpha = ShowFailingOverlay ? 1 : 0, Child = FailingLayer }
+        let failing_holder = composite(tree, root, "Container");
+        fill_parent(tree, failing_holder);
+        let failing = FailingLayer::add(tree, failing_holder);
+
+        // judgementCountController, clicksPerSecondController, InputCountController: components without a look
+        let jcc = composite(tree, root, "JudgementCountController");
+        let _ = jcc;
+        let cps = composite(tree, root, "ClicksPerSecondController");
+        fill_parent(tree, cps);
+        let icc = composite(tree, root, "InputCountController");
+        // replayLoaded: InputCountController.Margin = new MarginPadding(10) { Bottom = 30 }
+        tree.set_margin(icc, MarginPadding { top: 10.0, left: 10.0, right: 10.0, bottom: if cfg.setup.replay_loaded { 30.0 } else { 10.0 } });
+
+        // mainComponents = new HUDComponentsContainer { AlwaysPresent = true }: RelativeSizeAxes = Both
+        let main_components = composite(tree, root, "HUDComponentsContainer");
+        fill_parent(tree, main_components);
+        tree.set_always_present(main_components, true);
+        let ruleset_components = composite(tree, root, "HUDComponentsContainer");
+        fill_parent(tree, ruleset_components);
+        tree.set_always_present(ruleset_components, true);
+        let playfield_layer = composite(tree, root, "SkinnableContainer");
+        tree.set_always_present(playfield_layer, true);
+        // the layer's skin component (no components in the default skins): a `Container` filling it
+        let playfield_content = composite(tree, playfield_layer, "Container");
+        fill_parent(tree, playfield_content);
+        let top_right = tree.add(root, Kind::FillFlow);
+        let bottom_right = tree.add(root, Kind::FillFlow);
+        let top_left = tree.add(root, Kind::FillFlow);
+
+        // TopRightElements, BottomRightElements, TopLeftElements
+        tree.set_anchor(top_right, Anchor::TOP_RIGHT);
+        tree.set_origin(top_right, Anchor::TOP_RIGHT);
+        tree.set_always_present(top_right, true);
+        tree.set_margin(top_right, MarginPadding::all(10.0));
+        tree.set_spacing(top_right, v2(10.0, 10.0));
+        tree.set_auto_size_axes(top_right, Axes::BOTH);
+        tree.set_direction(top_right, FillDirection::Vertical);
+        tree.set_anchor(bottom_right, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(bottom_right, Anchor::BOTTOM_RIGHT);
+        tree.set_margin(bottom_right, MarginPadding::all(10.0));
+        tree.set_spacing(bottom_right, v2(10.0, 10.0));
+        tree.set_auto_size_axes(bottom_right, Axes::BOTH);
+        // shortcut: BottomRightElements.LayoutDuration (FADE_DURATION / 2, a 150 ms slide when a child's size changes) is left out, osu-ui has no
+        // FlowTransform; upgrade when the hold-for-menu button or the player settings appear and disappear
+        tree.set_direction(bottom_right, FillDirection::Vertical);
+        tree.set_auto_size_axes(top_left, Axes::BOTH);
+        tree.set_direction(top_left, FillDirection::Vertical);
+        tree.set_padding(top_left, MarginPadding::all(44.0));
+        tree.set_spacing(top_left, v2(5.0, 5.0));
+
+        // TopRightElements: `ModDisplay = CreateModsContainer()`
+        let mod_display = ModDisplay::add(tree, top_right, &cfg.setup.mods, &cfg.textures, cfg.setup.replay_loaded);
+
+        // the skin's containers: SkinnableContainer.Reload wraps the skin's `DefaultSkinComponentsContainer`
+        let main_content = composite(tree, main_components, "DefaultSkinComponentsContainer");
+        fill_parent(tree, main_content);
+        let ruleset_content = composite(tree, ruleset_components, "DefaultSkinComponentsContainer");
+        fill_parent(tree, ruleset_content);
+        let mut uprights = Uprights::default();
+        let mut circulars = Vec::new();
+        // BottomRightElements: `HoldToQuit = CreateHoldForMenuButton()`
+        let hold = HoldForMenuButton::add(tree, bottom_right, &mut circulars);
+        // the ruleset container's first child is the leaderboard in both skins; the Argon skin's combo counter follows it
+        let gameplay_leaderboard = GameplayLeaderboard::add(tree, ruleset_content, &cfg.setup, &cfg.textures);
+        let leaderboard = gameplay_leaderboard.root;
+
+        let (parts, main_list) = match cfg.skin {
+            HudSkin::Argon => {
+                // ArgonSkin.GetDrawableComponent, MainHUDComponents without a ruleset
+                let wedge0 = argon_wedge_piece(tree, main_content, v2(380.0, 72.0), Vec2::ZERO);
+                let wedge1 = argon_wedge_piece(tree, main_content, v2(380.0, 72.0), v2(4.0, 5.0));
+                let score = ScoreCounter::add(tree, main_content, cfg.counter_stores);
+                let health = HealthDisplay::add(tree, main_content);
+                let health_line = box_element(tree, main_content);
+                let accuracy = AccuracyCounter::add(tree, main_content, cfg.counter_stores);
+                let pp = PerformancePointsCounter::add(tree, main_content, cfg.counter_stores);
+                tree.set_scale(pp.root, v2(0.8, 0.8));
+                let song_progress = SongProgress::add(tree, main_content, &mut uprights, &cfg.setup);
+                let key_counter = KeyCounterDisplay::add(tree, main_content, &mut uprights, &mut circulars, cfg.setup.replay_loaded);
+                let list = vec![wedge0, wedge1, score.root, health.root, health_line, accuracy.root, pp.root, song_progress.root, key_counter.root];
+                // `with a ruleset` follows below; the combo counter is part of it
+                let combo = ComboCounter::add(tree, ruleset_content, cfg.counter_stores);
+                tree.set_scale(combo.root, v2(1.3, 1.3));
+                tree.set_anchor(combo.root, Anchor::BOTTOM_LEFT);
+                tree.set_origin(combo.root, Anchor::BOTTOM_LEFT);
+                let parts = ArgonParts { wedges: [wedge0, wedge1], health_line, score, accuracy, pp, combo, health, song_progress, key_counter };
+                (Parts::Argon(Box::new(parts)), list)
+            }
+            HudSkin::Triangles => {
+                // TrianglesSkin.GetDrawableComponent, MainHUDComponents without a ruleset
+                let combo = DefaultComboCounter::add(tree, main_content);
+                let score = DefaultScoreCounter::add(tree, main_content);
+                let accuracy = DefaultAccuracyCounter::add(tree, main_content);
+                let health = DefaultHealthDisplay::add(tree, main_content);
+                let song_progress = DefaultSongProgress::add(tree, main_content, &mut uprights, &cfg.setup);
+                let key_counter = DefaultKeyCounterDisplay::add(tree, main_content, &cfg.textures, cfg.setup.replay_loaded);
+                let pp = TrianglesPerformancePointsCounter::add(tree, main_content);
+                let list = vec![combo.root, score.root, accuracy.root, health.root, song_progress.root, key_counter.root, pp.root];
+                (Parts::Triangles(Box::new(TrianglesParts { combo, score, accuracy, health, song_progress, key_counter, pp })), list)
+            }
+        };
+
+        // ... with a ruleset
+        let spectators = SpectatorList::add(tree, ruleset_content);
+        let hit_error_a = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
+        let hit_error_b = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
+        let mut ruleset_list = vec![leaderboard];
+        if let Parts::Argon(a) = &parts {
+            ruleset_list.push(a.combo.root);
+        }
+        ruleset_list.extend([spectators.root, hit_error_a.root, hit_error_b.root]);
+
+        // HUDOverlay.load: `hideTargets.ForEach(d => d.Hide())`; LoadComplete: `replayLoaded` -> `ShowHud = true` -> FadeTo(1, 300, OutQuint)
+        // shortcut: the fade-in is taken as done (a HUD built mid-play shows at once); a host that builds it at the start of a play
+        // gets the fade from `Hud::show`.
+        let (pos, size) = cfg.playfield_skin_layer;
+        tree.set_position(playfield_layer, pos);
+        tree.set_size(playfield_layer, size);
+
+        // Player: `BreakOverlay` follows the HUD in the container; the skip overlay is built in the first frame (it reads the clock's time)
+        let break_overlay = BreakOverlay::add(tree, parent, &cfg.setup, cfg.clock, &mut circulars);
+
+        Hud {
+            root,
+            setup: cfg.setup,
+            skin: cfg.skin,
+            main_components,
+            ruleset_components,
+            main_content,
+            ruleset_content,
+            playfield_layer,
+            top_right,
+            bottom_right,
+            top_left,
+            parts,
+            leaderboard,
+            gameplay_leaderboard,
+            break_overlay,
+            skip: None,
+            parent,
+            skip_built: false,
+            cursor: Vec2::ZERO,
+            clock: cfg.clock,
+            mod_display,
+            hold,
+            spectators,
+            hit_errors: [hit_error_a, hit_error_b],
+            uprights,
+            circulars,
+            failing,
+            layout_applied: false,
+            last_time: None,
+            show_hud: true,
+            main_list,
+            ruleset_list,
+        }
+    }
+
+    /// Applies the frame's values (before `Tree::update`).
+    pub fn pre_update(&mut self, tree: &mut Tree, frame: &HudFrame) {
+        let now = frame.time;
+        let s = &frame.state;
+        // shortcut: a rolling counter's transform starts at this frame's time; lazer's starts at the replay frame the playfield applied the
+        // judgement in (<= this frame), which leaves the score text of mid-roll frames off by up to ~20 (LEAD, no start-time model fitted all
+        // snapshots), upgrade with the host's frame-stable clock.
+        let at = now;
+        let elapsed = self.last_time.map_or(0.0, |t| now - t);
+        self.cursor = frame.cursor;
+        if !self.skip_built {
+            // Player: `CreateSkipOverlay(DrawableRuleset.GameplayStartTime)`, `GameplayStartTime` = first object's start - 2000
+            self.skip_built = true;
+            let start_time = if self.setup.objects.is_empty() { 0.0 } else { self.setup.first_hit_time - 2000.0 };
+            // `displayTime = gameplayClock.CurrentTime` at `LoadComplete`: the clock stands at its start when the player loads (PROVEN: the oracle's
+            // remaining-time bar follows displayTime 0, not the HUD's first frame at -4 ms)
+            self.skip = SkipOverlay::add(tree, self.parent, start_time, self.setup.clock_start_time, self.clock, &mut self.circulars);
+        }
+        self.break_overlay.pre_update(tree, now, elapsed, s.accuracy, s.miss_count);
+        if let Some(skip) = &mut self.skip {
+            skip.pre_update(tree, now, elapsed);
+        }
+        match &mut self.parts {
+            Parts::Argon(a) => {
+                a.score.update(tree, now, at, s.total_score);
+                a.accuracy.update(tree, now, at, s.accuracy);
+                a.combo.update(tree, now, at, s.combo);
+                a.pp.update(tree, now, s.performance_points);
+                a.health.update(tree, frame);
+                a.key_counter.update(tree, &s.keys);
+            }
+            Parts::Triangles(t) => {
+                t.combo.update(tree, now, at, s.combo);
+                t.score.update(tree, now, at, s.total_score);
+                t.accuracy.update(tree, now, at, s.accuracy);
+                t.health.update(tree, frame);
+                t.key_counter.update(tree, &s.keys);
+                t.pp.update(tree, now, s.performance_points);
+            }
+        }
+        self.gameplay_leaderboard.update(tree, s.total_score, s.accuracy, s.combo);
+        for m in &mut self.hit_errors {
+            m.update(tree, now, frame.judgements);
+        }
+        self.last_time = Some(now);
+        match &mut self.parts {
+            Parts::Argon(a) => a.song_progress.update(tree, now, elapsed),
+            Parts::Triangles(t) => t.song_progress.update(tree, now, elapsed),
+        }
+        self.failing.update(tree, s.health, elapsed);
+    }
+
+    /// After `Tree::update`: the parts of `Update` and `UpdateAfterChildren` that read the layout.
+    pub fn post_update(&mut self, tree: &mut Tree) {
+        if !self.layout_applied {
+            self.layout_applied = true;
+            match self.skin {
+                HudSkin::Argon => self.apply_argon_layout(tree),
+                HudSkin::Triangles => self.apply_triangles_layout(tree),
+            }
+            tree.update();
+        }
+        match &mut self.parts {
+            Parts::Argon(a) => a.song_progress.post_update(tree),
+            Parts::Triangles(t) => t.song_progress.post_update(tree),
+        }
+        tree.update();
+        self.gameplay_leaderboard.post_update(tree);
+        tree.update();
+        if self.uprights.update(tree) {
+            tree.update();
+        }
+        if let Parts::Argon(a) = &self.parts {
+            // BoxElement.Update: `CornerRadius = CornerRadius.Value * Math.Min(DrawWidth, DrawHeight)` (0.5, set by the Argon layout)
+            let d = tree.draw_size(a.health_line);
+            tree.set_corner_radius(a.health_line, 0.5 * d.x.min(d.y));
+        }
+        self.break_overlay.post_update(tree, self.cursor);
+        if let Some(skip) = &mut self.skip {
+            skip.post_update(tree);
+        }
+        tree.update();
+        update_circulars(tree, &self.circulars);
+        for m in &mut self.hit_errors {
+            m.post_update(tree);
+        }
+        if let Parts::Argon(a) = &mut self.parts {
+            a.health.post_update(tree);
+        }
+        self.update_positions(tree);
+        tree.update();
+    }
+
+    /// One whole frame for a host that owns the tree.
+    pub fn frame(&mut self, tree: &mut Tree, frame: &HudFrame) {
+        self.pre_update(tree, frame);
+        tree.update();
+        self.post_update(tree);
+    }
+
+    /// `DefaultSkinComponentsContainer.applyDefaults` of the two containers (`ArgonSkin.GetDrawableComponent`).
+    fn apply_argon_layout(&mut self, tree: &mut Tree) {
+        let Parts::Argon(a) = &mut self.parts else { unreachable!("the Argon layout of a Triangles HUD") };
+        // --- main components
+        const COMPONENTS_X_OFFSET: f32 = 50.0;
+        a.health.apply_layout(tree, 300.0, 30.0, v2(COMPONENTS_X_OFFSET, 20.0));
+        tree.set_anchor(a.health_line, Anchor::TOP_LEFT);
+        tree.set_origin(a.health_line, Anchor::CENTRE_LEFT);
+        let health_y = tree.node(a.health.root).position.y;
+        tree.set_y(a.health_line, health_y + MAIN_PATH_RADIUS);
+        tree.set_size(a.health_line, v2(45.0, 3.0));
+        for w in a.wedges {
+            let p = tree.node(w).position;
+            tree.set_position(w, p + v2(-50.0, 15.0));
+        }
+        tree.set_origin(a.score.root, Anchor::TOP_RIGHT);
+        let last_wedge_y = tree.node(a.wedges[1]).position.y;
+        tree.set_position(a.score.root, v2(COMPONENTS_X_OFFSET + 200.0, last_wedge_y + 30.0));
+        // +4 to vertically align the accuracy counter with the score counter.
+        tree.set_position(a.accuracy.root, v2(-20.0, 20.0));
+        tree.set_anchor(a.accuracy.root, Anchor::TOP_RIGHT);
+        tree.set_origin(a.accuracy.root, Anchor::TOP_RIGHT);
+        let acc = tree.node(a.accuracy.root).position;
+        let acc_h = tree.draw_size(a.accuracy.root).y;
+        tree.set_position(a.pp.root, v2(acc.x, acc.y + acc_h + 10.0));
+        tree.set_anchor(a.pp.root, Anchor::TOP_RIGHT);
+        tree.set_origin(a.pp.root, Anchor::TOP_RIGHT);
+        const PADDING: f32 = 10.0;
+        const SONG_PROGRESS_OFFSET_HEIGHT: f32 = 36.0 + PADDING;
+        const HIT_ERROR_OFFSET_WIDTH: f32 = 26.0;
+        tree.set_position(a.song_progress.root, v2(0.0, -PADDING));
+        tree.set_scale(a.song_progress.root, v2(0.9, 1.0));
+        tree.set_anchor(a.key_counter.root, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(a.key_counter.root, Anchor::BOTTOM_RIGHT);
+        tree.set_position(a.key_counter.root, v2(-(HIT_ERROR_OFFSET_WIDTH + PADDING), -(PADDING * 2.0 + SONG_PROGRESS_OFFSET_HEIGHT)));
+
+        // --- ruleset components
+        tree.set_position(self.leaderboard, v2(36.0, 115.0));
+        let mut pos = v2(36.0, -66.0);
+        tree.set_position(a.combo.root, pos);
+        pos = pos - v2(0.0, tree.draw_size(a.combo.root).y * 1.4 + 20.0);
+        tree.set_anchor(self.spectators.root, Anchor::BOTTOM_LEFT);
+        tree.set_origin(self.spectators.root, Anchor::BOTTOM_LEFT);
+        tree.set_position(self.spectators.root, pos);
+        tree.set_anchor(self.hit_errors[0].root, Anchor::CENTRE_LEFT);
+        tree.set_origin(self.hit_errors[0].root, Anchor::CENTRE_LEFT);
+        tree.set_anchor(self.hit_errors[1].root, Anchor::CENTRE_RIGHT);
+        tree.set_scale(self.hit_errors[1].root, v2(-1.0, 1.0));
+        tree.set_origin(self.hit_errors[1].root, Anchor::CENTRE_LEFT);
+    }
+
+    /// `TrianglesSkin.GetDrawableComponent` (`MainHUDComponents`): the `DefaultSkinComponentsContainer` callbacks of both containers.
+    fn apply_triangles_layout(&mut self, tree: &mut Tree) {
+        let Parts::Triangles(t) = &mut self.parts else { unreachable!("the Triangles layout of an Argon HUD") };
+        // elements default to beneath the health bar
+        const SCORE_VERTICAL_OFFSET: f32 = 30.0;
+        const HORIZONTAL_PADDING: f32 = 20.0;
+        const SCREEN_EDGE_PADDING: f32 = 10.0;
+        // Hard to find this at runtime, so taken from the most expanded state during replay.
+        const SONG_PROGRESS_OFFSET_HEIGHT: f32 = 73.0;
+
+        // --- main components
+        tree.set_anchor(t.score.root, Anchor::TOP_CENTRE);
+        tree.set_origin(t.score.root, Anchor::TOP_CENTRE);
+        tree.set_position(t.score.root, v2(0.0, SCORE_VERTICAL_OFFSET));
+        let score_size = tree.screen_space_draw_quad(t.score.root);
+        let score_size = v2(score_size.width(), score_size.height());
+        let score_y = tree.node(t.score.root).position.y;
+        let d = screen_delta_to_parent_space(tree, t.pp.root, score_size);
+        tree.set_y(t.pp.root, score_y + d.y - 4.0);
+        tree.set_origin(t.pp.root, Anchor::TOP_CENTRE);
+        tree.set_anchor(t.pp.root, Anchor::TOP_CENTRE);
+        let d = screen_delta_to_parent_space(tree, t.accuracy.root, score_size);
+        tree.set_position(t.accuracy.root, v2(-d.x / 2.0 - HORIZONTAL_PADDING, SCORE_VERTICAL_OFFSET + 5.0));
+        tree.set_origin(t.accuracy.root, Anchor::TOP_RIGHT);
+        tree.set_anchor(t.accuracy.root, Anchor::TOP_CENTRE);
+        let d = screen_delta_to_parent_space(tree, t.accuracy.root, score_size);
+        tree.set_position(t.combo.root, v2(d.x / 2.0 + HORIZONTAL_PADDING, SCORE_VERTICAL_OFFSET + 5.0));
+        tree.set_anchor(t.combo.root, Anchor::TOP_CENTRE);
+        tree.set_anchor(t.key_counter.root, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(t.key_counter.root, Anchor::BOTTOM_RIGHT);
+        tree.set_position(t.key_counter.root, v2(-SCREEN_EDGE_PADDING, -(SONG_PROGRESS_OFFSET_HEIGHT + SCREEN_EDGE_PADDING)));
+
+        // --- ruleset components
+        tree.set_position(self.leaderboard, v2(40.0, 60.0));
+        self.spectators.set_header_style(tree, Typeface::Venera, hex("ddffff"));
+        tree.set_anchor(self.spectators.root, Anchor::BOTTOM_LEFT);
+        tree.set_origin(self.spectators.root, Anchor::BOTTOM_LEFT);
+        tree.set_position(self.spectators.root, v2(SCREEN_EDGE_PADDING, -(SONG_PROGRESS_OFFSET_HEIGHT + SCREEN_EDGE_PADDING)));
+        tree.set_anchor(self.hit_errors[0].root, Anchor::CENTRE_LEFT);
+        tree.set_origin(self.hit_errors[0].root, Anchor::CENTRE_LEFT);
+        tree.set_anchor(self.hit_errors[1].root, Anchor::CENTRE_RIGHT);
+        tree.set_scale(self.hit_errors[1].root, v2(-1.0, 1.0));
+        tree.set_origin(self.hit_errors[1].root, Anchor::CENTRE_LEFT);
+    }
+
+    /// `HUDOverlay.Update`: the corner flows get out of the way of the skin's components.
+    fn update_positions(&mut self, tree: &mut Tree) {
+        let mut lowest_right: Option<f32> = None;
+        let mut lowest_left: Option<f32> = None;
+        let mut highest_bottom: Option<f32> = None;
+        for list in [&self.main_list, &self.ruleset_list] {
+            for &c in list.iter() {
+                let n = tree.node(c);
+                let (anchor, rel) = (n.anchor, n.relative_size_axes);
+                if anchor.has(Anchor::Y0) {
+                    let bottom = tree.screen_space_draw_quad(c).aabb_float().bottom_right().y;
+                    let relative_x = rel == Axes::X;
+                    if anchor.has(Anchor::TOP_RIGHT.0) || relative_x {
+                        lowest_right = Some(lowest_right.map_or(bottom, |v| v.max(bottom)));
+                    }
+                    if anchor.has(Anchor::TOP_LEFT.0) || relative_x {
+                        lowest_left = Some(lowest_left.map_or(bottom, |v| v.max(bottom)));
+                    }
+                } else if anchor.has(Anchor::BOTTOM_RIGHT.0) || (anchor.has(Anchor::Y2) && rel == Axes::X) {
+                    let top = tree.screen_space_draw_quad(c).aabb_float().top_left().y;
+                    highest_bottom = Some(highest_bottom.map_or(top, |v| v.min(top)));
+                }
+            }
+        }
+        let draw_height = tree.draw_size(self.root).y;
+        let h = |t: &Tree, n: NodeId| t.draw_size(n).y;
+        let tr = h(tree, self.top_right);
+        let y = match lowest_right {
+            Some(v) if draw_height - tr > 0.0 => tree.to_local_space(self.root, v2(0.0, v)).y.clamp(0.0, draw_height - tr),
+            _ => 0.0,
+        };
+        tree.set_y(self.top_right, y);
+        let tl = h(tree, self.top_left);
+        let y = match lowest_left {
+            Some(v) if draw_height - tl > 0.0 => tree.to_local_space(self.root, v2(0.0, v)).y.clamp(0.0, draw_height - tl),
+            _ => 0.0,
+        };
+        tree.set_y(self.top_left, y);
+        let br = h(tree, self.bottom_right);
+        let y = match highest_bottom {
+            Some(v) if draw_height - br > 0.0 => -(draw_height - tree.to_local_space(self.root, v2(0.0, v)).y).clamp(0.0, draw_height - br),
+            _ => 0.0,
+        };
+        tree.set_y(self.bottom_right, y);
+    }
+
+    /// `ShowHud.Value`
+    pub fn show_hud(&self) -> bool {
+        self.show_hud
+    }
+}
+
+/// `DrawableExtensions.ScreenSpaceDeltaToParentSpace`: `Parent.ToLocalSpace(Parent.ToScreenSpace(Vector2.Zero) + delta)`.
+// lazer: osu.Game/Extensions/DrawableExtensions.cs ScreenSpaceDeltaToParentSpace
+fn screen_delta_to_parent_space(tree: &Tree, n: NodeId, delta: Vec2) -> Vec2 {
+    let parent = tree.node(n).parent.expect("the node has a parent");
+    tree.to_local_space(parent, delta) - tree.to_local_space(parent, Vec2::ZERO)
+}
+
+/// lazer: ArgonWedgePiece (masking, corner radius 10, shear 0.8, a vertical gradient box of `AccentColour` #66CCFF from 0 to 0.25 alpha).
+fn argon_wedge_piece(tree: &mut Tree, parent: NodeId, size: Vec2, position: Vec2) -> NodeId {
+    let w = composite(tree, parent, "ArgonWedgePiece");
+    tree.set_corner_radius(w, 10.0);
+    tree.set_masking(w, true);
+    tree.set_shear(w, v2(0.8, 0.0));
+    let b = box_node(tree, w);
+    fill_parent(tree, b);
+    let accent = hex("66ccff");
+    let g = ColourInfo::gradient_vertical(SrgbColour(with_alpha(accent, 0.0)), SrgbColour(with_alpha(accent, 0.25)));
+    tree.set_colour(b, g);
+    tree.set_size(w, size);
+    tree.set_position(w, position);
+    w
+}
+
+/// lazer: BoxElement (a masked composite with a white box; `CornerRadius` is a fraction of the smaller side, written in `Update`).
+fn box_element(tree: &mut Tree, parent: NodeId) -> NodeId {
+    let e = composite(tree, parent, "BoxElement");
+    // the box is built (with its relative axes) before the element has a size
+    let b = box_node(tree, e);
+    tree.set_colour(b, col(Color4::WHITE));
+    fill_parent(tree, b);
+    tree.set_size(e, v2(400.0, 80.0));
+    tree.set_masking(e, true);
+    e
+}

@@ -13,6 +13,7 @@ pub mod button;
 pub mod colour;
 pub mod cursor;
 pub mod hover;
+pub mod hud;
 pub mod overlay;
 pub mod playfield;
 pub mod report;

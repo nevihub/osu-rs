@@ -171,3 +171,31 @@ fn dump_has_the_oracle_line_shape() {
     assert!(lines[0].starts_with("{\"path\":\"0\",\"depth\":0,\"type\":\"Container\""), "{}", lines[0]);
     assert!(lines[1].contains("\"path\":\"0.0\"") && lines[1].contains("\"type\":\"SpriteText\"") && lines[1].contains("\"text\":\"hi \\\"there\\\"\""), "{}", lines[1]);
 }
+
+#[test]
+fn blur_kernel_size_of_the_glow_sigma_is_21() {
+    // PROVEN by the oracle's HUD dump (break arrows: GlowingDrawable inflates its quad by 21 px at sigma 10), osu.Framework Blur.KernelSize
+    assert_eq!(osu_ui::tree::blur_kernel_size(10.0), 21);
+    assert_eq!(osu_ui::tree::blur_kernel_size(0.0), 0);
+}
+
+#[test]
+fn glowing_buffered_node_inflates_its_quad_and_draws_children_in_white() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(400.0, 400.0));
+    let c = tree.add(root, Kind::Container);
+    tree.set_position(c, v2(100.0, 100.0));
+    tree.set_size(c, v2(50.0, 20.0));
+    tree.set_buffered(c, Some(Buffered { blur_sigma: v2(10.0, 10.0), grayscale: 0.0, glow: true }));
+    let child = tree.add(c, Kind::Box);
+    tree.set_size(child, v2(10.0, 10.0));
+    tree.set_colour(c, ColourInfo::from_color4(Color4::new(1.0, 0.0, 0.0, 1.0)));
+    tree.update();
+    let q = tree.screen_space_draw_quad(c);
+    assert!((q.tl.x - 79.0).abs() < 1e-3 && (q.tl.y - 79.0).abs() < 1e-3, "tl {:?}", q.tl);
+    assert!((q.br.x - 171.0).abs() < 1e-3 && (q.br.y - 141.0).abs() < 1e-3, "br {:?}", q.br);
+    // BufferedContainer.DrawColourInfo is white: the children do not inherit the container's colour
+    let ci = tree.draw_colour_info(child);
+    assert_eq!(ci.colour, ColourInfo::WHITE);
+}

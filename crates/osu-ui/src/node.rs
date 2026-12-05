@@ -97,6 +97,15 @@ impl Default for EdgeEffect {
     }
 }
 
+/// framework: osu.Framework/Graphics/Containers/BufferedContainer.cs (`BlurSigma`, `GrayscaleStrength`)
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Buffered {
+    pub blur_sigma: Vec2,
+    pub grayscale: f32,
+    /// A `GlowingDrawable` (osu.Game/Graphics/Sprites/GlowingDrawable.cs): its draw quad is inflated by the blur kernel size so the glow is not cut.
+    pub glow: bool,
+}
+
 /// The properties of a `Sprite` (and of a `Box`, whose texture is the white pixel).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpriteState {
@@ -235,6 +244,9 @@ pub struct Node {
     pub border_thickness: f32,
     pub border_colour: ColourInfo,
     pub edge_effect: EdgeEffect,
+    /// A `BufferedContainer`'s `BlurSigma` and `GrayscaleStrength` (`None` on every other container). It is a container as far as the
+    /// tree goes; the buffer itself is not drawn (the children are, straight to the target).
+    pub buffered: Option<Buffered>,
 
     // FillFlowContainer
     pub direction: FillDirection,
@@ -345,6 +357,7 @@ impl Node {
             border_thickness: 0.0,
             border_colour: ColourInfo::from_color4(Color4::BLACK),
             edge_effect: EdgeEffect::default(),
+            buffered: None,
             direction: FillDirection::Full,
             spacing: Vec2::ZERO,
             maximum_size: Vec2::ZERO,
