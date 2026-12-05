@@ -4,7 +4,7 @@ Updated 2026-12-04 (night). Rules: `AGENTS.md`. Versions: `reference/upstream.lo
 
 ## Decisions (user)
 - Personal practice client, osu!standard only, like McOsu. Lazer is the truth for every rule and for timing.
-- The look copies osu! **stable** one-to-one (the user's choice; personal build, not redistributed). Stable fonts and art are read from the user's stable install into `.assets/` (gitignored), never committed.
+- **Lazer port first** (user, 2026-12-04): a literal one-to-one port of lazer, gameplay and UI, offline practice only; plan, checks and speed limits in `docs/LAZER-PORT.md`. The stable look (copied so far) moves behind a Stable presentation setting and is finished later. Stable fonts and art stay in `.assets/` (gitignored), never committed.
 - The top-model session orchestrates. Helpers run on Sonnet 5.5 (never Fable). Gemini 4 Neon only for audits and a little speed work.
 - HR+EZ together is refused, as in lazer (user confirmed).
 - Opens in exclusive fullscreen like stable (user, 2026-12-05: 0.27 ms vs 7.8 ms present to display); borderless stays an option; `--windowed` for tests.

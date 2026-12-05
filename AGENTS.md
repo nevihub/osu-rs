@@ -2,8 +2,8 @@
 
 A lightweight osu!standard practice client in Rust, for one person's own use. osu!lazer is the truth for every game rule.
 
-In scope: circles, sliders, spinners, judging, combo, accuracy, health, practice tools (speed, difficulty overrides, seek, section loop, instant restart, hit error bar), a plain song picker.
-Out of scope: editor, multiplayer, online scores, storyboards, video, other game modes, cosmetics.
+Goal: a one-to-one port of lazer for osu!standard (gameplay visuals, behaviour and the offline UI: main menu, song select, mod select, player loader, player, results, settings), plus practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets), and much faster than lazer. Scope, checks and speed limits: `docs/LAZER-PORT.md`.
+Out of scope: anything online or multiplayer, editor, skin editor, storyboards, video, other game modes.
 
 ## Layout and owners
 
