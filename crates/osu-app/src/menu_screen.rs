@@ -593,6 +593,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         match event {
             WindowEvent::CloseRequested => self.exit = Some(MenuExit::Quit),
             WindowEvent::Resized(s) => {
+                crate::diag::window_resized(s.width, s.height);
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(s.width, s.height);
                 }

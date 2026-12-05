@@ -368,6 +368,17 @@ fn init_in(dir: Option<PathBuf>) {
 }
 
 /// Adds `key: value` to the session part (`gfx`, `window`, `audio`, `first_menu_frame_ms`, ...).
+/// The window's size changed (startup, fullscreen switch, Alt+Enter): the log keeps the newest size, and whether it
+/// covers the whole monitor (`monitor_width`/`monitor_height`, set at startup).
+pub fn window_resized(width: u32, height: u32) {
+    if let Some(Some(Value::Object(w))) = state().session.as_mut().map(|m| m.get_mut("window")) {
+        let covers = w.get("monitor_width").and_then(Value::as_u64) == Some(u64::from(width)) && w.get("monitor_height").and_then(Value::as_u64) == Some(u64::from(height));
+        w.insert("width".into(), width.into());
+        w.insert("height".into(), height.into());
+        w.insert("covers_monitor".into(), covers.into());
+    }
+}
+
 pub fn session_set(key: &str, value: Value) {
     if let Some(m) = state().session.as_mut() {
         m.insert(key.to_string(), value);

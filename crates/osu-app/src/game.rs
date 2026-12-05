@@ -495,7 +495,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "adapter": r.adapter_name(),
                 "backend": format!("{:?}", r.backend()),
                 "driver": r.adapter_driver(),
-                "present_mode": format!("{:?}", r.present_mode()),
+                "present_mode": r.present_mode().map(|m| format!("{m:?}")),
                 "surface_format": format!("{:?}", r.surface_format()),
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
@@ -510,7 +510,11 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "width": r.size().0,
                 "height": r.size().1,
                 "mode": set.display.label(),
-                "fullscreen": window.fullscreen().is_some(),
+                // Asked for above; the size the window really gets comes with the next resize (`diag::window_resized`).
+                "fullscreen_requested": set.display != DisplayMode::Windowed,
+                "covers_monitor": false,
+                "monitor_width": window.current_monitor().map(|m| m.size().width),
+                "monitor_height": window.current_monitor().map(|m| m.size().height),
                 "monitor_refresh_hz": window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| f64::from(mhz) / 1000.0),
             }),
         );
