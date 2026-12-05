@@ -1,0 +1,426 @@
+//! lazer's main menu (`osu_lazer::main_menu`) in the menu window: the host side of its feed.
+//!
+//! Under Presentation=Lazer the game opens on this screen; its Solo button opens lazer's song select (`lazer_select`), and the song
+//! select's Back brings it here again. The pieces: the node tree around the screen (lazer's `ScalingContainer`, the global key bindings,
+//! the logo's own container above the screen stack), the input of the window turned into the framework's inputs, the frame order of
+//! `osu_lazer::main_menu` (see its module docs), the beat of the menu music ([`beat_source`]) and the menu cursor.
+//!
+//! lazer: osu.Game/OsuGame.cs (ScalingContainer, the logo container above the screens), osu.Game/Screens/Menu/MainMenu.cs
+
+use crate::lazer_select::SampleBank;
+use osu_lazer::actions::global_action_bindings;
+use osu_lazer::main_menu::{Amplitudes, Assets, BeatSource, EffectPoint, MainMenuEvent, MainMenuScreen, MenuConfig, OsuLogo, ScreenConfig, TimingPoint};
+use osu_lazer::main_menu::events::Outbox;
+use osu_lazer::report::Pending;
+use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_render::{FontStore, Scene};
+use osu_ui::*;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use winit::keyboard::KeyCode;
+
+/// The framework key of a window key (`None`: a key no ported screen listens to).
+pub fn ui_key(code: KeyCode) -> Option<Key> {
+    let name: String = match code {
+        KeyCode::Escape => "Escape".into(),
+        KeyCode::Enter | KeyCode::NumpadEnter => "Enter".into(),
+        KeyCode::Space => "Space".into(),
+        KeyCode::Tab => "Tab".into(),
+        KeyCode::Backspace => "BackSpace".into(),
+        KeyCode::ArrowUp => "Up".into(),
+        KeyCode::ArrowDown => "Down".into(),
+        KeyCode::ArrowLeft => "Left".into(),
+        KeyCode::ArrowRight => "Right".into(),
+        KeyCode::ShiftLeft => "ShiftLeft".into(),
+        KeyCode::ShiftRight => "ShiftRight".into(),
+        KeyCode::ControlLeft => "ControlLeft".into(),
+        KeyCode::ControlRight => "ControlRight".into(),
+        KeyCode::AltLeft => "AltLeft".into(),
+        KeyCode::AltRight => "AltRight".into(),
+        KeyCode::SuperLeft => "WinLeft".into(),
+        KeyCode::SuperRight => "WinRight".into(),
+        other => {
+            let d = format!("{other:?}");
+            if let Some(l) = d.strip_prefix("Key").filter(|l| l.len() == 1) {
+                l.to_string()
+            } else if let Some(n) = d.strip_prefix("Digit").filter(|n| n.len() == 1) {
+                format!("Number{n}")
+            } else if d.starts_with('F') && d[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)) {
+                d
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(Key::parse(&name))
+}
+
+/// A key a script word names: a letter or digit by itself, or one of the menu words.
+pub fn script_ui_key(word: &str) -> Option<Key> {
+    let w = word.to_ascii_lowercase();
+    let name = match w.as_str() {
+        "enter" => "Enter".to_string(),
+        "esc" | "escape" => "Escape".to_string(),
+        "space" => "Space".to_string(),
+        "up" => "Up".to_string(),
+        "down" => "Down".to_string(),
+        "left" => "Left".to_string(),
+        "right" => "Right".to_string(),
+        s if s.len() == 1 && s.chars().all(|c| c.is_ascii_lowercase()) => s.to_ascii_uppercase(),
+        s if s.len() == 1 && s.chars().all(|c| c.is_ascii_digit()) => format!("Number{s}"),
+        _ => return None,
+    };
+    Some(Key::parse(&name))
+}
+
+/// The menu music's control points from a beatmap file: its uninherited timing points and its kiai sections.
+///
+/// lazer: LegacyBeatmapDecoder (`[TimingPoints]`: `beatLength > 0` is a timing point, `effects & 1` is kiai, `effects & 8` omits the
+/// first bar line; an old file's times move by 24 ms before format 5, as the app's preview point does)
+pub fn parse_control_points(osu: &[u8]) -> (Vec<TimingPoint>, Vec<EffectPoint>) {
+    let text = String::from_utf8_lossy(osu);
+    let old = text.trim_start_matches('\u{feff}').lines().next().and_then(|l| l.trim().strip_prefix("osu file format v")).and_then(|n| n.trim().parse::<u32>().ok()).is_some_and(|v| v < 5);
+    let shift = if old { 24.0 } else { 0.0 };
+    let (mut timing, mut effect) = (Vec::new(), Vec::new());
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[TimingPoints]";
+            continue;
+        }
+        if !inside || line.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        let (Some(t), Some(l)) = (f.first().and_then(|v| v.parse::<f64>().ok()), f.get(1).and_then(|v| v.parse::<f64>().ok())) else { continue };
+        let t = t + shift;
+        let uninherited = f.get(6).map_or(l > 0.0, |v| *v != "0");
+        let effects: u32 = f.get(7).and_then(|v| v.parse().ok()).unwrap_or(0);
+        if uninherited && l > 0.0 {
+            let numerator = f.get(2).and_then(|v| v.parse::<i32>().ok()).filter(|n| *n > 0).unwrap_or(4);
+            timing.push(TimingPoint { id: timing.len() as u32 + 1, time: t, beat_length: l, numerator, omit_first_bar_line: effects & 8 != 0 });
+        }
+        effect.push(EffectPoint { time: t, kiai: effects & 1 != 0 });
+    }
+    timing.sort_by(|a, b| a.time.total_cmp(&b.time));
+    effect.sort_by(|a, b| a.time.total_cmp(&b.time));
+    (timing, effect)
+}
+
+/// The music's clock into the beat source (`IBeatSyncProvider.Clock`): `track_ms` is where the music is in the song, `None` when
+/// nothing plays (the drawables then beat at the default timing off their own clock).
+pub fn set_clock(src: &mut BeatSource, track_ms: Option<f64>) {
+    match track_ms {
+        Some(t) => {
+            src.clock_running = true;
+            src.clock_time = t;
+        }
+        None => src.clock_running = false,
+    }
+}
+
+/// The beatmap's control points into the beat source (`IBeatSyncProvider.ControlPoints`).
+// shortcut: no amplitudes (the audio engine has no output meter), so the logo's amplitude pulse and the visualiser stay still; the beat
+// pulse, the side flashes and the kiai flash follow the clock. Upgrade when osu-audio gives the levels of the music bus.
+pub fn set_points(src: &mut BeatSource, points: Option<(Vec<TimingPoint>, Vec<EffectPoint>)>) {
+    src.amplitudes = Amplitudes::default();
+    match points {
+        Some((t, e)) => {
+            src.timing_points = Some(t);
+            src.effect_points = Some(e);
+        }
+        None => {
+            src.timing_points = None;
+            src.effect_points = None;
+        }
+    }
+}
+
+/// `OsuLogo`'s colour fade of the background (`Buttons.StateChanged`): from `from` to `to` over 500 ms, `OutSine`.
+#[derive(Clone, Copy, Debug)]
+struct BackgroundFade {
+    from: f32,
+    to: f32,
+    start: f64,
+}
+
+impl BackgroundFade {
+    fn at(&self, now: f64) -> f32 {
+        let t = ((now - self.start) / 500.0).clamp(0.0, 1.0);
+        let e = Easing::OutSine.apply(t) as f32;
+        self.from + (self.to - self.from) * e
+    }
+}
+
+/// What the app does after a frame of the main menu.
+#[derive(Debug, PartialEq)]
+pub enum MenuAction {
+    /// Solo: the song select opens (the menu faded out over 300 ms).
+    Solo,
+    Settings,
+    /// The goodbye started (the screen fades over 3 s).
+    ExitStarted,
+    /// The goodbye ended: close the game.
+    Exit,
+    Sound(HostSample),
+    AdjustVolume { delta: f32, precise: bool },
+    /// The hold-to-exit overlay dims the audio to this factor.
+    HoldVolume(f64),
+}
+
+pub struct LazerMenu {
+    tree: Tree,
+    input: InputManager,
+    screen: MainMenuScreen,
+    emitter: Emitter,
+    content: NodeId,
+    cursor: NodeId,
+    inputs: Vec<Input>,
+    size: Vec2,
+    started: Instant,
+    last_ms: Option<f64>,
+    entered: bool,
+    mouse: Option<Vec2>,
+    pub samples: SampleBank,
+    pub cursor_visible: bool,
+    fade: BackgroundFade,
+    assets: PathBuf,
+}
+
+impl LazerMenu {
+    pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2]) -> LazerMenu {
+        let size = v2(size[0], size[1]);
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, size);
+        let content = scaling_content(&mut tree, root);
+        let container = |tree: &mut Tree, parent: NodeId, name: &'static str| {
+            let n = tree.add(parent, Kind::Container);
+            tree.set_type_name(n, name);
+            tree.set_relative_size_axes(n, Axes::BOTH);
+            tree.set_width(n, 1.0);
+            tree.set_height(n, 1.0);
+            n
+        };
+        let global = container(&mut tree, content, "GlobalActionContainer");
+        tree.set_key_bindings(global, Some(global_action_bindings()));
+        tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
+        let game = container(&mut tree, global, "Container");
+        let scene = container(&mut tree, game, "DependencyProvidingContainer");
+        let stack = container(&mut tree, scene, "OsuScreenStack");
+        let logo_container = container(&mut tree, scene, "Container");
+        let mut a = Assets::load(assets);
+        let out = Outbox::default();
+        let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut a, &out);
+        // shortcut: `ConfirmExitDialog` (a `PopupDialog`) is not ported: the exit it asks for is confirmed at once (see `confirm_exit`).
+        let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT) };
+        let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
+        // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
+        let cursor = tree.add(content, Kind::Sprite);
+        tree.set_type_name(cursor, "MenuCursor");
+        tree.set_origin(cursor, Anchor::CENTRE);
+        let mut store = TextureStore::new(assets, "resources", 2.0);
+        tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
+        tree.set_alpha(cursor, 0.0);
+        LazerMenu {
+            tree,
+            input,
+            screen,
+            emitter: Emitter::new(),
+            content,
+            cursor,
+            inputs: Vec::new(),
+            size,
+            started: Instant::now(),
+            last_ms: None,
+            entered: false,
+            mouse: None,
+            samples: SampleBank::new(Some(assets.to_path_buf())),
+            cursor_visible: true,
+            fade: BackgroundFade { from: 1.0, to: 1.0, start: 0.0 },
+            assets: assets.to_path_buf(),
+        }
+    }
+
+    pub fn assets(&self) -> &Path {
+        &self.assets
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        let size = v2(w, h);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let root = self.tree.root();
+        self.tree.set_size(root, size);
+        set_scaling(&mut self.tree, self.content, size);
+    }
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    // ---- input ----
+
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.mouse = Some(v2(x, y));
+        self.inputs.push(Input::MouseMove(v2(x, y)));
+    }
+
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.inputs.push(Input::MouseButton(b, down));
+    }
+
+    pub fn scroll(&mut self, notches: f32) {
+        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+    }
+
+    pub fn key(&mut self, key: Key, down: bool) {
+        self.inputs.push(Input::Key(key, down));
+    }
+
+    // ---- frames ----
+
+    /// The player accepted the exit (`ConfirmExitDialog` is not shown: `exit_confirmed`).
+    pub fn confirm_exit(&mut self) {
+        let t = self.now();
+        let mut p = Pending::default();
+        self.screen.exit_confirmed(&mut self.tree, &mut p, t);
+    }
+
+    /// The screen is shown again after the song select (`MainMenu.OnResuming`).
+    pub fn resume(&mut self) {
+        let t = self.now();
+        let mut p = Pending::default();
+        self.screen.resume(&mut self.tree, &mut p, t);
+    }
+
+    /// One frame at the wall clock. Returns what the app has to act on.
+    pub fn frame(&mut self, src: &BeatSource) -> Vec<MenuAction> {
+        let t = self.now();
+        let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
+        self.last_ms = Some(t);
+        self.tree.set_clock_time(ClockId(0), t);
+        let mut p = Pending::default();
+        if !self.entered {
+            self.entered = true;
+            // `OnEntering` runs before the first frame; the logo runs the `LogoArriving` it was handed in its first update
+            self.screen.enter(&mut self.tree, t);
+            self.screen.preroll(&mut self.tree, src, &mut p, t);
+            self.tree.update();
+        }
+        self.screen.begin_frame(t);
+        let inputs = std::mem::take(&mut self.inputs);
+        self.input.update(&mut self.tree, t, &inputs);
+        let mouse = Some(self.input.state.mouse_position);
+        self.screen.update(&mut self.tree, src, &mut p, mouse, t, dt);
+        if let Some(m) = self.mouse {
+            let local = self.tree.to_local_space(self.content, m);
+            self.tree.set_position(self.cursor, local);
+        }
+        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        self.tree.update();
+        if self.screen.update_after_children(&mut self.tree, t) {
+            self.tree.update();
+        }
+        self.screen.finish_frame(&mut self.tree);
+        let mut out = Vec::new();
+        for e in self.screen.take_events() {
+            match e {
+                MainMenuEvent::Solo => out.push(MenuAction::Solo),
+                MainMenuEvent::Settings => out.push(MenuAction::Settings),
+                MainMenuEvent::Exit => out.push(MenuAction::Exit),
+                MainMenuEvent::ExitStarted => out.push(MenuAction::ExitStarted),
+                MainMenuEvent::ExitConfirmRequested => self.confirm_exit(),
+                MainMenuEvent::Sound(s) => out.push(MenuAction::Sound(HostSample { name: s.name, frequency: s.frequency, volume: s.volume, balance: s.balance })),
+                MainMenuEvent::AdjustVolume { delta, precise } => out.push(MenuAction::AdjustVolume { delta, precise }),
+                MainMenuEvent::HoldVolume(v) => out.push(MenuAction::HoldVolume(v)),
+                MainMenuEvent::ButtonSystemState(s) => {
+                    use osu_lazer::main_menu::ButtonSystemState as S;
+                    // MainMenu: `Initial` and `Exit` show the picture as it is, any other state dims it to 80 %
+                    let to = if matches!(s, S::Initial | S::Exit) { 1.0 } else { 0.8 };
+                    self.fade = BackgroundFade { from: self.fade.at(t), to, start: t };
+                }
+            }
+        }
+        out
+    }
+
+    /// The grey level of the picture behind the screen now.
+    pub fn background_level(&self) -> f32 {
+        self.fade.at(self.now())
+    }
+
+    /// Appends the screen's drawing to `scene` in window pixels.
+    pub fn draw(&mut self, scene: &mut Scene) {
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_points_split_timing_and_kiai() {
+        let osu = b"osu file format v14\n[TimingPoints]\n0,400,3,1,0,100,1,0\n1000,-50,4,1,0,100,0,1\n2000,500,4,1,0,100,1,9\n[Colours]\n";
+        let (t, e) = parse_control_points(osu);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].time, t[0].beat_length, t[0].numerator, t[0].omit_first_bar_line), (0.0, 400.0, 3, false));
+        assert_eq!((t[1].time, t[1].omit_first_bar_line), (2000.0, true));
+        assert_eq!(e.iter().map(|p| p.kiai).collect::<Vec<_>>(), vec![false, true, true]);
+    }
+
+    /// A real map of the test set has a beat grid (skipped when `reference/maps` is not there).
+    #[test]
+    fn a_reference_map_has_timing_points() {
+        let Ok(bytes) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/maps/long_hard.osu")) else { return };
+        let (t, e) = parse_control_points(&bytes);
+        assert!(!t.is_empty() && t.iter().all(|p| p.beat_length > 0.0));
+        assert!(t.windows(2).all(|w| w[0].time <= w[1].time));
+        assert!(e.len() >= t.len());
+    }
+
+    #[test]
+    fn an_old_file_moves_by_24_ms() {
+        let (t, _) = parse_control_points(b"osu file format v4\n[TimingPoints]\n100,500,4,1,0,100,1,0\n");
+        assert_eq!(t[0].time, 124.0);
+    }
+
+    #[test]
+    fn window_keys_map_to_framework_keys() {
+        assert_eq!(ui_key(KeyCode::KeyP), Some(Key::parse("P")));
+        assert_eq!(ui_key(KeyCode::Digit3), Some(Key::parse("Number3")));
+        assert_eq!(ui_key(KeyCode::F5), Some(Key::parse("F5")));
+        assert_eq!(ui_key(KeyCode::Escape), Some(Key::ESCAPE));
+        assert_eq!(ui_key(KeyCode::Insert), None);
+        assert_eq!(script_ui_key("p"), Some(Key::parse("P")));
+        assert_eq!(script_ui_key("enter"), Some(Key::ENTER));
+        assert_eq!(script_ui_key("solo"), None);
+    }
+
+    #[test]
+    fn no_track_means_a_stopped_clock() {
+        let mut src = BeatSource::default();
+        set_clock(&mut src, None);
+        assert!(!src.clock_running);
+        set_points(&mut src, Some((vec![TimingPoint::DEFAULT], vec![])));
+        set_clock(&mut src, Some(1234.0));
+        assert!(src.clock_running);
+        assert_eq!(src.clock_time, 1234.0);
+        assert_eq!(src.timing_points.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn the_picture_dims_with_out_sine() {
+        let f = BackgroundFade { from: 1.0, to: 0.8, start: 100.0 };
+        assert_eq!(f.at(100.0), 1.0);
+        assert!((f.at(600.0) - 0.8).abs() < 1e-6);
+        assert!(f.at(350.0) < 0.9 && f.at(350.0) > 0.8);
+    }
+}

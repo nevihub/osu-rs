@@ -250,6 +250,11 @@ impl Background {
 
     /// The picture under the screen, dimmed (`UserDimContainer`), covering a window of `w` x `h`.
     fn draw(&self, scene: &mut Scene, w: f32, h: f32) {
+        self.draw_with(scene, w, h, background::brightness());
+    }
+
+    /// The picture at colour `b` (a grey level) instead of the song select's dim.
+    fn draw_with(&self, scene: &mut Scene, w: f32, h: f32, b: f32) {
         scene.set_window_space(true);
         scene.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
         let Some(slots) = self.slots else { return };
@@ -258,7 +263,6 @@ impl Background {
         let k = (w / pw).max(h / ph);
         let (vis_w, vis_h) = (w / k, h / k);
         let src = [(pw - vis_w) / 2.0, (ph - vis_h) / 2.0, vis_w, vis_h];
-        let b = background::brightness();
         for (slot, alpha) in self.fade.layers().into_iter().flatten() {
             scene.sprite(slots[slot], src, [w / 2.0, h / 2.0], [w, h], 0.0, [b * alpha, b * alpha, b * alpha, alpha], Blend::Alpha);
         }
@@ -418,6 +422,20 @@ impl LazerSelect {
             }
         }
         events
+    }
+
+    /// The picture alone at the grey level `b`, for the main menu (it shows the beatmap's picture behind its own screen).
+    // shortcut: the picture is the song select's (480 x 270, blurred); lazer's main menu shows it sharp. Upgrade with a second prepared
+    // size without the blur.
+    pub fn draw_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
+        self.bg.draw_with(scene, w, h, b);
+    }
+
+    /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).
+    pub fn pump_picture(&mut self, r: &mut Renderer) {
+        let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+        self.last_frame = Some(std::time::Instant::now());
+        self.bg.pump(r, dt);
     }
 
     /// The picture, the screen, and nothing else (the caller adds its notices after).
