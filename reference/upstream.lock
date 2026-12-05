@@ -3,6 +3,7 @@ osu (lazer source, read-only)        tag 2026.1203.0   commit 05a723265bb4625647
 osu-framework (source, read-only)    tag 2026.1124.0   commit acae8b2c7c5eb568b240833d49d23374ec6afd8d   MIT
 ppy.osu.Game (NuGet, runs in oracle) 2026.1203.0
 ppy.osu.Game.Rulesets.Osu (NuGet)    2026.1203.0
+ppy.osu.Game.Resources (NuGet, lazer's fonts/textures/samples/shaders; assets only, never in git) 2026.1126.0   nupkg sha256 e65bdc9d79ed5a6a...   licence: github.com/ppy/osu-resources LICENCE.md
 taiko-rs (reference for audio/clock) commit 82634560512abdb47b6e119b5d6b3fc49bf06e5d   MIT
 rosu-map (crate + source)            0.2.1   commit 5a9af8abd7808a4045858653ac7225bd3ac506d2   MIT
 .NET SDK (project-local, .tools/dotnet) 10.0.404
