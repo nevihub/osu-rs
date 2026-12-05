@@ -2,7 +2,8 @@
 
 use crate::args::{Args, MAX_RATE, MIN_RATE};
 use crate::cursor::Trail;
-use crate::frame::{compose, RESULT_DELAY_MS};
+use crate::frame::compose;
+use crate::screens::{black_after_end, since_end_ms, RESULTS_OPEN_MS};
 use crate::hud::{HudInfo, PracticeView};
 use crate::input::{InputFrame, Judging};
 use crate::loader::Loaded;
@@ -33,6 +34,8 @@ use winit::window::Window;
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 const SEEK_MS: f64 = 5000.0;
+/// The name on the results screen's "Played by" line (this client has no accounts).
+const PLAYER_NAME: &str = "osu-rs";
 
 /// How a play ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +202,11 @@ pub(crate) struct App {
     /// The pointer in window pixels.
     pointer: [f32; 2],
     result: Option<crate::input::Summary>,
+    /// What the results screen shows besides the summary, made once when it opens: the health curve, stable's geki and
+    /// katu counts and the header line with the date.
+    result_life: Vec<f32>,
+    result_gk: (u32, u32),
+    result_played: String,
     creator: String,
     background_bytes: Option<Vec<u8>>,
     /// The map's picture being decoded on a thread (started at attach), taken when it is done.
@@ -510,6 +518,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         sel: 0,
         pointer: [0.0, 0.0],
         result: None,
+        result_life: Vec::new(),
+        result_gk: (0, 0),
+        result_played: String::new(),
         creator: loaded.creator,
         background_bytes: loaded.background,
         background_rx: None,
@@ -713,6 +724,30 @@ impl App {
 
     fn seek_by(&mut self, delta: f64) {
         self.seek_to(self.map_time() + delta);
+    }
+
+    /// The health at `LIFE_SAMPLES` even steps over the play's span, for the results graph.
+    fn life_curve(&self, span: (f64, f64)) -> Vec<f32> {
+        const LIFE_SAMPLES: usize = 200;
+        let (t0, t1) = span;
+        if t1.partial_cmp(&t0) != Some(std::cmp::Ordering::Greater) {
+            return Vec::new();
+        }
+        (0..LIFE_SAMPLES)
+            .map(|i| {
+                let at = t0 + (t1 - t0) * i as f64 / (LIFE_SAMPLES - 1) as f64;
+                self.judge.stats(at).health as f32
+            })
+            .collect()
+    }
+
+    /// stable's geki and katu counts over the objects' results (see [`crate::screens::geki_katu`]).
+    fn geki_katu_counts(&self) -> (u32, u32) {
+        let objects = &self.pf.map.objects;
+        let kinds: Vec<crate::skin::Judgement> =
+            (0..objects.len()).map(|i| self.judge.result(i).map_or(crate::skin::Judgement::Miss, |r| r.kind)).collect();
+        let new_combo: Vec<bool> = objects.iter().map(|o| o.new_combo).collect();
+        crate::screens::geki_katu(&kinds, &new_combo)
     }
 
     /// Saves this play to the local scores (see [`crate::scores`]), once, if it counts as a score. A play that beat the
@@ -1141,7 +1176,10 @@ impl App {
                 }
             }
             None => {
-                if crate::screens::back_rect(&v).contains(px, py) {
+                if self.ui.as_ref().is_some_and(|ui| ui.skin_results) && !self.args.auto && crate::screens::retry_rect(&v).contains(px, py) {
+                    self.restart();
+                    self.close_menu();
+                } else if self.ui.as_ref().map_or_else(|| crate::screens::back_rect(&v), |ui| crate::screens::back_hit(ui, &v)).contains(px, py) {
                     self.finish(PlayEnd::Finished);
                 }
             }
@@ -1326,10 +1364,13 @@ impl App {
         if self.play && self.replay.is_none() && self.input.mouse_seen {
             self.trail.push(t, self.input.cursor);
         }
-        if results_due(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms())
+        if results_due(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate)
             && let Some(s) = self.judge.summary()
         {
             self.result_shown = true;
+            self.result_life = self.life_curve(s.span_ms);
+            self.result_gk = self.geki_katu_counts();
+            self.result_played = format!("Played by {PLAYER_NAME} on {}.", crate::screens::played_on_now());
             s.print(&self.title);
             // Without `--fail` a play cannot fail, like stable's NoFail: a play whose health would have run out is kept as a
             // pass marked NF (stable lists NoFail plays in its local ranking).
@@ -1396,27 +1437,46 @@ impl App {
             } else if let Some(sm) = &self.result {
                 let hd = self.mods.codes().contains(&"HD");
                 let rank = crate::screens::rank_of(sm.accuracy, sm.miss, hd);
-                let mut mods = Vec::new();
-                for (code, name) in [("EZ", "easy"), ("HR", "hardrock"), ("HD", "hidden")] {
-                    if self.mods.codes().contains(&code) {
-                        mods.push(name);
-                    }
-                }
-                let shown: Vec<&str> = self.mods.codes().into_iter().filter(|c| !matches!(*c, "DT" | "HT")).collect();
-                let played = format!("Played at {:.2}x   {}", self.rate, shown.join(" "));
+                let codes = self.mods.codes();
+                // Autoplay and the NoFail a play gets without `--fail` (see `score_record`) show as stable shows them.
+                let has = |name: &str| match name {
+                    "easy" => codes.contains(&"EZ"),
+                    "halftime" => codes.contains(&"HT"),
+                    "hardrock" => codes.contains(&"HR"),
+                    "doubletime" => codes.contains(&"DT"),
+                    "hidden" => codes.contains(&"HD"),
+                    "nofail" => !self.args.fail && sm.would_fail_ms.is_some(),
+                    "autoplay" => self.args.auto,
+                    _ => false,
+                };
+                let mods: Vec<&'static str> = crate::screens::mod_icon_order().iter().copied().filter(|m| has(m)).collect();
+                let since_open_ms = since_end_ms(t, self.pf.end_ms(), self.rate) - RESULTS_OPEN_MS;
                 let rv = crate::screens::ResultView {
                     title: &self.title,
                     creator: &self.creator,
-                    played: &played,
+                    played: &self.result_played,
                     summary: sm,
                     rank,
                     mods,
+                    life: &self.result_life,
+                    geki_katu: self.result_gk,
+                    watched: self.args.auto,
+                    since_open_ms,
                     attempts: (self.section.attempts > 0).then_some((self.section.attempts, self.section.best.map(|b| b.accuracy))),
                     background: self.background,
                     new_best: self.new_best,
                 };
-                let back = crate::screens::back_rect(&v).contains(px, py);
+                let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
+            }
+        }
+        // stable: after the last object the picture fades to black, the results open from black.
+        if self.play && self.fail_at.is_none() && self.pf.end_ms().is_finite() {
+            let black = black_after_end(since_end_ms(t, self.pf.end_ms(), self.rate));
+            if black > 0.0 {
+                self.scene.set_window_space(true);
+                self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, black]);
+                self.scene.set_window_space(false);
             }
         }
         // lazer: HotkeyRetryOverlay fades the screen to black while the quick-retry key is held.
@@ -1895,8 +1955,10 @@ impl App {
 
 /// Whether the results screen opens now. lazer: Player.checkScoreCompleted / the fail path: a failed play goes to the
 /// fail screen only, it never completes (no results, no pass saved).
-fn results_due(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64) -> bool {
-    play && !result_shown && !failed && t >= end_ms + RESULT_DELAY_MS
+/// The screen opens `RESULTS_OPEN_MS` (real time) after the last object, as stable's does; the fade to black before it
+/// is [`black_after_end`].
+fn results_due(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64, rate: f64) -> bool {
+    play && !result_shown && !failed && since_end_ms(t, end_ms, rate) >= RESULTS_OPEN_MS
 }
 
 /// A cached skin loaded for `loaded_for` still serves a play that wants `want`.
@@ -1912,17 +1974,20 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{results_due, scorable_after_restart, skin_reusable, RESULT_DELAY_MS};
+    use super::{results_due, scorable_after_restart, skin_reusable, RESULTS_OPEN_MS};
 
     #[test]
     fn a_failed_play_never_opens_the_results() {
         let end = 10_000.0;
-        let t = end + RESULT_DELAY_MS;
-        assert!(results_due(true, false, false, t, end));
-        assert!(!results_due(true, false, true, t, end), "failed on the last object: fail screen only");
-        assert!(!results_due(true, true, false, t, end));
-        assert!(!results_due(true, false, false, t - 1.0, end));
-        assert!(!results_due(false, false, false, t, end));
+        let t = end + RESULTS_OPEN_MS;
+        assert!(results_due(true, false, false, t, end, 1.0));
+        assert!(!results_due(true, false, true, t, end, 1.0), "failed on the last object: fail screen only");
+        assert!(!results_due(true, true, false, t, end, 1.0));
+        assert!(!results_due(true, false, false, t - 1.0, end, 1.0));
+        assert!(!results_due(false, false, false, t, end, 1.0));
+        // At 1.5x the same real time is 1.5 times the map time.
+        assert!(!results_due(true, false, false, t, end, 1.5));
+        assert!(results_due(true, false, false, end + RESULTS_OPEN_MS * 1.5, end, 1.5));
     }
 
     #[test]

@@ -33,7 +33,33 @@ const SKIN_PICTURES: &[&str] = &[
     "hit100",
     "hit50",
     "hit0",
+    "hit300g",
+    "hit100k",
+    // The results screen's panel, graph, labels, buttons and two mod icons the menu list lacks.
+    "ranking-panel",
+    "ranking-graph",
+    "ranking-maxcombo",
+    "ranking-accuracy",
+    "pause-retry",
+    "pause-replay",
+    "selection-mod-nofail",
+    "selection-mod-autoplay",
 ];
+
+/// The characters of the skin's score font the results screen draws.
+pub const SCORE_GLYPHS: &str = "0123456789,.%x";
+
+/// Most frames of the skin's animated `menu-back` button that are looked for.
+const BACK_FRAMES_MAX: usize = 120;
+
+/// What the skin stack gave: pictures by name, the names the user's own skin supplies (not its fall-back), the score
+/// font's glyphs and the `menu-back` frames.
+struct SkinArt {
+    pics: HashMap<&'static str, Arc<Texture>>,
+    user: std::collections::HashSet<&'static str>,
+    glyphs: HashMap<char, Arc<Texture>>,
+    back: Vec<Arc<Texture>>,
+}
 
 /// Skin pictures only the song menu draws (it takes them through `osu_menu::set_skin_picture`).
 const MENU_PICTURES: &[&str] = &[
@@ -59,24 +85,47 @@ const MENU_PICTURES: &[&str] = &[
 /// The skin's pictures by name. A 1 x 1 picture is a skin hiding the element on purpose; for the screens that is the
 /// same as no picture (the stable art or a drawn shape stands in), except `cursormiddle`, which skins hide so often
 /// that the hiding is kept.
-fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
-    static CACHE: OnceLock<HashMap<&'static str, Arc<Texture>>> = OnceLock::new();
+fn skin_art() -> &'static SkinArt {
+    static CACHE: OnceLock<SkinArt> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let mut out = HashMap::new();
-        let Ok(Some(p)) = crate::legacy::pick(None) else { return out };
+        let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), back: Vec::new() };
+        // `OSU_RS_UI_SKIN` (test hook): a skin folder or name for these pictures instead of lazer's selected skin.
+        let choice = std::env::var("OSU_RS_UI_SKIN").ok();
+        let Ok(Some(p)) = crate::legacy::pick(choice.as_deref()) else { return art };
         let stack = SkinStack::new(p.user, p.fallback);
         for name in SKIN_PICTURES.iter().chain(MENU_PICTURES) {
-            if out.contains_key(name) {
+            if art.pics.contains_key(name) {
                 continue;
             }
             if let Ok(Some(t)) = stack.texture(name)
                 && (!t.value.is_placeholder() || *name == "cursormiddle")
             {
-                out.insert(*name, t.value);
+                if t.layer == 0 {
+                    art.user.insert(*name);
+                }
+                art.pics.insert(*name, t.value);
             }
         }
-        out
+        // lazer: LegacyGlyphStore: the score font's glyph is `<ScorePrefix>-<char>`.
+        let prefix = stack.font(osu_skin::Font::Score).prefix;
+        for c in SCORE_GLYPHS.chars() {
+            if let Ok(Some(g)) = stack.glyph(&prefix, c, None) {
+                art.glyphs.insert(c, g.value);
+            }
+        }
+        // `menu-back-0`, `menu-back-1`, ... until one is missing.
+        for i in 0..BACK_FRAMES_MAX {
+            match stack.texture(&format!("menu-back-{i}")) {
+                Ok(Some(t)) => art.back.push(t.value),
+                _ => break,
+            }
+        }
+        art
     })
+}
+
+fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
+    &skin_art().pics
 }
 
 /// Reads the skin's pictures on a helper thread, so that it overlaps with the window and GPU start-up (the first
@@ -224,6 +273,13 @@ pub struct UiAssets {
     pub star: Option<Img>,
     /// Skin pictures by name; `size` is the size to draw at (pixels over the picture's `@2x` scale).
     pub tex: HashMap<&'static str, Img>,
+    /// The user's own skin supplies `ranking-panel`, so the results screen is laid out round that picture the way
+    /// stable does.
+    pub skin_results: bool,
+    /// The score font's glyphs, for the skin's results screen.
+    pub glyphs: HashMap<char, Img>,
+    /// Frames of the skin's animated `menu-back` button (empty without the skin's results art).
+    pub back_frames: Vec<Img>,
     /// Window pixels per stable base pixel while a screen that draws in stable's font is being built; 0 otherwise.
     unit: Cell<f32>,
 }
@@ -291,7 +347,23 @@ impl UiAssets {
                 tex.insert(*name, Img { id, size: [t.display_width(), t.display_height()] });
             }
         }
-        UiAssets { fonts, star, tex, unit: Cell::new(0.0) }
+        let art = skin_art();
+        let skin_results = art.user.contains("ranking-panel") && tex.contains_key("ranking-panel");
+        let mut glyphs = HashMap::new();
+        let mut back_frames = Vec::new();
+        if skin_results {
+            for (c, t) in &art.glyphs {
+                if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+                    glyphs.insert(*c, Img { id, size: [t.display_width(), t.display_height()] });
+                }
+            }
+            for t in &art.back {
+                if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+                    back_frames.push(Img { id, size: [t.display_width(), t.display_height()] });
+                }
+            }
+        }
+        UiAssets { fonts, star, tex, skin_results, glyphs, back_frames, unit: Cell::new(0.0) }
     }
 
     /// The menu's fonts and pictures. `None` without the fonts.

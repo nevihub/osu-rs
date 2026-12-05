@@ -4,6 +4,7 @@
 //! user's skin has a very different (neon) pause design. Rank letters, judgement icons and mod icons come from the skin.
 
 use crate::input::Summary;
+use crate::skin::Judgement;
 use crate::ui_assets::{UiAssets, W};
 use osu_menu::Img;
 use osu_render::{rgb8, Align, Blend, Color, Scene};
@@ -208,12 +209,20 @@ pub struct ResultView<'a> {
     /// "Artist - Title [Difficulty]"
     pub title: &'a str,
     pub creator: &'a str,
-    /// What was played: speed and mods.
+    /// "Played by <player> on <date time>." (stable's third header line).
     pub played: &'a str,
     pub summary: &'a Summary,
     pub rank: &'static str,
-    /// Names of the mods in force, for their icons: `easy`, `hardrock`, `hidden`.
+    /// Names of the mods in force, for their `selection-mod-<name>` icons, left to right (see [`mod_icon_order`]).
     pub mods: Vec<&'static str>,
+    /// The health at even steps over the play (0..1), for the graph's life curve; empty draws no curve.
+    pub life: &'a [f32],
+    /// stable's geki and katu counts (see [`geki_katu`]).
+    pub geki_katu: (u32, u32),
+    /// The play was a watched replay (Auto): stable has no Retry button then and Watch replay takes its place.
+    pub watched: bool,
+    /// Milliseconds since the results screen opened (the back button's animation, the graph's reveal).
+    pub since_open_ms: f64,
     /// Section loop: attempts so far and the best accuracy.
     pub attempts: Option<(u32, Option<f64>)>,
     pub background: Option<Img>,
@@ -254,6 +263,15 @@ fn shadowed(scene: &mut Scene, ui: &UiAssets, x: f32, cy: f32, size: f32, color:
 /// The results screen: the map's picture dimmed, the score box, the 300/100/50 grid, combo and accuracy, the rank letter,
 /// and our practice numbers where stable has its replay button.
 pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
+    if ui.skin_results {
+        draw_results_skin(scene, ui, v, r, hover_back);
+    } else {
+        draw_results_default(scene, ui, v, r, hover_back);
+    }
+}
+
+/// The results screen of stable's default skin (no `ranking-panel` of the user's own).
+fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
     scene.set_window_space(true);
     ui.stable_look(Some(v.s * 1080.0 / 768.0));
     let s = v.s;
@@ -302,11 +320,11 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
     count(scene, sm.ok, 180.0, rows[1]);
     judge(scene, "hit50", "50", rgb8(255, 205, 60), 90.0, rows[2]);
     count(scene, sm.meh, 180.0, rows[2]);
-    // Right column: where stable has geki, katu and miss, we have the slider parts and the misses.
-    ui.text(scene, v.x(540.0), v.y(rows[0]), 30.0 * s, [0.85, 0.95, 1.0, 1.0], Align::Center, W::Semi, "ticks");
-    count(scene, sm.tick_hit, 630.0, rows[0]);
-    ui.text(scene, v.x(540.0), v.y(rows[1]), 30.0 * s, [0.85, 0.95, 1.0, 1.0], Align::Center, W::Semi, "ends");
-    count(scene, sm.tail_hit, 630.0, rows[1]);
+    // Right column: geki, katu and misses, as stable has them.
+    judge(scene, "hit300g", "300g", rgb8(120, 215, 255), 540.0, rows[0]);
+    count(scene, r.geki_katu.0, 630.0, rows[0]);
+    judge(scene, "hit100k", "100k", rgb8(170, 225, 70), 540.0, rows[1]);
+    count(scene, r.geki_katu.1, 630.0, rows[1]);
     judge(scene, "hit0", "X", rgb8(255, 70, 80), 540.0, rows[2]);
     count(scene, sm.miss, 630.0, rows[2]);
     // Combo and accuracy.
@@ -342,6 +360,356 @@ pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, 
     draw_back(scene, ui, back_rect(v), v, hover_back);
     ui.stable_look(None);
     scene.set_window_space(false);
+}
+
+// ---- The results screen of a skin with its own `ranking-panel` --------------------------------------------------
+//
+// Positions are in the 1920 x 1080 design, measured on stable's own 1080p screenshot and recording (Aristia skin,
+// `results-top.jpg` and the PADORU recording). Stable lays a skin's pictures out at 1080 / 768 window pixels per skin
+// pixel. The skin supplies the panel (with the SCORE, COMBO and ACCURACY words baked in), the score font, the hit icons,
+// the grade, the graph, PERFECT, the two buttons and the animated back button.
+
+/// Window pixels per skin pixel at the 1920 x 1080 design (stable: 1080 / 768).
+const SKIN_K: f32 = 1080.0 / 768.0;
+/// Where the panel picture's top-left corner sits (the divider line of the picture lands on y = 264.8).
+const PANEL_AT: [f32; 2] = [0.0, 144.0];
+/// The graph picture's top-left corner (its frame's top-left lands on 370, 864).
+const GRAPH_AT: [f32; 2] = [361.6, 855.6];
+/// PERFECT picture: centre.
+const PERFECT_AT: [f32; 2] = [582.3, 967.3];
+/// The grade picture's centre.
+const GRADE_AT: [f32; 2] = [1651.0, 449.3];
+/// Mod icons: centre of the right-most, the step to the next one on its left, and the row.
+const MOD_LAST_X: f32 = 1832.0;
+const MOD_STEP: f32 = 46.5;
+const MOD_Y: f32 = 585.0;
+/// Retry and Watch replay buttons: picture flush with the right edge, centre rows.
+const RETRY_Y: f32 = 810.0;
+const REPLAY_Y: f32 = 944.5;
+/// The buttons are drawn this strong (stable dims them until the pointer is over them).
+const BUTTON_ALPHA: f32 = 0.55;
+const BUTTON_ALPHA_HOT: f32 = 1.0;
+/// Score font: pixels per glyph pixel the glyph is drawn at, and its cell (glyph width times this) in a run.
+const SCORE_FONT: (f32, f32) = (1.78, 1.97);
+const COUNT_FONT: (f32, f32) = (1.52, 1.58);
+/// Centre rows of the three hit-count lines, the columns of the icons and of the numbers (left edge of the first glyph).
+const COUNT_ROWS: [f32; 3] = [352.2, 487.7, 622.2];
+const ICON_X: [f32; 2] = [90.0, 540.0];
+const COUNT_X: [f32; 2] = [180.0, 629.5];
+/// The hit icons are drawn at this many pixels per picture pixel (the skin's `hit100.png` is made at twice the size).
+const ICON_SCALE: f32 = 0.7;
+const SCORE_AT: [f32; 2] = [296.5, 211.3];
+const COMBO_AT: [f32; 2] = [33.0, 770.2];
+const ACCURACY_AT: [f32; 2] = [436.0, 770.2];
+/// The life curve: left end, width at full reveal, the y of full health, the drop to no health, the line's thickness.
+const LIFE_X: f32 = 370.0;
+const LIFE_W: f32 = 417.0;
+const LIFE_TOP: f32 = 864.0;
+const LIFE_DROP: f32 = 187.0;
+const LIFE_THICK: f32 = 4.0;
+/// The curve draws itself left to right at this many pixels a second, starting a little before the screen opens.
+const LIFE_REVEAL_PER_S: f32 = 104.0;
+const LIFE_REVEAL_LEAD_S: f32 = 0.15;
+/// stable: the curve is green while health is at least this, red below.
+const LIFE_GREEN_FROM: f32 = 0.5;
+/// The back button's animation: frames a second, and the time after opening at which it shows its first frame.
+const BACK_FPS: f64 = 59.0;
+const BACK_PHASE_MS: f64 = 700.0;
+/// The map's picture is drawn this bright, and darkens by up to this much (black alpha) towards the bottom.
+const BG_BRIGHTNESS: f32 = 0.75;
+const BG_FOOT_DARK: f32 = 0.2;
+
+/// Which of a skin's mod icons the results show, in the order stable draws them (left to right).
+pub fn mod_icon_order() -> &'static [&'static str] {
+    &["easy", "halftime", "hardrock", "doubletime", "hidden", "nofail", "autoplay"]
+}
+
+/// stable: a combo section ends before each new-combo object and at the last object. A section whose hits were all
+/// 300 gives a geki; one with no 50 and no miss that was not all 300 gives a katu.
+/// shortcut: a slider counts by its head's result (lazer judges the head as its own hit); stable gives the slider one
+/// result from its head, ticks and end. Upgrade when the judge exposes the slider's whole result.
+pub fn geki_katu(kinds: &[Judgement], new_combo: &[bool]) -> (u32, u32) {
+    let (mut geki, mut katu) = (0, 0);
+    let (mut all_great, mut clean) = (true, true);
+    for (i, k) in kinds.iter().enumerate() {
+        all_great &= *k == Judgement::Great;
+        clean &= matches!(k, Judgement::Great | Judgement::Ok);
+        let ends = i + 1 == kinds.len() || new_combo.get(i + 1).copied().unwrap_or(false);
+        if ends {
+            if all_great {
+                geki += 1;
+            } else if clean {
+                katu += 1;
+            }
+            (all_great, clean) = (true, true);
+        }
+    }
+    (geki, katu)
+}
+
+/// Left edges of the glyphs of a run: each glyph sits in a cell of `width * cell` and is centred in it.
+/// Returns the cell edges (one more than glyphs; the last is the run's width).
+pub fn glyph_cells(widths: &[f32], cell: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(widths.len() + 1);
+    let mut x = 0.0;
+    out.push(x);
+    for w in widths {
+        x += w * cell;
+        out.push(x);
+    }
+    out
+}
+
+/// y of the life curve's top edge for health `hp`, in design pixels.
+pub fn life_y(hp: f32) -> f32 {
+    LIFE_TOP + (1.0 - hp.clamp(0.0, 1.0)) * LIFE_DROP
+}
+
+/// How far (design pixels) the life curve has drawn itself `since_open_ms` after the screen opened.
+pub fn life_reveal(since_open_ms: f64) -> f32 {
+    ((since_open_ms as f32 / 1000.0 + LIFE_REVEAL_LEAD_S) * LIFE_REVEAL_PER_S).clamp(0.0, LIFE_W)
+}
+
+/// The back button's frame at `since_open_ms` (a loop of `n` frames).
+pub fn back_frame(since_open_ms: f64, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    (((since_open_ms - BACK_PHASE_MS) * BACK_FPS / 1000.0).floor() as i64).rem_euclid(n as i64) as usize
+}
+
+/// The Retry button's clickable box (its picture's visible part).
+pub fn retry_rect(v: &View) -> Rect {
+    // pause-retry.png is 1024 x 90 and flush right; its picture is visible over x 838..1022, y 12..78.
+    let (x0, x1) = (1920.0 - (1024.0 - 838.0) * SKIN_K, 1920.0 - (1024.0 - 1022.0) * SKIN_K);
+    let (y0, y1) = (RETRY_Y - 33.0 * SKIN_K, RETRY_Y + 33.0 * SKIN_K);
+    Rect { x: v.x(x0), y: v.y(y0), w: (x1 - x0) * v.s, h: (y1 - y0) * v.s }
+}
+
+/// The back button's clickable box: the skin's animated button when there is one, else the drawn pink one.
+pub fn back_hit(ui: &UiAssets, v: &View) -> Rect {
+    match ui.back_frames.first() {
+        Some(f) if ui.skin_results => {
+            let (w, h) = (f.size[0] * SKIN_K, f.size[1] * SKIN_K);
+            Rect { x: 0.0, y: v.y(1080.0 - h * 0.45), w: w * 0.7 * v.s, h: h * 0.45 * v.s }
+        }
+        _ => back_rect(v),
+    }
+}
+
+/// A picture with its top-left corner at design point `at`, `k` window pixels per picture pixel.
+fn pic_tl(scene: &mut Scene, v: &View, img: Img, at: [f32; 2], k: f32, color: Color) {
+    let (w, h) = (img.size[0] * k * v.s, img.size[1] * k * v.s);
+    scene.image(img.id, [v.x(at[0]) + w / 2.0, v.y(at[1]) + h / 2.0], [w, h], 0.0, color, Blend::Alpha);
+}
+
+/// A picture centred on design point `at`.
+fn pic_c(scene: &mut Scene, v: &View, img: Img, at: [f32; 2], k: f32, color: Color) {
+    let (w, h) = (img.size[0] * k * v.s, img.size[1] * k * v.s);
+    scene.image(img.id, [v.x(at[0]), v.y(at[1])], [w, h], 0.0, color, Blend::Alpha);
+}
+
+/// `text` in the skin's score font, its first cell at design x `x` and the glyphs' middle at design y `cy`.
+fn glyph_text(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, at: [f32; 2], font: (f32, f32)) {
+    let glyphs: Vec<Option<Img>> = text.chars().map(|c| ui.glyphs.get(&c).copied()).collect();
+    let widths: Vec<f32> = glyphs.iter().map(|g| g.map_or(25.0, |g| g.size[0])).collect();
+    let cells = glyph_cells(&widths, font.1);
+    for (i, g) in glyphs.iter().enumerate() {
+        if let Some(g) = g {
+            let cx = at[0] + (cells[i] + cells[i + 1]) / 2.0;
+            pic_c(scene, v, *g, [cx, at[1]], font.0, WHITE);
+        }
+    }
+}
+
+/// The results screen laid out like stable's with the user's skin.
+fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
+    scene.set_window_space(true);
+    ui.stable_look(Some(v.s * SKIN_K));
+    let s = v.s;
+    let sm = r.summary;
+    // The map's picture, a little dimmed and darker towards the foot.
+    scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, 1.0]);
+    if let Some(img) = r.background {
+        let (iw, ih) = (img.size[0], img.size[1]);
+        let k = (v.w / iw).max(v.h / ih);
+        let b = BG_BRIGHTNESS;
+        scene.image(img.id, [v.w / 2.0, v.h / 2.0], [iw * k, ih * k], 0.0, [b, b, b, 1.0], Blend::Alpha);
+    }
+    let rows = 24;
+    for i in 0..rows {
+        let (a, b) = (135.0 + 945.0 * i as f32 / rows as f32, 135.0 + 945.0 * (i + 1) as f32 / rows as f32);
+        let dark = BG_FOOT_DARK * (i as f32 / (rows - 1) as f32);
+        crisp(scene, [0.0, v.y(a)], [v.w, (b - a) * s + 0.6], [0.0, 0.0, 0.0, dark]);
+    }
+    // The top band with the map's names.
+    scene.rect([0.0, 0.0], [v.w, v.y(135.0)], [0.0, 0.0, 0.0, 0.77]);
+    ui.text(scene, v.x(8.0), v.y(26.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
+    ui.text(scene, v.x(8.0), v.y(63.0), 31.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
+    ui.text(scene, v.x(8.0), v.y(96.0), 31.0 * s, WHITE, Align::Left, W::Light, r.played);
+    if let Some(img) = ui.tex.get("ranking-title") {
+        // shortcut: stable's place for the title picture was not seen (the user's skin hides it); top right.
+        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, 0.0], SKIN_K, WHITE);
+    }
+    // The panel picture, and the numbers on it.
+    if let Some(img) = ui.tex.get("ranking-panel") {
+        pic_tl(scene, v, *img, PANEL_AT, SKIN_K, WHITE);
+    }
+    glyph_text(scene, ui, v, &format!("{:08}", sm.total_score), SCORE_AT, SCORE_FONT);
+    let counts = [[sm.great, r.geki_katu.0], [sm.ok, r.geki_katu.1], [sm.meh, sm.miss]];
+    let icons = [["hit300", "hit300g"], ["hit100", "hit100k"], ["hit50", "hit0"]];
+    for row in 0..3 {
+        for col in 0..2 {
+            if let Some(img) = ui.tex.get(icons[row][col]) {
+                pic_c(scene, v, *img, [ICON_X[col], COUNT_ROWS[row] + 4.5], ICON_SCALE, WHITE);
+            }
+            glyph_text(scene, ui, v, &counts[row][col].to_string(), [COUNT_X[col], COUNT_ROWS[row]], COUNT_FONT);
+        }
+    }
+    if let Some(img) = ui.tex.get("ranking-maxcombo") {
+        pic_tl(scene, v, *img, [28.0, 700.0], SKIN_K, WHITE);
+    }
+    if let Some(img) = ui.tex.get("ranking-accuracy") {
+        pic_tl(scene, v, *img, [432.0, 700.0], SKIN_K, WHITE);
+    }
+    glyph_text(scene, ui, v, &format!("{}", sm.max_combo), COMBO_AT, COUNT_FONT);
+    glyph_text(scene, ui, v, &format!("{:.2}%", sm.accuracy * 100.0), ACCURACY_AT, COUNT_FONT);
+    // The graph with the life curve, and PERFECT for a play with no combo break.
+    if let Some(img) = ui.tex.get("ranking-graph") {
+        pic_tl(scene, v, *img, GRAPH_AT, SKIN_K, WHITE);
+    }
+    draw_life(scene, v, r.life, r.since_open_ms);
+    if sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0
+        && let Some(img) = ui.tex.get("ranking-perfect")
+    {
+        pic_c(scene, v, *img, PERFECT_AT, SKIN_K, WHITE);
+    }
+    // The grade and the mods.
+    let key = format!("ranking-{}", r.rank);
+    match ui.tex.get(key.as_str()) {
+        Some(img) => pic_c(scene, v, *img, GRADE_AT, SKIN_K, WHITE),
+        None => ui.text(scene, v.x(GRADE_AT[0]), v.y(GRADE_AT[1]), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
+    }
+    let n = r.mods.len();
+    for (i, m) in r.mods.iter().enumerate() {
+        if let Some(img) = ui.tex.get(format!("selection-mod-{m}").as_str()) {
+            pic_c(scene, v, *img, [MOD_LAST_X - MOD_STEP * (n - 1 - i) as f32, MOD_Y], SKIN_K, WHITE);
+        }
+    }
+    // Retry (this app's own action: R) and Watch replay (no replay is kept, so it only shows).
+    let [px, py] = crate::hub::pointer();
+    let retry_hot = retry_rect(v).contains(px, py);
+    if let Some(img) = ui.tex.get("pause-retry").filter(|_| !r.watched) {
+        let a = if retry_hot { BUTTON_ALPHA_HOT } else { BUTTON_ALPHA };
+        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, RETRY_Y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, a]);
+    }
+    if let Some(img) = ui.tex.get("pause-replay") {
+        let y = if r.watched { RETRY_Y } else { REPLAY_Y };
+        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, BUTTON_ALPHA]);
+    }
+    // The animated back button, bottom left.
+    if !ui.back_frames.is_empty() {
+        let f = ui.back_frames[back_frame(r.since_open_ms, ui.back_frames.len())];
+        let a = if hover_back { 1.0 } else { 0.9 };
+        pic_tl(scene, v, f, [0.0, 1080.0 - f.size[1] * SKIN_K], SKIN_K, [1.0, 1.0, 1.0, a]);
+    } else {
+        draw_back(scene, ui, back_rect(v), v, hover_back);
+    }
+    let [px, py] = crate::hub::pointer();
+    if graph_hover_rect(v).contains(px, py) {
+        tooltip(scene, ui, v, r, [px, py]);
+    }
+    ui.stable_look(None);
+    scene.set_window_space(false);
+}
+
+/// The graph picture's visible part, where the pointer brings up the timing numbers.
+fn graph_hover_rect(v: &View) -> Rect {
+    Rect { x: v.x(GRAPH_AT[0] + 6.0 * SKIN_K), y: v.y(GRAPH_AT[1] + 6.0 * SKIN_K), w: 316.0 * SKIN_K * v.s, h: (1080.0 - GRAPH_AT[1] - 6.0 * SKIN_K) * v.s }
+}
+
+/// The life curve: `life` spread over `LIFE_W` pixels, drawn as far as `life_reveal` allows, green at half health or
+/// better and red below.
+fn draw_life(scene: &mut Scene, v: &View, life: &[f32], since_open_ms: f64) {
+    if life.len() < 2 {
+        return;
+    }
+    let reveal = life_reveal(since_open_ms);
+    let step = 2.0;
+    let cols = (reveal / step).ceil() as usize;
+    let at = |x: f32| -> f32 {
+        let f = (x / LIFE_W).clamp(0.0, 1.0) * (life.len() - 1) as f32;
+        let (i, t) = (f.floor() as usize, f.fract());
+        let j = (i + 1).min(life.len() - 1);
+        life[i] + (life[j] - life[i]) * t
+    };
+    for c in 0..cols {
+        let x = c as f32 * step;
+        let w = (reveal - x).min(step);
+        let (a, b) = (life_y(at(x)), life_y(at(x + step)));
+        let (top, bottom) = (a.min(b), a.max(b) + LIFE_THICK);
+        // A column is green only while the line stays at or above half health across it.
+        let hp = at(x).min(at(x + step));
+        let col = if hp >= LIFE_GREEN_FROM { rgb8(154, 205, 50) } else { rgb8(228, 12, 20) };
+        crisp(scene, [v.x(LIFE_X + x), v.y(top)], [(w + 0.4) * v.s, (bottom - top) * v.s], col);
+    }
+}
+
+/// stable's local time for the header: `12/4/2026 10:27:44 PM` (month/day/year, 12-hour clock).
+pub fn played_on_text(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> String {
+    let h12 = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!("{month}/{day}/{year} {h12}:{minute:02}:{second:02} {}", if hour < 12 { "AM" } else { "PM" })
+}
+
+/// The local date and time now, as the results header shows it.
+pub fn played_on_now() -> String {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLocalTime only reads the clock.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        played_on_text(i32::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay), u32::from(t.wHour), u32::from(t.wMinute), u32::from(t.wSecond))
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (y, mo, d, h, mi, s) = crate::diag::utc_parts(secs);
+        played_on_text(y as i32, mo, d, h, mi, s)
+    }
+}
+
+// ---- From the last object to the results screen ----------------------------------------------------------------
+//
+// Measured on stable's 1080p60 recording of PADORU (last object ends at 34.61 s): the picture's mean brightness is
+// steady from 35.5 s, falls to black between 37.55 and 37.75 s (200 ms), stays black until 37.90 s, then the results
+// come up to full brightness by 38.30 s (400 ms). From the end of the last object that is:
+
+/// The fade to black starts this long after the last object ends (real milliseconds).
+pub const FADE_OUT_AT_MS: f64 = 2950.0;
+pub const FADE_OUT_MS: f64 = 200.0;
+/// Black for this long, then the results screen opens.
+pub const BLACK_HOLD_MS: f64 = 140.0;
+pub const FADE_IN_MS: f64 = 400.0;
+/// The results screen opens this long after the last object ends.
+pub const RESULTS_OPEN_MS: f64 = FADE_OUT_AT_MS + FADE_OUT_MS + BLACK_HOLD_MS;
+
+/// Real milliseconds since the last object ended at map time `t` (the clock runs `rate` map ms per real ms).
+pub fn since_end_ms(t: f64, end_ms: f64, rate: f64) -> f64 {
+    (t - end_ms) / rate.max(0.01)
+}
+
+/// How black the screen is `since_end` real milliseconds after the last object: 0 while the play shows, up to 1
+/// for the held black, back to 0 as the results come up.
+pub fn black_after_end(since_end: f64) -> f32 {
+    let out = (since_end - FADE_OUT_AT_MS) / FADE_OUT_MS;
+    let into = (since_end - RESULTS_OPEN_MS) / FADE_IN_MS;
+    if since_end < RESULTS_OPEN_MS {
+        out.clamp(0.0, 1.0) as f32
+    } else {
+        (1.0 - into).clamp(0.0, 1.0) as f32
+    }
 }
 
 /// Stable's performance graph: bottom middle of the results screen (measured on `13-results.png`).
@@ -493,6 +861,64 @@ mod tests {
         let c = graph_curve(&sm, 10);
         assert_eq!(c.len(), 10);
         assert!(c.iter().all(|v| (0.0..=1.0).contains(v)) && c[0] > 0.0);
+    }
+
+    #[test]
+    fn transition_follows_the_recording() {
+        // Measured on stable's recording: black from 2.94 s to 3.29 s after the last object, results full at 3.7 s.
+        assert_eq!(black_after_end(-100.0), 0.0);
+        assert_eq!(black_after_end(FADE_OUT_AT_MS), 0.0);
+        assert!((black_after_end(FADE_OUT_AT_MS + 100.0) - 0.5).abs() < 1e-6);
+        assert_eq!(black_after_end(FADE_OUT_AT_MS + FADE_OUT_MS), 1.0);
+        assert_eq!(black_after_end(RESULTS_OPEN_MS - 1.0), 1.0);
+        assert_eq!(black_after_end(RESULTS_OPEN_MS), 1.0);
+        assert!((black_after_end(RESULTS_OPEN_MS + FADE_IN_MS / 2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(black_after_end(RESULTS_OPEN_MS + FADE_IN_MS), 0.0);
+        assert_eq!(black_after_end(60_000.0), 0.0);
+        assert_eq!(RESULTS_OPEN_MS, 3290.0);
+        // At 2x the clock runs two map ms per real ms.
+        assert_eq!(since_end_ms(11_000.0, 10_000.0, 2.0), 500.0);
+    }
+
+    #[test]
+    fn counts_of_geki_and_katu() {
+        use Judgement::{Great as G, Meh, Miss, Ok};
+        // Sections: [G G] [G Ok] [G Meh] [G Miss] [G]
+        let kinds = [G, G, G, Ok, G, Meh, G, Miss, G];
+        let nc = [true, false, true, false, true, false, true, false, true];
+        assert_eq!(geki_katu(&kinds, &nc), (2, 1));
+        assert_eq!(geki_katu(&[], &[]), (0, 0));
+        // No new-combo flag at all: the whole map is one section.
+        assert_eq!(geki_katu(&[G, Ok], &[true, false]), (0, 1));
+    }
+
+    #[test]
+    fn glyph_cells_and_life_maths() {
+        assert_eq!(glyph_cells(&[25.0, 15.0], 2.0), vec![0.0, 50.0, 80.0]);
+        assert_eq!(life_y(1.0), LIFE_TOP);
+        assert_eq!(life_y(0.0), LIFE_TOP + LIFE_DROP);
+        assert_eq!(life_y(2.0), LIFE_TOP);
+        assert!((life_reveal(100.0) - 26.0).abs() < 0.01, "25 px at 0.1 s into the screen, as recorded");
+        assert_eq!(life_reveal(60_000.0), LIFE_W);
+        assert_eq!(back_frame(BACK_PHASE_MS, 59), 0);
+        assert_eq!(back_frame(BACK_PHASE_MS + 1000.0, 59), 0);
+        assert!(back_frame(0.0, 59) < 59);
+        assert_eq!(back_frame(5.0, 0), 0);
+    }
+
+    #[test]
+    fn played_on_reads_like_stable() {
+        assert_eq!(played_on_text(2026, 12, 4, 22, 27, 44), "12/4/2026 10:27:44 PM");
+        assert_eq!(played_on_text(2026, 1, 9, 0, 5, 3), "1/9/2026 12:05:03 AM");
+        assert_eq!(played_on_text(2026, 1, 9, 12, 0, 0), "1/9/2026 12:00:00 PM");
+    }
+
+    #[test]
+    fn retry_button_sits_at_the_right_edge() {
+        let v = View::new(1920.0, 1080.0);
+        let r = retry_rect(&v);
+        assert!(r.contains(1870.0, 810.0) && !r.contains(1870.0, 944.0) && !r.contains(1000.0, 810.0));
+        assert!(r.x + r.w <= 1920.0);
     }
 
     #[test]
