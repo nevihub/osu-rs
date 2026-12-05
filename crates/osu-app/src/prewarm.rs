@@ -11,8 +11,15 @@ const BATCH: usize = 16;
 /// Bytes of mesh data the renderer holds per path point (vertices, indices and tables), rounded up from the layout of
 /// `osu-render`'s `build_mesh`: a quad and a joint per point.
 const BYTES_PER_POINT: usize = 260;
-/// The most the main thread spends adding meshes in one call.
-const SLICE: Duration = Duration::from_millis(2);
+/// Bytes the GPU holds per path point at most (`build_mesh`: a disc and a quad, 4 vertices of 28 bytes and 12 indices
+/// each), and per slider on top (two cap discs and their repeat).
+const GPU_VERTEX_PER_POINT: usize = 224;
+const GPU_INDEX_PER_POINT: usize = 48;
+const GPU_VERTEX_PER_SLIDER: usize = 224;
+const GPU_INDEX_PER_SLIDER: usize = 96;
+/// The most the main thread spends adding meshes in one call. Adding is a copy into the arena (the GPU copy is written
+/// by the frame's own upload), so a call is about this long or less.
+const SLICE: Duration = Duration::from_micros(300);
 
 /// One slider to tessellate: the renderer's id for its mesh and its path (playfield pixels).
 pub type Job = (SliderId, Vec<[f32; 2]>);
@@ -25,14 +32,15 @@ pub struct Prewarm {
     /// The budget the renderer needs for these meshes, in MiB (set on the first poll).
     budget_mib: u32,
     budget_set: bool,
+    /// Upper bound of the GPU vertex and index bytes of all the meshes, to size the buffers once.
+    gpu_bytes: (u64, u64),
     started: Instant,
     /// Time the main thread spent adding meshes.
     add_time: Duration,
     reported: bool,
 }
 
-/// MiB of mesh budget for `jobs`: the meshes with half as much again (meshes of an earlier map of the run are still
-/// held until they are dropped), never below the renderer's default of 64.
+/// MiB of mesh budget for `jobs`: the meshes with half as much again (a little room over the estimate), never below the renderer's default of 64.
 pub fn budget_mib(jobs: &[Job]) -> u32 {
     let bytes: usize = jobs.iter().map(|(_, p)| p.len() * BYTES_PER_POINT + 512).sum();
     ((bytes + bytes / 2) >> 20).clamp(63, 4095) as u32 + 1
@@ -43,6 +51,9 @@ impl Prewarm {
     pub fn start(jobs: Vec<Job>) -> Self {
         let total = jobs.len();
         let budget_mib = budget_mib(&jobs);
+        let gpu_bytes = jobs.iter().fold((0u64, 0u64), |(v, i), (_, p)| {
+            ((v + (p.len() * GPU_VERTEX_PER_POINT + GPU_VERTEX_PER_SLIDER) as u64), (i + (p.len() * GPU_INDEX_PER_POINT + GPU_INDEX_PER_SLIDER) as u64))
+        });
         let (tx, rx) = channel();
         let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, 4);
         // Round-robin, so every worker's first meshes are the earliest sliders.
@@ -72,12 +83,16 @@ impl Prewarm {
                 crate::diag_warn!("slider meshes: cannot start a worker ({e}); its sliders are made when they are first drawn");
             }
         }
-        Prewarm { rx, total, added: 0, budget_mib, budget_set: false, started: Instant::now(), add_time: Duration::ZERO, reported: false }
+        Prewarm { rx, total, added: 0, budget_mib, budget_set: false, gpu_bytes, started: Instant::now(), add_time: Duration::ZERO, reported: false }
     }
 
     /// Adds finished meshes to `r` for at most a couple of milliseconds. Returns true when every mesh is in.
     pub fn poll(&mut self, r: &mut Renderer) -> bool {
         if !self.budget_set {
+            // A new map (new slider ids): the meshes of the map before are never drawn again. A restart of the same map
+            // makes no new `Prewarm`, so it keeps its meshes.
+            r.clear_slider_meshes();
+            r.reserve_slider_meshes(self.gpu_bytes.0, self.gpu_bytes.1);
             r.set_mesh_budget_mib(self.budget_mib);
             self.budget_set = true;
         }

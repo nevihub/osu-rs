@@ -24,7 +24,7 @@ pub const KEEP_FILES: usize = 20;
 const MAX_EVENT_CHARS: usize = 400;
 /// How many finished plays one run file holds.
 const MAX_PLAYS: usize = 200;
-/// Process memory is read this often during a play.
+/// The sampler thread reads process memory this often during a play.
 const MEM_EVERY: Duration = Duration::from_secs(1);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -154,6 +154,70 @@ pub struct Mem {
     pub private: u64,
 }
 
+/// A thread that reads the process memory every [`MEM_EVERY`] and keeps the latest and the peak in atomics. Dropping it
+/// stops the thread (it wakes at once, reads nothing more and ends).
+struct MemSampler {
+    shared: std::sync::Arc<MemShared>,
+    thread: std::thread::Thread,
+}
+
+#[derive(Default)]
+struct MemShared {
+    working_set: AtomicU64,
+    private: AtomicU64,
+    peak_working_set: AtomicU64,
+    peak_private: AtomicU64,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl MemSampler {
+    fn start(first: Mem) -> Self {
+        let shared = std::sync::Arc::new(MemShared::default());
+        shared.store(first);
+        let theirs = std::sync::Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("osu-rs memory sampler".into())
+            .spawn(move || {
+                loop {
+                    std::thread::park_timeout(MEM_EVERY);
+                    if theirs.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Some(m) = mem_now() {
+                        theirs.store(m);
+                    }
+                }
+            })
+            .map(|h| h.thread().clone())
+            .unwrap_or_else(|_| std::thread::current());
+        Self { shared, thread }
+    }
+
+    fn read(&self) -> (Mem, Mem) {
+        let s = &self.shared;
+        (
+            Mem { working_set: s.working_set.load(Ordering::Relaxed), private: s.private.load(Ordering::Relaxed) },
+            Mem { working_set: s.peak_working_set.load(Ordering::Relaxed), private: s.peak_private.load(Ordering::Relaxed) },
+        )
+    }
+}
+
+impl MemShared {
+    fn store(&self, m: Mem) {
+        self.working_set.store(m.working_set, Ordering::Relaxed);
+        self.private.store(m.private, Ordering::Relaxed);
+        self.peak_working_set.fetch_max(m.working_set, Ordering::Relaxed);
+        self.peak_private.fetch_max(m.private, Ordering::Relaxed);
+    }
+}
+
+impl Drop for MemSampler {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
 /// What one play collects while it runs. All fixed size: the frame path calls the small methods and nothing else.
 #[derive(Default)]
 pub struct PlayDiag {
@@ -171,7 +235,8 @@ pub struct PlayDiag {
     mem_start: Mem,
     mem_end: Mem,
     peak: Mem,
-    last_mem: Option<Instant>,
+    /// Reads process memory once a second on its own thread (a system call that does not belong on the render thread).
+    mem_sampler: Option<MemSampler>,
     cpu_start_ms: f64,
     began: Option<Instant>,
     pub restarts: u32,
@@ -192,7 +257,7 @@ impl PlayDiag {
         self.mem_start = m;
         self.mem_end = m;
         self.peak = m;
-        self.last_mem = Some(Instant::now());
+        self.mem_sampler = Some(MemSampler::start(m));
     }
 
     /// One frame's interval since the last frame.
@@ -215,16 +280,13 @@ impl PlayDiag {
         self.back_worst_ms = self.back_worst_ms.max(ms);
     }
 
-    /// Reads process memory about once a second (a system call, no allocation).
-    pub fn tick_mem(&mut self, now: Instant) {
-        if self.last_mem.is_some_and(|t| now.duration_since(t) < MEM_EVERY) {
-            return;
-        }
-        self.last_mem = Some(now);
-        if let Some(m) = mem_now() {
-            self.mem_end = m;
-            self.peak.working_set = self.peak.working_set.max(m.working_set);
-            self.peak.private = self.peak.private.max(m.private);
+    /// Takes over what the sampler thread has read (atomic loads; no system call).
+    pub fn tick_mem(&mut self, _now: Instant) {
+        if let Some(m) = &self.mem_sampler {
+            let (last, peak) = m.read();
+            self.mem_end = last;
+            self.peak.working_set = self.peak.working_set.max(peak.working_set);
+            self.peak.private = self.peak.private.max(peak.private);
         }
     }
 

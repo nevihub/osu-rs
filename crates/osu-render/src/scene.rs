@@ -65,6 +65,7 @@ pub(crate) enum Kind {
     Glow = 6,
     Arc = 7,
     Box = 8,
+    Pie = 9,
 }
 
 /// One instanced shape in space units. See `shapes.wgsl` for what each field means per kind.
@@ -266,6 +267,17 @@ impl Scene {
         s.color = color;
         s.params = [radius, thickness, half_angle];
         s.aux = [soft, 0.0, 0.0];
+        s.rot = [angle.cos(), angle.sin()];
+        self.push(s);
+    }
+
+    /// Filled circular sector (pie slice) of `radius`, centred on direction `angle` (radians, 0 = +x, y grows
+    /// downward) and spanning `half_angle` (up to pi, a whole disc) either side of it. One shape, one coverage
+    /// value per pixel: no overlap, so a translucent colour is even.
+    pub fn pie(&mut self, center: [f32; 2], radius: f32, angle: f32, half_angle: f32, color: Color, blend: Blend) {
+        let mut s = self.shape(Kind::Pie, center, [radius, radius], blend);
+        s.color = color;
+        s.params = [radius, 0.0, half_angle.clamp(0.0, std::f32::consts::PI)];
         s.rot = [angle.cos(), angle.sin()];
         self.push(s);
     }

@@ -64,17 +64,12 @@ const PIE_GAP: f32 = 8.0;
 /// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR.
 const MAGIC: f32 = 1.6;
 
-/// A filled pie from `start` (radians, 0 = +x, clockwise on screen) over `sweep`.
-/// // shortcut: radial strips of a pill, about 4 degrees each, instead of a pie primitive; the strips overlap near
-/// the centre, which makes the middle slightly more opaque. Upgrade with a pie shape in the renderer.
+/// A filled pie from `start` (radians, 0 = +x, clockwise on screen) over `sweep`: one renderer pie shape.
 fn pie(scene: &mut Units, c: [f32; 2], r: f32, start: f32, sweep: f32, color: Color) {
-    let n = ((sweep.abs() / std::f32::consts::TAU) * 90.0).ceil() as i32;
-    let w = std::f32::consts::TAU * r / 90.0 * 1.15;
-    for i in 0..n {
-        let a = start + sweep * (i as f32 + 0.5) / n as f32;
-        let mid = [c[0] + a.cos() * r / 2.0, c[1] + a.sin() * r / 2.0];
-        scene.scene.pill(scene.v(mid), scene.v([r, w]), a, 0.0, color, 0.0, color, 0.0, 0.0, Blend::Alpha);
+    if sweep.abs() < 1e-4 {
+        return;
     }
+    scene.scene.pie(scene.v(c), r * scene.u, start + sweep / 2.0, (sweep.abs() / 2.0).min(std::f32::consts::PI), color, Blend::Alpha);
 }
 
 /// Window pixels per lazer UI unit for the HUD.

@@ -46,12 +46,21 @@ impl GrowBuf {
 
     /// Make room for `bytes`. Returns true if the buffer was replaced (old contents are gone).
     fn reserve(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
+        self.reserve_with(device, bytes, false)
+    }
+
+    /// Like `reserve`; with `exact` the new size is `bytes` itself (rounded to 4) instead of the next doubling.
+    fn reserve_with(&mut self, device: &wgpu::Device, bytes: u64, exact: bool) -> bool {
         if bytes <= self.cap {
             return false;
         }
         let mut cap = self.cap;
-        while cap < bytes {
-            cap *= 2;
+        if exact {
+            cap = bytes.next_multiple_of(4);
+        } else {
+            while cap < bytes {
+                cap *= 2;
+            }
         }
         self.buf = Self::make(device, self.label, self.usage, cap);
         self.cap = cap;
@@ -1056,9 +1065,11 @@ impl Renderer {
         n
     }
 
-    /// Adds meshes made with [`tessellate_slider`](crate::tessellate_slider) (for example on worker threads) and
-    /// uploads them now. Ids already held are skipped. Returns how many were added. See
-    /// [`Renderer::prewarm_sliders`] for the budget.
+    /// Adds meshes made with [`tessellate_slider`](crate::tessellate_slider) (for example on worker threads). Ids
+    /// already held are skipped. Returns how many were added. The GPU copy is written by the next frame, before it
+    /// draws anything, so a mesh added before a frame is ready in that frame; nothing is written here. Call
+    /// [`Renderer::reserve_slider_meshes`] first so the buffers do not grow (and get rewritten) while meshes arrive.
+    /// See [`Renderer::prewarm_sliders`] for the budget.
     pub fn add_slider_meshes<I>(&mut self, meshes: I) -> usize
     where
         I: IntoIterator<Item = (SliderId, SliderMesh)>,
@@ -1071,8 +1082,33 @@ impl Renderer {
                 n += 1;
             }
         }
-        self.upload_meshes_now();
         n
+    }
+
+    /// Makes the slider mesh buffers (GPU) and their CPU copies big enough for `vertex_bytes` and `index_bytes` in
+    /// all, once, so adding meshes later neither reallocates nor re-uploads. A bound is enough: unused room costs memory only.
+    pub fn reserve_slider_meshes(&mut self, vertex_bytes: u64, index_bytes: u64) {
+        let a = &mut self.builder.arena;
+        a.verts.reserve((vertex_bytes as usize / std::mem::size_of::<SliderVertex>()).saturating_sub(a.verts.len()));
+        a.indices.reserve((index_bytes as usize / 4).saturating_sub(a.indices.len()));
+        if self.mesh_vb.reserve_with(&self.device, vertex_bytes, true) {
+            a.uploaded_verts = 0;
+        }
+        if self.mesh_ib.reserve_with(&self.device, index_bytes, true) {
+            a.uploaded_indices = 0;
+        }
+    }
+
+    /// Drops every slider mesh (CPU and GPU copies are reused, not freed). Call when a different map is loaded: the
+    /// meshes of the map before it are never drawn again and would otherwise stay until the budget evicts them in the
+    /// middle of a play. Not for a restart or seek of the same map, which wants its meshes kept.
+    pub fn clear_slider_meshes(&mut self) {
+        self.builder.arena.clear();
+    }
+
+    /// Slider meshes held, and the bytes they take on the CPU side.
+    pub fn slider_meshes_held(&self) -> (usize, usize) {
+        (self.builder.arena.entries.len(), self.builder.arena.bytes)
     }
 
     /// Changes the slider mesh budget (MiB of CPU copies kept; see `RenderConfig::mesh_budget_mib`).

@@ -98,6 +98,18 @@ enum Screen {
     Results,
 }
 
+/// The mods the HUD lists: Auto first, then the play's own.
+fn hud_mod_list(auto: bool, mods: &Mods) -> crate::legacy::overlay::ModList {
+    let mut list = crate::legacy::overlay::ModList::default();
+    if auto {
+        list.push("AT");
+    }
+    for c in mods.codes() {
+        list.push(c);
+    }
+    list
+}
+
 pub(crate) struct App {
     args: Args,
     pf: Playfield,
@@ -109,6 +121,8 @@ pub(crate) struct App {
     /// The `.osu` file and mods the map was built from: a difficulty change builds it again.
     osu_bytes: Vec<u8>,
     mods: Mods,
+    /// The mod codes the HUD shows (Auto first), made when `mods` is set, not every frame.
+    mod_list: crate::legacy::overlay::ModList,
     settings: AudioSettings,
     plan: Option<Arc<SoundPlan>>,
     section: SectionLoop,
@@ -406,6 +420,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     play_mode.set_section(section.range());
     let scorable = !args.auto && replay.is_none() && first <= lead_in && section.range().is_none();
     let (mods, mouse_buttons) = (args.mods, !args.no_mouse_buttons);
+    let mod_list = hud_mod_list(args.auto, &mods);
     let mut judge: Box<dyn Judging> = Box::new(play_mode);
     audio.set_rate(rate);
     judge.set_rate(rate);
@@ -452,6 +467,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         judge,
         play,
         osu_bytes: loaded.osu_bytes,
+        mod_list,
         mods,
         settings,
         plan: plan_used,
@@ -941,6 +957,7 @@ impl App {
         }
         self.prewarm = Some(crate::prewarm::Prewarm::start(pf.slider_jobs()));
         self.pf = pf;
+        self.mod_list = hud_mod_list(self.args.auto, &mods);
         self.mods = mods;
         self.trail.clear();
         self.result_shown = false;
@@ -1394,13 +1411,7 @@ impl App {
             self.board_ver = crate::scores::version();
             self.board_scores = crate::scores::rows_for(&self.md5).iter().map(|r| (r.score, r.combo)).collect();
         }
-        let mut mod_list = crate::legacy::overlay::ModList::default();
-        if self.args.auto {
-            mod_list.push("AT");
-        }
-        for c in self.mods.codes() {
-            mod_list.push(c);
-        }
+        let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
         let Some(r) = self.renderer.as_mut() else { return };
         // Minimised or hidden: nothing can be drawn (the play itself went on above).
@@ -1801,6 +1812,8 @@ impl App {
         }
         self.audio.pause();
         let (w, mut r) = (self.window.take()?, self.renderer.take()?);
+        // The map's slider meshes are not wanted in the menu.
+        r.clear_slider_meshes();
         r.set_clear_color(crate::game::MENU_BACKGROUND);
         w.set_cursor_visible(true);
         Some((w, r))

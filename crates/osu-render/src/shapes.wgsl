@@ -3,7 +3,7 @@
 // All geometry (params, aux, local) is in "space units": osu pixels for playfield shapes, window pixels for
 // HUD shapes. `rot.z` is the number of screen pixels per space unit, so one pixel is 1 / unit units.
 // Kinds: 0 gradient disc, 1 gradient ring, 2 chevron, 4 solid rect, 5 textured sprite or glyph, 6 soft
-// glow, 7 ring arc with round caps, 8 rounded box with border and glow.
+// glow, 7 ring arc with round caps, 8 rounded box with border and glow, 9 pie slice.
 //
 // Output is premultiplied alpha (blend state One, OneMinusSrcAlpha). Additive shapes output alpha 0, so
 // the framebuffer gets dst + colour * alpha, osu-framework's additive blending.
@@ -178,6 +178,22 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             cov = select(k * k, 1.0, sd <= 0.0);
         }
         return finish(vec4<f32>(i.color.rgb, i.color.a * cov), additive);
+    }
+    if (kind == 9u) {
+        // Pie slice: params.y radius, params.w half angle; local x is along the slice's middle.
+        let rad = i.params.y;
+        let h = i.params.w;
+        let r = length(i.local);
+        let ang = abs(atan2(i.local.y, i.local.x));
+        var sd: f32;
+        if (ang <= h) {
+            sd = r - rad;
+        } else {
+            let d = vec2<f32>(cos(h), sin(h));
+            let q = vec2<f32>(i.local.x, abs(i.local.y));
+            sd = length(q - d * clamp(dot(q, d), 0.0, rad));
+        }
+        return finish(vec4<f32>(i.color.rgb, i.color.a * clamp(0.5 - sd / px, 0.0, 1.0)), additive);
     }
     // kind 8: rounded box with fill, border and glow.
     let r = length(i.local);

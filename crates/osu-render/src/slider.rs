@@ -328,6 +328,16 @@ impl MeshArena {
         }
     }
 
+    /// Drops every mesh. The vectors keep their capacity; the GPU buffers are rewritten from the start by the next upload.
+    pub fn clear(&mut self) {
+        self.verts.clear();
+        self.indices.clear();
+        self.entries.clear();
+        self.bytes = 0;
+        self.uploaded_verts = 0;
+        self.uploaded_indices = 0;
+    }
+
     /// When the arena holds more than `budget` bytes, drops least recently used meshes until it holds at most
     /// half of that, and compacts the buffers in place (no allocation once the scratch list has grown). Meshes
     /// used in frame `keep_from` or later are kept: callers draw a slider by id alone when it was drawn in the

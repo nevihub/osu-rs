@@ -80,6 +80,8 @@ pub struct Playfield {
     end_ms: f64,
     /// The first of this map's slider mesh ids (see [`NEXT_SLIDER_ID`]).
     slider_id_base: u64,
+    /// The map's hit windows, found once (every object has the same ones).
+    hit_windows: Option<osu_core::HitWindows>,
     /// lazer: `ModWithVisibilityAdjustment.FirstObject`: the first object that is no spinner. With Hidden it keeps its
     /// approach circle (`IncreaseFirstObjectVisibility`, on by default in lazer).
     first_adjustable: Option<usize>,
@@ -143,7 +145,8 @@ impl Playfield {
         let slider_id_base = NEXT_SLIDER_ID.fetch_add(map.objects.len() as u64 + 1, Ordering::Relaxed);
         let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
         let end_ms = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
-        Self { map, end_ms, slider_id_base, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default() }
+        let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default() }
     }
 
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
@@ -226,7 +229,7 @@ impl Playfield {
 
     /// Hit windows of the map (every object has the same ones), for the hit error bar.
     pub fn hit_windows(&self) -> Option<osu_core::HitWindows> {
-        self.map.objects.iter().find_map(|o| o.hit_windows)
+        self.hit_windows
     }
 
     /// Stacked position of the object, for the auto cursor.
