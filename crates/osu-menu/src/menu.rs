@@ -6,7 +6,7 @@ use crate::images::{ImageKey, Images, Want};
 use crate::overlay::{self, ModKind, OvItem, Stepper};
 use crate::ui::{Img, Ui};
 use crate::header::{parse_header, Header};
-use crate::model::{Group, GroupMode, HeaderCache, HeaderDef, Model, SortMode};
+use crate::model::{Group, GroupMode, HeaderCache, HeaderDef, Model, PreparedModel, SortMode};
 use crate::options::{Override, PlayOptions};
 use crate::scores::ScoreRow;
 use crate::text::Fonts;
@@ -107,6 +107,8 @@ pub struct Menu<'a> {
     pub(crate) groups: Vec<Group>,
     /// Every filtered row, with the sets of closed groups too.
     full: Vec<Group>,
+    /// `(sets, difficulties)` of the filtered list, counted when it is built.
+    counts: (usize, usize),
     pub(crate) hdrs: Vec<HeaderDef>,
     /// Title of the open group header (one is open at a time).
     open_hdr: Option<String>,
@@ -215,6 +217,7 @@ impl<'a> Menu<'a> {
             draw_cursor: false,
             groups: Vec::new(),
             full: Vec::new(),
+            counts: (0, 0),
             hdrs: Vec::new(),
             open_hdr: None,
             cursor_hdr: None,
@@ -290,14 +293,21 @@ impl<'a> Menu<'a> {
     /// Swaps in a newer library (the stable scan found sets). Search, sort, grouping, options and the overlay stay;
     /// the selection stays on the same map (found by md5, else the same set by online id, else the first set).
     pub fn replace_library(&mut self, lib: &'a Library) {
+        self.replace_library_with(lib, PreparedModel::new(lib));
+    }
+
+    /// [`Menu::replace_library`] with the model built earlier (on another thread, see [`PreparedModel::new`]): only
+    /// the filter and the selection are redone here.
+    pub fn replace_library_with(&mut self, lib: &'a Library, model: PreparedModel) {
         let was = self.sel;
         let keep = self.selection().and_then(|d| self.lib.difficulty(d)).map(|(set, d)| (d.md5.clone(), set.online_id, d.name.clone()));
         self.lib = lib;
-        self.model = Model::new(lib);
+        self.model = model.0;
         let n = self.model.sets.len();
         self.pos_of_set = vec![u32::MAX; n];
         self.full_pos = vec![u32::MAX; n];
         self.full.clear();
+        self.counts = (0, 0);
         self.groups.clear();
         self.pool.clear();
         self.slide.clear();
@@ -444,7 +454,7 @@ impl<'a> Menu<'a> {
 
     /// Sets and difficulties in the filtered list.
     pub fn result_counts(&self) -> (usize, usize) {
-        (self.full.iter().filter(|g| g.set != u32::MAX).count(), self.pool.len())
+        self.counts
     }
 
     /// Filter keys the library cannot serve, as typed in the search so far.
@@ -571,6 +581,7 @@ impl<'a> Menu<'a> {
             self.now_ms,
             &mut hdrs,
         );
+        self.counts = (full.iter().filter(|g| g.set != u32::MAX).count(), pool.len());
         self.full = full;
         self.pool = pool;
         self.pending = pending;

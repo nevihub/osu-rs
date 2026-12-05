@@ -122,6 +122,12 @@ impl TextFilter {
         Self { term: term.to_lowercase(), mode, exclude }
     }
 
+    /// The lower case term and whether it is an exclusion, when it is a plain substring term (not quoted, not empty,
+    /// no line break): those are answered by one scan over the whole library text instead of one per row.
+    pub(crate) fn plain_substring(&self) -> Option<(&str, bool)> {
+        (self.mode == Mode::Substring && !self.term.is_empty() && !self.term.contains(char::from(10))).then_some((self.term.as_str(), self.exclude))
+    }
+
     pub fn has_filter(&self) -> bool {
         !self.term.is_empty()
     }

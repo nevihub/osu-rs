@@ -36,6 +36,8 @@ pub struct MenuImages {
 pub const THUMB_SLOTS: usize = 40;
 pub const THUMB_SIZE: [u32; 2] = [192, 144];
 pub const BACKGROUND_SIZE: [u32; 2] = [1280, 720];
+/// Upload budget of one frame, see [`MenuImages::pump`].
+const UPLOAD_BYTES_PER_FRAME: usize = 4 << 20;
 
 /// Reserves the slots and gives them to the menu.
 pub fn reserve_slots(r: &mut Renderer, menu: &mut Menu) {
@@ -106,13 +108,17 @@ impl MenuImages {
                 cv.notify_all();
             }
         }
-        while let Ok(d) = self.done.try_recv() {
+        // At most this many bytes go to the GPU in one frame (a 1280x720 background is 3.7 MB; thumbnails 0.1 MB); the
+        // rest wait in the channel for the next frame. The first one always goes, whatever its size.
+        let mut budget = UPLOAD_BYTES_PER_FRAME;
+        while budget > 0 && let Ok(d) = self.done.try_recv() {
             self.pending = self.pending.saturating_sub(1);
             match d.pixels {
                 Some(px) => {
                     if menu.accept_image(d.want.key, d.want.ticket) {
                         let [w, h] = [d.want.slot.size[0] as u32, d.want.slot.size[1] as u32];
                         r.update_image(d.want.slot.id, &px, w, h);
+                        budget = budget.saturating_sub(px.len());
                     }
                 }
                 None => menu.image_failed(d.want.key, d.want.ticket),

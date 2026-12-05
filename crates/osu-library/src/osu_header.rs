@@ -75,19 +75,19 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
                 }
             }
             "TimingPoints" => {
-                let f: Vec<&str> = line.split(',').collect();
+                let f: [Option<&str>; 7] = fields(line);
                 if let (Some(t), Some(b)) = (
-                    f.first().and_then(|s| s.trim().parse::<f64>().ok()),
-                    f.get(1).and_then(|s| s.trim().parse::<f64>().ok()),
+                    f[0].and_then(|s| s.trim().parse::<f64>().ok()),
+                    f[1].and_then(|s| s.trim().parse::<f64>().ok()),
                 ) {
-                    let unin = f.get(6).map(|s| s.trim().starts_with('1')).unwrap_or(true);
+                    let unin = f[6].map(|s| s.trim().starts_with('1')).unwrap_or(true);
                     timing.push((t, b, unin));
                 }
                 if have_bpm {
                     continue;
                 }
-                let uninherited = f.get(6).map(|s| s.trim() != "0").unwrap_or(true);
-                let bl = f.get(1).and_then(|s| s.trim().parse::<f64>().ok()).filter(|&b| b > 0.0);
+                let uninherited = f[6].map(|s| s.trim() != "0").unwrap_or(true);
+                let bl = f[1].and_then(|s| s.trim().parse::<f64>().ok()).filter(|&b| b > 0.0);
                 if let (true, Some(bl)) = (uninherited, bl) {
                     h.bpm = 60000.0 / bl;
                     have_bpm = true;
@@ -111,16 +111,25 @@ enum Obj {
     Slider { start: f64, length: f64, slides: f64 },
 }
 
+/// The first `N` comma separated fields of `line` (`None` past the last one), without allocating.
+fn fields<const N: usize>(line: &str) -> [Option<&str>; N] {
+    let mut out = [None; N];
+    for (slot, f) in out.iter_mut().zip(line.split(',')) {
+        *slot = Some(f);
+    }
+    out
+}
+
 fn parse_object(line: &str) -> Option<Obj> {
-    let f: Vec<&str> = line.split(',').collect();
-    let start: f64 = f.get(2)?.trim().parse().ok()?;
-    let kind: i32 = f.get(3)?.trim().parse().ok()?;
+    let f: [Option<&str>; 8] = fields(line);
+    let start: f64 = f[2]?.trim().parse().ok()?;
+    let kind: i32 = f[3]?.trim().parse().ok()?;
     if kind & 2 != 0 {
-        let slides: f64 = f.get(6)?.trim().parse().ok()?;
-        let length: f64 = f.get(7)?.trim().parse().ok()?;
+        let slides: f64 = f[6]?.trim().parse().ok()?;
+        let length: f64 = f[7]?.trim().parse().ok()?;
         Some(Obj::Slider { start, length, slides })
     } else if kind & 8 != 0 {
-        let end: f64 = f.get(5)?.trim().parse().ok()?;
+        let end: f64 = f[5]?.trim().parse().ok()?;
         Some(Obj::Fixed { start, end: end.max(start) })
     } else {
         Some(Obj::Fixed { start, end: start })
@@ -138,31 +147,23 @@ fn playable_length(objects: &[Obj], timing: &[(f64, f64, bool)], slider_multipli
     };
     let mut ts: Vec<(f64, f64, bool)> = timing.to_vec();
     ts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let uninherited: Vec<(f64, f64)> = ts.iter().filter(|p| p.2).map(|p| (p.0, p.1)).collect();
     // lazer: ControlPointInfo.TimingPointAt falls back to the first point, DEFAULT beat length 1000.
+    // The points are sorted by time, so the last one at or before `t` is found by a binary search.
     let beat_length_at = |t: f64| -> f64 {
-        let mut found = None;
-        for p in ts.iter().filter(|p| p.2) {
-            if p.0 <= t {
-                found = Some(p.1);
-            } else if found.is_none() {
-                found = Some(p.1);
-                break;
-            } else {
-                break;
-            }
+        let k = uninherited.partition_point(|p| p.0 <= t);
+        match k.checked_sub(1) {
+            Some(k) => uninherited[k].1,
+            None => uninherited.first().map_or(1000.0, |p| p.1),
         }
-        found.unwrap_or(1000.0)
     };
     // lazer: LegacyBeatmapDecoder.handleTimingControlPoint speedMultiplier, DifficultyControlPoint clamp 0.1..10.
     let sv_at = |t: f64| -> f64 {
-        let mut sv = 1.0;
-        for p in ts.iter() {
-            if p.0 <= t {
-                sv = if p.1 < 0.0 { 100.0 / -p.1 } else { 1.0 };
-            } else {
-                break;
-            }
-        }
+        let k = ts.partition_point(|p| p.0 <= t);
+        let sv = match k.checked_sub(1) {
+            Some(k) if ts[k].1 < 0.0 => 100.0 / -ts[k].1,
+            _ => 1.0,
+        };
         sv.clamp(0.1, 10.0)
     };
     let mut last = f64::MIN;
@@ -228,5 +229,123 @@ SliderMultiplier:1.0
         assert_eq!(parse(b"osu file format v14
 [HitObjects]
 ").length_ms, 0.0);
+    }
+
+    /// The earlier implementation, kept to compare against.
+    fn old_playable_length(objects: &[Obj], timing: &[(f64, f64, bool)], slider_multiplier: f64) -> f64 {
+        let Some(first) = objects.first() else { return 0.0 };
+        let first_start = match first {
+            Obj::Fixed { start, .. } | Obj::Slider { start, .. } => *start,
+        };
+        let mut ts: Vec<(f64, f64, bool)> = timing.to_vec();
+        ts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let beat_length_at = |t: f64| -> f64 {
+            let mut found = None;
+            for p in ts.iter().filter(|p| p.2) {
+                if p.0 <= t {
+                    found = Some(p.1);
+                } else if found.is_none() {
+                    found = Some(p.1);
+                    break;
+                } else {
+                    break;
+                }
+            }
+            found.unwrap_or(1000.0)
+        };
+        let sv_at = |t: f64| -> f64 {
+            let mut sv = 1.0;
+            for p in ts.iter() {
+                if p.0 <= t {
+                    sv = if p.1 < 0.0 { 100.0 / -p.1 } else { 1.0 };
+                } else {
+                    break;
+                }
+            }
+            sv.clamp(0.1, 10.0)
+        };
+        let mut last = f64::MIN;
+        for o in objects {
+            let end = match *o {
+                Obj::Fixed { end, .. } => end,
+                Obj::Slider { start, length, slides } => {
+                    let bpm_mult = (((-(-100.0 / sv_at(start))) as f32).clamp(10.0, 1000.0) as f64) / 100.0;
+                    let velocity = 100.0 * slider_multiplier / (beat_length_at(start) * bpm_mult);
+                    start + slides * length / velocity
+                }
+            };
+            last = last.max(end);
+        }
+        last - first_start
+    }
+
+    fn old_parse_object(line: &str) -> Option<Obj> {
+        let f: Vec<&str> = line.split(',').collect();
+        let start: f64 = f.get(2)?.trim().parse().ok()?;
+        let kind: i32 = f.get(3)?.trim().parse().ok()?;
+        if kind & 2 != 0 {
+            let slides: f64 = f.get(6)?.trim().parse().ok()?;
+            let length: f64 = f.get(7)?.trim().parse().ok()?;
+            Some(Obj::Slider { start, length, slides })
+        } else if kind & 8 != 0 {
+            let end: f64 = f.get(5)?.trim().parse().ok()?;
+            Some(Obj::Fixed { start, end: end.max(start) })
+        } else {
+            Some(Obj::Fixed { start, end: start })
+        }
+    }
+
+    fn same(a: &Option<Obj>, b: &Option<Obj>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(Obj::Fixed { start: s1, end: e1 }), Some(Obj::Fixed { start: s2, end: e2 })) => s1 == s2 && e1 == e2,
+            (Some(Obj::Slider { start: s1, length: l1, slides: n1 }), Some(Obj::Slider { start: s2, length: l2, slides: n2 })) => s1 == s2 && l1 == l2 && n1 == n2,
+            _ => false,
+        }
+    }
+
+    /// A small deterministic generator (no rand crate here).
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    #[test]
+    fn the_linear_length_equals_the_scan_on_random_maps() {
+        let mut st = 7u64;
+        for _ in 0..400 {
+            let n_timing = (next(&mut st) % 40) as usize;
+            let timing: Vec<(f64, f64, bool)> = (0..n_timing)
+                .map(|_| {
+                    let t = (next(&mut st) % 200) as f64 * 100.0 - 500.0;
+                    let unin = next(&mut st).is_multiple_of(3);
+                    let b = if unin { 200.0 + (next(&mut st) % 600) as f64 } else { -(10.0 + (next(&mut st) % 400) as f64) };
+                    (t, b, unin)
+                })
+                .collect();
+            let n_obj = (next(&mut st) % 60) as usize;
+            let objects: Vec<Obj> = (0..n_obj)
+                .map(|_| {
+                    let start = (next(&mut st) % 20_000) as f64 - 300.0;
+                    if next(&mut st).is_multiple_of(2) {
+                        Obj::Slider { start, length: (next(&mut st) % 500) as f64, slides: 1.0 + (next(&mut st) % 4) as f64 }
+                    } else {
+                        Obj::Fixed { start, end: start + (next(&mut st) % 3000) as f64 }
+                    }
+                })
+                .collect();
+            let m = 0.4 + (next(&mut st) % 30) as f64 / 10.0;
+            assert_eq!(playable_length(&objects, &timing, m).to_bits(), old_playable_length(&objects, &timing, m).to_bits());
+        }
+    }
+
+    #[test]
+    fn the_field_parser_equals_the_vec_parser() {
+        for line in [
+            "10,10,1000,1,0", "10,10,2000,2,0,L|110:10,2,100", "256,192,2400,12,0,5000", "256,192,2400,12,0", "1,2", "", ",,,", "a,b,c,d",
+            " 1, 2, 3000 , 5 ,0", "1,1,5,2,0,L|1:1,x,100", "1,1,5,2,0,L|1:1,1", "1,1,5,8,0,4",
+        ] {
+            assert!(same(&parse_object(line), &old_parse_object(line)), "{line:?}");
+        }
     }
 }

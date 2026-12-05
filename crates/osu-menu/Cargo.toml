@@ -9,6 +9,7 @@ publish.workspace = true
 osu-render = { path = "../osu-render" }
 osu-library = { path = "../osu-library" }
 fontdue = "0.9.5"
+memchr = "2.8.3"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [dev-dependencies]

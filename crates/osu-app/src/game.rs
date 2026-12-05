@@ -193,12 +193,12 @@ impl Game<'_, '_, '_> {
             self.scan_seen = seen;
             menu.shell.menu.set_scan_note(seen.and_then(|(d, t, f)| osu_menu::scan_line(d, t, f)));
         }
-        if let Some(lib) = loader::take_fresh_library() {
+        if let Some((lib, model)) = loader::take_fresh_library() {
             let lib = Arc::new(lib);
             // The menu borrows its library for the rest of the run: the one handle kept for that is never freed.
             // shortcut: a second swap (none happens: one scan per run) would leak the previous library; free it if scans repeat
             let shared: &'static Arc<Library> = Box::leak(Box::new(Arc::clone(&lib)));
-            menu.swap_library(Arc::clone(&lib), shared);
+            menu.swap_library(Arc::clone(&lib), shared, model);
             self.lib = Some(lib);
             println!("stable songs: menu now lists {} sets", shared.sets().len());
         }

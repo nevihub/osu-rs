@@ -366,11 +366,19 @@ fn read_in_folder(dir: &Path, name: &str) -> Result<Vec<u8>, LibraryError> {
     }
     let mut cur = dir.to_path_buf();
     for part in parts {
-        let want = part.to_lowercase();
+        // One listing of the folder, matched in place: ASCII names without allocating, others by lower-casing.
+        let want = (!part.is_ascii()).then(|| part.to_lowercase());
         let found = std::fs::read_dir(&cur)
             .map_err(|_| missing())?
             .filter_map(Result::ok)
-            .find(|e| e.file_name().to_string_lossy().to_lowercase() == want)
+            .find(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                match &want {
+                    None => n.eq_ignore_ascii_case(part),
+                    Some(w) => n.to_lowercase() == *w,
+                }
+            })
             .ok_or_else(missing)?;
         cur = found.path();
     }

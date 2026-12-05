@@ -220,7 +220,7 @@ impl Menu<'_> {
         // The rows of the local ranking count only for the difficulty they were made for.
         let scores: &[crate::scores::ScoreRow] = self.scores.as_ref().filter(|(d, _)| Some(*d) == sel_d).map_or(&[], |(_, r)| r.as_slice());
         let (query, ignored) = (self.query.as_str(), self.crit.ignored.as_slice());
-        let scan_note = self.scan_note.clone();
+        let scan_note = self.scan_note.as_deref();
         let mut p = Painter { scene, fonts: &mut self.fonts, pics: &mut self.pic_cache, sf: look::fonts(), k: g.k, tmp: String::new() };
         if backdrop {
             p.rect(0.0, 0.0, g.w, g.h, BLACK);
@@ -240,7 +240,7 @@ impl Menu<'_> {
             p.st(c[0], c[1], 28, WHITE, Align::Center, Weight::Light, msg, g.list.w);
         }
         draw_scroll(&mut p, &g, scroll, max_scroll);
-        if let Some(note) = scan_note.as_deref() {
+        if let Some(note) = scan_note {
             // Under the search note, small and grey: the background scan of the stable Songs folder.
             p.st(g.w - 24.0 * g.s, 146.0 * g.s + 52.0 * g.s, 14, [1.0, 1.0, 1.0, 0.6], Align::Right, Weight::Regular, note, 600.0 * g.s);
         }

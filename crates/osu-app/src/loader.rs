@@ -72,7 +72,8 @@ pub fn open_library(args: &Args) -> Result<Library, String> {
 /// something new (opened on the scan thread, so the window thread only swaps it in).
 struct StableScan {
     progress: Arc<ScanProgress>,
-    fresh: Mutex<Option<Library>>,
+    /// The reopened library with the menu's model of it, built on the scan thread (no menu freeze at the swap).
+    fresh: Mutex<Option<(Library, osu_menu::PreparedModel)>>,
 }
 
 static SCAN: OnceLock<StableScan> = OnceLock::new();
@@ -95,8 +96,9 @@ pub fn refresh_stable_in_background(args: &Args) {
                 if s.written {
                     match open_library(&args) {
                         Ok(lib) => {
+                            let model = osu_menu::PreparedModel::new(&lib);
                             if let Some(scan) = SCAN.get() {
-                                *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some(lib);
+                                *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model));
                             }
                         }
                         Err(e) => println!("stable songs: library not reopened: {e}"),
@@ -123,7 +125,7 @@ pub fn set_scan_paused(paused: bool) {
 }
 
 /// The library reopened after a scan that found changes, once (then `None`).
-pub fn take_fresh_library() -> Option<Library> {
+pub fn take_fresh_library() -> Option<(Library, osu_menu::PreparedModel)> {
     SCAN.get()?.fresh.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 

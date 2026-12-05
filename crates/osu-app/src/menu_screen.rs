@@ -422,8 +422,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
     /// the preview and the picture workers read from the new one. `shared` is the same library as `lib`, kept for the
     /// rest of the run (the menu borrows it for as long as the shell lives).
-    pub(crate) fn swap_library(&mut self, lib: Arc<Library>, shared: &'static Library) {
-        self.shell.menu.replace_library(shared);
+    pub(crate) fn swap_library(&mut self, lib: Arc<Library>, shared: &'static Library, model: osu_menu::PreparedModel) {
+        self.shell.menu.replace_library_with(shared, model);
         self.preview.lib = Arc::clone(&lib);
         let reserved = self.images.slots_reserved;
         self.images = MenuImages::new(Arc::clone(&lib));
@@ -504,11 +504,30 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.dispatch(ev);
     }
 
+    /// The rate the menu is drawn at: the user's frame cap, else (limit Unlimited) twice the monitor's refresh, as an
+    /// idle menu gains nothing from 1000 fps and burns a core; input still wakes the loop at once (`WaitUntil`).
+    /// VSync paces itself in the swap chain, so it gets no extra cap.
+    fn pace_cap(&self) -> Option<f64> {
+        if self.fps_cap.is_some() {
+            return self.fps_cap;
+        }
+        if crate::settings::current().frame_limit == crate::settings::FrameLimit::VSync {
+            return None;
+        }
+        let hz = self
+            .window
+            .as_ref()
+            .and_then(|w| w.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz())
+            .map_or(120.0, |mhz| f64::from(mhz) / 1000.0);
+        Some((hz * 2.0).clamp(120.0, 600.0))
+    }
+
     fn frame(&mut self) {
         let t0 = Instant::now();
         let gap = (t0 - self.last).as_secs_f64() * 1000.0;
         // The next frame is one period after this one's due time (so the average rate holds), never in the past.
-        if let Some(cap) = self.fps_cap {
+        if let Some(cap) = self.pace_cap() {
             self.next_frame = (self.next_frame + Duration::from_secs_f64(1.0 / cap)).max(t0);
         }
         self.frame_inner();
@@ -657,7 +676,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     pub(crate) fn about_to_wait(&mut self, el: &winit::event_loop::ActiveEventLoop) {
         // With a frame cap the loop sleeps until the next frame is due instead of drawing as fast as it can.
-        if self.fps_cap.is_some() && Instant::now() < self.next_frame {
+        if self.pace_cap().is_some() && Instant::now() < self.next_frame {
             el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.next_frame));
             return;
         }
