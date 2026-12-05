@@ -423,6 +423,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     lib: Arc<Library>,
     /// lazer's song select, built when Presentation=Lazer (the stable `Menu` stays: it holds the practice options and the mods overlay).
     lazer: Option<LazerSelect>,
+    /// Every star rating the background rater sent for this library, so a lazer screen built later starts with them.
+    stars_seen: Vec<osu_library::StarUpdate>,
     /// The Torus fonts of the lazer screen, read on a thread while the window opens.
     lazer_fonts: Option<std::thread::JoinHandle<Result<(osu_render::FontStore, osu_render::FontStore), String>>>,
     /// lazer's main menu (built with the song select; the game opens on it).
@@ -473,6 +475,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             scores_seen: (None, 0),
             lib: Arc::clone(lib),
             lazer: None,
+            stars_seen: Vec::new(),
             lazer_fonts: lazer_select::wanted().then(crate::skin::asset_dir).flatten().and_then(|dir| std::thread::Builder::new().name("lazer-select-fonts".into()).spawn(move || Ok((lazer_select::read_fonts(&dir)?, lazer_select::read_fonts(&dir)?))).ok()),
             lazer_menu: None,
             screen: LazerScreen::Select,
@@ -642,6 +645,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         })();
         match built {
             Ok((mut l, menu)) => {
+                // the ratings that came before this screen existed
+                l.apply_stars(&self.stars_seen);
                 // the game opens on lazer's main menu (no intro sequence yet)
                 self.lazer_menu = Some(menu);
                 self.screen = LazerScreen::Main;
@@ -668,6 +673,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.images = MenuImages::new(Arc::clone(&lib));
         self.images.slots_reserved = reserved;
         self.scores_seen = (None, 0);
+        // The new library's indices differ: its ratings come again from the rater started for it.
+        self.stars_seen.clear();
         if let Some(l) = self.lazer.as_mut() {
             l.replace_library(Arc::clone(&lib));
         }
@@ -722,6 +729,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(l) = self.lazer.as_mut() {
             l.apply_stars(got);
         }
+        self.stars_seen.extend_from_slice(got);
         self.shell.menu.apply_stars(got)
     }
 
