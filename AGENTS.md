@@ -55,7 +55,9 @@ cargo test -p <crate>
 cargo clippy -p <crate> --all-targets -- -D warnings
 ```
 
-While several workers build at once, each sets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-<crate>`.
+While several workers build at once, each sets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-<crate>`. sccache (in `.cargo/config.toml`) fills a fresh folder from cache. The orchestrator deletes a worker's folder once its work is merged; V: is 128 GB and fills up.
+
+Iterate with `cargo check -p <crate>`; build and test once at the end.
 
 ## Done
 
