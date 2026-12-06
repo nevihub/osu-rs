@@ -1,6 +1,7 @@
 //! A pure-Rust reader of lazer's `client.realm` (realm-core's on-disk format), for just the tables and columns the
 //! `library-index` command of `tools/lazer-oracle` reads (`LibraryIndexCommand.cs`). It produces the same sets,
-//! difficulties and collections as `reference/library/index.json`.
+//! difficulties and collections as `reference/library/index.json`, and the database parts of `skins.json`
+//! (`SkinIndexCommand.cs`: skins and their files) and `offsets.json` (`OffsetsCommand.cs`: per-difficulty offsets).
 //!
 //! Format notes (STRONG: read in realm-core `src/realm`, `node_header.hpp`, `alloc_slab.hpp`, `group.cpp`, `table.hpp`,
 //! `spec.hpp`, `cluster.cpp`, `cluster_tree.cpp`, `bplustree.cpp`, `array_string.cpp`, `array_blobs_*.cpp`,
@@ -726,4 +727,169 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
         }
     }
     Ok(Library { sets, collections })
+}
+
+/// Column type of a `Guid` (`ColumnType::Type::UUID`).
+const T_UUID: u16 = 17;
+
+/// The text of the UUID in `row` of an `ID` column (`Guid.ToString()`: lowercase, 8-4-4-4-12).
+///
+/// The column's leaf is one byte array in groups of eight objects: a flag byte (a null bit per object, all clear here),
+/// then 16 bytes per object in RFC 4122 order (the database says `dotnet_guid_representation_fixed`). So object `r`
+/// starts at byte `r / 8 + 1 + 16 r` and a leaf of `n` objects is `n.div_ceil(8) + 16 n` bytes. PROVEN against the
+/// oracle's skin ids, see the tests in `lazer_data.rs`. A set null bit is an error: skin ids are never null.
+fn uuid_text(a: &Arr<'_>, row: usize) -> R<String> {
+    // The flag byte of a group of eight objects is followed by their 8 * 16 bytes.
+    let flags = a.bytes.get(row / 8 * 129).copied();
+    if flags.is_none_or(|f| f >> (row % 8) & 1 != 0) {
+        return bad("a UUID column leaf has a null or missing id where one is expected");
+    }
+    let at = row / 8 + 1 + row * 16;
+    let Some(b) = a.bytes.get(at..at + 16).filter(|_| a.wtype == 1 && a.width == 1) else {
+        return bad("a UUID column leaf is not a byte array holding every object's id");
+    };
+    let mut s = String::with_capacity(36);
+    for (i, byte) in b.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            s.push('-');
+        }
+        s.push_str(&format!("{byte:02x}"));
+    }
+    Ok(s)
+}
+
+/// One skin of the database.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SkinRow {
+    pub id: String,
+    pub name: String,
+    pub creator: String,
+    pub protected: bool,
+    pub delete_pending: bool,
+    pub instantiation: String,
+    /// File name in the skin (may contain `/`) and the file's sha256, in list order.
+    pub files: Vec<(String, String)>,
+}
+
+/// Every skin of `client.realm`, in object-key order.
+///
+/// lazer: SkinIndexCommand.cs build (tools/lazer-oracle): `Skin` rows with `ID`, `Name`, `Creator`, `Protected`,
+/// `DeletePending`, `InstantiationInfo` and the `Files` list of `RealmNamedFileUsage` (`Filename`, `File.Hash`).
+pub(crate) fn read_skins(file: &[u8]) -> R<Vec<SkinRow>> {
+    let db = Db::open(file)?;
+    let skins_t = db.table("class_Skin")?;
+    let usage_t = db.table("class_RealmNamedFileUsage")?;
+    let file_t = db.table("class_File")?;
+
+    let k_id = skins_t.col("ID", T_UUID, false, None)?;
+    let k_name = skins_t.col("Name", T_STRING, false, None)?;
+    let k_creator = skins_t.col("Creator", T_STRING, false, None)?;
+    let k_inst = skins_t.col("InstantiationInfo", T_STRING, false, None)?;
+    let k_prot = skins_t.col("Protected", T_BOOL, false, None)?;
+    let k_files = skins_t.col("Files", T_LINK, true, None)?;
+    let k_pending = skins_t.col("DeletePending", T_BOOL, false, None)?;
+    let f_name = usage_t.col("Filename", T_STRING, false, None)?;
+    let f_file = usage_t.col("File", T_LINK, false, None)?;
+    let h_hash = file_t.col("Hash", T_STRING, false, None)?;
+
+    let usage_idx = usage_t.key_index()?;
+    let file_idx = file_t.key_index()?;
+    let missing = |t: &str, k: i64| RealmError(format!("a link points to a missing {t} object (key {k})"));
+
+    let mut out = Vec::with_capacity(skins_t.rows());
+    for li in 0..skins_t.leaves.len() {
+        let ids = skins_t.cell(li, k_id)?;
+        let names = skins_t.strings(li, k_name)?;
+        let creators = skins_t.strings(li, k_creator)?;
+        let insts = skins_t.strings(li, k_inst)?;
+        let prot = skins_t.cell(li, k_prot)?;
+        let pending = skins_t.cell(li, k_pending)?;
+        for row in 0..skins_t.leaves[li].rows {
+            let mut files = Vec::new();
+            for key in list_keys(file, skins_t.list_root(li, k_files, row)?)? {
+                let (ul, ur) = usage_idx.find(key).ok_or_else(|| missing("RealmNamedFileUsage", key))?;
+                let name = usage_t.strings(ul, f_name)?.string(ur)?;
+                let Some(fk) = usage_t.link(ul, f_file, ur)? else { return bad("a file usage without a file") };
+                let (hl, hr) = file_idx.find(fk).ok_or_else(|| missing("File", fk))?;
+                files.push((name, file_t.strings(hl, h_hash)?.string(hr)?));
+            }
+            out.push(SkinRow {
+                id: uuid_text(&ids, row)?,
+                name: names.string(row)?,
+                creator: creators.string(row)?,
+                protected: prot.get(row)? != 0,
+                delete_pending: pending.get(row)? != 0,
+                instantiation: insts.string(row)?,
+                files,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The timing settings kept per difficulty in `client.realm`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct OffsetRows {
+    /// Difficulties in the sets' `Beatmaps` lists (all rulesets, delete-pending sets included).
+    pub beatmap_count: usize,
+    /// Of those, the ones with a `UserSettings` object.
+    pub with_user_settings: usize,
+    /// Whether the set table has an `OnlineOffset` column (lazer 2026.1203.0 has none).
+    pub online_available: bool,
+    /// Difficulty md5 to `UserSettings.Offset`, non-zero only.
+    pub user: std::collections::BTreeMap<String, f64>,
+    /// Difficulty md5 to its set's `OnlineOffset`, non-zero only.
+    pub online: std::collections::BTreeMap<String, f64>,
+}
+
+/// The per-difficulty offsets of `client.realm`.
+///
+/// lazer: OffsetsCommand.cs build (tools/lazer-oracle): every set (also delete-pending ones) and every difficulty in
+/// its `Beatmaps` list; the later of two difficulties with the same md5 wins, and a zero never replaces a value.
+// shortcut: the `OnlineOffset` column is read when a database has one but no database here does, so that part is
+// unproven; check it against the oracle when a lazer version brings the column back.
+pub(crate) fn read_offsets(file: &[u8]) -> R<OffsetRows> {
+    let db = Db::open(file)?;
+    let sets_t = db.table("class_BeatmapSet")?;
+    let maps_t = db.table("class_Beatmap")?;
+    let settings_t = db.table("class_BeatmapUserSettings")?;
+
+    let s_maps = sets_t.col("Beatmaps", T_LINK, true, None)?;
+    let s_online = sets_t.cols.iter().any(|(n, _)| n == "OnlineOffset").then(|| sets_t.col("OnlineOffset", T_INT, false, None)).transpose()?;
+    let m_md5 = maps_t.col("MD5Hash", T_STRING, false, None)?;
+    let m_settings = maps_t.col("UserSettings", T_LINK, false, None)?;
+    let u_offset = settings_t.col("Offset", T_DOUBLE, false, None)?;
+
+    let maps_idx = maps_t.key_index()?;
+    let settings_idx = settings_t.key_index()?;
+    let missing = |t: &str, k: i64| RealmError(format!("a link points to a missing {t} object (key {k})"));
+
+    let mut out = OffsetRows { online_available: s_online.is_some(), ..OffsetRows::default() };
+    for li in 0..sets_t.leaves.len() {
+        let online = s_online.map(|c| sets_t.cell(li, c)).transpose()?;
+        for row in 0..sets_t.leaves[li].rows {
+            let online_offset = match &online {
+                Some(a) => a.get(row)? as f64,
+                None => 0.0,
+            };
+            for key in list_keys(file, sets_t.list_root(li, s_maps, row)?)? {
+                out.beatmap_count += 1;
+                let (ml, mr) = maps_idx.find(key).ok_or_else(|| missing("Beatmap", key))?;
+                let md5 = maps_t.strings(ml, m_md5)?.string(mr)?;
+                let mut offset = 0.0;
+                if let Some(sk) = maps_t.link(ml, m_settings, mr)? {
+                    out.with_user_settings += 1;
+                    let (sl, sr) = settings_idx.find(sk).ok_or_else(|| missing("BeatmapUserSettings", sk))?;
+                    offset = settings_t.cell(sl, u_offset)?.f64(sr)?;
+                }
+                if offset != 0.0 {
+                    out.user.insert(md5.clone(), offset);
+                }
+                if online_offset != 0.0 {
+                    out.online.insert(md5, online_offset);
+                }
+            }
+        }
+    }
+    Ok(out)
 }

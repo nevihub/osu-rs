@@ -63,12 +63,19 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, LibraryError> {
 
 /// Reads the library of the lazer data folder `dir`.
 pub(crate) fn load(dir: &Path) -> Result<Loaded, LibraryError> {
+    let lib = read_with(dir, realm::read)?;
+    Ok(Loaded { root: dir.join("files"), sets: lib.sets, collections: lib.collections })
+}
+
+/// Runs `read` on a fresh temporary copy of `dir/client.realm`, again on a new copy (up to [`ATTEMPTS`] times) when
+/// it does not parse.
+fn read_with<T>(dir: &Path, read: impl Fn(&[u8]) -> Result<T, realm::RealmError>) -> Result<T, LibraryError> {
     let src = dir.join(REALM_FILE);
     let mut last = None;
     for attempt in 0..ATTEMPTS {
         let bytes = snapshot(dir)?;
-        match realm::read(&bytes) {
-            Ok(lib) => return Ok(Loaded { root: dir.join("files"), sets: lib.sets, collections: lib.collections }),
+        match read(&bytes) {
+            Ok(v) => return Ok(v),
             Err(e) => {
                 last = Some(e);
                 if attempt + 1 < ATTEMPTS {
@@ -79,6 +86,206 @@ pub(crate) fn load(dir: &Path) -> Result<Loaded, LibraryError> {
     }
     let reason = last.map_or_else(|| "unknown error".to_string(), |e| e.to_string());
     Err(LibraryError::Realm { path: src, reason })
+}
+
+// ---- skins and offsets -------------------------------------------------------------------------------------------
+
+/// The `game.ini` keys that change how gameplay looks or sounds, and nothing else is ever taken from that file
+/// except the selected skin (`Skin`).
+///
+/// lazer: SkinIndexCommand.cs `settingKeys`.
+const SKIN_SETTING_KEYS: [&str; 23] = [
+    "GameplayCursorSize", "AutoCursorSize", "CursorRotation", "GameplayCursorDuringTouch",
+    "BeatmapSkins", "BeatmapColours", "BeatmapHitsounds",
+    "ComboColourNormalisationAmount",
+    "DimLevel", "BlurLevel", "LightenDuringBreaks", "ShowStoryboard",
+    "HitLighting", "StarFountains",
+    "HUDVisibilityMode", "ShowHealthDisplayWhenCantFail", "FadePlayfieldWhenHealthLow", "KeyOverlay",
+    "ScoreDisplayMode", "IncreaseFirstObjectVisibility", "PositionalHitsoundsLevel",
+    "UIScale", "Scaling",
+];
+
+/// Reads an ini file (shared with a running lazer) and keeps ONLY the values of `keys`. `game.ini` holds a login
+/// token: every other line is dropped as soon as it is read, and nothing is logged. A missing file is no values.
+///
+/// lazer: SkinIndexCommand.cs / OffsetsCommand.cs `readIni`: `key=value` per line, both sides trimmed, a line whose `=`
+/// is its first character is skipped, the last of two equal keys wins.
+fn read_ini_keys(path: &Path, keys: &[&str]) -> Result<std::collections::BTreeMap<String, String>, LibraryError> {
+    use std::io::BufRead;
+    let mut out = std::collections::BTreeMap::new();
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(LibraryError::io(path, e)),
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut raw = Vec::new();
+    let mut first = true;
+    loop {
+        raw.clear();
+        if reader.read_until(b'\n', &mut raw).map_err(|e| LibraryError::io(path, e))? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&raw);
+        let line = if std::mem::take(&mut first) { line.trim_start_matches('\u{feff}') } else { &line };
+        let line = line.trim_end_matches(['\n', '\r']);
+        let Some(eq) = line.find('=').filter(|&eq| eq > 0) else { continue };
+        let key = line[..eq].trim();
+        if keys.contains(&key) {
+            out.insert(key.to_string(), line[eq + 1..].trim().to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// One skin of lazer's database.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazerSkin {
+    /// The skin's id as lazer writes it (lowercase, 8-4-4-4-12).
+    pub id: String,
+    pub name: String,
+    pub creator: String,
+    /// lazer's built-in skins.
+    pub protected: bool,
+    pub delete_pending: bool,
+    /// This is the skin `game.ini` selects.
+    pub selected: bool,
+    /// The type name lazer builds the skin from (`InstantiationInfo`); empty for a skin imported before the field existed.
+    pub instantiation: String,
+    /// The class part of `instantiation`: `osu.Game.Skinning.LegacySkin` when it is empty.
+    pub class: String,
+    /// File name in the skin (may contain `/`) and the file's sha256, in list order.
+    pub files: Vec<(String, String)>,
+}
+
+/// Every skin of lazer's database and the gameplay settings of `game.ini`: what `reference/library/skins.json` holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazerSkins {
+    /// lazer's file store: a file with hash `h` is at `<files_root>/<h[0]>/<h[0..2]>/<h>`.
+    pub files_root: PathBuf,
+    /// The `Skin` value of `game.ini`.
+    pub selected_skin_id: Option<String>,
+    /// Whether that id is a skin of the database (a built-in skin that lazer builds without files is not).
+    pub selected_skin_found: bool,
+    /// The whitelisted `game.ini` values, typed as the oracle writes them: `true`/`false`, a number, or text.
+    pub settings: std::collections::BTreeMap<String, serde_json::Value>,
+    pub skins: Vec<LazerSkin>,
+}
+
+/// A `game.ini` value as a JSON value: a boolean, else a number, else text.
+fn setting_value(text: &str) -> serde_json::Value {
+    use serde_json::Value;
+    let t = text.trim();
+    if t.eq_ignore_ascii_case("true") {
+        return Value::Bool(true);
+    }
+    if t.eq_ignore_ascii_case("false") {
+        return Value::Bool(false);
+    }
+    if let Ok(d) = t.parse::<f64>()
+        && d.is_finite()
+    {
+        // The oracle writes 1.0 as `1`, which reads back as an integer.
+        return if d.fract() == 0.0 && d.abs() < 9.0e15 { Value::from(d as i64) } else { Value::from(d) };
+    }
+    Value::String(text.to_string())
+}
+
+/// Reads the skins of the lazer data folder `dir` (its `client.realm`, from a temporary copy, and `game.ini`).
+///
+/// lazer: SkinIndexCommand.cs. Only the keys in the oracle's list are taken from `game.ini`, plus `Skin`.
+pub fn read_lazer_skins(dir: &Path) -> Result<LazerSkins, LibraryError> {
+    let src = dir.join(REALM_FILE);
+    let rows = read_with(dir, realm::read_skins)?;
+    let mut keys = SKIN_SETTING_KEYS.to_vec();
+    keys.push("Skin");
+    let mut ini = read_ini_keys(&dir.join("game.ini"), &keys)?;
+    let selected = ini.remove("Skin").filter(|s| !s.is_empty());
+    let settings = SKIN_SETTING_KEYS.iter().filter_map(|k| ini.get(*k).map(|v| ((*k).to_string(), setting_value(v)))).collect();
+    let mut found = false;
+    let mut skins = Vec::with_capacity(rows.len());
+    for r in rows {
+        let is_selected = selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&r.id));
+        found |= is_selected;
+        let class = r.instantiation.split(',').next().map_or("", str::trim);
+        let class = if class.is_empty() { "osu.Game.Skinning.LegacySkin".to_string() } else { class.to_string() };
+        skins.push(LazerSkin {
+            id: r.id,
+            name: r.name,
+            creator: r.creator,
+            protected: r.protected,
+            delete_pending: r.delete_pending,
+            selected: is_selected,
+            instantiation: r.instantiation,
+            class,
+            files: r.files,
+        });
+    }
+    if skins.is_empty() {
+        return Err(LibraryError::Realm { path: src, reason: "the database has no skins".into() });
+    }
+    Ok(LazerSkins { files_root: dir.join("files"), selected_skin_id: selected, selected_skin_found: found, settings, skins })
+}
+
+/// Every setting of lazer that shifts timing: what `reference/library/offsets.json` holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazerOffsets {
+    /// `AudioOffset` of `game.ini` (0 when the key is missing).
+    pub global_audio_offset_ms: f64,
+    pub global_audio_offset_in_game_ini: bool,
+    pub adjust_beatmap_offset_automatically: bool,
+    /// `AudioUseExperimentalWasapi` of `framework.ini`; lazer turns it on unless the file says otherwise.
+    pub audio_use_experimental_wasapi: bool,
+    /// lazer: FramedBeatmapClock.updatePlatformOffset: Windows 15, minus 25 with experimental WASAPI.
+    pub platform_offset_ms_windows: f64,
+    pub beatmap_count: usize,
+    pub beatmaps_with_user_settings: usize,
+    pub online_offset_available: bool,
+    /// Difficulty md5 to `BeatmapInfo.UserSettings.Offset`, non-zero only.
+    pub beatmap_user_offsets_ms: std::collections::BTreeMap<String, f64>,
+    /// Difficulty md5 to the set's online offset, non-zero only.
+    pub set_online_offsets_ms: std::collections::BTreeMap<String, f64>,
+}
+
+/// Reads the offsets of the lazer data folder `dir` (`client.realm` from a temporary copy, `game.ini`, `framework.ini`).
+///
+/// lazer: OffsetsCommand.cs. Only `AudioOffset` and `AutomaticallyAdjustBeatmapOffset` are taken from `game.ini` and
+/// only `AudioUseExperimentalWasapi` from `framework.ini`. A value that does not parse is an error (as in the oracle).
+pub fn read_lazer_offsets(dir: &Path) -> Result<LazerOffsets, LibraryError> {
+    let src = dir.join(REALM_FILE);
+    let rows = read_with(dir, realm::read_offsets)?;
+    let game = read_ini_keys(&dir.join("game.ini"), &["AudioOffset", "AutomaticallyAdjustBeatmapOffset"])?;
+    let framework = read_ini_keys(&dir.join("framework.ini"), &["AudioUseExperimentalWasapi"])?;
+    let bad = |what: &str| LibraryError::Realm { path: src.clone(), reason: format!("{what} in game.ini or framework.ini does not parse") };
+    let parse_bool = |t: &str| match t.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    let global = match game.get("AudioOffset") {
+        Some(g) => g.trim().parse::<f64>().map_err(|_| bad("AudioOffset"))?,
+        None => 0.0,
+    };
+    let auto = match game.get("AutomaticallyAdjustBeatmapOffset") {
+        Some(a) => parse_bool(a).ok_or_else(|| bad("AutomaticallyAdjustBeatmapOffset"))?,
+        None => false,
+    };
+    let experimental = match framework.get("AudioUseExperimentalWasapi") {
+        Some(e) => parse_bool(e).ok_or_else(|| bad("AudioUseExperimentalWasapi"))?,
+        None => true,
+    };
+    Ok(LazerOffsets {
+        global_audio_offset_ms: global,
+        global_audio_offset_in_game_ini: game.contains_key("AudioOffset"),
+        adjust_beatmap_offset_automatically: auto,
+        audio_use_experimental_wasapi: experimental,
+        platform_offset_ms_windows: 15.0 + if experimental { -25.0 } else { 0.0 },
+        beatmap_count: rows.beatmap_count,
+        beatmaps_with_user_settings: rows.with_user_settings,
+        online_offset_available: rows.online_available,
+        beatmap_user_offsets_ms: rows.user,
+        set_online_offsets_ms: rows.online,
+    })
 }
 
 /// lazer's default data folder: `%APPDATA%\osu` on Windows, `~/Library/Application Support/osu` on macOS,
@@ -209,6 +416,205 @@ mod tests {
         }
         eprintln!("damaged reads that were errors: {failed} of 132");
         assert!(failed > 0, "the damage never mattered: the test proves nothing");
+    }
+
+    #[test]
+    fn ini_reading_keeps_only_the_named_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("game.ini");
+        std::fs::write(&p, "\u{feff}Token = SECRET-VALUE\r\nAudioOffset = -3.5 \r\n=x\r\n  Skin=abc  \nAudioOffset=4\nnoequals\nToken2=SECRET\n").unwrap();
+        let got = read_ini_keys(&p, &["AudioOffset", "Skin"]).unwrap();
+        assert_eq!(got.len(), 2, "{:?}", got.keys().collect::<Vec<_>>());
+        assert_eq!(got["AudioOffset"], "4", "the later of two equal keys wins");
+        assert_eq!(got["Skin"], "abc");
+        assert!(read_ini_keys(&tmp.path().join("none.ini"), &["Skin"]).unwrap().is_empty(), "a missing file is no values");
+    }
+
+    #[test]
+    fn setting_values_are_typed_as_the_oracle_writes_them() {
+        use serde_json::Value;
+        assert_eq!(setting_value("True"), Value::Bool(true));
+        assert_eq!(setting_value("false"), Value::Bool(false));
+        assert_eq!(setting_value("1"), Value::from(1));
+        assert_eq!(setting_value("0.69"), Value::from(0.69));
+        assert_eq!(setting_value("-2"), Value::from(-2));
+        assert_eq!(setting_value("Always"), Value::String("Always".into()));
+        assert_eq!(setting_value("NaN"), Value::String("NaN".into()), "JSON has no NaN");
+    }
+
+    /// `files` of a skin in file order, duplicates kept.
+    #[derive(Debug, Default, PartialEq)]
+    struct OrderedFiles(Vec<(String, String)>);
+
+    impl<'de> serde::Deserialize<'de> for OrderedFiles {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = OrderedFiles;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a map")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+                    let mut v = Vec::new();
+                    while let Some(kv) = m.next_entry::<String, String>()? {
+                        v.push(kv);
+                    }
+                    Ok(OrderedFiles(v))
+                }
+            }
+            d.deserialize_map(V)
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OracleSkin {
+        id: String,
+        name: String,
+        creator: String,
+        protected: bool,
+        delete_pending: bool,
+        selected: bool,
+        instantiation: String,
+        class: String,
+        files: OrderedFiles,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OracleSkins {
+        files_root: PathBuf,
+        selected_skin_id: Option<String>,
+        selected_skin_found: bool,
+        settings: std::collections::BTreeMap<String, serde_json::Value>,
+        skins: Vec<OracleSkin>,
+    }
+
+    fn oracle_inputs(env_var: &str, rel: &str) -> Option<(PathBuf, PathBuf)> {
+        let file = std::env::var_os(env_var).map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel), PathBuf::from);
+        let data = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir);
+        let data = data.filter(|_| file.is_file());
+        if data.is_none() {
+            eprintln!("skipped: no lazer data folder or no {}", file.display());
+        }
+        data.map(|d| (d, file))
+    }
+
+    /// PROVEN against the oracle: the skins and `game.ini` settings read in Rust equal what the C# `skin-index` command
+    /// wrote to `reference/library/skins.json` from the same database. `OSU_REALM_ORACLE_SKINS` names a freshly
+    /// written file elsewhere.
+    #[test]
+    fn skins_match_the_oracle_skin_index_field_by_field() {
+        let Some((data, file)) = oracle_inputs("OSU_REALM_ORACLE_SKINS", "reference/library/skins.json") else { return };
+        let want: OracleSkins = serde_json::from_slice(&std::fs::read(&file).unwrap()).expect("the oracle skin index parses");
+        let t = std::time::Instant::now();
+        let got = read_lazer_skins(&data).expect("the Rust reader reads the skins");
+        eprintln!("skins read in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+
+        let mut n = 0usize;
+        let mut first: Vec<String> = Vec::new();
+        let mut note = |s: String| {
+            n += 1;
+            if first.len() < 40 {
+                first.push(s);
+            }
+        };
+        if want.files_root != got.files_root {
+            eprintln!("note: files root differs: oracle {:?} rust {:?}", want.files_root, got.files_root);
+        }
+        if want.selected_skin_id != got.selected_skin_id {
+            note(format!("selected_skin_id: oracle {:?} rust {:?}", want.selected_skin_id, got.selected_skin_id));
+        }
+        if want.selected_skin_found != got.selected_skin_found {
+            note(format!("selected_skin_found: oracle {} rust {}", want.selected_skin_found, got.selected_skin_found));
+        }
+        if want.settings != got.settings {
+            note(format!("settings: oracle {:?} rust {:?}", want.settings, got.settings));
+        }
+        if want.skins.len() != got.skins.len() {
+            note(format!("skin count: oracle {} rust {}", want.skins.len(), got.skins.len()));
+        }
+        let mut files = 0usize;
+        for (i, (w, g)) in want.skins.iter().zip(&got.skins).enumerate() {
+            macro_rules! cmp {
+                ($f:ident) => {
+                    if w.$f != g.$f {
+                        note(format!("skin {i} ({:?}) {}: oracle {:?} rust {:?}", w.name, stringify!($f), w.$f, g.$f));
+                    }
+                };
+            }
+            cmp!(id);
+            cmp!(name);
+            cmp!(creator);
+            cmp!(protected);
+            cmp!(delete_pending);
+            cmp!(selected);
+            cmp!(instantiation);
+            cmp!(class);
+            files += g.files.len();
+            if w.files.0 != g.files {
+                note(format!("skin {i} ({:?}) files: oracle {} rust {} entries, or different ones", w.name, w.files.0.len(), g.files.len()));
+            }
+        }
+        eprintln!("compared {} skins, {files} files, {} settings: {n} mismatches", got.skins.len(), got.settings.len());
+        assert_eq!(n, 0, "{n} mismatches, first ones:\n{}", first.join("\n"));
+        assert!(!got.skins.is_empty());
+    }
+
+    /// PROVEN against the oracle: the offsets read in Rust equal what the C# `offsets` command wrote to
+    /// `reference/library/offsets.json`. `OSU_REALM_ORACLE_OFFSETS` names a freshly written file elsewhere.
+    #[test]
+    fn offsets_match_the_oracle_offsets_field_by_field() {
+        let Some((data, file)) = oracle_inputs("OSU_REALM_ORACLE_OFFSETS", "reference/library/offsets.json") else { return };
+        let want: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).expect("the oracle offsets parse");
+        let t = std::time::Instant::now();
+        let got = read_lazer_offsets(&data).expect("the Rust reader reads the offsets");
+        eprintln!("offsets read in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+
+        let mut n = 0usize;
+        let mut first: Vec<String> = Vec::new();
+        let mut note = |s: String| {
+            n += 1;
+            if first.len() < 40 {
+                first.push(s);
+            }
+        };
+        let num = |k: &str| want[k].as_f64().unwrap_or_else(|| panic!("no number {k}"));
+        let flag = |k: &str| want[k].as_bool().unwrap_or_else(|| panic!("no bool {k}"));
+        let count = |k: &str| want[k].as_u64().unwrap_or_else(|| panic!("no count {k}")) as usize;
+        let mut check = |what: &str, w: String, g: String| {
+            if w != g {
+                note(format!("{what}: oracle {w} rust {g}"));
+            }
+        };
+        check("global_audio_offset_ms", num("global_audio_offset_ms").to_string(), got.global_audio_offset_ms.to_string());
+        let source = want["global_audio_offset_source"].as_str().unwrap();
+        check("global_audio_offset_source", (source == "game.ini AudioOffset").to_string(), got.global_audio_offset_in_game_ini.to_string());
+        check("adjust_beatmap_offset_automatically", flag("adjust_beatmap_offset_automatically").to_string(), got.adjust_beatmap_offset_automatically.to_string());
+        check("audio_use_experimental_wasapi", flag("audio_use_experimental_wasapi").to_string(), got.audio_use_experimental_wasapi.to_string());
+        check("platform_offset_ms_windows", num("platform_offset_ms_windows").to_string(), got.platform_offset_ms_windows.to_string());
+        check("beatmap_count", count("beatmap_count").to_string(), got.beatmap_count.to_string());
+        check("beatmaps_with_user_settings", count("beatmaps_with_user_settings").to_string(), got.beatmaps_with_user_settings.to_string());
+        check("online_offset_available", flag("online_offset_available").to_string(), got.online_offset_available.to_string());
+        for (key, have) in [("beatmap_user_offsets_ms", &got.beatmap_user_offsets_ms), ("set_online_offsets_ms", &got.set_online_offsets_ms)] {
+            let w: std::collections::BTreeMap<String, f64> =
+                want[key].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap())).collect();
+            // Compared as text: the doubles are bit-exact (shortest round-trip text).
+            let a = format!("{w:?}");
+            let b = format!("{have:?}");
+            if a != b {
+                let diff = w.iter().filter(|(k, v)| have.get(*k).map(|x| x.to_bits()) != Some(v.to_bits())).count() + have.keys().filter(|k| !w.contains_key(*k)).count();
+                note(format!("{key}: oracle {} entries, rust {}, {diff} differ", w.len(), have.len()));
+            }
+        }
+        eprintln!(
+            "offsets: global {} ms, platform {} ms, {} difficulties, {} with user settings, {} user offsets, {} online offsets: {n} mismatches",
+            got.global_audio_offset_ms,
+            got.platform_offset_ms_windows,
+            got.beatmap_count,
+            got.beatmaps_with_user_settings,
+            got.beatmap_user_offsets_ms.len(),
+            got.set_online_offsets_ms.len()
+        );
+        assert_eq!(n, 0, "{n} mismatches, first ones:\n{}", first.join("\n"));
     }
 
     /// PROVEN against the oracle: the pure-Rust reader of this PC's `client.realm` gives exactly what the C# tool wrote to

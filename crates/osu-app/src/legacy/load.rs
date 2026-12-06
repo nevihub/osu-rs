@@ -7,8 +7,8 @@ use osu_skin::elements::{self, CircleKind, Judgement, JudgementKind};
 use osu_skin::{Colour, Font, Skin, SkinIndex, SkinOptions, SkinStack, Tex};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::sync::Arc;
+use std::time::Instant;
 
 /// Which skin the window draws with.
 pub enum Selection {
@@ -127,23 +127,10 @@ pub struct Picked {
     pub index: Arc<SkinIndex>,
 }
 
-/// `skins.json` is about 9 MB: it is parsed once per process and again only when the file changes (path and
-/// modification time are the key).
-fn cached_index(path: &Path) -> Result<Arc<SkinIndex>, String> {
-    type Slot = (PathBuf, Option<SystemTime>, Arc<SkinIndex>);
-    static CACHE: Mutex<Option<Slot>> = Mutex::new(None);
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((p, m, index)) = slot.as_ref()
-        && p == path
-        && *m == modified
-        && modified.is_some()
-    {
-        return Ok(Arc::clone(index));
-    }
-    let index = Arc::new(SkinIndex::load(path).map_err(err)?);
-    *slot = Some((path.to_path_buf(), modified, Arc::clone(&index)));
-    Ok(index)
+/// The skin index of this PC's lazer: its database, else `skins.json`. It is built once per process and again only
+/// when the file it came from changes (see [`crate::lazer_db`]).
+fn cached_index() -> Result<Arc<SkinIndex>, String> {
+    crate::lazer_db::skin_index()
 }
 
 /// A built-in skin whose HUD layout lazer's own code gives.
@@ -175,7 +162,7 @@ pub fn builtin_hud(choice: Option<&str>) -> Option<BuiltinHud> {
         return None;
     }
     // No index (no lazer data): the Argon look is what is drawn, as `pick` has it.
-    let Some(index) = crate::paths::skin_index().ok().and_then(|p| cached_index(&p).ok()) else {
+    let Some(index) = cached_index().ok() else {
         return choice.is_none().then_some(BuiltinHud::Argon);
     };
     let entry = match choice {
@@ -203,23 +190,28 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     // A folder path: a skin outside lazer's store (stable's Skins folder), with lazer's settings still read from the
     // index when there is one.
     if let Some(dir) = choice.map(Path::new).filter(|p| p.is_dir()) {
-        let index = cached_index(&crate::paths::skin_index().map_err(|e| format!("--skin {}: {e} (lazer's settings come from the index)", dir.display()))?)?;
+        let index = cached_index().map_err(|e| format!("--skin {}: {e} (lazer's settings come from its database or the index)", dir.display()))?;
         let fallback = match classic_dir() {
             Some(d) => Some(Skin::from_folder(&d, SkinOptions { is_classic_default: true, ..SkinOptions::default() }).map_err(err)?),
             None => None,
         };
         return Ok(Some(Picked { user: Skin::from_folder(dir, SkinOptions::default()).map_err(err)?, fallback, index }));
     }
-    let path = match crate::paths::skin_index() {
-        Ok(p) => p,
+    let index = match cached_index() {
+        Ok(i) => i,
         Err(e) => {
             return match choice {
-                Some(c) => Err(format!("--skin {c:?}: {e} (the index comes from the lazer database tool)")),
-                None => Ok(None),
+                Some(c) => Err(format!("--skin {c:?}: {e} (the skins come from lazer's database, or from the index of the lazer database tool)")),
+                // No lazer data at all is normal on a PC without lazer; a database or index that is there but bad is not.
+                None => {
+                    if !e.contains("cannot find reference/library/skins.json") {
+                        crate::diag_warn!("skins: {e}; drawing the Argon look");
+                    }
+                    Ok(None)
+                }
             };
         }
     };
-    let index = cached_index(&path)?;
     let entry = match choice {
         Some(c) => {
             let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();

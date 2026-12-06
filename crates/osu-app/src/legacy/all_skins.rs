@@ -1,14 +1,14 @@
 //! Loads every skin of the user's lazer library (read-only) through the real loader and prints one line each.
-//! `cargo test -p osu-app all_skins -- --ignored --nocapture`. Needs a GPU adapter, `reference/library/skins.json`
-//! and the classic fall-back folder.
+//! `cargo test -p osu-app all_skins -- --ignored --nocapture`. Needs a GPU adapter, lazer's database (or
+//! `reference/library/skins.json`) and the classic fall-back folder.
 
 use osu_render::{RenderConfig, Renderer};
-use osu_skin::{Skin, SkinIndex, SkinOptions};
+use osu_skin::{Skin, SkinOptions};
 
 #[test]
 #[ignore = "reads the user's whole skin library"]
 fn all_skins() {
-    let index = SkinIndex::load(&crate::paths::skin_index().unwrap()).unwrap();
+    let index = crate::lazer_db::skin_index().unwrap();
     let classic = super::load::classic_dir().expect("no .assets/lazer-classic");
     let (mut ok, mut bad) = (0, 0);
     for e in index.skins.iter().filter(|e| e.is_file_skin()) {

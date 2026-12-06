@@ -21,6 +21,7 @@ pub mod input;
 pub mod keys;
 pub mod latency_view;
 pub mod tablet_view;
+pub mod lazer_db;
 pub mod lazer_field;
 pub mod lazer_flow;
 pub mod lazer_hud;

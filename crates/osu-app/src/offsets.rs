@@ -76,9 +76,16 @@ impl LazerOffsets {
         Ok(Self { global_ms: num("global_audio_offset_ms")?, platform_ms: num("platform_offset_ms_windows")?, beatmaps })
     }
 
+    /// The offsets of this PC's lazer, read from its database (`client.realm`, a temporary copy, read only) and, with
+    /// no database or one that cannot be read, from `reference/library/offsets.json`. With neither there are no
+    /// offsets, and the second value says why.
+    pub fn load() -> (Self, Option<String>) {
+        crate::lazer_db::lazer_offsets()
+    }
+
     /// Reads `reference/library/offsets.json`; with no such file (or a bad one) there are no offsets, and the second
     /// value says why.
-    pub fn load() -> (Self, Option<String>) {
+    pub fn load_json() -> (Self, Option<String>) {
         let path = match crate::paths::find("reference/library/offsets.json") {
             Ok(p) => p,
             Err(e) => return (Self::default(), Some(e)),

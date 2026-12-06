@@ -2,7 +2,7 @@
 //! `OSU_RS_SETTINGS` environment variable). lazer's folder is never written.
 //!
 //! The first time there is no file, the settings are seeded from the user's lazer settings (`framework.ini`,
-//! `game.ini` and `reference/library/skins.json`, read only, and only the keys named in [`seed_from_lazer`]).
+//! `game.ini` and the skin list of lazer's database or `reference/library/skins.json`, read only, and only the keys named in [`seed_from_lazer`]).
 //!
 //! The hit keys then come from the user's osu! stable config (`keyOsuLeft`, `keyOsuRight`; read only, `key` lines
 //! only, see [`crate::keys`]), and once more for a file written before schema 2.
@@ -360,12 +360,10 @@ fn ini_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-/// The selected skin's name in `skins.json` (read only), if the file is there.
-fn lazer_skin_name() -> Option<String> {
-    let path = crate::paths::skin_index().ok()?;
-    let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let id = v.get("selected_skin_id")?.as_str()?;
-    v.get("skins")?.as_array()?.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id))?.get("name")?.as_str().map(str::to_string)
+/// The selected skin's name in lazer's database in `dir` (read only), else in `skins.json`, if either is there.
+fn lazer_skin_name(dir: &Path) -> Option<String> {
+    let index = crate::lazer_db::skin_index_in(Some(dir)).ok()?;
+    index.selected().map(|s| s.name.clone())
 }
 
 /// Our settings with the values lazer has for them. Reads only these keys: `VolumeUniversal`, `VolumeMusic`,
@@ -479,7 +477,7 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>, stable_cfg: Option<&Path
         }
     }
     let mut s = match lazer_dir.filter(|d| d.is_dir()) {
-        Some(d) => seed_from_lazer(d, lazer_skin_name()),
+        Some(d) => seed_from_lazer(d, lazer_skin_name(d)),
         None => Settings::default(),
     };
     if let Some(cfg) = stable_cfg.filter(|c| c.is_file()) {
@@ -676,17 +674,13 @@ pub fn button_of_key(key: winit::keyboard::KeyCode) -> Option<bool> {
     }
 }
 
-/// The skin names the player can pick: `argon`, then every skin of `skins.json`.
+/// The skin names the player can pick: `argon`, then every skin of lazer's database (else of `skins.json`).
 pub fn skin_names() -> Vec<String> {
     let mut out = vec!["argon".to_string()];
-    let Ok(path) = crate::paths::skin_index() else { return out };
-    let Ok(bytes) = std::fs::read(path) else { return out };
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return out };
-    if let Some(list) = v.get("skins").and_then(Value::as_array) {
-        for n in list.iter().filter_map(|s| s.get("name").and_then(Value::as_str)) {
-            if !out.iter().any(|o| o == n) {
-                out.push(n.to_string());
-            }
+    let Ok(index) = crate::lazer_db::skin_index() else { return out };
+    for s in &index.skins {
+        if !out.contains(&s.name) {
+            out.push(s.name.clone());
         }
     }
     out
