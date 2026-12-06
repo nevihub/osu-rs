@@ -134,12 +134,10 @@ says which one it was (`cache`). `play-dense` and `map-switch` need the lazer li
   the window. English Windows counter names only; the column is n/a otherwise.
 - Startup: `first menu frame`, `interactive main menu` (the intro finished) and `launch to first present` (PresentMon),
   all from process start; `first gameplay frame` on the run clock; `pick to first frame` after a menu pick.
-  "First note" is not logged by the game: the first gameplay frame stands in for it (the first object comes a lead-in
-  later, the same in A and B).
-- Audio: `max callback gap` from the game's run summary (printed only after a play, so n/a for menu workloads). **Glitch
-  count is n/a**: `osu-audio` has no underrun counter (`AudioStats` has `callback_count` and `max_callback_gap_ms` only).
-  Proposal for crates/osu-audio: an `underruns: u64` in `AudioStats`, incremented where the callback finds the mixer
-  starved, and one line `audio: underruns N` in the run summary; the rig already parses that line.
+  `pick to first music sample` comes from the game's line `timing: first music sample N ms after the menu pick` (the first
+  callback that wrote the new music into the device buffer; the device plays it one output delay later).
+- Audio: `max callback gap` from the game's run summary (printed only after a play, so n/a for menu workloads). **Glitch count** is the game's line `audio: underruns N (source: ...)`: WASAPI shared reports an empty queue at a
+  wake-up (source `backend`); other outputs count callbacks that came more than twice their own duration late (`late callbacks`).
 - The environment is in the JSON: CPU, GPU and driver (WMI, which can report an old refresh rate; the measured
   `refresh_hz` comes from Windows' device caps), OS, power plan, desktop size and refresh rate, requested backend, and per
   run the backend, adapter and present mode the game printed.

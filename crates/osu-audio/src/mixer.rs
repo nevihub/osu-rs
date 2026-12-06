@@ -205,6 +205,8 @@ pub(crate) struct Mixer {
     music_scratch: Vec<f32>,
 
     music: Option<Arc<MusicBuffer>>,
+    /// A music was installed and no callback has rendered it yet (`StatsShared::first_music_ns`).
+    first_music_pending: bool,
     samples: Box<[Option<Arc<SampleBuffer>>]>,
     voices: Vec<Voice>,
     voice_seq: u64,
@@ -264,6 +266,7 @@ impl Mixer {
             speed_processor: make_speed_processor(speed_mode, device_rate.max(1)),
             music_scratch: vec![0.0; MUSIC_CHUNK_FRAMES * 2],
             music: None,
+            first_music_pending: false,
             samples: samples_vec.into_boxed_slice(),
             voices: Vec::with_capacity(MAX_VOICES),
             voice_seq: 0,
@@ -365,6 +368,7 @@ impl Mixer {
                     if let Some(old) = self.music.replace(music) {
                         self.send_garbage(Garbage::Music(old));
                     }
+                    self.first_music_pending = true;
                     let rate = transport.as_ref().map_or(self.rate, |t| t.rate);
                     transport = Some(PendingTransport {
                         epoch,
@@ -530,6 +534,11 @@ impl Mixer {
         transport
     }
 
+    /// A WASAPI shared wake-up that found `queued` frames in the endpoint buffer (zero after warm-up = underrun).
+    pub fn note_wake(&self, queued: u32, past_warmup: bool) {
+        self.stats.note_wake(queued, past_warmup);
+    }
+
     /// The output delay changed for good (the backend queues a different amount): the next callbacks measure the
     /// steady latency again instead of keeping the old one.
     pub fn relock_latency(&mut self) {
@@ -554,8 +563,9 @@ impl Mixer {
         };
         let latency_ms = latency.as_secs_f64() * 1000.0;
 
+        let expected_ns = (frame_count as u64).saturating_mul(1_000_000_000) / u64::from(self.device_rate.max(1));
         self.stats
-            .record_callback(now_ns, frame_count as u32, latency_ms);
+            .record_callback(now_ns, frame_count as u32, latency_ms, expected_ns);
 
         // 1. Drain control commands and update playback timeline + PLL clock.
         let transport = self.drain_commands(now_ns);
@@ -713,6 +723,10 @@ impl Mixer {
 
         if !render_music {
             self.stats.levels.idle(now_ns);
+        } else if self.first_music_pending && frame_count > 0 {
+            // lazer: no counterpart; the first callback that writes this music into the device buffer
+            self.first_music_pending = false;
+            self.stats.first_music_ns.store(now_ns, Ordering::Release);
         }
         let mut done = 0usize;
         while done < frame_count {

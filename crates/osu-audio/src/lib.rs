@@ -285,6 +285,12 @@ pub struct AudioStats {
     pub output_delay_ms: f64,
     pub callback_count: u64,
     pub max_callback_gap_ms: f64,
+    /// Output callbacks that could not fill their buffer in time. Source: see [`Self::underrun_source`].
+    pub underruns: u64,
+    /// Where `underruns` comes from: "backend" (WASAPI shared reported an empty queue at a wake-up) or
+    /// "late callbacks" (no backend report; the mixer counts callbacks that came more than twice their own
+    /// duration after the previous one).
+    pub underrun_source: &'static str,
     /// Fatal stream error if the output device was lost or stopped unexpectedly.
     pub stream_error: Option<StreamError>,
     /// How many times the output was re-opened after a loss (see [`AudioEngine::reopen`]).
@@ -710,6 +716,7 @@ impl AudioEngine {
         let now_ns = self.shared.clock.time.now_ns();
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
+        self.shared.stats.first_music_ns.store(u64::MAX, Ordering::Release);
         ctrl.push_cmd(Cmd::SetMusic {
             music: Arc::clone(&music),
             epoch,
@@ -1466,6 +1473,30 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// How long after `since` the first callback rendered the music installed last (the music is written into the
+    /// device buffer then; the device plays it [`AudioStats::output_delay_ms`] later). `None` until that callback ran,
+    /// and on the fake clock, which has no `Instant`s. A play that starts at once reads this after the pick.
+    pub fn first_music_after(&self, since: Instant) -> Option<Duration> {
+        let at = self.shared.stats.first_music_ns.load(Ordering::Acquire);
+        if at == u64::MAX {
+            return None;
+        }
+        let from = self.shared.clock.time.ns_at(since)?;
+        Some(Duration::from_nanos((at as i128 - from).max(0) as u64))
+    }
+
+    /// The engine's clock now, ns (the time base of [`first_music_ns`](Self::first_music_ns)).
+    pub fn now_ns(&self) -> u64 {
+        self.shared.clock.time.now_ns()
+    }
+
+    /// The engine clock time of the first callback that rendered the music installed last (see
+    /// [`first_music_after`](Self::first_music_after)); `None` until then.
+    pub fn first_music_ns(&self) -> Option<u64> {
+        let at = self.shared.stats.first_music_ns.load(Ordering::Acquire);
+        (at != u64::MAX).then_some(at)
+    }
+
     /// Returns a snapshot of current device and callback telemetry.
     pub fn stats(&self) -> AudioStats {
         let (device_name, output_path, fallback_reason, sample_rate, channels, reopen_count, raw_mode) = {
@@ -1496,6 +1527,8 @@ impl AudioEngine {
             callback_count: st.callback_count.load(Ordering::Relaxed),
             max_callback_gap_ms: st.max_callback_gap_ns.load(Ordering::Relaxed) as f64
                 / 1_000_000.0,
+            underruns: st.underruns.load(Ordering::Relaxed),
+            underrun_source: if st.backend_reports.load(Ordering::Relaxed) { "backend" } else { "late callbacks" },
             stream_error: self.shared.error_slot.get(),
             reopen_count,
             active_voices: st.active_voices.load(Ordering::Relaxed),
@@ -1822,6 +1855,59 @@ mod tests {
             "drift after 10 minutes: expected {expected_samples_ms} ms, got {actual_ms} ms"
         );
         assert_eq!(engine.stats().callback_count, callbacks);
+    }
+
+    #[test]
+    fn late_callbacks_count_as_underruns() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
+        );
+        for _ in 0..10 {
+            dev.step();
+        }
+        assert_eq!(engine.stats().underruns, 0);
+        dev.advance_time(Duration::from_millis(40)); // a callback 50 ms after the last one (10 ms buffers)
+        dev.step();
+        for _ in 0..5 {
+            dev.step();
+        }
+        let s = engine.stats();
+        assert_eq!(s.underruns, 1);
+        assert_eq!(s.underrun_source, "late callbacks");
+    }
+
+    #[test]
+    fn first_music_callback_is_stamped_once_per_install() {
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
+        );
+        let mut wav = Vec::new();
+        let data = 48_000usize * 4 * 2;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + data) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data as u32).to_le_bytes());
+        wav.resize(wav.len() + data, 0);
+        engine.load_music(wav).unwrap();
+        dev.step(); // paused: nothing rendered
+        assert_eq!(engine.first_music_ns(), None);
+        engine.play();
+        dev.advance_time(Duration::from_millis(5));
+        let t = dev.time_ns();
+        dev.step();
+        assert_eq!(engine.first_music_ns(), Some(t));
+        dev.step();
+        assert_eq!(engine.first_music_ns(), Some(t));
     }
 
     #[test]

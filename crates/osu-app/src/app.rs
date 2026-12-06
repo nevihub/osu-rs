@@ -167,6 +167,8 @@ pub(crate) struct App {
     /// The menu pick (or process start) this play began from, for the first-frame line.
     pick_at: Option<Instant>,
     first_frame_noted: bool,
+    /// The "first music sample" line was printed for the pick (once).
+    first_music_noted: bool,
     /// The raw input thread's drop count when this play took it (it is cumulative over the run).
     raw_dropped_base: u64,
     show_ur: bool,
@@ -592,6 +594,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         music_load_started,
         pick_at: kit.pick_at.take(),
         first_frame_noted: false,
+        first_music_noted: false,
         raw_dropped_base: raw.as_ref().map_or(0, RawInput::dropped),
         show_ur: true,
         fail_at: None,
@@ -2019,6 +2022,13 @@ impl App {
             }
         }
         self.stats.d.frame_work(now.elapsed());
+        if !self.first_music_noted
+            && let Some(at) = self.pick_at
+            && let Some(d) = self.audio.first_music_after(at)
+        {
+            self.first_music_noted = true;
+            println!("timing: first music sample {:.1} ms after the menu pick (written to the device buffer; the device plays it about {:.1} ms later)", d.as_secs_f64() * 1000.0, self.audio.stats().output_delay_ms);
+        }
         if !self.first_frame_noted {
             self.first_frame_noted = true;
             if let Some(at) = self.pick_at {
@@ -2087,6 +2097,7 @@ impl App {
             "audio: callbacks {}, max callback gap {:.2} ms, buffer {} frames, re-opened {} times",
             a.callback_count, a.max_callback_gap_ms, a.buffer_frames, s.audio_reopens
         );
+        println!("audio: underruns {} (source: {})", a.underruns, a.underrun_source);
         let hl = self.audio.hit_latency();
         if hl.keyed > 0 {
             for (label, value) in crate::latency_view::overlay_rows(&hl) {
@@ -2145,6 +2156,8 @@ impl App {
                 "device": a.device_name,
                 "path": a.output_path.to_string(),
                 "callbacks": a.callback_count,
+                "underruns": a.underruns,
+                "underrun_source": a.underrun_source,
                 "max_callback_gap_ms": (a.max_callback_gap_ms * 1000.0).round() / 1000.0,
                 "output_delay_ms": a.output_delay_ms,
                 "device_reopens_in_run": a.reopen_count,

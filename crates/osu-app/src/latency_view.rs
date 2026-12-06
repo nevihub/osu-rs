@@ -79,6 +79,8 @@ mod tests {
             output_delay_ms: 12.0,
             callback_count: 1,
             max_callback_gap_ms: 0.0,
+            underruns: 0,
+            underrun_source: "late callbacks",
             stream_error: None,
             reopen_count: 0,
             active_voices: 0,

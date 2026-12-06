@@ -56,6 +56,7 @@ METRICS = [
     ("launch_to_first_present_ms", "launch to first present", -1, 0.05, 50, "ms"),
     ("first_gameplay_frame_ms", "first gameplay frame (run clock)", -1, 0.05, 50, "ms"),
     ("pick_to_first_frame_ms", "menu pick to first gameplay frame", -1, 0.05, 50, "ms"),
+    ("pick_to_first_music_ms", "menu pick to first music sample", -1, 0.05, 50, "ms"),
     ("audio_max_callback_gap_ms", "audio max callback gap", -1, 0.10, 0.5, "ms"),
     ("audio_glitches", "audio glitches (underruns)", -1, 0.0, 1, "count"),
 ]
@@ -69,7 +70,7 @@ WORKLOAD_METRICS = {
                    "private_mb_peak", "working_set_mb_peak"],
     "warm-start": ["first_menu_frame_ms", "first_interactive_ms", "launch_to_first_present_ms", "page_faults",
                    "private_mb_peak", "working_set_mb_peak"],
-    "map-switch": ["pick_to_first_frame_ms", "first_gameplay_frame_ms", "private_mb_peak",
+    "map-switch": ["pick_to_first_frame_ms", "pick_to_first_music_ms", "first_gameplay_frame_ms", "private_mb_peak",
                    "working_set_mb_peak", "page_faults"],
 }
 
@@ -305,6 +306,7 @@ RX_INTERACTIVE = re.compile(r"startup: interactive main menu (\d+) ms")
 RX_FIRST_MENU = re.compile(r"startup: first menu frame (\d+) ms")
 RX_BUILT = re.compile(r"startup: main menu built at (\d+) ms")
 RX_FIRST_PICK = re.compile(r"timing: first gameplay frame ([\d.]+) ms after the menu pick \(at (\d+) ms of the run\)")
+RX_FIRST_MUSIC = re.compile(r"timing: first music sample ([\d.]+) ms after the menu pick")
 RX_FIRST_RUN = re.compile(r"timing: first gameplay frame at (\d+) ms of the run")
 RX_ADAPTER = re.compile(r"adapter: (.*) \((\w+)\), present mode: (\S+?),? render thread: (\w+)")
 RX_AUDIO = re.compile(r"audio: callbacks (\d+), max callback gap ([\d.]+) ms")
@@ -326,7 +328,7 @@ class Output:
             with self.lock:
                 self.lines.append(line)
                 for key, rx in (("interactive", RX_INTERACTIVE), ("built", RX_BUILT), ("first_menu", RX_FIRST_MENU), ("first_pick", RX_FIRST_PICK),
-                                ("first_run", RX_FIRST_RUN), ("adapter", RX_ADAPTER), ("audio", RX_AUDIO),
+                                ("first_run", RX_FIRST_RUN), ("first_music", RX_FIRST_MUSIC), ("adapter", RX_ADAPTER), ("audio", RX_AUDIO),
                                 ("glitch", RX_AUDIO_GLITCH)):
                     m = rx.search(line)
                     if m and key not in self.marks:
@@ -634,6 +636,9 @@ def run_osurs(exe, workload, args, run_dir, label, cpu_limit, refresh):
     if m:
         metrics["pick_to_first_frame_ms"] = float(m[1][0])
         metrics["first_gameplay_frame_ms"] = float(m[1][1])
+    m = out.get("first_music")
+    if m:
+        metrics["pick_to_first_music_ms"] = float(m[1][0])
     m = out.get("first_run")
     if m:
         metrics["first_gameplay_frame_ms"] = float(m[1][0])
@@ -766,7 +771,7 @@ def run_session(args):
     if args.cpus:
         notes.append(f"restricted to {args.cpus} physical core(s)")
     if "audio_glitches" in WORKLOAD_METRICS[args.workload] and all(r["metrics"].get("audio_glitches") is None for r in runs):
-        notes.append("audio glitches: n/a (osu-audio has no underrun counter yet; max callback gap is shown instead)")
+        notes.append("audio glitches: n/a (the game printed no underruns line, e.g. it was killed before its report; max callback gap is shown instead)")
     text = head + "\n" + text + ("\n\n" + "\n".join(notes) if notes else "") + "\n"
     session = {"schema": 1, "when": stamp, "workload": args.workload, "mode": "ab" if ab else "single",
                "args": {k: v for k, v in vars(args).items() if isinstance(v, (str, int, float, bool, list, type(None)))},

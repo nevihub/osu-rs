@@ -339,6 +339,14 @@ pub(crate) struct StatsShared {
     pub output_delay_ms_bits: AtomicU64,
     pub callback_count: AtomicU64,
     pub max_callback_gap_ns: AtomicU64,
+    /// Callbacks that could not fill their buffer in time. Either counted from the backend's own report
+    /// ([`Self::backend_reports`]) or as late callbacks (gap above twice the callback's own duration).
+    pub underruns: AtomicU64,
+    /// Time (the engine's clock, ns) of the first callback that rendered the music installed last; `u64::MAX` until then.
+    pub first_music_ns: AtomicU64,
+    /// Set by a backend that reports underruns itself (WASAPI shared: the queue was empty at a wake-up); the
+    /// late-callback count is then not used.
+    pub backend_reports: std::sync::atomic::AtomicBool,
     pub last_callback_ns: AtomicI64,
     pub dropped_commands: AtomicU64,
     /// One-shot hit-sound voices playing at the end of the last callback.
@@ -359,6 +367,9 @@ impl StatsShared {
             output_delay_ms_bits: AtomicU64::new(0.0f64.to_bits()),
             callback_count: AtomicU64::new(0),
             max_callback_gap_ns: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            first_music_ns: AtomicU64::new(u64::MAX),
+            backend_reports: std::sync::atomic::AtomicBool::new(false),
             last_callback_ns: AtomicI64::new(-1),
             dropped_commands: AtomicU64::new(0),
             active_voices: AtomicU32::new(0),
@@ -369,7 +380,7 @@ impl StatsShared {
     }
 
     #[inline]
-    pub fn record_callback(&self, now_ns: u64, frames: u32, delay_ms: f64) {
+    pub fn record_callback(&self, now_ns: u64, frames: u32, delay_ms: f64, expected_ns: u64) {
         self.callback_count.fetch_add(1, Ordering::Relaxed);
         // Only fill period_frames dynamically if the backend could not report it at open time.
         if self.period_frames.load(Ordering::Relaxed) == 0 && frames > 0 {
@@ -384,6 +395,18 @@ impl StatsShared {
         if prev >= 0 && now_i64 >= prev {
             let gap = (now_i64 - prev) as u64;
             self.max_callback_gap_ns.fetch_max(gap, Ordering::Relaxed);
+            // Mixer late-callback count: the gap is more than twice what the callback's frames last.
+            if expected_ns > 0 && gap > expected_ns.saturating_mul(2) && !self.backend_reports.load(Ordering::Relaxed) {
+                self.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// A backend with its own report: a wake-up that found nothing queued is an underrun (WASAPI shared).
+    pub fn note_wake(&self, queued_frames: u32, past_warmup: bool) {
+        self.backend_reports.store(true, Ordering::Relaxed);
+        if queued_frames == 0 && past_warmup {
+            self.underruns.fetch_add(1, Ordering::Relaxed);
         }
     }
 }

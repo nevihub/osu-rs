@@ -127,6 +127,10 @@ impl SharedFill {
         self.period + self.margin
     }
 
+    pub(crate) fn wakeups(&self) -> u32 {
+        self.wakeups
+    }
+
     pub(crate) fn margin(&self) -> u32 {
         self.margin
     }
@@ -1647,6 +1651,7 @@ fn run_wasapi_thread<F>(
                 Ok(pad) => {
                     let (frames, grew) = fill.on_wake(pad);
                     FILL_DIAG.wakeups.fetch_add(1, Ordering::Relaxed);
+                    mixer.note_wake(pad, fill.wakeups() > FILL_WARMUP_WAKEUPS);
                     FILL_DIAG.min_padding.fetch_min(pad, Ordering::Relaxed);
                     FILL_DIAG.max_padding.fetch_max(pad, Ordering::Relaxed);
                     if grew {
