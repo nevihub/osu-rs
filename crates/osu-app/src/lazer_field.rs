@@ -225,14 +225,17 @@ impl LazerField {
 
     /// `FailAnimationContainer.Start` and what it runs for 2.5 s, `ms` after it started (`None`: no fail animation): the content scales to 0.85 and
     /// turns by 1 degree (`OutQuart`), fades to grey (linear) over a black box, and the red flash layer fades out over a second.
-    // shortcut: lazer also slows the track to a stop, filters it, drops and fades every hit object (`applyToPlayfield`, `HitObjectContainer.FadeOut`)
-    // and greys the background; here the play stands still (it is paused) and only the content's own effects run. Upgrade when the playfield
-    // module exposes its hit object container.
-    pub fn set_fail_progress(&mut self, ms: Option<f64>) {
-        let Some(b) = self.built.as_ref() else { return };
+    /// The hit objects drop, turn, shrink and fade on the gameplay clock (`applyToPlayfield`, `HitObjectContainer.FadeOut`), which the track
+    /// slows down (see `AudioEngine::start_fail_effect`): `fail_time` is the gameplay time of the fail.
+    // shortcut: lazer also greys the background (`Background.FadeColour`); the play's background is not part of this field.
+    pub fn set_fail_progress(&mut self, ms: Option<f64>, fail_time: f64) {
+        let Some(b) = self.built.as_mut() else { return };
         let (host, black, flash) = (b.host, b.black, b.flash);
         match ms {
             Some(ms) => {
+                if !b.playfield.is_failing() {
+                    b.playfield.start_fail(&mut self.tree, fail_time);
+                }
                 self.fail_active = true;
                 let p = (ms / 2500.0).clamp(0.0, 1.0);
                 let e = Easing::OutQuart.apply(p) as f32;

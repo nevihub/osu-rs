@@ -8,7 +8,8 @@
 //!    AllowSampleLookup`), and then only for samples with `UseBeatmapSamples` (`LegacyBeatmapSkin.GetSample`),
 //!    asking for the custom bank suffix (`UseCustomSampleBanks`).
 //! 2. The user's skin, ignoring the custom bank suffix (`LegacySkin.GetSample`, `getLegacyLookupNames`).
-//! 3. lazer's classic skin (the fall-back folder). lazer's last layer, the Triangles resources, is not here.
+//! 3. lazer's classic skin (the fall-back folder), then lazer's own sample resources (`ArgonSkin`, `ArgonProSkin` and `TrianglesSkin` `GetSample`:
+//!    `Gameplay/Argon/..` then the bare name; the Triangles skin is the last layer for every skin).
 //!
 //! With `BeatmapHitsounds` off step 1 is skipped for every hit sound, so a sample with a custom bank suffix
 //! (`soft-hitnormal2`) looks for `soft-hitnormal` and the bank-less name in the skin instead.
@@ -35,6 +36,8 @@ pub enum Layer {
     Skin,
     /// lazer's classic skin, the fall-back folder.
     Fallback,
+    /// lazer's own sample resources: the built-in skin's (Argon, Argon Pro) or the Triangles skin's, the last layer.
+    Resources,
 }
 
 impl Layer {
@@ -43,6 +46,7 @@ impl Layer {
             Layer::Beatmap => "beatmap",
             Layer::Skin => "skin",
             Layer::Fallback => "fall-back",
+            Layer::Resources => "lazer resources",
         }
     }
 }
@@ -243,11 +247,91 @@ pub fn legacy_lookup_names(s: &HitSample, use_custom_sample_banks: bool) -> Vec<
     names
 }
 
-/// The skins of one play: the map's own files (maybe), the user's skin (maybe), the classic skin (maybe).
+/// A built-in skin of lazer that has samples of its own and no sound files in a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    /// lazer: `ArgonSkin.GetSample`: `Gameplay/Argon/..` in the resources, then the bare name.
+    Argon,
+    /// lazer: `ArgonProSkin.GetSample`: `Gameplay/ArgonPro/..`, `Gameplay/Argon/..`, then the bare name.
+    ArgonPro,
+    /// lazer: `TrianglesSkin.GetSample`: the bare name in the resources.
+    Triangles,
+}
+
+impl Builtin {
+    /// The skin a lazer skin class name stands for (`osu.Game.Skinning.ArgonSkin`); `None` for any other class.
+    pub fn of_class(class: &str) -> Option<Builtin> {
+        match class.rsplit('.').next()? {
+            "ArgonSkin" => Some(Builtin::Argon),
+            "ArgonProSkin" => Some(Builtin::ArgonPro),
+            "TrianglesSkin" => Some(Builtin::Triangles),
+            _ => None,
+        }
+    }
+
+    /// The names the skin's `GetSample` asks the resources for, for the lookup name `lookup`, in order.
+    pub fn resource_names(self, lookup: &str) -> Vec<String> {
+        let sub = |dir: &str| lookup.replace("Gameplay/", &format!("Gameplay/{dir}/"));
+        match self {
+            Builtin::Argon => vec![sub("Argon"), lookup.to_string()],
+            Builtin::ArgonPro => vec![sub("ArgonPro"), sub("Argon"), lookup.to_string()],
+            Builtin::Triangles => vec![lookup.to_string()],
+        }
+    }
+}
+
+/// lazer's sample resources (`osu.Game.Resources` `Samples/..`), as the extracted flat files
+/// (`Samples.Gameplay.Argon.normal-hitnormal.wav` is the resource `Gameplay/Argon/normal-hitnormal`).
+pub enum Resources {
+    /// A folder of extracted files.
+    Dir(std::path::PathBuf),
+    /// Named files in memory (tests), keyed by the flat file name.
+    Memory(HashMap<String, Vec<u8>>),
+}
+
+impl Resources {
+    /// lazer: osu.Framework `SampleStore` over the `Samples` resources: the name, then with `.wav`, then `.mp3`.
+    pub fn get(&self, name: &str) -> Option<(String, Vec<u8>)> {
+        let flat = name.replace('/', ".");
+        for ext in ["wav", "mp3"] {
+            let file = format!("Samples.{flat}.{ext}");
+            let bytes = match self {
+                Resources::Dir(d) => std::fs::read(d.join(&file)).ok(),
+                Resources::Memory(m) => m.get(&file).cloned(),
+            };
+            if let Some(b) = bytes {
+                return Some((file, b));
+            }
+        }
+        None
+    }
+
+    fn resolved(&self, names: &[String], matched: &str) -> Option<Resolved> {
+        for n in names {
+            if let Some((file, bytes)) = self.get(n) {
+                return Some(if osu_skin::is_silent(&bytes) {
+                    Resolved { outcome: Outcome::Silent(Layer::Resources), lookup: matched.to_string(), file: None }
+                } else {
+                    Resolved { outcome: Outcome::Found(Layer::Resources), lookup: matched.to_string(), file: Some((file, bytes)) }
+                });
+            }
+        }
+        None
+    }
+}
+
+/// The skins of one play, in lazer's order (`SkinManager.AllSources`, behind the map's own files): the map's own files
+/// (maybe), the selected skin (a folder skin, or a built-in one), lazer's classic skin behind a folder skin, and
+/// the Triangles skin's resources last.
+#[derive(Default)]
 pub struct SkinLayers {
     pub beatmap: Option<Skin>,
     pub user: Option<Skin>,
     pub fallback: Option<Skin>,
+    /// The selected skin when it is a built-in one (then `user` and `fallback` are empty).
+    pub builtin: Option<Builtin>,
+    /// lazer's sample resources; with none, the built-in and Triangles steps find nothing.
+    pub resources: Option<Resources>,
 }
 
 impl SkinLayers {
@@ -255,6 +339,28 @@ impl SkinLayers {
         [(Layer::Beatmap, self.beatmap.as_ref()), (Layer::Skin, self.user.as_ref()), (Layer::Fallback, self.fallback.as_ref())]
             .into_iter()
             .filter_map(|(l, s)| s.map(|s| (l, s)))
+    }
+
+    /// The built-in skin's own lookup, then the Triangles skin's (`SkinManager.AllSources` yields it last for any other skin).
+    fn lookup_in_resources(&self, names: &[String]) -> Option<Resolved> {
+        let res = self.resources.as_ref()?;
+        let matched = |n: &str| n.to_string();
+        if let Some(b) = self.builtin {
+            // lazer: foreach lookup name: skin files (none), then each resource spelling.
+            for n in names {
+                if let Some(r) = res.resolved(&b.resource_names(n), &matched(n)) {
+                    return Some(r);
+                }
+            }
+        }
+        if self.builtin != Some(Builtin::Triangles) {
+            for n in names {
+                if let Some(r) = res.resolved(&Builtin::Triangles.resource_names(n), &matched(n)) {
+                    return Some(r);
+                }
+            }
+        }
+        None
     }
 
     fn found(layer: Layer, sample: osu_skin::Sample) -> Resolved {
@@ -283,6 +389,10 @@ impl Layers for SkinLayers {
                 return Ok(Self::found(layer, sample));
             }
         }
+        let names: Vec<String> = s.lookup_names().map(|n| n.to_string()).collect();
+        if let Some(r) = self.lookup_in_resources(&names) {
+            return Ok(r);
+        }
         let first = s.lookup_names().next().map_or_else(|| s.name.as_str().to_string(), |n| n.to_string());
         Ok(Resolved { outcome: Outcome::NotFound, lookup: first, file: None })
     }
@@ -292,6 +402,9 @@ impl Layers for SkinLayers {
             if let Some(sample) = skin.sample(&[name]).map_err(|e| e.to_string())? {
                 return Ok(Self::found(layer, sample));
             }
+        }
+        if let Some(r) = self.lookup_in_resources(&[name.to_string()]) {
+            return Ok(r);
         }
         Ok(Resolved { outcome: Outcome::NotFound, lookup: name.to_string(), file: None })
     }
@@ -518,7 +631,7 @@ pub fn build(map: &PlayableBeatmap, layers: &dyn Layers, set: PlanSettings) -> R
         match outcome {
             Outcome::Found(Layer::Beatmap) => stats.in_beatmap += 1,
             Outcome::Found(Layer::Skin) => stats.in_skin += 1,
-            Outcome::Found(Layer::Fallback) => stats.in_fallback += 1,
+            Outcome::Found(Layer::Fallback | Layer::Resources) => stats.in_fallback += 1,
             Outcome::Silent(_) => stats.silent += 1,
             Outcome::NotFound => {
                 stats.not_found += 1;

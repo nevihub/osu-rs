@@ -285,6 +285,29 @@ impl ScoreStore {
         Ok(())
     }
 
+    /// lazer: `BeatmapManager.ClearAllScores` (`ScoreManager.Delete(beatmap)`): every play of one difficulty goes, passed or not. The file is
+    /// written again without them (a temp file, then a rename), so a failure leaves the old file whole. Returns how many plays went.
+    pub fn clear_map(&mut self, md5: &str) -> Result<usize, String> {
+        let md5 = md5.to_ascii_lowercase();
+        let kept: Vec<&ScoreRecord> = self.records.iter().filter(|r| r.md5 != md5).collect();
+        let removed = self.records.len() - kept.len();
+        if removed == 0 {
+            return Ok(0);
+        }
+        if let Some(path) = &self.path {
+            let mut text = String::new();
+            for r in &kept {
+                text.push_str(&r.to_line());
+                text.push('\n');
+            }
+            let tmp = path.with_extension("log.tmp");
+            std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+            std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+        }
+        self.records.retain(|r| r.md5 != md5);
+        Ok(removed)
+    }
+
     /// The plays of one difficulty, best first. `passed_only` leaves out fails (what stable lists).
     pub fn for_map(&self, md5: &str, passed_only: bool) -> Vec<&ScoreRecord> {
         let md5 = md5.to_ascii_lowercase();
@@ -344,6 +367,14 @@ pub fn version() -> u64 {
 pub fn record(rec: ScoreRecord) -> Result<(), String> {
     let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
     let r = g.add(rec);
+    VERSION.fetch_add(1, Ordering::Release);
+    r
+}
+
+/// Removes every saved play of a difficulty (the Options popover's "Clear all local scores"). Returns how many went.
+pub fn clear_map(md5: &str) -> Result<usize, String> {
+    let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
+    let r = g.clear_map(md5);
     VERSION.fetch_add(1, Ordering::Release);
     r
 }
@@ -413,6 +444,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("scores").join(name);
         (dir, p)
+    }
+
+    /// The Options popover's "Clear all local scores": every play of one difficulty goes from memory and from the file, the rest stays.
+    #[test]
+    fn clearing_a_difficulty_removes_its_plays_from_the_file() {
+        let (_dir, p) = temp_path("clear.log");
+        let mut store = ScoreStore::open(Some(p.clone()));
+        store.add(sample("aaaa", 100, 1, true)).unwrap();
+        store.add(sample("bbbb", 200, 2, true)).unwrap();
+        store.add(sample("aaaa", 50, 3, false)).unwrap();
+        assert_eq!(store.clear_map("AAAA"), Ok(2));
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.clear_map("aaaa"), Ok(0));
+        let again = ScoreStore::open(Some(p));
+        assert_eq!(again.len(), 1);
+        assert_eq!(again.best("bbbb").map(|r| r.score), Some(200));
     }
 
     #[test]

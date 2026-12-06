@@ -814,6 +814,11 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
     // state polling: value, hover and drag
     let label = Rc::new(label);
     set_value_texts(tree, value_label, number_flow, &label, num.get());
+    // lazer: OsuSliderBar.TooltipText (FormSliderBar.InnerSlider: `TooltipFormat`, which is `LabelFormat` unless given): the value in the label's format
+    {
+        let (label, num) = (label.clone(), num.clone());
+        tree.set_tooltip(slider, Some(osu_ui::tooltip::TooltipProvider::new(move || Some(osu_ui::tooltip::TooltipContent::Text((label.format)(num.get()))))));
+    }
     // (value version, hovered, dragging, slider hot, disabled)
     #[allow(clippy::type_complexity)]
     let state_key: Cell<Option<(u64, bool, bool, bool, bool)>> = Cell::new(None);

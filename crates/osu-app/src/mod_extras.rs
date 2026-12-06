@@ -20,6 +20,10 @@ pub struct ModExtras {
     pub nightcore: bool,
     /// lazer: ModDoubleTime / ModHalfTime `AdjustPitch`
     pub adjust_pitch: bool,
+    /// Blinds (BL): the panels that close in from the sides of the playfield with the health
+    pub blinds: bool,
+    /// Cinema (CN): Autoplay with the playfield and the HUD hidden and the picture undimmed
+    pub cinema: bool,
 }
 
 impl ModExtras {
@@ -37,6 +41,8 @@ impl ModExtras {
             perfect: o.perfect,
             nightcore: o.nightcore,
             adjust_pitch: o.adjust_pitch,
+            blinds: o.blinds,
+            cinema: o.cinema,
         }
     }
 
@@ -79,12 +85,19 @@ impl ModExtras {
         let mut extras = ModExtras::default();
         let mut core: Vec<&str> = Vec::new();
         for code in codes.split(|c: char| c == '+' || c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+            // osu-rs: the Fun mods are not ported (lazer lets them be picked)
+            let acronym = code.split(':').next().unwrap_or(code).to_ascii_uppercase();
+            if let Some(def) = osu_lazer::mod_select::model::ModDef::find(&acronym).filter(|d| d.is_unavailable()) {
+                return Err(format!("{} ({}) is a Fun mod, which this game does not play", def.name, def.acronym));
+            }
             match code.to_ascii_uppercase().as_str() {
                 "TC" => extras.traceable = true,
                 "FL" => extras.flashlight = Some(FlashlightSettings::default()),
                 "NF" => extras.no_fail = true,
                 "SD" => extras.sudden_death = true,
                 "PF" => extras.perfect = true,
+                "BL" => extras.blinds = true,
+                "CN" => extras.cinema = true,
                 _ => core.push(code),
             }
         }
@@ -128,6 +141,12 @@ impl ModExtras {
         }
         if self.flashlight.is_some() {
             v.push("FL");
+        }
+        if self.blinds {
+            v.push("BL");
+        }
+        if self.cinema {
+            v.push("CN");
         }
         v
     }

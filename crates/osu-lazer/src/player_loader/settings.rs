@@ -223,6 +223,15 @@ pub struct OffsetControl {
     auto_adjust: bool,
 }
 
+/// lazer: `BeatmapOffsetControl.GetOffsetExplanatoryText`
+pub fn offset_explanatory_text(offset: f64) -> String {
+    let text = crate::number_format::to_standard_formatted_string(offset, false, false, 1, false);
+    if text == "0" {
+        return format!("{text} ms");
+    }
+    format!("{text} ms {}", if offset > 0.0 { "(hit objects appear earlier)" } else { "(hit objects appear later)" })
+}
+
 impl OffsetControl {
     pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, current: Rc<Num>, allow_adjust: bool, auto_adjust: bool) -> OffsetControl {
         let root = named(tree, parent, "BeatmapOffsetControl");
@@ -236,6 +245,8 @@ impl OffsetControl {
         tree.set_direction(flow, FillDirection::Vertical);
         tree.set_spacing(flow, v2(10.0, 10.0));
         let item = SliderItem::new(tree, input, env, flow, "OffsetSliderBar", "CustomSliderBar", "Audio offset (this beatmap)", current.clone(), 5.0);
+        // lazer: `CustomSliderBar.TooltipText => GetOffsetExplanatoryText(Current.Value)`
+        item.slider.set_tooltip_format(offset_explanatory_text);
         let reference_container = tree.add(flow, Kind::FillFlow);
         tree.set_spacing(reference_container, v2(10.0, 10.0));
         tree.set_direction(reference_container, FillDirection::Vertical);
@@ -410,15 +421,23 @@ impl Groups {
         let mut checks = Vec::new();
         let vc = visual.content;
         sliders.push(SliderItem::new(tree, input, env, vc, "PlayerSliderBar", "SliderBar", "Background dim", dim.clone(), 0.0));
+        // `DisplayAsPercentage = true`
+        sliders.last().expect("pushed").slider.set_display_as_percentage(true);
         sliders.push(SliderItem::new(tree, input, env, vc, "PlayerSliderBar", "SliderBar", "Background blur", blur.clone(), 0.0));
+        // `DisplayAsPercentage = true`
+        sliders.last().expect("pushed").slider.set_display_as_percentage(true);
         checks.push(CheckItem::new(tree, input, env, vc, "Storyboard / video", storyboard.clone()));
         checks.push(CheckItem::new(tree, input, env, vc, "Beatmap skins", skins.clone()));
         checks.push(CheckItem::new(tree, input, env, vc, "Beatmap colours", colours.clone()));
         sliders.push(SliderItem::new(tree, input, env, vc, "PlayerSliderBar", "SliderBar", "Combo colour normalisation", combo.clone(), 0.0));
+        // `DisplayAsPercentage = true`
+        sliders.last().expect("pushed").slider.set_display_as_percentage(true);
         let audio = SettingsGroup::new(tree, input, env, flow, "AudioSettings", "Audio settings");
         let ac = audio.content;
         checks.push(CheckItem::new(tree, input, env, ac, "Beatmap hitsounds", hitsounds.clone()));
         sliders.push(SliderItem::new(tree, input, env, ac, "PlayerSliderBar", "SliderBar", "Hitsound volume", volume.clone(), 0.01));
+        // `DisplayAsPercentage = true`
+        sliders.last().expect("pushed").slider.set_display_as_percentage(true);
         let offset = OffsetControl::new(tree, input, env, ac, offset_num, config.allow_offset_adjust, values.auto_adjust_offset);
         let inp = SettingsGroup::new(tree, input, env, flow, "InputSettings", "Input settings");
         checks.push(CheckItem::new(tree, input, env, inp.content, "Disable clicks during gameplay", clicks.clone()));
@@ -439,5 +458,19 @@ impl Groups {
             beatmap_hitsounds: hitsounds,
             disable_clicks: clicks,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// lazer: `BeatmapOffsetControl.GetOffsetExplanatoryText`
+    #[test]
+    fn offset_tooltip_text() {
+        assert_eq!(offset_explanatory_text(0.0), "0 ms");
+        assert_eq!(offset_explanatory_text(12.0), "12 ms (hit objects appear earlier)");
+        assert_eq!(offset_explanatory_text(-3.5), "-3.5 ms (hit objects appear later)");
+        assert_eq!(offset_explanatory_text(0.04), "0 ms");
     }
 }

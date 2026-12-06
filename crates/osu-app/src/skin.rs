@@ -71,6 +71,8 @@ pub struct Assets {
     pub counter: Option<CounterFont>,
     /// lazer's Torus Bold, the font of the numbers on circles, the judgement marks and the HUD labels.
     pub torus_bold: Option<BitmapFont>,
+    /// `Textures/Gameplay/osu/blinds-panel` (the Blinds mod's panels)
+    pub blinds_panel: Option<Sprite>,
     /// Where the score roll and the health bar are in their animations.
     pub hud: crate::hud_anim::HudState,
     /// Which parts [`ensure`](Self::ensure) has read: the font (every play), the Argon pictures (plays without a
@@ -345,6 +347,7 @@ impl Assets {
         let Some(dir) = asset_dir() else { return };
         if !self.text_loaded {
             self.torus_bold = BitmapFont::load(r, &dir, "Fonts.Torus.Torus-Bold", BitmapFont::CHARSET);
+            self.blinds_panel = load_sprite(r, &dir, "Textures.Gameplay.osu.blinds-panel.png", false);
             self.text_loaded = true;
         }
         if argon && !self.argon_loaded {

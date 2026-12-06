@@ -86,6 +86,13 @@ impl ModDef {
         MODS.iter().filter(move |m| m.ty == ty)
     }
 
+    /// Whether the mod is out of reach in osu-rs: every `ModType.Fun` mod. The panel is greyed out as an incompatible one is
+    /// (`IncompatibilityDisplayingModPanel`) and cannot be switched on, and no play takes the mod.
+    // osu-rs: lazer lets the user pick these; this game does not port the Fun mods.
+    pub fn is_unavailable(&self) -> bool {
+        self.ty == ModType::Fun
+    }
+
     pub fn index(&self) -> usize {
         MODS.iter().position(|m| m.acronym == self.acronym).expect("a mod of the table")
     }

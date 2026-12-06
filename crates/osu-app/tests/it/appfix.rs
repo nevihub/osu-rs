@@ -230,7 +230,7 @@ fn a_slide_loop_stops_for_a_slider_that_ended_inside_a_stall() {
     for n in skin_names(&samples) {
         files.insert_memory(&format!("{n}.wav"), n.clone().into_bytes());
     }
-    let layers = SkinLayers { beatmap: None, user: Some(Skin::from_files("test", files, SkinOptions::default()).unwrap()), fallback: None };
+    let layers = SkinLayers { beatmap: None, user: Some(Skin::from_files("test", files, SkinOptions::default()).unwrap()), ..Default::default() };
     let plan = Arc::new(plan::build(&map, &layers, PlanSettings { hitsound: 0.8, effect: 0.9, positional: 0.2, always_play_first_combo_break: true }).unwrap());
     let frames = autoplay::perfect_frames(&map);
     let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(plan);

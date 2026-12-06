@@ -273,3 +273,22 @@ fn search_box_matches_the_oracle() {
     let kinds = |v: Vec<String>| v.into_iter().map(|n| n.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()).collect::<Vec<_>>();
     assert_eq!(kinds(got_samples), kinds(want_samples.iter().map(|s| s.to_string()).collect()));
 }
+
+/// osu-rs: a Fun mod cannot be switched on (by a click, a key or `set_selected`), the others can.
+#[test]
+fn fun_mods_cannot_be_selected() {
+    use osu_lazer::mod_select::model::{Mod, ModDef};
+    use osu_lazer::mod_select::overlay::Selection;
+    let mut s = Selection::new();
+    for def in ModDef::all() {
+        s.set_active(def.index(), true);
+        assert_eq!(s.active[def.index()], !def.is_unavailable(), "{}", def.acronym);
+        s.deselect_all();
+    }
+    let fun = Mod::new(ModDef::find("TR").expect("TR"));
+    s.set_selected(&[fun, Mod::new(ModDef::find("HD").expect("HD"))]);
+    assert_eq!(s.selected().iter().map(|m| m.def.acronym).collect::<Vec<_>>(), vec!["HD"]);
+    s.restrict_fun = false;
+    s.set_active(ModDef::find("TR").expect("TR").index(), true);
+    assert!(s.selected().iter().any(|m| m.def.acronym == "TR"));
+}

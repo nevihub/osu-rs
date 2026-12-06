@@ -14,6 +14,7 @@ use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
 use crate::SampleId;
+use crate::fail::FailTape;
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
 use crate::resample::{catmull_rom, MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
 use crate::voices::{
@@ -73,6 +74,10 @@ pub(crate) enum Cmd {
         at_time_ns: u64,
         map_ms: f64,
     },
+    /// Starts lazer's fail animation on the music (`FailAnimationContainer.Start`); a transport command ends it.
+    FailStart,
+    /// `FailAnimationContainer.Stop`: the music carries on at its normal speed from where the animation left it.
+    FailStop,
     SetRate {
         epoch: u64,
         at_time_ns: u64,
@@ -220,6 +225,10 @@ pub(crate) struct Mixer {
     pll_anchor_ms: f64,
     pll_anchor_ns: u64,
     pll_effective_rate: f64,
+    /// The music while lazer's fail animation runs (see [`crate::fail`]).
+    fail: Option<FailTape>,
+    /// A start (`true`) or stop (`false`) of the fail animation asked for in this callback's commands.
+    fail_cmd: Option<bool>,
 }
 
 impl Mixer {
@@ -271,6 +280,8 @@ impl Mixer {
             pll_anchor_ms: 0.0,
             pll_anchor_ns: 0,
             pll_effective_rate: 0.0,
+            fail: None,
+            fail_cmd: None,
         }
     }
 
@@ -455,6 +466,8 @@ impl Mixer {
                         reset_processor: true,
                     });
                 }
+                Cmd::FailStart => self.fail_cmd = Some(true),
+                Cmd::FailStop => self.fail_cmd = Some(false),
                 Cmd::ClearSamplesFrom { from, mut bin } => {
                     for slot in self.samples.iter_mut().skip(from) {
                         if let Some(old) = slot.take() {
@@ -543,7 +556,12 @@ impl Mixer {
             .record_callback(now_ns, frame_count as u32, latency_ms);
 
         // 1. Drain control commands and update playback timeline + PLL clock.
-        if let Some(tr) = self.drain_commands(now_ns) {
+        let transport = self.drain_commands(now_ns);
+        // any transport change (play, pause, seek, a new rate or track) ends the fail animation
+        if transport.is_some() {
+            self.fail = None;
+        }
+        if let Some(tr) = transport {
             let was_playing = self.playing;
             self.applied_epoch = tr.epoch;
             self.seek_epoch = tr.seek_epoch;
@@ -586,7 +604,7 @@ impl Mixer {
                 self.pll_initialized = false;
                 self.speed_processor.restart(self.segment_start_ms);
             }
-        } else if self.playing {
+        } else if self.playing && self.fail.is_none() {
             let written_raw_ms = self.written_raw_ms();
             let audio_ms = written_raw_ms - latency_ms * self.rate + self.music_offset_ms;
 
@@ -619,6 +637,37 @@ impl Mixer {
                     self.pll_effective_rate = (self.rate + corr).max(0.01 * self.rate);
                 }
             }
+        }
+
+        match self.fail_cmd.take() {
+            // lazer: FailAnimationContainer.Start, with the music at the position the next frame would have played
+            Some(true) if self.playing && self.music.is_some() && self.fail.is_none() => {
+                self.fail = Some(FailTape::new(self.written_raw_ms()));
+            }
+            // lazer: FailAnimationContainer.Stop: the filters and the frequency adjustment go, the stream carries on from where it is
+            Some(false) => {
+                if let Some(tape) = self.fail.take() {
+                    self.segment_start_ms = tape.position_ms();
+                    self.segment_frames = 0;
+                    self.pll_anchor_ms = tape.position_ms() - latency_ms * self.rate + self.music_offset_ms;
+                    self.pll_anchor_ns = now_ns;
+                    self.pll_effective_rate = self.rate;
+                    self.pll_initialized = true;
+                    self.speed_processor.restart(self.segment_start_ms);
+                }
+            }
+            _ => {}
+        }
+
+        // The fail animation plays the music by its own tape: the clock follows the tape, whose speed changes every frame.
+        if let (Some(tape), Some(music)) = (self.fail.as_ref(), self.music.as_deref()) {
+            let elapsed = tape.elapsed_ms(self.device_rate);
+            let ahead = frame_count as f64 * 1000.0 / f64::from(self.device_rate) / 2.0;
+            let speed_now = FailTape::speed_at(elapsed, self.rate, music.sample_rate());
+            self.pll_anchor_ms = tape.position_ms() - latency_ms * speed_now + self.music_offset_ms;
+            self.pll_anchor_ns = now_ns;
+            self.pll_effective_rate = FailTape::speed_at(elapsed + ahead, self.rate, music.sample_rate());
+            self.pll_initialized = true;
         }
 
         // 2. Publish lock-free clock snapshot for all `Clock::now_ms()` readers.
@@ -668,14 +717,18 @@ impl Mixer {
             let n = (frame_count - done).min(MUSIC_CHUNK_FRAMES);
             let bus = &mut self.music_scratch[..n * 2];
             if render_music && let Some(music) = self.music.as_deref() {
-                self.speed_processor.render(
-                    music,
-                    self.device_rate,
-                    self.rate,
-                    self.segment_start_ms,
-                    base_segment_frames + done as u64,
-                    bus,
-                );
+                if let Some(tape) = self.fail.as_mut() {
+                    tape.render(music, self.device_rate, self.rate, bus);
+                } else {
+                    self.speed_processor.render(
+                        music,
+                        self.device_rate,
+                        self.rate,
+                        self.segment_start_ms,
+                        base_segment_frames + done as u64,
+                        bus,
+                    );
+                }
                 // the levels are taken before the music volume (see `levels`)
                 self.stats.levels.push(bus, now_ns, self.device_rate);
                 // `x * 1.0 == x`: a full-volume music bus needs no pass over the samples.

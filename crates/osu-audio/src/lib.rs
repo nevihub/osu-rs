@@ -8,6 +8,7 @@
 
 mod backend;
 mod clock;
+pub mod fail;
 mod decode;
 mod latency;
 mod levels;
@@ -927,6 +928,30 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// Starts lazer's fail animation on the music: the track's frequency runs down to zero over 2.5 s, a low-pass filter
+    /// closes while a high-pass filter sits at 300 Hz, and the music is half as loud (see [`fail`]). The clock follows the
+    /// slowing music and stops where it stops. Hit sounds are not touched. Does nothing unless music is playing; pausing,
+    /// seeking, a new rate or a new track ends the animation.
+    ///
+    /// If the command queue is full, [`dropped_commands`](Self::dropped_commands) is incremented.
+    pub fn start_fail_effect(&self) {
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        if ctrl.push_cmd(Cmd::FailStart).is_err() {
+            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// `FailAnimationContainer.Stop`: removes the filters and the frequency adjustment; the music carries on at its normal
+    /// speed from where the animation left it.
+    pub fn stop_fail_effect(&self) {
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        if ctrl.push_cmd(Cmd::FailStop).is_err() {
+            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Sets playback speed (`0.25..=3.0`, clamped to range).
     ///
     /// If the command queue is full, state is left unchanged and
@@ -1630,6 +1655,63 @@ mod tests {
             "clock must reach 0.0 ms at exactly 2000 ms real time, got {}",
             clock.now_ms()
         );
+    }
+
+    /// lazer's fail animation on the music: the clock runs `1 - t / 2.5 s` as fast and stops, the sound loses its high end and half its
+    /// level, and a hit sound played after it is not touched (the filters sit on the track mixer only).
+    #[test]
+    fn fail_effect_slows_the_clock_to_a_stop_and_leaves_hit_sounds_alone() {
+        let sample_rate = 48_000u32;
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig { sample_rate, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
+        );
+        // 20 s of a 2 kHz sine at 0.5
+        let music: Vec<(f32, f32)> = (0..sample_rate * 20)
+            .map(|n| {
+                let v = 0.5 * (2.0 * std::f32::consts::PI * 2000.0 * (n % sample_rate) as f32 / sample_rate as f32).sin();
+                (v, v)
+            })
+            .collect();
+        engine.load_music(make_wav_f32_stereo(sample_rate, &music)).unwrap();
+        let hit = engine.load_sample(make_wav_f32_stereo(sample_rate, &vec![(0.5f32, 0.5f32); 4800])).unwrap();
+        let clock = engine.clock();
+        engine.seek(1_000.0);
+        engine.play();
+        let rms = |b: &[f32]| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt();
+        // half a second of normal play
+        let mut level_before = 0.0;
+        for _ in 0..50 {
+            level_before = rms(&dev.step());
+        }
+        assert!((level_before - 0.3535).abs() < 0.01, "plain music rms {level_before}");
+        let at_start = clock.now_ms();
+        engine.start_fail_effect();
+        // 2.6 s: the animation runs 2.5 s
+        let mut mid_level = 0.0;
+        for cb in 0..260 {
+            let b = dev.step();
+            if cb == 10 {
+                mid_level = rms(&b);
+            }
+        }
+        // 100 ms in the low-pass is at 22049 - 21749 * (1 - 0.96^3) = 20 kHz-ish: the 2 kHz sine only loses the half volume (0.5)
+        assert!((mid_level - 0.3535 * 0.5).abs() < 0.03, "level 100 ms into the fail {mid_level}");
+        let stopped_at = clock.now_ms();
+        // the music advanced the integral of the frequency ramp (1250 ms) plus the 10 ms the output delay keeps ahead
+        let advance = stopped_at - at_start;
+        assert!((advance - 1260.0).abs() < 10.0, "the clock advanced {advance} ms");
+        let mut tail = 0.0f32;
+        for _ in 0..30 {
+            tail = tail.max(dev.step().iter().fold(0.0f32, |m, s| m.max(s.abs())));
+        }
+        assert!(tail < 0.005, "the music is silent at the end, peak {tail}");
+        assert!((clock.now_ms() - stopped_at).abs() < 1e-6, "the clock is stopped");
+        // a hit sound comes through in full
+        engine.play_sample(hit, 1.0);
+        let b = dev.step();
+        let peak = b.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.2, "hit sound peak {peak}");
     }
 
     #[test]

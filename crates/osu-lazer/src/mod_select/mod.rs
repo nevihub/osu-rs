@@ -7,6 +7,7 @@
 //! - `layer`: the overlay as a layer of a window's tree (the app's use).
 //! - `slice`: a headless run of the overlay in the oracle's dump shape (the `mod-select` target of `tools/lazer-oracle`).
 
+pub mod attributes;
 pub mod footer;
 pub mod layer;
 pub mod model;

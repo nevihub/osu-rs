@@ -59,13 +59,32 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
             classic_health: c.classic_health,
         });
     }
+    // the input, assist and judging mods from the menu (the command line's stay)
+    let a = &o.assist;
+    mods.assist.relax |= a.relax;
+    mods.assist.autopilot |= a.autopilot;
+    mods.assist.spun_out |= a.spun_out;
+    mods.assist.strict_tracking |= a.strict_tracking;
+    if a.alternate {
+        mods.assist.input_block = Some(osu_core::InputBlock::Alternate);
+    }
+    if a.single_tap {
+        mods.assist.input_block = Some(osu_core::InputBlock::SingleTap);
+    }
+    if let Some(c) = a.accuracy_challenge {
+        mods.assist.accuracy_challenge = Some(osu_core::AccuracyChallenge {
+            minimum_accuracy: c.minimum_accuracy,
+            mode: if c.maximum_achievable { osu_core::AccuracyMode::MaximumAchievable } else { osu_core::AccuracyMode::Standard },
+            restart: c.restart,
+        });
+    }
     // One source of truth for the speed: `mods.rate`. The menu's speed, when it is not 1, is the play's speed; at 1
     // the command line's `--rate`, DT or HT stays. The score multiplier reads `mods.rate`, so what is played, scored
     // and labelled is one number.
     if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
         mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
     }
-    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto }
+    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema }
 }
 
 /// The menu and the screen on show.

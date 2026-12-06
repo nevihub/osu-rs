@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "song-select-footer", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -94,7 +94,7 @@ namespace LazerOracle
             if (!TARGETS.Contains(target))
                 throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
 
-            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "song-select-footer" or "pause" or "pause-menu" or "fail" or "mod-select";
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "song-select-footer" or "song-select-options" or "pause" or "pause-menu" or "fail" or "mod-select";
 
             if (needsMap && mapPath == null)
                 throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
@@ -109,7 +109,7 @@ namespace LazerOracle
             ScriptedInputHandler? scriptInput = traceOn ? new ScriptedInputHandler() : null;
             string[] extraMaps = (importMaps ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => string.Join('+', p.Split('+').Select(q => Path.GetFullPath(q)))).ToArray();
 
-            if (extraMaps.Length > 0 && target is not ("song-select" or "song-select-footer"))
+            if (extraMaps.Length > 0 && target is not ("song-select" or "song-select-footer" or "song-select-options"))
                 throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
 
             if (traceOn) UiTrace.Install();
@@ -863,10 +863,13 @@ namespace LazerOracle
 
                     case "song-select":
                     case "song-select-footer":
+                    case "song-select-options":
                     {
                         // song-select-footer: the same screen under the game's ScreenStackFooter (the footer the screen asks for), the dump root is the footer;
                         // --mods sets the selected mods (any acronym of the osu! ruleset)
-                        bool withFooter = target == "song-select-footer";
+                        // song-select-options: the same, the dump root is the game's PopoverContainer (the footer and the popover of its Options button)
+                        bool withFooter = target is "song-select-footer" or "song-select-options";
+                        osu.Framework.Graphics.Cursor.PopoverContainer? footerPopovers = null;
                         osu.Game.Screens.Footer.ScreenStackFooter? stackFooter = null;
                         // lazer's song select reads the beatmap database: import the map as an .osz into the scratch realm of this run
                         string osz = Path.Combine(Environment.CurrentDirectory, "oracle.osz");
@@ -897,8 +900,8 @@ namespace LazerOracle
                             stackFooter = new osu.Game.Screens.Footer.ScreenStackFooter(stack, backReceptor);
                             songSelectDependencies.Add((typeof(osu.Game.Screens.Footer.ScreenFooter), stackFooter.Footer));
                             songSelectChildren.Add(backReceptor);
-                            songSelectChildren.Add(new osu.Game.Graphics.Cursor.OsuContextMenuContainer { RelativeSizeAxes = Axes.Both, Child = new osu.Framework.Graphics.Cursor.PopoverContainer { RelativeSizeAxes = Axes.Both, Child = stackFooter } });
-                            dumpRoot = () => stackFooter.Footer;
+                            songSelectChildren.Add(new osu.Game.Graphics.Cursor.OsuContextMenuContainer { RelativeSizeAxes = Axes.Both, Child = footerPopovers = new osu.Framework.Graphics.Cursor.PopoverContainer { RelativeSizeAxes = Axes.Both, Child = stackFooter } });
+                            dumpRoot = target == "song-select-options" ? () => footerPopovers! : () => stackFooter.Footer;
 
                             var footerMods = LoadedMap.ParseAnyModCodes(ExtraMods).Select(code => createFooterMod(code)).ToArray();
                             SelectedMods.Value = footerMods;

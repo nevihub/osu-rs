@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "note": "song select footer (target song-select-options, dump root = the game's PopoverContainer): click the Options button (its popover opens), hover the second option, click the Options button again (mouse down hides the popover, the click opens it again), press Escape (hides it)",
+  "events": [
+    { "t": 800, "type": "move", "to": "FooterButtonOptions", "note": "pointer over the Options button" },
+    { "t": 1000, "type": "click", "button": "left", "note": "click: FooterButtonOptions.Action -> ShowPopover" },
+    { "t": 1900, "type": "move", "to": "OptionButton", "nth": 1, "note": "hover the second option" },
+    { "t": 2400, "type": "move", "to": "FooterButtonOptions", "note": "back over the Options button" },
+    { "t": 2600, "type": "click", "button": "left", "note": "click it while open: the dismiss container hides the popover on mouse down, the click shows it again" },
+    { "t": 3600, "type": "key", "key": "Escape", "note": "Popover.OnKeyDown: HidePopover" }
+  ]
+}

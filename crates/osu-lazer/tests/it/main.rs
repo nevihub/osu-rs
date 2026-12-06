@@ -3,6 +3,7 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"
 mod argon_playfield;
 mod circle_states;
 mod dialog_slice;
+mod fail_drop;
 mod hud_pixels;
 mod intro_slice;
 mod main_menu_slice;
@@ -14,6 +15,7 @@ mod settings_pixels;
 mod settings_slice;
 mod slider_meshes;
 mod song_select_footer;
+mod song_select_options;
 mod song_select_logic;
 mod song_select_scores;
 mod spinner_pool;

@@ -53,6 +53,34 @@ impl Default for ClassicOptions {
     }
 }
 
+/// Accuracy Challenge's settings (lazer's ModAccuracyChallenge: `MinimumAccuracy`, `AccuracyJudgeMode`, `Restart`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccuracyChallengeOptions {
+    /// 0.6 to 0.999
+    pub minimum_accuracy: f64,
+    /// `AccuracyJudgeMode`: the maximum achievable accuracy (lazer's default) or the standard one.
+    pub maximum_achievable: bool,
+    pub restart: bool,
+}
+
+impl Default for AccuracyChallengeOptions {
+    fn default() -> Self {
+        Self { minimum_accuracy: 0.9, maximum_achievable: true, restart: false }
+    }
+}
+
+/// The input, assist and judging mods. Plain data; the game decides what each means.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AssistOptions {
+    pub relax: bool,
+    pub autopilot: bool,
+    pub spun_out: bool,
+    pub strict_tracking: bool,
+    pub alternate: bool,
+    pub single_tap: bool,
+    pub accuracy_challenge: Option<AccuracyChallengeOptions>,
+}
+
 /// Plain data; the game decides what each field means for its rules.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayOptions {
@@ -81,6 +109,10 @@ pub struct PlayOptions {
     pub perfect: bool,
     /// Auto (stable's Auto mod): watch the game play the map itself. The app decides how to start it.
     pub auto: bool,
+    /// Cinema (lazer's CN): Autoplay with the playfield, the HUD and the dim hidden (only the picture and the sound).
+    pub cinema: bool,
+    /// Blinds (lazer's BL): panels close in from the sides of the playfield as health rises.
+    pub blinds: bool,
     /// Difficulty values that replace the map's own, 0 to 10.
     pub ar: Option<f32>,
     pub cs: Option<f32>,
@@ -88,6 +120,8 @@ pub struct PlayOptions {
     pub hp: Option<f32>,
     /// The Classic mod, with its settings, when it is on.
     pub classic: Option<ClassicOptions>,
+    /// The input, assist and judging mods (Relax, Autopilot, Spun Out, Strict Tracking, Alternate, Single Tap, Accuracy Challenge).
+    pub assist: AssistOptions,
 }
 
 impl Default for PlayOptions {
@@ -109,11 +143,14 @@ impl Default for PlayOptions {
             sudden_death: false,
             perfect: false,
             auto: false,
+            cinema: false,
+            blinds: false,
             ar: None,
             cs: None,
             od: None,
             hp: None,
             classic: None,
+            assist: AssistOptions::default(),
         }
     }
 }

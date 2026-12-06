@@ -412,13 +412,14 @@ impl DrawableSlider {
 
         // the whole curve
         let calc: Vec<Vec2> = self.slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
-        b.full = Arc::from(calc.clone());
-        b.current = calc.clone();
+        let len = calc.len();
+        b.full = Arc::from(calc.as_slice());
+        b.scratch.reserve(len + 4);
+        tree.reserve_path_vertices(b.path, len + 4);
+        tree.set_path_vertices(b.path, &calc);
+        b.current = calc;
         // a partial path has at most the calculated path's vertices plus the two cut ends: reserve once so a rebuild never grows
         b.current.reserve(4);
-        b.scratch.reserve(calc.len() + 4);
-        tree.reserve_path_vertices(b.path, calc.len() + 4);
-        tree.set_path_vertices(b.path, &calc);
         tree.set_path_render(b.path, b.full.clone(), mesh_id);
         let bounds = tree.path(b.path).expect("path").vertex_bounds();
         b.size = v2(bounds.w, bounds.h);
@@ -850,8 +851,9 @@ impl StateHooks for DrawableSlider {
             if n == ball {
                 return;
             }
-            let kids = tree.node(n).children.clone();
-            for c in kids {
+            let count = tree.node(n).children.len();
+            for i in 0..count {
+                let c = tree.node(n).children[i];
                 visit(tree, c, ball, apply);
             }
         }

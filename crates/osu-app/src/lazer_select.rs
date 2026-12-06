@@ -13,6 +13,7 @@ use osu_library::{DifficultyRef, Library, SetId, Source};
 use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
 use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
+use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
 use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
 use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Scene, UiQuad, UiTexture};
 #[cfg(test)]
@@ -24,6 +25,29 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+
+/// Which items of the Options popover do something here. Play and clear scores work offline. Manage collections (no collection editor),
+/// delete and hide (the lazer library is read-only), edit (no editor), details and copy link (online), mark as played (it writes lazer's
+/// database): disabled, as lazer shows an item that is not available.
+const OPTIONS_CAPS: OptionsCaps = OptionsCaps { manage_collections: false, delete: false, play: true, edit: false, details: false, copy_link: false, mark_played: false, clear_scores: true, hide: false };
+
+/// The number row's key, for the Options popover (`1` to `9` press its items).
+pub fn popover_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
+    use winit::keyboard::KeyCode as K;
+    let n = match code {
+        K::Digit1 | K::Numpad1 => 1,
+        K::Digit2 | K::Numpad2 => 2,
+        K::Digit3 | K::Numpad3 => 3,
+        K::Digit4 | K::Numpad4 => 4,
+        K::Digit5 | K::Numpad5 => 5,
+        K::Digit6 | K::Numpad6 => 6,
+        K::Digit7 | K::Numpad7 => 7,
+        K::Digit8 | K::Numpad8 => 8,
+        K::Digit9 | K::Numpad9 => 9,
+        _ => return None,
+    };
+    Some(HostKey::Digit(n))
+}
 
 /// Whether the menu window shows lazer's song select.
 pub fn wanted() -> bool {
@@ -464,7 +488,31 @@ impl LazerSelect {
         s.menu_bg.set_blur(0.0);
         s.follow_settings();
         s.install_loader();
+        s.host.set_options_caps(OPTIONS_CAPS);
         s
+    }
+
+    /// lazer: `FooterButtonOptions.beatmapChanged`: the popover is about the selected beatmap.
+    fn update_options_beatmap(&mut self, sel: Option<(u32, u16)>) {
+        let beatmap = sel.and_then(|(s, d)| {
+            let set = self.lib.sets().get(s as usize)?;
+            let diff = set.difficulties.get(d as usize)?;
+            Some(OptionsBeatmap {
+                set_text: format!("{} - {} ({})", set.artist, set.title, set.creator),
+                difficulty_name: diff.name.clone(),
+                online_id: set.online_id.map_or(-1, |i| i.min(i32::MAX as u64) as i32),
+                played: diff.last_played_ms.is_some(),
+                // lazer: `BeatmapManager.CanHide`; nothing hides here
+                can_hide: false,
+            })
+        });
+        self.host.set_options_beatmap(beatmap);
+    }
+
+    /// The md5 of the selected difficulty (what the saved scores are filed under).
+    pub fn selected_md5(&self) -> Option<String> {
+        let (s, d) = self.host.screen.selected?;
+        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.clone())
     }
 
     /// `screen.load_map`: the file of a difficulty gives the wedge its numbers, the beat its timing points.
@@ -603,6 +651,7 @@ impl LazerSelect {
         self.host.screen.model.set_current_beatmap(Some((s, d)));
         self.host.screen.set_global_beatmap(&mut self.host.tree, Some((s, d)));
         self.bg.want(&self.lib, s, d);
+        self.update_options_beatmap(Some((s, d)));
     }
 
     /// The saved plays of the selected difficulty, best first, for the details area's local ranking.
@@ -623,6 +672,7 @@ impl LazerSelect {
 
     /// The global beatmap changed: the picture follows.
     pub fn beatmap_changed(&mut self, sel: Option<(u32, u16)>) {
+        self.update_options_beatmap(sel);
         self.beat.reset();
         if let Some((s, d)) = sel {
             self.bg.want(&self.lib, s, d);

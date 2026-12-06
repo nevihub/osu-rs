@@ -103,6 +103,8 @@ impl ModSelectSlice {
         let playback = LastHoverPlayback::default();
         let env = ModSelectEnv::load(&cfg.assets, playback.clone(), circulars.clone());
         let overlay = ModSelect::new(&mut tree, &mut input, host, env.clone());
+        // the slice is compared with lazer's own overlay, which lets every mod be picked
+        overlay.selection.borrow_mut().restrict_fun = false;
         let shell = build_screen_footer(&mut tree, &mut input, host, &env, &cfg.assets, circulars.clone(), playback);
         let footer = ModFooter::new(&mut tree, &mut input, shell.slot, &env, &cfg.map);
         ModSelectSlice {

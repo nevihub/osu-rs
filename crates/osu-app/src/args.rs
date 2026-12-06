@@ -111,9 +111,10 @@ impl Args {
         if self.fps_cap_cli { self.fps_cap } else { from_settings }
     }
 
-    /// Whether the play really ends when it fails (`--fail`, Sudden Death, Perfect; never with No Fail).
+    /// Whether the play really ends when it fails (`--fail`, Sudden Death, Perfect, Accuracy Challenge; never with No Fail).
     pub fn enforce_fail(&self) -> bool {
-        self.extras.enforce_fail(self.fail)
+        // lazer: Accuracy Challenge is a fail condition too (`ModFailCondition`)
+        self.extras.enforce_fail(self.fail) || (self.mods.assist.accuracy_challenge.is_some() && !self.extras.no_fail)
     }
 
     pub fn offscreen(&self) -> bool {
@@ -333,6 +334,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         a.mods.rate = r;
     }
     a.rate = Some(a.mods.rate).filter(|r| (r - 1.0).abs() > 1e-9);
+    // Cinema plays itself
+    a.auto |= a.extras.cinema;
     a.mods.check().map_err(|e| e.to_string())?;
     if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0".into());

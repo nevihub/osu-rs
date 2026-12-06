@@ -30,7 +30,7 @@ fn outcome_slot(o: Outcome) -> usize {
     match o {
         Outcome::Found(Layer::Beatmap) => 0,
         Outcome::Found(Layer::Skin) => 1,
-        Outcome::Found(Layer::Fallback) => 2,
+        Outcome::Found(Layer::Fallback | Layer::Resources) => 2,
         Outcome::Silent(_) => 3,
         Outcome::NotFound => 4,
     }

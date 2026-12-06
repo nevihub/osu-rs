@@ -54,7 +54,29 @@ impl FrameLimit {
             _ => None,
         }
     }
+
+    fn bits(self) -> u64 {
+        match self {
+            FrameLimit::Unlimited => FRAME_LIMIT_UNLIMITED,
+            FrameLimit::VSync => FRAME_LIMIT_VSYNC,
+            FrameLimit::Fps(n) => FRAME_LIMIT_FPS_TAG | u64::from(n),
+        }
+    }
+
+    fn from_bits(b: u64) -> Self {
+        if b == FRAME_LIMIT_VSYNC {
+            FrameLimit::VSync
+        } else if (b & FRAME_LIMIT_FPS_TAG) != 0 {
+            FrameLimit::Fps(b as u32)
+        } else {
+            FrameLimit::Unlimited
+        }
+    }
 }
+
+const FRAME_LIMIT_UNLIMITED: u64 = 0;
+const FRAME_LIMIT_VSYNC: u64 = 1;
+const FRAME_LIMIT_FPS_TAG: u64 = 1 << 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayMode {
@@ -609,6 +631,8 @@ static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
+/// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
+static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
 
 /// Copies the values the lock-free readers use.
 fn publish(s: &Settings) {
@@ -625,6 +649,7 @@ fn publish(s: &Settings) {
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
+    FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
 }
 
 fn cell() -> &'static Mutex<Settings> {
@@ -797,6 +822,12 @@ pub fn menu_cursor_size() -> f32 {
 pub fn hold_delay() -> f64 {
     let _ = cell();
     f64::from_bits(HOLD_DELAY.load(Ordering::Relaxed))
+}
+
+/// The frame-rate limit setting now. Starts the settings on the first call.
+pub fn frame_limit() -> FrameLimit {
+    let _ = cell();
+    FrameLimit::from_bits(FRAME_LIMIT.load(Ordering::Relaxed))
 }
 
 /// Whether the intro plays its welcome voice (lazer: `MenuVoice`).

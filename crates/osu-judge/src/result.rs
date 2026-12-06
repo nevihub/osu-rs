@@ -363,6 +363,20 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= 1.09;
     }
 
+    // lazer: OsuScoreMultiplierCalculatorV2: Relax and Autopilot 0.1, Spun Out 0.95; Strict Tracking, Accuracy Challenge, Alternate and
+    // Single Tap are 1.0.
+    if mods.assist.relax {
+        result *= 0.1;
+    }
+
+    if mods.assist.autopilot {
+        result *= 0.1;
+    }
+
+    if mods.assist.spun_out {
+        result *= 0.95;
+    }
+
     if mods.hidden {
         result *= 1.04;
     }
@@ -485,6 +499,17 @@ impl ScoreState {
     pub fn accuracy(&self) -> f64 {
         if self.current_max_base_score > 0 {
             self.current_base_score as f64 / self.current_max_base_score as f64
+        } else {
+            1.0
+        }
+    }
+
+    /// lazer: `ScoreProcessor.MaximumAccuracy`: the best accuracy still reachable, 1 while nothing counts yet.
+    pub fn maximum_accuracy(&self) -> f64 {
+        let maximum_base_score = self.setup.maximum_base_score;
+
+        if maximum_base_score > 0.0 {
+            (self.current_base_score as f64 + (maximum_base_score - self.current_max_base_score as f64)) / maximum_base_score
         } else {
             1.0
         }

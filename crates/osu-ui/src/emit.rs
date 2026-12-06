@@ -622,6 +622,9 @@ pub struct Emitter {
     layout: Option<Layout>,
     /// vertex scratch of `SceneSink::path`
     scratch: Vec<[f32; 2]>,
+    /// reusable scratch buffers for `walk_child` (reference walk)
+    text_scratch: Vec<SpriteTextPart>,
+    quad_scratch: Vec<UiQuad>,
 }
 
 /// The renderer's layout for a window of the root node's size.
@@ -744,15 +747,15 @@ impl Emitter {
             return;
         }
         let mut approx = false;
-        let mut scratch = Vec::new();
         if child.kind == Kind::Text {
-            text_parts_into(&child.text.as_deref().expect("text state").characters, cdi, &mut scratch);
+            self.text_scratch.clear();
+            text_parts_into(&child.text.as_deref().expect("text state").characters, cdi, &mut self.text_scratch);
         }
         let rec = leaf_rec(tree, c, cdi, cci, o.strict, &mut approx);
         if child.kind == Kind::Triangles {
-            let mut quads = Vec::new();
-            crate::triangles::triangle_quads_into(tree, c, cdi, cci, o.strict, &mut approx, &mut quads);
-            for q in &quads {
+            self.quad_scratch.clear();
+            crate::triangles::triangle_quads_into(tree, c, cdi, cci, o.strict, &mut approx, &mut self.quad_scratch);
+            for q in &self.quad_scratch {
                 self.stats.quads += 1;
                 sink.quad(q);
             }
@@ -760,11 +763,11 @@ impl Emitter {
             return;
         }
         self.stats.blend_approximated += approx as u32;
-        // `put` draws a text node's own parts; the reference walk has computed them fresh into `scratch`
+        // `put` draws a text node's own parts; the reference walk has computed them fresh into `self.text_scratch`
         match &rec {
             Rec::Text(t) => {
                 self.stats.texts += 1;
-                sink.text(&scratch, t.colour, t.shadow, t.blend);
+                sink.text(&self.text_scratch, t.colour, t.shadow, t.blend);
             }
             other => put(sink, tree, c, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
         }

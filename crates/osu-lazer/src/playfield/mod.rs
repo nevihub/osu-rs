@@ -8,6 +8,7 @@
 //! said at that time, and the playfield applies the results, creates the objects whose lifetime has begun, runs the tree's
 //! transforms and the objects' `Update` / `UpdateAfterChildren` work.
 
+pub mod blinds;
 pub mod capture;
 pub mod cursor;
 pub mod cursor_trail;
@@ -142,7 +143,19 @@ pub struct Playfield {
     mesh_id_base: u64,
     /// lazer: `ModWithVisibilityAdjustment.FirstObject` (the first object that is not a spinner), when a visibility mod is on
     first_adjustable: Option<usize>,
+    /// lazer: `FailAnimationContainer`'s drop of the hit objects, once the play has failed
+    fail: Option<FailDrop>,
 }
+
+/// What `FailAnimationContainer.applyToPlayfield` keeps: the gameplay time of the fail and, per object, what it was given.
+struct FailDrop {
+    fail_time: f64,
+    /// Per object index: the random rotation, the position and the scale it had when the drop was first applied.
+    applied: Vec<Option<(f32, osu_ui::Vec2, osu_ui::Vec2)>>,
+}
+
+/// lazer: `FailAnimationContainer.duration`.
+pub const FAIL_DURATION: f64 = 2500.0;
 
 /// The renderer's mesh id (before the window layout is mixed in, see [`renderer_mesh_id`]) of the body of the slider `index`, for a
 /// playfield made with `mesh_id_base`. Ids of different maps (or of a map built again with other difficulty settings) never meet as
@@ -197,7 +210,7 @@ impl Playfield {
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
         let len = objects.len();
-        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
+        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -397,6 +410,57 @@ impl Playfield {
 
     /// Applies one judgement the judge raised in the pass at the current time.
     pub fn apply_judgement(&mut self, tree: &mut Tree, j: &Judgement) {
+        self.apply_judgement_inner(tree, j);
+        // lazer: `obj.ApplyCustomUpdateState += dropOffScreen(..)`: a state change clears the transforms, the drop is applied again
+        if self.fail.is_some() {
+            self.apply_fail(tree, true);
+        }
+    }
+
+    /// lazer: `FailAnimationContainer.Start`'s part on the playfield: every object that is alive drops, and the hit object container
+    /// fades out over half the duration (both on the gameplay clock, which slows down with the track). `fail_time` is the gameplay time.
+    pub fn start_fail(&mut self, tree: &mut Tree, fail_time: f64) {
+        assert!(self.fail.is_none(), "the fail animation starts once");
+        self.fail = Some(FailDrop { fail_time, applied: vec![None; self.map.objects.len()] });
+        tree.apply_op(self.stage.hit_object_container, osu_ui::Op::FadeOut { duration: FAIL_DURATION / 2.0, easing: osu_ui::Easing::None });
+        self.apply_fail(tree, false);
+    }
+
+    /// Whether the fail animation of the objects runs.
+    pub fn is_failing(&self) -> bool {
+        self.fail.is_some()
+    }
+
+    /// lazer: FailAnimationContainer.applyToPlayfield and `dropOffScreen`. `again`: re-apply to objects that already have it (after a
+    /// state change cleared their transforms).
+    fn apply_fail(&mut self, tree: &mut Tree, again: bool) {
+        let Some(fail) = self.fail.as_mut() else { return };
+        for &i in &self.live {
+            let root = match &self.slots[i] {
+                Slot::Circle(c) => c.root,
+                Slot::Slider(s) => s.root,
+                Slot::Spinner(s) => s.root,
+                _ => continue,
+            };
+            let (rotation, position, scale) = match fail.applied[i] {
+                Some(a) if again => a,
+                Some(_) => continue,
+                None => {
+                    let n = tree.node(root);
+                    let a = (-90.0 + crate::rng::next_single() * 180.0, n.position, n.scale);
+                    fail.applied[i] = Some(a);
+                    a
+                }
+            };
+            let seq = tree.begin_absolute_sequence(root, fail.fail_time, true);
+            tree.apply_op(root, osu_ui::Op::RotateTo { rotation, duration: FAIL_DURATION, easing: osu_ui::Easing::None });
+            tree.apply_op(root, osu_ui::Op::ScaleTo { scale: scale * 0.5, duration: FAIL_DURATION, easing: osu_ui::Easing::None });
+            tree.apply_op(root, osu_ui::Op::MoveTo { position: position + osu_ui::v2(0.0, 400.0), duration: FAIL_DURATION, easing: osu_ui::Easing::None });
+            tree.end_absolute_sequence(seq);
+        }
+    }
+
+    fn apply_judgement_inner(&mut self, tree: &mut Tree, j: &Judgement) {
         let o = &self.map.objects[j.index];
         match j.nested {
             None => {
@@ -464,6 +528,8 @@ impl Playfield {
     /// One pass at the clock's time. The caller has called `set_clock`; `judgements` are what `judge.update` raised in this pass.
     /// Runs the part of the frame that is the update thread's: after this, `finish_frame`, then emit.
     pub fn begin_frame(&mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement]) {
+        // lazer: FailAnimationContainer.Update runs before the playfield's: it drops the objects that came alive in the pass before
+        self.apply_fail(tree, false);
         let time = self.time;
         let elapsed = if self.last_time == f64::MIN { 0.0 } else { time - self.last_time };
         // lazer: DrawableHitCircle.CheckForResult (input phase): a click the hit policy answered with `ClickAction.Shake` shakes the

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use osu_core::{load_playable, Mods, PlayableBeatmap};
 use osu_judge::golden::{parse_frames, parse_judge, JudgeFile};
 use osu_judge::Judgement;
-use osu_judge::{run_replay, run_replay_at};
+use osu_judge::{run_replay_at_autopilot, run_replay_autopilot};
 
 const TIME_TOLERANCE: f64 = 1e-6;
 const ACCURACY_TOLERANCE: f64 = 1e-9;
@@ -68,10 +68,8 @@ fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, map: &PlayableBea
         }
     };
 
-    if lazer.judgements.len() != ours.judgements.len() {
-        v.structural += 1;
-        first(&mut v, format!("judgement count: lazer {}, ours {}", lazer.judgements.len(), ours.judgements.len()));
-    }
+    // the count is reported after the first position that differs: that one says where the two plays part
+    let count_differs = lazer.judgements.len() != ours.judgements.len();
 
     for (pos, (l, o)) in lazer.judgements.iter().zip(&ours.judgements).enumerate() {
         let same_identity = l.index == o.index && l.nested == o.nested && l.result == o.result && l.max_result == o.max_result && (l.time - o.time).abs() <= TIME_TOLERANCE;
@@ -88,6 +86,11 @@ fn compare(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, map: &PlayableBea
             v.offset_strict += 1;
             first(&mut v, format!("position {pos}: time offset differs by {diff}: lazer {}; ours {}", describe(l), describe(o)));
         }
+    }
+
+    if count_differs {
+        v.structural += 1;
+        first(&mut v, format!("judgement count: lazer {}, ours {}", lazer.judgements.len(), ours.judgements.len()));
     }
 
     if lazer.combo != ours.score.combo {
@@ -286,6 +289,8 @@ fn find_cases(dir: &Path) -> Vec<Case> {
 struct Loaded {
     judge: JudgeFile,
     frames: Vec<osu_judge::ReplayFrame>,
+    /// The frames of lazer's auto player for the same map and mods, which Autopilot follows.
+    autopilot: Option<Vec<osu_judge::ReplayFrame>>,
     map: Arc<PlayableBeatmap>,
     passes: Vec<f64>,
 }
@@ -313,12 +318,30 @@ fn load_case(root: &Path, case: &Case) -> Result<Loaded, String> {
     let mods = Mods::from_codes(&judge.mods).map_err(|e| format!("mods {:?}: {e:?}", judge.mods))?;
     let map = Arc::new(load_playable(&map_bytes, &mods).map_err(|e| format!("{}: {e:?}", map_path.display()))?);
 
-    Ok(Loaded { judge, frames: frames.frames, map, passes })
+    let mut frames = frames.frames;
+
+    // Relax: lazer's judge run takes the replay as a legacy score, whose frames carry no key presses with Relax on (the mod presses by itself).
+    if map.mods.assist.relax {
+        for f in &mut frames {
+            f.left = false;
+            f.right = false;
+        }
+    }
+
+    // Autopilot follows the frames of lazer's own auto player for the same map and mods: the autoplay golden of the same tag.
+    let autopilot = if map.mods.assist.autopilot {
+        let p = golden.join(format!("{}.{}.autoplay.json", case.map, case.mods));
+        Some(parse_frames(&read_json(&p)?).map_err(|e| format!("{}: {e}", p.display()))?.frames)
+    } else {
+        None
+    };
+
+    Ok(Loaded { judge, frames, autopilot, map, passes })
 }
 
 fn run_case(root: &Path, case: &Case) -> Result<(Verdict, Vec<String>), String> {
     let l = load_case(root, case)?;
-    let ours = run_replay_at(Arc::clone(&l.map), &l.frames, &l.passes);
+    let ours = run_replay_at_autopilot(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), &l.passes);
     let mut verdict = compare(&l.judge, &ours, &l.map);
 
     // The replay handler must stop on the recorded times itself: a recorded pass it moves would be a pass lazer
@@ -432,7 +455,7 @@ fn generated_passes_equal_recorded_passes() {
             }
         };
 
-        let ours = run_replay(Arc::clone(&l.map), &l.frames);
+        let ours = run_replay_autopilot(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), &mut |_, _| {});
         let n = l.passes.len().min(ours.passes.len());
         let worst = (0..n).map(|i| (l.passes[i] - ours.passes[i]).abs()).fold(0.0, f64::max);
 

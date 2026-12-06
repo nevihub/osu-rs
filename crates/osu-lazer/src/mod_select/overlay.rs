@@ -56,11 +56,19 @@ pub struct Selection {
     pub active: Vec<bool>,
     pub version: u64,
     pub events: Vec<ModSelectEvent>,
+    /// osu-rs: the Fun mods are greyed out and cannot be switched on (default). The slices that compare the overlay with lazer's own
+    /// switch it off, as lazer lets every mod be picked.
+    pub restrict_fun: bool,
 }
 
 impl Selection {
+    /// Whether `def` is out of reach (see [`ModDef::is_unavailable`]).
+    pub fn is_unavailable(&self, def: &ModDef) -> bool {
+        self.restrict_fun && def.is_unavailable()
+    }
+
     pub fn new() -> Selection {
-        Selection { states: ModDef::all().iter().map(Mod::new).collect(), active: vec![false; ModDef::all().len()], version: 0, events: Vec::new() }
+        Selection { states: ModDef::all().iter().map(Mod::new).collect(), active: vec![false; ModDef::all().len()], version: 0, events: Vec::new(), restrict_fun: true }
     }
 
     /// `SelectedMods.Value`: the active mods in column order.
@@ -76,7 +84,8 @@ impl Selection {
     /// `ModSelectOverlay.updateFromInternalSelection` for a panel that was switched: `active[index] = on`, then
     /// `UserModSelectOverlay.ComputeNewModsFromSelection` removes what the new mod is incompatible with.
     pub fn set_active(&mut self, index: usize, on: bool) {
-        if self.active[index] == on {
+        // osu-rs: a Fun mod cannot be switched on
+        if self.active[index] == on || on && self.is_unavailable(self.states[index].def) {
             return;
         }
         let old = self.selected();
@@ -99,8 +108,10 @@ impl Selection {
 
     /// `SelectedMods.Value = mods` from outside (`updateFromExternalSelection`): the settings are copied, the rest reset.
     pub fn set_selected(&mut self, mods: &[Mod]) {
+        let restrict = self.restrict_fun;
         for (i, m) in self.states.iter_mut().enumerate() {
-            if let Some(s) = mods.iter().find(|s| s.def.acronym == m.def.acronym) {
+            // osu-rs: a Fun mod cannot be selected from outside either
+            if let Some(s) = mods.iter().find(|s| s.def.acronym == m.def.acronym && !(restrict && s.def.is_unavailable())) {
                 *m = s.clone();
                 self.active[i] = true;
             } else {
@@ -541,7 +552,8 @@ impl ModSelect {
                     with.push(self.selection.borrow().states[idx].clone());
                     !is_compatible_set(&with)
                 };
-                self.columns[ci].panels[pi].update(tree, active[idx], incompatible);
+                // osu-rs: a Fun mod looks like an incompatible one (grey) all the time
+                self.columns[ci].panels[pi].update(tree, active[idx], incompatible || self.selection.borrow().is_unavailable(def));
             }
         }
         // the scrolls, with `ScrollbarOverlapsContent = false`

@@ -497,6 +497,9 @@ impl CheckboxControl {
 
 // ---- slider bar ----
 
+/// The text a slider's tooltip shows for a value, when it is not the standard one.
+type TooltipFormat = Rc<RefCell<Option<Rc<dyn Fn(f64) -> String>>>>;
+
 /// lazer: RoundedSliderBar<T> as `PlayerSliderBar<T>.SliderBar`.
 pub struct SliderBar {
     pub root: NodeId,
@@ -507,6 +510,10 @@ pub struct SliderBar {
     pub num: Rc<Num>,
     range_padding: f32,
     shown: Cell<Option<u64>>,
+    /// lazer: `OsuSliderBar.DisplayAsPercentage` (the tooltip shows 0-1 as 0-100%)
+    display_as_percentage: Rc<Cell<bool>>,
+    /// a slider that overrides `TooltipText` (the offset slider): the text of the value
+    tooltip_format: TooltipFormat,
 }
 
 struct SliderState {
@@ -566,7 +573,24 @@ impl SliderBar {
             last_sample_time: Cell::new(f64::MIN),
             last_sample_value: Cell::new(f64::NAN),
         });
-        let bar = SliderBar { root, nub: nub.clone(), nub_container, left_box, right_box, num: num.clone(), range_padding, shown: Cell::new(None) };
+        let display_as_percentage = Rc::new(Cell::new(false));
+        let tooltip_format = TooltipFormat::default();
+        // lazer: OsuSliderBar.TooltipText = GetTooltipText(value) = `value.ToStandardFormattedString(MAX_DECIMAL_DIGITS, DisplayAsPercentage)`
+        {
+            let (num, pct, custom) = (num.clone(), display_as_percentage.clone(), tooltip_format.clone());
+            tree.set_tooltip(
+                root,
+                Some(osu_ui::tooltip::TooltipProvider::new(move || {
+                    let v = num.get();
+                    let text = match custom.borrow().as_ref() {
+                        Some(f) => f(v),
+                        None => crate::number_format::to_standard_formatted_string(v, num.is_f32(), false, 5, pct.get()),
+                    };
+                    Some(osu_ui::tooltip::TooltipContent::Text(text))
+                })),
+            );
+        }
+        let bar = SliderBar { root, nub: nub.clone(), nub_container, left_box, right_box, num: num.clone(), range_padding, shown: Cell::new(None), display_as_percentage, tooltip_format };
         bar.wire(input, env, state);
         // SliderNub: OnClick returns true; OnDoubleClick resets to the default
         let n = num.clone();
@@ -584,6 +608,16 @@ impl SliderBar {
             }),
         );
         bar
+    }
+
+    /// `DisplayAsPercentage = value`
+    pub fn set_display_as_percentage(&self, value: bool) {
+        self.display_as_percentage.set(value);
+    }
+
+    /// An override of `TooltipText` (lazer: `CustomSliderBar.TooltipText`).
+    pub fn set_tooltip_format(&self, f: impl Fn(f64) -> String + 'static) {
+        *self.tooltip_format.borrow_mut() = Some(Rc::new(f));
     }
 
     fn wire(&self, input: &mut InputManager, env: &Env, state: Rc<SliderState>) {

@@ -11,6 +11,8 @@
 //! | No Fail, Sudden Death, Perfect | `no_fail`, `sudden_death`, `perfect` |
 //! | Classic | `classic` (with its five settings) |
 //! | Autoplay | `auto` |
+//! | Relax, Autopilot, Spun Out, Strict Tracking, Alternate, Single Tap | `assist` (the judge reads them: `osu_core::AssistMods`) |
+//! | Accuracy Challenge | `assist.accuracy_challenge` (with its three settings) |
 //! | Difficulty Adjust | `ar`, `cs`, `od`, `hp` (the values set; each clamped to 0 to 10) |
 //!
 //! Every other mod can be selected and counts in the score multiplier shown, but changes nothing in the game ([`unwired`] lists them so
@@ -24,7 +26,7 @@ const SPEED_MIN: f64 = 0.5;
 const SPEED_MAX: f64 = 2.0;
 
 /// The acronyms of the mods the game applies.
-pub const WIRED: [&str; 15] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT", "CL"];
+pub const WIRED: [&str; 25] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT", "CL", "CN", "TD", "BL", "RX", "AP", "SO", "ST", "AL", "SG", "AC"];
 
 /// The options the selected `mods` stand for.
 // shortcut: Nightcore's hit sounds and Difficulty Adjust's "Extended limits" are not applied (overrides stay within 0 to 10); upgrade with
@@ -53,6 +55,9 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
         o.flashlight_follow_delay = fl.double("FollowDelay");
     }
     o.auto = has("AT");
+    // Cinema is Autoplay with the playfield hidden; Touch Device changes nothing in play
+    o.cinema = has("CN");
+    o.blinds = has("BL");
     if let Some(cl) = mods.iter().find(|m| m.def.acronym == "CL") {
         o.classic = Some(osu_menu::ClassicOptions {
             no_slider_head_accuracy: cl.bool("NoSliderHeadAccuracy"),
@@ -60,6 +65,20 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
             always_play_tail_sample: cl.bool("AlwaysPlayTailSample"),
             fade_hit_circle_early: cl.bool("FadeHitCircleEarly"),
             classic_health: cl.bool("ClassicHealth"),
+        });
+    }
+    o.assist.relax = has("RX");
+    o.assist.autopilot = has("AP");
+    o.assist.spun_out = has("SO");
+    o.assist.strict_tracking = has("ST");
+    o.assist.alternate = has("AL");
+    o.assist.single_tap = has("SG");
+    if let Some(ac) = mods.iter().find(|m| m.def.acronym == "AC") {
+        o.assist.accuracy_challenge = Some(osu_menu::AccuracyChallengeOptions {
+            minimum_accuracy: ac.double("MinimumAccuracy"),
+            // lazer: AccuracyMode.MaximumAchievable is the first value of the enum
+            maximum_achievable: !matches!(ac.setting("AccuracyJudgeMode"), Some(SettingValue::Enum(1))),
+            restart: ac.bool("Restart"),
         });
     }
     if let Some(da) = mods.iter().find(|m| m.def.acronym == "DA") {
@@ -137,10 +156,39 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
             mods[i].set_setting(property, SettingValue::Bool(on));
         }
     }
-    if o.auto {
+    if o.blinds {
+        add(&mut mods, "BL");
+    }
+    for (on, acronym) in [
+        (o.assist.relax, "RX"),
+        (o.assist.autopilot, "AP"),
+        (o.assist.spun_out, "SO"),
+        (o.assist.strict_tracking, "ST"),
+        (o.assist.alternate, "AL"),
+        (o.assist.single_tap, "SG"),
+    ] {
+        if on {
+            add(&mut mods, acronym);
+        }
+    }
+    if let Some(c) = o.assist.accuracy_challenge {
+        let i = add(&mut mods, "AC");
+        mods[i].set_setting("MinimumAccuracy", SettingValue::Double(c.minimum_accuracy));
+        mods[i].set_setting("AccuracyJudgeMode", SettingValue::Enum(usize::from(!c.maximum_achievable)));
+        mods[i].set_setting("Restart", SettingValue::Bool(c.restart));
+    }
+    if o.cinema {
+        add(&mut mods, "CN");
+    } else if o.auto {
         add(&mut mods, "AT");
     }
     mods
+}
+
+/// The selected mods that are out of reach (the Fun mods, greyed out in mod select), by name: a play with one is refused.
+// osu-rs: lazer plays them.
+pub fn unavailable(mods: &[Mod]) -> Vec<&'static str> {
+    mods.iter().filter(|m| m.def.is_unavailable()).map(|m| m.def.name).collect()
 }
 
 /// The selected mods the game does not apply, by name, in selection order.
@@ -226,6 +274,24 @@ mod tests {
 
     #[test]
     fn the_mods_the_game_ignores_are_named() {
-        assert_eq!(unwired(&[m("DT"), m("FL"), m("NF"), m("RX"), m("SD")]), vec!["Relax"]);
+        assert_eq!(unwired(&[m("DT"), m("FL"), m("NF"), m("RX"), m("SD"), m("MU")]), vec!["Muted"]);
+        assert!(unwired(&[m("RX"), m("SO"), m("ST"), m("AL"), m("AC")]).is_empty());
+    }
+
+    #[test]
+    fn the_assist_mods_become_options_and_back() {
+        let mut ac = m("AC");
+        ac.set_setting("MinimumAccuracy", SettingValue::Double(0.95));
+        ac.set_setting("AccuracyJudgeMode", SettingValue::Enum(1));
+        ac.set_setting("Restart", SettingValue::Bool(true));
+        let o = options_from_mods(&[m("SO"), m("ST"), m("SG"), ac]);
+        assert!(o.assist.spun_out && o.assist.strict_tracking && o.assist.single_tap && !o.assist.alternate && !o.assist.relax);
+        let c = o.assist.accuracy_challenge.expect("accuracy challenge");
+        assert_eq!((c.minimum_accuracy, c.maximum_achievable, c.restart), (0.95, false, true));
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+        let o = options_from_mods(&[m("AC"), m("RX")]);
+        assert_eq!(o.assist.accuracy_challenge, Some(osu_menu::AccuracyChallengeOptions::default()));
+        assert!(o.assist.relax && !o.assist.autopilot);
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
     }
 }

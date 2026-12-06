@@ -801,6 +801,99 @@ mod tests {
         assert!(m.flag("song_select_blur").get() && m.flag("song_select_blur").is_default());
     }
 
+    fn all_nodes(l: &LazerSettings) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![l.tree.root()];
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            stack.extend(l.tree.node(n).children.iter().copied());
+        }
+        out
+    }
+
+    fn present_with_name(l: &LazerSettings, name: &str) -> Vec<(NodeId, Vec2)> {
+        let win = l.size;
+        all_nodes(l)
+            .into_iter()
+            .filter(|n| l.tree.node(*n).type_name == Some(name) || l.tree.node(*n).name == name)
+            .filter_map(|n| {
+                let mut p = Some(n);
+                while let Some(c) = p {
+                    if !l.tree.node(c).is_present() {
+                        return None;
+                    }
+                    p = l.tree.node(c).parent;
+                }
+                let r = l.tree.screen_space_draw_quad(n).aabb_float();
+                let c = v2(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                (r.w > 1.0 && r.h > 1.0 && c.x > 0.0 && c.y > 0.0 && c.x < win.x && c.y < win.y).then_some((n, c))
+            })
+            .collect()
+    }
+
+    fn frames(l: &mut LazerSettings, n: usize) {
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(17));
+            l.frame();
+        }
+    }
+
+    /// Real pointer path: move onto a dropdown header, click to open, glide to a menu row, click: the choice changes and is applied.
+    #[test]
+    fn clicking_a_dropdown_row_chooses_it() {
+        let assets = crate::skin::asset_dir().expect("assets");
+        let count = {
+            let fonts = crate::lazer_select::read_fonts(&assets).expect("fonts");
+            let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
+            l.open();
+            frames(&mut l, 60);
+            present_with_name(&l, "FormDropdownHeader").len()
+        };
+        assert!(count > 0, "no dropdown on screen");
+        let mut chosen = 0;
+        for which in 0..count {
+            // one dropdown per overlay: a fresh overlay each time, so one test cannot disturb the next
+            let fonts = crate::lazer_select::read_fonts(&assets).expect("fonts");
+            let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
+            l.open();
+            frames(&mut l, 60);
+            let (_, hc) = present_with_name(&l, "FormDropdownHeader")[which];
+            l.mouse_move([hc.x, hc.y]);
+            frames(&mut l, 3);
+            l.mouse_button(MouseButton::Left, true, [hc.x, hc.y]);
+            frames(&mut l, 1);
+            l.mouse_button(MouseButton::Left, false, [hc.x, hc.y]);
+            frames(&mut l, 3);
+            let rows = present_with_name(&l, "DropdownMenuItem");
+            eprintln!("dropdown {which} at {hc:?}: {} rows present after the open click", rows.len());
+            if rows.is_empty() {
+                let (h, _) = present_with_name(&l, "FormDropdownHeader")[which];
+                let root = l.tree.node(l.tree.node(h).parent.unwrap()).parent.unwrap();
+                eprintln!("  no menu: root {} children {}", l.tree.node(root).name, l.tree.node(root).children.len());
+                continue;
+            }
+            let rc = rows.iter().map(|r| r.1).filter(|c| c.y > hc.y).max_by(|a, b| a.y.total_cmp(&b.y)).expect("row below");
+            let before = settings::generation();
+            // glide in steps, a frame between each, as a mouse does
+            let steps = 10;
+            for k in 1..=steps {
+                let f = k as f32 / steps as f32;
+                l.mouse_move([hc.x + (rc.x - hc.x) * f, hc.y + (rc.y - hc.y) * f]);
+                frames(&mut l, 1);
+            }
+            let still = present_with_name(&l, "DropdownMenuItem").len();
+            frames(&mut l, 3);
+            l.mouse_button(MouseButton::Left, true, [rc.x, rc.y]);
+            frames(&mut l, 1);
+            l.mouse_button(MouseButton::Left, false, [rc.x, rc.y]);
+            frames(&mut l, 3);
+            let changed = settings::generation() != before;
+            eprintln!("  glided to {rc:?}: menu rows still present {still}, changed: {changed}");
+            chosen += usize::from(changed);
+        }
+        assert!(chosen >= 2, "dropdowns that took a click on their row: {chosen}");
+    }
+
     #[test]
     fn letters_digits_and_function_keys_can_be_bound() {
         let t = bindable_keys();

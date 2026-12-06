@@ -9,6 +9,7 @@
 //! (needs a difficulty calculation per change); AR and OD with a rate mod use the plain formula without `OsuHitWindows`' floor-and-round;
 //! the footer is always laid out horizontally (`DisplaysStackedVertically` is never true at 1366 wide).
 
+use super::attributes::{beatmap_attributes, format_attribute, AttributeTooltipSource};
 use super::model::*;
 use super::overlay::{ModSelectEnv, GREEN};
 use super::parts::*;
@@ -31,75 +32,6 @@ pub struct MapInfo {
     pub hp: f32,
 }
 
-/// One row of `GetBeatmapAttributesForDisplay`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Attribute {
-    pub acronym: &'static str,
-    pub original: f64,
-    pub adjusted: f64,
-}
-
-/// lazer: `IBeatmapDifficultyInfo.DifficultyRange(difficulty, min, mid, max)`
-fn difficulty_range(d: f64, min: f64, mid: f64, max: f64) -> f64 {
-    if d > 5.0 {
-        mid + (max - mid) * (d - 5.0) / 5.0
-    } else if d < 5.0 {
-        mid - (mid - min) * (5.0 - d) / 5.0
-    } else {
-        mid
-    }
-}
-
-/// lazer: OsuRuleset.GetBeatmapAttributesForDisplay (CS, AR, OD, HP) with `ModDifficultyAdjust`, `ModEasy`, `ModHardRock` and the rate.
-pub fn display_attributes(map: &MapInfo, mods: &[Mod]) -> [Attribute; 4] {
-    let rate = rate_of(mods).unwrap_or(1.0);
-    let has = |a: &str| mods.iter().any(|m| m.def.acronym == a);
-    let (mut cs, mut ar, mut od, mut hp) = (map.cs as f64, map.ar as f64, map.od as f64, map.hp as f64);
-    // lazer: ModEasy.ApplyToDifficulty, ModHardRock.ApplyToDifficulty (`ModDifficultyAdjust` then overrides)
-    if has("EZ") {
-        const RATIO: f64 = 0.5;
-        cs *= RATIO;
-        ar *= RATIO;
-        od *= RATIO;
-        hp *= RATIO;
-    }
-    if has("HR") {
-        cs = (cs * 1.3).min(10.0);
-        ar = (ar * 1.4).min(10.0);
-        od = (od * 1.4).min(10.0);
-        hp = (hp * 1.4).min(10.0);
-    }
-    if let Some(da) = mods.iter().find(|m| m.def.acronym == "DA") {
-        for (prop, v) in [("CircleSize", &mut cs), ("ApproachRate", &mut ar), ("OverallDifficulty", &mut od), ("DrainRate", &mut hp)] {
-            if let Some(SettingValue::Difficulty(Some(x))) = da.setting(prop) {
-                *v = x as f64;
-            }
-        }
-    }
-    // the rate changes the perceived AR and OD: the preempt and the great window are divided by it
-    let preempt = difficulty_range(ar, 1800.0, 1200.0, 450.0) / rate;
-    let ar_eff = if preempt > 1200.0 { (1800.0 - preempt) / 120.0 } else { 5.0 + (1200.0 - preempt) / 150.0 };
-    let great = difficulty_range(od, 80.0, 50.0, 20.0) / rate;
-    let od_eff = (80.0 - great) / 6.0;
-    [
-        Attribute { acronym: "CS", original: map.cs as f64, adjusted: cs },
-        Attribute { acronym: "AR", original: map.ar as f64, adjusted: if rate == 1.0 { ar } else { ar_eff } },
-        Attribute { acronym: "OD", original: map.od as f64, adjusted: if rate == 1.0 { od } else { od_eff } },
-        Attribute { acronym: "HP", original: map.hp as f64, adjusted: hp },
-    ]
-}
-
-/// `count.ToLocalisableString("0.0#")`
-pub fn format_attribute(v: f64) -> String {
-    let r = (v * 100.0).round() / 100.0;
-    let s = format!("{r:.2}");
-    if s.ends_with('0') {
-        s[..s.len() - 1].to_string()
-    } else {
-        s
-    }
-}
-
 /// lazer: `ModUtils.FormatScoreMultiplier`
 pub fn format_multiplier(m: f64) -> String {
     crate::song_select::footer_mods::format_score_multiplier(m)
@@ -107,6 +39,8 @@ pub fn format_multiplier(m: f64) -> String {
 
 struct AttributeDisplay {
     root: NodeId,
+    /// `VerticalAttributeDisplay.TooltipContent`
+    tooltip: AttributeTooltipSource,
     label: NodeId,
     value: NodeId,
 }
@@ -308,7 +242,9 @@ impl ModFooter {
             tree.set_auto_size_axes(c, Axes::BOTH);
             at(tree, c, Anchor::CENTRE);
             let value = text(tree, c, "", font(Typeface::Torus, 18.0, FontWeight::SemiBold));
-            attributes.push(AttributeDisplay { root: d, label, value });
+            let tooltip = AttributeTooltipSource::new();
+            tree.set_tooltip(d, Some(tooltip.provider()));
+            attributes.push(AttributeDisplay { root: d, tooltip, label, value });
         }
         let mut footer = ModFooter {
             root,
@@ -428,7 +364,7 @@ impl ModFooter {
         let rate = rate_of(mods).unwrap_or(1.0);
         // lazer: FormatUtils.RoundBPM(bpm, rate) = (int)Math.Round(bpm * rate)
         tree.set_text(self.bpm, &format!("{} BPM", (map.bpm * rate).round() as i64));
-        let attrs = display_attributes(map, mods);
+        let attrs = beatmap_attributes(map, mods);
         for (d, a) in self.attributes.iter().zip(attrs) {
             tree.set_text(d.label, a.acronym);
             tree.set_text(d.value, &format_attribute(a.adjusted));
@@ -443,6 +379,7 @@ impl ModFooter {
             tree.set_colour(d.label, col(c));
             tree.set_colour(d.value, col(c));
             let _ = d.root;
+            d.tooltip.set(Some(a));
         }
     }
 

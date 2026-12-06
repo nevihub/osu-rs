@@ -11,6 +11,7 @@ mod menu_flow;
 mod mod_typing_sounds;
 mod play_replay;
 mod practice;
+mod skin_sounds;
 mod spinner_display;
 mod stable_classic;
 mod stall;

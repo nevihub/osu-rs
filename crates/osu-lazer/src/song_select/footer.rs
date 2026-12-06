@@ -13,7 +13,7 @@
 //! overlay such as the mod select is open `DisappearToBottom` / `AppearFromBottom` of the buttons after the overlay's own button).
 //! `AppearFromLeft` / `DisappearToRight` (a screen change with `Direction.Horizontal`) are not ported: the song select never uses them.
 //!
-//! shortcut: the options popover (`FooterButtonOptions.Popover`) is not ported; its tint of the button (`OverlayState`) is: `set_options_popover_visible`.
+//! The options popover (`FooterButtonOptions.Popover`) is `options_popover.rs`; the button's tint while it is open (`OverlayState`) is `set_options_popover_visible`.
 
 use super::footer_mods::{ModIconEnv, ModsDisplayNodes};
 use super::footer_tooltips::SharedProvider;
@@ -360,6 +360,16 @@ impl Footer {
         for b in self.buttons.iter_mut().filter(|b| b.kind == ButtonKind::Options) {
             b.overlay_visible = visible;
         }
+    }
+
+    /// The Options button (`FooterButtonOptions`): the target its popover is shown for.
+    pub fn options_button(&self) -> NodeId {
+        self.buttons.iter().find(|b| b.kind == ButtonKind::Options).expect("the options button").root
+    }
+
+    /// The footer's `OverlayColourProvider` as it is now.
+    pub fn provider(&self) -> OverlayColourProvider {
+        self.provider
     }
 
     /// `OverlayState.Value == Visibility.Visible` of the Options button.

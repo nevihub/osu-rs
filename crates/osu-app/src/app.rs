@@ -500,6 +500,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         Some(p) => Some(load_replay(p, &map)?),
         None => None,
     };
+    play_mode.set_replaying(replay.is_some());
     play_mode.set_enforce_fail(args.enforce_fail());
     play_mode.set_fail_conditions(args.extras.fail_conditions());
     play_mode.set_section(section.range());
@@ -1132,7 +1133,7 @@ impl App {
         let keys = crate::keys::active();
         if !pressed {
             if code == keys.quick_retry {
-                self.retry_hold.release_with(self.clock_ms(), crate::settings::current().hold_delay);
+                self.retry_hold.release_with(self.clock_ms(), crate::settings::hold_delay());
             }
             return;
         }
@@ -1163,7 +1164,7 @@ impl App {
         }
         if code == keys.frame_limiter {
             if !repeat {
-                let next = crate::play_keys::next_frame_limit(crate::settings::current().frame_limit);
+                let next = crate::play_keys::next_frame_limit(crate::settings::frame_limit());
                 crate::settings::update(|s| s.frame_limit = next);
                 self.notify(format!("frame limiter: {}{}", next.label(), if next == crate::settings::FrameLimit::VSync { " (after a restart)" } else { "" }));
             }
@@ -1538,7 +1539,24 @@ impl App {
             self.next_frame = (self.next_frame + period).max(Instant::now());
         }
     }
+}
 
+/// Per-frame quick-retry hold check (lock-free, no allocation). Returns `true` when the hold fires a restart.
+pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, playing: bool, hold_now: f64) -> bool {
+    if !playing {
+        *retry_hold = crate::play_keys::RetryHold::default();
+        false
+    } else {
+        retry_hold.fired_with(hold_now, crate::settings::hold_delay())
+    }
+}
+
+/// Per-frame quick-retry black fade alpha (lock-free, no allocation).
+pub fn retry_hold_fade(retry_hold: &crate::play_keys::RetryHold, hold_now: f64) -> f32 {
+    retry_hold.progress_with(hold_now, crate::settings::hold_delay()) as f32
+}
+
+impl App {
     fn frame(&mut self) {
         if let Some(limit) = self.args.exit_after
             && self.start.elapsed().as_secs_f64() >= limit
@@ -1566,9 +1584,7 @@ impl App {
         self.tick_lazer_overlays();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
         let hold_now = self.clock_ms();
-        if self.screen != Screen::Play {
-            self.retry_hold = crate::play_keys::RetryHold::default();
-        } else if self.retry_hold.fired_with(hold_now, crate::settings::current().hold_delay) {
+        if tick_retry_hold(&mut self.retry_hold, self.screen == Screen::Play, hold_now) {
             self.restart();
         }
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
@@ -1631,13 +1647,28 @@ impl App {
             }
         } else {
             self.feeder.frame(self.judge.as_mut(), &self.input, t);
+            // lazer: Autopilot moves the cursor; the player's mouse does not.
+            if let Some(c) = self.judge.cursor_override() {
+                self.input.cursor = c;
+                self.input.mouse_seen = true;
+            }
         }
         self.play_sounds();
+        // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
+        if self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) && self.fail_at.is_none() && self.judge.is_failed() {
+            self.restart();
+        }
         // `--fail`: the play stops where lazer's health runs out.
         if self.args.enforce_fail() && self.fail_at.is_none() && self.judge.is_failed() {
             let at = self.judge.would_fail().map_or(t, |f| f.time);
             self.fail_at = Some(at);
-            self.audio.pause();
+            if self.lazer_results() {
+                // lazer: FailAnimationContainer.Start: the track keeps playing while its frequency runs down (the clock follows it
+                // and stops at the end), through the low-pass and high-pass filters at half volume.
+                self.audio.start_fail_effect();
+            } else {
+                self.audio.pause();
+            }
             self.paused = true;
             self.judge.set_paused(true);
             self.play_sounds();
@@ -1651,8 +1682,17 @@ impl App {
             if self.lazer_overlays() {
                 // lazer: FailAnimationContainer.Start (2.5 s of effects and the fail sound), then the FailOverlay
                 self.fail_started = Some(Instant::now());
+                // lazer: `SampleInfo("Gameplay/failsound")` through the skin chain: Argon has its own (`Gameplay/Argon/failsound`).
+                // shortcut: a folder skin's own failsound is not looked up here (the Triangles one plays), upgrade with the plan's `plain` lookup.
+                let name = crate::skin::asset_dir()
+                    .map(crate::sounds::plan::Resources::Dir)
+                    .and_then(|res| {
+                        let b = crate::legacy::chosen_class(self.args.skin.as_deref()).as_deref().and_then(crate::sounds::plan::Builtin::of_class)?;
+                        b.resource_names("Gameplay/failsound").into_iter().find(|n| res.get(n).is_some())
+                    })
+                    .unwrap_or_else(|| "Gameplay/failsound".to_string());
                 if let Some(m) = self.lazer_play.as_mut() {
-                    m.play_sample(&self.audio, "Gameplay/failsound");
+                    m.play_sample(&self.audio, &name);
                 }
             }
             if let Some(w) = &self.window {
@@ -1755,7 +1795,7 @@ impl App {
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
             let break_time = self.pf.is_break_time(t);
             f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
-            f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0));
+            f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
@@ -1828,7 +1868,7 @@ impl App {
         }
         // lazer: HotkeyRetryOverlay fades the screen to black while the quick-retry key is held.
         // shortcut: lazer also fades the music and hit sounds with it; here only the picture goes dark.
-        let fade = self.retry_hold.progress_with(hold_now, crate::settings::current().hold_delay) as f32;
+        let fade = retry_hold_fade(&self.retry_hold, hold_now);
         if fade > 0.0 {
             self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
         }
@@ -2268,6 +2308,12 @@ impl App {
     fn attach_legacy_mods(&mut self) {
         self.pf.flashlight = None;
         self.pf.traceable = false;
+        self.pf.cinema = self.args.extras.cinema;
+        // lazer: OsuModBlinds.ApplyToDrawableRuleset (an overlay of the ruleset: above the playfield, under the HUD)
+        self.pf.blinds = self.args.extras.blinds.then(|| {
+            let first = self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
+            osu_lazer::playfield::blinds::Blinds::new(first, self.pf.map.breaks.iter().map(|b| (b.start_time, b.end_time)))
+        });
         if self.lazer_field.is_some() {
             return;
         }

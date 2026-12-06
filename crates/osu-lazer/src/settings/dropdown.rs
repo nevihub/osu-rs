@@ -4,8 +4,8 @@
 //! lazer: osu.Game/Graphics/UserInterfaceV2/FormDropdown.cs, osu.Game/Overlays/Settings/SettingsButtonV2.cs,
 //! osu.Game/Overlays/Settings/Sections/Input/InputSubsection.cs
 //!
-//! shortcut: the dropdown's menu is a plain list of rows (no search, no keyboard navigation), built once with the dropdown; it closes when
-//! the pointer leaves the dropdown.
+//! shortcut: the dropdown's menu is a plain list of rows (no search, no keyboard navigation), built once with the dropdown; it closes on a
+//! selection or when a click elsewhere takes the focus.
 
 use super::form::*;
 use super::model::Choice;
@@ -178,13 +178,15 @@ pub fn dropdown_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent:
             }),
         );
     }
-    tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    // lazer: the menu stays open while the pointer is anywhere (a hover handled by a row takes the dropdown's own hover away, so a
+    // pointer crossing the gap between header and menu would end it). It closes when a click elsewhere takes the focus (Menu.OnFocusLost).
+    tree.set_input(root, InputProps { handle_positional_input: true, accepts_focus: true, ..InputProps::DEFAULT });
     {
         let op = open.clone();
         input.set_handler(
             root,
             Box::new(move |_tree, _ctx, ev| {
-                if matches!(ev.kind, EventKind::HoverLost) {
+                if matches!(ev.kind, EventKind::FocusLost { .. }) {
                     op.set(false);
                 }
                 false

@@ -581,3 +581,83 @@ fn render_thread_handover_never_allocates() {
     assert_eq!(heap, 0, "render-thread handover touched the heap on the main thread");
     drop(host);
 }
+
+/// The per-frame settings reads on `App::frame` (`tick_retry_hold`, `retry_hold_fade`, `compose`) and
+/// `MenuApp::pace_cap` (`pace_cap_of`) must stay lock-free and heap-free: cloning `Settings` on any of them
+/// allocates its `String` fields and fails this test.
+#[test]
+fn gameplay_frame_settings_and_compose_never_allocate() {
+    use osu_app::app::{retry_hold_fade, tick_retry_hold};
+    use osu_app::cursor::Trail;
+    use osu_app::frame::compose;
+    use osu_app::hud::{HudInfo, PracticeView};
+    use osu_app::input::{Judging, WatchMode};
+    use osu_app::menu_screen::pace_cap_of;
+    use osu_app::play_keys::RetryHold;
+    use osu_app::playfield::{DrawCtx, Playfield};
+    use osu_app::skin::Assets;
+    use osu_render::Scene;
+
+    // Warm up the OnceLock settings cell before arming the allocator counter.
+    let _ = (osu_app::settings::hold_delay(), osu_app::settings::frame_limit(), osu_app::settings::dim(), osu_app::settings::lighten_during_breaks(), osu_app::settings::presentation());
+
+    let bytes = std::fs::read(root().join("reference/maps/long_hard.osu")).unwrap();
+    let map = load_playable(&bytes, &Mods::none()).unwrap();
+    let assets = Assets::default();
+    let mut pf = Playfield::new(map.clone());
+    let judge: Box<dyn Judging> = Box::new(WatchMode::new(&map));
+    let mut scene = Scene::new();
+    let mut trail = Trail::new();
+    let inputs = frame_inputs();
+    let end = pf.end_ms();
+    let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: None };
+    let mut retry_hold = RetryHold::default();
+
+    let mut run = |count_it: bool| -> usize {
+        let mut heap = 0;
+        for (n, (t, input)) in inputs.iter().enumerate() {
+            let t = (*t * end / 60_000.0).min(end + 500.0);
+            trail.push(t, input.cursor);
+            if n == 10 {
+                retry_hold.press(t);
+            } else if n == 12 {
+                retry_hold.release_with(t, osu_app::settings::hold_delay());
+            }
+            let info = HudInfo {
+                time_ms: t,
+                rate: 1.0,
+                paused: false,
+                fps: 240.0,
+                frame_ms: 4.2,
+                window: [1280.0, 960.0],
+                offset_ms: 0.0,
+                offset_age_ms: None,
+                auto: false,
+                debug: false,
+                practice: PracticeView::default(),
+                keys: osu_app::legacy::overlay::KeyOverlay::new(),
+                mods: osu_app::legacy::overlay::ModList::default(),
+                board: None,
+            };
+            let mut step = || {
+                let _ = tick_retry_hold(&mut retry_hold, true, t);
+                compose(&mut scene, &mut pf, t, input, &trail, &info, &ctx, None, None);
+                let _ = retry_hold_fade(&retry_hold, t);
+                let _ = pace_cap_of(None, 240.0);
+            };
+            if count_it {
+                heap += count(step).1;
+            } else {
+                step();
+            }
+        }
+        heap
+    };
+
+    // Warm up caches across the map twice.
+    run(false);
+    run(false);
+    let heap = run(true);
+    println!("gameplay frame settings + compose: 400 frames, {heap} heap calls");
+    assert_eq!(heap, 0, "gameplay frame settings/compose path touched the heap");
+}

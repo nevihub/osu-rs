@@ -84,7 +84,7 @@ pub(crate) fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
 /// Reads one stereo frame of `music` at `raw_music_ms` (silence outside the track, and in a part of it that the
 /// decode has not reached yet).
 #[inline]
-fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
+pub(crate) fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
     let rate = music.sample_rate();
     if raw_music_ms < 0.0 || rate == 0 {
         return (0.0, 0.0);

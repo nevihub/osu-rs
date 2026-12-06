@@ -9,6 +9,7 @@
 use super::carousel::{Action, Sound};
 use super::data::SetInfo;
 use super::footer::{Footer, FooterEvent};
+use super::options_popover::{OptionsAction, OptionsBeatmap, OptionsCaps, OptionsController};
 use super::screen::{Env, ScreenEvent, ScreenKey, SongSelectScreen};
 use super::theme::OverlayColourProvider;
 use super::ui::{Circulars, Glyphs};
@@ -41,6 +42,8 @@ pub enum HostEvent {
     Screen(ScreenEvent),
     Footer(FooterEvent),
     Sample(HostSample),
+    /// an item of the Options popover was clicked (the popover hides itself 50 ms later)
+    Options(OptionsAction),
     /// the mod select's `SelectedMods` changed
     ModsChanged(Vec<Mod>),
     /// the mod select closed (its back button, close button, Escape, F1 or Enter)
@@ -138,6 +141,8 @@ pub enum HostKey {
     Backspace,
     /// a letter key (`'A'` to `'Z'`, upper case)
     Letter(char),
+    /// the number row, `1` to `9`: the Options popover's items
+    Digit(u8),
 }
 
 pub struct SongSelectHost {
@@ -145,6 +150,8 @@ pub struct SongSelectHost {
     pub input: InputManager,
     pub screen: SongSelectScreen,
     pub footer: Footer,
+    /// the game's `PopoverContainer` the footer sits in, and the popover of the Options button
+    pub options: OptionsController,
     /// lazer's `OsuTooltipContainer`: the tooltips of the screen, the footer and the mod select
     pub tooltips: OsuTooltipContainer,
     emitter: Emitter,
@@ -205,7 +212,9 @@ impl SongSelectHost {
         // the mod select overlay (registered at the game level: above the screens, below the footer)
         let mods_node = container(&mut tree, content, "ModSelectLayer");
         // the footer is above the screen (`ScreenFooter` is a child of the game's screen stack container, after the screens)
-        let mut footer = Footer::build(&mut tree, &mut input, content, &env, assets);
+        // OsuGame: `new PopoverContainer { Depth = -1, Child = screenStackFooter }`
+        let options = OptionsController::new(&mut tree, &mut input, content, env.glyphs.clone(), env.hover_playback.clone());
+        let mut footer = Footer::build(&mut tree, &mut input, options.popovers.content(), &env, assets);
         footer.show(&mut tree);
         // lazer: OsuGameBase wraps the game's screens in an `OsuTooltipContainer`, so its tooltip is over them (and under the cursor)
         let mut tooltips = OsuTooltipContainer::new(&mut tree, content, None);
@@ -225,6 +234,7 @@ impl SongSelectHost {
             input,
             screen,
             footer,
+            options,
             tooltips,
             emitter: Emitter::new(),
             circulars,
@@ -301,6 +311,30 @@ impl SongSelectHost {
         self.footer.set_options_popover_visible(visible);
     }
 
+    // ---- the Options popover ----
+
+    /// lazer: `FooterButtonOptions.beatmapChanged`: the selected beatmap changed, `HidePopover`. The owner gives the beatmap the popover
+    /// is about (`None`: none selected).
+    pub fn set_options_beatmap(&mut self, beatmap: Option<OptionsBeatmap>) {
+        self.options.set_beatmap(&mut self.tree, beatmap);
+    }
+
+    /// Which items of the Options popover do something.
+    pub fn set_options_caps(&mut self, caps: OptionsCaps) {
+        self.options.caps = caps;
+    }
+
+    /// Whether the Options popover is open (visible): it then takes Escape and the number keys.
+    pub fn options_open(&self) -> bool {
+        self.options.is_open()
+    }
+
+    fn toggle_options(&mut self, out: &mut Vec<HostEvent>) {
+        let mut samples = Vec::new();
+        self.options.toggle(&mut self.tree, &mut self.input, &self.footer, &mut samples);
+        out.extend(samples.into_iter().map(popover_sample));
+    }
+
     /// The numbers of the selected difficulty, for the open overlay's footer.
     pub fn set_mods_map(&mut self, map: MapInfo) {
         if let Some(m) = self.mods.as_mut() {
@@ -331,6 +365,10 @@ impl SongSelectHost {
 
     /// Typed text goes to the search box (`HoldFocus`).
     pub fn type_text(&mut self, s: &str) {
+        // the popover has the focus (`ChangeFocus(this)`): the search box gets no text
+        if self.options_open() {
+            return;
+        }
         // the mod overlay's search box takes the text; the song select's search does not get it while the overlay is open
         if self.mods_open() {
             if let Some(m) = self.mods.as_mut() {
@@ -377,6 +415,18 @@ impl SongSelectHost {
                 }
             }
             return;
+        }
+        // `Popover.OnKeyDown` (Escape) and `FooterButtonOptions.Popover.OnKeyDown` (Number1 to Number9) while the popover is open
+        if self.options_open() {
+            let k = match key {
+                HostKey::Escape => Some(Key::ESCAPE),
+                HostKey::Digit(n) => Some(Key::parse(&format!("Number{n}"))),
+                _ => None,
+            };
+            if let Some(k) = k {
+                self.inputs.push(Input::Key(k, down));
+                return;
+            }
         }
         if key == HostKey::Shift {
             self.shift = down;
@@ -436,6 +486,17 @@ impl SongSelectHost {
         }
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, now, &inputs);
+        let mut out = Vec::new();
+        // the popover container: a mouse down on its dismiss layer, Escape, the delayed hide of an item click; then the footer's Options
+        // click (`FooterButtonOptions.Action`), so that the popover is made in the frame of the click, as lazer's handler does
+        let mut samples = Vec::new();
+        self.options.process(&mut self.tree, now, &mut samples);
+        let mut footer_events = self.footer.take_events();
+        if !self.mods_open() && footer_events.contains(&FooterEvent::Options) {
+            self.options.toggle(&mut self.tree, &mut self.input, &self.footer, &mut samples);
+        }
+        footer_events.retain(|e| *e != FooterEvent::Options);
+        out.extend(samples.into_iter().map(popover_sample));
         self.tooltips.update(&mut self.tree, &self.input, now);
         self.inputs = inputs;
         self.inputs.clear();
@@ -463,14 +524,17 @@ impl SongSelectHost {
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(self.menu_cursor_size * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
         self.tree.update();
-        let mut out = Vec::new();
+        // PopoverContainer.UpdateAfterChildren, then the placement shows in this frame's tree
+        let clicked = self.options.after_update(&mut self.tree, &mut self.input, &mut self.footer);
         for e in screen_events {
-            if let ScreenEvent::Sound(s) = e {
-                out.push(HostEvent::Sample(sound_sample(s)));
-            } else {
-                out.push(HostEvent::Screen(e));
+            match e {
+                ScreenEvent::Sound(s) => out.push(HostEvent::Sample(sound_sample(s))),
+                // F3: `GlobalAction.ToggleBeatmapOptions` is the Options button's hotkey: the same as clicking it
+                ScreenEvent::OpenOptions => self.toggle_options(&mut out),
+                e => out.push(HostEvent::Screen(e)),
             }
         }
+        out.extend(clicked.into_iter().map(HostEvent::Options));
         // The samples the mod overlay made outside an input handler (typing in its search box: `OsuTextBox` feedback samples, kept in
         // `ModsLayer.pending` by `key_down` and `text_input`).
         if let Some(m) = self.mods.as_mut() {
@@ -488,7 +552,7 @@ impl SongSelectHost {
             }
         }
         let was_open = self.mods_open();
-        for f in self.footer.take_events() {
+        for f in footer_events {
             match f {
                 // the footer's back button hides the overlay it is under (`ScreenFooter.BackButton` -> `OnBackButton`)
                 FooterEvent::Back if was_open => self.mods_close = true,
@@ -515,6 +579,11 @@ impl SongSelectHost {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
     }
+}
+
+/// The `HostSample` of a popover sound.
+fn popover_sample(name: &'static str) -> HostEvent {
+    HostEvent::Sample(HostSample { name: name.into(), frequency: 1.0, volume: 1.0, balance: 0.0 })
 }
 
 /// The sample of a carousel sound (`SongSelect/...` of lazer's sample store).

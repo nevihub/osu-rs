@@ -9,7 +9,7 @@
 //! Not modelled: the failed score's save button is a picture only (`SaveFailedScoreButton`: this client saves no replays, lazer shows
 //! it disabled as "replay unavailable" when the play has no `SaveReplay`), localisation (the English strings), `windowActive` (always active:
 //! the pause loop's target volume is 1 while visible), and the sample volume transform (only its completion matters: the loop stops
-//! then, and until then the overlay is present). Scrolling over the overlay (`Handle(ScrollEvent)`) is `todo!`.
+//! then, and until then the overlay is present). Scrolling over the overlay (`Handle(ScrollEvent)`) goes to the global action container, which here has no scroll handler: unhandled.
 
 use crate::actions::GlobalAction;
 use crate::button::{add_dialog_button, ButtonAction, ButtonKind, DialogButton};
@@ -482,7 +482,11 @@ fn add_menu_overlay(
         node,
         Box::new(move |tree, ctx, ev| match &ev.kind {
             EventKind::Hover | EventKind::MouseDown { .. } | EventKind::MouseMove { .. } => true,
-            EventKind::Scroll { .. } => todo!("GameplayMenuOverlay.Handle(ScrollEvent): pass the scroll to GlobalActionContainer"),
+            // lazer: GameplayMenuOverlay.Handle(ScrollEvent): `globalAction.TriggerEvent(e)` when the cursor is over the overlay. osu-rs has no
+            // GlobalActionContainer scroll bindings (volume adjust, `GlobalAction.IncreaseVolume` on scroll) nor a volume overlay, so nothing
+            // takes the scroll, which is what `TriggerEvent` answers without a handler: unhandled (false).
+            // shortcut: no volume-on-scroll, upgrade when a volume overlay and the global scroll bindings exist.
+            EventKind::Scroll { .. } => false,
             EventKind::KeyBindingPress { action, .. } => o.on_pressed(tree, ctx, GlobalAction::from_id(*action)),
             _ => false,
         }),

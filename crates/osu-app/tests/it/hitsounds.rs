@@ -440,7 +440,7 @@ fn run_case(case: &Case, spoil: Spoil) -> Result<String, String> {
 
     // The plan, over an in-memory user skin.
     let names = skin_names(&samples);
-    let layers = SkinLayers { beatmap: None, user: Some(make_skin(&names)), fallback: None };
+    let layers = SkinLayers { beatmap: None, user: Some(make_skin(&names)), ..Default::default() };
     let (plan_level, plan_hitsound) = match spoil {
         Spoil::Level => (0.3, HITSOUND),
         Spoil::Volume => (LEVEL, 0.7),
@@ -649,7 +649,7 @@ fn loops_stop_on_pause_seek_and_restart() {
     let map = Arc::new(load_playable(&bytes, &Mods::none()).unwrap());
     let samples = read_json(&root().join("reference/golden/snd_edges.NM.samples.json"));
     let names = skin_names(&samples);
-    let layers = SkinLayers { beatmap: None, user: Some(make_skin(&names)), fallback: None };
+    let layers = SkinLayers { beatmap: None, user: Some(make_skin(&names)), ..Default::default() };
     let plan = Arc::new(plan::build(&map, &layers, PlanSettings { hitsound: HITSOUND, effect: EFFECT, positional: LEVEL, always_play_first_combo_break: true }).unwrap());
     let frames = perfect_frames(&map);
     let passes = run_replay(Arc::clone(&map), &frames).passes;
@@ -747,8 +747,8 @@ fn map_sounds_on_and_off() {
     assert!(asked > 0, "snd_files has custom bank samples");
     let beatmap = Skin::from_files("map", own, SkinOptions { use_custom_sample_banks: true, ..SkinOptions::default() }).unwrap();
     let set = PlanSettings { hitsound: 1.0, effect: 1.0, positional: LEVEL, always_play_first_combo_break: true };
-    let on = plan::build(&map, &SkinLayers { beatmap: Some(beatmap), user: Some(make_skin(&names)), fallback: None }, set).unwrap();
-    let off = plan::build(&map, &SkinLayers { beatmap: None, user: Some(make_skin(&names)), fallback: None }, set).unwrap();
+    let on = plan::build(&map, &SkinLayers { beatmap: Some(beatmap), user: Some(make_skin(&names)), ..Default::default() }, set).unwrap();
+    let off = plan::build(&map, &SkinLayers { beatmap: None, user: Some(make_skin(&names)), ..Default::default() }, set).unwrap();
     assert!(on.stats.in_beatmap > 0, "the map's own files are used when they are on");
     assert_eq!(off.stats.in_beatmap, 0);
     // Off: nothing but the skin's names without a suffix.

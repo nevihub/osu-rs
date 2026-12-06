@@ -9,6 +9,7 @@ use std::sync::Arc;
 use osu_core::{PlayableBeatmap, Vec2};
 
 use crate::health::{FailInfo, HealthSetup};
+use crate::assist::InputSource;
 use crate::judge::Judge;
 use crate::result::{Judgement, ScoreState};
 
@@ -357,6 +358,20 @@ impl Iterator for ReplayPasses {
     }
 }
 
+/// A judge for a replay. Its input comes from a replay: lazer's own replays hold the keys (Relax presses nothing), but the frames of
+/// a Relax golden are those of a legacy score, which have no key presses, so Relax presses (lazer: `OsuModRelax.ApplyToPlayer`,
+/// `IsLegacyScore`).
+fn replay_judge(map: &Arc<PlayableBeatmap>, autopilot: Option<&[ReplayFrame]>) -> Judge {
+    let mut judge = Judge::new(Arc::clone(map));
+    judge.set_input_source(if map.mods.assist.relax { InputSource::LegacyReplay } else { InputSource::Replay });
+
+    if let Some(frames) = autopilot {
+        judge.set_autopilot_frames(frames.iter().map(|f| (f.time, Vec2::new(f.x, f.y))).collect());
+    }
+
+    judge
+}
+
 /// Plays `frames` through a fresh [`Judge`], generating the update passes the way lazer's replay playback does.
 ///
 /// lazer's game loop runs the playfield once per host frame, and `FrameStabilityContainer.UpdateSubTree` repeats
@@ -370,7 +385,14 @@ pub fn run_replay(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame]) -> ReplayOu
 
 /// [`run_replay`] that calls `observer(input, judge)` after every pass, for debugging and drawing.
 pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    let mut judge = Judge::new(Arc::clone(&map));
+    run_replay_autopilot(map, frames, None, observer)
+}
+
+/// [`run_replay_observed`] for a map with Autopilot: `autopilot` are the frames of lazer's `OsuAutoGenerator` the mod follows (the replay's
+/// own cursor is applied first, then Autopilot moves it). Without them Autopilot stops the judge with a message.
+pub fn run_replay_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, autopilot);
+
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut passes: Vec<f64> = Vec::new();
     let mut pass_health: Vec<f64> = Vec::new();
@@ -451,7 +473,12 @@ pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], ob
 /// records them). The replay handler's snapping is still applied; the caller can compare `outcome.passes` with the
 /// input to see whether the replay clock agreed.
 pub fn run_replay_at(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], passes: &[f64]) -> ReplayOutcome {
-    let mut judge = Judge::new(Arc::clone(&map));
+    run_replay_at_autopilot(map, frames, None, passes)
+}
+
+/// [`run_replay_at`] for a map with Autopilot (see [`run_replay_autopilot`]).
+pub fn run_replay_at_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, passes: &[f64]) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, autopilot);
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut cursor = FrameCursor::new(frames);
     let mut seen = Vec::with_capacity(passes.len());

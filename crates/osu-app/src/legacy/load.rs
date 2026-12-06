@@ -155,15 +155,22 @@ pub fn builtin_of_class(class: &str) -> Option<BuiltinHud> {
 /// Which of lazer's built-in HUD layouts the chosen skin gives (`choice` is `--skin` as for [`pick`]): `Argon` for the Argon look,
 /// `Triangles` for the Triangles skin, `None` for a file skin (its HUD stays the legacy one).
 pub fn builtin_hud(choice: Option<&str>) -> Option<BuiltinHud> {
+    chosen_class(choice).as_deref().and_then(builtin_of_class)
+}
+
+/// The class name (`osu.Game.Skinning.ArgonSkin`, ...) of the skin `choice` names (`--skin` as for [`pick`]); `None` for a
+/// folder path or a name nothing matches. With no lazer data the Argon look is what lazer starts with.
+pub fn chosen_class(choice: Option<&str>) -> Option<String> {
+    const ARGON: &str = "osu.Game.Skinning.ArgonSkin";
     if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
-        return Some(BuiltinHud::Argon);
+        return Some(ARGON.to_string());
     }
     if choice.map(Path::new).is_some_and(Path::is_dir) {
         return None;
     }
     // No index (no lazer data): the Argon look is what is drawn, as `pick` has it.
     let Some(index) = cached_index().ok() else {
-        return choice.is_none().then_some(BuiltinHud::Argon);
+        return choice.is_none().then(|| ARGON.to_string());
     };
     let entry = match choice {
         Some(c) => {
@@ -175,10 +182,10 @@ pub fn builtin_hud(choice: Option<&str>) -> Option<BuiltinHud> {
         }
         None => match index.selected() {
             Some(s) => s,
-            None => return Some(BuiltinHud::Argon),
+            None => return Some(ARGON.to_string()),
         },
     };
-    builtin_of_class(&entry.class)
+    Some(entry.class.clone())
 }
 
 /// Chooses and opens the skin. `choice` is `--skin`: `None` is the selected skin of lazer, `argon` the Argon look,

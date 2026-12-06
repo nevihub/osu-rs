@@ -140,7 +140,22 @@ fn mark_of(r: HitResult) -> Mark {
     }
 }
 
+/// A judge for `map`. With Autopilot on it follows the cursor frames of lazer's own auto player (`OsuAutoGenerator`), which the app's
+/// generator ports.
+fn new_judge(map: &Arc<PlayableBeatmap>) -> Judge {
+    let mut judge = Judge::new(Arc::clone(map));
+    if map.mods.assist.autopilot {
+        judge.set_autopilot_frames(crate::autoplay::perfect_frames(map).iter().map(|f| (f.time, Vec2::new(f.x, f.y))).collect());
+    }
+    judge
+}
+
 impl PlayMode {
+    /// The input comes from a replay (the watch mode's auto player, a replay file): its keys are used, so Relax presses nothing.
+    pub fn set_replaying(&mut self, replaying: bool) {
+        self.judge.set_input_source(if replaying { osu_judge::InputSource::Replay } else { osu_judge::InputSource::User });
+    }
+
     pub fn new(map: Arc<PlayableBeatmap>) -> Self {
         let n = map.objects.len();
         let mut parts = Vec::with_capacity(n);
@@ -171,7 +186,7 @@ impl PlayMode {
         }
         let end_time = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
         Self {
-            judge: Judge::new(Arc::clone(&map)),
+            judge: new_judge(&map),
             map,
             raised: Vec::with_capacity(64),
             heads: vec![None; n],
@@ -641,6 +656,13 @@ impl Judging for PlayMode {
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
             mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
         }
+    }
+
+    fn cursor_override(&self) -> Option<[f32; 2]> {
+        (self.map.mods.assist.autopilot && self.last_time.is_finite()).then(|| {
+            let c = self.judge.cursor();
+            [c.x, c.y]
+        })
     }
 
     fn set_enforce_fail(&mut self, enforce: bool) {

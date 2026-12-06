@@ -503,6 +503,22 @@ impl HealthState {
         self.conditions = c;
     }
 
+    /// lazer: `HealthProcessor.TriggerFailure` called by a mod from outside the health rules (Accuracy Challenge), while the judgement
+    /// that did it (the last one applied) is being processed. The first moment is kept like in [`HealthState::apply`].
+    pub(crate) fn trigger_failure(&mut self, time: f64) {
+        if self.failed {
+            return;
+        }
+
+        if self.would_fail.is_none() {
+            self.would_fail = Some(FailInfo { judgement: self.judged.saturating_sub(1), time });
+        }
+
+        if self.enforce_fail {
+            self.failed = true;
+        }
+    }
+
     pub(crate) fn set_extra_lives(&mut self, lives: u32) {
         self.start_lives = lives;
         self.lives = lives;

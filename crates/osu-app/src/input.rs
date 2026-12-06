@@ -352,6 +352,11 @@ pub trait Judging {
     /// The fail conditions of Sudden Death and Perfect (they count like an empty health bar).
     fn set_fail_conditions(&mut self, _c: osu_judge::FailConditions) {}
 
+    /// Where the cursor is when a mod moves it (Autopilot): the position to draw and to take as the player's cursor.
+    fn cursor_override(&self) -> Option<[f32; 2]> {
+        None
+    }
+
     /// The first moment lazer's health reached the fail condition, if it has.
     fn would_fail(&self) -> Option<osu_judge::FailInfo> {
         None

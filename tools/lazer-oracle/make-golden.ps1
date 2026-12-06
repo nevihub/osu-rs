@@ -4,10 +4,12 @@
 #   -Stage stars  `stars` (star rating and skill ratings for a fixed list of mod sets) per map. Never touches another kind of file.
 #   -Stage classic  the Classic mod (CL) on dense maps: its own autoplay, frames and judge files, with each setting off in turn.
 #                 Never touches a file of another mod set. Needs the base stage's NM autoplay files.
+#   -Stage assist  the input, assist and judging mods (RX, AP, SO, ST, AL, SG, AC): their own autoplay, frames and judge files. Never touches a file of
+#                 another mod set. Needs the built tool and the base stage's maps.
 #   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
 #                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
-param([ValidateSet('base', 'judge', 'classic', 'samples', 'stars')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -61,6 +63,32 @@ function Invoke-JudgeStage {
         $jobs += ,@('stacks', 'CL+HR', 'mixed', 'CL+HR')
     }
 
+    if ($Stage -eq 'assist') {
+        # The input, assist and judging mods: Relax (RX), Autopilot (AP), Spun Out (SO), Strict Tracking (ST), Alternate (AL), Single Tap (SG)
+        # and Accuracy Challenge (AC) with its settings. (map, mods as the oracle takes them, profile, file tag). Each mod set has the autoplay
+        # frames of its own (`<map>.<tag>.autoplay.json`, a golden) and perturbed frames; Relax's keys are dropped by the oracle (a legacy
+        # replay carries none); Autopilot's cursor frames are the autoplay golden of the same tag.
+        $jobs = @()
+        $sets = @(
+            @('RX', 'RX', @('stacks', 'repeat_sliders', 'spinner_heavy', 'catmull'), @('auto', 'aim', 'sliders', 'spinners', 'mixed')),
+            @('AP', 'AP', @('stacks', 'repeat_sliders', 'spinner_heavy'), @('auto', 'timing', 'notelock', 'mixed')),
+            @('SO', 'SO', @('spinner_heavy', 'stacks', 'catmull'), @('auto', 'spinners', 'mixed')),
+            @('ST', 'ST', @('stacks', 'repeat_sliders', 'catmull', 'bezier_heavy'), @('auto', 'sliders', 'aim', 'mixed')),
+            @('AL', 'AL', @('stacks', 'repeat_sliders', 'catmull'), @('auto', 'timing', 'notelock', 'mixed')),
+            @('SG', 'SG', @('stacks', 'repeat_sliders', 'catmull'), @('auto', 'timing', 'notelock', 'mixed')),
+            # Accuracy Challenge: the defaults (0.9, maximum achievable), a high minimum on the standard accuracy, and the highest minimum
+            @('AC', 'AC', @('stacks', 'repeat_sliders'), @('auto', 'aim', 'mixed')),
+            @('AC-std97', 'AC:MinimumAccuracy=0.97;AccuracyJudgeMode=Standard', @('stacks', 'repeat_sliders'), @('auto', 'aim', 'mixed')),
+            @('AC-max999', 'AC:MinimumAccuracy=0.999;Restart=true', @('stacks', 'repeat_sliders'), @('auto', 'aim', 'mixed'))
+        )
+        foreach ($set in $sets) {
+            foreach ($m in $set[2]) { foreach ($p in $set[3]) { $jobs += ,@($m, $set[1], $p, $set[0]) } }
+        }
+        $jobs += ,@('stacks', 'RX+HR', 'mixed', 'HR+RX')
+        $jobs += ,@('stacks', 'ST+HD', 'mixed', 'HD+ST')
+        $jobs += ,@('catmull', 'AP+HR', 'mixed', 'AP+HR')
+    }
+
     # 1. inputs: autoplay frames (golden for NM, a scratch copy for other mods) and perturbed frames. Quick, run one by one.
     $ready = @()
     $skipped = @()
@@ -72,7 +100,7 @@ function Invoke-JudgeStage {
         $judgeOut = Join-Path $golden "$name.$tag.$prof.judge.json"
 
         if ($mods -eq 'NM') { $auto = Join-Path $golden "$name.NM.autoplay.json" }
-        elseif ($Stage -eq 'classic') {
+        elseif ($Stage -in 'classic', 'assist') {
             # the Classic files are goldens of their own: an autoplay file per tag, written here
             $auto = Join-Path $golden "$name.$tag.autoplay.json"
             if (-not (Test-Path $auto) -or $script:classicAutoDone -notcontains $auto) {
@@ -139,7 +167,7 @@ function Invoke-JudgeStage {
     if ($failed.Count) { exit 1 }
 }
 
-if ($Stage -eq 'judge' -or $Stage -eq 'classic') { Invoke-JudgeStage; exit 0 }
+if ($Stage -in 'judge', 'classic', 'assist') { Invoke-JudgeStage; exit 0 }
 
 # ---------------------------------------------------------------------------------------------------------------------
 # samples stage: which hit sounds lazer plays, per map (NM only; the sounds do not depend on mods)

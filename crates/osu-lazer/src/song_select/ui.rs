@@ -23,6 +23,12 @@ pub struct Glyphs {
     pub exchange_alt: Option<Texture>,
     pub random: Option<Texture>,
     pub cog: Option<Texture>,
+    pub book: Option<Texture>,
+    pub trash: Option<Texture>,
+    pub check: Option<Texture>,
+    pub pencil_alt: Option<Texture>,
+    pub times_circle: Option<Texture>,
+    pub eraser: Option<Texture>,
 }
 
 impl Glyphs {
@@ -40,6 +46,12 @@ impl Glyphs {
             exchange_alt: store.solid('\u{f362}'),
             random: store.solid('\u{f074}'),
             cog: store.solid(fa::COG),
+            book: store.solid('\u{f02d}'),
+            trash: store.solid('\u{f1f8}'),
+            check: store.solid('\u{f00c}'),
+            pencil_alt: store.solid('\u{f303}'),
+            times_circle: store.solid('\u{f057}'),
+            eraser: store.solid('\u{f12d}'),
         }
     }
 }

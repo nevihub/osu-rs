@@ -17,7 +17,7 @@ pub mod overlay;
 mod skin_tests;
 
 pub use draw::{follow_state, PieceArgs, SpinnerArgs};
-pub use load::{builtin_hud, builtin_of_class, classic_dir, load, load_skins, pick, BuiltinHud, Picked, Selection};
+pub use load::{builtin_hud, builtin_of_class, chosen_class, classic_dir, load, load_skins, pick, BuiltinHud, Picked, Selection};
 
 use osu_render::{Blend, Color, Scene, SpriteFont, SpriteId};
 

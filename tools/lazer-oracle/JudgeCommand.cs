@@ -49,8 +49,10 @@ namespace LazerOracle
                 foreach (JsonElement f in doc.RootElement.GetProperty("frames").EnumerateArray())
                 {
                     var actions = new List<OsuAction>();
-                    if (f.GetProperty("left").GetBoolean()) actions.Add(OsuAction.LeftButton);
-                    if (f.GetProperty("right").GetBoolean()) actions.Add(OsuAction.RightButton);
+                    // Relax: the replay is a legacy score, whose frames carry no key presses with Relax on (the mod presses by itself)
+                    bool legacyRelax = map.Mods.Any(m => m is osu.Game.Rulesets.Osu.Mods.OsuModRelax);
+                    if (!legacyRelax && f.GetProperty("left").GetBoolean()) actions.Add(OsuAction.LeftButton);
+                    if (!legacyRelax && f.GetProperty("right").GetBoolean()) actions.Add(OsuAction.RightButton);
 
                     replay.Frames.Add(new OsuReplayFrame(f.GetProperty("time").GetDouble(),
                         new Vector2(f.GetProperty("x").GetSingle(), f.GetProperty("y").GetSingle()), actions.ToArray()));
@@ -504,7 +506,7 @@ namespace LazerOracle
                 var score = new Score
                 {
                     Replay = replay,
-                    ScoreInfo = new ScoreInfo(map.Working.BeatmapInfo, map.Ruleset.RulesetInfo) { Mods = mods },
+                    ScoreInfo = new ScoreInfo(map.Working.BeatmapInfo, map.Ruleset.RulesetInfo) { Mods = mods, IsLegacyScore = mods.Any(m => m is osu.Game.Rulesets.Osu.Mods.OsuModRelax) },
                 };
 
                 Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });

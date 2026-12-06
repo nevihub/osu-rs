@@ -61,6 +61,8 @@ Integration tests: one binary per crate, `tests/it/main.rs` with one `mod <old f
 
 While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w5`, a free one picked by the orchestrator (`osu-rs-w6` is the release package build of `tools/make-pack.py`). Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's build folder and its worktree (`git worktree remove`) once its work is merged; V: is 128 GB and fills up.
 
+The PC has 12 threads. When several workers build at once, the orchestrator gives each one `CARGO_BUILD_JOBS=<12 / number of builders>` (at least 3) in its brief, so the builds share the CPU instead of all fighting for it and freezing the desktop.
+
 Pixel and timing tests need optimized code: run them with `--profile fasttest` (release without LTO, incremental), which rebuilds after an edit in seconds where `--release` takes over a minute. Use `--release` only for a final speed number.
 
 Iterate with clippy, not `cargo check` or `cargo build`: clippy and check share one build of the dependencies, and test and build share the other, so mixing more than these two commands compiles everything twice. `cargo test` proves the build, so no separate `cargo build`. `--lib --bins --tests` skips linking the examples (osu-app has 7); clippy `--all-targets` still type-checks them.

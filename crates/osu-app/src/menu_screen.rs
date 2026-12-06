@@ -14,6 +14,7 @@ use osu_library::{DifficultyRef, Library};
 use osu_lazer::main_menu::BeatSource;
 use osu_lazer::song_select::footer::FooterEvent;
 use osu_lazer::song_select::host::{HostEvent, HostKey};
+use osu_lazer::song_select::options_popover::OptionsAction;
 use osu_lazer::song_select::screen::ScreenEvent;
 use osu_menu::{Event, Key};
 use osu_render::Scene;
@@ -540,6 +541,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     first_frame_noted: bool,
     /// The frame-rate cap (the frame limit setting) and when the next frame is due.
     fps_cap: Option<f64>,
+    /// Cached refresh rate (Hz) of the window's current monitor, updated on attach, move, resize and scale-factor change.
+    monitor_hz: f64,
     next_frame: Instant,
     /// Frames drawn, the time frame() took in total and at worst (ms), and the worst gap between two frames.
     frame_stats: (u32, f64, f64, f64),
@@ -573,6 +576,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     overlay_seen: bool,
     /// The lazer screen asked for the options panel (F3 or the footer's button); the window's owner opens it.
     pub(crate) want_options: bool,
+    /// "Clear all local scores" was chosen once for this difficulty (md5) at this time; the second choice clears.
+    clear_armed: Option<(String, Instant)>,
     /// Why the lazer screen could not be built (told once).
     lazer_failed: bool,
     /// The set of the lazer screen's selection (a new set restarts the preview).
@@ -612,6 +617,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             images: MenuImages::new(Arc::clone(lib)),
             first_frame_noted: false,
             fps_cap: args.fps_cap.filter(|c| *c > 0.0),
+            monitor_hz: 120.0,
             next_frame: now,
             frame_stats: (0, 0.0, 0.0, 0.0),
             scores_seen: (None, 0),
@@ -630,6 +636,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             script_release: None,
             overlay_seen: false,
             want_options: false,
+            clear_armed: None,
             lazer_failed: false,
             lazer_set: None,
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
@@ -1238,6 +1245,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let (w, h) = host.size();
         self.renderer = Some(host);
         self.window = Some(window);
+        self.refresh_monitor_hz();
         self.exit = None;
         // The window may have been resized during a play.
         self.dispatch(Event::Resized { width: w, height: h });
@@ -1334,6 +1342,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             HostEvent::ModsChanged(mods) => {
+                // osu-rs: a Fun mod never reaches a play (mod select does not let one be switched on); say so if one comes in anyway
+                let refused = crate::lazer_mods::unavailable(&mods);
+                if !refused.is_empty() {
+                    self.shell.notice = Some(crate::notice::Notice::new(format!("Not available in this game: {}", refused.join(", "))));
+                }
+                let mods: Vec<_> = mods.into_iter().filter(|m| !m.def.is_unavailable()).collect();
                 self.shell.menu.set_options(crate::lazer_mods::options_from_mods(&mods));
                 let options = *self.shell.menu.options();
                 if let Some(l) = self.lazer.as_mut() {
@@ -1353,7 +1367,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             HostEvent::ModsClosed => {}
-            HostEvent::Screen(ScreenEvent::OpenOptions) | HostEvent::Footer(FooterEvent::Options) => self.want_options = true,
+            // the song select host opens the Options popover itself; an item that was clicked comes back here
+            HostEvent::Options(action) => self.options_action(action),
             HostEvent::Screen(ScreenEvent::Exit) | HostEvent::Footer(FooterEvent::Back) => {
                 if self.lazer_menu.is_some() {
                     // lazer's back: the main menu
@@ -1368,6 +1383,35 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             HostEvent::Screen(_) | HostEvent::Footer(_) => {}
+        }
+    }
+
+    /// An item of lazer's Options popover (`FooterButtonOptions.Popover`) that has an action in this client (`OPTIONS_CAPS`).
+    fn options_action(&mut self, action: OptionsAction) {
+        let Some(sel) = self.lazer.as_ref().and_then(|l| l.host.screen.selected) else { return };
+        match action {
+            // lazer: `SelectAndRun(beatmap, OnStart)`: the same start as Enter
+            OptionsAction::Play => self.lazer_event(HostEvent::Screen(ScreenEvent::Play(sel.0, sel.1))),
+            // lazer: `BeatmapClearScoresDialog`, `BeatmapManager.ClearAllScores`
+            // shortcut: lazer asks with a hold-to-confirm dangerous dialog; here the first click arms it and a second click on the same
+            // item within 6 s clears, until the dialog overlay is ported onto song select
+            OptionsAction::ClearScores => {
+                let Some(md5) = self.lazer.as_ref().and_then(|l| l.selected_md5()) else { return };
+                let armed = self.clear_armed.take().is_some_and(|(m, at)| m == md5 && at.elapsed() < Duration::from_secs(6));
+                let text = if armed {
+                    match crate::scores::clear_map(&md5) {
+                        Ok(0) => "No local scores on this difficulty".to_string(),
+                        Ok(n) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
+                        Err(e) => format!("Could not clear the scores: {e}"),
+                    }
+                } else {
+                    self.clear_armed = Some((md5, Instant::now()));
+                    "Choose \"Clear all local scores\" again within 6 seconds to confirm".to_string()
+                };
+                self.shell.notice = Some(crate::notice::Notice::new(text));
+            }
+            // not offered by this client: the popover shows them disabled, so no click reaches here
+            other => crate::diag_warn!("options popover: {other:?} has no action here"),
         }
     }
 
@@ -1481,24 +1525,35 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.dispatch(ev);
     }
 
-    /// The rate the menu is drawn at: the user's frame cap, else (limit Unlimited) twice the monitor's refresh, as an
-    /// idle menu gains nothing from 1000 fps and burns a core; input still wakes the loop at once (`WaitUntil`).
-    /// VSync paces itself in the swap chain, so it gets no extra cap.
-    fn pace_cap(&self) -> Option<f64> {
-        if self.fps_cap.is_some() {
-            return self.fps_cap;
-        }
-        if crate::settings::current().frame_limit == crate::settings::FrameLimit::VSync {
-            return None;
-        }
-        let hz = self
+    fn refresh_monitor_hz(&mut self) {
+        self.monitor_hz = self
             .window
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
             .map_or(120.0, |mhz| f64::from(mhz) / 1000.0);
-        Some((hz * 2.0).clamp(120.0, 600.0))
     }
+
+    /// The rate the menu is drawn at: the user's frame cap, else (limit Unlimited) twice the monitor's refresh, as an
+    /// idle menu gains nothing from 1000 fps and burns a core; input still wakes the loop at once (`WaitUntil`).
+    /// VSync paces itself in the swap chain, so it gets no extra cap.
+    fn pace_cap(&self) -> Option<f64> {
+        pace_cap_of(self.fps_cap, self.monitor_hz)
+    }
+}
+
+/// The menu's per-frame pace cap from an explicit FPS cap and the cached monitor refresh rate (lock-free).
+pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
+    if fps_cap.is_some() {
+        return fps_cap;
+    }
+    if crate::settings::frame_limit() == crate::settings::FrameLimit::VSync {
+        return None;
+    }
+    Some((monitor_hz * 2.0).clamp(120.0, 600.0))
+}
+
+impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     fn frame(&mut self) {
         let t0 = Instant::now();
@@ -1737,6 +1792,16 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         {
             l.host.key(hk, true);
         }
+        // the open Options popover: the number row presses its items (`Popover.OnPressed`)
+        if let Some(l) = self.lazer.as_mut()
+            && l.host.options_open()
+            && let Some(hk) = code.and_then(lazer_select::popover_host_key)
+        {
+            if !event.repeat {
+                l.host.key(hk, pressed);
+            }
+            return;
+        }
         if let Some(hk) = code.and_then(lazer_select::host_key) {
             // a held F key or Esc acts once; the navigation keys repeat (the framework repeats key bindings)
             let once = matches!(hk, HostKey::F(_) | HostKey::Escape | HostKey::Shift | HostKey::Enter);
@@ -1777,11 +1842,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         match event {
             WindowEvent::CloseRequested => self.exit = Some(MenuExit::Quit),
             WindowEvent::Resized(s) => {
+                self.refresh_monitor_hz();
                 crate::diag::window_resized(s.width, s.height);
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(s.width, s.height);
                 }
                 self.dispatch(Event::Resized { width: s.width, height: s.height });
+            }
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.refresh_monitor_hz();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x as f32, position.y as f32];

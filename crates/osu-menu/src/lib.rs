@@ -27,7 +27,7 @@ pub use header::{parse_header, Header};
 pub use menu::{Action, Event, Key, ListRow, Menu, PlayRequest, Selection, Stats};
 pub use look::set_override as set_skin_picture;
 pub use model::{GroupMode, PreparedModel, SortMode};
-pub use options::{ClassicOptions, Override, PlayOptions};
+pub use options::{AccuracyChallengeOptions, AssistOptions, ClassicOptions, Override, PlayOptions};
 pub use ui::{Img, Ui, Weight};
 pub use scan_note::scan_line;
 pub use scores::ScoreRow;

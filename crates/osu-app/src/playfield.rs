@@ -118,6 +118,10 @@ pub struct Playfield {
     pub flashlight: Option<crate::legacy_flashlight::LegacyFlashlight>,
     /// The Traceable mod (TC) is on: circle pieces and tail pieces stay hidden, slider bodies show only their outline.
     pub traceable: bool,
+    /// The Cinema mod (CN): `compose` draws only the map's picture.
+    pub cinema: bool,
+    /// The Blinds mod (BL), when this play has it.
+    pub blinds: Option<osu_lazer::playfield::blinds::Blinds>,
 }
 
 impl Playfield {
@@ -173,7 +177,7 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.

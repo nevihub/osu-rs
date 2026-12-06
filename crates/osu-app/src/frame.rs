@@ -42,6 +42,8 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     // Presentation=Lazer: undimmed at the play's start, 800 ms OutQuint to the dim.
     let preempt = pf.map.objects.first().map_or(0.0, |o| o.time_preempt);
     let bright = crate::break_dim::intro_brightness(crate::settings::presentation(), bright, crate::settings::dim(), t, pf.lead_in_ms(), pf.first_hit_ms(), preempt);
+    // lazer: ModCinema.ApplyToPlayer `b.IgnoreUserSettings.Value = true`: the picture is not dimmed
+    let bright = if pf.cinema { 1.0 } else { bright };
     if bright > 0.001
         && let Some(bg) = crate::hub::background()
     {
@@ -50,6 +52,10 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     }
     scene.set_window_space(false);
     crate::drawlog::space(crate::drawlog::Space::Playfield);
+    if pf.cinema {
+        // lazer: ModCinema hides the ruleset (it stays alive for the hit sounds), the HUD, the break overlay and the replay overlay
+        return;
+    }
     // lazer's playfield draws its own follow points, judgements and cursor (osu-lazer src/playfield).
     let field_drawn = match field.filter(|f| f.is_built()) {
         Some(f) => {
@@ -91,6 +97,10 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
             skin::cursor(scene, auto_cursor(pf, t));
         }
     }
+    if let Some(blinds) = pf.blinds.as_mut() {
+        draw_blinds(scene, blinds, t, ctx.judge.stats(t).health, info.window, field_drawn, ctx.assets.blinds_panel);
+        crate::drawlog::space(crate::drawlog::Space::Playfield);
+    }
     let mut errors = std::mem::take(&mut pf.errors);
     ctx.judge.hit_errors(t, if ctx.legacy.is_some() { LEGACY_ERROR_BAR_MS } else { ERROR_BAR_MS }, &mut errors);
     let data = HudData {
@@ -110,6 +120,33 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
         let (in_break, kiai) = (break_time, pf.kiai_tracking(t, ctx));
         legacy_cursor(scene, l, pf, t, input, trail, info, (in_break, kiai));
     }
+}
+
+/// The Blinds mod's two black boxes and four panels (lazer: `DrawableOsuBlinds`: box left, box right, grey panel left, panel left,
+/// grey panel right, panel right), in window space. Without the picture only the black boxes are drawn.
+fn draw_blinds(scene: &mut Scene, blinds: &mut osu_lazer::playfield::blinds::Blinds, t: f64, health: f64, window: [f32; 2], lazer_field: bool, panel: Option<skin::Sprite>) {
+    let [w, h] = window;
+    let at = |x: f32| if lazer_field { osu_lazer::playfield::Playfield::to_window(window, x, 0.0)[0] } else { Layout::for_window(w, h).to_screen([x, 0.0])[0] };
+    let l = blinds.layout(t, health, (at(0.0), at(512.0)), w);
+    scene.set_window_space(true);
+    crate::drawlog::space(crate::drawlog::Space::Window);
+    let black = [0.0, 0.0, 0.0, 1.0];
+    scene.rect([0.0, 0.0], [l.black_left_width.max(0.0), h], black);
+    scene.rect([w - l.black_right_width.max(0.0), 0.0], [l.black_right_width.max(0.0), h], black);
+    if let Some(sp) = panel {
+        // the sprite is its picture's size in draw units (the resource store halves it); a draw unit is 1/768 of the window height
+        let unit = h / 768.0;
+        let (pw, ph) = (sp.size[0] / 2.0 * unit, sp.size[1] / 2.0 * unit);
+        let src = [0.0, 0.0, sp.size[0], sp.size[1]];
+        let grey = [0.5, 0.5, 0.5, 1.0];
+        let white = [1.0, 1.0, 1.0, 1.0];
+        // the left panels have `Origin = TopRight` (their x is their right edge), the right ones the default top left
+        scene.sprite(sp.id, src, [l.bg_left_x - pw / 2.0, ph / 2.0], [pw, ph], 0.0, grey, osu_render::Blend::Alpha);
+        scene.sprite(sp.id, src, [l.panel_left_x - pw / 2.0, ph / 2.0], [pw, ph], 0.0, white, osu_render::Blend::Alpha);
+        scene.sprite(sp.id, src, [l.bg_right_x + pw / 2.0, ph / 2.0], [pw, ph], 0.0, grey, osu_render::Blend::Alpha);
+        scene.sprite(sp.id, src, [l.panel_right_x + pw / 2.0, ph / 2.0], [pw, ph], 0.0, white, osu_render::Blend::Alpha);
+    }
+    scene.set_window_space(false);
 }
 
 /// The legacy cursor and its trail in window space, on top of everything.

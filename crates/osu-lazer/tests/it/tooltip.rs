@@ -268,15 +268,32 @@ fn options_button_is_tinted_while_its_popover_is_open() {
     let button = find_type(&h.tree, h.tree.root(), "FooterButtonOptions").expect("the options button");
     let background = |h: &SongSelectHost| h.tree.node(first_box(&h.tree, button).expect("the background box")).colour;
     let before = background(&h);
-    h.set_options_popover_visible(true);
+    // a click on the button opens its popover (`FooterButtonOptions.Action` -> `ShowPopover`); the footer follows `OverlayState`
+    h.set_options_beatmap(Some(osu_lazer::song_select::options_popover::OptionsBeatmap {
+        set_text: "Artist - Title (Mapper)".into(),
+        difficulty_name: "Insane".into(),
+        online_id: 1,
+        played: false,
+        can_hide: false,
+    }));
+    hover(&mut h, button);
+    run(&mut h, &mut t, 100.0);
+    h.mouse_button(osu_ui::MouseButton::Left, true);
+    h.mouse_button(osu_ui::MouseButton::Left, false);
+    // the pointer leaves the button (a hovered button is lighter); the popover stays
+    h.mouse_move(5.0, 5.0);
+    run(&mut h, &mut t, 600.0);
+    assert!(h.options_open());
     assert!(h.footer.options_popover_visible());
-    run(&mut h, &mut t, 400.0);
     let tinted = background(&h);
     assert_ne!(tinted, before);
     // `UpdateDisplay` with `OverlayState == Visible`: the background takes the button's accent colour (Purple1)
     assert_eq!(tinted, ColourInfo::from_color4(osu_lazer::colour::from_hex("8c66ff")));
-    h.set_options_popover_visible(false);
+    // Escape hides it again
+    h.key(osu_lazer::song_select::host::HostKey::Escape, true);
+    h.key(osu_lazer::song_select::host::HostKey::Escape, false);
     run(&mut h, &mut t, 400.0);
+    assert!(!h.options_open());
     assert_eq!(background(&h), before);
 }
 
