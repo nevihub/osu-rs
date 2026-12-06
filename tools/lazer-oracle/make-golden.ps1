@@ -4,12 +4,15 @@
 #   -Stage stars  `stars` (star rating and skill ratings for a fixed list of mod sets) per map. Never touches another kind of file.
 #   -Stage classic  the Classic mod (CL) on dense maps: its own autoplay, frames and judge files, with each setting off in turn.
 #                 Never touches a file of another mod set. Needs the base stage's NM autoplay files.
+#   -Stage mods   the beatmap mods Mirror (MR), Random (RD) and Target Practice (TP): `objects` on ten maps, and autoplay, frames and judge files on three;
+#                 `mod-probe.json` (System.Random streams, LengthFast).
+#                 Never touches a file of another mod set. File names carry the mod settings: `RD_Seed=1234_AngleSharpness=5` stands for `RD:Seed=1234;AngleSharpness=5`.
 #   -Stage assist  the input, assist and judging mods (RX, AP, SO, ST, AL, SG, AC): their own autoplay, frames and judge files. Never touches a file of
 #                 another mod set. Needs the built tool and the base stage's maps.
 #   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
 #                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
-param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -41,6 +44,14 @@ function Invoke-JudgeStage {
     $jobs += ,@('stacks', 'HR', 'mixed')
     $jobs += ,@('repeat_sliders', 'EZ', 'mixed')
 
+    if ($Stage -eq 'mods') {
+        $jobs = @()
+        foreach ($m in @('stacks', 'repeat_sliders', 'spinner_heavy')) {
+            foreach ($spec in (Get-ModsStageSpecs)) {
+                foreach ($p in @('auto', 'mixed')) { $jobs += ,@($m, $spec, $p, (ConvertTo-ModsTag $spec)) }
+            }
+        }
+    }
     if ($Stage -eq 'classic') {
         # (map, mods as the oracle takes them, profile, file tag). Tags: CL = defaults; each setting off in turn; all three rule settings
         # off; the two settings that change no rule off (the judge must not notice); Classic with Hard Rock.
@@ -100,7 +111,7 @@ function Invoke-JudgeStage {
         $judgeOut = Join-Path $golden "$name.$tag.$prof.judge.json"
 
         if ($mods -eq 'NM') { $auto = Join-Path $golden "$name.NM.autoplay.json" }
-        elseif ($Stage -in 'classic', 'assist') {
+        elseif ($Stage -in 'classic', 'assist', 'mods') {
             # the Classic files are goldens of their own: an autoplay file per tag, written here
             $auto = Join-Path $golden "$name.$tag.autoplay.json"
             if (-not (Test-Path $auto) -or $script:classicAutoDone -notcontains $auto) {
@@ -167,7 +178,32 @@ function Invoke-JudgeStage {
     if ($failed.Count) { exit 1 }
 }
 
-if ($Stage -in 'judge', 'classic', 'assist') { Invoke-JudgeStage; exit 0 }
+# `RD:Seed=1;AngleSharpness=5+EZ` -> the tag in file names: codes alphabetical, ':' and ';' become '_'
+function ConvertTo-ModsTag([string]$spec) { return (($spec -split '\+' | Sort-Object { ($_ -split ':')[0] }) -join '+') -replace '[:;]', '_' }
+
+# the mod sets of the mods stage: settings in the form the oracle takes them
+function Get-ModsStageSpecs { return @('MR:Reflection=Horizontal', 'MR:Reflection=Vertical', 'MR:Reflection=Both', 'RD:Seed=1234', 'RD:Seed=42;AngleSharpness=3', 'RD:Seed=7;AngleSharpness=10', 'TP:Seed=1234', 'TP:Seed=99;Metronome=false', 'HR+TP:Seed=5', 'EZ+RD:Seed=5', 'HD+MR:Reflection=Both', 'DA:ExtendedLimits=true;ApproachRate=11;CircleSize=11', 'DA:ExtendedLimits=true;ApproachRate=-5;OverallDifficulty=11;DrainRate=11') }
+
+if ($Stage -in 'judge', 'classic', 'assist', 'mods') {
+    if ($Stage -eq 'mods') {
+        $written = 0
+        $failed = @()
+        $maps = Join-Path $root 'reference\maps'
+        foreach ($name in @('stacks', 'repeat_sliders', 'catmull', 'bezier_heavy', 'linear', 'long_hard', 'multi_bpm', 'old_v5', 'perfect_curve', 'spinner_heavy')) {
+            foreach ($spec in (Get-ModsStageSpecs)) {
+                $out = Join-Path $golden "$name.$(ConvertTo-ModsTag $spec).objects.json"
+                & $dotnet $dll objects (Join-Path $maps "$name.osu") --mods $spec -o $out | Out-Null
+                if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
+            }
+                }
+        & $dotnet $dll mod-probe -o (Join-Path $golden 'mod-probe.json') | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failed += 'mod-probe.json' } else { $written++ }
+        Write-Host "make-golden mods: $written files written, $($failed.Count) failed"
+        $failed | ForEach-Object { Write-Host "FAILED: $_" }
+        if ($failed.Count) { exit 1 }
+    }
+    Invoke-JudgeStage; exit 0
+}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # samples stage: which hit sounds lazer plays, per map (NM only; the sounds do not depend on mods)

@@ -5,9 +5,12 @@
 //! `reference/golden` check it.
 
 mod approx;
+mod beat_sync;
 mod beatmap;
 mod difficulty;
+mod dotnet_random;
 mod error;
+mod generate;
 pub mod golden;
 mod legacy;
 mod mods;
@@ -21,6 +24,7 @@ pub use approx::{
     b_spline_to_bezier, b_spline_to_piecewise_linear, bezier_to_piecewise_linear, catmull_to_piecewise_linear,
     circular_arc_to_piecewise_linear, linear_to_piecewise_linear, CircularArcProperties,
 };
+pub use beat_sync::{metronome_events, nightcore_events, BeatEvent, BeatSample};
 pub use beatmap::{
     load_playable, HitObject, HitObjectKind, Metadata, NestedKind, PlayableBeatmap, Slider, SliderNested, Spinner,
     SpinnerTick, PLAYFIELD_SIZE, TAIL_LENIENCY,
@@ -31,7 +35,9 @@ pub use difficulty::{
 };
 pub use error::Error;
 pub use legacy::BreakPeriod;
-pub use mods::{AccuracyChallenge, AccuracyMode, AssistMods, ClassicMod, DifficultyOverrides, InputBlock, Mods};
+pub use dotnet_random::DotNetRandom;
+pub use generate::{MirrorMod, MirrorType, RandomMod, TargetPracticeMod};
+pub use mods::{fresh_seed, AccuracyChallenge, AccuracyMode, AssistMods, ClassicMod, DifficultyOverrides, InputBlock, Mods};
 pub use path::{approximate_segment, PathControlPoint, PathType, SliderPath};
 pub use samples::{Bank, HitSample, LookupName, LookupNames, SampleClass, SampleName, SamplePoint};
 pub use stacking::STACK_DISTANCE;

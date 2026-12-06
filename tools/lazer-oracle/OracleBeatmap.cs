@@ -49,7 +49,7 @@ namespace LazerOracle
     public sealed class LoadedMap
     {
         /// <summary>Mod codes this tool accepts.</summary>
-        public static readonly string[] SUPPORTED_MODS = { "HR", "EZ", "DT", "HT", "HD", "FL", "TC", "NF", "SD", "PF", "CL", "BL", "CN", "TD", "RX", "AP", "SO", "ST", "AL", "SG", "AC" };
+        public static readonly string[] SUPPORTED_MODS = { "HR", "EZ", "DT", "HT", "HD", "FL", "TC", "NF", "SD", "PF", "CL", "BL", "CN", "TD", "RX", "AP", "SO", "ST", "AL", "SG", "AC", "MR", "RD", "TP", "NC", "DA" };
 
         public required string Md5 { get; init; }
         public required FileWorkingBeatmap Working { get; init; }
@@ -137,7 +137,7 @@ namespace LazerOracle
                     var bindable = mod.GetType().GetProperty(kv[0])?.GetValue(mod) ?? throw new ArgumentException($"mod {parts[0]} has no setting {kv[0]}");
                     var valueProperty = bindable.GetType().GetProperty("Value")!;
                     var type = Nullable.GetUnderlyingType(valueProperty.PropertyType) ?? valueProperty.PropertyType;
-                    valueProperty.SetValue(bindable, type == typeof(bool) ? bool.Parse(kv[1]) : type.IsEnum ? Enum.Parse(type, kv[1]) : Convert.ChangeType(kv[1], type, System.Globalization.CultureInfo.InvariantCulture));
+                    valueProperty.SetValue(bindable, type == typeof(bool) ? bool.Parse(kv[1]) : type.IsEnum ? Enum.Parse(type, kv[1], true) : Convert.ChangeType(kv[1], type, System.Globalization.CultureInfo.InvariantCulture));
                 }
             }
 

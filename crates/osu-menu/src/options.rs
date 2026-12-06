@@ -53,6 +53,30 @@ impl Default for ClassicOptions {
     }
 }
 
+/// The mods that change the map or the speed over time (lazer's Mirror, Random, Target Practice) and
+/// Difficulty Adjust's "Extended limits". Plain data; a seed left `None` is drawn when the play starts (lazer: `Seed.Value ??= RNG.Next()`).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct MapModOptions {
+    /// Mirror's flipped axes: 0 horizontal, 1 vertical, 2 both.
+    pub mirror: Option<u8>,
+    pub random: Option<RandomOptions>,
+    pub target_practice: Option<TargetPracticeOptions>,
+    /// Difficulty Adjust's `ExtendedLimits`: the overrides may go to 11 (AR down to -10).
+    pub extended_limits: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RandomOptions {
+    pub seed: Option<i32>,
+    pub angle_sharpness: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetPracticeOptions {
+    pub seed: Option<i32>,
+    pub metronome: bool,
+}
+
 /// Accuracy Challenge's settings (lazer's ModAccuracyChallenge: `MinimumAccuracy`, `AccuracyJudgeMode`, `Restart`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AccuracyChallengeOptions {
@@ -120,6 +144,8 @@ pub struct PlayOptions {
     pub hp: Option<f32>,
     /// The Classic mod, with its settings, when it is on.
     pub classic: Option<ClassicOptions>,
+    /// Mirror, Random, Target Practice and Extended limits.
+    pub map_mods: MapModOptions,
     /// The input, assist and judging mods (Relax, Autopilot, Spun Out, Strict Tracking, Alternate, Single Tap, Accuracy Challenge).
     pub assist: AssistOptions,
 }
@@ -150,6 +176,7 @@ impl Default for PlayOptions {
             od: None,
             hp: None,
             classic: None,
+            map_mods: MapModOptions::default(),
             assist: AssistOptions::default(),
         }
     }
@@ -168,7 +195,12 @@ impl PlayOptions {
     /// Sets or clears an override. Setting one turns Easy and Hard Rock off: osu-core refuses overrides together
     /// with them (lazer: ModEasy and ModHardRock exclude ModDifficultyAdjust).
     pub fn set(&mut self, o: Override, v: Option<f32>) {
-        let v = v.map(|v| ((v.clamp(0.0, 10.0)) * 10.0).round() / 10.0);
+        let (lo, hi) = match (self.map_mods.extended_limits, o) {
+            (false, _) => (0.0, 10.0),
+            (true, Override::Ar) => (-10.0, 11.0),
+            (true, _) => (0.0, 11.0),
+        };
+        let v = v.map(|v| ((v.clamp(lo, hi)) * 10.0).round() / 10.0);
         if v.is_some() {
             self.easy = false;
             self.hard_rock = false;

@@ -30,7 +30,7 @@ impl Replay {
     pub fn from_frames(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame]) -> Replay {
         let passes = osu_judge::run_replay(Arc::clone(map), frames).passes;
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
-        let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - 2000.0);
+        let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
         Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
     }
 

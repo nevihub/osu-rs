@@ -12,7 +12,7 @@ use crate::difficulty::{
 use crate::error::Error;
 use crate::legacy::{self, BreakPeriod, LegacyBeatmap, LegacyKind};
 use crate::mods::Mods;
-use crate::path::{PathControlPoint, SliderPath};
+use crate::path::SliderPath;
 use crate::samples::{
     create_bonus_max_sample, create_hit_sample_info, create_sliding_samples, create_spinning_samples, create_tick_sample, HitSample,
     SampleName,
@@ -467,7 +467,14 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
     // lazer: OsuModHardRock.ApplyToHitObject
     if mods.hard_rock {
         for obj in objects.iter_mut() {
-            reflect_vertically(obj);
+            crate::generate::reflect_vertically(obj);
+        }
+    }
+
+    // lazer: OsuModMirror.ApplyToHitObject
+    if let Some(mirror) = &mods.mirror {
+        for obj in objects.iter_mut() {
+            crate::generate::apply_mirror(obj, mirror.reflection);
         }
     }
 
@@ -479,6 +486,16 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
         for obj in objects.iter_mut() {
             apply_hidden_fade_in(obj);
         }
+    }
+
+    // lazer: OsuModRandom.ApplyToBeatmap
+    if let Some(random) = &mods.random {
+        crate::generate::apply_random(&mut objects, &legacy.control_points, random);
+    }
+
+    // lazer: OsuModTargetPractice.ApplyToBeatmap
+    if let Some(tp) = &mods.target_practice {
+        crate::generate::apply_target_practice(&mut objects, &legacy.control_points, &legacy.breaks, &difficulty, tp);
     }
 
     PlayableBeatmap {
@@ -535,7 +552,7 @@ fn pre_process(objects: &mut [HitObject]) {
 }
 
 /// lazer: OsuHitObject.ApplyDefaultsToSelf and the overrides of Slider, Spinner and the nested objects.
-fn apply_defaults(obj: &mut HitObject, cp: &ControlPoints, d: &Difficulty) {
+pub(crate) fn apply_defaults(obj: &mut HitObject, cp: &ControlPoints, d: &Difficulty) {
     // OsuHitObject / HitObject base.
     obj.kiai = cp.effect_point_at(obj.start_time + 1.0).kiai;
     obj.hit_windows = match obj.kind {
@@ -782,29 +799,6 @@ fn end_circle_defaults(s: &Slider, repeat_index: i32, start_time: f64, base_pree
     } else {
         // The first end circle should fade in with the slider.
         (base_preempt + (start_time - s.start_time), base_fade_in)
-    }
-}
-
-/// lazer: OsuHitObjectGenerationUtils.ReflectVerticallyAlongPlayfield (as used by Hard Rock).
-fn reflect_vertically(obj: &mut HitObject) {
-    obj.position = Vec2::new(obj.position.x, PLAYFIELD_SIZE.y - obj.position.y);
-
-    let HitObjectKind::Slider(s) = &mut obj.kind else {
-        return;
-    };
-
-    s.path = s.path.map_control_points(|p| PathControlPoint::new(Vec2::new(p.position.x, -p.position.y), p.path_type));
-
-    // The slider's end and nested positions follow its position and path (lazer: updateNestedPositions).
-    s.end_position = obj.position + s.curve_position_at(1.0);
-    let pos = obj.position;
-    let end = s.end_position;
-    for n in s.nested.iter_mut() {
-        n.position = match n.kind {
-            NestedKind::Head => pos,
-            NestedKind::Tail => end,
-            NestedKind::Tick | NestedKind::Repeat => pos + s.path.position_at(n.path_progress),
-        };
     }
 }
 

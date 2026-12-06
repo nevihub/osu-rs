@@ -396,6 +396,13 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= m.max(0.1);
     }
 
+    // lazer: OsuScoreMultiplierCalculatorV2: Target Practice 0.01, Random 0.7, (Mirror 1.0)
+    if mods.target_practice.is_some() {
+        result *= 0.01;
+    }
+    if mods.random.is_some() {
+        result *= 0.7;
+    }
     result
 }
 

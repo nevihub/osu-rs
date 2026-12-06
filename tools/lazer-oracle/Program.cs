@@ -10,6 +10,7 @@ namespace LazerOracle
             lazer-oracle: runs osu!lazer's own code and writes its answers as JSON.
 
               objects       <map.osu> [--mods HR+DT] -o <out.json>
+              mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
@@ -30,6 +31,7 @@ namespace LazerOracle
 
         public static int Main(string[] args)
         {
+            Silence.MuteThisProcess();
             try
             {
                 // judge runs in a copy of this program with one lazer constant changed (see LazerPatch)
@@ -107,6 +109,10 @@ namespace LazerOracle
             {
                 case "objects":
                     ObjectsCommand.Run(onePositional("map file"), mods(), outPath());
+                    return 0;
+
+                case "mod-probe":
+                    ModProbeCommand.RunProbe(outPath());
                     return 0;
 
                 case "samples":

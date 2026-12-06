@@ -6,6 +6,7 @@
 
 use crate::difficulty::Difficulty;
 use crate::error::Error;
+use crate::generate::{MirrorMod, MirrorType, RandomMod, TargetPracticeMod};
 
 /// Optional absolute difficulty values, like lazer's Difficulty Adjust mod.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -164,6 +165,12 @@ pub struct Mods {
     pub overrides: DifficultyOverrides,
     /// The Classic mod, with its settings, when it is on.
     pub classic: Option<ClassicMod>,
+    /// Mirror (`MR`), with its flipped axes.
+    pub mirror: Option<MirrorMod>,
+    /// Random (`RD`), with its seed and angle sharpness.
+    pub random: Option<RandomMod>,
+    /// Target Practice (`TP`), with its seed and metronome setting.
+    pub target_practice: Option<TargetPracticeMod>,
     /// The input, assist and judging mods.
     pub assist: AssistMods,
 }
@@ -184,12 +191,18 @@ impl Mods {
             rate: 1.0,
             overrides: DifficultyOverrides { cs: None, ar: None, od: None, hp: None },
             classic: None,
+            mirror: None,
+            random: None,
+            target_practice: None,
             assist: AssistMods::none(),
         }
     }
 
     /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, DT, HT, CL and the assist mods RX, AP, SO, ST, AL,
     /// SG and AC. `CL` and `AC` take settings: `CL:ClassicNoteLock=false;ClassicHealth=false`, `AC:MinimumAccuracy=0.95;Restart=true`
+    /// The map mods take settings too: `MR:Reflection=Both`, `RD:Seed=1234;AngleSharpness=5`, `TP:Seed=1234;Metronome=false`,
+    /// `DA:ExtendedLimits=true;ApproachRate=11`. A Random or Target Practice code without `Seed` draws a seed
+    /// (lazer: `Seed.Value ??= RNG.Next()`).
     /// (lazer's property names; no `+`, `,` or space inside).
     pub fn from_codes(codes: &str) -> Result<Self, Error> {
         let mut m = Mods::none();
@@ -200,7 +213,7 @@ impl Mods {
             };
             let acronym = acronym.to_ascii_uppercase();
 
-            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC") {
+            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA") {
                 return Err(Error::InvalidMods(format!("mod {acronym:?} has no settings here")));
             }
 
@@ -212,6 +225,8 @@ impl Mods {
                     .map(|a| a.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| Error::InvalidMods(format!("setting {a:?} is not name=value"))))
                     .collect()
             };
+            let owned = assignments(settings)?;
+            let assigned: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
             match acronym.as_str() {
                 "NM" => {}
@@ -228,6 +243,72 @@ impl Mods {
                         c.set(&k, &v)?;
                     }
                     m.assist.accuracy_challenge = Some(c);
+                }
+                "MR" => {
+                    let mut reflection = MirrorType::Horizontal;
+                    for (k, v) in assigned.iter().copied() {
+                        match k {
+                            "Reflection" => {
+                                reflection = match v.to_ascii_lowercase().as_str() {
+                                    "horizontal" => MirrorType::Horizontal,
+                                    "vertical" => MirrorType::Vertical,
+                                    "both" => MirrorType::Both,
+                                    other => return Err(Error::InvalidMods(format!("Mirror Reflection needs Horizontal, Vertical or Both, got {other:?}"))),
+                                }
+                            }
+                            other => return Err(Error::InvalidMods(format!("the Mirror mod has no setting {other:?}"))),
+                        }
+                    }
+                    m.mirror = Some(MirrorMod { reflection });
+                }
+                "RD" => {
+                    let (mut seed, mut angle_sharpness) = (None, RandomMod::ANGLE_SHARPNESS_DEFAULT);
+                    for (k, v) in assigned.iter().copied() {
+                        match k {
+                            "Seed" => seed = Some(parse_seed(v)?),
+                            "AngleSharpness" => {
+                                angle_sharpness = v.parse::<f32>().map_err(|_| Error::InvalidMods(format!("Random AngleSharpness needs a number, got {v:?}")))?;
+                            }
+                            other => return Err(Error::InvalidMods(format!("the Random mod has no setting {other:?}"))),
+                        }
+                    }
+                    m.random = Some(RandomMod { seed: seed.unwrap_or_else(fresh_seed), angle_sharpness });
+                }
+                "TP" => {
+                    let (mut seed, mut metronome) = (None, true);
+                    for (k, v) in assigned.iter().copied() {
+                        match k {
+                            "Seed" => seed = Some(parse_seed(v)?),
+                            "Metronome" => {
+                                metronome = v.parse::<bool>().map_err(|_| Error::InvalidMods(format!("Target Practice Metronome needs true or false, got {v:?}")))?;
+                            }
+                            other => return Err(Error::InvalidMods(format!("the Target Practice mod has no setting {other:?}"))),
+                        }
+                    }
+                    m.target_practice = Some(TargetPracticeMod { seed: seed.unwrap_or_else(fresh_seed), metronome });
+                }
+                "DA" => {
+                    // lazer: OsuModDifficultyAdjust; `ExtendedLimits` only widens the ranges the bindables accept (CS, OD, HP up to 11, AR from -10
+                    // to 11), which this check applies
+                    let mut extended = false;
+                    for (k, v) in assigned.iter().copied() {
+                        if k == "ExtendedLimits" {
+                            extended = v.parse::<bool>().map_err(|_| Error::InvalidMods(format!("DA ExtendedLimits needs true or false, got {v:?}")))?;
+                        }
+                    }
+                    for (k, v) in assigned.iter().copied() {
+                        let value = || v.parse::<f32>().map_err(|_| Error::InvalidMods(format!("DA {k} needs a number, got {v:?}")));
+                        let (lo, hi) = if extended { if k == "ApproachRate" { (-10.0, 11.0) } else { (0.0, 11.0) } } else { (0.0, 10.0) };
+                        let checked = |x: f32| if (lo..=hi).contains(&x) { Ok(x) } else { Err(Error::InvalidMods(format!("DA {k} must be {lo} to {hi}, got {x}"))) };
+                        match k {
+                            "ExtendedLimits" => {}
+                            "CircleSize" => m.overrides.cs = Some(checked(value()?)?),
+                            "ApproachRate" => m.overrides.ar = Some(checked(value()?)?),
+                            "OverallDifficulty" => m.overrides.od = Some(checked(value()?)?),
+                            "DrainRate" => m.overrides.hp = Some(checked(value()?)?),
+                            other => return Err(Error::InvalidMods(format!("the Difficulty Adjust mod has no setting {other:?}"))),
+                        }
+                    }
                 }
                 "HR" => m.hard_rock = true,
                 "EZ" => m.easy = true,
@@ -282,6 +363,15 @@ impl Mods {
         if self.rate < 1.0 {
             v.push("HT");
         }
+        if self.mirror.is_some() {
+            v.push("MR");
+        }
+        if self.random.is_some() {
+            v.push("RD");
+        }
+        if self.target_practice.is_some() {
+            v.push("TP");
+        }
         if self.assist.relax {
             v.push("RX");
         }
@@ -294,6 +384,7 @@ impl Mods {
         if self.assist.strict_tracking {
             v.push("ST");
         }
+        v.sort_unstable();
         v
     }
 
@@ -306,6 +397,20 @@ impl Mods {
         }
         if (self.hard_rock || self.easy) && !self.overrides.is_empty() {
             return bad("difficulty overrides cannot be combined with HR or EZ");
+        }
+        if self.mirror.is_some() && self.hard_rock {
+            return Err(Error::InvalidMods("MR and HR cannot be combined".into()));
+        }
+        if self.random.is_some() && self.target_practice.is_some() {
+            return Err(Error::InvalidMods("RD and TP cannot be combined".into()));
+        }
+        if self.target_practice.is_some() && !self.overrides.is_empty() {
+            return Err(Error::InvalidMods("TP and difficulty overrides cannot be combined".into()));
+        }
+        if let Some(r) = &self.random
+            && !(1.0..=10.0).contains(&r.angle_sharpness)
+        {
+            return Err(Error::InvalidMods(format!("Random AngleSharpness must be 1 to 10, got {}", r.angle_sharpness)));
         }
         if !(self.rate > 0.0 && self.rate.is_finite()) {
             return Err(Error::InvalidMods(format!("rate must be positive, got {}", self.rate)));
@@ -348,6 +453,11 @@ impl Mods {
             d.ar = (d.ar * ADJUST_RATIO).min(10.0);
         }
 
+        // lazer: OsuModTargetPractice.ApplyToDifficulty (decrease AR to increase preempt time)
+        if self.target_practice.is_some() {
+            d.ar *= 0.5f32;
+        }
+
         let o = &self.overrides;
         if let Some(v) = o.hp {
             d.hp = v;
@@ -362,6 +472,23 @@ impl Mods {
             d.ar = v;
         }
     }
+}
+
+fn parse_seed(v: &str) -> Result<i32, Error> {
+    v.parse::<i32>().map_err(|_| Error::InvalidMods(format!("Seed needs a whole number, got {v:?}")))
+}
+
+/// lazer: `RNG.Next()`, a non-negative int. Drawn from the clock; a play that needs a repeatable seed sets one.
+pub fn fresh_seed() -> i32 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    // a splitmix64 step over the clock plus a counter, so two calls in the same tick differ
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut z = (nanos as u64).wrapping_add(COUNTER.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) & 0x7FFF_FFFF) as i32
 }
 
 #[cfg(test)]

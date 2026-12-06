@@ -43,7 +43,13 @@ pub fn objects_json(map: &PlayableBeatmap, map_md5: &str) -> Value {
     root.insert("lazer_version".into(), json!(LAZER_VERSION));
     root.insert("map_md5".into(), json!(map_md5));
     root.insert("format_version".into(), json!(map.format_version));
-    root.insert("mods".into(), json!(map.mods.codes()));
+    // the oracle lists Difficulty Adjust by its acronym, in alphabetical order with the others
+    let mut codes = map.mods.codes();
+    if !map.mods.overrides.is_empty() {
+        codes.push("DA");
+        codes.sort_unstable();
+    }
+    root.insert("mods".into(), json!(codes));
     root.insert(
         "difficulty".into(),
         json!({

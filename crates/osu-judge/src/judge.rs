@@ -374,9 +374,13 @@ impl Judge {
         // Room for the most objects that can be alive together, so that `update` never has to grow the list.
         let alive = Vec::with_capacity(max_alive(&map));
         let score = ScoreState::with_setup(ScoreSetup::simulate(&map));
-        let health = HealthState::new(&map);
+        let mut health = HealthState::new(&map);
+        // lazer: OsuModTargetPractice.ApplyToHealthProcessor: it fails like Sudden Death
+        if map.mods.target_practice.is_some() {
+            health.set_conditions(crate::health::FailConditions { sudden_death: true, perfect: false });
+        }
         let rate = map.mods.rate;
-        let gameplay_start = map.objects.first().map_or(f64::NEG_INFINITY, |o| o.start_time - 2000.0);
+        let gameplay_start = map.objects.first().map_or(f64::NEG_INFINITY, |o| o.start_time - o.time_preempt.max(2000.0));
 
         let block = map.mods.assist.input_block.map(|kind| BlockState::new(kind, &map));
         let st = State {
@@ -914,13 +918,13 @@ impl State {
             }
 
             match &o.kind {
-                HitObjectKind::Circle => requires_hit |= self.relax_hovers_and_can_be_hit(o),
+                HitObjectKind::Circle => requires_hit |= self.relax_hovers_and_can_be_hit(o, m),
                 HitObjectKind::Slider(s) => {
                     // Handles cases like "2B" beatmaps, where sliders may be overlapping and simply holding is not enough.
                     let head_hit = self.objs[i].slider.as_ref().expect("slider").nested[0].is_some_and(|r| r.ty.is_hit());
 
                     if !head_hit {
-                        requires_hit |= self.relax_hovers_and_can_be_hit(o);
+                        requires_hit |= self.relax_hovers_and_can_be_hit(o, m);
                     }
 
                     let tracking = self.objs[i].slider.as_ref().expect("slider").tracking;
@@ -943,8 +947,8 @@ impl State {
     }
 
     /// lazer: OsuModRelax.handleHitCircle: `circle.HitArea.IsHovered` and `HitWindows.CanBeHit(time - StartTime)`.
-    fn relax_hovers_and_can_be_hit(&self, o: &HitObject) -> bool {
-        hit_test(self.cursor, o.stacked_position(), receptor_radius(o)) && self.now - o.start_time <= Self::windows(o).meh
+    fn relax_hovers_and_can_be_hit(&self, o: &HitObject, m: &PlayableBeatmap) -> bool {
+        hit_test(self.cursor, o.stacked_position(), receptor_radius(o, m.mods.target_practice.is_some(), self.now)) && self.now - o.start_time <= Self::windows(o).meh
     }
 
     /// lazer: OsuModRelax.changeState. The key alternates: the first press is the right button (`wasLeft` starts false and the press
@@ -1042,7 +1046,7 @@ impl State {
                 continue;
             }
 
-            if !hit_test(self.cursor, o.stacked_position(), receptor_radius(o)) {
+            if !hit_test(self.cursor, o.stacked_position(), receptor_radius(o, m.mods.target_practice.is_some(), self.now)) {
                 continue;
             }
 
@@ -1999,7 +2003,16 @@ fn radians_to_degrees(radians: f32) -> f32 {
 
 /// The radius of a hit receptor on the playfield. lazer: the receptor is 128 wide with a corner radius of 64,
 /// scaled by the object's scale.
-fn receptor_radius(o: &HitObject) -> f32 {
+///
+/// lazer: OsuModTargetPractice.ApplyNormalVisibilityState: from `StartTime - TimePreempt` a circle scales from 0.5 to 1 linearly
+/// over its preempt, and the receptor scales with it, so an early press has to be nearer the centre. PROVEN: the 12 Target Practice
+/// judge goldens with the mixed profile (their aimed-at-the-edge presses) match only with this; an absolute 64 radius does not.
+fn receptor_radius(o: &HitObject, target_practice: bool, now: f64) -> f32 {
+    if target_practice && matches!(o.kind, HitObjectKind::Circle) {
+        let t = ((now - (o.start_time - o.time_preempt)) / o.time_preempt).clamp(0.0, 1.0);
+        let scale = (0.5 + 0.5 * t) as f32;
+        return o.radius() as f32 * scale;
+    }
     o.radius() as f32
 }
 

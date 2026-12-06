@@ -52,7 +52,13 @@ impl ReferenceClock {
 
     /// A clock whose host frames are `step` ms apart.
     pub fn with_step(first_object_time: f64, step: f64) -> Self {
-        Self { step, time: (first_object_time - 2000.0).min(0.0), started: false, source: None }
+        Self::with_start(first_object_time - 2000.0, step)
+    }
+
+    /// A clock that starts at `gameplay_start` (or 0 when that is later): lazer's `DrawableOsuRuleset.GameplayStartTime`,
+    /// `first.StartTime - Math.Max(2000, first.TimePreempt)`.
+    pub fn with_start(gameplay_start: f64, step: f64) -> Self {
+        Self { step, time: gameplay_start.min(0.0), started: false, source: None }
     }
 
     /// The time of the first update frame, then of each following one.
@@ -230,7 +236,7 @@ pub struct ReplayStepper {
 }
 
 impl ReplayStepper {
-    /// `gameplay_start` is lazer's `GameplayStartTime`: the first object's start minus 2000 ms.
+    /// `gameplay_start` is lazer's `GameplayStartTime`: the first object start minus the larger of 2000 ms and its preempt.
     pub fn new(frames: &[ReplayFrame], gameplay_start: f64) -> Self {
         Self { cursor: FrameCursor::new(frames), manual: f64::NEG_INFINITY, first: true, gameplay_start }
     }
@@ -307,15 +313,15 @@ pub struct ReplayPasses {
 }
 
 impl ReplayPasses {
-    /// `first_object_time`: `objects[0].start_time`; `first_object_preempt`: its `time_preempt` (used only for an empty
+    /// `first_object_time`: `objects[0].start_time`; `first_object_preempt`: its `time_preempt` (with 2000 ms, how long before it the play starts; also the dummy frame of an empty
     /// replay, which stands on a dummy frame); `step`: the host frame time in ms.
     pub fn new(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64) -> Self {
         let dummy = [ReplayFrame { time: first_object_time - first_object_preempt, x: 0.0, y: 0.0, left: false, right: false }];
         let frames: &[ReplayFrame] = if frames.is_empty() { &dummy } else { frames };
         Self {
             cursor: FrameCursor::new(frames),
-            clock: ReferenceClock::with_step(first_object_time, step),
-            gameplay_start: first_object_time - 2000.0,
+            clock: ReferenceClock::with_start(first_object_time - first_object_preempt.max(2000.0), step),
+            gameplay_start: first_object_time - first_object_preempt.max(2000.0),
             reference: 0.0,
             manual: 0.0,
             started: false,
@@ -412,9 +418,9 @@ pub fn run_replay_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], a
     };
 
     let mut cursor = FrameCursor::new(frames);
-    let mut clock = ReferenceClock::new(map.objects[0].start_time);
-    // lazer: DrawableRuleset.GameplayStartTime.
-    let gameplay_start = map.objects[0].start_time - 2000.0;
+    // lazer: DrawableOsuRuleset.GameplayStartTime.
+    let gameplay_start = map.objects[0].start_time - map.objects[0].time_preempt.max(2000.0);
+    let mut clock = ReferenceClock::with_start(gameplay_start, HOST_STEP_MS);
 
     let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>, passes: &mut Vec<f64>, pass_health: &mut Vec<f64>| {
         let (pos, left, right) = cursor.input();

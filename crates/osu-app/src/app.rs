@@ -177,6 +177,8 @@ pub(crate) struct App {
     retry_hold: crate::play_keys::RetryHold,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
+    /// Nightcore's drum pattern and Target Practice's metronome
+    beats: Option<crate::beat_sounds::BeatSounds>,
     sound_buf: Vec<TimedSound>,
     /// A recorded replay drives the judge instead of the mouse and keys.
     replay: Option<Replay>,
@@ -462,6 +464,10 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let mut sounds = None;
     let mut plan_used = None;
     let mut startup_notice = None;
+    let mut beats = if args.mute { None } else { crate::beat_sounds::BeatSounds::new(&pf.map, args.extras.nightcore, args.extras.metronome) };
+    if let Some(b) = beats.as_mut() {
+        b.preload(&audio);
+    }
     if !args.no_hitsounds {
         let started = Instant::now();
         let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
@@ -581,6 +587,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         mouse_buttons,
         retry_hold: crate::play_keys::RetryHold::default(),
         sounds,
+        beats,
         sound_buf: Vec::with_capacity(64),
         replay,
         replay_passes: Vec::with_capacity(64),
@@ -1654,6 +1661,9 @@ impl App {
             }
         }
         self.play_sounds();
+        if let Some(b) = self.beats.as_mut() {
+            b.tick(&self.audio, t, self.paused);
+        }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
         if self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) && self.fail_at.is_none() && self.judge.is_failed() {
             self.restart();

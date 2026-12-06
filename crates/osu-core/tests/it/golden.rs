@@ -145,6 +145,17 @@ fn compare_number(rep: &mut Report, field: &str, at: &str, tol: Tol, a: &Value, 
     }
 }
 
+/// The mods of a file name tag: `RD_Seed=1_AngleSharpness=5+EZ` stands for `RD:Seed=1;AngleSharpness=5+EZ` (a file name cannot hold `:` or `;`).
+pub fn mods_of_tag(tag: &str) -> String {
+    tag.split('+')
+        .map(|piece| match piece.split_once('_') {
+            Some((acronym, settings)) => format!("{acronym}:{}", settings.replace('_', ";")),
+            None => piece.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 /// `<map>.<mods>.objects.json` -> (map name, mods).
 fn split_name(file: &str) -> (String, String) {
     let stem = file.strip_suffix(".objects.json").expect("objects file");
@@ -179,7 +190,7 @@ fn objects_match_lazer_golden_files() {
         let bytes = std::fs::read(&map_path).unwrap_or_else(|e| panic!("{name}: cannot read {}: {e}", map_path.display()));
         let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap_or_else(|e| panic!("{name}: bad JSON: {e}"));
 
-        let mods = Mods::from_codes(&mods_code).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mods = Mods::from_codes(&mods_of_tag(&mods_code)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let beatmap = load_playable(&bytes, &mods).unwrap_or_else(|e| panic!("{name}: {e}"));
         let ours = objects_json(&beatmap, &md5_hex(&bytes));
 

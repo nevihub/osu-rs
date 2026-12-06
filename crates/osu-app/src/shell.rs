@@ -59,6 +59,18 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
             classic_health: c.classic_health,
         });
     }
+    // lazer: Mirror, Random and Target Practice (a seed left empty is drawn now: `Seed.Value ??= RNG.Next()`; it then stays for the retries)
+    let mm = &o.map_mods;
+    if let Some(r) = mm.mirror {
+        use osu_core::{MirrorMod, MirrorType};
+        mods.mirror = Some(MirrorMod { reflection: match r { 1 => MirrorType::Vertical, 2 => MirrorType::Both, _ => MirrorType::Horizontal } });
+    }
+    if let Some(r) = mm.random {
+        mods.random = Some(osu_core::RandomMod { seed: r.seed.unwrap_or_else(osu_core::fresh_seed), angle_sharpness: r.angle_sharpness });
+    }
+    if let Some(t) = mm.target_practice {
+        mods.target_practice = Some(osu_core::TargetPracticeMod { seed: t.seed.unwrap_or_else(osu_core::fresh_seed), metronome: t.metronome });
+    }
     // the input, assist and judging mods from the menu (the command line's stay)
     let a = &o.assist;
     mods.assist.relax |= a.relax;

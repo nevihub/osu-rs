@@ -20,6 +20,10 @@ pub struct ModExtras {
     pub nightcore: bool,
     /// lazer: ModDoubleTime / ModHalfTime `AdjustPitch`
     pub adjust_pitch: bool,
+    /// Target Practice: a miss fails like Sudden Death (lazer: `OsuModTargetPractice.ApplyToHealthProcessor`).
+    pub target_practice: bool,
+    /// Target Practice's metronome ticks (`Metronome`).
+    pub metronome: bool,
     /// Blinds (BL): the panels that close in from the sides of the playfield with the health
     pub blinds: bool,
     /// Cinema (CN): Autoplay with the playfield and the HUD hidden and the picture undimmed
@@ -41,6 +45,8 @@ impl ModExtras {
             perfect: o.perfect,
             nightcore: o.nightcore,
             adjust_pitch: o.adjust_pitch,
+            target_practice: o.map_mods.target_practice.is_some(),
+            metronome: o.map_mods.target_practice.is_some_and(|t| t.metronome),
             blinds: o.blinds,
             cinema: o.cinema,
         }
@@ -96,6 +102,12 @@ impl ModExtras {
                 "NF" => extras.no_fail = true,
                 "SD" => extras.sudden_death = true,
                 "PF" => extras.perfect = true,
+                up if up == "TP" || up.starts_with("TP:") => {
+                    // `--mods TP:Seed=1;Metronome=false`: osu-core builds the map; the play needs the fail rule and the metronome
+                    extras.target_practice = true;
+                    extras.metronome = !up.contains("METRONOME=FALSE");
+                    core.push(code);
+                }
                 "BL" => extras.blinds = true,
                 "CN" => extras.cinema = true,
                 _ => core.push(code),
@@ -116,12 +128,12 @@ impl ModExtras {
     }
 
     pub fn fail_conditions(&self) -> FailConditions {
-        FailConditions { sudden_death: self.sudden_death, perfect: self.perfect }
+        FailConditions { sudden_death: self.sudden_death || self.target_practice, perfect: self.perfect }
     }
 
     /// Whether the play really ends when it fails: `--fail`, or Sudden Death or Perfect, and never with No Fail.
     pub fn enforce_fail(&self, cli_fail: bool) -> bool {
-        (cli_fail || self.sudden_death || self.perfect) && !self.no_fail
+        (cli_fail || self.sudden_death || self.perfect || self.target_practice) && !self.no_fail
     }
 
     /// The mod codes, for the HUD and the score.

@@ -30,7 +30,7 @@ namespace LazerOracle
                 ("lazer_version", JsonOut.Str(LoadedMap.LazerVersion)),
                 ("map_md5", JsonOut.Str(map.Md5)),
                 ("format_version", beatmap.BeatmapVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                ("mods", JsonOut.StrArray(map.ModCodes)),
+                ("mods", JsonOut.StrArray(map.ModCodes.Select(c => c.Split(':')[0]))),
                 ("difficulty", JsonOut.Compact(w =>
                 {
                     w.WriteStartObject();

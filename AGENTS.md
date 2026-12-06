@@ -40,6 +40,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 - **Git belongs to the orchestrator.** Workers leave commits, branches and stashes alone. The orchestrator commits locally in small steps; nobody pushes.
 - **Label what you know.** A claim about lazer's behaviour is PROVEN (oracle output or a test), STRONG (read in the source) or LEAD (a guess). A guess in code is `// shortcut: <limit>, <when to upgrade>`. A lazer question that takes over an hour becomes a `shortcut:` plus a line in your report.
 - **Timed checks go last.** Workers prove with tests and quick runs. Speed numbers taken while other workers are building are rough; the orchestrator re-measures once on a quiet PC.
+- **Silent runs.** Every agent run of the real game (`osu-app.exe`, `osu-rs.exe`, `cargo run -p osu-app`) passes `--mute`; the user is at this PC. Tests use the fake audio device and the oracle's "No sound" device, so they make no sound.
 - **Stop only what you started.** End a process by the PID your own command created, never by name.
 - **Spend few tokens.** Grep before reading; read ranges of large files; let a script do heavy reading and print one summary line.
 

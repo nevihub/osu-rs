@@ -13,24 +13,25 @@
 //! | Autoplay | `auto` |
 //! | Relax, Autopilot, Spun Out, Strict Tracking, Alternate, Single Tap | `assist` (the judge reads them: `osu_core::AssistMods`) |
 //! | Accuracy Challenge | `assist.accuracy_challenge` (with its three settings) |
-//! | Difficulty Adjust | `ar`, `cs`, `od`, `hp` (the values set; each clamped to 0 to 10) |
+//! | Difficulty Adjust | `ar`, `cs`, `od`, `hp` (the values set; each clamped to 0 to 10, or to 11 and AR to -10 with "Extended limits") |
+//! | Mirror, Random, Target Practice | `map_mods.mirror`, `.random`, `.target_practice` (the map is built with them: `osu_core::Mods`) |
 //!
 //! Every other mod can be selected and counts in the score multiplier shown, but changes nothing in the game ([`unwired`] lists them so
 //! the app can say so).
 
 use osu_lazer::mod_select::model::{rate_of, Mod, ModDef, SettingValue};
-use osu_menu::{Override, PlayOptions};
+use osu_menu::{MapModOptions, Override, PlayOptions, RandomOptions, TargetPracticeOptions};
 
 // `osu_menu::options::SPEED_MIN/MAX` (not exported by osu-menu)
 const SPEED_MIN: f64 = 0.5;
 const SPEED_MAX: f64 = 2.0;
 
 /// The acronyms of the mods the game applies.
-pub const WIRED: [&str; 25] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT", "CL", "CN", "TD", "BL", "RX", "AP", "SO", "ST", "AL", "SG", "AC"];
+pub const WIRED: [&str; 28] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT", "CL", "CN", "TD", "BL", "RX", "AP", "SO", "ST", "AL", "SG", "AC", "MR", "RD", "TP"];
 
 /// The options the selected `mods` stand for.
-// shortcut: Nightcore's hit sounds and Difficulty Adjust's "Extended limits" are not applied (overrides stay within 0 to 10); upgrade with
-// the game's audio and difficulty rules. Nightcore, Daycore and "Adjust pitch" are kept in `PlayOptions` and change the music's pitch.
+// Nightcore's drum pattern and the Target Practice metronome play from `beat_sounds.rs` (STRONG, read from lazer's BeatSyncedContainer).
+// Nightcore, Daycore and "Adjust pitch" are kept in `PlayOptions` and change the music's pitch.
 pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
     let mut o = PlayOptions::default();
     let has = |a: &str| mods.iter().any(|m| m.def.acronym == a);
@@ -67,6 +68,7 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
             classic_health: cl.bool("ClassicHealth"),
         });
     }
+    o.map_mods = map_mod_options(mods);
     o.assist.relax = has("RX");
     o.assist.autopilot = has("AP");
     o.assist.spun_out = has("SO");
@@ -82,10 +84,37 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
         });
     }
     if let Some(da) = mods.iter().find(|m| m.def.acronym == "DA") {
+        o.map_mods.extended_limits = da.bool("ExtendedLimits");
         for (property, which) in [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)] {
             if let Some(SettingValue::Difficulty(Some(v))) = da.setting(property) {
                 o.set(which, Some(v));
             }
+        }
+    }
+    o
+}
+
+fn seed_of(m: &Mod) -> Option<i32> {
+    match m.setting("Seed") {
+        Some(SettingValue::Seed(s)) => s,
+        _ => None,
+    }
+}
+
+/// lazer: the Mirror, Random and Target Practice mods with their settings.
+fn map_mod_options(mods: &[Mod]) -> MapModOptions {
+    let mut o = MapModOptions::default();
+    for m in mods {
+        match m.def.acronym {
+            "MR" => {
+                o.mirror = Some(match m.setting("Reflection") {
+                    Some(SettingValue::Enum(i)) => i as u8,
+                    _ => 0,
+                })
+            }
+            "RD" => o.random = Some(RandomOptions { seed: seed_of(m), angle_sharpness: m.double("AngleSharpness") as f32 }),
+            "TP" => o.target_practice = Some(TargetPracticeOptions { seed: seed_of(m), metronome: m.bool("Metronome") }),
+            _ => {}
         }
     }
     o
@@ -182,6 +211,28 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
     } else if o.auto {
         add(&mut mods, "AT");
     }
+    let mm = &o.map_mods;
+    if let Some(r) = mm.mirror {
+        let i = add(&mut mods, "MR");
+        mods[i].set_setting("Reflection", SettingValue::Enum(r as usize));
+    }
+    if let Some(r) = mm.random {
+        let i = add(&mut mods, "RD");
+        mods[i].set_setting("AngleSharpness", SettingValue::Float(r.angle_sharpness));
+        mods[i].set_setting("Seed", SettingValue::Seed(r.seed));
+    }
+    if let Some(t) = mm.target_practice {
+        let i = add(&mut mods, "TP");
+        mods[i].set_setting("Seed", SettingValue::Seed(t.seed));
+        mods[i].set_setting("Metronome", SettingValue::Bool(t.metronome));
+    }
+    if mm.extended_limits {
+        let i = match mods.iter().position(|m| m.def.acronym == "DA") {
+            Some(i) => i,
+            None => add(&mut mods, "DA"),
+        };
+        mods[i].set_setting("ExtendedLimits", SettingValue::Bool(true));
+    }
     mods
 }
 
@@ -270,6 +321,31 @@ mod tests {
         // a speed that no longer fits the mod (set by the stable keys) falls back to the plain mod
         let o = PlayOptions { speed: 0.8, nightcore: true, ..PlayOptions::default() };
         assert_eq!(mods_from_options(&o)[0].def.acronym, "DC");
+    }
+
+    #[test]
+    fn the_map_mods_become_options_and_back() {
+        let mut mr = m("MR");
+        mr.set_setting("Reflection", SettingValue::Enum(2));
+        let mut rd = m("RD");
+        rd.set_setting("Seed", SettingValue::Seed(Some(1234)));
+        rd.set_setting("AngleSharpness", SettingValue::Double(5.0));
+        let o = options_from_mods(&[mr, rd]);
+        assert_eq!(o.map_mods.mirror, Some(2));
+        assert_eq!(o.map_mods.random, Some(RandomOptions { seed: Some(1234), angle_sharpness: 5.0 }));
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+        let mut tp = m("TP");
+        tp.set_setting("Metronome", SettingValue::Bool(false));
+        let o = options_from_mods(&[tp]);
+        assert_eq!(o.map_mods.target_practice, Some(TargetPracticeOptions { seed: None, metronome: false }));
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+        let mut da = m("DA");
+        da.set_setting("ExtendedLimits", SettingValue::Bool(true));
+        da.set_setting("ApproachRate", SettingValue::Difficulty(Some(11.0)));
+        let o = options_from_mods(&[da]);
+        assert!(o.map_mods.extended_limits);
+        assert_eq!(o.ar, Some(11.0));
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
     }
 
     #[test]
