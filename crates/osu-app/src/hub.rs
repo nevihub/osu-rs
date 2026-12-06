@@ -17,6 +17,8 @@ pub struct Hub {
     pub options: Options,
     /// Presentation=Lazer: lazer's settings overlay in place of `options` (built the first time it is asked for).
     pub lazer_options: Option<crate::lazer_settings::LazerSettings>,
+    /// Presentation=Lazer: lazer's beatmap listing (built the first time it is opened, with the downloads setting on).
+    pub lazer_listing: Option<crate::lazer_listing::LazerListing>,
     /// Presentation=Lazer: lazer's toolbar over the lazer screens (built the first time a screen wants it).
     pub lazer_toolbar: Option<crate::lazer_toolbar::LazerToolbar>,
     /// The picture of the map that is being played (for a background dim below 100 %).
@@ -45,7 +47,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, lazer_toolbar: None, background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, lazer_listing: None, lazer_toolbar: None, background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -66,6 +68,7 @@ fn gpu_timing_env() -> bool {
 /// Draws the options panel and the stats overlay on top of `scene`. Costs nothing but two flag checks while both are
 /// hidden. Call it after the screen has built its scene and before `Renderer::render`.
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
+    crate::lazer_listing::paint(scene, r.size());
     crate::lazer_settings::paint(scene, r.size());
     crate::lazer_toolbar::paint(scene, r.size());
     crate::updater::paint(scene, r.size());
@@ -95,6 +98,7 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
 /// the options panel is closed and GPU timing has not toggled.
 pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost) {
     let size = host.size();
+    crate::lazer_listing::paint(scene, size);
     crate::lazer_settings::paint(scene, size);
     crate::lazer_toolbar::paint(scene, size);
     crate::updater::paint(scene, size);
@@ -127,6 +131,7 @@ pub fn feed_gpu(t: Option<std::time::Duration>) {
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
     crate::lazer_toolbar::play_samples(audio);
     crate::updater::play_samples(audio);
+    crate::lazer_listing::play_samples(audio);
     with(|h| {
         // the settings overlay's hover, click and toggle sounds
         if let Some(l) = h.lazer_options.as_mut() {

@@ -107,6 +107,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "show_unicode" => s.show_unicode = *v,
             "prefer_24_hour" => s.prefer_24_hour = *v,
             "check_updates" => s.check_updates = *v,
+            "online_downloads" => s.online_downloads = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
             // a control of a feature osu-rs does not have is disabled and never reports a change
@@ -181,6 +182,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
     m.flag("check_updates").set_silent(s.check_updates);
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
+    m.flag("online_downloads").set_silent(s.online_downloads);
     m.flag("always_first_combo_break").set_silent(s.first_combo_break.unwrap_or(base.always_play_first_combo_break));
     m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
     m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);

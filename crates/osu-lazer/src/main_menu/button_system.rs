@@ -271,6 +271,11 @@ impl ButtonSystem {
         self.0.root
     }
 
+    /// osu-rs: the browse button works (not greyed) while the beatmap listing is available (the downloads setting is on).
+    pub fn set_browse_enabled(&self, tree: &mut Tree, enabled: bool) {
+        self.0.buttons_top[2].set_disabled(tree, !enabled);
+    }
+
     pub fn state(&self) -> ButtonSystemState {
         self.0.state.get()
     }
@@ -328,8 +333,10 @@ impl ButtonSystem {
             i.buttons_top[0].set_action(Rc::new(move |tree, rep, _c| s().set_state(tree, rep, ButtonSystemState::Play)));
             let s = sys.clone();
             i.buttons_top[1].set_action(Rc::new(move |tree, rep, _c| s().set_state(tree, rep, ButtonSystemState::Edit)));
-            // browse: OnBeatmapListing (`beatmapListing?.ToggleVisibility()`): the beatmap listing is online; nothing to do here
-            i.buttons_top[2].set_action(Rc::new(|_t, _r, _c| {}));
+            // browse: OnBeatmapListing (`beatmapListing?.ToggleVisibility()`). The listing is online: the button is greyed (disabled, so this never
+            // runs) until the host turns the downloads setting on (`set_browse_enabled`).
+            let out = i.out.clone();
+            i.buttons_top[2].set_action(Rc::new(move |_t, _r, _c| out.push(MainMenuEvent::BeatmapListing)));
             let s = sys.clone();
             i.buttons_top[3].set_action(Rc::new(move |_t, _r, c| s().0.exit_requests.borrow_mut().push(c.mouse)));
         }

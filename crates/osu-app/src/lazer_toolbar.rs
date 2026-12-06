@@ -34,6 +34,8 @@ pub enum ToolbarAction {
     ToggleSettings,
     /// the home button: back to the main menu
     Home,
+    /// the beatmap listing button (the same as Ctrl+B)
+    ToggleBeatmapListing,
 }
 
 pub struct LazerToolbar {
@@ -168,12 +170,14 @@ impl LazerToolbar {
             self.toolbar.set_clock_mode(&mut self.tree, ClockDisplayMode::from_name(&s.clock_mode).unwrap_or(ClockDisplayMode::Full));
             self.toolbar.set_volume(s.master);
         }
+        self.toolbar.set_listing_enabled(&mut self.tree, settings::online_downloads());
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
         for e in self.toolbar.take_events() {
             match e {
                 ToolbarEvent::ToggleSettings => self.actions.push(ToolbarAction::ToggleSettings),
                 ToolbarEvent::Home => self.actions.push(ToolbarAction::Home),
+                ToolbarEvent::ToggleBeatmapListing => self.actions.push(ToolbarAction::ToggleBeatmapListing),
                 ToolbarEvent::ClockMode(m) => {
                     settings::update(|s| s.clock_mode = m.name().to_string());
                 }

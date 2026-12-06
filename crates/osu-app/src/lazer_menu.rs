@@ -185,6 +185,8 @@ pub enum MenuAction {
     /// Solo: the song select opens (the menu faded out over 300 ms).
     Solo,
     Settings,
+    /// The browse button: the beatmap listing opens or closes (only offered while the downloads setting is on).
+    BeatmapListing,
     /// The goodbye started (the screen fades over 3 s).
     ExitStarted,
     /// The goodbye ended: close the game.
@@ -398,6 +400,8 @@ impl LazerMenu {
             self.screen.preroll(&mut self.tree, src, &mut p, t);
             self.tree.update();
         }
+        // osu-rs: the browse button works while the downloads setting is on (it is greyed otherwise)
+        self.screen.buttons().set_browse_enabled(&mut self.tree, crate::settings::online_downloads());
         self.screen.begin_frame(t);
         // lazer: `UIHoldActivationDelay` is read by the hold overlay when a hold begins
         self.screen.hold().set_delay(crate::settings::hold_delay());
@@ -419,6 +423,7 @@ impl LazerMenu {
             match e {
                 MainMenuEvent::Solo => out.push(MenuAction::Solo),
                 MainMenuEvent::Settings => out.push(MenuAction::Settings),
+                MainMenuEvent::BeatmapListing => out.push(MenuAction::BeatmapListing),
                 MainMenuEvent::Exit => out.push(MenuAction::Exit),
                 MainMenuEvent::ExitStarted => {
                     out.push(MenuAction::ExitStarted);

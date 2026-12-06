@@ -54,6 +54,8 @@ struct Game<'r, 's, 'a> {
     ui_next: Instant,
     /// Whether the options panel was open when last looked at; a change to closed restores the system cursor.
     options_was_open: bool,
+    /// the main menu's browse button was pressed: open the beatmap listing at the next settle
+    listing_wanted: bool,
     /// The stable scan as last shown on the menu (done, total, finished), and whether it was last told to pause.
     scan_seen: Option<(usize, usize, bool)>,
     scan_paused: bool,
@@ -245,6 +247,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         options_was_open: false,
+        listing_wanted: false,
         scan_seen: None,
         scan_paused: false,
         stars: None,
@@ -325,6 +328,7 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPre
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         options_was_open: false,
+        listing_wanted: false,
         scan_seen: None,
         scan_paused: false,
         stars: loader::StarFeed::start(Arc::clone(lib)),
@@ -380,6 +384,12 @@ impl Game<'_, '_, '_> {
         if seen != self.scan_seen {
             self.scan_seen = seen;
             menu.shell.menu.set_scan_note(seen.and_then(|(d, t, f)| osu_menu::scan_line(d, t, f)));
+        }
+        if std::mem::take(&mut menu.want_listing) {
+            self.listing_wanted = true;
+        }
+        if crate::lazer_listing::take_imported() {
+            loader::reopen_in_background(&self.base_args);
         }
         if let Some((lib, model)) = loader::take_fresh_library() {
             let lib = Arc::new(lib);
@@ -458,6 +468,11 @@ impl Game<'_, '_, '_> {
             return true;
         }
         // Presentation=Lazer: lazer's settings overlay, while it is open, takes the pointer and the keys
+        // the beatmap listing is an overlay of its own; it takes the pointer and keys while it is open
+        if crate::lazer_listing::route(event, self.mods) {
+            self.sync_options_cursor();
+            return true;
+        }
         if crate::lazer_settings::route(event, self.mods) {
             self.sync_settings();
             self.sync_options_cursor();
@@ -537,6 +552,12 @@ impl Game<'_, '_, '_> {
                         }
                         true
                     }
+                    PhysicalKey::Code(KeyCode::KeyB) if self.mods.control_key() => {
+                        if pressed && !ke.repeat {
+                            self.toggle_listing();
+                        }
+                        true
+                    }
                     PhysicalKey::Code(KeyCode::KeyO) if self.mods.control_key() => {
                         if pressed && !ke.repeat {
                             self.toggle_options();
@@ -608,10 +629,30 @@ impl Game<'_, '_, '_> {
         self.sync_options_cursor();
     }
 
+    /// lazer's beatmap listing (Ctrl+B, the toolbar button, the main menu's browse button): only in the Lazer presentation,
+    /// with the downloads setting on, and not over a play.
+    fn toggle_listing(&mut self) {
+        if settings::presentation() != settings::Presentation::Lazer || self.play.is_some() || self.pending.is_some() {
+            return;
+        }
+        let size = self.window.as_ref().map_or([1920.0, 1080.0], |w| {
+            let s = w.inner_size();
+            [s.width as f32, s.height as f32]
+        });
+        let known = self.lib.as_ref().map(|l| l.sets().iter().filter_map(|s| s.online_id).collect()).unwrap_or_default();
+        if crate::lazer_listing::toggle(size, || known)
+            && crate::lazer_listing::is_open()
+            && let Some(w) = &self.window
+        {
+            w.set_cursor_visible(true);
+        }
+        self.sync_options_cursor();
+    }
+
     /// One place for the cursor when the options panel goes from open to closed, however it closed (Ctrl+O, Escape,
     /// the Back button, a click outside): the play's own wish, or hidden under the menu's drawn cursor.
     fn sync_options_cursor(&mut self) {
-        let open = hub::with(|h| h.options.is_open()) || crate::lazer_settings::is_open();
+        let open = hub::with(|h| h.options.is_open()) || crate::lazer_settings::is_open() || crate::lazer_listing::is_open();
         let was = std::mem::replace(&mut self.options_was_open, open);
         if was && !open
             && let Some(w) = &self.window
@@ -764,6 +805,7 @@ impl Game<'_, '_, '_> {
         for a in crate::lazer_toolbar::take_actions() {
             match a {
                 crate::lazer_toolbar::ToolbarAction::ToggleSettings => self.toggle_options(),
+                crate::lazer_toolbar::ToolbarAction::ToggleBeatmapListing => self.toggle_listing(),
                 crate::lazer_toolbar::ToolbarAction::Home => {
                     if let Some(m) = self.menu.as_mut().filter(|m| m.toolbar_wanted()) {
                         m.go_home();
@@ -792,6 +834,9 @@ impl Game<'_, '_, '_> {
     fn settle(&mut self, el: &ActiveEventLoop) {
         self.sync_toolbar();
         self.sync_updater(el);
+        if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_listing)) || std::mem::take(&mut self.listing_wanted) {
+            self.toggle_listing();
+        }
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
             let Some(gfx) = self.take_gfx() else { return self.quit(el) };
             let mut play = self.play.take().expect("a play that just ended");

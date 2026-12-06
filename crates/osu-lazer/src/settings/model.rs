@@ -261,6 +261,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("hit_animations", true, false),
     flag_spec("cursor_trail", true, false),
     flag_spec("cursor_ripples", false, false),
+    // osu-rs: lazer has no such setting (it logs in). Off: osu-rs makes no network request. Shown only with `app_extras`.
+    flag_spec("online_downloads", false, true),
 ];
 
 pub const NUMS: &[NumSpec] = &[

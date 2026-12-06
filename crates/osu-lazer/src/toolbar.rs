@@ -80,6 +80,8 @@ pub struct TimeOfDay {
 pub enum ToolbarEvent {
     /// `ToolbarSettingsButton`: `SettingsOverlay.ToggleVisibility`
     ToggleSettings,
+    /// `ToolbarBeatmapListingButton`: `BeatmapListingOverlay.ToggleVisibility` (only while the host enabled it)
+    ToggleBeatmapListing,
     /// `ToolbarHomeButton`: `Toolbar.OnHome`
     Home,
     /// `ToolbarClock.OnClick`: the mode changed (the new one)
@@ -185,6 +187,8 @@ pub struct Toolbar {
     shared: Rc<Shared>,
     buttons: Vec<Button>,
     settings_background: Option<NodeId>,
+    /// osu-rs: the beatmap listing button's enabled flag and its content (greyed while the downloads setting is off)
+    listing: Option<(Rc<Cell<bool>>, NodeId)>,
     icons: Vec<(NodeId, NodeId)>,
     clock: ClockParts,
     music_bar: Option<NodeId>,
@@ -257,6 +261,7 @@ impl Toolbar {
             shared: shared.clone(),
             buttons: Vec::new(),
             settings_background: None,
+            listing: None,
             icons: Vec::new(),
             clock: ClockParts {
                 hover: root,
@@ -509,7 +514,10 @@ impl Toolbar {
         // input
         tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let shared = self.shared.clone();
-        let (is_settings, is_home) = (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton");
+        let (is_settings, is_home, is_listing) = (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton");
+        if is_listing {
+            self.listing = Some((enabled.clone(), flow));
+        }
         let en = enabled.clone();
         input.set_handler(
             root,
@@ -534,6 +542,8 @@ impl Toolbar {
                     if en.get() {
                         if is_settings {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleSettings);
+                        } else if is_listing {
+                            shared.events.borrow_mut().push(ToolbarEvent::ToggleBeatmapListing);
                         } else if is_home {
                             shared.events.borrow_mut().push(ToolbarEvent::Home);
                         }
@@ -830,6 +840,16 @@ impl Toolbar {
             } else {
                 tree.apply_op(b, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
             }
+        }
+    }
+
+    /// osu-rs: the beatmap listing button works (not greyed) while the beatmap listing is available.
+    pub fn set_listing_enabled(&self, tree: &mut Tree, enabled: bool) {
+        if let Some((cell, flow)) = &self.listing
+            && cell.get() != enabled
+        {
+            cell.set(enabled);
+            tree.set_alpha(*flow, if enabled { 1.0 } else { 0.35 });
         }
     }
 

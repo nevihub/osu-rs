@@ -578,6 +578,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     overlay_seen: bool,
     /// The lazer screen asked for the options panel (F3 or the footer's button); the window's owner opens it.
     pub(crate) want_options: bool,
+    /// The lazer main menu's browse button was pressed: the window's owner opens the beatmap listing.
+    pub(crate) want_listing: bool,
     /// "Clear all local scores" was chosen once for this difficulty (md5) at this time; the second choice clears.
     clear_armed: Option<(String, Instant)>,
     /// Why the lazer screen could not be built (told once).
@@ -640,6 +642,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             script_release: None,
             overlay_seen: false,
             want_options: false,
+            want_listing: false,
             clear_armed: None,
             lazer_failed: false,
             lazer_set: None,
@@ -1114,6 +1117,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             MenuAction::Settings => self.want_options = true,
+            MenuAction::BeatmapListing => self.want_listing = true,
             // lazer: `IntroScreen.OnResuming`: the track no longer loops or changes, and fades out over the goodbye
             MenuAction::ExitStarted => {
                 self.preview.looping = false;

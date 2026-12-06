@@ -24,6 +24,7 @@ osu-lazer = { path = "../osu-lazer" }
 osu-pp = { path = "../osu-pp" }
 osu-replay = { path = "../osu-replay" }
 osu-update = { path = "../osu-update" }
+osu-mirror = { path = "../osu-mirror" }
 image = { workspace = true, features = ["jpeg"] }
 pollster = { workspace = true }
 serde_json = { workspace = true }
@@ -52,3 +53,4 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 tempfile = { workspace = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

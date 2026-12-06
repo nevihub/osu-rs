@@ -171,6 +171,12 @@ enum LazerSource<'a> {
     Data(&'a Path),
 }
 
+/// Unpacks `osz` into `songs_dir` the way [`Library::import_osz`] does, for a thread that has no library open (the beatmap
+/// listing's download worker). The set is listed by the next [`Library::open`] of the same `songs_dir`.
+pub fn import_osz_into(songs_dir: &Path, osz: &Path) -> Result<(), LibraryError> {
+    import::import_osz(songs_dir, osz).map(|_| ())
+}
+
 fn norm_name(s: &str) -> String {
     s.replace('\\', "/").to_lowercase()
 }

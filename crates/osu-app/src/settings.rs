@@ -245,6 +245,10 @@ pub struct Settings {
     pub prefer_24_hour: bool,
     /// The toolbar clock's look: the `ToolbarClockDisplayMode` name (lazer: `ToolbarClockDisplayMode`, default `Full`).
     pub clock_mode: String,
+    /// The beatmap listing may search a beatmap mirror and download maps (osu-rs only; lazer logs in instead). Off: osu-rs makes no network request.
+    pub online_downloads: bool,
+    /// The mirror's base URL (osu-rs only): change it in the file when the default mirror goes down.
+    pub mirror_url: String,
 }
 
 impl Default for Settings {
@@ -288,6 +292,8 @@ impl Default for Settings {
             check_updates: true,
             release_beta: true,
             clock_mode: "Full".into(),
+            online_downloads: false,
+            mirror_url: osu_mirror::DEFAULT_BASE_URL.into(),
         }
     }
 }
@@ -341,6 +347,8 @@ impl Settings {
             "check_for_updates": self.check_updates,
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "toolbar_clock_display_mode": self.clock_mode,
+            "online_downloads": self.online_downloads,
+            "mirror_url": self.mirror_url,
         })
     }
 
@@ -429,6 +437,12 @@ impl Settings {
         }
         if let Some(m) = v.get("toolbar_clock_display_mode").and_then(Value::as_str).and_then(osu_lazer::toolbar::ClockDisplayMode::from_name) {
             s.clock_mode = m.name().to_string();
+        }
+        if let Some(b) = flag("online_downloads") {
+            s.online_downloads = b;
+        }
+        if let Some(u) = v.get("mirror_url").and_then(Value::as_str).map(str::trim).filter(|u| !u.is_empty()) {
+            s.mirror_url = u.to_string();
         }
         if let Some(b) = flag("song_select_background_blur") {
             s.song_select_blur = b;
@@ -690,6 +704,13 @@ fn publish(s: &Settings) {
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
+    online_switch().store(s.online_downloads, Ordering::Relaxed);
+}
+
+/// The "online downloads" setting as the switch the mirror client reads at every request (see `osu_mirror::Mirror`).
+pub fn online_switch() -> &'static std::sync::Arc<AtomicBool> {
+    static SWITCH: OnceLock<std::sync::Arc<AtomicBool>> = OnceLock::new();
+    SWITCH.get_or_init(|| std::sync::Arc::new(AtomicBool::new(false)))
 }
 
 fn cell() -> &'static Mutex<Settings> {
@@ -843,6 +864,12 @@ pub fn skin_names() -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether online downloads (the beatmap listing) are on. Starts the settings on the first call.
+pub fn online_downloads() -> bool {
+    let _ = cell();
+    online_switch().load(Ordering::Relaxed)
 }
 
 /// The menus' cursor size now (lazer: `MenuCursorSize`). Starts the settings on the first call.

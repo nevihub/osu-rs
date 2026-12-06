@@ -7,7 +7,7 @@
 
 osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
-osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It runs offline and never connects to osu! servers.
+osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It never connects to osu! servers and needs no osu! login. Beatmap downloads are off until you turn them on in the settings: then the beatmap listing searches a third-party beatmap mirror (catboy.best by default) and saves the maps you pick.
 
 ## Performance
 

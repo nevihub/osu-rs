@@ -189,6 +189,17 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Presentation", m.presentation.clone());
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Controls", m.controls.clone());
             check_box_item_hint(tree, input, sx, flow, "Stable rules", Some("With Presentation Stable: play with the Classic mod and the Classic score."), m.stable_rules.clone());
+            // osu-rs: the beatmap listing. Off (the default): osu-rs makes no network request at all.
+            check_box_item_hint(
+                tree,
+                input,
+                sx,
+                flow,
+                "Online beatmap downloads",
+                Some("Lets the beatmap listing search a beatmap mirror and download maps. Off: osu-rs never connects to the internet."),
+                m.flag("online_downloads"),
+            );
+            keywords(sx, &["browse", "download", "mirror", "beatmap listing", "internet", "network"]);
         }
         out.push(s);
     }

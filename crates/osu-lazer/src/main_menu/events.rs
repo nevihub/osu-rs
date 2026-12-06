@@ -15,6 +15,8 @@ pub enum MainMenuEvent {
     Solo,
     /// `ButtonSystem.OnSettings`: `settings.ToggleVisibility()`.
     Settings,
+    /// `ButtonSystem.OnBeatmapListing`: `beatmapListing.ToggleVisibility()` (the browse button; only when the host enabled it).
+    BeatmapListing,
     /// `MainMenu.OnExiting` ran to its end: the screen faded out over 3 s (`this.FadeOut(3000)`), the game closes now.
     Exit,
     /// `MainMenu.OnExiting` started the goodbye (`Buttons.State = Exit`, the 3 s fade): the app stops its own input and shows nothing else.

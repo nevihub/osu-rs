@@ -27,10 +27,26 @@ pub struct Loaded {
 /// See [`Loaded::set_files`].
 pub type SetFiles = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
 
-fn songs_dir() -> PathBuf {
+/// This client's own songs folder (unpacked `.osz` sets): `%APPDATA%\osu-rs\songs`; `OSU_RS_SONGS` names another one (tests and trials).
+pub fn songs_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("OSU_RS_SONGS") {
+        return PathBuf::from(p);
+    }
     std::env::var_os("APPDATA")
         .map(|a| PathBuf::from(a).join("osu-rs").join("songs"))
         .unwrap_or_else(|| PathBuf::from("songs"))
+}
+
+/// Where the beatmap listing keeps the `.osz` files it downloads: a `maps` folder next to the settings file
+/// (`%APPDATA%\osu-rs\maps`; `OSU_RS_MAPS` names another one).
+pub fn maps_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("OSU_RS_MAPS") {
+        return PathBuf::from(p);
+    }
+    if let Some(dir) = crate::settings::file_path().and_then(|f| f.parent().map(std::path::Path::to_path_buf)) {
+        return dir.join("maps");
+    }
+    PathBuf::from("maps")
 }
 
 /// The user's osu! stable `Songs` folder (read-only), when there is one: `OSU_RS_STABLE_SONGS` names it (an empty value
@@ -135,9 +151,51 @@ pub fn set_scan_paused(paused: bool) {
     }
 }
 
-/// The library reopened after a scan that found changes, once (then `None`).
+/// The library reopened after a scan that found changes, or after the beatmap listing imported a set, once (then `None`).
 pub fn take_fresh_library() -> Option<(Library, osu_menu::PreparedModel)> {
-    SCAN.get()?.fresh.lock().unwrap_or_else(|e| e.into_inner()).take()
+    if let Some(scan) = SCAN.get()
+        && let Some(f) = scan.fresh.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        return Some(f);
+    }
+    IMPORTED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// The library reopened after the beatmap listing imported a set (see [`reopen_in_background`]).
+static IMPORTED: Mutex<Option<(Library, osu_menu::PreparedModel)>> = Mutex::new(None);
+/// A reopen is running: a second request waits for it (and is then served by the same reopen when it started after the import).
+static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// An import finished while a reopen was running: the running one may have missed it, so another follows.
+static REOPEN_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens the library again on a thread of its own (a set was imported into the songs folder) and leaves it for
+/// [`take_fresh_library`], so the song list shows the new map without a restart and without a freeze.
+pub fn reopen_in_background(args: &Args) {
+    use std::sync::atomic::Ordering;
+    if REOPENING.swap(true, Ordering::SeqCst) {
+        REOPEN_AGAIN.store(true, Ordering::SeqCst);
+        return;
+    }
+    let args = args.clone();
+    let spawned = std::thread::Builder::new().name("library-reopen".into()).spawn(move || {
+        loop {
+            REOPEN_AGAIN.store(false, Ordering::SeqCst);
+            match open_library(&args) {
+                Ok(lib) => {
+                    let model = osu_menu::PreparedModel::new(&lib);
+                    *IMPORTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model));
+                }
+                Err(e) => println!("beatmap listing: library not reopened: {e}"),
+            }
+            if !REOPEN_AGAIN.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        REOPENING.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        REOPENING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// The background star-rating worker of one open library (see `osu_library::StarWorker`), started on a thread of its
