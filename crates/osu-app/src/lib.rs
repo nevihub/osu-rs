@@ -1,6 +1,8 @@
 //! The game window: joins rules, sound and drawing. See AGENTS.md.
 
 pub mod anim;
+#[cfg(feature = "memprof")]
+pub mod memprof;
 pub mod autoplay;
 pub mod break_dim;
 pub mod app;

@@ -20,6 +20,8 @@ struct PictureGpu {
 }
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// The staging copy `write_image` keeps for the next picture, at most this many bytes.
+const IMAGE_SCRATCH_KEEP: usize = 1 << 20;
 /// Width and height of an image page unless a picture needs a bigger one.
 const PAGE_SIZE: u32 = 4096; // 2048 saved ~2 MiB in the menu but moved pictures within pages (uv rounding, up to 1/255); kept at 4096 so pictures stay identical.
 
@@ -361,7 +363,7 @@ fn shelf_place(p: &mut ImagePage, w: u32, h: u32) -> Option<(u32, u32)> {
 }
 
 impl Renderer {
-    /// Starts making the instance, the adapter and the bundled font on a helper thread, so that creating the window
+    /// Starts making the instance and the adapter on a helper thread, so that creating the window
     /// (and the rest of the process start) overlaps with the driver's work. `new_for_window` takes the result when
     /// the backend preference matches and the adapter can present to the window, and does everything itself
     /// otherwise. Call once, as early as possible; a second call does nothing.
@@ -375,8 +377,6 @@ impl Renderer {
             .name("gpu-prewarm".into())
             .spawn(move || {
                 let mut trace = Trace::new();
-                // The font parse (~40 ms) runs beside the driver's work, not before it.
-                let font_job = std::thread::Builder::new().name("font-parse".into()).spawn(crate::text::parse_font).ok();
                 let instance = make_instance(backends);
                 trace.lap("prewarm thread: instance");
                 let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -389,9 +389,8 @@ impl Renderer {
                 trace.lap("prewarm thread: adapter");
                 let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
                 trace.lap("prewarm thread: device");
-                let font = font_job.and_then(|j| j.join().ok()).flatten();
-                trace.lap("prewarm thread: font wait");
-                Warm { backends, instance, adapter, device, font }
+                // The bundled font is parsed when the first glyph is drawn (10 MB a run that never draws one keeps off).
+                Warm { backends, instance, adapter, device, font: None }
             })
             .ok();
     }
@@ -1180,6 +1179,10 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: Some(ph) },
             wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
         );
+        // A big picture (a 2840 x 1333 menu background is 15 MB) must not leave its staging copy behind for the whole run.
+        if self.image_scratch.capacity() > IMAGE_SCRATCH_KEEP {
+            self.image_scratch = Vec::new();
+        }
     }
 
     /// Creates an image page (in a freed slot when there is one) and returns its index.
@@ -1221,6 +1224,10 @@ impl Renderer {
 
     /// Makes the bind groups that are missing: set `k` shows the glyph atlas and pages `7k..7k + 7`.
     fn ensure_sets(&mut self) {
+        if std::mem::take(&mut self.builder.atlas.replaced) {
+            // the glyph atlas grew: the sets show its new texture
+            self.sets.iter_mut().for_each(|s| *s = None);
+        }
         let want = self.image_pages.len().div_ceil(PAGES_PER_SET as usize).max(1);
         if self.sets.len() < want {
             self.sets.resize_with(want, || None);

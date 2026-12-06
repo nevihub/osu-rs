@@ -4,7 +4,13 @@
 use osu_app::{app, args, console, loader, offscreen, shell, sounds};
 use std::process::ExitCode;
 
+#[cfg(feature = "memprof")]
+#[global_allocator]
+static ALLOC: osu_app::memprof::Prof = osu_app::memprof::Prof;
+
 fn main() -> ExitCode {
+    #[cfg(feature = "memprof")]
+    osu_app::memprof::start();
     console::init();
     osu_app::hub::mark_start();
     osu_app::diag::init();
@@ -57,7 +63,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
     }
     if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.
-        osu_app::ui_assets::warm_up_with_backend(args.backend);
+        osu_app::ui_assets::warm_up_menu(args.backend);
         return shell::run(args);
     }
     let offscreen_run = args.offscreen() || args.sound_report;

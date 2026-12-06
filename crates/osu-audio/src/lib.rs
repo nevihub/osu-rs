@@ -729,6 +729,40 @@ impl AudioEngine {
         Ok(info)
     }
 
+    /// Lets go of the music: the decoded track is freed (once the audio thread has handed its copy back, at the next call
+    /// of this engine) and the engine is paused at 0 with no music, as before the first
+    /// [`install_music`](Self::install_music). The menu does this when a play starts, so that the menu's whole track and
+    /// the play's are never in memory together.
+    pub fn unload_music(&self) -> Result<(), AudioError> {
+        let mut ctrl = self.lock();
+        ctrl.drain_garbage();
+        let Some(old) = ctrl.music.take() else { return Ok(()) };
+        if !ctrl.has_room(1) {
+            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
+            ctrl.music = Some(old);
+            return Err(AudioError::CommandQueueFull);
+        }
+        let now_ns = self.shared.clock.time.now_ns();
+        let epoch = next_epoch(ctrl.epoch);
+        let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
+        let rate = ctrl.rate;
+        if let Err(e) = ctrl.push_cmd(Cmd::Restore { music: None, epoch, seek_epoch, at_time_ns: now_ns, map_ms: 0.0, rate, playing: false }) {
+            ctrl.music = Some(old);
+            return Err(e);
+        }
+        // the audio thread's copy comes back as garbage; ours goes now
+        ctrl.in_flight_garbage += 1;
+        drop(old);
+        ctrl.music_meta = None;
+        ctrl.epoch = epoch;
+        ctrl.seek_epoch = seek_epoch;
+        ctrl.playing = false;
+        self.playing_flag.store(false, Ordering::Release);
+        self.shared.clock.reset_floor_for_seek(seek_epoch);
+        self.shared.clock.ctrl_slot.write(ClockSnapshot::paused_at(0.0, now_ns, epoch, seek_epoch));
+        Ok(())
+    }
+
     /// Starts or resumes playback from the current clock position.
     ///
     /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if

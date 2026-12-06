@@ -124,6 +124,12 @@ impl Crossfade {
         self.alpha = (self.alpha + (dt_ms / CROSSFADE_MS) as f32).min(1.0);
     }
 
+    /// Whether slot `slot` is drawn by none of [`layers`](Self::layers): its picture can go (the next
+    /// [`show_new`](Self::show_new) uploads into the slot below the top one anyway).
+    pub fn is_idle(&self, slot: usize) -> bool {
+        !self.layers().into_iter().flatten().any(|(s, _)| s == slot)
+    }
+
     /// `(slot, alpha)` of the pictures to draw, bottom first.
     pub fn layers(&self) -> [Option<(usize, f32)>; 2] {
         let below = (self.has_below && self.alpha < 1.0).then_some((1 - self.top, 1.0));
@@ -191,6 +197,20 @@ mod tests {
         let v = b.value();
         b.set_target(10.0);
         assert_eq!(b.value(), v);
+    }
+
+    #[test]
+    fn the_slot_below_is_idle_once_the_fade_is_done() {
+        let mut c = Crossfade::default();
+        c.show_new();
+        assert!(c.is_idle(1) && !c.is_idle(0));
+        c.advance(CROSSFADE_MS);
+        c.show_new();
+        assert!(!c.is_idle(0), "fading out under the new picture");
+        c.advance(CROSSFADE_MS);
+        assert!(c.is_idle(0) && !c.is_idle(1));
+        c.clear();
+        assert!(c.is_idle(0) && c.is_idle(1));
     }
 
     #[test]

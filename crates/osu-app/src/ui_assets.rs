@@ -134,6 +134,21 @@ pub fn warm_up() {
     warm_up_with_backend(osu_render::RenderConfig::default().backend);
 }
 
+/// The song menu's warm-up: under Presentation=Lazer only the GPU instance and adapter are prewarmed. The stable art
+/// (the skin's pictures, the four Torus bitmap fonts) is read when something asks for it, so a run that never draws it
+/// holds none of it.
+pub fn warm_up_menu(backend: osu_render::BackendPreference) {
+    if crate::settings::presentation() == crate::settings::Presentation::Lazer {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        if !ONCE.is_completed() {
+            ONCE.call_once(|| {});
+            osu_render::Renderer::prewarm(backend);
+        }
+    } else {
+        warm_up_with_backend(backend);
+    }
+}
+
 /// Like [`warm_up`], prewarming the GPU instance and adapter for the chosen `backend`.
 pub fn warm_up_with_backend(backend: osu_render::BackendPreference) {
     static ONCE: std::sync::Once = std::sync::Once::new();

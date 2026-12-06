@@ -2246,7 +2246,9 @@ impl App {
         let assets_started = Instant::now();
         self.assets = kit.assets.take().unwrap_or_default();
         let attach_res: Result<(), String> = host.with_renderer(|r| {
-            self.ui = Some(kit.ui.take().unwrap_or_else(|| UiAssets::load(r)));
+            // Under lazer's screens the stable pause, fail and results art is never drawn (see `lazer_menus` in the frame):
+            // its pictures (a 64 MB image page and the skin's art) are not loaded then.
+            self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| UiAssets::load(r)));
             if self.background_bytes.is_some() {
                 if kit.play_bg.is_none() {
                     kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });

@@ -342,6 +342,8 @@ impl Preview {
     fn suspend(&mut self) {
         if let Some(e) = self.engine.take() {
             e.pause();
+            // The decoded track (60 to 100 MB) goes now, so the play's own decode does not start beside it.
+            let _ = e.unload_music();
         }
         self.segment_ms = 0.0;
         self.want = None;
@@ -1338,19 +1340,19 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
     /// time (`kit.ui` is made by the owner of the window) and stay there while a play uses the window.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: RenderHost, kit: &Kit) {
-        if !self.images.slots_reserved {
-            self.shell.menu.clear_ui();
-            if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
-                self.shell.menu.set_ui(u);
-            }
-            host.with_renderer(|r| menu_images::reserve_slots(r, &mut self.shell.menu));
-            self.images.slots_reserved = true;
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: RenderHost, kit: &mut Kit) {
+        let stable = crate::settings::presentation() == crate::settings::Presentation::Stable;
+        if stable && kit.ui.is_none() {
+            host.with_renderer(|r| kit.ui = Some(crate::ui_assets::UiAssets::load(r)));
+        }
+        // The stable menu's fonts, thumbnail and background slots and skin pictures are what the stable menu draws; under
+        // Presentation=Lazer lazer's screens draw instead and none of it is made (a 64 MB image page and the skin's art).
+        if stable {
+            self.set_up_stable_menu(&mut host, kit);
         }
         // The menu draws the skin's cursor itself.
         window.set_cursor_visible(false);
         self.shell.menu.draw_cursor = true;
-        crate::ui_assets::install_menu_pictures();
         let (w, h) = host.size();
         self.renderer = Some(host);
         self.window = Some(window);
@@ -1364,6 +1366,40 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.script_next = now + script_step();
         self.preview.resume(kit.audio.clone());
         self.ensure_lazer();
+        if let Some(d) = self.shell.menu.selection() {
+            self.preview.selected(d, true);
+        }
+    }
+
+    /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
+    fn set_up_stable_menu(&mut self, host: &mut RenderHost, kit: &Kit) {
+        if !self.images.slots_reserved {
+            self.shell.menu.clear_ui();
+            if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
+                self.shell.menu.set_ui(u);
+            }
+            host.with_renderer(|r| menu_images::reserve_slots(r, &mut self.shell.menu));
+            self.images.slots_reserved = true;
+        }
+        crate::ui_assets::install_menu_pictures();
+    }
+
+    /// The player switched to Presentation=Stable with the menu up: loads the stable art and gives the menu its use.
+    pub(crate) fn load_stable_ui(&mut self, kit: &mut Kit) {
+        let Some(mut host) = self.renderer.take() else { return };
+        host.with_renderer(|r| kit.ui = Some(crate::ui_assets::UiAssets::load(r)));
+        self.set_up_stable_menu(&mut host, kit);
+        self.renderer = Some(host);
+    }
+
+    /// Whether the menu's preview holds the sound engine (it does not between `release_audio` and the menu's return).
+    pub(crate) fn audio_held(&self) -> bool {
+        self.preview.engine.is_some()
+    }
+
+    /// The play did not start: the preview takes the engine again and plays the selection.
+    pub(crate) fn resume_audio(&mut self, kit: &Kit) {
+        self.preview.resume(kit.audio.clone());
         if let Some(d) = self.shell.menu.selection() {
             self.preview.selected(d, true);
         }

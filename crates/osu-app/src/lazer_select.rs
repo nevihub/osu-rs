@@ -314,6 +314,15 @@ impl Background {
         }
         self.fade.advance(dt_ms);
         self.blur.advance(dt_ms);
+        // A picture no layer draws any more (the one the new one faded in over) is freed: its texture is a window-sized
+        // 8 to 14 MB. The next upload goes to that slot, so nothing visible changes.
+        for slot in 0..2 {
+            if self.fade.is_idle(slot)
+                && let Some(old) = self.slots[slot].take()
+            {
+                host.with_renderer(|r| r.remove_picture(old.id));
+            }
+        }
     }
 
     /// The picture under the screen, dimmed (`UserDimContainer`), covering a window of `w` x `h`.

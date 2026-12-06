@@ -31,7 +31,14 @@ pub(crate) struct Glyph {
 }
 
 pub(crate) struct TextAtlas {
-    font: fontdue::Font,
+    /// The bundled font, parsed (about 40 ms, 10 MB) when the first glyph is wanted.
+    font: Option<fontdue::Font>,
+    device: wgpu::Device,
+    /// The 2048 x 2048 texture (16 MB) is made when the first glyph or sprite needs it; until then `texture` is a 2 x 2
+    /// white one, which is all the solid texel of untextured shapes reads.
+    grown: bool,
+    /// Set when `view` was replaced by the grown texture's: the bind groups that hold the old one are made again.
+    pub replaced: bool,
     cache: IdMap<Glyph>,
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
@@ -55,20 +62,13 @@ pub(crate) fn parse_font() -> Option<fontdue::Font> {
 impl TextAtlas {
     /// `font`: the bundled font when already parsed (`parse_font`, on another thread), else parsed here.
     pub fn new(device: &wgpu::Device, font: Option<fontdue::Font>) -> Self {
-        let font = font.or_else(parse_font).expect("bundled font parses");
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("osu-render atlas"),
-            size: wgpu::Extent3d { width: ATLAS_SIZE, height: ATLAS_SIZE, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let texture = Self::make_texture(device, 2);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             font,
+            device: device.clone(),
+            grown: false,
+            replaced: false,
             cache: IdMap::default(),
             texture,
             view,
@@ -84,6 +84,35 @@ impl TextAtlas {
         }
     }
 
+    fn make_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("osu-render atlas"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    }
+
+    /// Makes the full atlas texture the first time a glyph or a sprite is put in it.
+    fn grow(&mut self, queue: &wgpu::Queue) {
+        if self.grown {
+            return;
+        }
+        self.grown = true;
+        self.texture = Self::make_texture(&self.device, ATLAS_SIZE);
+        self.view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.init_solid(queue);
+        self.replaced = true;
+    }
+
+    fn font(&mut self) -> &fontdue::Font {
+        self.font.get_or_insert_with(|| parse_font().expect("bundled font parses"))
+    }
+
     /// Forget all glyphs; the texture is overwritten as glyphs are packed again.
     pub fn reset(&mut self) {
         self.cache.clear();
@@ -93,8 +122,8 @@ impl TextAtlas {
         self.full = false;
     }
 
-    pub fn ascent(&self, px: u16) -> f32 {
-        self.font.horizontal_line_metrics(px as f32).map(|m| m.ascent).unwrap_or(px as f32 * 0.8)
+    pub fn ascent(&mut self, px: u16) -> f32 {
+        self.font().horizontal_line_metrics(px as f32).map(|m| m.ascent).unwrap_or(px as f32 * 0.8)
     }
 
     pub fn glyph(&mut self, queue: &wgpu::Queue, ch: char, px: u16) -> Glyph {
@@ -102,7 +131,7 @@ impl TextAtlas {
         if let Some(g) = self.cache.get(&key) {
             return *g;
         }
-        let (m, coverage) = self.font.rasterize(ch, px as f32);
+        let (m, coverage) = self.font().rasterize(ch, px as f32);
         self.insert(queue, key, m, &coverage)
     }
 
@@ -117,6 +146,7 @@ impl TextAtlas {
     }
 
     fn insert(&mut self, queue: &wgpu::Queue, key: u64, m: fontdue::Metrics, coverage: &[u8]) -> Glyph {
+        self.grow(queue);
         let (w, h) = (m.width as u32, m.height as u32);
         let mut g = Glyph {
             uv: [0.0; 4],
@@ -171,6 +201,7 @@ impl TextAtlas {
         if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize || w > ATLAS_SIZE {
             return None;
         }
+        self.grow(queue);
         if self.sp_x + w + 1 > ATLAS_SIZE {
             self.sp_x = 0;
             self.sp_y += self.sp_row_h + 1;

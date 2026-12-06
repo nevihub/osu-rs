@@ -271,7 +271,7 @@ pub struct RunPrep {
 
 /// Opens the sound engine of the whole run (and starts the reads of the lazer HUD and playfield pictures).
 pub fn prepare_run(args: &Args) -> RunPrep {
-    crate::ui_assets::warm_up_with_backend(args.backend);
+    crate::ui_assets::warm_up_menu(args.backend);
     crate::lazer_db::warm_offsets();
     crate::lazer_scores::start();
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
@@ -600,6 +600,22 @@ impl Game<'_, '_, '_> {
         }
     }
 
+    /// Whether the stable art is wanted: the stable screens draw it (Presentation=Stable).
+    fn stable_ui_wanted(&self) -> bool {
+        settings::presentation() == settings::Presentation::Stable
+    }
+
+    /// The player switched to Presentation=Stable while the menu is up: the stable art the lazer run skipped is loaded now
+    /// and the menu is given it. (A play loads its own when it starts.)
+    fn load_stable_ui_if_wanted(&mut self) {
+        if !self.stable_ui_wanted() || self.kit.ui.is_some() {
+            return;
+        }
+        if let Some(menu) = self.menu.as_mut() {
+            menu.load_stable_ui(&mut self.kit);
+        }
+    }
+
     /// Gives what the panel changed to the window and the screens.
     fn sync_settings(&mut self) {
         let Some(now) = self.watcher.poll() else { return };
@@ -622,6 +638,7 @@ impl Game<'_, '_, '_> {
             menu.apply_settings(&now);
         }
         self.applied = now;
+        self.load_stable_ui_if_wanted();
     }
 
     /// `OSU_RS_UI_SCRIPT` (test only).
@@ -706,7 +723,7 @@ impl Game<'_, '_, '_> {
                 match (gfx, self.menu.as_mut()) {
                     (Some(g), Some(menu)) => {
                         menu.shell.play_failed(e);
-                        menu.attach(g.0, g.1, &self.kit);
+                        menu.attach(g.0, g.1, &mut self.kit);
                     }
                     _ => self.fail(el, e),
                 }
@@ -755,7 +772,7 @@ impl Game<'_, '_, '_> {
                         if let Some(e) = failure {
                             menu.shell.play_failed(e);
                         }
-                        menu.attach(gfx.0, gfx.1, &self.kit);
+                        menu.attach(gfx.0, gfx.1, &mut self.kit);
                         // Retry on lazer's pause or fail overlay: the same map again through the loader
                         if end == crate::app::PlayEnd::Retry
                             && let Some(l) = self.last_launch.clone()
@@ -903,7 +920,22 @@ impl Game<'_, '_, '_> {
             menu.release_audio();
         }
         self.kit.pick_at = Some(picked);
-        app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit).inspect_err(|_| self.shared_audio_for_menu())
+        // The menu's track is freed before the play decodes its own (a loader pick did this at `Prepare`).
+        let held = self.menu.as_mut().is_some_and(|menu| {
+            let held = menu.audio_held();
+            if held {
+                menu.release_audio();
+            }
+            held
+        });
+        let made = app::new_play(self.proxy.clone(), a, loaded, true, &mut self.kit);
+        if made.is_err() {
+            self.shared_audio_for_menu();
+            if held && let Some(menu) = self.menu.as_mut() {
+                menu.resume_audio(&self.kit);
+            }
+        }
+        made
     }
 }
 
@@ -991,7 +1023,12 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             }),
         );
         let ui_started = Instant::now();
-        self.kit.ui = Some(UiAssets::load(&mut r));
+        // The stable art (a 64 MB image page, the skin's pictures, the Torus bitmap fonts) is what the stable menu, pause,
+        // fail and results screens draw: lazer's screens under Presentation=Lazer never do, so the menu run loads it only
+        // for Stable (and when the player switches to it, see `sync_settings`).
+        if self.first_play.is_some() || self.stable_ui_wanted() {
+            self.kit.ui = Some(UiAssets::load(&mut r));
+        }
         println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
         let host = RenderHost::new(r, use_render_thread);
         self.window = Some(Arc::clone(&window));
@@ -1001,7 +1038,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 Err(e) => self.fail(el, e),
             }
         } else if let Some(menu) = self.menu.as_mut() {
-            menu.attach(window, host, &self.kit);
+            menu.attach(window, host, &mut self.kit);
         }
     }
 
