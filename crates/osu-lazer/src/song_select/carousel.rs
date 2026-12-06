@@ -310,6 +310,8 @@ pub struct Carousel {
     visited: std::collections::HashSet<(u32, u16)>,
     history: Vec<(u32, u16, u32)>,
     rng: Rng,
+    /// lazer: `OsuSetting.RandomSelectAlgorithm` is `Random` (any beatmap, repeats allowed) instead of `RandomPermutation`
+    pub true_random: bool,
 }
 
 /// One group of the last pass: its key, its range in `entries` and its `NestedItemCount`.
@@ -388,6 +390,7 @@ impl Carousel {
             visited: Default::default(),
             history: Vec::new(),
             rng: Rng(session_seed()),
+            true_random: false,
         }
     }
 
@@ -1406,6 +1409,17 @@ impl Carousel {
 
     fn next_random_beatmap(&mut self) -> bool {
         let visible: Vec<(u32, u16, u32)> = self.random_range().collect();
+        if self.true_random {
+            // lazer: RandomSelectAlgorithm.Random: `visibleBeatmaps.ElementAt(RNG.Next(visibleBeatmaps.Count))`
+            if visible.is_empty() {
+                return false;
+            }
+            let pick = visible[self.rng.next(visible.len())];
+            let from = self.selection_y();
+            self.play_spin(from, Model::Set(pick.0, pick.2));
+            self.events.push(Event::RequestSelection(pick.0, pick.1, pick.2));
+            return true;
+        }
         let mut not_visited: Vec<(u32, u16, u32)> = visible.iter().copied().filter(|b| !self.visited.contains(&(b.0, b.1))).collect();
         if not_visited.is_empty() {
             for b in &visible {
@@ -1432,6 +1446,17 @@ impl Carousel {
             if sets.last() != Some(&(s, g)) {
                 sets.push((s, g));
             }
+        }
+        if self.true_random {
+            // lazer: RandomSelectAlgorithm.Random
+            if sets.is_empty() {
+                return false;
+            }
+            let (s, g) = sets[self.rng.next(sets.len())];
+            let from = self.selection_y();
+            self.play_spin(from, Model::Set(s, g));
+            self.select_recommended_difficulty_for_set(s, g);
+            return true;
         }
         let visited_sets: std::collections::HashSet<u32> = self.visited.iter().map(|b| b.0).collect();
         let mut not_visited: Vec<(u32, u32)> = sets.iter().copied().filter(|(s, _)| !visited_sets.contains(s)).collect();

@@ -32,6 +32,20 @@ fn carousel(sets: Vec<SetInfo>) -> Carousel {
     c
 }
 
+/// lazer: `BeatmapCarousel.NextRandom` with `RandomSelectAlgorithm.RandomPermutation` never repeats the current beatmap (with one beatmap there
+/// is nothing to pick); `Random` picks any beatmap again.
+#[test]
+fn true_random_may_pick_the_beatmap_already_selected() {
+    let mut c = carousel(vec![set(1, "only", "Zed", "bob", &[("Hard", 4.0)])]);
+    c.set_current_beatmap(Some((0, 0)));
+    c.take_events();
+    assert!(!c.next_random(), "never repeat: nothing else to pick");
+    assert!(!c.take_events().iter().any(|e| matches!(e, Event::RequestSelection(..))));
+    c.true_random = true;
+    assert!(c.next_random(), "true random picks the same beatmap again");
+    assert!(c.take_events().iter().any(|e| matches!(e, Event::RequestSelection(0, 0, _))));
+}
+
 fn titles(c: &Carousel) -> Vec<String> {
     c.items.iter().filter_map(|i| if let Model::Set(s, _) = i.model { Some(c.sets[s as usize].title.clone()) } else { None }).collect()
 }

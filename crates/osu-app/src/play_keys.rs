@@ -49,16 +49,32 @@ impl RetryHold {
 
     /// The key went up.
     pub fn release(&mut self, now: f64) {
+        self.release_with(now, RETRY_HOLD_MS);
+    }
+
+    /// [`release`](Self::release) with the player's own hold time (`UIHoldActivationDelay`).
+    pub fn release_with(&mut self, now: f64, hold_ms: f64) {
         if let RetryHold::Holding { .. } = *self {
-            *self = RetryHold::Released { at: now, progress: self.progress(now) };
+            *self = RetryHold::Released { at: now, progress: self.progress_with(now, hold_ms) };
         }
     }
 
     /// How far the hold is, 0 to 1 (the black's opacity).
     pub fn progress(&self, now: f64) -> f64 {
+        self.progress_with(now, RETRY_HOLD_MS)
+    }
+
+    /// [`progress`](Self::progress) with the player's own hold time (`UIHoldActivationDelay`; 0 fires at once).
+    pub fn progress_with(&self, now: f64, hold_ms: f64) -> f64 {
         match *self {
             RetryHold::Idle => 0.0,
-            RetryHold::Holding { since } => ease_out((now - since) / RETRY_HOLD_MS),
+            RetryHold::Holding { since } => {
+                if hold_ms <= 0.0 {
+                    1.0
+                } else {
+                    ease_out((now - since) / hold_ms)
+                }
+            }
             RetryHold::Released { at, progress } => {
                 let after = now - at - RETRY_RELEASE_HOLD_MS;
                 if after <= 0.0 {
@@ -72,8 +88,13 @@ impl RetryHold {
 
     /// True once, when the key has been held long enough; the hold is over after that.
     pub fn fired(&mut self, now: f64) -> bool {
+        self.fired_with(now, RETRY_HOLD_MS)
+    }
+
+    /// [`fired`](Self::fired) with the player's own hold time.
+    pub fn fired_with(&mut self, now: f64, hold_ms: f64) -> bool {
         if let RetryHold::Holding { since } = *self
-            && now - since >= RETRY_HOLD_MS
+            && now - since >= hold_ms
         {
             *self = RetryHold::Idle;
             return true;
@@ -227,6 +248,19 @@ pub fn toggle_mod(o: &mut PlayOptions, m: ModKey) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_players_own_hold_time_is_used() {
+        let mut h = RetryHold::default();
+        h.press(0.0);
+        assert!((h.progress_with(100.0, 400.0) - 0.4375).abs() < 1e-12);
+        assert!(!h.fired_with(399.0, 400.0));
+        assert!(h.fired_with(400.0, 400.0));
+        let mut z = RetryHold::default();
+        z.press(10.0);
+        assert_eq!(z.progress_with(10.0, 0.0), 1.0);
+        assert!(z.fired_with(10.0, 0.0), "a delay of 0 fires at once");
+    }
 
     #[test]
     fn a_hold_fires_after_the_delay_and_not_before() {

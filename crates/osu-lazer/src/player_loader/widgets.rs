@@ -77,6 +77,8 @@ impl Num {
     }
 
     pub fn new(value: f64, default: f64, min: f64, max: f64, precision: f64, single: bool) -> Rc<Num> {
+        // a `float` bindable holds floats: the default is the one the value is compared with
+        let (value, default) = if single { (value as f32 as f64, default as f32 as f64) } else { (value, default) };
         Rc::new(Num { value: Cell::new(value), default: Cell::new(default), min, max, precision, single, disabled: Cell::new(false), version: Cell::new(0), listener: RefCell::new(None) })
     }
 
@@ -98,7 +100,7 @@ impl Num {
 
     /// The host changes what "default" is (the app's own default).
     pub fn set_default_value(&self, d: f64) {
-        self.default.set(d);
+        self.default.set(if self.single { d as f32 as f64 } else { d });
     }
 
     /// The host moves the value with no change event (the value is clamped and rounded as `set`).
@@ -137,6 +139,10 @@ impl Num {
 
     /// framework: `BindableNumber<T>.Value` setter: clamped to the range and rounded to the precision (half to even).
     pub fn set(&self, v: f64) -> bool {
+        // framework: a disabled bindable refuses a new value
+        if self.disabled.get() {
+            return false;
+        }
         let mut v = v.clamp(self.min, self.max);
         if self.precision > 0.0 {
             v = (v / self.precision).round_ties_even() * self.precision;
@@ -236,7 +242,7 @@ impl Flag {
     }
 
     pub fn set(&self, v: bool) -> bool {
-        if v == self.value.get() {
+        if self.disabled.get() || v == self.value.get() {
             return false;
         }
         self.value.set(v);

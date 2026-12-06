@@ -1,6 +1,8 @@
-//! The settings overlay (`osu_lazer::settings`) run headless: its node count against the oracle's, and what the model and the keys do. The
-//! tree compare with the oracle's `settings` target is `examples/settings_check.rs` + `tools/ui-compare/ui_compare.py tree`. Skips (and says
-//! so) without `.assets/lazer`; the golden count is checked only when `reference/golden/ui/settings` is there.
+//! The settings overlay (`osu_lazer::settings`) run headless: its nodes (path, type, text) against the oracle's, and what the model and the keys
+//! do. The geometry compare with the oracle's `settings` target is `examples/settings_check.rs` + `tools/ui-compare/ui_compare.py tree`. Skips
+//! (and says so) without `.assets/lazer`; the goldens (`settings-sections.json`, `settings-sections-<n>.json`: the oracle's `ui-tree settings
+//! --only-present --times 1500,3000 --size 1920x1080`, the second kind with the sidebar click of `SECTION_BUTTONS` as `--script`) are read only
+//! when `reference/golden/ui/settings` has them.
 
 use osu_lazer::settings::model::SettingChange;
 use osu_lazer::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
@@ -19,19 +21,96 @@ fn slice(times: Vec<f64>, script: serde_json::Value) -> Option<SettingsSlice> {
     Some(SettingsSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: times, assets, script }, oracle_model()))
 }
 
-/// PROVEN: the oracle's present nodes of the settled panel at 1920x1080 are the ones this panel has.
-#[test]
-fn the_settled_panel_has_the_oracles_node_count() {
-    let golden = root().join("reference/golden/ui/settings/settings.json");
+type Node = (String, String, String);
+
+/// The oracle's nodes of snapshot `index` of golden `name` as `(path, type, text)`, or `None` (with a note) when the golden is not there.
+fn golden_nodes(name: &str, index: usize) -> Option<Vec<Node>> {
+    let golden = root().join("reference/golden/ui/settings").join(name);
     let Ok(text) = std::fs::read_to_string(&golden) else {
         eprintln!("SKIPPED: no golden {}", golden.display());
-        return;
+        return None;
     };
     let g: serde_json::Value = serde_json::from_str(&text).expect("golden json");
-    let want = g["snapshots"][1]["node_count"].as_u64().expect("node_count") as usize;
+    let nodes = g["snapshots"][index]["nodes"].as_array().expect("nodes");
+    Some(nodes.iter().map(|n| (n["path"].as_str().unwrap().to_string(), n["type"].as_str().unwrap().to_string(), n["text"].as_str().unwrap_or("").to_string())).collect())
+}
+
+fn rust_nodes(s: &SettingsSlice) -> Vec<Node> {
+    s.snapshots[0]
+        .lines
+        .iter()
+        .map(|l| {
+            let n: serde_json::Value = serde_json::from_str(l).expect("dump line");
+            (n["path"].as_str().unwrap().to_string(), n["type"].as_str().unwrap().to_string(), n["text"].as_str().unwrap_or("").to_string())
+        })
+        .collect()
+}
+
+/// The nodes only the oracle has, the nodes only this panel has, and the paths both have with a different type or text, restricted to
+/// the paths under `prefix` (all with `""`).
+type Diff = (Vec<(String, String)>, Vec<(String, String)>, Vec<String>);
+
+fn differences(oracle: &[Node], rust: &[Node], prefix: &str) -> Diff {
+    let under = |p: &str| prefix.is_empty() || p == prefix || p.starts_with(&format!("{prefix}."));
+    let o: std::collections::HashMap<&str, &Node> = oracle.iter().filter(|n| under(&n.0)).map(|n| (n.0.as_str(), n)).collect();
+    let r: std::collections::HashMap<&str, &Node> = rust.iter().filter(|n| under(&n.0)).map(|n| (n.0.as_str(), n)).collect();
+    let mut only_oracle: Vec<(String, String)> = o.iter().filter(|(p, _)| !r.contains_key(*p)).map(|(p, n)| (p.to_string(), n.1.clone())).collect();
+    let mut only_rust: Vec<(String, String)> = r.iter().filter(|(p, _)| !o.contains_key(*p)).map(|(p, n)| (p.to_string(), n.1.clone())).collect();
+    let mut changed: Vec<String> = o.iter().filter(|(p, n)| r.get(*p).is_some_and(|m| m.1 != n.1 || m.2 != n.2)).map(|(p, _)| p.to_string()).collect();
+    only_oracle.sort();
+    only_rust.sort();
+    changed.sort();
+    (only_oracle, only_rust, changed)
+}
+
+/// What differs, and why (each is known, none is a rule of the panel):
+/// - the oracle's "Hit animations" item has a hint text icon (`ArbitraryDrawableWrapper`) that `osu-ui` cannot draw: 3 nodes only the oracle has.
+/// - sections the oracle never scrolled to are frozen in their first frame (their animations never advance), so a `SettingsRevertToDefaultButton`
+///   that should have faded in is not present there: its nodes are only here. A scripted dump of the section (below) has none of these.
+fn assert_only_known(only_oracle: &[(String, String)], only_rust: &[(String, String)], reverts: &[String], what: &str) {
+    for (p, t) in only_oracle {
+        assert!(["OsuSpriteText", "ArbitraryDrawableWrapper", "SpriteIcon"].contains(&t.as_str()), "{what}: only the oracle has {p} ({t})");
+    }
+    assert!(only_oracle.len() <= 3, "{what}: {} nodes only the oracle has", only_oracle.len());
+    for (p, t) in only_rust {
+        assert!(reverts.iter().any(|r| p == r || p.starts_with(&format!("{r}."))), "{what}: only this panel has {p} ({t})");
+    }
+}
+
+/// PROVEN: every present node of the settled panel at 1920x1080 is one the oracle has (same path, type and text), apart from the known few.
+#[test]
+fn the_settled_panel_has_the_oracles_nodes() {
+    let Some(oracle) = golden_nodes("settings-sections.json", 1) else { return };
     let Some(mut s) = slice(vec![3000.0], serde_json::Value::Null) else { return };
     s.run(3000.0);
-    assert_eq!(s.snapshots[0].lines.len(), want);
+    let rust = rust_nodes(&s);
+    let (only_oracle, only_rust, changed) = differences(&oracle, &rust, "");
+    let reverts: Vec<String> = rust.iter().filter(|n| n.1 == "SettingsRevertToDefaultButton").map(|n| n.0.clone()).collect();
+    assert_only_known(&only_oracle, &only_rust, &reverts, "settled panel");
+    assert!(changed.is_empty(), "type or text differs at {changed:?}");
+    assert_eq!(oracle.len() - only_oracle.len(), rust.len() - only_rust.len(), "the nodes they share");
+    assert!(oracle.len() > 2000, "the golden has the new sections");
+}
+
+/// The sidebar button of each section after the first: where it is clicked (design pixels at 1920x1080) and so which section is scrolled to.
+/// The oracle freezes sections that are off screen, so each is compared in a run that scrolled to it (the click).
+const SECTION_BUTTONS: [(usize, f64); 7] = [(2, 161.71875), (3, 226.40625), (4, 291.09375), (5, 349.3125), (6, 407.53125), (7, 472.21875), (8, 536.90625)];
+
+/// PROVEN: after scrolling to it, a section's nodes are the oracle's (path, type and text), for every section after the first two.
+#[test]
+fn each_section_has_the_oracles_nodes_once_scrolled_to() {
+    for (i, y) in SECTION_BUTTONS {
+        let Some(oracle) = golden_nodes(&format!("settings-sections-{i}.json"), 1) else { return };
+        let script = serde_json::json!({"events": [{"t": 100, "type": "move", "x": 119.5, "y": y}, {"t": 200, "type": "click", "button": "left"}]});
+        let Some(mut s) = slice(vec![3000.0], script) else { return };
+        s.run(3000.0);
+        let rust = rust_nodes(&s);
+        let prefix = format!("0.0.3.0.0.0.0.0.{i}");
+        let (only_oracle, only_rust, changed) = differences(&oracle, &rust, &prefix);
+        assert_only_known(&only_oracle, &only_rust, &[], &format!("section {i}"));
+        assert!(changed.is_empty(), "section {i}: type or text differs at {changed:?}");
+        assert!(rust.iter().filter(|n| n.0.starts_with(&prefix)).count() > 50, "section {i} has its items");
+    }
 }
 
 /// A value changed in the panel's model is shown and reported once.

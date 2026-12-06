@@ -174,6 +174,8 @@ struct Background {
     /// the prepared picture's size, and whether it is blurred (song select) or sharp (the main menu)
     size: [u32; 2],
     blur: bool,
+    /// song select's picture follows the player's `SongSelectBackgroundBlur` setting; the main menu's stays sharp
+    follows_blur_setting: bool,
 }
 
 /// The main menu's sharp picture: lazer's `BackgroundScreenDefault` shows the beatmap's picture without blur.
@@ -202,7 +204,25 @@ impl Background {
                 }
             })
             .ok();
-        Background { tx: Some(tx), rx, latest, next_id: 0, slots: None, fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, size, blur }
+        Background { tx: Some(tx), rx, latest, next_id: 0, slots: None, fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, size, blur, follows_blur_setting: false }
+    }
+
+    /// Song select's picture: blurred or not as the player's `SongSelectBackgroundBlur` says.
+    fn new_following_setting(size: [u32; 2]) -> Background {
+        let mut b = Background::new(size, crate::settings::song_select_blur());
+        b.follows_blur_setting = true;
+        b
+    }
+
+    /// The player turned `SongSelectBackgroundBlur` on or off since the picture was prepared: it is prepared again at the next `want`.
+    fn blur_setting_changed(&mut self) -> bool {
+        if self.follows_blur_setting && self.blur != crate::settings::song_select_blur() {
+            self.blur = !self.blur;
+            self.shown = None;
+            self.asked = None;
+            return true;
+        }
+        false
     }
 
     /// The picture of the set's difficulty `d` is wanted (`BackgroundScreenBeatmap`).
@@ -358,7 +378,7 @@ impl LazerSelect {
         let mut s = LazerSelect {
             host,
             lib,
-            bg: Background::new(background::PREPARED_SIZE, true),
+            bg: Background::new_following_setting(background::PREPARED_SIZE),
             menu_bg: Background::new(MENU_PICTURE_SIZE, false),
             beat: BeatTracker::default(),
             map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None })),
@@ -498,12 +518,24 @@ impl LazerSelect {
         }
     }
 
+    /// The picture follows `SongSelectBackgroundBlur`.
+    fn follow_settings(&mut self) {
+        if self.bg.blur_setting_changed()
+            && let Some((s, d)) = self.host.screen.selected
+        {
+            self.bg.want(&self.lib, s, d);
+        }
+    }
+
     /// One frame: the screen's logic, the beat from the preview track (`track_ms`: where the music is in the song, `None` when nothing
     /// plays), the picture's cross-fade. Returns what the app has to do.
     pub fn frame(&mut self, track_ms: Option<f64>, r: &mut Renderer) -> Vec<HostEvent> {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         self.last_frame = Some(std::time::Instant::now());
+        self.follow_settings();
+        self.host.screen.model.true_random = crate::settings::true_random();
+        self.host.menu_cursor_size = crate::settings::menu_cursor_size();
         self.bg.pump(r, dt);
         let events = self.host.frame(now);
         if let Some(t) = track_ms {
@@ -536,6 +568,7 @@ impl LazerSelect {
             self.menu_bg.want(&self.lib, s, d);
         }
         self.menu_bg.pump(r, dt);
+        self.follow_settings();
         self.bg.pump(r, dt);
     }
 
@@ -543,6 +576,7 @@ impl LazerSelect {
     pub fn pump_picture(&mut self, r: &mut Renderer) {
         let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         self.last_frame = Some(std::time::Instant::now());
+        self.follow_settings();
         self.bg.pump(r, dt);
     }
 

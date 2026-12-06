@@ -221,21 +221,91 @@ pub fn dropdown_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent:
     root
 }
 
+/// What a `SettingsButtonV2` is: its height (40 by default, 60 for the key binding button), `DangerousSettingsButtonV2`'s pink and whether
+/// it has an action (a button with none is `Enabled = false`: `OsuButton` draws it `Color4.Gray` and plays no sounds).
+#[derive(Clone, Copy)]
+pub struct ButtonOpts {
+    pub height: f32,
+    pub dangerous: bool,
+    pub enabled: bool,
+    /// `RelativeSizeAxes = X` width (1 by default)
+    pub width: f32,
+    /// replaces the `CONTENT_PADDING` the constructor sets
+    pub padding: Option<MarginPadding>,
+    /// the class name of a button subclass (`RenameSkinButton`)
+    pub type_name: Option<&'static str>,
+}
+
+impl ButtonOpts {
+    pub const NORMAL: ButtonOpts = ButtonOpts { height: 40.0, dangerous: false, enabled: true, width: 1.0, padding: None, type_name: None };
+    pub const DANGEROUS: ButtonOpts = ButtonOpts { height: 40.0, dangerous: true, enabled: true, width: 1.0, padding: None, type_name: None };
+
+    pub fn disabled(self) -> ButtonOpts {
+        ButtonOpts { enabled: false, ..self }
+    }
+}
+
 /// lazer: SettingsButtonV2 ("Configure..." and the like): a 60 high button with the triangles background.
 pub fn settings_button(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, label: &str, on_click: Box<dyn Fn()>) -> NodeId {
-    let root = named(tree, parent, "SettingsButtonV2");
+    settings_button_ex(tree, input, sx, parent, label, ButtonOpts { height: 60.0, ..ButtonOpts::NORMAL }, on_click)
+}
+
+/// lazer: `SettingsPanel.CONTENT_PADDING` container holding a `SettingsNote` (what `InstallationSettings` does): the note's text on a
+/// `Dark2` rounded box. `Margin.Top = -ITEM_SPACING_V2` pulls it up to the button above.
+pub fn settings_note(tree: &mut Tree, sx: &Sx, parent: NodeId, message: &str) -> NodeId {
+    let holder = tree.add(parent, Kind::Container);
+    tree.set_relative_size_axes(holder, Axes::X);
+    tree.set_width(holder, 1.0);
+    tree.set_auto_size_axes(holder, Axes::Y);
+    tree.set_padding(holder, content_padding());
+    let note = named(tree, holder, "SettingsNote");
+    tree.set_relative_size_axes(note, Axes::X);
+    tree.set_width(note, 1.0);
+    tree.set_auto_size_axes(note, Axes::Y);
+    tree.set_margin(note, pad(-4.0, 0.0, 0.0, 0.0));
+    let outer = tree.add(note, Kind::Container);
+    tree.set_relative_size_axes(outer, Axes::X);
+    tree.set_width(outer, 1.0);
+    tree.set_auto_size_axes(outer, Axes::Y);
+    tree.set_padding(outer, pad(4.0, 0.0, 0.0, 0.0));
+    let boxed = tree.add(outer, Kind::Container);
+    tree.set_relative_size_axes(boxed, Axes::X);
+    tree.set_width(boxed, 1.0);
+    tree.set_auto_size_axes(boxed, Axes::Y);
+    tree.set_masking(boxed, true);
+    tree.set_corner_radius(boxed, 5.0);
+    tree.set_corner_exponent(boxed, 2.5);
+    let bg = fill_box(tree, boxed);
+    tree.set_colour(bg, col(sx.p.dark2()));
+    let flow = crate::text::add_osu_text_flow(tree, boxed);
+    tree.set_text_flow_auto_size_axes(flow, Axes::Y);
+    tree.set_relative_size_axes(flow.outer, Axes::X);
+    tree.set_width(flow.outer, 1.0);
+    tree.set_padding(flow.outer, pad(8.0, 8.0, 8.0, 8.0));
+    tree.set_colour(flow.outer, col(sx.p.content2()));
+    crate::text::osu_text_flow_add_text(tree, flow, message, &style_caption1(), Some(FontWeight::SemiBold));
+    holder
+}
+
+/// `SettingsButtonV2` / `DangerousSettingsButtonV2` with the given options.
+pub fn settings_button_ex(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, label: &str, opts: ButtonOpts, on_click: Box<dyn Fn()>) -> NodeId {
+    let root = named(tree, parent, opts.type_name.unwrap_or(if opts.dangerous { "DangerousSettingsButtonV2" } else { "SettingsButtonV2" }));
     tree.set_relative_size_axes(root, Axes::X);
-    tree.set_width(root, 1.0);
-    tree.set_height(root, 60.0);
-    tree.set_padding(root, content_padding());
+    tree.set_width(root, opts.width);
+    tree.set_height(root, opts.height);
+    tree.set_padding(root, opts.padding.unwrap_or_else(content_padding));
+    if !opts.enabled {
+        // lazer: OsuButton `Colour = Enabled.Value ? Color4.White : Color4.Gray`
+        tree.set_colour(root, col(Color4::new(0.501_960_8, 0.501_960_8, 0.501_960_8, 1.0)));
+    }
     let c = tree.add(root, Kind::Container);
     anchor_origin(tree, c, Anchor::CENTRE);
     fill(tree, c);
     tree.set_masking(c, true);
     tree.set_corner_radius(c, 5.0);
     tree.set_corner_exponent(c, 2.5);
-    // `SettingsButtonV2`: `Colour3`, the triangles a fifth lighter at the top
-    let colour = crate::song_select::theme::from_hsl(sx.p.hue as f32 / 360.0, 0.6, 0.5, 1.0);
+    // `SettingsButtonV2`: `Colour3`, the triangles a fifth lighter at the top; `DangerousSettingsButtonV2`: `Pink3`
+    let colour = if opts.dangerous { Color4::new(0.8, 0.2, 0.470_588_25, 1.0) } else { crate::song_select::theme::from_hsl(sx.p.hue as f32 / 360.0, 0.6, 0.5, 1.0) };
     let base = colour;
     let b = tree.add(c, Kind::Box);
     anchor_origin(tree, b, Anchor::CENTRE);
@@ -249,9 +319,10 @@ pub fn settings_button(tree: &mut Tree, input: &mut InputManager, sx: &Sx, paren
     tree.set_colour(tri, gradient_v(crate::player_loader::widgets::lighten(base, 0.2), base));
     let t = text(tree, c, label, font(Typeface::Torus, 16.0, FontWeight::Bold));
     anchor_origin(tree, t, Anchor::CENTRE);
-    add_hover_sounds(tree, input, root, HoverSampleSet::Button, true, sx.playback.clone(), Rc::new(Cell::new(true)));
+    add_hover_sounds(tree, input, root, HoverSampleSet::Button, true, sx.playback.clone(), Rc::new(Cell::new(opts.enabled)));
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     let on_click = Rc::new(on_click);
+    let enabled = opts.enabled;
     input.set_handler(
         root,
         Box::new(move |tree, _ctx, ev| match &ev.kind {
@@ -264,7 +335,9 @@ pub fn settings_button(tree: &mut Tree, input: &mut InputManager, sx: &Sx, paren
                 false
             }
             EventKind::Click { button: MouseButton::Left, .. } => {
-                on_click();
+                if enabled {
+                    on_click();
+                }
                 true
             }
             _ => false,

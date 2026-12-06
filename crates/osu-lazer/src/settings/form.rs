@@ -28,14 +28,18 @@ pub struct SettingsGlyphs {
     pub undo: Option<Texture>,
     pub chevron_down: Option<Texture>,
     pub search: Option<Texture>,
-    pub cog: Option<Texture>,
-    pub paint_brush: Option<Texture>,
-    pub keyboard: Option<Texture>,
-    pub gamepad: Option<Texture>,
-    pub volume_up: Option<Texture>,
-    pub desktop: Option<Texture>,
     pub osu_logo: Option<Texture>,
     pub times: Option<Texture>,
+    // the sidebar: lazer's `OsuIcon` of each section (`Icons/<description>`)
+    pub general: Option<Texture>,
+    pub skin: Option<Texture>,
+    pub input: Option<Texture>,
+    pub user_interface: Option<Texture>,
+    pub gameplay: Option<Texture>,
+    pub ruleset_osu: Option<Texture>,
+    pub audio: Option<Texture>,
+    pub graphics: Option<Texture>,
+    pub maintenance: Option<Texture>,
 }
 
 impl SettingsGlyphs {
@@ -45,14 +49,18 @@ impl SettingsGlyphs {
             undo: store.solid('\u{f0e2}'),
             chevron_down: store.solid('\u{f078}'),
             search: store.solid('\u{f002}'),
-            cog: store.solid(icons::fa::COG),
-            paint_brush: store.solid('\u{f1fc}'),
-            keyboard: store.solid('\u{f11c}'),
-            gamepad: store.solid('\u{f11b}'),
-            volume_up: store.solid('\u{f028}'),
-            desktop: store.solid('\u{f108}'),
-            osu_logo: store.osu_icon("Icons/osu!logo").or_else(|| store.osu_icon("osu!logo")),
+            osu_logo: store.osu_icon("Logo"),
             times: store.solid(icons::fa::TIMES),
+            // lazer: OsuIcon.Settings, SkinB, Input, UserInterface, GameplayC, Audio, Graphics, Maintenance; OsuRuleset.CreateIcon = RulesetOsu
+            general: store.osu_icon("settings"),
+            skin: store.osu_icon("skin-b"),
+            input: store.osu_icon("input"),
+            user_interface: store.osu_icon("user-interface"),
+            gameplay: store.osu_icon("gameplay-c"),
+            ruleset_osu: store.osu_icon("RulesetOsu"),
+            audio: store.osu_icon("audio"),
+            graphics: store.osu_icon("graphics"),
+            maintenance: store.osu_icon("maintenance"),
         }
     }
 }
@@ -408,13 +416,13 @@ pub fn settings_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent:
 
 /// lazer: FormCheckBox in a SettingsItemV2.
 pub fn check_box_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, caption: &str, flag: Rc<Flag>) -> NodeId {
-    let (f1, f2, f3) = (flag.clone(), flag.clone(), flag.clone());
+    let (f1, f2, f3, f4) = (flag.clone(), flag.clone(), flag.clone(), flag.clone());
     let parts = settings_item(
         tree,
         input,
         sx,
         parent,
-        ItemState { is_default: Box::new(move || f1.is_default()), is_disabled: Box::new(|| false), set_default: Box::new(move || {
+        ItemState { is_default: Box::new(move || f1.is_default()), is_disabled: Box::new(move || f4.disabled.get()), set_default: Box::new(move || {
             f2.set_default();
         }), height: 34.0 },
     );
@@ -456,10 +464,12 @@ pub fn check_box_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
                     false
                 }
                 EventKind::Click { button: MouseButton::Left, .. } => {
-                    // OnClick: switchButton.TriggerClick (a user change: the check sample)
-                    let v = !f.get();
-                    f.set(v);
-                    ctx.report("sample", if v { "UI/check-on" } else { "UI/check-off" }, &[]);
+                    // OnClick: switchButton.TriggerClick (a user change: the check sample); a disabled bindable stays as it is
+                    if !f.disabled.get() {
+                        let v = !f.get();
+                        f.set(v);
+                        ctx.report("sample", if v { "UI/check-on" } else { "UI/check-off" }, &[]);
+                    }
                     let _ = (&ctx_flag, &sw2);
                     true
                 }
@@ -467,23 +477,24 @@ pub fn check_box_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             }),
         );
     }
-    let shown: Cell<Option<(u64, bool)>> = Cell::new(None);
+    let shown: Cell<Option<(u64, bool, bool)>> = Cell::new(None);
     let first = Cell::new(true);
     sx.poll(move |tree| {
-        let key = (flag.version(), hovered.get());
+        let dis = flag.disabled.get();
+        let key = (flag.version(), hovered.get(), dis);
         if shown.get() == Some(key) {
             return;
         }
         let was = shown.get();
         shown.set(Some(key));
         let is_first = first.replace(false);
-        sw.update_state(tree, flag.get(), hovered.get(), false, is_first);
-        tree.set_colour(cap, caption_colour(bg_p(&bg), false));
-        bg.set_style(tree, if hovered.get() { VisualStyle::Hovered } else { VisualStyle::Normal });
+        sw.update_state(tree, flag.get(), hovered.get(), dis, is_first);
+        tree.set_colour(cap, caption_colour(bg_p(&bg), dis));
+        bg.set_style(tree, if dis { VisualStyle::Disabled } else if hovered.get() { VisualStyle::Hovered } else { VisualStyle::Normal });
         if is_first {
             fin(tree, bg.root);
         }
-        if was.is_some_and(|(v, _)| v != key.0) {
+        if was.is_some_and(|(v, _, _)| v != key.0) {
             bg.flash_on_commit(tree);
         }
     });
@@ -511,6 +522,14 @@ impl SliderLabel {
         SliderLabel { format: Box::new(|v| format!("{}%", fmt_num(v * 100.0, 0))), number_text: Box::new(|v| fmt_num(v * 100.0, 0)) }
     }
 
+    /// `v => v == 0 ? CommonStrings.Disabled : FormSliderBar<float>.DefaultLabelFormat(v, true)`
+    pub fn percent_or_disabled() -> SliderLabel {
+        SliderLabel {
+            format: Box::new(|v| if v == 0.0 { "Disabled".to_string() } else { format!("{}%", fmt_num(v * 100.0, 0)) }),
+            number_text: Box::new(|v| fmt_num(v * 100.0, 0)),
+        }
+    }
+
     pub fn with_unit(unit: &'static str, decimals: usize) -> SliderLabel {
         SliderLabel { format: Box::new(move |v| format!("{}{unit}", fmt_num(v, decimals))), number_text: Box::new(move |v| fmt_num(v, decimals)) }
     }
@@ -530,13 +549,13 @@ const NUB_WIDTH: f32 = 10.0;
 
 /// lazer: FormSliderBar<T> in a SettingsItemV2.
 pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, caption: &str, num: Rc<Num>, label: SliderLabel) -> NodeId {
-    let (n1, n2) = (num.clone(), num.clone());
+    let (n1, n2, n3) = (num.clone(), num.clone(), num.clone());
     let parts = settings_item(
         tree,
         input,
         sx,
         parent,
-        ItemState { is_default: Box::new(move || n1.is_default()), is_disabled: Box::new(|| false), set_default: Box::new(move || {
+        ItemState { is_default: Box::new(move || n1.is_default()), is_disabled: Box::new(move || n3.disabled.get()), set_default: Box::new(move || {
             n2.set_default();
         }), height: 52.0 },
     );
@@ -579,6 +598,7 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
         tree.set_colour(b, col(white_a(0.0)));
     }
     let number_flow = tb.text_flow;
+    let tb_root_node = tb.root;
     let value_label = text(tree, value_row, "", font(Typeface::Torus, 16.0, FontWeight::Regular));
     tree.set_type_name(value_label, "TruncatingSpriteText");
     tree.set_relative_size_axes(value_label, Axes::X);
@@ -758,11 +778,14 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
     // state polling: value, hover and drag
     let label = Rc::new(label);
     set_value_texts(tree, value_label, number_flow, &label, num.get());
-    let state_key: Cell<Option<(u64, bool, bool, bool)>> = Cell::new(None);
+    // (value version, hovered, dragging, slider hot, disabled)
+    #[allow(clippy::type_complexity)]
+    let state_key: Cell<Option<(u64, bool, bool, bool, bool)>> = Cell::new(None);
     let first = Cell::new(true);
     let p = sx.p;
     sx.poll(move |tree| {
-        let key = (num.version(), hovered.get(), dragging.get(), slider_hot.get());
+        let dis = num.disabled.get();
+        let key = (num.version(), hovered.get(), dragging.get(), slider_hot.get(), dis);
         if state_key.get() == Some(key) {
             return;
         }
@@ -776,11 +799,18 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
         }
         // lazer: `updateState` colours
         let lit = hovered.get() || slider_hot.get() || dragging.get();
-        tree.set_colour(cap, col(p.content2()));
-        tree.set_colour(value_label, col(p.content1()));
-        bg_style(tree, &bg, lit && !false);
-        let (nub_colour, line_colour) = if slider_hot.get() || dragging.get() { (p.highlight1(), crate::hud::util::darken(p.content1(), -0.4)) } else { (darken(p.highlight1(), 0.1), p.content2()) };
-        tree.apply_op(left_box, Op::FadeColour { colour: col(p.light4()), duration: 250.0, easing: Easing::OutQuint });
+        tree.set_colour(cap, col(if dis { p.background1() } else { p.content2() }));
+        tree.set_colour(value_label, col(if dis { p.background1() } else { p.content1() }));
+        // the number box is hidden (`TextBox.Alpha = 0`), but its colour follows the state too
+        tree.set_colour(tb_root_node, col(if dis { p.background1() } else { Color4::WHITE }));
+        bg.set_style(tree, if dis { VisualStyle::Disabled } else if lit { VisualStyle::Hovered } else { VisualStyle::Normal });
+        let (mut nub_colour, line_colour) = if slider_hot.get() || dragging.get() { (p.highlight1(), crate::hud::util::darken(p.content1(), -0.4)) } else { (darken(p.highlight1(), 0.1), p.content2()) };
+        let mut left_colour = p.light4();
+        if dis {
+            nub_colour = darken(nub_colour, 0.4);
+            left_colour = darken(left_colour, 0.4);
+        }
+        tree.apply_op(left_box, Op::FadeColour { colour: col(left_colour), duration: 250.0, easing: Easing::OutQuint });
         tree.apply_op(nub, Op::FadeColour { colour: col(nub_colour), duration: 250.0, easing: Easing::OutQuint });
         tree.apply_op(default_line, Op::FadeColour { colour: col(line_colour), duration: 250.0, easing: Easing::OutQuint });
         // UpdateValue: the nub moves, the left box follows it, the default marker grows when the value is not the default
@@ -831,9 +861,5 @@ fn set_value_texts(tree: &mut Tree, value_label: NodeId, number_flow: NodeId, la
         tree.set_auto_size_axes(c, Axes::BOTH);
         crate::hud::util::osu_text(tree, c, &ch.to_string(), font(Typeface::Torus, 16.0, FontWeight::Regular));
     }
-}
-
-fn bg_style(tree: &mut Tree, bg: &Bg, hovered: bool) {
-    bg.set_style(tree, if hovered { VisualStyle::Hovered } else { VisualStyle::Normal });
 }
 

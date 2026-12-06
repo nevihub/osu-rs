@@ -375,7 +375,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let audio_bytes = loaded.audio.ok_or("no audio loaded")?;
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
     let settings = {
-        let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
+        let own = crate::settings::current();
+        let s = AudioSettings::load().with_overrides(own.positional, own.beatmap_hitsounds, own.first_combo_break).with_volumes(args.volume, args.music_volume, args.effects_volume);
         if args.mute { s.muted() } else { s }
     };
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
@@ -1094,7 +1095,7 @@ impl App {
         let keys = crate::keys::active();
         if !pressed {
             if code == keys.quick_retry {
-                self.retry_hold.release(self.clock_ms());
+                self.retry_hold.release_with(self.clock_ms(), crate::settings::current().hold_delay);
             }
             return;
         }
@@ -1527,7 +1528,7 @@ impl App {
         let hold_now = self.clock_ms();
         if self.screen != Screen::Play {
             self.retry_hold = crate::play_keys::RetryHold::default();
-        } else if self.retry_hold.fired(hold_now) {
+        } else if self.retry_hold.fired_with(hold_now, crate::settings::current().hold_delay) {
             self.restart();
         }
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
@@ -1786,7 +1787,7 @@ impl App {
         }
         // lazer: HotkeyRetryOverlay fades the screen to black while the quick-retry key is held.
         // shortcut: lazer also fades the music and hit sounds with it; here only the picture goes dark.
-        let fade = self.retry_hold.progress(hold_now) as f32;
+        let fade = self.retry_hold.progress_with(hold_now, crate::settings::current().hold_delay) as f32;
         if fade > 0.0 {
             self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
         }

@@ -191,7 +191,7 @@ fn clear_cache_in(dir: &std::path::Path) -> Result<usize, String> {
     Ok(n)
 }
 
-fn open_folder() -> Result<(), String> {
+pub(crate) fn open_folder() -> Result<(), String> {
     let dir = app_dir().ok_or("APPDATA is not set")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     std::process::Command::new("explorer").arg(&dir).spawn().map(|_| ()).map_err(|e| format!("cannot open Explorer: {e}"))

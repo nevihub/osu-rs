@@ -167,6 +167,8 @@ impl Stage {
             let local = self.tree.to_local_space(self.content, m);
             self.tree.set_position(self.cursor, local);
         }
+        // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize`
+        self.tree.set_scale(self.cursor, Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() { 1.0 } else { 0.0 });
     }
 

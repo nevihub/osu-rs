@@ -4,10 +4,12 @@
 //! and their subsections. The class names the nodes carry are the oracle's (`tools/lazer-oracle/UiSettingsPanel.cs`), which builds the same
 //! subset from lazer's own classes.
 //!
-//! Left out (nothing in osu-rs to read or write): the User Interface section, Maintenance, Online, the language list (one language: shown
-//! disabled), skin rename / export / delete / editor, the HUD, beatmap, mod, layout and renderer details that have no setting here.
+//! Every control lazer's offline sections show is here. One osu-rs has no feature for is shown disabled (the model's `FLAGS`, `NUMS` and
+//! `CHOICES` say which: `available: false`), as lazer draws a bindable that cannot change. Left out: the Online, Account and
+//! multiplayer sections, the update and quick-action subsections of General, `HintText` icons, the hint notes of the mouse and
+//! installation items other than the installation one, and the sections of the other rulesets.
 
-use super::dropdown::{dropdown_item, settings_button};
+use super::dropdown::{dropdown_item, settings_button, settings_button_ex, settings_note, ButtonOpts};
 use super::form::*;
 use super::model::SettingsModel;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
@@ -34,6 +36,8 @@ pub struct Section {
     pub flow: NodeId,
     pub title: &'static str,
     pub icon: Option<Texture>,
+    /// `UseSmallerSidebarButton` (the ruleset sections)
+    pub small: bool,
     /// the node of the subsections' headers and items (for the search filter): subsections, in order
     pub subsections: Vec<NodeId>,
     pub header_terms: Vec<String>,
@@ -68,15 +72,21 @@ pub fn section(tree: &mut Tree, sx: &Sx, parent: NodeId, type_name: &'static str
     let dim = fill_box(tree, outer);
     tree.set_colour(dim, col(sx.p.background5()));
     tree.set_alpha(dim, 0.8);
-    Section { root, dim, flow, title, icon, subsections: Vec::new(), header_terms: vec![title.to_lowercase()] }
+    Section { root, dim, flow, title, icon, small: false, subsections: Vec::new(), header_terms: vec![title.to_lowercase()] }
 }
 
 /// lazer: SettingsSubsection: the header text and the flow of the items. Returns (subsection node, items flow).
 pub fn subsection(tree: &mut Tree, sx: &Sx, parent: NodeId, type_name: &'static str, header: &str) -> (NodeId, NodeId) {
     let root = flow_named(tree, parent, type_name);
-    let t = text(tree, root, header, font(Typeface::Torus, 20.0, FontWeight::Regular));
-    tree.set_margin(t, pad(11.5, 5.0, 11.5, 5.0));
-    tree.set_padding(t, content_padding());
+    if header.is_empty() {
+        // lazer: RulesetSettingsSubsection.CreateHeader is `Empty()`
+        let e = tree.add(root, Kind::Container);
+        tree.set_type_name(e, "EmptyDrawable");
+    } else {
+        let t = text(tree, root, header, font(Typeface::Torus, 20.0, FontWeight::Regular));
+        tree.set_margin(t, pad(11.5, 5.0, 11.5, 5.0));
+        tree.set_padding(t, content_padding());
+    }
     let holder = tree.add(root, Kind::Container);
     tree.set_relative_size_axes(holder, Axes::X);
     tree.set_width(holder, 1.0);
@@ -95,23 +105,65 @@ pub struct SectionCtx<'a> {
     pub app_extras: bool,
     /// opens the key binding sub-panel
     pub open_keys: Rc<dyn Fn()>,
+    /// the "Open osu! folder" button
+    pub open_folder: Rc<dyn Fn()>,
+}
+
+fn flag(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, m: &SettingsModel, caption: &str, key: &str) {
+    check_box_item(tree, input, sx, flow, caption, m.flag(key));
+}
+
+fn num(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, m: &SettingsModel, (caption, key): (&str, &str), label: SliderLabel) {
+    slider_item(tree, input, sx, flow, caption, m.num(key), label);
+}
+
+fn choice(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, m: &SettingsModel, caption: &str, key: &str) {
+    dropdown_item(tree, input, sx, flow, "FormEnumDropdown", caption, m.choice(key));
+}
+
+/// `SettingsItemV2.Keywords`: more words the search matches the last item built against.
+fn keywords(sx: &Sx, words: &[&str]) {
+    let mut t = sx.terms.borrow_mut();
+    if let Some(last) = t.last_mut() {
+        for w in words {
+            last.1.push(' ');
+            last.1.push_str(&w.to_lowercase());
+        }
+    }
+}
+
+/// A subsection of the section `s`, registered for the search filter. Returns its items' flow.
+fn sub(tree: &mut Tree, sx: &Sx, s: &mut Section, type_name: &'static str, header: &str) -> NodeId {
+    let (node, flow) = subsection(tree, sx, s.flow, type_name, header);
+    s.subsections.push(node);
+    flow
+}
+
+/// A `SettingsButtonV2` in a maintenance-style subsection (the items flow is a plain flow of buttons spaced 4 apart).
+fn button(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, label: &str, opts: ButtonOpts) {
+    settings_button_ex(tree, input, sx, flow, label, opts, Box::new(|| {}));
 }
 
 /// Builds the sections into `parent` (the `SearchContainer`) in lazer's order.
 pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, c: &SectionCtx) -> Vec<Section> {
-    let m = c.model;
+    let m: &SettingsModel = c.model;
     let g = sx.glyphs.clone();
     let mut out = Vec::new();
 
     // General
     {
-        let mut s = section(tree, sx, parent, "OracleGeneralSection", "General", g.cog.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleLanguageSettings", "Language");
-        s.subsections.push(sub);
+        let mut s = section(tree, sx, parent, "OracleGeneralSection", "General", g.general.clone());
+        let flow = sub(tree, sx, &mut s, "OracleLanguageSettings", "Language");
         dropdown_item(tree, input, sx, flow, "FormEnumDropdown", "Language", m.language.clone());
+        // lazer: InstallationSettings. "Change folder location" would move the library: osu-rs only reads lazer's, so it stays disabled.
+        let flow = sub(tree, sx, &mut s, "OracleInstallationSettings", "Installation");
+        let open = c.open_folder.clone();
+        settings_button_ex(tree, input, sx, flow, "Open osu! folder", ButtonOpts::NORMAL, Box::new(move || open()));
+        keywords(sx, &["logs", "files", "access", "directory"]);
+        settings_button_ex(tree, input, sx, flow, "Change folder location...", ButtonOpts::DANGEROUS.disabled(), Box::new(|| {}));
+        settings_note(tree, sx, flow, "Move your current data to a new folder, or point osu! to backed-up data at an existing location.");
         if c.app_extras {
-            let (sub, flow) = subsection(tree, sx, s.flow, "OsuRsPresentationSettings", "osu-rs");
-            s.subsections.push(sub);
+            let flow = sub(tree, sx, &mut s, "OsuRsPresentationSettings", "osu-rs");
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Presentation", m.presentation.clone());
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Controls", m.controls.clone());
         }
@@ -119,18 +171,28 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
     }
     // Skin
     {
-        let mut s = section(tree, sx, parent, "OracleSkinSection", "Skin", g.paint_brush.clone());
+        let mut s = section(tree, sx, parent, "OracleSkinSection", "Skin", g.skin.clone());
         let group = flow_named(tree, s.flow, "SettingsFilterableGroup");
         tree.set_spacing(group, v2(0.0, 4.0));
         s.subsections.push(group);
         dropdown_item(tree, input, sx, group, "FormDropdown", "Current skin", m.skin.clone());
+        // lazer: SkinSection's rename / export / delete buttons act on the current skin when it is not a protected one; osu-rs reads skins only
+        let row = tree.add(group, Kind::FillFlow);
+        tree.set_relative_size_axes(row, Axes::X);
+        tree.set_auto_size_axes(row, Axes::Y);
+        tree.set_direction(row, FillDirection::Horizontal);
+        tree.set_padding(row, content_padding());
+        let third = 1.0 / 3.0;
+        let b = |left: f32, right: f32, name: &'static str, dangerous: bool| ButtonOpts { width: third, padding: Some(pad(0.0, right, 0.0, left)), type_name: Some(name), dangerous, ..ButtonOpts::NORMAL.disabled() };
+        settings_button_ex(tree, input, sx, row, "Rename...", b(0.0, 2.5, "RenameSkinButton", false), Box::new(|| {}));
+        settings_button_ex(tree, input, sx, row, "Export", b(2.5, 2.5, "ExportSkinButton", false), Box::new(|| {}));
+        settings_button_ex(tree, input, sx, row, "Delete", b(2.5, 0.0, "DeleteSkinButton", true), Box::new(|| {}));
         out.push(s);
     }
     // Input
     {
-        let mut s = section(tree, sx, parent, "OracleInputSection", "Input", g.keyboard.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "BindingSettings", "Shortcuts and gameplay bindings");
-        s.subsections.push(sub);
+        let mut s = section(tree, sx, parent, "OracleInputSection", "Input", g.input.clone());
+        let flow = sub(tree, sx, &mut s, "BindingSettings", "Shortcuts and gameplay bindings");
         let open = c.open_keys.clone();
         settings_button(tree, input, sx, flow, "Configure...", Box::new(move || open()));
         s.header_terms.push("shortcuts and gameplay bindings".into());
@@ -161,54 +223,174 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         tree.set_masking(items, true);
         tree.set_spacing(items, v2(0.0, 4.0));
         check_box_item(tree, input, sx, items, "High precision mouse", m.raw_input.clone());
+        keywords(sx, &["raw", "input", "relative", "cursor", "sensitivity", "speed", "velocity"]);
+        num(tree, input, sx, items, m, ("Cursor sensitivity", "sensitivity"), SliderLabel::with_unit("x", 2));
+        keywords(sx, &["speed", "velocity"]);
+        choice(tree, input, sx, items, m, "Confine mouse cursor to window", "confine_mouse");
+        flag(tree, input, sx, items, m, "Disable mouse wheel adjusting volume during gameplay", "mouse_disable_wheel");
         check_box_item(tree, input, sx, items, "Disable clicks during gameplay", m.disable_buttons.clone());
+        out.push(s);
+    }
+    // User Interface
+    {
+        let mut s = section(tree, sx, parent, "OracleUserInterfaceSection", "User Interface", g.user_interface.clone());
+        let flow = sub(tree, sx, &mut s, "OracleUiGeneral", "General");
+        flag(tree, input, sx, flow, m, "Rotate cursor when dragging", "cursor_rotation");
+        keywords(sx, &["spin"]);
+        num(tree, input, sx, flow, m, ("Menu cursor size", "menu_cursor_size"), SliderLabel::with_unit("x", 2));
+        num(tree, input, sx, flow, m, ("Parallax", "parallax"), SliderLabel::percent_or_disabled());
+        num(tree, input, sx, flow, m, ("Hold-to-confirm activation time", "hold_delay"), SliderLabel::with_unit(" ms", 0));
+        keywords(sx, &["delay"]);
+        let flow = sub(tree, sx, &mut s, "OracleUiMainMenu", "Main Menu");
+        flag(tree, input, sx, flow, m, "Menu tips", "menu_tips");
+        flag(tree, input, sx, flow, m, "Interface voices", "menu_voice");
+        keywords(sx, &["intro", "welcome"]);
+        flag(tree, input, sx, flow, m, "osu! music theme", "menu_music");
+        keywords(sx, &["intro", "welcome"]);
+        choice(tree, input, sx, flow, m, "Intro sequence", "intro_sequence");
+        choice(tree, input, sx, flow, m, "Background source", "background_source");
+        choice(tree, input, sx, flow, m, "Seasonal backgrounds", "seasonal");
+        let flow = sub(tree, sx, &mut s, "OracleUiSongSelect", "Song Select");
+        flag(tree, input, sx, flow, m, "Show converted beatmaps", "show_converted");
+        keywords(sx, &["converts", "converted"]);
+        choice(tree, input, sx, flow, m, "Random selection algorithm", "random_algorithm");
+        choice(tree, input, sx, flow, m, "Mod select hotkey style", "hotkey_style");
+        flag(tree, input, sx, flow, m, "Automatically focus search text box in mod select", "mod_search_active");
+        flag(tree, input, sx, flow, m, "Background blur", "song_select_blur");
         out.push(s);
     }
     // Gameplay
     {
-        let mut s = section(tree, sx, parent, "OracleGameplaySection", "Gameplay", g.gamepad.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleGameplayGeneral", "General");
-        s.subsections.push(sub);
+        let mut s = section(tree, sx, parent, "OracleGameplaySection", "Gameplay", g.gameplay.clone());
+        let flow = sub(tree, sx, &mut s, "OracleGameplayGeneral", "General");
+        choice(tree, input, sx, flow, m, "Score display mode", "score_display");
+        keywords(sx, &["scoring"]);
         check_box_item(tree, input, sx, flow, "Hit lighting", m.hit_lighting.clone());
+        flag(tree, input, sx, flow, m, "Star fountains", "star_fountains");
         if c.app_extras {
             check_box_item(tree, input, sx, flow, "Show player loader", m.show_loader.clone());
         }
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleGameplayBackground", "Background");
-        s.subsections.push(sub);
+        let flow = sub(tree, sx, &mut s, "OracleGameplayAudio", "Audio");
+        num(tree, input, sx, flow, m, ("Hitsound stereo separation", "positional"), SliderLabel::percent_or_disabled());
+        keywords(sx, &["positional", "balance"]);
+        flag(tree, input, sx, flow, m, "Always play first combo break sound", "always_first_combo_break");
+        let flow = sub(tree, sx, &mut s, "OracleGameplayBackground", "Background");
         slider_item(tree, input, sx, flow, "Background dim", m.dim.clone(), SliderLabel::percent());
+        num(tree, input, sx, flow, m, ("Background blur", "blur"), SliderLabel::percent());
         check_box_item(tree, input, sx, flow, "Lighten playfield during breaks", m.lighten.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleGameplayInput", "Input");
-        s.subsections.push(sub);
+        keywords(sx, &["dim", "level"]);
+        flag(tree, input, sx, flow, m, "Fade playfield to red when health is low", "fade_playfield");
+        let flow = sub(tree, sx, &mut s, "OracleGameplayBeatmap", "Beatmap");
+        flag(tree, input, sx, flow, m, "Beatmap skins", "beatmap_skins");
+        flag(tree, input, sx, flow, m, "Beatmap colours", "beatmap_colours");
+        keywords(sx, &["combo", "override", "color"]);
+        flag(tree, input, sx, flow, m, "Beatmap hitsounds", "beatmap_hitsounds");
+        keywords(sx, &["samples", "override"]);
+        flag(tree, input, sx, flow, m, "Storyboard / video", "storyboard");
+        num(tree, input, sx, flow, m, ("Combo colour normalisation", "combo_norm"), SliderLabel::percent());
+        keywords(sx, &["color"]);
+        let flow = sub(tree, sx, &mut s, "OracleGameplayHud", "HUD");
+        choice(tree, input, sx, flow, m, "HUD overlay visibility mode", "hud_mode");
+        flag(tree, input, sx, flow, m, "Show replay settings overlay", "replay_overlay");
+        keywords(sx, &["hide"]);
+        flag(tree, input, sx, flow, m, "Always show key overlay", "key_overlay");
+        keywords(sx, &["counter"]);
+        flag(tree, input, sx, flow, m, "Always show gameplay leaderboard", "leaderboard");
+        flag(tree, input, sx, flow, m, "Require holding key to pause gameplay", "require_hold");
+        flag(tree, input, sx, flow, m, "Always show hold for menu button", "show_hold_button");
+        flag(tree, input, sx, flow, m, "Show health display even when you can't fail", "health_when_cant_fail");
+        keywords(sx, &["hp", "bar"]);
+        let flow = sub(tree, sx, &mut s, "OracleGameplayInput", "Input");
         slider_item(tree, input, sx, flow, "Gameplay cursor size", m.cursor_size.clone(), SliderLabel::with_unit("x", 2));
+        flag(tree, input, sx, flow, m, "Adjust gameplay cursor size based on current beatmap", "auto_cursor_size");
+        keywords(sx, &["cs"]);
+        flag(tree, input, sx, flow, m, "Show gameplay cursor during touch input", "cursor_during_touch");
+        keywords(sx, &["touchscreen"]);
+        flag(tree, input, sx, flow, m, "Disable Windows key during gameplay", "win_key");
+        let flow = sub(tree, sx, &mut s, "OracleGameplayMods", "Mods");
+        flag(tree, input, sx, flow, m, "Increase first object visibility on visual impairment mods", "first_object_vis");
+        keywords(sx, &["approach", "circle", "hidden", "mod"]);
+        out.push(s);
+    }
+    // the osu! ruleset (lazer's RulesetSection: a smaller sidebar button)
+    {
+        let mut s = section(tree, sx, parent, "OracleRulesetSection", "osu!", g.ruleset_osu.clone());
+        s.small = true;
+        let flow = sub(tree, sx, &mut s, "OsuSettingsSubsection", "");
+        flag(tree, input, sx, flow, m, "Snaking in sliders", "snaking_in");
+        flag(tree, input, sx, flow, m, "Snaking out sliders", "snaking_out");
+        flag(tree, input, sx, flow, m, "Hit animations", "hit_animations");
+        flag(tree, input, sx, flow, m, "Cursor trail", "cursor_trail");
+        flag(tree, input, sx, flow, m, "Cursor ripples", "cursor_ripples");
+        choice(tree, input, sx, flow, m, "Playfield border style", "playfield_border");
         out.push(s);
     }
     // Audio
     {
-        let mut s = section(tree, sx, parent, "OracleAudioSection", "Audio", g.volume_up.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleVolumeSettings", "Volume");
-        s.subsections.push(sub);
+        let mut s = section(tree, sx, parent, "OracleAudioSection", "Audio", g.audio.clone());
+        s.header_terms.push("sound".into());
+        let flow = sub(tree, sx, &mut s, "OracleAudioDevices", "Devices");
+        dropdown_item(tree, input, sx, flow, "DeviceDropdown", "Output device", m.choice("audio_device"));
+        keywords(sx, &["speaker", "headphone", "output"]);
+        flag(tree, input, sx, flow, m, "Use legacy audio mode", "legacy_audio");
+        keywords(sx, &["wasapi", "latency", "exclusive", "legacy", "experimental"]);
+        let flow = sub(tree, sx, &mut s, "OracleVolumeSettings", "Volume");
         slider_item(tree, input, sx, flow, "Master", m.master.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Music", m.music.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Effect", m.effects.clone(), SliderLabel::percent());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleOffsetSettings", "Offset Adjustment");
-        s.subsections.push(sub);
+        let flow = sub(tree, sx, &mut s, "OracleOffsetSettings", "Offset Adjustment");
         slider_item(tree, input, sx, flow, "Audio offset", m.offset.clone(), SliderLabel::with_unit(" ms", 0));
+        flag(tree, input, sx, flow, m, "Adjust beatmap offset automatically", "auto_offset");
         if c.app_extras {
-            let (sub, flow) = subsection(tree, sx, s.flow, "OsuRsDeviceSettings", "Device");
-            s.subsections.push(sub);
+            let flow = sub(tree, sx, &mut s, "OsuRsDeviceSettings", "Device");
             check_box_item(tree, input, sx, flow, "Exclusive audio mode", m.exclusive_audio.clone());
         }
         out.push(s);
     }
     // Graphics
     {
-        let mut s = section(tree, sx, parent, "OracleGraphicsSection", "Graphics", g.desktop.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleLayoutSettings", "Layout");
-        s.subsections.push(sub);
+        let mut s = section(tree, sx, parent, "OracleGraphicsSection", "Graphics", g.graphics.clone());
+        let flow = sub(tree, sx, &mut s, "OracleLayoutSettings", "Layout");
         dropdown_item(tree, input, sx, flow, "FormDropdown", "Screen mode", m.window_mode.clone());
-        let (sub, flow) = subsection(tree, sx, s.flow, "OracleRendererSettings", "Renderer");
-        s.subsections.push(sub);
+        num(tree, input, sx, flow, m, ("UI scaling", "ui_scale"), SliderLabel::with_unit("x", 2));
+        keywords(sx, &["scale", "letterbox"]);
+        choice(tree, input, sx, flow, m, "Screen scaling", "screen_scaling");
+        keywords(sx, &["scale", "letterbox"]);
+        let flow = sub(tree, sx, &mut s, "OracleRendererSettings", "Renderer");
         dropdown_item(tree, input, sx, flow, "FormEnumDropdown", "Frame limiter", m.frame_limit.clone());
+        keywords(sx, &["fps", "framerate"]);
+        choice(tree, input, sx, flow, m, "Threading mode", "threading");
+        flag(tree, input, sx, flow, m, "Show FPS", "show_fps");
+        keywords(sx, &["framerate", "counter"]);
+        let flow = sub(tree, sx, &mut s, "OracleVideoSettings", "Video Playback");
+        flag(tree, input, sx, flow, m, "Use hardware acceleration", "hw_video");
+        let flow = sub(tree, sx, &mut s, "OracleScreenshotSettings", "Screenshots");
+        choice(tree, input, sx, flow, m, "Screenshot format", "screenshot_format");
+        flag(tree, input, sx, flow, m, "Show menu cursor in screenshots", "screenshot_cursor");
+        out.push(s);
+    }
+    // Maintenance: lazer's buttons run its importer, deleters and restorers on the lazer database, which osu-rs only reads
+    {
+        let mut s = section(tree, sx, parent, "OracleMaintenanceSection", "Maintenance", g.maintenance.clone());
+        let off = ButtonOpts::NORMAL.disabled();
+        let off_danger = ButtonOpts::DANGEROUS.disabled();
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceGeneral", "General");
+        button(tree, input, sx, flow, "Import files...", off);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceBeatmaps", "Beatmaps");
+        button(tree, input, sx, flow, "Delete ALL beatmaps", off_danger);
+        button(tree, input, sx, flow, "Delete ALL beatmap videos", off_danger);
+        button(tree, input, sx, flow, "Reset ALL beatmap offsets", off_danger);
+        button(tree, input, sx, flow, "Restore all hidden difficulties", off);
+        button(tree, input, sx, flow, "Restore all recently deleted beatmaps", off);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceSkins", "Skins");
+        button(tree, input, sx, flow, "Delete ALL skins", off_danger);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceCollections", "Collections");
+        button(tree, input, sx, flow, "Delete ALL collections", off_danger);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceScores", "Scores");
+        button(tree, input, sx, flow, "Delete ALL scores", off_danger);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceModPresets", "Mod presets");
+        button(tree, input, sx, flow, "Delete ALL mod presets", off_danger);
+        button(tree, input, sx, flow, "Restore all recently deleted mod presets", off);
         out.push(s);
     }
     out

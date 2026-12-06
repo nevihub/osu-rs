@@ -203,6 +203,15 @@ impl HoldToExit {
         self.0.progress.get()
     }
 
+    /// The player changed `UIHoldActivationDelay` (a hold already under way finishes at the old length).
+    pub fn set_delay(&self, ms: f64) {
+        self.0.delay.set(ms);
+    }
+
+    pub fn delay(&self) -> f64 {
+        self.0.delay.get()
+    }
+
     pub fn fired(&self) -> bool {
         self.0.fired.get()
     }

@@ -681,6 +681,8 @@ namespace LazerOracle
                         root = panel;
                         bool sectionsRequested = false;
                         bool valuesSet = false;
+                        bool offApplied = false;
+                        int loadedFrames = 0;
                         ready = () =>
                         {
                             if (panel.LoadState < LoadState.Loaded) return false;
@@ -694,6 +696,14 @@ namespace LazerOracle
                             }
                             if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null) Console.Error.WriteLine($"[settings] state={panel.State.Value} alpha={panel.Alpha} sections={panel.SectionsContainer.Count()} loaded={panel.SectionsLoaded}");
                             if (!panel.SectionsLoaded) return false;
+                            if (!offApplied)
+                            {
+                                // the controls osu-rs has no feature for are disabled (their bindables are marked in UiSettingsSections.cs), after they have loaded
+                                if (++loadedFrames < 30) return false;
+                                offApplied = true;
+                                Oracle.ApplyOff();
+                                return false;
+                            }
                             if (!valuesSet)
                             {
                                 // the player's values are set after the sections have loaded, so every control shows them through its own change handling (a nub moves, a revert button appears)

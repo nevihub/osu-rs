@@ -8,6 +8,7 @@
 
 use crate::player_loader::widgets::{Flag, Num};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 type Listener = Box<dyn Fn(usize)>;
@@ -82,7 +83,7 @@ impl Choice {
 
     /// `Bindable<T>.Value = ...`: false when nothing changed.
     pub fn set(&self, v: usize) -> bool {
-        if v == self.value.get() || v >= self.len() {
+        if self.disabled.get() || v == self.value.get() || v >= self.len() {
             return false;
         }
         self.value.set(v);
@@ -141,7 +142,152 @@ pub enum SettingChange {
     /// The osu! ruleset's left and right button.
     KeyLeft(KeyChoice),
     KeyRight(KeyChoice),
+    /// A setting of [`FLAGS`] (by its key).
+    Flag(&'static str, bool),
+    /// A setting of [`NUMS`].
+    Num(&'static str, f64),
+    /// A setting of [`CHOICES`]: the index into its items.
+    Choice(&'static str, usize),
 }
+
+/// A check box setting of lazer's: its key, lazer's default, and whether osu-rs has the feature behind it. A control whose feature is
+/// missing is shown disabled (lazer's own look for a bindable that cannot change) and never reports a change.
+pub struct FlagSpec {
+    pub key: &'static str,
+    /// `OsuConfigManager` / `OsuRulesetConfigManager`'s default (what the oracle shows)
+    pub default: bool,
+    pub available: bool,
+}
+
+/// A slider setting: key, lazer's default, range, step, `float` (true) or `double`, and whether osu-rs has the feature.
+pub struct NumSpec {
+    pub key: &'static str,
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+    pub precision: f64,
+    pub single: bool,
+    pub available: bool,
+}
+
+/// A dropdown setting: key, the items as lazer's enum descriptions show them, lazer's default index, and whether osu-rs has the feature.
+pub struct ChoiceSpec {
+    pub key: &'static str,
+    pub items: &'static [&'static str],
+    pub default: usize,
+    pub available: bool,
+}
+
+const fn flag_spec(key: &'static str, default: bool, available: bool) -> FlagSpec {
+    FlagSpec { key, default, available }
+}
+
+const fn num_spec(key: &'static str, default: f64, min: f64, max: f64, precision: f64, single: bool, available: bool) -> NumSpec {
+    NumSpec { key, default, min, max, precision, single, available }
+}
+
+const fn choice_spec(key: &'static str, items: &'static [&'static str], default: usize, available: bool) -> ChoiceSpec {
+    ChoiceSpec { key, items, default, available }
+}
+
+// lazer: OsuConfigManager.InitialiseDefaults, OsuRulesetConfigManager.InitialiseDefaults (the defaults and ranges).
+//
+// `available: false` is osu-rs's list of what it has no feature for; tools/lazer-oracle/UiSettingsSections.cs disables the same controls
+// (`Oracle.Off`), so the two panels draw them alike. Each line says what is missing.
+pub const FLAGS: &[FlagSpec] = &[
+    // menu cursor: only its tap sound is ported
+    flag_spec("cursor_rotation", true, false),
+    // MenuTipDisplay is not ported
+    flag_spec("menu_tips", true, false),
+    // IntroScreen: the welcome voice sample
+    flag_spec("menu_voice", true, true),
+    // the intro's music theme (osu! theme tracks) is not in the resources osu-rs reads
+    flag_spec("menu_music", true, false),
+    // only osu! maps are listed
+    flag_spec("show_converted", true, false),
+    // the mod select overlay's search box takes the focus when it opens (not modelled)
+    flag_spec("mod_search_active", true, false),
+    // SongSelect: the picture behind is blurred
+    flag_spec("song_select_blur", false, true),
+    // KiaiGameplayFountains are not ported
+    flag_spec("star_fountains", true, false),
+    // ComboEffects
+    flag_spec("always_first_combo_break", true, true),
+    // FailingLayer's fade option is fixed on
+    flag_spec("fade_playfield", true, false),
+    // beatmap skins, colours and storyboards: the player loader shows the toggles but nothing reads them
+    flag_spec("beatmap_skins", true, false),
+    flag_spec("beatmap_colours", true, false),
+    // BeatmapSkinProvidingContainer: the map's own hit sound files
+    flag_spec("beatmap_hitsounds", true, true),
+    flag_spec("storyboard", true, false),
+    // the HUD's options are fixed at lazer's defaults
+    flag_spec("replay_overlay", true, false),
+    flag_spec("key_overlay", false, false),
+    flag_spec("leaderboard", true, false),
+    flag_spec("require_hold", false, false),
+    flag_spec("show_hold_button", false, false),
+    flag_spec("health_when_cant_fail", true, false),
+    // the gameplay cursor does not follow circle size; there is no touch input; the Windows key is not taken over
+    flag_spec("auto_cursor_size", false, false),
+    flag_spec("cursor_during_touch", false, false),
+    flag_spec("win_key", true, false),
+    // the first-object visibility of Hidden is fixed on
+    flag_spec("first_object_vis", true, false),
+    // GameplayScrollWheelHandling: osu-rs's play does not take the wheel for the volume, so there is nothing to disable
+    flag_spec("mouse_disable_wheel", false, false),
+    // beatmap offsets are not adjusted from play
+    flag_spec("auto_offset", false, false),
+    // osu-rs plays through its own engine: no BASS legacy mode
+    flag_spec("legacy_audio", false, false),
+    // no storyboard videos
+    flag_spec("hw_video", true, false),
+    // screenshots are PNG files of the frame (F12)
+    flag_spec("screenshot_cursor", false, false),
+    // the stats overlay (Ctrl+F11) takes the place of lazer's FPS counter
+    flag_spec("show_fps", false, false),
+    // OsuRulesetSetting: the playfield's options are fixed at lazer's defaults
+    flag_spec("snaking_in", true, false),
+    flag_spec("snaking_out", true, false),
+    flag_spec("hit_animations", true, false),
+    flag_spec("cursor_trail", true, false),
+    flag_spec("cursor_ripples", false, false),
+];
+
+pub const NUMS: &[NumSpec] = &[
+    // MenuCursorContainer
+    num_spec("menu_cursor_size", 1.0, 0.5, 2.0, 0.01, true, true),
+    // the menu pictures do not move with the pointer
+    num_spec("parallax", 1.0, 0.0, 2.0, 0.1, true, false),
+    // HoldToConfirmContainer
+    num_spec("hold_delay", 200.0, 0.0, 500.0, 50.0, false, true),
+    // DrawableHitObject.CalculateSamplePlaybackBalance
+    num_spec("positional", 0.2, 0.0, 1.0, 0.01, true, true),
+    // the play's picture is not blurred
+    num_spec("blur", 0.0, 0.0, 1.0, 0.01, false, false),
+    num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, false),
+    // the pointer is read raw: there is no sensitivity
+    num_spec("sensitivity", 1.0, 0.1, 6.0, 0.01, false, false),
+    // the UI scale follows the window
+    num_spec("ui_scale", 1.0, 0.8, 1.6, 0.01, true, false),
+];
+
+pub const CHOICES: &[ChoiceSpec] = &[
+    choice_spec("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"], 2, false),
+    choice_spec("background_source", &["Skin", "Beatmap", "Beatmap (with storyboard / video)"], 0, false),
+    choice_spec("seasonal", &["Always", "Sometimes", "Never"], 1, false),
+    // BeatmapCarousel.NextRandom
+    choice_spec("random_algorithm", &["Never repeat", "True random"], 0, true),
+    choice_spec("hotkey_style", &["Sequential", "Classic"], 0, false),
+    choice_spec("score_display", &["Standardised", "Classic"], 0, false),
+    choice_spec("hud_mode", &["Never", "Hide during gameplay", "Always"], 2, false),
+    choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, false),
+    choice_spec("screen_scaling", &["Off", "Everything", "Excluding overlays", "Gameplay"], 0, false),
+    choice_spec("threading", &["Single thread", "Multithreaded"], 1, false),
+    choice_spec("screenshot_format", &["JPG (web-friendly)", "PNG (lossless)"], 0, false),
+    choice_spec("audio_device", &["Default"], 0, false),
+    choice_spec("playfield_border", &["None", "Corners", "Full"], 0, false),
+];
 
 /// The bindables of the settings overlay.
 pub struct SettingsModel {
@@ -171,9 +317,27 @@ pub struct SettingsModel {
     pub key_right: Rc<RefCell<KeyChoice>>,
     default_keys: (KeyChoice, KeyChoice),
     changes: Rc<RefCell<Vec<SettingChange>>>,
+    flags: HashMap<&'static str, Rc<Flag>>,
+    nums: HashMap<&'static str, Rc<Num>>,
+    choices: HashMap<&'static str, Rc<Choice>>,
 }
 
 impl SettingsModel {
+    /// The check box setting `key` of [`FLAGS`].
+    pub fn flag(&self, key: &str) -> Rc<Flag> {
+        self.flags.get(key).unwrap_or_else(|| panic!("no flag setting {key}")).clone()
+    }
+
+    /// The slider setting `key` of [`NUMS`].
+    pub fn num(&self, key: &str) -> Rc<Num> {
+        self.nums.get(key).unwrap_or_else(|| panic!("no number setting {key}")).clone()
+    }
+
+    /// The dropdown setting `key` of [`CHOICES`].
+    pub fn choice(&self, key: &str) -> Rc<Choice> {
+        self.choices.get(key).unwrap_or_else(|| panic!("no choice setting {key}")).clone()
+    }
+
     /// A model with lazer's ranges and the given defaults. The host then sets the values the player has.
     ///
     /// `frame_limits` and `skins` are the item texts of the dropdowns (the host's choices), `defaults` the app's default values.
@@ -197,6 +361,30 @@ impl SettingsModel {
             ch.on_change(move |v| c.borrow_mut().push(make(v)));
             ch
         };
+        let mut flags = HashMap::new();
+        for f in FLAGS {
+            let b = Flag::new(f.default, f.default);
+            b.disabled.set(!f.available);
+            let (c, key) = (changes.clone(), f.key);
+            b.on_change(move |v| c.borrow_mut().push(SettingChange::Flag(key, v)));
+            flags.insert(f.key, b);
+        }
+        let mut nums = HashMap::new();
+        for n in NUMS {
+            let b = Num::new(n.default, n.default, n.min, n.max, n.precision, n.single);
+            b.disabled.set(!n.available);
+            let (c, key) = (changes.clone(), n.key);
+            b.on_change(move |v| c.borrow_mut().push(SettingChange::Num(key, v)));
+            nums.insert(n.key, b);
+        }
+        let mut choices = HashMap::new();
+        for ch in CHOICES {
+            let b = Choice::new(ch.items, ch.default, ch.default);
+            b.disabled.set(!ch.available);
+            let (c, key) = (changes.clone(), ch.key);
+            b.on_change(move |v| c.borrow_mut().push(SettingChange::Choice(key, v)));
+            choices.insert(ch.key, b);
+        }
         // lazer: AudioManager's volume bindables are `BindableDouble(1) { MinValue = 0, MaxValue = 1 }` (precision: double epsilon)
         SettingsModel {
             master: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::MasterVolume),
@@ -226,6 +414,9 @@ impl SettingsModel {
             key_right: Rc::new(RefCell::new(default_keys.1.clone())),
             default_keys,
             changes,
+            flags,
+            nums,
+            choices,
         }
     }
 

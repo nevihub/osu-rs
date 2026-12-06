@@ -1019,7 +1019,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             // lazer: `IntroScreen` plays "Intro/welcome" and starts the track 600 ms later, 2.6 s ahead of its preview point, fading it in
             MenuAction::IntroStarted => {
-                if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
+                // `MenuVoice` off: no welcome voice (and no goodbye)
+                if crate::settings::menu_voice()
+                    && let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone())
+                {
                     m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: "Intro/welcome".into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
                 }
                 self.preview.plan_next(TrackStart::Preview(-INTRO_TRACK_LEAD_MS), Some(Instant::now() + Duration::from_millis(INTRO_TRACK_DELAY_MS)), Some((INTRO_TRACK_LEAD_MS, true)));

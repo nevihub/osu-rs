@@ -334,7 +334,7 @@ impl MainMenuScreen {
         i.hold.update(tree, time);
         if i.hold.take_fired() {
             // `exitConfirmedViaHoldOrClick = holdDelay.Value > 0; this.Exit()`
-            self.request_exit(tree, rep, i.config.hold_activation_delay > 0.0, time);
+            self.request_exit(tree, rep, i.hold.delay() > 0.0, time);
         }
         i.buttons.update(tree, src, time, rate);
         for mouse_click in i.buttons.take_exit_requests() {

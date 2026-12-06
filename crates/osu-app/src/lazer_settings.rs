@@ -6,20 +6,23 @@
 //! window's events reach it first while it is open (`route`); each frame the changes the player made are written to `settings` (`apply_change`),
 //! and a change made elsewhere (F10, Alt+Enter, the volume keys) is shown in it.
 //!
-//! shortcut: the overlay plays no hover or click sounds yet (the hub has no audio engine to give it); upgrade by handing `take_samples` to the
-//! window owner.
+//! Sounds: the overlay's hover, click and toggle samples (and its pop in and out) are collected from its input manager each frame and played by
+//! `hub::feed_audio`, which every screen with an audio engine calls once per frame ([`LazerSettings::play_samples`]).
 
+use crate::sounds::AudioSettings;
 use crate::settings::{self, Controls, DisplayMode, FrameLimit, KeyBinding, Presentation, Settings};
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::settings::form::SettingsGlyphs;
 use osu_lazer::settings::keys::KeyResolver;
 use osu_lazer::settings::model::{KeyChoice, SettingChange, SettingsModel};
-use osu_lazer::settings::panel::{PanelOptions, SettingsPanel};
-use osu_lazer::song_select::host::{scaling_content, set_scaling};
+use osu_lazer::settings::panel::{PanelEvent, PanelOptions, SettingsPanel};
+use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Instant;
 use winit::event::{ElementState, MouseButton as WinMouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -96,8 +99,33 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             }
             s.key_right = binding_of(k);
         }
+        SettingChange::Flag(key, v) => match *key {
+            "menu_voice" => s.menu_voice = *v,
+            "song_select_blur" => s.song_select_blur = *v,
+            "always_first_combo_break" => s.first_combo_break = Some(*v),
+            "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
+            // a control of a feature osu-rs does not have is disabled and never reports a change
+            other => debug_assert!(false, "no setting behind the flag {other}"),
+        },
+        SettingChange::Num(key, v) => match *key {
+            "menu_cursor_size" => s.menu_cursor_size = (*v as f32).clamp(0.5, 2.0),
+            "hold_delay" => s.hold_delay = v.clamp(0.0, 500.0),
+            "positional" => s.positional = Some((*v as f32).clamp(0.0, 1.0)),
+            other => debug_assert!(false, "no setting behind the slider {other}"),
+        },
+        SettingChange::Choice(key, i) => match *key {
+            // lazer: RandomSelectAlgorithm: RandomPermutation (never repeat), Random
+            "random_algorithm" => s.true_random = *i == 1,
+            other => debug_assert!(false, "no setting behind the dropdown {other}"),
+        },
     }
     true
+}
+
+/// What lazer's own `game.ini` holds for the sound settings the overlay can override (read once: the file is lazer's, read only).
+fn lazer_audio() -> AudioSettings {
+    static BASE: OnceLock<AudioSettings> = OnceLock::new();
+    *BASE.get_or_init(AudioSettings::load)
 }
 
 /// The frame-limit choices: the settings' list, plus the player's own value when the file holds one that is not in it.
@@ -135,6 +163,15 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.controls.set_silent(if s.controls == Controls::Lazer { 0 } else { 1 });
     *m.key_left.borrow_mut() = choice_of(&s.key_left);
     *m.key_right.borrow_mut() = choice_of(&s.key_right);
+    let base = lazer_audio();
+    m.flag("menu_voice").set_silent(s.menu_voice);
+    m.flag("song_select_blur").set_silent(s.song_select_blur);
+    m.flag("always_first_combo_break").set_silent(s.first_combo_break.unwrap_or(base.always_play_first_combo_break));
+    m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
+    m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);
+    m.num("hold_delay").set_silent(s.hold_delay);
+    m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
+    m.choice("random_algorithm").set_silent(usize::from(s.true_random));
 }
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
@@ -159,6 +196,8 @@ pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<
     model.window_mode.set_default_index(index_of(&MODES, &d.display));
     model.frame_limit.set_default_index(index_of(frames, &d.frame_limit));
     model.skin.set_default_index(0);
+    // osu-rs blurs song select's picture unless told otherwise (lazer: off); every other default is lazer's (the registry's)
+    model.flag("song_select_blur").set_default_value(d.song_select_blur);
     load_model(&model, s, skins, frames);
     model
 }
@@ -181,6 +220,9 @@ pub struct LazerSettings {
     own_generation: u64,
     /// Changes are in memory but not in the file yet (a slider drag saves when the button comes up).
     dirty: bool,
+    /// the samples the input manager reported and the panel's pop in and out, not played yet
+    samples: Rc<RefCell<Vec<HostSample>>>,
+    bank: crate::lazer_select::SampleBank,
 }
 
 impl LazerSettings {
@@ -194,6 +236,16 @@ impl LazerSettings {
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let mut input = InputManager::new();
+        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
+        {
+            let samples = samples.clone();
+            input.set_sink(move |t| {
+                if t.kind == "sample" {
+                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
+                }
+            });
+        }
         let root = tree.root();
         tree.set_size(root, size);
         let content = scaling_content(&mut tree, root);
@@ -230,7 +282,28 @@ impl LazerSettings {
             frames,
             own_generation: settings::generation(),
             dirty: false,
+            samples,
+            bank: crate::lazer_select::SampleBank::new(Some(assets.to_path_buf())),
         }
+    }
+
+    /// Plays the sounds the overlay made since the last call (hover, click, toggle, the panel's pop in and out).
+    pub fn play_samples(&mut self, engine: &osu_audio::AudioEngine) {
+        for (name, balance) in self.panel.take_pop_samples() {
+            self.samples.borrow_mut().push(HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance });
+        }
+        let pending = std::mem::take(&mut *self.samples.borrow_mut());
+        for s in &pending {
+            self.bank.play(engine, s);
+        }
+    }
+
+    /// The sounds not played yet, taken (what [`play_samples`](Self::play_samples) would play).
+    pub fn take_samples(&mut self) -> Vec<HostSample> {
+        for (name, balance) in self.panel.take_pop_samples() {
+            self.samples.borrow_mut().push(HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance });
+        }
+        std::mem::take(&mut *self.samples.borrow_mut())
     }
 
     /// Open (taking the input), not merely sliding away.
@@ -351,6 +424,17 @@ impl LazerSettings {
         self.panel.update_after_children(&mut self.tree, dt);
         self.tree.update();
         self.apply_changes();
+        for e in self.panel.take_events() {
+            match e {
+                // lazer: the Installation section's "Open osu! folder" shows osu-rs's own data folder (settings, caches, offsets) in Explorer
+                PanelEvent::OpenFolder => {
+                    if let Err(e) = crate::options::open_folder() {
+                        crate::diag_warn!("settings: {e}");
+                    }
+                }
+                PanelEvent::CloseRequested => self.close(),
+            }
+        }
         if settings::generation() != self.own_generation {
             // somebody else changed the settings (F10, Alt+Enter, the volume keys): show it
             let s = settings::current();
@@ -617,6 +701,86 @@ mod tests {
         assert!(!m.dim.is_default());
         m.dim.set_default();
         assert_eq!(m.take_changes().last(), Some(&SettingChange::BackgroundDim(Settings::default().dim as f64)));
+    }
+
+    /// Each control of the User Interface, Gameplay, Audio and Input sections that osu-rs has a feature for writes its own field.
+    #[test]
+    fn the_new_controls_write_their_settings() {
+        let mut s = Settings::default();
+        let (m, skins, frames) = model_for(&s);
+        m.num("menu_cursor_size").set(1.5);
+        m.num("hold_delay").set(450.0);
+        m.num("positional").set(0.7);
+        m.flag("menu_voice").set(false);
+        m.flag("song_select_blur").set(false);
+        // these two start at what the user's lazer `game.ini` holds: flip whatever it is
+        let (combo, hits) = (m.flag("always_first_combo_break"), m.flag("beatmap_hitsounds"));
+        let (combo_was, hits_was) = (combo.get(), hits.get());
+        combo.set(!combo_was);
+        hits.set(!hits_was);
+        m.choice("random_algorithm").set(1);
+        for c in m.take_changes() {
+            assert!(apply_change(&mut s, &c, &skins, &frames), "{c:?}");
+        }
+        assert_eq!((s.menu_cursor_size, s.hold_delay, s.positional), (1.5, 450.0, Some(0.7)));
+        assert!(!s.menu_voice && !s.song_select_blur && s.true_random);
+        assert_eq!((s.first_combo_break, s.beatmap_hitsounds), (Some(!combo_was), Some(!hits_was)));
+        // the model shows them again after a reload
+        let (m2, ..) = model_for(&s);
+        assert_eq!((m2.num("menu_cursor_size").get(), m2.num("hold_delay").get(), m2.num("positional").get()), (1.5, 450.0, 0.7f32 as f64));
+        assert!(!m2.flag("menu_voice").get() && !m2.flag("song_select_blur").get());
+        assert_eq!((m2.flag("always_first_combo_break").get(), m2.flag("beatmap_hitsounds").get()), (!combo_was, !hits_was));
+        assert_eq!(m2.choice("random_algorithm").get(), 1);
+        assert!(m2.take_changes().is_empty());
+    }
+
+    /// A control of a feature osu-rs lacks shows disabled and cannot change anything.
+    #[test]
+    fn controls_without_a_feature_are_disabled() {
+        let (m, ..) = model_for(&Settings::default());
+        for key in ["cursor_rotation", "menu_tips", "fade_playfield", "key_overlay", "mouse_disable_wheel"] {
+            let f = m.flag(key);
+            assert!(f.disabled.get(), "{key}");
+            assert!(!f.set(!f.get()), "{key}");
+        }
+        assert!(m.num("ui_scale").disabled.get() && !m.num("ui_scale").set(1.2));
+        assert!(m.choice("hud_mode").disabled.get());
+        assert!(m.take_changes().is_empty());
+        // the ones that are wired are enabled
+        assert!(!m.flag("menu_voice").disabled.get() && !m.num("hold_delay").disabled.get() && !m.choice("random_algorithm").disabled.get());
+    }
+
+    /// The overlay's pop in and pop out sounds are handed to the host, panned left as lazer's `SettingsPanel` does (skipped without `.assets/lazer`).
+    #[test]
+    fn opening_and_closing_make_their_sounds() {
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        let Ok(fonts) = crate::lazer_select::read_fonts(&assets) else { return };
+        let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
+        assert!(l.take_samples().is_empty(), "building plays nothing");
+        l.open();
+        let opened = l.take_samples();
+        assert_eq!(opened.iter().map(|s| (s.name.as_str(), s.balance)).collect::<Vec<_>>(), vec![("UI/settings-pop-in", -0.6)]);
+        l.close();
+        let closed = l.take_samples();
+        assert_eq!(closed.iter().map(|s| (s.name.as_str(), s.balance)).collect::<Vec<_>>(), vec![("UI/overlay-pop-out", -0.6)]);
+        assert!(l.take_samples().is_empty());
+    }
+
+    /// A slider at its default shows no revert button: the `float` settings compare as floats.
+    #[test]
+    fn a_float_slider_at_its_default_is_default() {
+        let s = Settings { positional: Some(0.2), menu_cursor_size: 1.0, hold_delay: 200.0, ..Settings::default() };
+        let (m, ..) = model_for(&s);
+        assert!(m.num("positional").is_default());
+        assert!(m.num("menu_cursor_size").is_default());
+        assert!(m.num("hold_delay").is_default());
+    }
+
+    /// The song-select blur keeps osu-rs's own default (on), lazer's is off.
+    #[test]
+    fn the_blur_default_is_the_apps() {
+        let (m, ..) = model_for(&Settings::default());
+        assert!(m.flag("song_select_blur").get() && m.flag("song_select_blur").is_default());
     }
 
     #[test]

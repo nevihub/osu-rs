@@ -43,6 +43,9 @@ pub struct PanelOptions {
     pub shown: bool,
 }
 
+/// `OsuGameBase.SFX_STEREO_STRENGTH`
+const SFX_STEREO_STRENGTH: f64 = 0.6;
+
 struct SidebarButton {
     root: NodeId,
     icon_text: NodeId,
@@ -57,6 +60,8 @@ struct SidebarButton {
 pub enum PanelEvent {
     /// the player asked to close the panel (a click outside, Escape)
     CloseRequested,
+    /// the "Open osu! folder" button was pressed
+    OpenFolder,
 }
 
 pub struct SettingsPanel {
@@ -87,6 +92,8 @@ pub struct SettingsPanel {
     last_clicked: Option<usize>,
     dim_current: Vec<Cell<Option<bool>>>,
     loading: LoadingLayer,
+    /// the pop in and pop out samples the host plays (name, balance)
+    pop_samples: RefCell<Vec<(&'static str, f64)>>,
 }
 
 struct SearchParts {
@@ -179,9 +186,11 @@ impl SettingsPanel {
         // lazer: the sections start below the header (the scroll's `Content` is offset by the header's height)
         tree.set_y(search_container, HEADER_HEIGHT);
         let keys_request: Rc<Cell<bool>> = Rc::default();
+        let events: Rc<RefCell<Vec<PanelEvent>>> = Rc::default();
         let ids = {
             let r = keys_request.clone();
-            let ctx = SectionCtx { model: &model, app_extras: opts.app_extras, open_keys: Rc::new(move || r.set(true)) };
+            let ev = events.clone();
+            let ctx = SectionCtx { model: &model, app_extras: opts.app_extras, open_keys: Rc::new(move || r.set(true)), open_folder: Rc::new(move || ev.borrow_mut().push(PanelEvent::OpenFolder)) };
             build_sections(tree, input, &sx, search_container, &ctx)
         };
         let sections = ids;
@@ -229,7 +238,6 @@ impl SettingsPanel {
                 }),
             );
         }
-        let events: Rc<RefCell<Vec<PanelEvent>>> = Rc::default();
         {
             // a click on the strip of the popover container outside the content closes the panel: handled by the host (it knows the screen)
             let _ = dismiss;
@@ -264,6 +272,7 @@ impl SettingsPanel {
             last_clicked: None,
             dim_current: Vec::new(),
             loading,
+            pop_samples: RefCell::new(Vec::new()),
         };
         panel.dim_current = (0..panel.sections.len()).map(|_| Cell::new(None)).collect();
         // dim handlers: a click on a section that is not the current one scrolls to it
@@ -307,7 +316,14 @@ impl SettingsPanel {
             return;
         }
         self.shown = true;
+        // lazer: SettingsPanel.PopInSampleName, PopInOutSampleBalance (OsuFocusedOverlayContainer plays it from PopIn)
+        self.pop_samples.borrow_mut().push(("UI/settings-pop-in", -SFX_STEREO_STRENGTH));
         tree.apply_op(self.root, Op::MoveToX { x: 0.0, duration: TRANSITION_MS, easing: Easing::OutQuint });
+    }
+
+    /// The samples the panel's own opening and closing played since the last call (`(name, balance)`).
+    pub fn take_pop_samples(&self) -> Vec<(&'static str, f64)> {
+        std::mem::take(&mut *self.pop_samples.borrow_mut())
     }
 
     /// `SettingsOverlay.Hide`: the panel slides out.
@@ -316,6 +332,7 @@ impl SettingsPanel {
             return;
         }
         self.shown = false;
+        self.pop_samples.borrow_mut().push(("UI/overlay-pop-out", -SFX_STEREO_STRENGTH));
         self.keys.hide(tree);
         tree.apply_op(self.root, Op::MoveToX { x: -(PANEL_WIDTH + SIDEBAR_WIDTH), duration: TRANSITION_MS, easing: Easing::OutQuint });
     }
@@ -604,11 +621,14 @@ fn build_search(tree: &mut Tree, sx: &Sx, parent: NodeId) -> SearchParts {
     SearchParts { fixed, placeholder: tb.placeholder, flow: tb.text_flow }
 }
 
-fn constrained_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>, size: f32, scale: f32) -> NodeId {
+/// A `ConstrainedIconContainer` of the given size around a `SpriteIcon` at its texture's size, scaled to fit.
+fn constrained_icon_fit(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>, size: f32) -> NodeId {
     let c = named(tree, parent, "ConstrainedIconContainer");
     tree.set_size(c, v2(size, size));
-    let i = sprite_icon(tree, c, glyph, size / scale);
+    let side = glyph.as_ref().map_or(100.0, |g| g.width().max(g.height()) as f32);
+    let i = osu_ui::icons::add_sprite_icon(tree, c, glyph);
     anchor_origin(tree, i, Anchor::CENTRE);
+    let scale = size / side;
     tree.set_scale(i, v2(scale, scale));
     c
 }
@@ -630,7 +650,7 @@ fn build_footer(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: Node
     tree.set_auto_size_axes(flow, Axes::Y);
     tree.set_direction(flow, FillDirection::Vertical);
     tree.set_padding(flow, pad(0.0, 0.0, 10.0, 0.0));
-    let icon_c = constrained_icon(tree, flow, sx.glyphs.osu_logo.clone(), 20.0, 0.22);
+    let icon_c = constrained_icon_fit(tree, flow, sx.glyphs.osu_logo.clone(), 20.0);
     anchor_origin(tree, icon_c, Anchor::TOP_CENTRE);
     tree.set_colour(icon_c, col(Color4::new(0.5, 0.5, 0.5, 1.0)));
     let name = text(tree, footer, "osu!", font(Typeface::Torus, 18.0, FontWeight::Bold));
@@ -713,10 +733,12 @@ fn build_sidebar(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: Nod
     let mut buttons = Vec::new();
     for (i, s) in sections.iter().enumerate() {
         let root = named(tree, flow, "SidebarIconButton");
+        // lazer: SidebarIconButton.load: `UseSmallerSidebarButton` scales the height, the icon and the text by 0.8 and indents the button by the icon size
+        let scale = if s.small { 0.8f32 } else { 1.0 };
         tree.set_relative_size_axes(root, Axes::X);
         tree.set_width(root, 1.0);
-        tree.set_height(root, 46.0);
-        tree.set_padding(root, pad(2.5, 5.0, 2.5, 5.0));
+        tree.set_height(root, 46.0 * scale);
+        tree.set_padding(root, pad(2.5 * scale, 5.0 + if s.small { 20.0 } else { 0.0 }, 2.5 * scale, 5.0 + if s.small { 20.0 } else { 0.0 }));
         let container = tree.add(root, Kind::Container);
         anchor_origin(tree, container, Anchor::CENTRE);
         tree.set_relative_size_axes(container, Axes::BOTH);
@@ -733,13 +755,12 @@ fn build_sidebar(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: Nod
         tree.set_relative_size_axes(content, Axes::BOTH);
         tree.set_width(content, 1.0);
         tree.set_height(content, 1.0);
-        let icon = constrained_icon(tree, content, s.icon.clone(), 20.0, 0.2);
+        let icon = constrained_icon_fit(tree, content, s.icon.clone(), 20.0 * scale);
         tree.set_anchor(icon, Anchor::CENTRE_LEFT);
         tree.set_origin(icon, Anchor::CENTRE);
         // shortcut: lazer's button lays the icon 12.5 further right than its `X = 20` says (its own padding is not ported)
         tree.set_x(icon, 32.5);
-        // (the icon sprite is 100 px, scaled to a fifth)
-        let t = text(tree, content, s.title, font(Typeface::Torus, 16.0, FontWeight::Regular));
+        let t = text(tree, content, s.title, font(Typeface::Torus, 16.0 * scale, FontWeight::Regular));
         anchor_origin(tree, t, Anchor::CENTRE_LEFT);
         tree.set_x(t, 50.0);
         let indicator = tree.add(container, Kind::Container);

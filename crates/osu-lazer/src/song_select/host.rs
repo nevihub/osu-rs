@@ -160,6 +160,8 @@ pub struct SongSelectHost {
     pub mouse: Option<Vec2>,
     /// The menu cursor is drawn (off while another layer draws its own cursor over the screen).
     pub cursor_visible: bool,
+    /// lazer: `OsuSetting.MenuCursorSize` (the host sets the player's value; default 1)
+    pub menu_cursor_size: f32,
     /// where the mod select goes (between the screen and the footer)
     mods_node: NodeId,
     assets: std::path::PathBuf,
@@ -206,7 +208,6 @@ impl SongSelectHost {
         tree.set_type_name(cursor, "MenuCursor");
         // lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs Cursor.load: the sprite's top-left (the arrow's tip) sits at the
         // pointer, and the cursor container is scaled by `MenuCursorSize * base_scale` (base_scale 0.15).
-        // shortcut: MenuCursorSize is lazer's default 1.0 (not read from the player's lazer settings yet).
         tree.set_origin(cursor, Anchor::TOP_LEFT);
         tree.set_scale(cursor, osu_ui::Vec2::splat(MENU_CURSOR_SIZE * MENU_CURSOR_BASE_SCALE));
         let mut store = TextureStore::new(assets, "resources", 2.0);
@@ -231,6 +232,7 @@ impl SongSelectHost {
             shift: false,
             mouse: None,
             cursor_visible: true,
+            menu_cursor_size: MENU_CURSOR_SIZE,
             mods_node,
             assets: assets.to_path_buf(),
             playback: env.hover_playback.clone(),
@@ -436,6 +438,7 @@ impl SongSelectHost {
             let local = self.tree.to_local_space(self.content, m);
             self.tree.set_position(self.cursor, local);
         }
+        self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(self.menu_cursor_size * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
         self.tree.update();
         let mut out = Vec::new();

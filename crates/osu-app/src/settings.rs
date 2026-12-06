@@ -189,6 +189,22 @@ pub struct Settings {
     /// Presentation=Lazer: song select hands over to lazer's player loader (holds about 2.3 s) before the play. Off: the play starts as soon
     /// as it is loaded (default on, as lazer). Instant restarts never go through the loader.
     pub show_loader: bool,
+    /// The main menu's and song select's cursor size, 1.0 = as drawn (lazer: `MenuCursorSize`, 0.5 to 2).
+    pub menu_cursor_size: f32,
+    /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
+    pub hold_delay: f64,
+    /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
+    pub menu_voice: bool,
+    /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
+    pub song_select_blur: bool,
+    /// The random button picks any beatmap, repeats allowed (lazer: `RandomSelectAlgorithm.Random`); off: never repeats until all were picked.
+    pub true_random: bool,
+    /// The left-right spread of hit sounds (lazer: `PositionalHitsoundsLevel`); `None`: the value in lazer's own `game.ini`.
+    pub positional: Option<f32>,
+    /// The map's own hit sound files take part (lazer: `BeatmapHitsounds`); `None`: lazer's `game.ini`.
+    pub beatmap_hitsounds: Option<bool>,
+    /// The first combo break of a play always makes its sound (lazer: `AlwaysPlayFirstComboBreak`); `None`: lazer's `game.ini`.
+    pub first_combo_break: Option<bool>,
 }
 
 impl Default for Settings {
@@ -216,6 +232,14 @@ impl Default for Settings {
             presentation: Presentation::Lazer,
             controls: Controls::Lazer,
             show_loader: true,
+            menu_cursor_size: 1.0,
+            hold_delay: 200.0,
+            menu_voice: true,
+            song_select_blur: true,
+            true_random: false,
+            positional: None,
+            beatmap_hitsounds: None,
+            first_combo_break: None,
         }
     }
 }
@@ -252,6 +276,14 @@ impl Settings {
             "presentation": self.presentation.name(),
             "controls": self.controls.name(),
             "show_player_loader": self.show_loader,
+            "menu_cursor_size": self.menu_cursor_size,
+            "ui_hold_activation_delay": self.hold_delay,
+            "menu_voice": self.menu_voice,
+            "song_select_background_blur": self.song_select_blur,
+            "random_select_true_random": self.true_random,
+            "positional_hitsounds_level": self.positional,
+            "beatmap_hitsounds": self.beatmap_hitsounds,
+            "always_play_first_combo_break": self.first_combo_break,
         })
     }
 
@@ -318,6 +350,31 @@ impl Settings {
         }
         if let Some(b) = v.get("show_player_loader").and_then(Value::as_bool) {
             s.show_loader = b;
+        }
+        if let Some(x) = f("menu_cursor_size") {
+            s.menu_cursor_size = clamp(x, 0.5, 2.0) as f32;
+        }
+        if let Some(x) = f("ui_hold_activation_delay") {
+            s.hold_delay = clamp(x, 0.0, 500.0);
+        }
+        let flag = |k: &str| v.get(k).and_then(Value::as_bool);
+        if let Some(b) = flag("menu_voice") {
+            s.menu_voice = b;
+        }
+        if let Some(b) = flag("song_select_background_blur") {
+            s.song_select_blur = b;
+        }
+        if let Some(b) = flag("random_select_true_random") {
+            s.true_random = b;
+        }
+        if v.get("positional_hitsounds_level").is_some() {
+            s.positional = f("positional_hitsounds_level").map(|x| clamp(x, 0.0, 1.0) as f32);
+        }
+        if v.get("beatmap_hitsounds").is_some() {
+            s.beatmap_hitsounds = flag("beatmap_hitsounds");
+        }
+        if v.get("always_play_first_combo_break").is_some() {
+            s.first_combo_break = flag("always_play_first_combo_break");
         }
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
@@ -515,6 +572,27 @@ static LIGHTEN: AtomicBool = AtomicBool::new(true);
 /// `Presentation` and `Controls` as bits (0 Lazer, 1 Stable): read every frame and on every key.
 static PRESENTATION: AtomicU8 = AtomicU8::new(0);
 static CONTROLS: AtomicU8 = AtomicU8::new(0);
+/// The menu settings that screens read every frame (or per sound): menu cursor size (f32 bits), hold delay (f64 bits), and the flags.
+static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
+static MENU_VOICE: AtomicBool = AtomicBool::new(true);
+static SONG_BLUR: AtomicBool = AtomicBool::new(true);
+static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
+
+/// Copies the values the lock-free readers use.
+fn publish(s: &Settings) {
+    SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
+    SCAN_RIGHT.store(s.key_right.scan, Ordering::Relaxed);
+    DIM.store(s.dim.to_bits(), Ordering::Relaxed);
+    LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
+    PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
+    CONTROLS.store(s.controls.bits(), Ordering::Relaxed);
+    MENU_CURSOR.store(s.menu_cursor_size.to_bits(), Ordering::Relaxed);
+    HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
+    MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
+    SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
+    TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
+}
 
 fn cell() -> &'static Mutex<Settings> {
     CURRENT.get_or_init(|| {
@@ -522,12 +600,7 @@ fn cell() -> &'static Mutex<Settings> {
             Some(p) => load_from(&p, AudioSettings::lazer_dir().as_deref(), crate::keys::stable_cfg().as_deref()),
             None => Settings::default(),
         };
-        SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
-        SCAN_RIGHT.store(s.key_right.scan, Ordering::Relaxed);
-        DIM.store(s.dim.to_bits(), Ordering::Relaxed);
-        LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
-        PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
-        CONTROLS.store(s.controls.bits(), Ordering::Relaxed);
+        publish(&s);
         Mutex::new(s)
     })
 }
@@ -598,12 +671,7 @@ pub fn save_now() {
 pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut g = cell().lock().expect("settings lock");
     f(&mut g);
-    SCAN_LEFT.store(g.key_left.scan, Ordering::Relaxed);
-    SCAN_RIGHT.store(g.key_right.scan, Ordering::Relaxed);
-    DIM.store(g.dim.to_bits(), Ordering::Relaxed);
-    LIGHTEN.store(g.lighten_during_breaks, Ordering::Relaxed);
-    PRESENTATION.store(g.presentation.bits(), Ordering::Relaxed);
-    CONTROLS.store(g.controls.bits(), Ordering::Relaxed);
+    publish(&g);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     g.clone()
 }
@@ -686,9 +754,64 @@ pub fn skin_names() -> Vec<String> {
     out
 }
 
+/// The menus' cursor size now (lazer: `MenuCursorSize`). Starts the settings on the first call.
+pub fn menu_cursor_size() -> f32 {
+    let _ = cell();
+    f32::from_bits(MENU_CURSOR.load(Ordering::Relaxed))
+}
+
+/// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`).
+pub fn hold_delay() -> f64 {
+    let _ = cell();
+    f64::from_bits(HOLD_DELAY.load(Ordering::Relaxed))
+}
+
+/// Whether the intro plays its welcome voice (lazer: `MenuVoice`).
+pub fn menu_voice() -> bool {
+    let _ = cell();
+    MENU_VOICE.load(Ordering::Relaxed)
+}
+
+/// Whether song select blurs the picture behind it (lazer: `SongSelectBackgroundBlur`).
+pub fn song_select_blur() -> bool {
+    let _ = cell();
+    SONG_BLUR.load(Ordering::Relaxed)
+}
+
+/// Whether the random button picks any map (lazer: `RandomSelectAlgorithm.Random`) instead of never repeating.
+pub fn true_random() -> bool {
+    let _ = cell();
+    TRUE_RANDOM.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overlay_settings_survive_the_file() {
+        let s = Settings {
+            menu_cursor_size: 1.8,
+            hold_delay: 350.0,
+            menu_voice: false,
+            song_select_blur: false,
+            true_random: true,
+            positional: Some(0.6),
+            beatmap_hitsounds: Some(false),
+            first_combo_break: Some(false),
+            ..Settings::default()
+        };
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.menu_cursor_size, back.hold_delay, back.positional), (1.8, 350.0, Some(0.6)));
+        assert!(!back.menu_voice && !back.song_select_blur && back.true_random);
+        assert_eq!((back.beatmap_hitsounds, back.first_combo_break), (Some(false), Some(false)));
+        // a file without them (written by an older build) keeps the defaults; `null` means lazer's value
+        let old = Settings::from_json(&serde_json::json!({"volume_master": 0.5}), &Settings::default());
+        assert_eq!((old.menu_cursor_size, old.hold_delay, old.positional, old.menu_voice), (1.0, 200.0, None, true));
+        // out-of-range values are clamped
+        let wild = Settings::from_json(&serde_json::json!({"menu_cursor_size": 9.0, "ui_hold_activation_delay": -5.0}), &Settings::default());
+        assert_eq!((wild.menu_cursor_size, wild.hold_delay), (2.0, 0.0));
+    }
 
     #[test]
     fn json_round_trip() {

@@ -94,6 +94,10 @@ pub fn feed_gpu(t: Option<std::time::Duration>) {
 
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
     with(|h| {
+        // the settings overlay's hover, click and toggle sounds
+        if let Some(l) = h.lazer_options.as_mut() {
+            l.play_samples(audio);
+        }
         if h.overlay.visible() {
             let a = audio.stats();
             h.overlay.audio(AudioSample { output_delay_ms: a.output_delay_ms, period_ms: a.period_ms, clock_ms, rate, playing, voices: Some(a.active_voices + a.active_loops) });

@@ -118,6 +118,20 @@ impl AudioSettings {
         self
     }
 
+    /// The player's own values from osu-rs's settings overlay replace what lazer's `game.ini` holds (`None`: keep lazer's).
+    pub fn with_overrides(mut self, positional: Option<f32>, beatmap_hitsounds: Option<bool>, first_combo_break: Option<bool>) -> Self {
+        if let Some(v) = positional {
+            self.positional = v;
+        }
+        if let Some(v) = beatmap_hitsounds {
+            self.beatmap_hitsounds = v;
+        }
+        if let Some(v) = first_combo_break {
+            self.always_play_first_combo_break = v;
+        }
+        self
+    }
+
     /// Everything off (`--mute`).
     pub fn muted(mut self) -> Self {
         self.master = 0.0;
@@ -142,6 +156,10 @@ mod tests {
         assert_eq!(new.hitsound, 0.6);
         // A value the user set is kept.
         assert_eq!(AudioSettings::from_text(framework, "HitsoundVolume = 0.4\nVersion = 2026.624.0-lazer\n").hitsound, 0.4);
+        // The overlay's values win over lazer's file.
+        let o = s.with_overrides(Some(0.5), Some(true), Some(false));
+        assert_eq!((o.positional, o.beatmap_hitsounds, o.always_play_first_combo_break), (0.5, true, false));
+        assert_eq!(s.with_overrides(None, None, None), s);
         // Nothing at all: lazer's defaults.
         assert_eq!(AudioSettings::from_text("", ""), AudioSettings::default());
     }

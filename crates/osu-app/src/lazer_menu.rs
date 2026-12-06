@@ -278,9 +278,8 @@ impl LazerMenu {
         tree.set_type_name(cursor, "MenuCursor");
         // lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs Cursor.load: the sprite's top-left (the arrow's tip) sits at the
         // pointer, and the cursor container is scaled by `MenuCursorSize * base_scale` (base_scale 0.15).
-        // shortcut: MenuCursorSize is lazer's default 1.0 (not read from the player's lazer settings yet).
         tree.set_origin(cursor, Anchor::TOP_LEFT);
-        tree.set_scale(cursor, osu_ui::Vec2::splat(MENU_CURSOR_SIZE * MENU_CURSOR_BASE_SCALE));
+        tree.set_scale(cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
         let mut store = TextureStore::new(assets, "resources", 2.0);
         tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
         tree.set_alpha(cursor, 0.0);
@@ -403,6 +402,8 @@ impl LazerMenu {
             self.tree.update();
         }
         self.screen.begin_frame(t);
+        // lazer: `UIHoldActivationDelay` is read by the hold overlay when a hold begins
+        self.screen.hold().set_delay(crate::settings::hold_delay());
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
         let mouse = Some(self.input.state.mouse_position);
@@ -429,7 +430,10 @@ impl LazerMenu {
                     outro_logo(&mut self.tree, self.screen.logo().node());
                     self.fade = BackgroundFade { from: self.fade.at(t), to: 0.0, start: t, ms: 100.0, sine: false };
                     self.exit_at = Some(t);
-                    out.push(MenuAction::Sound(HostSample { name: "Intro/seeya".into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
+                    // `MenuVoice` off: no goodbye voice
+                    if crate::settings::menu_voice() {
+                        out.push(MenuAction::Sound(HostSample { name: "Intro/seeya".into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
+                    }
                 }
                 MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(),
                 MainMenuEvent::Sound(s) => out.push(MenuAction::Sound(HostSample { name: s.name, frequency: s.frequency, volume: s.volume, balance: s.balance })),
@@ -508,6 +512,8 @@ impl LazerMenu {
             let local = self.tree.to_local_space(self.content, m);
             self.tree.set_position(self.cursor, local);
         }
+        // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live)
+        self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
     }
 
@@ -541,8 +547,6 @@ impl LazerMenu {
 
 /// lazer: MenuCursorContainer.Cursor `base_scale`.
 const MENU_CURSOR_BASE_SCALE: f32 = 0.15;
-/// lazer: OsuConfigManager `MenuCursorSize` default.
-const MENU_CURSOR_SIZE: f32 = 1.0;
 
 #[cfg(test)]
 mod tests {
