@@ -30,7 +30,7 @@ fn check(map: &str, golden: &str) {
     let dump = root().join(format!("reference/golden/ui/argon-playfield/{golden}.json"));
     let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     let Some(py) = python().filter(|_| ok) else {
-        eprintln!("SKIPPED: python, {} or the lazer assets are missing", dump.display());
+        skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
     let dir = out_dir(golden);

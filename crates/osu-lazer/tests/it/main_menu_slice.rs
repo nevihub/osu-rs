@@ -24,15 +24,16 @@ fn root() -> PathBuf {
 fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool) -> Option<MainMenuSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return None;
     }
     Some(MainMenuSlice::new(SliceConfig { width, height, target, snapshot_times: times.to_vec(), assets, script, grey_unavailable: grey }))
 }
 
 fn python(args: &[&str]) -> Option<(bool, String)> {
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))?;
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().ok()?;
+    // no python is a failure, never a pass
+    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
+    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     Some((out.status.success(), text))
 }
@@ -46,7 +47,7 @@ fn temp(name: &str) -> PathBuf {
 /// Compares the slice's dump with the oracle file: the tree, and the trace when `trace` is set. `Err` carries the compare output.
 fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) -> Option<Result<(), String>> {
     if !golden.exists() {
-        eprintln!("SKIPPED: no golden {}", golden.display());
+        skipped!("no golden {}", golden.display());
         return None;
     }
     let ours = temp(&format!("{name}.json"));
@@ -54,8 +55,7 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) ->
     slice.write_document(&ours).expect("write the dump");
     let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
     if !ok {
-        eprintln!("SKIPPED: python could not prune the golden: {text}");
-        return None;
+        panic!("python could not prune the golden: {text}");
     }
     if trace {
         // the app's cursor plays these two samples, the screen does not
@@ -94,7 +94,7 @@ fn tree_check(target: Target, name: &str, width: u32, height: u32, dir: &str) {
 fn visualiser_amplitudes_match_the_oracle() {
     let golden = root().join("reference/golden/ui/mm-vis/main-menu-vis.json");
     let Ok(text) = std::fs::read_to_string(&golden) else {
-        eprintln!("SKIPPED: no golden {}", golden.display());
+        skipped!("no golden {}", golden.display());
         return;
     };
     let gold: Value = serde_json::from_str(&text).expect("golden json");
@@ -161,7 +161,7 @@ fn tree_main_menu_logo_720p() {
 
 fn scripted(name: &str, times: &[f64]) {
     let Ok(text) = std::fs::read_to_string(root().join(format!("tools/lazer-oracle/scripts/{name}.json"))) else {
-        eprintln!("SKIPPED: no script {name}");
+        skipped!("no script {name}");
         return;
     };
     let script: Value = serde_json::from_str(&text).expect("script json");

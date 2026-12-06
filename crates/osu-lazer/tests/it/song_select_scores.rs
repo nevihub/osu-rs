@@ -9,7 +9,7 @@ use std::path::PathBuf;
 fn scores_fill_the_leaderboard_and_hide_the_placeholder() {
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
     if !assets.exists() {
-        eprintln!("SKIPPED: no .assets/lazer");
+        skipped!("no .assets/lazer");
         return;
     }
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: synthetic_library(20, 3), select: Some((1, 0)), script: serde_json::Value::Null };

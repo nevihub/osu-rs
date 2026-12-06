@@ -95,6 +95,12 @@ namespace LazerOracle
                         w.Double("bpm", map.DynamicApi.Get<double>("BPM"));
                         // BeatmapMetadata.PreviewTime: -1 when the map has none, else already offset by the decoder.
                         w.WriteNumber("preview_time_ms", meta.DynamicApi.Get<int>("PreviewTime"));
+                        // BeatmapInfo.Difficulty (BeatmapDifficulty, embedded): what song select's filter (ar>9, cs<4, ...) reads.
+                        var difficulty = map.DynamicApi.Get<IEmbeddedObject>("Difficulty");
+                        w.Float("approach_rate", difficulty.DynamicApi.Get<float>("ApproachRate"));
+                        w.Float("circle_size", difficulty.DynamicApi.Get<float>("CircleSize"));
+                        w.Float("overall_difficulty", difficulty.DynamicApi.Get<float>("OverallDifficulty"));
+                        w.Float("drain_rate", difficulty.DynamicApi.Get<float>("DrainRate"));
                         double stars = map.DynamicApi.Get<double>("StarRating");
 
                         if (stars >= 0)

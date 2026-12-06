@@ -70,6 +70,14 @@ pub struct Difficulty {
     /// when the index has one (`preview_time_ms`), the file's own value (format offset applied) for imported sets.
     /// `None` when unknown or when the map has no preview point.
     pub preview_time_ms: Option<i64>,
+    /// lazer: `BeatmapInfo.Difficulty` (`BeatmapDifficulty`): the stored `ApproachRate`, `CircleSize`, `OverallDifficulty` and
+    /// `DrainRate` (HP) of the difficulty, before mods. Lazer: its database; imported and stable sets: the `.osu` file's
+    /// `[Difficulty]` section as `LegacyBeatmapDecoder` reads it (clamped to 0..10, AR = OD when the file has no ApproachRate,
+    /// 5 for a missing key). An index file written before these existed has `5.0` for all four.
+    pub approach_rate: f32,
+    pub circle_size: f32,
+    pub overall_difficulty: f32,
+    pub drain_rate: f32,
     /// Lazer: sha256 of the .osu file. Imported: the .osu file name inside the set folder.
     pub(crate) osu_ref: String,
 }

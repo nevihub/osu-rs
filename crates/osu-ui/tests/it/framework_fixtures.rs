@@ -962,7 +962,7 @@ fn compare_file(spec_file: &str, golden_file: &str, check_load_state: bool) {
     let spec_path = root_dir().join("tests/fixtures").join(spec_file);
     let golden_path = root_dir().join("../../reference/golden/ui-framework").join(golden_file);
     if !golden_path.exists() {
-        eprintln!("SKIPPED framework_fixtures_match_oracle ({spec_file}): {} is missing. Make it with: lazer-oracle framework-fixtures crates/osu-ui/tests/fixtures/{spec_file} -o reference/golden/ui-framework/{golden_file}", golden_path.display());
+        skipped!("framework_fixtures_match_oracle ({spec_file}): {} is missing. Make it with: lazer-oracle framework-fixtures crates/osu-ui/tests/fixtures/{spec_file} -o reference/golden/ui-framework/{golden_file}", golden_path.display());
         return;
     }
     let spec: Json = serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("read spec")).expect("parse spec");

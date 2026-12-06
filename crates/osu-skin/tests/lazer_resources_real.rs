@@ -1,6 +1,6 @@
 //! Extracts from a real lazer install into a temp folder and compares every file byte for byte with the folders
 //! `.assets/lazer` and `.assets/lazer-classic` of a development checkout (extracted earlier from the
-//! `ppy.osu.Game.Resources` NuGet package). Skipped (with a note) when there is no install or no `.assets`.
+//! `ppy.osu.Game.Resources` NuGet package). Opt in (`#[ignore]`): it fails when run without an install or without `.assets`.
 //!
 //! The install is found as the game finds it: `OSU_RS_LAZER_DIR`, `%LOCALAPPDATA%\osulazer\current`, `app-*`.
 //! Run: `OSU_RS_LAZER_DIR=<folder with osu.Game.Resources.dll> cargo test -p osu-skin --release --test lazer_resources_real -- --nocapture`
@@ -13,17 +13,13 @@ use std::path::PathBuf;
 /// them from `lazer`.
 const OLD_DEV_LEFTOVERS: [&str; 4] = ["Skins.Legacy.cursor-smoke@2x.png", "Skins.Legacy.cursor@2x.png", "Skins.Legacy.cursormiddle@2x.png", "Skins.Legacy.cursortrail@2x.png"];
 
+// Opt in: `cargo test -p osu-skin --test lazer_resources_real -- --ignored` (it reports as ignored in a normal run, never as passed).
 #[test]
+#[ignore = "needs a lazer install (OSU_RS_LAZER_DIR) and .assets/lazer; run with --ignored"]
 fn extraction_matches_the_dev_assets_byte_for_byte() {
-    let Ok(install) = lr::find_lazer_install() else {
-        eprintln!("skipped: no lazer install (set OSU_RS_LAZER_DIR)");
-        return;
-    };
+    let install = lr::find_lazer_install().expect("no lazer install (set OSU_RS_LAZER_DIR)");
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
-    if !assets.join("lazer").is_dir() || !assets.join("lazer-classic").is_dir() {
-        eprintln!("skipped: no .assets/lazer and .assets/lazer-classic");
-        return;
-    }
+    assert!(assets.join("lazer").is_dir() && assets.join("lazer-classic").is_dir(), "no .assets/lazer and .assets/lazer-classic");
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("lazer-resources");
     let t = std::time::Instant::now();

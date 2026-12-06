@@ -18,7 +18,7 @@ fn rig() -> Option<(Tree, HitCircleScene)> {
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() {
-            eprintln!("SKIPPED: .assets/lazer has no fonts");
+            skipped!(".assets/lazer has no fonts");
             return None;
         }
     }

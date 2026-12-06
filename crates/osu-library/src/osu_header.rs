@@ -1,6 +1,6 @@
 //! Just enough of a `.osu` text file to list a difficulty. No hit objects.
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Header {
     pub mode: i32,
     pub audio: String,
@@ -15,6 +15,33 @@ pub(crate) struct Header {
     pub preview_time_ms: Option<i64>,
     /// lazer `BeatmapInfo.Length`: last object end time minus first object start time, 0 with no objects.
     pub length_ms: f64,
+    /// lazer `BeatmapDifficulty` (`[Difficulty]`), clamped as `LegacyBeatmapDecoder.applyDifficultyRestrictions` does.
+    pub approach_rate: f32,
+    pub circle_size: f32,
+    pub overall_difficulty: f32,
+    pub drain_rate: f32,
+}
+
+impl Default for Header {
+    fn default() -> Self {
+        Header {
+            mode: 0,
+            audio: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            creator: String::new(),
+            version: String::new(),
+            set_id: None,
+            background: String::new(),
+            bpm: 0.0,
+            preview_time_ms: None,
+            length_ms: 0.0,
+            approach_rate: 5.0,
+            circle_size: 5.0,
+            overall_difficulty: 5.0,
+            drain_rate: 5.0,
+        }
+    }
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Header {
@@ -23,6 +50,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
     let mut h = Header::default();
     let mut section = "";
     let mut have_bpm = false;
+    let mut have_ar = false;
     let mut slider_multiplier = 1.4f64;
     // (time, beat length, uninherited) of every timing line, and (start, end_or_slider_parts) of objects.
     let mut timing: Vec<(f64, f64, bool)> = Vec::new();
@@ -53,11 +81,29 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
                 }
             }
             "Difficulty" => {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim() == "SliderMultiplier"
-                    && let Ok(m) = v.trim().parse::<f64>()
-                {
-                    slider_multiplier = m;
+                // lazer: LegacyBeatmapDecoder.handleDifficulty
+                if let Some((k, v)) = line.split_once(':') {
+                    let v = v.trim();
+                    match k.trim() {
+                        "SliderMultiplier" => {
+                            if let Ok(m) = v.parse::<f64>() {
+                                slider_multiplier = m;
+                            }
+                        }
+                        "HPDrainRate" => h.drain_rate = v.parse().unwrap_or(h.drain_rate),
+                        "CircleSize" => h.circle_size = v.parse().unwrap_or(h.circle_size),
+                        "OverallDifficulty" => {
+                            h.overall_difficulty = v.parse().unwrap_or(h.overall_difficulty);
+                            if !have_ar {
+                                h.approach_rate = h.overall_difficulty;
+                            }
+                        }
+                        "ApproachRate" => {
+                            h.approach_rate = v.parse().unwrap_or(h.approach_rate);
+                            have_ar = true;
+                        }
+                        _ => {}
+                    }
                 }
             }
             "HitObjects" => {
@@ -95,6 +141,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
             }
             _ => {}
         }
+    }
+    // lazer: LegacyBeatmapDecoder.applyDifficultyRestrictions (osu!standard: circle size 0..10 too)
+    for v in [&mut h.drain_rate, &mut h.circle_size, &mut h.overall_difficulty, &mut h.approach_rate] {
+        *v = v.clamp(0.0, 10.0);
     }
     h.length_ms = playable_length(&objects, &timing, slider_multiplier.clamp(0.4, 3.6));
     // lazer: LegacyBeatmapDecoder moves every time of a file older than format version 5 by 24 ms.
@@ -185,6 +235,19 @@ fn playable_length(objects: &[Obj], timing: &[(f64, f64, bool)], slider_multipli
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn difficulty_settings_follow_the_legacy_decoder() {
+        // lazer: LegacyBeatmapDecoder.handleDifficulty: AR follows OD until the file names an AR; clamped to 0..10; missing keys stay 5
+        let h = parse(b"osu file format v14\n[Difficulty]\nHPDrainRate:6.5\nCircleSize:4.2\nOverallDifficulty:8\n");
+        assert_eq!((h.drain_rate, h.circle_size, h.overall_difficulty, h.approach_rate), (6.5, 4.2, 8.0, 8.0));
+        let h = parse(b"osu file format v14\n[Difficulty]\nApproachRate:9.3\nOverallDifficulty:7\n");
+        assert_eq!((h.approach_rate, h.overall_difficulty, h.drain_rate, h.circle_size), (9.3, 7.0, 5.0, 5.0));
+        let h = parse(b"osu file format v14\n[Difficulty]\nApproachRate:11\nCircleSize:-2\n");
+        assert_eq!((h.approach_rate, h.circle_size), (10.0, 0.0));
+        let h = parse(b"osu file format v14\n");
+        assert_eq!((h.approach_rate, h.circle_size, h.overall_difficulty, h.drain_rate), (5.0, 5.0, 5.0, 5.0));
+    }
 
     #[test]
     fn length_with_slider() {

@@ -24,7 +24,7 @@ fn root() -> PathBuf {
 fn slice(width: u32, height: u32, times: &[f64], script: serde_json::Value) -> Option<ModSelectSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return None;
     }
     Some(ModSelectSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, script, map: ORACLE_MAP }))
@@ -43,7 +43,11 @@ fn compare(py: &str, golden: &Path, ours: &Path) -> String {
         .arg(ours)
         .output()
         .expect("python runs");
-    String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    // exit 1 is "some nodes differ" (judged below against the limits); a crash or a bad input is not
+    assert!(out.status.code().is_some_and(|c| c <= 1) && !text.contains("Traceback"), "ui_compare.py failed ({}):\n{text}", out.status);
+    assert!(text.lines().any(|l| l.starts_with("RESULT: ")), "ui_compare.py printed no RESULT line:\n{text}");
+    text
 }
 
 /// The most failures of each category the frames from 300 ms on may have: geometry 9 (a masked-away scrollbar, the harness' footer
@@ -73,7 +77,7 @@ fn limit(time: f64, category: &str) -> usize {
 fn check_tree(width: u32, height: u32, golden: &str) {
     let golden = root().join("reference/golden/ui/mod-select").join(golden);
     let (Some(py), true) = (python(), golden.exists()) else {
-        eprintln!("SKIPPED: python or {} is missing", golden.display());
+        skipped!("python or {} is missing", golden.display());
         return;
     };
     let Some(mut s) = slice(width, height, &TIMES, serde_json::Value::Null) else { return };
@@ -125,7 +129,7 @@ fn tree_matches_the_oracle_at_720p() {
 fn clicks_select_the_same_mods_as_lazer() {
     let script_file = root().join("tools/lazer-oracle/scripts/mod-select-events.json");
     let Ok(text) = std::fs::read_to_string(&script_file) else {
-        eprintln!("SKIPPED: no script");
+        skipped!("no script");
         return;
     };
     let script: serde_json::Value = serde_json::from_str(&text).expect("script json");
@@ -136,9 +140,13 @@ fn clicks_select_the_same_mods_as_lazer() {
     // collapses), 8100 DT deselected
     let got: Vec<(f64, &str)> = s.selected_log.iter().map(|(t, d)| (*t, d.as_str())).collect();
     assert_eq!(got, vec![(4100.0, "DT"), (6100.0, "DT(Speed change=1.79x)"), (8100.0, "")]);
-    // when the golden is there, the log agrees with it
+    // the log agrees with the oracle's
     let golden = root().join("reference/golden/ui/mod-select/events.json");
-    if let Ok(g) = std::fs::read_to_string(golden) {
+    let Ok(g) = std::fs::read_to_string(&golden) else {
+        skipped!("no golden {}", golden.display());
+        return;
+    };
+    {
         let g: serde_json::Value = serde_json::from_str(&g).expect("golden json");
         let mut want: Vec<(f64, String)> = Vec::new();
         for e in g["trace"].as_array().expect("trace") {
@@ -181,7 +189,7 @@ fn search_box_matches_the_oracle() {
     let golden = root().join("reference/golden/mod-select-search/search.json");
     let script_file = root().join("tools/lazer-oracle/scripts/mod-select-search.json");
     let (Ok(g), Ok(sc)) = (std::fs::read_to_string(&golden), std::fs::read_to_string(&script_file)) else {
-        eprintln!("SKIPPED: no golden or script");
+        skipped!("no golden or script");
         return;
     };
     let g: serde_json::Value = serde_json::from_str(&g).expect("golden json");

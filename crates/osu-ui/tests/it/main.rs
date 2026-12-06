@@ -1,3 +1,5 @@
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 mod common;
 mod framework_fixtures;
 mod invalidation_fuzz;

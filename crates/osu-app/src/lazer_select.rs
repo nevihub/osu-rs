@@ -40,9 +40,9 @@ pub fn read_fonts(assets: &Path) -> Result<FontStore, String> {
 
 /// The library as song select's sets: set `i` of the library is set `i` of the carousel and difficulty `j` is difficulty `j`, so a carousel
 /// id is a library id.
-// shortcut: the library has no AR/CS/OD/HP, tags, ranked status or dates besides `date_added`; those read as their defaults until a
-// difficulty is selected (then its file gives AR/CS/OD/HP). Filters on them (`ar>9`) see the defaults for maps not selected yet; upgrade
-// with a header cache in `osu-library`.
+// shortcut: the library has no tags, ranked status or dates besides `date_added`; those read as their defaults. AR/CS/OD/HP come from the
+// library for every difficulty (lazer's stored `BeatmapDifficulty`, or the `.osu` header for imported and stable sets), so filters on them
+// (`ar>9`) see the real numbers before any difficulty is selected.
 pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
     lib.sets()
         .iter()
@@ -62,6 +62,10 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
                     star_rating: d.star_rating.unwrap_or(0.0),
                     length_ms: d.length_ms,
                     bpm: d.bpm,
+                    approach_rate: d.approach_rate,
+                    drain_rate: d.drain_rate,
+                    circle_size: d.circle_size,
+                    overall_difficulty: d.overall_difficulty,
                     md5: d.md5.clone().unwrap_or_default(),
                     last_played_ms: d.last_played_ms,
                     background_file: d.background_file.clone(),
@@ -745,7 +749,75 @@ pub fn is_play(e: &HostEvent) -> Option<(u32, u16)> {
 
 #[cfg(test)]
 mod tests {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
+    use osu_lazer::song_select::carousel::Carousel;
+    use osu_lazer::song_select::criteria::FilterCriteria;
+
+    /// How many difficulties of `sets` song select's own filter keeps for `query`, on a freshly built carousel (nothing selected).
+    fn matching(sets: Vec<SetInfo>, query: &str) -> usize {
+        let mut c = Carousel::new(sets);
+        c.set_geometry(800.0, 190.0, 60.0);
+        let mut criteria = FilterCriteria::new();
+        criteria.apply_queries(query);
+        c.filter(criteria);
+        c.matched_beatmaps
+    }
+
+    /// A fresh library's filters see every difficulty's stored AR/CS/OD/HP before any selection (lazer filters on the stored `BeatmapDifficulty`).
+    #[test]
+    fn filters_on_difficulty_settings_work_before_anything_is_selected() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let hash = "a".repeat(64);
+        let diff = |name: &str, ar: f64, cs: f64, od: f64, hp: f64| {
+            serde_json::json!({
+                "difficulty_name": name, "md5": format!("md5-{name}"), "osu_sha256": hash, "audio_file": "a.mp3", "background_file": "",
+                "length_ms": 90000.0, "bpm": 180.0, "star_rating": 5.0,
+                "approach_rate": ar, "circle_size": cs, "overall_difficulty": od, "drain_rate": hp,
+            })
+        };
+        let set = |title: &str, diffs: Vec<serde_json::Value>| {
+            serde_json::json!({ "online_id": null, "title": title, "artist": "A", "creator": "C", "date_added_ms": 0, "files": {}, "difficulties": diffs })
+        };
+        let index = serde_json::json!({
+            "schema": 1, "files_root": tmp.path(), "collections": [],
+            "sets": [
+                set("Fast", vec![diff("Easy", 5.0, 4.0, 5.0, 5.0), diff("Insane", 10.0, 4.0, 9.0, 6.0)]),
+                set("Slow", vec![diff("Normal", 7.0, 3.5, 6.0, 3.0)]),
+            ],
+        });
+        let path = tmp.path().join("index.json");
+        std::fs::write(&path, serde_json::to_vec(&index).expect("json")).expect("write index");
+        let lib = Library::open_with_cache(Some(&path), &tmp.path().join("songs"), None).expect("library");
+        let sets = sets_of(&lib);
+        assert_eq!(matching(sets.clone(), ""), 3);
+        assert_eq!(matching(sets.clone(), "ar>9"), 1, "only the AR 10 difficulty");
+        assert_eq!(matching(sets.clone(), "ar>6"), 2);
+        assert_eq!(matching(sets.clone(), "cs<4"), 1);
+        assert_eq!(matching(sets.clone(), "od>=9"), 1);
+        assert_eq!(matching(sets, "hp<5"), 1);
+    }
+
+    /// The same on this PC's real library (the oracle's index): song select's `ar>9` keeps exactly the difficulties the index stores an AR over 9 for.
+    #[test]
+    fn the_real_library_filters_on_ar_before_any_selection() {
+        let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
+        let Ok(bytes) = std::fs::read(&index) else {
+            skipped!("{} is missing", index.display());
+            return;
+        };
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).expect("index json");
+        let count = |f: &dyn Fn(f64) -> bool| {
+            raw["sets"].as_array().expect("sets").iter().flat_map(|s| s["difficulties"].as_array().expect("difficulties")).filter(|d| d["approach_rate"].as_f64().is_some_and(f)).count()
+        };
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let lib = Library::open_with_cache(Some(&index), &tmp.path().join("songs"), None).expect("library");
+        let sets = sets_of(&lib);
+        let over_nine = count(&|ar| ar > 9.0);
+        assert!(over_nine > 0, "the real library has AR 10 maps (is the index from before the settings were added? regenerate it with the oracle)");
+        assert_eq!(matching(sets.clone(), "ar>9"), over_nine);
+        assert_eq!(matching(sets, "ar<4"), count(&|ar| ar < 4.0));
+    }
 
     #[test]
     fn the_beat_index_follows_the_timing_point() {
@@ -830,7 +902,7 @@ mod tests {
     fn the_background_is_drawn_sharp_and_blurred_on_the_gpu() {
         let cfg = osu_render::RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
         let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(320, 180, cfg)) else {
-            eprintln!("SKIPPED: no usable GPU adapter");
+            skipped!("no usable GPU adapter");
             return;
         };
         // a 400 x 200 picture (wider than the window: cut at the sides): black and white blocks of 50 px
@@ -879,12 +951,12 @@ mod tests {
     fn the_background_matches_lazers_blurred_background() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/background-blur");
         let Ok(picture) = image::open(dir.join("picture.png")) else {
-            eprintln!("SKIPPED: {} is missing", dir.display());
+            skipped!("{} is missing", dir.display());
             return;
         };
         let cfg = osu_render::RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
         let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
-            eprintln!("SKIPPED: no usable GPU adapter");
+            skipped!("no usable GPU adapter");
             return;
         };
         let rgba = picture.to_rgba8();

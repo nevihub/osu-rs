@@ -11,7 +11,7 @@ fn root() -> PathBuf {
 fn slice(script: serde_json::Value) -> Option<DialogSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return None;
     }
     Some(DialogSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, script, push_at: Some(0.0) }))

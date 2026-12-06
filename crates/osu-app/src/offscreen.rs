@@ -189,21 +189,40 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
 
     for (t, path) in times {
-        if let Some(rp) = replay.as_mut() {
-            // Every pass up to `t` goes to the judge, as the game would have fed it: a pass for each replay frame met on
-            // the way and a last one at `t`, the cursor interpolated.
-            rp.advance(t, |f| {
-                input = Replay::input_of(f);
-                let counting = pf.keys_counting(f.time);
-                keys.observe_counting(&input, f.time, counting);
-                judge.frame(f.time, &input);
-                if let Some(lf) = lazer_field.as_mut() {
-                    let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                    let break_time = pf.is_break_time(f.time);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
-                }
-                trail.push(f.time, input.cursor);
-            });
+        // The HUD's own animations run on the clock: a picture takes the frames before it too (every 20 ms, from 600 ms earlier, or
+        // from the last picture when that is nearer). The judge and the HUD go along the timeline together, as live play does: each
+        // HUD frame sees the judge as it is at that frame's time, never as it is at `t`.
+        let hud_from = lazer_hud.as_ref().map(|_| hud_at.filter(|a| t > *a && t - a < 600.0).map_or(t - 600.0, |a| a + 1e-3));
+        let mut steps: Vec<f64> = Vec::new();
+        if let Some(mut at) = hud_from {
+            while at < t {
+                steps.push(at);
+                at += 20.0;
+            }
+        }
+        steps.push(t);
+        for &at in &steps {
+            if let Some(rp) = replay.as_mut() {
+                // Every pass up to `at` goes to the judge, as the game would have fed it: a pass for each replay frame met on
+                // the way and a last one at `at`, the cursor interpolated.
+                rp.advance(at, |f| {
+                    input = Replay::input_of(f);
+                    let counting = pf.keys_counting(f.time);
+                    keys.observe_counting(&input, f.time, counting);
+                    judge.frame(f.time, &input);
+                    if let Some(lf) = lazer_field.as_mut() {
+                        let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
+                        let break_time = pf.is_break_time(f.time);
+                        lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
+                    }
+                    trail.push(f.time, input.cursor);
+                });
+            }
+            if at < t
+                && let Some(hud) = lazer_hud.as_mut()
+            {
+                hud.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: [w as f32, h as f32], mods: &args.mods, auto: replay.is_some() });
+            }
         }
         let info = HudInfo {
             time_ms: t,
@@ -235,15 +254,6 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             board: board.clone(),
         };
         if let Some(h) = lazer_hud.as_mut() {
-            // The HUD's own animations run on the clock: a picture takes the frames before it too (every 20 ms from 600 ms
-            // earlier when the last one is further back than that).
-            // shortcut: those frames see the judge as it is at `t`, not as it was then; upgrade when a picture needs a HUD in flight.
-            let from = hud_at.filter(|a| t - a < 100.0 && t > *a).map_or(t - 600.0, |a| a + 1e-3);
-            let mut at = from;
-            while at < t {
-                h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: info.window, mods: &args.mods, auto: replay.is_some() });
-                at += 20.0;
-            }
             h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, auto: replay.is_some() });
             hud_at = Some(t);
         }

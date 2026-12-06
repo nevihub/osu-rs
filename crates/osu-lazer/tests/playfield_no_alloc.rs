@@ -5,6 +5,8 @@
 //! has the same number of nodes, of alive nodes and of drawn nodes before and after, and no object was created or removed (a node appearing
 //! or going away builds transforms and may allocate). A slider body rebuilding its path (`path_to_progress_into` on a reused buffer) does
 //! not exclude a pass; the number of such passes is printed.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_core::{load_playable, Mods};
 use osu_judge::{golden, Judge, Judgement, ReplayPasses};
@@ -79,18 +81,18 @@ fn steady_state_passes_do_not_allocate() {
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() {
-            eprintln!("SKIPPED: .assets/lazer has no fonts");
+            skipped!(".assets/lazer has no fonts");
             return;
         }
     }
     let mut textures = TextureStore::new(&assets, "resources", 2.0);
     let Some(approach) = textures.get("Gameplay/osu/approachcircle") else {
-        eprintln!("SKIPPED: .assets/lazer has no approach circle");
+        skipped!(".assets/lazer has no approach circle");
         return;
     };
     let fa = root().join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
     let Ok(pf_assets) = PlayfieldAssets::load(&mut textures, &fa) else {
-        eprintln!("SKIPPED: no FontAwesome or repeat-edge-piece");
+        skipped!("no FontAwesome or repeat-edge-piece");
         return;
     };
     let map = std::fs::read(root().join("reference/maps/repeat_sliders.osu")).expect("reference map");

@@ -2,6 +2,8 @@
 //! must not touch the heap. Same method as `circle_no_alloc.rs`: a counting global allocator counts the calls on the thread that armed
 //! it; the test warms the HUD up (fade-ins, the graph, the rolling counters settle), then requires zero calls over frames that hold no
 //! event. Needs `.assets/lazer` (git-ignored); without it the tests skip.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::*;
@@ -99,18 +101,18 @@ impl Rig {
         let mut fonts = FontStore::new(100.0);
         for w in ["Regular", "Light", "SemiBold", "Bold"] {
             if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() || fonts.add_font_files(&assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).is_err() {
-                eprintln!("SKIPPED: .assets/lazer has no fonts");
+                skipped!(".assets/lazer has no fonts");
                 return None;
             }
         }
         for w in ["Light", "Bold", "Black"] {
             if fonts.add_font_files(&assets, &format!("Fonts.Venera.Venera-{w}")).is_err() {
-                eprintln!("SKIPPED: .assets/lazer has no fonts");
+                skipped!(".assets/lazer has no fonts");
                 return None;
             }
         }
         let Ok(counter_fonts) = CounterFonts::load(&assets) else {
-            eprintln!("SKIPPED: .assets/lazer has no counter textures");
+            skipped!(".assets/lazer has no counter textures");
             return None;
         };
         let textures = HudTextures::load(&assets);

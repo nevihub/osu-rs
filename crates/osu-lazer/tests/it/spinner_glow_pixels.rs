@@ -22,13 +22,13 @@ fn check(folder: &str, skin: SkinKind) {
     let dump = root().join(format!("reference/golden/ui/{folder}/spinner_heavy.json"));
     let ready = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join("reference/maps/spinner_heavy.osu").exists() && root().join("reference/golden/spinner_heavy.NM.autoplay.json").exists();
     if !ready {
-        eprintln!("SKIPPED: {} or the lazer assets are missing", dump.display());
+        skipped!("{} or the lazer assets are missing", dump.display());
         return;
     }
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
-        eprintln!("SKIPPED: no usable GPU adapter");
+        skipped!("no usable GPU adapter");
         return;
     };
     let mut cap = Capture::with_skin("spinner_heavy", 1920, 1080, skin);

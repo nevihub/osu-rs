@@ -15,8 +15,9 @@ fn root() -> PathBuf {
 }
 
 fn python(args: &[&str]) -> Option<(bool, String)> {
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))?;
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().ok()?;
+    // no python is a failure, never a pass
+    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
+    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
     Some((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
 }
 
@@ -24,11 +25,11 @@ fn check(golden: &str, width: u32, height: u32) {
     let golden = root().join(golden);
     let assets = root().join(".assets/lazer");
     let Ok(text) = std::fs::read_to_string(&golden) else {
-        eprintln!("SKIPPED: no golden {}", golden.display());
+        skipped!("no golden {}", golden.display());
         return;
     };
     if !assets.join("Fonts.Torus.Torus-Light.bin").exists() || !assets.join("Textures.Intro.Triangles.logo-highlight.png").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no intro files");
+        skipped!(".assets/lazer has no intro files");
         return;
     }
     let gold: Value = serde_json::from_str(&text).expect("golden json");
@@ -39,7 +40,7 @@ fn check(golden: &str, width: u32, height: u32) {
     let ours = std::env::temp_dir().join(format!("osu-rs-intro-{width}.json"));
     slice.write_document(&ours).expect("write the dump");
     let Some((ok, text)) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path")]) else {
-        eprintln!("SKIPPED: no python");
+        skipped!("no python");
         return;
     };
     assert!(ok, "intro at {width}x{height}:\n{text}");

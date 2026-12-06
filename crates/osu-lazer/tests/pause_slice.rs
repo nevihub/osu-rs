@@ -10,6 +10,8 @@
 //!
 //! The tests skip (and say so) when the goldens, `.assets/lazer`, python or the GPU are missing. A frame of the idle overlay must not
 //! touch the heap (counting allocator, as in `circle_no_alloc.rs`).
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_lazer::slice::{PauseSlice, SliceConfig, STEP_MS};
 use osu_render::{RenderConfig, Renderer, Scene};
@@ -68,7 +70,7 @@ fn slice(width: u32, height: u32) -> Option<PauseSlice> {
 fn slice_with(width: u32, height: u32, script: serde_json::Value) -> Option<PauseSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return None;
     }
     Some(PauseSlice::new(SliceConfig { width, height, script, snapshot_times: TIMES.to_vec(), assets }))
@@ -81,7 +83,7 @@ fn slice_with(width: u32, height: u32, script: serde_json::Value) -> Option<Paus
 /// port of `TextureAtlas.findPosition`. `None` (and a message) when the log is missing.
 fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
     let text = std::fs::read_to_string(golden_dir.join("atlas.jsonl")).ok().or_else(|| {
-        eprintln!("SKIPPED: {} has no atlas.jsonl", golden_dir.display());
+        skipped!("{} has no atlas.jsonl", golden_dir.display());
         None
     })?;
     let rows: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("atlas log line")).collect();
@@ -132,7 +134,7 @@ fn compare(py: &str, mode: &str, golden: &Path, ours: &Path, extra: &[&str]) -> 
 fn check_tree_and_trace(width: u32, height: u32, golden: &str) {
     let golden = root().join(golden);
     let (Some(py), true) = (python(), golden.exists()) else {
-        eprintln!("SKIPPED: python or {} is missing", golden.display());
+        skipped!("python or {} is missing", golden.display());
         return;
     };
     let Some(mut slice) = slice(width, height) else { return };
@@ -168,7 +170,7 @@ fn check_pixels(width: u32, height: u32, golden_dir: &str) {
     let _one_at_a_time = PIXEL_CHECKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let golden = root().join(golden_dir);
     let (Some(py), true) = (python(), golden.join("pause-events.json").exists()) else {
-        eprintln!("SKIPPED: python or {} is missing", golden.display());
+        skipped!("python or {} is missing", golden.display());
         return;
     };
     if feed_atlas_order(&golden).is_none() {
@@ -177,7 +179,7 @@ fn check_pixels(width: u32, height: u32, golden_dir: &str) {
     let Some(mut slice) = slice(width, height) else { return };
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(width, height, cfg)) else {
-        eprintln!("SKIPPED: no usable GPU adapter");
+        skipped!("no usable GPU adapter");
         return;
     };
     let out = out_dir(&format!("px{width}"));
@@ -197,6 +199,8 @@ fn check_pixels(width: u32, height: u32, golden_dir: &str) {
     for (i, t) in TIMES.iter().enumerate() {
         let name = format!("pause-events.t{t}.png");
         let snap = i.to_string();
+        // lazer's info text has no size at t=0 (its box is empty in the oracle's own dump): nothing to compare there, and only there
+        let allow: &[&str] = if *t == 0.0 { &["--allow-empty", "info"] } else { &[] };
         let r = compare(
             py,
             "png",
@@ -211,7 +215,11 @@ fn check_pixels(width: u32, height: u32, golden_dir: &str) {
                 "--region", "info=@path:0.2.2.0.0",
                 // docs/LAZER-PORT.md tolerances: region mean 2/255, larger differences only at edges (the script's defaults).
                 "--mean-tol", "2",
-            ],
+            ]
+            .iter()
+            .chain(allow)
+            .copied()
+            .collect::<Vec<&str>>(),
         );
         if let Err(e) = r {
             panic!("pixel check at {width}x{height}, t={t}:\n{e}");

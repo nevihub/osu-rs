@@ -1,3 +1,5 @@
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 use osu_library::{IndexSource, Library, LibraryError, Source};
 use std::io::Write;
 use std::path::Path;
@@ -132,7 +134,7 @@ fn import_osz_lists_standard_only_and_guards_escape() {
 fn real_index() {
     let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
     if !index.exists() {
-        eprintln!("SKIPPED real_index: {} is absent", index.display());
+        skipped!("real_index: {} is absent", index.display());
         return;
     }
     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
@@ -208,6 +210,7 @@ fn fake_index(root: &Path, sets: usize) -> serde_json::Value {
             let mut o = serde_json::json!({
                 "difficulty_name": format!("Diff {n}/{d} \u{3042}"), "md5": format!("md5-{n}-{d}"), "osu_sha256": fake_hash((n % 200) as u8),
                 "audio_file": "audio.mp3", "background_file": if d % 2 == 0 { "bg.jpg" } else { "" },
+                "approach_rate": 4.5 + (n % 11) as f64 * 0.5, "circle_size": 3.25 + d as f64, "overall_difficulty": 8.0 - d as f64 * 0.5, "drain_rate": 6.5,
                 "length_ms": 1000.5 + n as f64, "bpm": 140.25, "star_rating": if d == 0 { serde_json::Value::Null } else { serde_json::json!(d as f64 + 0.123456789012345) },
             });
             if n % 3 != 0 {
@@ -315,7 +318,7 @@ fn cache_is_ignored_when_the_index_changes_or_the_file_is_damaged() {
 fn real_index_cache_equals_the_json_load() {
     let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
     if !index.exists() {
-        eprintln!("SKIPPED real_index_cache_equals_the_json_load: {} is absent", index.display());
+        skipped!("real_index_cache_equals_the_json_load: {} is absent", index.display());
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -410,9 +413,37 @@ fn imported_difficulty_has_length() {
 }
 
 #[test]
+fn the_index_carries_ar_cs_od_hp_through_the_json_and_the_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let index = tmp.path().join("index.json");
+    std::fs::write(&index, serde_json::to_vec(&fake_index(tmp.path(), 30)).unwrap()).unwrap();
+    let cache = tmp.path().join("cache");
+    let from_json = Library::open_with_cache(Some(&index), &tmp.path().join("songs"), Some(&cache)).unwrap();
+    let from_cache = Library::open_with_cache(Some(&index), &tmp.path().join("songs"), Some(&cache)).unwrap();
+    assert_eq!(from_json.index_source(), IndexSource::Json);
+    assert_eq!(from_cache.index_source(), IndexSource::Cache);
+    for lib in [&from_json, &from_cache] {
+        let d = &lib.sets()[7].difficulties[1];
+        assert_eq!((d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate), (4.5 + 7.0 * 0.5, 4.25, 7.5, 6.5));
+    }
+}
+
+#[test]
+fn imported_difficulty_has_the_settings_of_its_header() {
+    let tmp = tempfile::tempdir().unwrap();
+    let osz = tmp.path().join("ar.osz");
+    let text = osu_text(0, "AR").replace("[Events]", "[Difficulty]\nHPDrainRate:3\nCircleSize:4.5\nOverallDifficulty:8\nApproachRate:9.7\nSliderMultiplier:1.4\n\n[Events]");
+    write_osz(&osz, &[("ar.osu", text.into_bytes())]);
+    let mut lib = Library::open(None, &tmp.path().join("songs")).unwrap();
+    let id = lib.import_osz(&osz).unwrap();
+    let d = &lib.sets()[id.0].difficulties[0];
+    assert_eq!((d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate), (9.7, 4.5, 8.0, 3.0));
+}
+
+#[test]
 fn open_lazer_data_reads_the_real_database() {
     let Some(data) = osu_library::find_lazer_data_dir() else {
-        eprintln!("skipped: no lazer data folder on this PC");
+        skipped!("no lazer data folder on this PC");
         return;
     };
     let tmp = tempfile::tempdir().unwrap();

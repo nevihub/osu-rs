@@ -22,7 +22,7 @@ fn root() -> PathBuf {
 fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, config: LoaderConfig) -> Option<PlayerLoaderSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() || !map.exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts, or the map is missing");
+        skipped!(".assets/lazer has no fonts, or the map is missing");
         return None;
     }
     Some(PlayerLoaderSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, map: map.to_path_buf(), player_load_ms: load_ms, config }))
@@ -37,8 +37,9 @@ fn quick(config: LoaderConfig, load_ms: f64) -> Option<PlayerLoaderSlice> {
 }
 
 fn python(args: &[&str]) -> Option<(bool, String)> {
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))?;
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().ok()?;
+    // no python is a failure, never a pass
+    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
+    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     Some((out.status.success(), text))
 }
@@ -55,7 +56,7 @@ fn known_steady(name: &str, path: &str) -> bool {
 fn tree_check(width: u32, height: u32, dir: &str) {
     let golden = root().join(format!("reference/golden/ui/player-loader/{dir}/player-loader.json"));
     if !golden.exists() {
-        eprintln!("SKIPPED: no golden {}", golden.display());
+        skipped!("no golden {}", golden.display());
         return;
     }
     let times = [0.0, 100.0, 500.0, 1000.0, 2000.0];
@@ -66,10 +67,13 @@ fn tree_check(width: u32, height: u32, dir: &str) {
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-{width}.json"));
     s.write_document(&ours).expect("write the dump");
-    let Some((_ok, text)) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
-        eprintln!("SKIPPED: no python");
+    let Some((ok, text)) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
+        skipped!("no python");
         return;
     };
+    // exit 1 is "some nodes differ" (judged below against the known list); a crash prints a traceback
+    assert!(ok || !text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
+    assert!(text.lines().any(|l| l.starts_with("RESULT: ")), "ui_compare.py printed no RESULT line:\n{text}");
     let mut time = -1.0f64;
     let mut seen = 0;
     let mut fails: Vec<(f64, String, String, String)> = Vec::new();

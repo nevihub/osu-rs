@@ -1,4 +1,6 @@
 //! Unit tests of the carousel drawables' maths and a headless run of the slice.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use super::panel::flash_interval;
 use super::synthetic::synthetic_library;
@@ -38,7 +40,7 @@ fn slice_shows_panels_around_the_selection() {
     use super::slice::{SliceConfig, SongSelectSlice};
     let assets = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
     if !assets.exists() {
-        eprintln!("skipped: {} is missing", assets.display());
+        skipped!("{} is missing", assets.display());
         return;
     }
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: synthetic_library(200, 3), select: Some((100, 0)), script: serde_json::Value::Null };
@@ -64,7 +66,7 @@ fn settled_slice() -> Option<super::slice::SongSelectSlice> {
     use super::slice::{SliceConfig, SongSelectSlice};
     let assets = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
     if !assets.exists() {
-        eprintln!("skipped: {} is missing", assets.display());
+        skipped!("{} is missing", assets.display());
         return None;
     }
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: synthetic_library(200, 3), select: Some((100, 0)), script: serde_json::Value::Null };

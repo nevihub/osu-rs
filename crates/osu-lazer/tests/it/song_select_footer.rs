@@ -26,18 +26,21 @@ fn python() -> Option<&'static str> {
 
 fn compare(py: &str, golden: &Path, ours: &Path) -> String {
     let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(golden).arg(ours).output().expect("python runs");
-    String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    // exit 1 is "some nodes differ" (judged by the caller); a crash or a bad input is not
+    assert!(out.status.code().is_some_and(|c| c <= 1) && !text.contains("Traceback"), "ui_compare.py failed ({}):\n{text}", out.status);
+    text
 }
 
 fn check_case(case: &str, mods: &str) {
     let golden = root().join("reference/golden/ui/song-select-footer").join(format!("{case}.json"));
     let assets = root().join(".assets/lazer");
     let (Some(py), true) = (python(), golden.exists()) else {
-        eprintln!("SKIPPED: python or {} is missing", golden.display());
+        skipped!("python or {} is missing", golden.display());
         return;
     };
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return;
     }
     let mut s = FooterSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: TIMES.to_vec(), assets, mods: mods.to_string(), map: ORACLE_MAP });
@@ -115,7 +118,7 @@ fn autoplay() {
 /// `ORACLE_ATLAS_LOG` (one line per `TextureAtlas.Add`, next to the golden pixels) gives it (see `pause_slice.rs`, which this is copied from).
 fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
     let text = std::fs::read_to_string(golden_dir.join("atlas.jsonl")).ok().or_else(|| {
-        eprintln!("SKIPPED: {} has no atlas.jsonl", golden_dir.display());
+        skipped!("{} has no atlas.jsonl", golden_dir.display());
         None
     })?;
     let rows: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("atlas log line")).collect();
@@ -146,14 +149,14 @@ fn check_pixels(case: &str, mods: &str, regions: &[(&str, &str)]) {
     let golden = root().join("reference/golden/ui/song-select-footer-iso").join(case);
     let assets = root().join(".assets/lazer");
     let (Some(py), true) = (python(), golden.join("footer.json").exists()) else {
-        eprintln!("SKIPPED: python or {} is missing", golden.display());
+        skipped!("python or {} is missing", golden.display());
         return;
     };
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() || feed_atlas_order(&golden).is_none() {
         return;
     }
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() })) else {
-        eprintln!("SKIPPED: no usable GPU adapter");
+        skipped!("no usable GPU adapter");
         return;
     };
     let mut s = FooterSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: TIMES.to_vec(), assets, mods: mods.to_string(), map: ORACLE_MAP });
@@ -183,7 +186,7 @@ fn check_pixels(case: &str, mods: &str, regions: &[(&str, &str)]) {
             .arg(out.join(&name))
             .arg("--dump")
             .arg(golden.join("footer.json"))
-            .args(["--snap", &snap, "--mean-tol", "2"]);
+            .args(["--snap", &snap, "--mean-tol", "2", "-v"]);
         for (region, path) in regions {
             cmd.arg("--region").arg(format!("{region}=@path:{path}"));
         }
@@ -191,6 +194,12 @@ fn check_pixels(case: &str, mods: &str, regions: &[(&str, &str)]) {
         let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
         let failed: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("FAIL")).collect();
         assert!(failed.is_empty(), "{case} t={t}:\n{}\n{text}", failed.join("\n"));
+        // exit status 0, a PASS result and an `ok` line for the whole frame and for every requested region
+        assert!(o.status.success() && text.lines().any(|l| l.trim() == "RESULT: PASS"), "{case} t={t}: ui_compare.py {}:\n{text}", o.status);
+        for name in std::iter::once("<whole frame>").chain(regions.iter().map(|(r, _)| *r)) {
+            let prefix = format!("ok   {name} ");
+            assert!(text.lines().any(|l| l.trim_start().starts_with(&prefix)), "{case} t={t}: region {name} was not compared:\n{text}");
+        }
     }
     let _ = std::fs::remove_dir_all(out);
 }

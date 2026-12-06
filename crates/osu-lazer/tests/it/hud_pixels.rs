@@ -3,7 +3,7 @@
 //! larger differences only within one pixel of an edge (docs/LAZER-PORT.md; never loosened here).
 //!
 //! Needs `reference/golden/ui/hud-only` (`crates/osu-lazer/check/capture_hud_only.sh` makes it, with the oracle's atlas log), `.assets/lazer`,
-//! Python and a GPU; without them a test prints SKIPPED and passes. Our frames come from `examples/hud_check.rs` (run as a child
+//! Python and a GPU; without them a test fails (only `OSU_RS_ALLOW_SKIP=1` turns that into a printed SKIPPED). Our frames come from `examples/hud_check.rs` (run as a child
 //! process: it simulates the play and writes the PNGs), fed lazer's atlas order (`--atlas-log`).
 //!
 //! Which regions are compared when:
@@ -49,15 +49,15 @@ fn our_frames() -> Option<&'static Path> {
         .get_or_init(|| {
             let golden = root().join("reference/golden/ui/hud-only");
             if !golden.join("linear-argon-1080.json").exists() || !golden.join("atlas.jsonl").exists() {
-                eprintln!("SKIPPED: {} has no linear-argon-1080.json and atlas.jsonl (check/capture_hud_only.sh)", golden.display());
+                skipped!("{} has no linear-argon-1080.json and atlas.jsonl (check/capture_hud_only.sh)", golden.display());
                 return None;
             }
             if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/linear-argon-1080.json").exists() {
-                eprintln!("SKIPPED: .assets/lazer or reference/golden/ui/hud is missing");
+                skipped!(".assets/lazer or reference/golden/ui/hud is missing");
                 return None;
             }
             let out = std::env::temp_dir().join(format!("osu-lazer-hud-pixels-{}", std::process::id()));
-            std::fs::create_dir_all(&out).ok()?;
+            std::fs::create_dir_all(&out).expect("temp dir");
             let status = Command::new(env!("CARGO"))
                 .current_dir(root())
                 .args(["run", "-q", "-p", "osu-lazer", "--example", "hud_check", "--"])
@@ -65,39 +65,65 @@ fn our_frames() -> Option<&'static Path> {
                 .args(["linear-argon", "1080", "--png", "--atlas-log"])
                 .arg(golden.join("atlas.jsonl"))
                 .status()
-                .ok()?;
+                .expect("start hud_check");
             assert!(status.success(), "hud_check failed");
             Some(out)
         })
         .as_deref()
 }
 
-fn compare(snapshot: usize, regions: &[&str]) -> Result<(), String> {
-    let (Some(py), Some(ours)) = (python(), our_frames()) else {
-        eprintln!("SKIPPED: python or our frames are missing");
-        return Ok(());
-    };
-    let golden = root().join("reference/golden/ui/hud-only");
-    let t = TIMES[snapshot];
+/// Runs `ui_compare.py png` over the named regions of one snapshot and requires: exit status 0 (the script crashing, a bad path or a
+/// region outside the dump all end non-zero), `RESULT: PASS`, and one `ok` line for every requested region (`-v` prints them all).
+/// The whole frame is not judged (`--skip-whole`: the ReplayOverlay and the leaderboard are not ported); regions deeper in the tree
+/// (`--auto-depth`) are still compared and any failure there fails the run.
+fn run_compare(py: &str, golden_png: &Path, ours_png: &Path, dump: &Path, snapshot: usize, regions: &[(String, String)]) -> Result<(), String> {
     let mut cmd = Command::new(py);
     cmd.arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("png")
-        .arg(golden.join(format!("linear-argon-1080.t{t}.png")))
-        .arg(ours.join(format!("linear-argon-1080.t{t}.png")))
+        .arg(golden_png)
+        .arg(ours_png)
         .arg("--dump")
-        .arg(golden.join("linear-argon-1080.json"))
-        .args(["--snap", &snapshot.to_string(), "--mean-tol", "2"]);
-    for (name, path) in REGIONS {
-        if regions.contains(&name) {
-            cmd.arg("--region").arg(format!("{name}=@path:{ROOT}.{path}"));
+        .arg(dump)
+        .args(["--snap", &snapshot.to_string(), "--mean-tol", "2", "-v", "--skip-whole"]);
+    for (name, path) in regions {
+        cmd.arg("--region").arg(format!("{name}=@path:{path}"));
+    }
+    let out = cmd.output().map_err(|e| format!("cannot start python: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    let mut problems = Vec::new();
+    if !out.status.success() {
+        problems.push(format!("ui_compare.py exited with {}", out.status));
+    }
+    if !text.lines().any(|l| l.trim() == "RESULT: PASS") {
+        problems.push("no `RESULT: PASS` line".to_string());
+    }
+    for (name, _) in regions {
+        let prefix = format!("ok   {name} ");
+        if !text.lines().any(|l| l.trim_start().starts_with(&prefix)) {
+            problems.push(format!("region {name} has no `ok` line"));
         }
     }
-    let out = cmd.output().expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    // the script also judges the whole frame (the ReplayOverlay and the leaderboard are not ported: those are not compared here)
-    let failed: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("FAIL") && !l.contains("<whole frame>")).collect();
-    if failed.is_empty() { Ok(()) } else { Err(format!("t={t}:\n{}", failed.join("\n"))) }
+    if problems.is_empty() { Ok(()) } else { Err(format!("{}\n{text}", problems.join("; "))) }
+}
+
+fn compare(snapshot: usize, regions: &[&str]) -> Result<(), String> {
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours) = our_frames() else { skipped!("our frames are missing"); return Ok(()) };
+    let golden = root().join("reference/golden/ui/hud-only");
+    let t = TIMES[snapshot];
+    let requested: Vec<(String, String)> =
+        REGIONS.iter().filter(|(name, _)| regions.contains(name)).map(|(name, path)| (name.to_string(), format!("{ROOT}.{path}"))).collect();
+    assert_eq!(requested.len(), regions.len(), "every requested region must be a known region: {regions:?}");
+    run_compare(
+        py,
+        &golden.join(format!("linear-argon-1080.t{t}.png")),
+        &ours.join(format!("linear-argon-1080.t{t}.png")),
+        &golden.join("linear-argon-1080.json"),
+        snapshot,
+        &requested,
+    )
+    .map_err(|e| format!("t={t}:\n{e}"))
 }
 
 const SETTLED: [&str; 8] = ["wedge", "score", "health", "accuracy", "keys", "combo", "herr_l", "herr_r"];
@@ -123,21 +149,19 @@ fn argon_hud_regions_match_oracle_when_settled() {
 #[test]
 fn argon_song_progress_matches_oracle() {
     // the progress region is not in REGIONS: compare it on its own
-    let (Some(py), Some(ours)) = (python(), our_frames()) else { return };
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud-only");
-    let out = Command::new(py)
-        .arg("-I")
-        .arg(root().join("tools/ui-compare/ui_compare.py"))
-        .args(["png"])
-        .arg(golden.join("linear-argon-1080.t30000.png"))
-        .arg(ours.join("linear-argon-1080.t30000.png"))
-        .arg("--dump")
-        .arg(golden.join("linear-argon-1080.json"))
-        .args(["--snap", "7", "--mean-tol", "2", "-v", "--region", &format!("progress=@path:{ROOT}.4.0.7")])
-        .output()
-        .expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(!text.lines().any(|l| l.trim_start().starts_with("FAIL") && l.contains("progress")), "{text}");
+    let regions = [("progress".to_string(), format!("{ROOT}.4.0.7"))];
+    run_compare(
+        py,
+        &golden.join("linear-argon-1080.t30000.png"),
+        &ours.join("linear-argon-1080.t30000.png"),
+        &golden.join("linear-argon-1080.json"),
+        7,
+        &regions,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The break arrows (`GlowIcon`, `BlurredIcon`: buffered containers with blur) of `spinner_heavy.osu`'s break, 82200 to 96500 ms, from
@@ -152,15 +176,15 @@ fn break_frames() -> Option<&'static Path> {
         .get_or_init(|| {
             let golden = root().join("reference/golden/ui/hud-only");
             if !golden.join("spinner-argon-1080.json").exists() || !golden.join("atlas-break.jsonl").exists() {
-                eprintln!("SKIPPED: {} has no spinner-argon-1080.json and atlas-break.jsonl (check/capture_hud_break.sh)", golden.display());
+                skipped!("{} has no spinner-argon-1080.json and atlas-break.jsonl (check/capture_hud_break.sh)", golden.display());
                 return None;
             }
             if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/spinner-argon-1080.json").exists() {
-                eprintln!("SKIPPED: .assets/lazer or reference/golden/ui/hud is missing");
+                skipped!(".assets/lazer or reference/golden/ui/hud is missing");
                 return None;
             }
             let out = std::env::temp_dir().join(format!("osu-lazer-hud-break-{}", std::process::id()));
-            std::fs::create_dir_all(&out).ok()?;
+            std::fs::create_dir_all(&out).expect("temp dir");
             let status = Command::new(env!("CARGO"))
                 .current_dir(root())
                 .args(["run", "-q", "-p", "osu-lazer", "--example", "hud_check", "--"])
@@ -168,7 +192,7 @@ fn break_frames() -> Option<&'static Path> {
                 .args(["spinner-argon", "1080", "--png", "--atlas-log"])
                 .arg(golden.join("atlas-break.jsonl"))
                 .status()
-                .ok()?;
+                .expect("start hud_check");
             assert!(status.success(), "hud_check failed");
             Some(out)
         })
@@ -177,32 +201,24 @@ fn break_frames() -> Option<&'static Path> {
 
 #[test]
 fn break_arrows_match_oracle() {
-    let (Some(py), Some(ours)) = (python(), break_frames()) else {
-        eprintln!("SKIPPED: python or our frames are missing");
-        return;
-    };
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours) = break_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud-only");
+    let regions: Vec<(String, String)> = [("glow_l", "0.0.0"), ("glow_r", "0.0.1"), ("blur_l", "1.0.0"), ("blur_r", "1.0.1")]
+        .iter()
+        .map(|(name, p)| (name.to_string(), format!("{BREAK_ARROWS}.{p}")))
+        .collect();
     let mut errors = Vec::new();
     for (snapshot, t) in BREAK_TIMES.iter().enumerate() {
-        let mut cmd = Command::new(py);
-        cmd.arg("-I")
-            .arg(root().join("tools/ui-compare/ui_compare.py"))
-            .arg("png")
-            .arg(golden.join(format!("spinner-argon-1080.t{t}.png")))
-            .arg(ours.join(format!("spinner-argon-1080.t{t}.png")))
-            .arg("--dump")
-            .arg(golden.join("spinner-argon-1080.json"))
-            .args(["--snap", &snapshot.to_string(), "--mean-tol", "2", "-v"]);
-        for (name, p) in [("glow_l", "0.0.0"), ("glow_r", "0.0.1"), ("blur_l", "1.0.0"), ("blur_r", "1.0.1")] {
-            cmd.arg("--region").arg(format!("{name}=@path:{BREAK_ARROWS}.{p}"));
-        }
-        let out = cmd.output().expect("python runs");
-        let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-        let compared = text.lines().filter(|l| ["glow_", "blur_"].iter().any(|n| l.contains(n))).count();
-        assert_eq!(compared, 4, "t={t}: the four arrow regions must be compared:\n{text}");
-        let failed: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("FAIL") && !l.contains("<whole frame>")).collect();
-        if !failed.is_empty() {
-            errors.push(format!("t={t}:\n{}", failed.join("\n")));
+        if let Err(e) = run_compare(
+            py,
+            &golden.join(format!("spinner-argon-1080.t{t}.png")),
+            &ours.join(format!("spinner-argon-1080.t{t}.png")),
+            &golden.join("spinner-argon-1080.json"),
+            snapshot,
+            &regions,
+        ) {
+            errors.push(format!("t={t}:\n{e}"));
         }
     }
     assert!(errors.is_empty(), "break arrows differ from lazer:\n{}", errors.join("\n"));

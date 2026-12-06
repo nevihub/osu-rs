@@ -4,6 +4,7 @@ use osu_library::{refresh_stable_cache, Library, Source};
 use std::fs;
 use std::path::Path;
 
+/// `[Difficulty]` of `osu()`: none of the four settings (lazer's default 5 for each).
 fn osu(title: &str, version: &str, mode: i32, last_ms: i32) -> String {
     format!(
         "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nPreviewTime: 1000\nMode: {mode}\n\n[Metadata]\nTitle:{title}\nArtist:Art\nCreator:Cre\nVersion:{version}\nBeatmapSetID:77\n\n[Difficulty]\nSliderMultiplier:1.4\n\n[Events]\n0,0,\"bg.jpg\",0,0\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n256,192,{last_ms},1,0\n"
@@ -44,6 +45,8 @@ fn scanner_filters_mode_and_reads_md5_and_length() {
     assert_eq!(d.md5.as_deref(), Some(md5_hex(&std_map).as_str()));
     assert_eq!((d.length_ms, d.bpm, d.preview_time_ms, d.star_rating), (2000.0, 120.0, Some(1000), None));
     assert_eq!((d.audio_file.as_str(), d.background_file.as_str()), ("a.mp3", "bg.jpg"));
+    // `osu()` has no AR/CS/OD/HP lines: lazer's default of 5 for each, through the stable cache file
+    assert_eq!((d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate), (5.0, 5.0, 5.0, 5.0));
     // Files resolve inside the set folder, any case, and cannot escape it.
     let r = lib.search("easy")[0];
     assert_eq!(lib.read_osu(r).unwrap(), std_map.as_bytes());
@@ -189,4 +192,16 @@ fn pause_holds_the_scan_and_resume_lets_it_finish() {
     let s = h.join().unwrap();
     assert_eq!(p.counts(), (40, 40));
     assert_eq!((s.rescanned, p.is_finished()), (40, true));
+}
+
+#[test]
+fn stable_difficulty_has_the_settings_of_its_header_through_the_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    let text = osu("Song", "Hard", 0, 3000).replace("[Difficulty]\n", "[Difficulty]\nHPDrainRate:7\nCircleSize:3.5\nOverallDifficulty:9.2\nApproachRate:10\n");
+    set(&songs, "1 Art - Song", &[("a.osu", text)]);
+    refresh_stable_cache(&songs, &cache).unwrap();
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    let d = &lib.sets()[0].difficulties[0];
+    assert_eq!((d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate), (10.0, 3.5, 9.2, 7.0));
 }

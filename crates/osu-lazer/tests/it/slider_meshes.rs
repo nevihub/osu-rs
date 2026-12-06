@@ -40,7 +40,7 @@ impl Sink for Paths {
 #[test]
 fn slider_mesh_jobs_are_what_the_first_draw_makes() {
     if !assets().join("Fonts.Torus.Torus-Regular.bin").exists() || !root().join("reference/maps/bezier_heavy.osu").exists() || !root().join("reference/golden/bezier_heavy.NM.autoplay.json").exists() {
-        eprintln!("SKIPPED: the lazer assets or the reference map are missing");
+        skipped!("the lazer assets or the reference map are missing");
         return;
     }
     let mut cap = Capture::new("bezier_heavy", 1920, 1080);
@@ -75,13 +75,13 @@ fn slider_mesh_jobs_are_what_the_first_draw_makes() {
 #[test]
 fn prewarmed_meshes_are_found_by_the_draw() {
     if !assets().join("Fonts.Torus.Torus-Regular.bin").exists() || !root().join("reference/maps/bezier_heavy.osu").exists() || !root().join("reference/golden/bezier_heavy.NM.autoplay.json").exists() {
-        eprintln!("SKIPPED: the lazer assets or the reference map are missing");
+        skipped!("the lazer assets or the reference map are missing");
         return;
     }
     let (w, h) = (1920u32, 1080u32);
     let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(osu_render::Renderer::new_offscreen(w, h, osu_render::RenderConfig::default())) else {
-        eprintln!("SKIPPED: no GPU adapter");
+        skipped!("no GPU adapter");
         return;
     };
     let mut cap = Capture::new("bezier_heavy", w, h);

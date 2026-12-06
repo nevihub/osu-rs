@@ -15,7 +15,7 @@ fn assets() -> std::path::PathBuf {
 fn the_texture_store_names_and_sizes_like_the_framework() {
     let mut store = TextureStore::new(assets(), "resources", 2.0);
     let Some(t) = store.get("Gameplay/osu/disc") else {
-        eprintln!("SKIPPED: .assets/lazer has no textures");
+        skipped!(".assets/lazer has no textures");
         return;
     };
     // a store with ScaleAdjust 2 shows a texture at half its pixel size
@@ -29,7 +29,7 @@ fn the_texture_store_names_and_sizes_like_the_framework() {
 #[test]
 fn text_lays_out_wraps_and_truncates() {
     let Some(fonts) = common::fonts() else {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return;
     };
     let mut tree = Tree::new();

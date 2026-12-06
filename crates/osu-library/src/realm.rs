@@ -49,6 +49,7 @@ const T_INT: u16 = 0;
 const T_BOOL: u16 = 1;
 const T_STRING: u16 = 2;
 const T_TIMESTAMP: u16 = 8;
+const T_FLOAT: u16 = 9;
 const T_DOUBLE: u16 = 10;
 const T_LINK: u16 = 12;
 /// Column attributes (`ColumnAttrMask`).
@@ -157,6 +158,15 @@ impl<'a> Arr<'a> {
             return bad("a double column is not 8-byte elements");
         }
         Ok(f64::from_le_bytes(self.bytes[i * 8..i * 8 + 8].try_into().unwrap()))
+    }
+
+    /// Element `i` as a float (`ArrayBasic<float>`).
+    fn f32(&self, i: usize) -> R<f32> {
+        self.check(i)?;
+        if self.wtype != 1 || self.width != 4 {
+            return bad("a float column is not 4-byte elements");
+        }
+        Ok(f32::from_le_bytes(self.bytes[i * 4..i * 4 + 4].try_into().unwrap()))
     }
 
     /// Element `i` as a ref; 0 is `None`, a tagged integer is an error.
@@ -580,6 +590,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     let sets_t = db.table("class_BeatmapSet")?;
     let maps_t = db.table("class_Beatmap")?;
     let meta_t = db.table("class_BeatmapMetadata")?;
+    let diff_t = db.table("class_BeatmapDifficulty")?;
     let user_t = db.table("class_RealmUser")?;
     let ruleset_t = db.table("class_Ruleset")?;
     let usage_t = db.table("class_RealmNamedFileUsage")?;
@@ -600,6 +611,12 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     let m_stars = maps_t.col("StarRating", T_DOUBLE, false, Some(false))?;
     let m_md5 = maps_t.col("MD5Hash", T_STRING, false, None)?;
     let m_played = maps_t.col("LastPlayed", T_TIMESTAMP, false, Some(true))?;
+    let m_diff = maps_t.col("Difficulty", T_LINK, false, None)?;
+    // lazer: BeatmapDifficulty (an embedded object, one per beatmap)
+    let b_hp = diff_t.col("DrainRate", T_FLOAT, false, Some(false))?;
+    let b_cs = diff_t.col("CircleSize", T_FLOAT, false, Some(false))?;
+    let b_od = diff_t.col("OverallDifficulty", T_FLOAT, false, Some(false))?;
+    let b_ar = diff_t.col("ApproachRate", T_FLOAT, false, Some(false))?;
 
     let d_title = meta_t.col("Title", T_STRING, false, None)?;
     let d_artist = meta_t.col("Artist", T_STRING, false, None)?;
@@ -622,6 +639,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     }
     let maps_idx = maps_t.key_index()?;
     let meta_idx = meta_t.key_index()?;
+    let diff_idx = diff_t.key_index()?;
     let user_idx = user_t.key_index()?;
     let usage_idx = usage_t.key_index()?;
     let file_idx = file_t.key_index()?;
@@ -667,6 +685,8 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                         None => String::new(),
                     });
                 }
+                let Some(bk) = maps_t.link(ml, m_diff, mr)? else { return bad("a beatmap without a difficulty object") };
+                let (bl, br) = diff_idx.find(bk).ok_or_else(|| missing("BeatmapDifficulty", bk))?;
                 let stars = maps_t.cell(ml, m_stars)?.f64(mr)?;
                 let played = timestamp(&maps_t.cell(ml, m_played)?, file, mr)?;
                 diffs.push(Difficulty {
@@ -679,6 +699,10 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                     md5: Some(maps_t.strings(ml, m_md5)?.string(mr)?),
                     last_played_ms: played,
                     preview_time_ms: Some(meta_t.cell(dl, d_preview)?.get(dr)?),
+                    approach_rate: diff_t.cell(bl, b_ar)?.f32(br)?,
+                    circle_size: diff_t.cell(bl, b_cs)?.f32(br)?,
+                    overall_difficulty: diff_t.cell(bl, b_od)?.f32(br)?,
+                    drain_rate: diff_t.cell(bl, b_hp)?.f32(br)?,
                     osu_ref: maps_t.strings(ml, m_hash)?.string(mr)?,
                 });
             }

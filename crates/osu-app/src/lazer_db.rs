@@ -263,19 +263,20 @@ pub fn lazer_offsets_in(data_dir: Option<&Path>) -> (crate::offsets::LazerOffset
 
 #[cfg(test)]
 mod tests {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
 
     /// The index made from the database is the index `skins.json` gives, entry by entry.
     #[test]
     fn the_database_index_equals_the_oracle_index() {
         let Some(dir) = osu_library::find_lazer_data_dir() else {
-            eprintln!("skipped: no lazer data folder");
+            skipped!("no lazer data folder");
             return;
         };
         let json = std::env::var_os("OSU_REALM_ORACLE_SKINS")
             .map_or_else(osu_skin::SkinIndex::default_path, std::path::PathBuf::from);
         if !json.is_file() {
-            eprintln!("skipped: no {}", json.display());
+            skipped!("no {}", json.display());
             return;
         }
         let want = SkinIndex::load_with_cache(&json, None).expect("skins.json loads");
@@ -312,13 +313,13 @@ mod tests {
     #[test]
     fn the_database_offsets_equal_the_oracle_offsets() {
         let Some(dir) = osu_library::find_lazer_data_dir() else {
-            eprintln!("skipped: no lazer data folder");
+            skipped!("no lazer data folder");
             return;
         };
         let json = std::env::var_os("OSU_REALM_ORACLE_OFFSETS")
             .map_or_else(|| crate::paths::find("reference/library/offsets.json").unwrap_or_default(), std::path::PathBuf::from);
         let Ok(text) = std::fs::read_to_string(&json) else {
-            eprintln!("skipped: no {}", json.display());
+            skipped!("no {}", json.display());
             return;
         };
         let want = crate::offsets::LazerOffsets::from_json(&serde_json::from_str(&text).unwrap()).unwrap();

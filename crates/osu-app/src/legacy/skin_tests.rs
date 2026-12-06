@@ -1,5 +1,7 @@
 //! One frame drawn with a small skin made in the test: generated images and a generated `skin.ini`, with lazer's
 //! classic skin (the fall-back folder) behind it. Offscreen; needs a GPU adapter.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use super::*;
 use image::{Rgba, RgbaImage};
@@ -41,7 +43,7 @@ fn skin_dir(tag: &str, above: bool, overlay: u32) -> PathBuf {
 /// Renders one circle with the number 8 at the middle of a 128 px window and reads back the picture.
 fn frame(tag: &str, above: bool, overlay: u32) -> Option<(Legacy, image::RgbaImage)> {
     let Some(classic) = super::load::classic_dir() else {
-        eprintln!("skipped: no .assets/lazer-classic fall-back folder");
+        skipped!("no .assets/lazer-classic fall-back folder");
         return None;
     };
     let dir = skin_dir(tag, above, overlay);

@@ -70,13 +70,14 @@ Coverage: `reference/maps` holds ten maps chosen for object shapes and six chose
       "difficulty_name": "", "md5": "", "osu_sha256": "<sha256 of the .osu file>",
       "audio_file": "", "background_file": "",   // names, look them up in "files"; background may be ""
       "length_ms": 0.0, "bpm": 0.0, "star_rating": 0.0 /* or null when not stored */,
+      "approach_rate": 0.0, "circle_size": 0.0, "overall_difficulty": 0.0, "drain_rate": 0.0,   // BeatmapInfo.Difficulty (floats)
       "last_played_ms": 0                    // BeatmapInfo.LastPlayed, ms since 1970; the key is missing when never played
     }]
   }]
 }
 ```
 
-`collections`, `date_added_ms` and `last_played_ms` were added without changing `schema`: osu-library reads older files without them. Sets marked delete-pending in lazer are left out. `length_ms` and `bpm` are the values lazer stored (length can be 0 for old imports).
+`collections`, `date_added_ms`, `last_played_ms` and the four difficulty settings were added without changing `schema`: osu-library reads older files without them. Sets marked delete-pending in lazer are left out. `length_ms` and `bpm` are the values lazer stored (length can be 0 for old imports).
 
 ## skin-index shape
 

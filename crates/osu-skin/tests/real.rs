@@ -1,12 +1,14 @@
 //! Tests on the user's own lazer skins. They skip (with a message) when `reference/library/skins.json` is absent.
 //! Nothing here names a skin: the selected skin is whatever `skins.json` says.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_skin::{SkinIndex, SkinStack};
 
 fn index() -> Option<SkinIndex> {
     let path = SkinIndex::default_path();
     if !path.exists() {
-        eprintln!("skipped: {} not found", path.display());
+        skipped!("{} not found", path.display());
         return None;
     }
     Some(SkinIndex::load(&path).expect("skins.json loads"))
@@ -16,11 +18,11 @@ fn index() -> Option<SkinIndex> {
 fn selected_skin_opens_and_has_a_config() {
     let Some(index) = index() else { return };
     let Some(entry) = index.selected() else {
-        eprintln!("skipped: skins.json selects no skin");
+        skipped!("skins.json selects no skin");
         return;
     };
     if !entry.is_file_skin() {
-        eprintln!("skipped: the selected skin is a built-in one with no files");
+        skipped!("the selected skin is a built-in one with no files");
         return;
     }
     let skin = index.open_selected().expect("selected skin opens");
@@ -35,7 +37,7 @@ fn selected_skin_opens_and_has_a_config() {
 fn gameplay_images_decode() {
     let Some(index) = index() else { return };
     if index.selected().is_none_or(|e| !e.is_file_skin()) {
-        eprintln!("skipped: no file skin selected");
+        skipped!("no file skin selected");
         return;
     }
     let stack = SkinStack::new(index.open_selected().unwrap(), None);

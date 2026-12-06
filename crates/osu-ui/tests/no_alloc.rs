@@ -1,6 +1,8 @@
 //! A steady-state frame (clock moves, transforms and loops run, flow containers lay out, autosize runs, the tree is walked into a
 //! `Scene`) must not touch the heap. A counting global allocator counts every allocation, reallocation and free on the thread that
 //! armed it; the test warms up the tree and the scene for a few frames, then requires zero calls over many armed frames.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_render::Scene;
 use osu_ui::*;
@@ -125,7 +127,7 @@ fn text_and_sprites_do_not_allocate_in_steady_state() {
     let mut fonts = osu_render::FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         if fonts.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).is_err() {
-            eprintln!("SKIPPED: .assets/lazer has no fonts");
+            skipped!(".assets/lazer has no fonts");
             return;
         }
     }

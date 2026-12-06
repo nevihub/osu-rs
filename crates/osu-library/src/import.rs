@@ -196,6 +196,10 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             md5: None,
             last_played_ms: None,
             preview_time_ms: h.preview_time_ms,
+            approach_rate: h.approach_rate,
+            circle_size: h.circle_size,
+            overall_difficulty: h.overall_difficulty,
+            drain_rate: h.drain_rate,
             osu_ref: n.clone(),
         });
     }

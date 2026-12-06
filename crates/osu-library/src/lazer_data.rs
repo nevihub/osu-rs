@@ -347,6 +347,7 @@ pub fn find_lazer_data_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
     use crate::lazer::load_index;
 
@@ -391,7 +392,7 @@ mod tests {
     #[test]
     fn a_damaged_database_does_not_panic() {
         let Some(data) = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir) else {
-            eprintln!("skipped: no lazer data folder");
+            skipped!("no lazer data folder");
             return;
         };
         let good = snapshot(&data).expect("snapshot");
@@ -518,7 +519,7 @@ mod tests {
         let data = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir);
         let data = data.filter(|_| file.is_file());
         if data.is_none() {
-            eprintln!("skipped: no lazer data folder or no {}", file.display());
+            skipped!("no lazer data folder or no {}", file.display());
         }
         data.map(|d| (d, file))
     }
@@ -642,6 +643,32 @@ mod tests {
         assert_eq!(n, 0, "{n} mismatches, first ones:\n{}", first.join("\n"));
     }
 
+    /// PROVEN against lazer's own stored values: for every 4th difficulty of this PC's library, the header parser (what imported and stable
+    /// sets get their AR/CS/OD/HP from) gives the numbers `client.realm` stores for the same `.osu` file.
+    #[test]
+    fn the_header_parser_gives_the_difficulty_settings_lazer_stored() {
+        let Some(data) = find_lazer_data_dir() else {
+            skipped!("no lazer data folder");
+            return;
+        };
+        let loaded = load(&data).expect("the Rust reader loads client.realm");
+        let (mut checked, mut bad) = (0usize, Vec::new());
+        for (i, d) in loaded.sets.iter().flat_map(|s| &s.difficulties).enumerate() {
+            if i % 4 != 0 {
+                continue;
+            }
+            let path = crate::lazer::hash_path(&loaded.root, &d.osu_ref).expect("hash path");
+            let h = crate::osu_header::parse(&std::fs::read(&path).expect("the .osu file"));
+            checked += 1;
+            let (a, b) = ([h.approach_rate, h.circle_size, h.overall_difficulty, h.drain_rate], [d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate]);
+            if a != b && bad.len() < 20 {
+                bad.push(format!("{} [{}]: header {a:?}, stored {b:?}", path.display(), d.name));
+            }
+        }
+        eprintln!("header parser vs stored AR/CS/OD/HP: {checked} files, {} shown mismatches", bad.len());
+        assert!(checked > 100 && bad.is_empty(), "{checked} files, mismatches:\n{}", bad.join("\n"));
+    }
+
     /// PROVEN against the oracle: the pure-Rust reader of this PC's `client.realm` gives exactly what the C# tool wrote to
     /// `reference/library/index.json` from the same database. Skipped (with a message) when either is missing: both are
     /// local data. `OSU_REALM_ORACLE_INDEX` names a freshly written index elsewhere, `OSU_REALM_ORACLE_DATA` another
@@ -652,7 +679,7 @@ mod tests {
             .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json"), PathBuf::from);
         let data = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir);
         let Some(data) = data.filter(|_| index.is_file()) else {
-            eprintln!("skipped: no lazer data folder or no {}", index.display());
+            skipped!("no lazer data folder or no {}", index.display());
             return;
         };
         let want = load_index(&index).expect("the oracle index loads");
@@ -706,6 +733,10 @@ mod tests {
                 dcmp!(md5);
                 dcmp!(last_played_ms);
                 dcmp!(preview_time_ms);
+                dcmp!(approach_rate);
+                dcmp!(circle_size);
+                dcmp!(overall_difficulty);
+                dcmp!(drain_rate);
                 dcmp!(osu_ref);
             }
         }

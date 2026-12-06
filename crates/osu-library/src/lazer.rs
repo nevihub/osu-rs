@@ -50,6 +50,19 @@ struct RawDiff {
     /// `BeatmapMetadata.PreviewTime` (lazer's own value, offsets applied); absent in older indexes.
     #[serde(default)]
     preview_time_ms: Option<i64>,
+    /// `BeatmapInfo.Difficulty`; absent in older indexes (lazer's default, 5).
+    #[serde(default = "five")]
+    approach_rate: f32,
+    #[serde(default = "five")]
+    circle_size: f32,
+    #[serde(default = "five")]
+    overall_difficulty: f32,
+    #[serde(default = "five")]
+    drain_rate: f32,
+}
+
+fn five() -> f32 {
+    5.0
 }
 
 /// A JSON object as a list of pairs in file order (no hash map to build: a set has a handful of files).
@@ -114,6 +127,10 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
                     md5: Some(d.md5),
                     last_played_ms: d.last_played_ms,
                     preview_time_ms: d.preview_time_ms,
+                    approach_rate: d.approach_rate,
+                    circle_size: d.circle_size,
+                    overall_difficulty: d.overall_difficulty,
+                    drain_rate: d.drain_rate,
                     osu_ref: d.osu_sha256,
                 })
                 .collect(),

@@ -5,6 +5,8 @@
 //! Same method as `crates/osu-ui/tests/no_alloc.rs`: a counting global allocator counts every allocation, reallocation and free on
 //! the thread that armed it. The test warms the screen up (the pools reach the size a screen needs), then requires zero calls over
 //! frames of wheel scrolling on the synthetic 82k-difficulty library. `DEBUG_ALLOC=1` prints where the first calls came from.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use osu_lazer::song_select::synthetic::synthetic_library;
@@ -72,7 +74,7 @@ fn frame(s: &mut SongSelectSlice, t: &mut f64) {
 fn scrolling_the_82k_library_allocates_nothing_in_steady_state() {
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
     if !assets.join("resources").exists() && !assets.exists() {
-        eprintln!("SKIPPED: no .assets/lazer");
+        skipped!("no .assets/lazer");
         return;
     }
     let sets = synthetic_library(20_500, 4);

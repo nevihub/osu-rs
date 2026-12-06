@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 3; // 3: root is stored resolved (a relative files_root is relative to the index folder)
+const VERSION: u32 = 4; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.
@@ -72,6 +72,9 @@ impl Out {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     pub(crate) fn f64(&mut self, v: f64) {
+        self.0.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    pub(crate) fn f32(&mut self, v: f32) {
         self.0.extend_from_slice(&v.to_bits().to_le_bytes());
     }
     pub(crate) fn str(&mut self, s: &str) {
@@ -152,6 +155,10 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
             o.opt_str(&d.md5);
             o.opt_i64(d.last_played_ms);
             o.opt_i64(d.preview_time_ms);
+            o.f32(d.approach_rate);
+            o.f32(d.circle_size);
+            o.f32(d.overall_difficulty);
+            o.f32(d.drain_rate);
             o.str(&d.osu_ref);
         }
     }
@@ -221,6 +228,9 @@ impl<'a> In<'a> {
     }
     pub(crate) fn f64(&mut self) -> Option<f64> {
         Some(f64::from_bits(self.u64()?))
+    }
+    pub(crate) fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_bits(self.u32()?))
     }
     pub(crate) fn str(&mut self) -> Option<String> {
         let n = self.u32()? as usize;
@@ -296,6 +306,10 @@ fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
                 md5: i.opt(|i| i.str())?,
                 last_played_ms: i.opt(|i| i.i64())?,
                 preview_time_ms: i.opt(|i| i.i64())?,
+                approach_rate: i.f32()?,
+                circle_size: i.f32()?,
+                overall_difficulty: i.f32()?,
+                drain_rate: i.f32()?,
                 osu_ref: i.str()?,
             });
         }

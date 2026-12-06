@@ -15,7 +15,7 @@ fn root() -> PathBuf {
 fn slice(times: Vec<f64>, script: serde_json::Value) -> Option<SettingsSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
-        eprintln!("SKIPPED: .assets/lazer has no fonts");
+        skipped!(".assets/lazer has no fonts");
         return None;
     }
     Some(SettingsSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: times, assets, script }, oracle_model()))
@@ -27,7 +27,7 @@ type Node = (String, String, String);
 fn golden_nodes(name: &str, index: usize) -> Option<Vec<Node>> {
     let golden = root().join("reference/golden/ui/settings").join(name);
     let Ok(text) = std::fs::read_to_string(&golden) else {
-        eprintln!("SKIPPED: no golden {}", golden.display());
+        skipped!("no golden {}", golden.display());
         return None;
     };
     let g: serde_json::Value = serde_json::from_str(&text).expect("golden json");

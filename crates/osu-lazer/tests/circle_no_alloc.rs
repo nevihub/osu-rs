@@ -2,6 +2,8 @@
 //! `Scene`) must not touch the heap. Same method as `crates/osu-ui/tests/no_alloc.rs`: a counting global allocator counts every
 //! allocation, reallocation and free on the thread that armed it; the test warms the scene up, then requires zero calls over frames
 //! that hold no event (an event, a circle appearing or being hit, builds transforms and may allocate).
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 
 use osu_core::{load_playable, Mods};
 use osu_lazer::argon::{ArgonSkin, HitCircleScene};
@@ -72,13 +74,13 @@ impl Rig {
         let mut fonts = FontStore::new(100.0);
         for w in ["Regular", "Light", "SemiBold", "Bold"] {
             if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() {
-                eprintln!("SKIPPED: .assets/lazer has no fonts");
+                skipped!(".assets/lazer has no fonts");
                 return None;
             }
         }
         let mut textures = TextureStore::new(&assets, "resources", 2.0);
         let Some(approach) = textures.get("Gameplay/osu/approachcircle") else {
-            eprintln!("SKIPPED: .assets/lazer has no approach circle");
+            skipped!(".assets/lazer has no approach circle");
             return None;
         };
         let map = std::fs::read(root().join("reference/maps/linear.osu")).expect("reference/maps/linear.osu");

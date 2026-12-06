@@ -29,7 +29,7 @@ fn check(map: &str, golden: &str, mods: &str) {
     let dump = root().join(format!("reference/golden/ui/{golden}/{map}.json"));
     let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     let Some(py) = python().filter(|_| ok) else {
-        eprintln!("SKIPPED: python, {} or the lazer assets are missing", dump.display());
+        skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
     let dir = out_dir(golden);
@@ -74,13 +74,13 @@ fn flashlight_in_a_break_matches_lazer() {
     let dump = root().join("reference/golden/ui/mods-fl-break/spinner_heavy.json");
     let ready = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join("reference/maps/spinner_heavy.osu").exists() && root().join("reference/golden/spinner_heavy.NM.autoplay.json").exists();
     if !ready {
-        eprintln!("SKIPPED: {} or the lazer assets are missing", dump.display());
+        skipped!("{} or the lazer assets are missing", dump.display());
         return;
     }
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
-        eprintln!("SKIPPED: no usable GPU adapter");
+        skipped!("no usable GPU adapter");
         return;
     };
     let mut cap = Capture::with_mods("spinner_heavy", 1920, 1080, osu_lazer::argon::SkinKind::Argon, "FL");
@@ -136,7 +136,7 @@ fn flashlight_break_state_matches_lazer_probe() {
     let dump = root().join("reference/golden/ui/break-fl/spinner_heavy.json");
     let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     if !ok {
-        eprintln!("SKIPPED: {} or the lazer assets are missing", dump.display());
+        skipped!("{} or the lazer assets are missing", dump.display());
         return;
     }
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&dump).expect("golden")).expect("golden json");
@@ -186,7 +186,7 @@ fn flashlight_break_state_matches_lazer_probe() {
 /// Not in the golden, on purpose: gameplay 81600 to 82056 (the cursor's release animation differs by up to 25/255 on 27 px; not the break) and
 /// 97600 and 97800 (slider body edge pixels, up to 14/255 on 18 px; the light's position and size there agree with lazer's to 1e-3).
 ///
-/// Needs python and a GPU adapter; without them it prints SKIPPED and passes.
+/// Needs python and a GPU adapter; without them it fails (OSU_RS_ALLOW_SKIP=1 skips).
 #[test]
 fn flashlight_pixels_across_a_break_match_lazer() {
     use osu_render::{RenderConfig, Renderer, Scene};
@@ -195,13 +195,13 @@ fn flashlight_pixels_across_a_break_match_lazer() {
     let dump = root().join("reference/golden/ui/break-fl-pixels/spinner_heavy.json");
     let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     let Some(py) = python().filter(|_| ok) else {
-        eprintln!("SKIPPED: python, {} or the lazer assets are missing", dump.display());
+        skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
-        eprintln!("SKIPPED: no usable GPU adapter");
+        skipped!("no usable GPU adapter");
         return;
     };
     let dir = out_dir("break-fl-pixels");

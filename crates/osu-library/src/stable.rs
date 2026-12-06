@@ -14,7 +14,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSSTB\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2; // 2: AR, CS, OD, HP
 const END: u64 = 0x4F53_5253_5354_4221;
 
 /// What was read from one set folder.
@@ -144,6 +144,10 @@ fn scan_folder(songs: &Path, name: &str, mtime_ns: u64) -> FolderRec {
             md5: Some(format!("{:x}", md5::compute(&bytes))),
             last_played_ms: None,
             preview_time_ms: h.preview_time_ms,
+            approach_rate: h.approach_rate,
+            circle_size: h.circle_size,
+            overall_difficulty: h.overall_difficulty,
+            drain_rate: h.drain_rate,
             osu_ref: f,
         });
     }
@@ -292,6 +296,10 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
             o.f64(d.bpm);
             o.opt_str(&d.md5);
             o.opt_i64(d.preview_time_ms);
+            o.f32(d.approach_rate);
+            o.f32(d.circle_size);
+            o.f32(d.overall_difficulty);
+            o.f32(d.drain_rate);
             o.str(&d.osu_ref);
         }
     }
@@ -330,6 +338,10 @@ fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
                 md5: i.opt(|i| i.str())?,
                 last_played_ms: None,
                 preview_time_ms: i.opt(|i| i.i64())?,
+                approach_rate: i.f32()?,
+                circle_size: i.f32()?,
+                overall_difficulty: i.f32()?,
+                drain_rate: i.f32()?,
                 osu_ref: i.str()?,
             });
         }

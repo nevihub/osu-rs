@@ -408,6 +408,14 @@ def cmd_png(args):
     a = load_png(args.a)
     h, w = a.shape[:2]
     regions = parse_regions(args.region, snap, w, h)
+    # a region that was asked for but has no pixels would be judged by nothing: fail instead of skipping it
+    # (`--allow-empty NAME`: the caller knows lazer's own node has no size in this snapshot)
+    allowed = set(getattr(args, "allow_empty", None) or [])
+    empty = [n for n, (x0, y0, x1, y1) in regions if (x1 <= x0 or y1 <= y0) and n not in allowed]
+    for n in empty:
+        print("   FAIL %s: the requested region is empty" % n)
+    if empty:
+        return False
     if args.auto_depth and snap is not None:
         regions += auto_regions(snap, w, h, args.auto_depth)
     return report_png(args.a, args.b, regions, args)
@@ -608,6 +616,8 @@ def main(argv):
         sp.add_argument("--mean-tol", type=float, default=MEAN_TOL)
         sp.add_argument("--pixel-tol", type=float, default=PIXEL_TOL)
         sp.add_argument("-v", "--verbose", action="store_true", help="print every region, not only failures")
+        sp.add_argument("--allow-empty", action="append", metavar="NAME", help="a requested region that may have no pixels in this snapshot")
+        sp.add_argument("--skip-whole", action="store_true", help="do not judge the whole frame (the caller names the parts it judges with --region)")
 
     t = sub.add_parser("tree"); t.add_argument("a"); t.add_argument("b"); common(t); t.set_defaults(f=cmd_tree)
     g = sub.add_parser("png"); g.add_argument("a"); g.add_argument("b"); g.add_argument("--dump"); g.add_argument("--snap", type=int, default=0); pngopts(g); g.set_defaults(f=cmd_png)
