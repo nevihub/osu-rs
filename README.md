@@ -62,7 +62,22 @@ osu-rs has no login, sends no scores and never talks to osu! servers. It doesn't
 
 ## How we know it matches lazer
 
-A small C# tool runs lazer's own code and saves its answers: object positions and timing, judgements and scores for scripted inputs, and every element of every screen at fixed time steps. Each part of osu-rs is tested against those answers. Two fresh runs must agree before an answer is accepted. More than 1,100 tests run on every merge.
+osu-rs doesn't copy lazer's behaviour by eye. [`tools/lazer-oracle`](tools/lazer-oracle) is a C# program that loads lazer's own DLLs, runs them on a test case and writes down every answer as JSON. The Rust tests then check osu-rs against those files:
+
+| What is checked | Test cases | Allowed difference |
+|---|---|---|
+| Hit object positions, times and slider paths, with each mod and mod setting | 11 maps, 19 mod sets each | 0.001 osu! pixels, 0.000001 ms |
+| Hit sounds: which sample plays, when, how loud | 6 maps built to test edge cases | exact names, 0.000001 ms |
+| Judgements, combo, accuracy, score and health | 290 input runs: autoplay, and scripts that hit early or late, miss, notelock and break sliders on purpose | none: every judgement must match |
+| Star rating and difficulty | each map under rate, HR, EZ, HD, FL and Difficulty Adjust | 0.000000000001 stars |
+| Every drawable on screen: position, size, colour, alpha, text and draw order, at fixed time steps | menu, song select, mod select, loader, player, pause, fail, results, settings, toolbar | 0.5 px, 1/255 colour |
+| Rendered frames, compared with lazer's own screenshots | the same screens | 2/255 mean per region |
+
+An answer is accepted only when two fresh runs of the oracle agree. The answer files are never edited by hand: when a test fails, the Rust code changes. More than 1,100 tests run on every merge.
+
+The oracle and every test are in this repo to read. The test maps and the answer files are not, because they hold beatmaps and lazer's own content, which aren't ours to share. [`tools/lazer-oracle/make-golden.ps1`](tools/lazer-oracle/make-golden.ps1) shows each oracle run, and [`reference/golden/SCHEMA.md`](reference/golden/SCHEMA.md) lists every field and its allowed difference.
+
+Known limits: the screenshot compares only hold on the GPU and driver that made the screenshots, and a few settings pages are checked by drawable but not yet by screenshot.
 
 <sub><i>osu-rs is written with AI coding agents and directed by the maintainer. Code only merges when it matches lazer's output.</i></sub>
 
