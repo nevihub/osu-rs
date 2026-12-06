@@ -5,130 +5,94 @@
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-blue)](LICENSE)
 [![Release: 2026.1205.0-beta](https://img.shields.io/badge/Release-2026.1205.0--beta-orange)](../../releases)
 
-An unofficial osu!standard practice client written in Rust: a one-to-one port of osu!lazer's gameplay and offline screens (main menu, song select, player loader, play, pause, results), with practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets) and a focus on low latency and fast frames.
+osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
-## Benchmarks (rough, beta)
+osu-rs is an unofficial practice client for osu!standard. It plays your lazer maps and skins with lazer's rules and look, and it adds practice tools. It runs offline and never connects to osu! servers.
+
+## Performance
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-  <img alt="Latency and stability, osu-rs vs osu! stable vs osu!lazer: delay to screen, audio latency, stutter (worst 1% frame time), memory, CPU, launch time, install size" src="docs/bench/bench-light.svg">
+  <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU, launch time, install size" src="docs/bench/bench-light.svg">
 </picture>
 
-**In numbers** (same map and PC, rough beta measurements; details under the chart):
+| Same map, same PC | osu-rs | osu!lazer |
+|---|---|---|
+| Worst 1 % of frames | 0.69 ms | 2.30 ms |
+| Frame to display | 0.27 ms | about 9 ms |
+| Key press to hit sound | 3.9 ms with exclusive audio, 8.1 ms shared | not measured yet |
+| Memory while playing | 305 MB | 842 MB |
+| CPU while playing | 41 % of one core | 111 % |
 
-| | osu-rs | osu!lazer | |
-|---|---|---|---|
-| Stutter: worst 1 % of frames | 0.69 ms | 2.30 ms | 3.3x steadier |
-| Delay from a finished frame to the display | 0.27 ms | ~9 ms | lazer composed by Windows here |
-| Key press to hit sound (shared / exclusive audio) | 8.1 / 3.9 ms | not measured | |
-| Memory while playing | 305 MB | 842 MB | 2.8x less |
-| CPU while playing | 41 % of a core | 111 % | 2.7x less |
-| Launch to first screen | ~1.0 s | ~2.5 s | 2.5x faster |
-| Install size | 104 MB | 296 MB | 2.8x smaller |
+These are beta numbers from one PC. Lazer's frame-to-display time includes Windows composing its frames. A fair rerun on a quiet PC, with a script you can run yourself, comes before the 1.0 release.
 
-| osu-rs only | Time |
-|---|---|
-| Pick a map to first gameplay frame (loader off) | 83-89 ms |
-| Pick a map to gameplay with the player loader (lazer's own wait) | 2.4 s |
-| Main menu frame | 0.33 ms |
-| Song select scroll, 99th percentile frame | 0.4 ms |
-| Gameplay, 99th percentile frame | ~0.65 ms |
+## Practice tools
+
+- Speed from 0.5x to 2.0x, with pitch kept
+- Section loop and seek
+- Instant restart
+- AR, CS, OD and HP overrides
+- Global and per-map offsets
+- Exclusive audio during play only
+- A stats overlay with frame time and input and audio latency, on Ctrl+F11
 
 ## Download
 
-Get the latest build from [Releases](../../releases): `osu-rs-setup.exe` installs it (no admin needed, adds Start menu and desktop shortcuts), `osu-rs-portable.zip` runs from any folder.
+Get `osu-rs-setup.exe` or `osu-rs-portable.zip` from [Releases](../../releases). The installer needs no admin rights.
 
-## What it is, and what it isn't
+The beta only works on the PC it was built on, because its map list points at that PC's lazer files. Reading your lazer library on first launch is next on the roadmap.
 
-- **It is** a practice client for osu!standard: you keep playing ranked in osu! (stable or lazer) and practise here with steadier frames, low input and audio latency, and practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets).
-- **It is** offline: no login, no score or replay submission, no connection to osu! servers.
-- **It isn't** a replacement for osu!lazer or a competing fork. It needs lazer installed and uses your lazer maps and skins.
-- **It isn't** official. It is not made or endorsed by ppy.
+## Can I get banned?
 
-Today it is Windows only and osu!standard only, with lazer's look and rules.
+osu-rs has no login, sends no scores and never talks to osu! servers. It doesn't touch or inject into osu! or osu!lazer. It only reads your lazer maps and skins, and never writes to them.
 
-## How it's verified
+## How we know it matches lazer
 
-"One-to-one with lazer" is checked, not eyeballed:
+A small C# tool runs lazer's own code and saves its answers: object positions and timing, judgements and scores for scripted inputs, and every element of every screen at fixed time steps. Each part of osu-rs is tested against those answers. Two fresh runs must agree before an answer is accepted. More than 500 tests run on every merge.
 
-- **Lazer is the oracle.** `tools/lazer-oracle` runs lazer's own code (its NuGet packages) headless and writes its answers to files: hit object positions and timing, judgements and scores for scripted inputs, and the full drawable tree of each screen (position, size, alpha, colour, text) at fixed time steps.
-- **Every port is compared to those answers.** Game rules match on 16 test maps (object shapes and hit sounds), with and without EZ, HR, DT and HT. Screens match node by node at 1080p and 720p (main menu, song select, mod select, settings, player loader, gameplay HUD and playfield, pause, fail, results); gameplay pixels are compared to lazer's own frames.
-- **The answers repeat.** Two fresh oracle runs must give identical output before a reference file is accepted, and reference files only change by rerunning the oracle.
-- 500+ tests and a clean `clippy -D warnings` on every merge. Speed claims come with the command that measured them.
-
-## AI-assisted development
-
-osu-rs is written with AI coding agents (Claude), directed and reviewed by the maintainer. That is why the checks above exist: agent-written code is only merged when it matches lazer's own output, so correctness doesn't rest on trust in the author.
+osu-rs is written with AI coding agents and directed by the maintainer. Code only merges when it matches lazer's output.
 
 ## Roadmap
 
-Done: lazer's main menu, song select, mod select, settings, player loader, gameplay (Argon and Triangles), HUD, pause, fail, results; practice tools; exclusive audio during play.
+- Hidden, Flashlight and Traceable; No Fail, Sudden Death and Perfect
+- Lazer's intro, full-song menu music and menu visualiser
+- First frame under 0.8 s; worst 1 % of frames under 0.5 ms
+- Reads your lazer library on first launch, so it works on any PC
+- Public benchmark script, with click-to-photon and audio latency for osu-rs, lazer and stable
+- A stable look and stable rules, as a switch
 
-Next:
-- Hidden, Flashlight and Traceable drawn as lazer does; No Fail, Sudden Death, Perfect
-- Lazer's intro, full-song menu music, menu visualiser, exit animation
-- Speed: first frame under 0.8 s, worst 1 % frame time under 0.5 ms
-- Works on any PC: read the lazer library and resources on first launch
-- Fair quiet-PC benchmarks with a public script (dropped frames, click-to-photon, audio latency against lazer and stable)
-- A stable look and rules, as a switch
+osu-rs is Windows only and osu!standard only. It isn't a replacement for lazer: you keep playing ranked in osu!, and practise here.
 
-## Needs
+<details>
+<summary>Building and project layout</summary>
 
-- Windows, Rust (stable), a GPU that wgpu supports.
-- osu!lazer installed: maps are read from your lazer library (read-only), and lazer's own fonts, textures and sounds are extracted from the `ppy.osu.Game.Resources` package into `.assets/` (not in this repo; see the licence note below).
-
-## Build
+Needs Windows, stable Rust and osu!lazer installed. Lazer's fonts, textures and sounds are extracted from its `ppy.osu.Game.Resources` package into `.assets/`, which is not in this repo.
 
 ```sh
 cargo build --release -p osu-app
 ```
 
-Project rules, layout and checks are in `AGENTS.md` and `docs/LAZER-PORT.md`. Every ported rule is checked against output from lazer's own code (`tools/lazer-oracle`).
-
-## FAQ
-
-**Is it safe? Can I get banned?**
-osu-rs never connects to osu! servers: no login, no score submission, nothing online. It runs on its own, does not touch or inject into osu! or osu!lazer, and only reads your lazer library (read-only).
-
-**Does it use my lazer maps and skins?**
-Yes. It reads the maps and skins of your installed osu!lazer without changing them. In this beta the map list is still built by a developer tool, so the download works only on the PC it was built on; reading the library on first launch is next.
-
-**How is it different from osu!lazer?**
-Same rules and the same look: every ported rule and screen is checked against output from lazer's own code. On top of that it adds practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets) and runs faster. It is osu!standard only, with no online, multiplayer or editor.
-
-**Why Rust?**
-Native code with no garbage collector, so frame times stay flat; the renderer, audio mixer and game loop are built for low latency and no allocations during play.
-
-**Does it look like stable?**
-Not yet. It looks like lazer today; a stable look is planned as a separate switch.
-
-## Project layout
-
 | Crate | Job |
 |---|---|
-| `osu-core` | Game rules, headless |
-| `osu-judge` | Hit judging, combo, accuracy |
+| `osu-core` | Game rules |
+| `osu-judge` | Hit judging, combo and accuracy |
 | `osu-audio` | Sound output and the game clock |
 | `osu-stretch` | Speed change that keeps pitch |
-| `osu-render` | wgpu renderer for a list of shapes |
+| `osu-render` | wgpu renderer |
 | `osu-ui` | Port of osu-framework's drawables, layout, transforms and input |
-| `osu-lazer` | Lazer's screens and gameplay drawables on `osu-ui` |
+| `osu-lazer` | Lazer's screens and gameplay drawables |
 | `osu-library`, `osu-skin` | Reading the lazer library, `.osz` files and skins |
 | `osu-menu` | The older song picker |
-| `osu-app` | The window, joining everything |
+| `osu-app` | The window that joins everything |
 
-Rules for contributors (porting from lazer's source, oracle checks, no game content in git) are in `AGENTS.md`.
+Contributor rules are in `AGENTS.md`. The lazer answer tool is `tools/lazer-oracle`.
+
+</details>
 
 ## Licence
 
-osu-rs's own code is MIT (`LICENSE`).
+osu-rs is MIT licensed. It ports MIT code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map). Their notices are in `LICENSES/`, and ported code is marked with `// lazer:` comments.
 
-It ports code from these MIT-licensed projects, marked in the source with `// lazer:` comments; their notices are in `LICENSES/`:
+Lazer's game resources are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not in this repo.
 
-- [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework), (c) ppy Pty Ltd
-- [taiko-rs](https://github.com/Lynerrr/taiko-rs) (audio and clock), (c) taiko.rs contributors
-- [rosu-map](https://github.com/MaxOhn/rosu-map), (c) MaxOhn
-
-lazer's game resources (fonts, textures, sounds) are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not included here; they are extracted locally from your own lazer install.
-
-Not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd. No online or multiplayer features.
+osu-rs is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.
