@@ -118,7 +118,7 @@ That build is tuned for your own processor (`target-cpu=native` in `.cargo/confi
 | `osu-menu` | The older song picker |
 | `osu-app` | The window that joins everything |
 
-Contributor rules are in `AGENTS.md`. The lazer answer tool is `tools/lazer-oracle`.
+How the code maps onto lazer and osu-framework: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), with every ported lazer file in [`docs/LAZER-INDEX.md`](docs/LAZER-INDEX.md). Contributor rules are in `AGENTS.md`. The lazer answer tool is `tools/lazer-oracle`.
 
 </details>
 
