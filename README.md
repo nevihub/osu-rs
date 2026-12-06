@@ -3,7 +3,7 @@
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-2ea44f?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](../../releases)
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-blue)](LICENSE)
-[![Release: 2026.1206.0-beta](https://img.shields.io/badge/Release-2026.1206.0--beta-orange)](../../releases)
+[![Release: 2026.1206.1-beta](https://img.shields.io/badge/Release-2026.1206.1--beta-orange)](../../releases)
 
 osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
