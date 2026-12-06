@@ -67,6 +67,67 @@ struct Game<'r, 's, 'a> {
     last_launch: Option<crate::shell::Launch>,
     /// When the pick that the loader is for happened.
     loader_pick: Option<Instant>,
+    /// Exclusive fullscreen lost and regained with the focus; the window size the frame was last given.
+    focus: FocusGuard,
+}
+
+/// What to do with the window when its focus changes.
+#[derive(Debug, PartialEq, Eq)]
+enum FocusAction {
+    None,
+    /// Leave exclusive fullscreen and minimise.
+    Minimise,
+    /// Come back out of the minimised state and into exclusive fullscreen.
+    Restore,
+}
+
+/// Exclusive fullscreen across focus changes, and the window size across missed resizes.
+///
+/// lazer: osu-framework `SDL3Window.setupWindowing` binds `FrameworkSetting.MinimiseOnFocusLossInFullscreen` (default
+/// true on desktop) to `SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS = "auto"`, so SDL minimises an exclusive-fullscreen window
+/// when another window takes the focus and puts it back in fullscreen on `SDL_EVENT_WINDOW_FOCUS_GAINED` (STRONG).
+/// winit does nothing on a focus change, so the window used to stay "exclusive" while Windows had already taken the
+/// display mode away, and came back as a decorated window of another size.
+#[derive(Default)]
+struct FocusGuard {
+    left_exclusive: bool,
+    restored_at: Option<Instant>,
+    size: Option<PhysicalSize<u32>>,
+    /// The mode to go back to.
+    mode: Option<Fullscreen>,
+}
+
+impl FocusGuard {
+    /// A focus change while the window is (`exclusive`) in exclusive fullscreen or not.
+    fn on_focus(&mut self, focused: bool, exclusive: bool, now: Instant) -> FocusAction {
+        if !focused {
+            // A flicker right after coming back is not another app taking the focus.
+            let flicker = self.restored_at.is_some_and(|t| now.duration_since(t).as_millis() < 300);
+            if exclusive && !flicker {
+                self.left_exclusive = true;
+                return FocusAction::Minimise;
+            }
+            return FocusAction::None;
+        }
+        if std::mem::take(&mut self.left_exclusive) {
+            self.restored_at = Some(now);
+            return FocusAction::Restore;
+        }
+        FocusAction::None
+    }
+
+    /// The size the window has now (`actual`) when the last `Resized` event does not say so: the event was missed or
+    /// came before the window finished changing, and the frame must follow the window, not the event.
+    fn missed_resize(&mut self, event: Option<PhysicalSize<u32>>, actual: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
+        if let Some(s) = event {
+            self.size = Some(s);
+            return None;
+        }
+        (self.size != Some(actual) && actual.width > 0 && actual.height > 0).then(|| {
+            self.size = Some(actual);
+            actual
+        })
+    }
 }
 
 /// Whether the system cursor shows once the options panel has closed: a play decides for itself; the menu draws its
@@ -191,6 +252,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         pending: None,
         last_launch: None,
         loader_pick: None,
+        focus: FocusGuard::default(),
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     diag::flush();
@@ -270,6 +332,7 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPre
         pending: None,
         last_launch: None,
         loader_pick: None,
+        focus: FocusGuard::default(),
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
     println!("timing: event loop returned at {:.0} ms of the run", hub::since_start_ms());
@@ -331,6 +394,44 @@ impl Game<'_, '_, '_> {
 
     /// Ctrl+F11 (the stats overlay) and Ctrl+O (the options panel), and the options panel's own input while it is
     /// open. Returns true when the event is used up and the screens must not see it.
+    /// Keeps the window and the frame together: exclusive fullscreen is left on focus loss and re-entered on focus gain
+    /// (see [`FocusGuard`]), and a frame is never drawn for a size the window no longer has.
+    fn follow_window(&mut self, event: &WindowEvent) {
+        let Some(w) = self.window.clone() else { return };
+        match event {
+            WindowEvent::Focused(focused) => {
+                let current = w.fullscreen().filter(|f| matches!(f, Fullscreen::Exclusive(_)));
+                match self.focus.on_focus(*focused, current.is_some(), Instant::now()) {
+                    FocusAction::Minimise => {
+                        self.focus.mode = current;
+                        w.set_fullscreen(None);
+                        w.set_minimized(true);
+                    }
+                    FocusAction::Restore => {
+                        w.set_minimized(false);
+                        if let Some(m) = self.focus.mode.take() {
+                            w.set_fullscreen(Some(m));
+                        }
+                    }
+                    FocusAction::None => {}
+                }
+            }
+            WindowEvent::Resized(s) => {
+                self.focus.missed_resize(Some(*s), *s);
+            }
+            WindowEvent::RedrawRequested => {
+                let Some(s) = self.focus.missed_resize(None, w.inner_size()) else { return };
+                crate::diag_warn!("the window is {}x{} but no resize said so: the frame follows the window", s.width, s.height);
+                if let Some(p) = self.play.as_mut() {
+                    p.window_event(WindowEvent::Resized(s));
+                } else if let Some(m) = self.menu.as_mut() {
+                    m.window_event(WindowEvent::Resized(s));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
         // lazer's toolbar sits above the settings overlay: its bar takes the presses over it
         if crate::lazer_toolbar::route(event) {
@@ -921,6 +1022,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 menu.shell.notice = Some(crate::notice::Notice::new(text));
             }
         }
+        self.follow_window(&event);
         if self.hub_event(&event) {
             return;
         }
@@ -968,5 +1070,43 @@ mod cursor_tests {
         assert!(cursor_after_options(Some(true), true));
         assert!(!cursor_after_options(Some(false), false));
         assert!(cursor_after_options(None, false));
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::{FocusAction, FocusGuard};
+    use std::time::{Duration, Instant};
+    use winit::dpi::PhysicalSize;
+
+    #[test]
+    fn exclusive_fullscreen_is_left_on_focus_loss_and_restored_on_return() {
+        let (mut g, t) = (FocusGuard::default(), Instant::now());
+        assert_eq!(g.on_focus(false, true, t), FocusAction::Minimise);
+        // the minimise itself loses the focus again, now outside exclusive mode
+        assert_eq!(g.on_focus(false, false, t), FocusAction::None);
+        assert_eq!(g.on_focus(true, false, t), FocusAction::Restore);
+        assert_eq!(g.on_focus(true, false, t), FocusAction::None, "restored once");
+        // a flicker right after the restore does not minimise again; a later loss does
+        assert_eq!(g.on_focus(false, true, t + Duration::from_millis(50)), FocusAction::None);
+        assert_eq!(g.on_focus(false, true, t + Duration::from_secs(5)), FocusAction::Minimise);
+    }
+
+    #[test]
+    fn windowed_and_borderless_keep_their_state_on_focus_loss() {
+        let (mut g, t) = (FocusGuard::default(), Instant::now());
+        assert_eq!(g.on_focus(false, false, t), FocusAction::None);
+        assert_eq!(g.on_focus(true, false, t), FocusAction::None);
+    }
+
+    #[test]
+    fn a_window_size_no_resize_event_reported_reaches_the_frame() {
+        let mut g = FocusGuard::default();
+        let (a, b) = (PhysicalSize::new(1920, 1080), PhysicalSize::new(1280, 720));
+        assert_eq!(g.missed_resize(Some(a), a), None);
+        assert_eq!(g.missed_resize(None, a), None, "nothing changed");
+        assert_eq!(g.missed_resize(None, b), Some(b), "the window is now 1280x720 and no event said so");
+        assert_eq!(g.missed_resize(None, b), None, "once");
+        assert_eq!(g.missed_resize(None, PhysicalSize::new(0, 0)), None, "minimised");
     }
 }
