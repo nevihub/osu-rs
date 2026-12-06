@@ -21,7 +21,7 @@ Run this before the repo goes public. Goal: hear every criticism before Reddit d
 |---|---|---|
 | "AI wrote it, it's slop" | Reddit, developers | Say up front that it is AI-assisted and human-directed; hiding it is worse when someone finds the `Co-Authored-By` lines. Point to the proof: every rule and screen is checked against output from lazer's own code (the oracle), with hundreds of tests and clean clippy. Show it in a short "How it's verified" section. |
 | "You're trying to take over or split lazer" | community, ppy | Practice tool only. It needs lazer installed and reads your lazer library. It credits ppy and follows the MIT licence. Offer findings (performance, bugs found by the oracle) back to lazer. |
-| "osu! name, logo and assets" | ppy | Unofficial disclaimer, no ppy logo. **Stop bundling lazer's resources in the release:** extract them on first launch from the player's own lazer install (CC BY-NC). Consider contacting ppy before launch. |
+| "osu! name, logo and assets" | ppy | Code is MIT (fine). Resources (art, sounds) are CC BY-NC: shareable for free with credit, but **the fonts Torus and Venera need a commercial licence to distribute** (their LICENCE files say so). So extract resources on first launch from the player's own lazer install (`osu.Game.Resources.dll`); the release then bundles no ppy files. Fall back to a free look-alike font only when lazer is missing. Unofficial disclaimer, no ppy logo. Consider contacting ppy before launch. |
 | "It's a cheat client" | community, ppy | No server connection and no score or replay submission. Don't export replays in a form that could pass as real osu! plays, or mark them clearly. Relax and Autopilot are practice mods only. |
 | "The benchmarks are rigged" | sceptics, HN | Quiet-PC run with matched settings: both games in the same fullscreen mode and with the same frame cap. Publish the script and raw data so anyone can rerun it. Lead with dropped frames, the slowest 1 % and 0.1 % of frames, click-to-photon and audio latency, not FPS. |
 | "Audio latency claim not proven" | players | Measure osu-rs, lazer and stable the same way, with a microphone or loopback recording of the real sound against the key press, in shared and exclusive mode. |
@@ -36,7 +36,7 @@ Run this before the repo goes public. Goal: hear every criticism before Reddit d
 
 ## Must be done before launch
 
-- [ ] The game reads the lazer library and extracts lazer's resources from the player's install on first launch; the release bundles no ppy assets
+- [ ] The game reads the lazer library and extracts lazer's resources (including the Torus and Venera fonts, which may not be redistributed) from the player's install on first launch; the release bundles no ppy assets
 - [ ] Old commits cleaned (screenshots, map data)
 - [ ] Quiet-PC benchmarks with a published script: dropped frames, the slowest 1 % and 0.1 % of frames, click-to-photon, and audio latency against lazer and stable
 - [ ] Low-spec laptop numbers
