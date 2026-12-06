@@ -2,15 +2,19 @@
 //! the hit lighting, and the proxied content that is drawn above the hit objects. With the Triangles skin the pieces are lazer's
 //! `DefaultJudgementPiece` (`OsuJudgementPiece`) and `DefaultJudgementPieceSliderTickMiss`.
 //!
-//! lazer: osu.Game.Rulesets.Osu/UI/OsuPlayfield.cs (`onNewResult`, `onJudgementLoaded`), osu.Game/Rulesets/Judgements/DrawableJudgement.cs,
+//! lazer: osu.Game.Rulesets.Osu/UI/OsuPlayfield.cs (`judgementPooler`, `onNewResult`, `onJudgementLoaded`),
+//! osu.Game/Rulesets/UI/JudgementPooler.cs (`JudgementPooler`, `DrawableJudgementPool`),
+//! osu.Game/Rulesets/Judgements/DrawableJudgement.cs (`PrepareForUse`, `FreeAfterUse`, `runAnimation`),
 //! osu.Game/Rulesets/Judgements/TextJudgementPiece.cs, osu.Game.Rulesets.Osu/Objects/Drawables/DrawableOsuJudgement.cs,
 //! osu.Game.Rulesets.Osu/Objects/Drawables/SkinnableLighting.cs, osu.Game.Rulesets.Osu/Skinning/Argon/ArgonJudgementPiece.cs,
 //! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonJudgementPieceSliderTickMiss.cs, osu.Game.Rulesets.Osu/Skinning/Argon/OsuArgonSkinTransformer.cs,
 //! osu.Game/Rulesets/Judgements/DefaultJudgementPiece.cs, TextJudgementPiece.cs,
 //! osu.Game.Rulesets.Osu/Skinning/Default/DefaultJudgementPieceSliderTickMiss.cs, OsuTrianglesSkinTransformer.cs.
 //!
-//! Each shown judgement is a new node tree (lazer takes one from a pool: nothing drawn differs). The tree frees the node when its
-//! lifetime has ended; the owner then removes the proxy in the layer above the hit objects (`Judgements::prune`).
+//! `DrawableOsuJudgement` subtrees are pooled per `HitResult` (lazer's `JudgementPooler` / `DrawablePool`): each pooled judgement
+//! stays detached in `Judgements::pools` until `show` attaches it to `judgementLayer` and its proxy to `judgementAboveHitObjectLayer`.
+//! When its lifetime ends, `Judgements::prune` detaches both, clears transforms and restores initial state, and returns the subtree
+//! to its `HitResult` pool.
 //!
 //! shortcut: `HitLighting` is on (lazer's default) and `DisplayJudgements` too; neither is a setting here. Upgrade when the settings
 //! screen has them.
@@ -54,12 +58,39 @@ fn description_upper(result: HitResult) -> &'static str {
     }
 }
 
-/// One shown judgement.
-struct Shown {
+/// Number of pooled `HitResult` slots (lazer: `OsuPlayfield`'s `judgementPooler`).
+const POOL_COUNT: usize = 8;
+
+/// Maps a pooled `HitResult` to its `Judgements::pools` slot.
+fn pool_index(result: HitResult) -> usize {
+    match result {
+        HitResult::Great => 0,
+        HitResult::Ok => 1,
+        HitResult::Meh => 2,
+        HitResult::Miss => 3,
+        HitResult::LargeTickHit => 4,
+        HitResult::SliderTailHit => 5,
+        HitResult::LargeTickMiss => 6,
+        HitResult::IgnoreMiss => 7,
+        other => panic!("unpooled HitResult {}", other.name()),
+    }
+}
+
+/// A prepared `DrawableOsuJudgement` subtree and its proxy, either detached in a pool or attached on screen.
+struct PooledJudgement {
     root: NodeId,
     /// the proxy of `aboveHitObjectsContent` in the layer above the hit objects
     proxy: NodeId,
+    lighting: NodeId,
+    content: Body,
     circulars: Vec<NodeId>,
+    triangles: bool,
+}
+
+/// One shown judgement.
+struct Shown {
+    item: PooledJudgement,
+    result: HitResult,
     born_pass: u64,
     /// what `PrepareForUse` still has to do: lazer's pool hands the drawable over in the update of the hit object, after the judgement
     /// layer's update of this frame, so it sits in the tree unloaded (`Ready`, not alive, at the origin) until the layer's next update.
@@ -68,12 +99,9 @@ struct Shown {
 
 /// What `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` act on.
 struct Pending {
-    result: HitResult,
     time: f64,
     position: osu_core::Vec2,
     accent: Color4,
-    lighting: NodeId,
-    content: Body,
 }
 
 #[derive(Clone, Copy)]
@@ -85,10 +113,11 @@ enum Body {
     Default { piece: NodeId, text: NodeId },
 }
 
-/// The judgements on screen.
+/// The judgements on screen and their per-`HitResult` pools (lazer: `JudgementPooler<DrawableOsuJudgement>`).
 #[derive(Default)]
 pub struct Judgements {
     shown: Vec<Shown>,
+    pools: [Vec<PooledJudgement>; POOL_COUNT],
 }
 
 /// What `OsuPlayfield.onNewResult` hands to `DrawableOsuJudgement.Apply`.
@@ -107,110 +136,64 @@ pub struct Judged {
 }
 
 impl Judgements {
+    /// Pre-creates detached judgement subtrees per `HitResult` (lazer: `JudgementPooler.load` / `DrawableJudgementPool : base(20)`).
+    pub fn prewarm(&mut self, tree: &mut Tree, triangles: bool) {
+        const INITIAL: [(HitResult, usize); POOL_COUNT] = [
+            (HitResult::Great, 20),
+            (HitResult::Ok, 4),
+            (HitResult::Meh, 4),
+            (HitResult::Miss, 4),
+            (HitResult::LargeTickHit, 8),
+            (HitResult::SliderTailHit, 8),
+            (HitResult::LargeTickMiss, 4),
+            (HitResult::IgnoreMiss, 4),
+        ];
+        for (result, count) in INITIAL {
+            let slot = pool_index(result);
+            self.pools[slot].reserve(count);
+            for _ in 0..count {
+                self.pools[slot].push(create_pooled(tree, result, triangles));
+            }
+        }
+    }
+
+    /// Disposes all detached pooled subtrees when the playfield is torn down while its `Tree` lives on.
+    pub fn dispose_pools(&mut self, tree: &mut Tree) {
+        for pool in &mut self.pools {
+            for item in pool.drain(..) {
+                tree.dispose(item.proxy);
+                tree.dispose(item.root);
+            }
+        }
+    }
+
     /// `judgementLayer.Add(judgementPooler.Get(result.Type, doj => doj.Apply(result, judgedObject)))` and the proxy of its content.
     /// `layer` is the `JudgementContainer`, `above` the layer above the hit objects.
+    ///
+    /// lazer: `OsuPlayfield.onNewResult`, `JudgementPooler.Get`, `DrawablePool.Get`.
     pub fn show(&mut self, tree: &mut Tree, layer: NodeId, above: NodeId, pass: u64, j: &Judged) {
         let result = j.result;
-        let root = tree.add(layer, Kind::Container);
-        tree.set_type_name(root, "DrawableOsuJudgement");
-        tree.set_origin(root, Anchor::CENTRE);
-        // DrawableJudgement.RemoveCompletedTransforms => false
-        tree.set_remove_completed_transforms(root, false);
-        let mut circulars = Vec::new();
-
-        // DrawableJudgement(): AddInternal(aboveHitObjectsContent = new Container { Depth = float.MinValue, RelativeSizeAxes = Axes.Both })
-        let above_content = tree.add_with_depth(root, Kind::Container, f32::MIN);
-        tree.set_relative_size_axes(above_content, Axes::BOTH);
-
-        // DrawableJudgement.load -> prepareDrawables: the skinned body
-        let body = tree.add(root, Kind::Container);
-        tree.set_type_name(body, "SkinnableDrawable");
-        tree.set_relative_size_axes(body, Axes::BOTH);
-        // OsuArgonSkinTransformer: LargeTickHit and SliderTailHit have no Argon piece, so `CreateDefaultJudgement` runs: a tick that is
-        // hit shows nothing. IgnoreMiss and LargeTickMiss are the dot, everything else the text with the ring explosion.
-        let content = match result {
-            HitResult::LargeTickHit | HitResult::SliderTailHit => {
-                Body::Empty(add_empty(tree, body))
+        let slot = pool_index(result);
+        let item = match self.pools[slot].pop() {
+            Some(pooled) if pooled.triangles == j.triangles => pooled,
+            Some(stale) => {
+                tree.dispose(stale.proxy);
+                tree.dispose(stale.root);
+                create_pooled(tree, result, j.triangles)
             }
-            HitResult::IgnoreMiss | HitResult::LargeTickMiss => {
-                // ArgonJudgementPieceSliderTickMiss: a CompositeDrawable holding a Circle
-                let piece = tree.add(body, Kind::Container);
-                tree.set_type_name(piece, if j.triangles { "DefaultJudgementPieceSliderTickMiss" } else { "ArgonJudgementPieceSliderTickMiss" });
-                centre(tree, piece);
-                let dot = add_circle(tree, piece, &mut circulars);
-                centre(tree, dot);
-                tree.set_blending(dot, BlendingParameters::ADDITIVE);
-                tree.set_colour(dot, ColourInfo::from_color4(colour_for_hit_result(result)));
-                let dot_size = if j.triangles { DEFAULT_TICK_SIZE } else { SCORE_POINT_SIZE };
-                tree.set_size(dot, v2(dot_size, dot_size));
-                Body::Dot(dot)
-            }
-            _ if j.triangles => {
-                // OsuJudgementPiece (a DefaultJudgementPiece): AutoSizeAxes Both, Origin Centre; TextJudgementPiece.load adds the text
-                let piece = tree.add(body, Kind::Container);
-                tree.set_type_name(piece, "OsuJudgementPiece");
-                tree.set_origin(piece, Anchor::CENTRE);
-                tree.set_anchor(piece, Anchor::CENTRE);
-                tree.set_auto_size_axes(piece, Axes::BOTH);
-                let text = add_osu_sprite_text(tree, piece);
-                centre(tree, text);
-                tree.set_font(text, OsuFont::get_font(Typeface::Venera, 20.0, FontWeight::Bold, false, false));
-                tree.set_scale(text, v2(0.85, 1.0));
-                tree.set_colour(text, ColourInfo::from_color4(colour_for_hit_result(result)));
-                tree.set_text(text, description_upper(result));
-                Body::Default { piece, text }
-            }
-            _ => {
-                // ArgonJudgementPiece: AutoSizeAxes Both, Origin Centre; TextJudgementPiece.load adds the text, ArgonJudgementPiece.load the ring
-                let piece = tree.add(body, Kind::Container);
-                tree.set_type_name(piece, "ArgonJudgementPiece");
-                centre(tree, piece);
-                tree.set_auto_size_axes(piece, Axes::BOTH);
-                let colour = colour_for_hit_result(result);
-                let text = add_osu_sprite_text(tree, piece);
-                centre(tree, text);
-                tree.set_blending(text, BlendingParameters::ADDITIVE);
-                tree.set_spacing(text, v2(5.0, 0.0));
-                tree.set_font(text, OsuFont::get_font(Typeface::Torus, 20.0, FontWeight::Bold, false, false));
-                tree.set_colour(text, ColourInfo::from_color4(colour));
-                tree.set_text(text, description_upper(result));
-                let ring = if is_hit(result) { Some(add_ring_explosion(tree, piece, result, colour, &mut circulars)) } else { None };
-                Body::Text { piece, text, ring }
-            }
+            None => create_pooled(tree, result, j.triangles),
         };
 
-        // DrawableOsuJudgement.load: Lighting (Depth = float.MaxValue, Alpha = 0)
-        let lighting = tree.add_with_depth(root, Kind::Container, f32::MAX);
-        tree.set_type_name(lighting, "SkinnableLighting");
-        centre(tree, lighting);
-        tree.set_relative_size_axes(lighting, Axes::BOTH);
-        tree.set_blending(lighting, BlendingParameters::ADDITIVE);
-        tree.set_alpha(lighting, 0.0);
-        let empty = add_empty(tree, lighting);
-        centre(tree, empty);
+        // DrawablePool.Get resets lifetime before Apply; DrawableOsuJudgement.Apply sets Scale
+        // (Position is set by `PrepareForUse`, see `start_pending`).
+        tree.set_lifetime(item.root, f64::MIN, f64::MAX);
+        tree.set_scale(item.root, v2(j.scale, j.scale));
 
-        // the content proxied above the hit objects: `IAnimatableJudgement.GetAboveHitObjectsProxiedContent`
-        match content {
-            Body::Empty(_) => {}
-            Body::Dot(dot) => {
-                tree.create_proxy(above_content, dot);
-            }
-            Body::Text { text, .. } => {
-                tree.create_proxy(above_content, text);
-            }
-            // DefaultJudgementPiece.GetAboveHitObjectsProxiedContent => null
-            Body::Default { .. } => {}
-        }
-
-        // DrawableOsuJudgement.Apply (the position is set by `PrepareForUse`, see `start_pending`)
-        tree.set_scale(root, v2(j.scale, j.scale));
-        // the sizes come last: the relative children were added while the parent had no size (see `argon::pieces`)
-        tree.set_size(root, v2(JUDGEMENT_SIZE, JUDGEMENT_SIZE));
-
-        // OsuPlayfield.onNewResult: the proxied content is drawn in front of the earlier judgements' (`ChangeChildDepth(-TimeAbsolute)`)
-        let proxy = tree.create_proxy(above, above_content);
-        tree.change_child_depth(proxy, (-j.time) as f32);
-        self.shown.push(Shown { root, proxy, circulars, born_pass: pass, pending: Some(Pending { result, time: j.time, position: j.position, accent: j.accent, lighting, content }) });
+        // OsuPlayfield.onNewResult: judgementLayer.Add(explosion) and ChangeChildDepth(proxy, -TimeAbsolute)
+        tree.attach(layer, item.root);
+        tree.attach(above, item.proxy);
+        tree.change_child_depth(item.proxy, (-j.time) as f32);
+        self.shown.push(Shown { item, result, born_pass: pass, pending: Some(Pending { time: j.time, position: j.position, accent: j.accent }) });
     }
 
     /// `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` of the judgements added in an earlier pass: the layer's
@@ -218,7 +201,7 @@ impl Judgements {
     pub fn start_pending(&mut self, tree: &mut Tree) {
         for s in self.shown.iter_mut() {
             let Some(p) = s.pending.take() else { continue };
-            let (result, root, lighting) = (p.result, s.root, p.lighting);
+            let (result, root, lighting) = (s.result, s.item.root, s.item.lighting);
             // Lighting.SetColourFrom: `targetResult.IsHit && !targetResult.Type.IsTick() ? AccentColour : Color4.Transparent`
             let colour = if is_hit(result) && !is_tick(result) { p.accent } else { Color4::new(1.0, 1.0, 1.0, 0.0) };
             tree.set_colour(lighting, ColourInfo::from_color4(colour));
@@ -239,7 +222,7 @@ impl Judgements {
                 // extend the lifetime to cover lighting fade
                 tree.set_lifetime(root, p.time, tree.latest_transform_end_time(lighting));
             }
-            let drawable = match p.content {
+            let drawable = match s.item.content {
                 Body::Empty(e) => e,
                 Body::Default { piece, text } => {
                     // OsuJudgementPiece.PlayAnimation
@@ -300,15 +283,25 @@ impl Judgements {
         }
     }
 
-    /// Removes the proxy of every judgement the tree has removed (its lifetime ended). Call it after `Tree::update`.
-    pub fn prune(&mut self, tree: &mut Tree) {
-        self.shown.retain(|s| {
-            if tree.node(s.root).type_name == Some("DrawableOsuJudgement") {
-                return true;
+    /// Detaches every judgement whose lifetime has ended and returns it to its `HitResult` pool. Call it after `Tree::update`.
+    ///
+    /// lazer: `PoolableDrawable.Return` / `DrawableJudgement.FreeAfterUse`.
+    pub fn prune(&mut self, tree: &mut Tree, time: f64) {
+        let mut i = 0;
+        while i < self.shown.len() {
+            let root = self.shown[i].item.root;
+            let node = tree.node(root);
+            // Match Drawable.RemoveWhenNotAlive: `!is_alive && time > lifetime_start` once `start_pending` has run.
+            if self.shown[i].pending.is_none() && !node.is_alive && time > node.lifetime_start {
+                let s = self.shown.remove(i);
+                tree.detach(s.item.root);
+                tree.detach(s.item.proxy);
+                reset_for_pool(tree, &s.item);
+                self.pools[pool_index(s.result)].push(s.item);
+            } else {
+                i += 1;
             }
-            tree.remove(s.proxy);
-            false
-        });
+        }
     }
 
     /// `CircularContainer.Update` of the ring pieces and the dot, for the judgements the draw tree of this pass has visited.
@@ -316,7 +309,7 @@ impl Judgements {
         for s in &self.shown {
             // an object added in this pass is not visited by the draw tree generation of this pass (see `Playfield::finish_frame`)
             if s.born_pass != pass {
-                update_circulars(tree, &s.circulars);
+                update_circulars(tree, &s.item.circulars);
             }
         }
     }
@@ -327,6 +320,153 @@ impl Judgements {
 
     pub fn is_empty(&self) -> bool {
         self.shown.is_empty()
+    }
+}
+
+/// Builds a detached, loaded `DrawableOsuJudgement` subtree and its `ProxyDrawable` for `result`.
+///
+/// lazer: `JudgementPooler.DrawableJudgementPool.CreateNewDrawable`, `DrawableJudgement.load`, `DrawableOsuJudgement.load`.
+fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool) -> PooledJudgement {
+    let root = tree.new_detached(Kind::Container);
+    tree.set_type_name(root, "DrawableOsuJudgement");
+    tree.set_origin(root, Anchor::CENTRE);
+    // DrawableJudgement.RemoveCompletedTransforms => false
+    tree.set_remove_completed_transforms(root, false);
+    // Pooled: `Judgements::prune` detaches and returns to the pool when lifetime ends instead of disposing.
+    tree.set_remove_when_not_alive(root, false);
+    let mut circulars = Vec::new();
+
+    // DrawableJudgement(): AddInternal(aboveHitObjectsContent = new Container { Depth = float.MinValue, RelativeSizeAxes = Axes.Both })
+    let above_content = tree.add_with_depth(root, Kind::Container, f32::MIN);
+    tree.set_relative_size_axes(above_content, Axes::BOTH);
+
+    // DrawableJudgement.load -> prepareDrawables: the skinned body
+    let body = tree.add(root, Kind::Container);
+    tree.set_type_name(body, "SkinnableDrawable");
+    tree.set_relative_size_axes(body, Axes::BOTH);
+    // OsuArgonSkinTransformer: LargeTickHit and SliderTailHit have no Argon piece, so `CreateDefaultJudgement` runs: a tick that is
+    // hit shows nothing. IgnoreMiss and LargeTickMiss are the dot, everything else the text with the ring explosion.
+    let content = match result {
+        HitResult::LargeTickHit | HitResult::SliderTailHit => {
+            Body::Empty(add_empty(tree, body))
+        }
+        HitResult::IgnoreMiss | HitResult::LargeTickMiss => {
+            // ArgonJudgementPieceSliderTickMiss: a CompositeDrawable holding a Circle
+            let piece = tree.add(body, Kind::Container);
+            tree.set_type_name(piece, if triangles { "DefaultJudgementPieceSliderTickMiss" } else { "ArgonJudgementPieceSliderTickMiss" });
+            centre(tree, piece);
+            let dot = add_circle(tree, piece, &mut circulars);
+            centre(tree, dot);
+            tree.set_blending(dot, BlendingParameters::ADDITIVE);
+            tree.set_colour(dot, ColourInfo::from_color4(colour_for_hit_result(result)));
+            let dot_size = if triangles { DEFAULT_TICK_SIZE } else { SCORE_POINT_SIZE };
+            tree.set_size(dot, v2(dot_size, dot_size));
+            Body::Dot(dot)
+        }
+        _ if triangles => {
+            // OsuJudgementPiece (a DefaultJudgementPiece): AutoSizeAxes Both, Origin Centre; TextJudgementPiece.load adds the text
+            let piece = tree.add(body, Kind::Container);
+            tree.set_type_name(piece, "OsuJudgementPiece");
+            tree.set_origin(piece, Anchor::CENTRE);
+            tree.set_anchor(piece, Anchor::CENTRE);
+            tree.set_auto_size_axes(piece, Axes::BOTH);
+            let text = add_osu_sprite_text(tree, piece);
+            centre(tree, text);
+            tree.set_font(text, OsuFont::get_font(Typeface::Venera, 20.0, FontWeight::Bold, false, false));
+            tree.set_scale(text, v2(0.85, 1.0));
+            tree.set_colour(text, ColourInfo::from_color4(colour_for_hit_result(result)));
+            tree.set_text(text, description_upper(result));
+            Body::Default { piece, text }
+        }
+        _ => {
+            // ArgonJudgementPiece: AutoSizeAxes Both, Origin Centre; TextJudgementPiece.load adds the text, ArgonJudgementPiece.load the ring
+            let piece = tree.add(body, Kind::Container);
+            tree.set_type_name(piece, "ArgonJudgementPiece");
+            centre(tree, piece);
+            tree.set_auto_size_axes(piece, Axes::BOTH);
+            let colour = colour_for_hit_result(result);
+            let text = add_osu_sprite_text(tree, piece);
+            centre(tree, text);
+            tree.set_blending(text, BlendingParameters::ADDITIVE);
+            tree.set_spacing(text, v2(5.0, 0.0));
+            tree.set_font(text, OsuFont::get_font(Typeface::Torus, 20.0, FontWeight::Bold, false, false));
+            tree.set_colour(text, ColourInfo::from_color4(colour));
+            tree.set_text(text, description_upper(result));
+            let ring = if is_hit(result) { Some(add_ring_explosion(tree, piece, result, colour, &mut circulars)) } else { None };
+            Body::Text { piece, text, ring }
+        }
+    };
+
+    // DrawableOsuJudgement.load: Lighting (Depth = float.MaxValue, Alpha = 0)
+    let lighting = tree.add_with_depth(root, Kind::Container, f32::MAX);
+    tree.set_type_name(lighting, "SkinnableLighting");
+    centre(tree, lighting);
+    tree.set_relative_size_axes(lighting, Axes::BOTH);
+    tree.set_blending(lighting, BlendingParameters::ADDITIVE);
+    tree.set_alpha(lighting, 0.0);
+    let empty = add_empty(tree, lighting);
+    centre(tree, empty);
+
+    // the content proxied above the hit objects: `IAnimatableJudgement.GetAboveHitObjectsProxiedContent`
+    match content {
+        Body::Empty(_) => {}
+        Body::Dot(dot) => {
+            tree.create_proxy(above_content, dot);
+        }
+        Body::Text { text, .. } => {
+            tree.create_proxy(above_content, text);
+        }
+        // DefaultJudgementPiece.GetAboveHitObjectsProxiedContent => null
+        Body::Default { .. } => {}
+    }
+
+    // the sizes come last: the relative children were added while the parent had no size (see `argon::pieces`)
+    tree.set_size(root, v2(JUDGEMENT_SIZE, JUDGEMENT_SIZE));
+
+    // DrawableJudgement.ProxiedAboveHitObjectsContent: detached proxy, attached to `judgementAboveHitObjectLayer` while shown
+    let proxy = tree.new_detached(Kind::Container);
+    tree.link_proxy(proxy, above_content);
+
+    tree.load_now(root);
+    tree.load_now(proxy);
+
+    PooledJudgement { root, proxy, lighting, content, circulars, triangles }
+}
+
+/// Clears all transforms and restores the initial pre-animation state before returning a judgement to its pool.
+///
+/// lazer: `DrawableJudgement.runAnimation` (`ApplyTransformsAt(double.MinValue, true); ClearTransforms(true);`).
+fn reset_for_pool(tree: &mut Tree, item: &PooledJudgement) {
+    tree.clear_transforms_after(item.root, f64::MIN, true, None);
+    tree.set_position(item.root, v2(0.0, 0.0));
+    tree.set_lifetime(item.root, f64::MIN, f64::MAX);
+    tree.set_alpha(item.lighting, 0.0);
+    tree.set_scale(item.lighting, v2(1.0, 1.0));
+    match item.content {
+        Body::Empty(_) => {}
+        Body::Dot(dot) => {
+            let piece = tree.node(dot).parent.expect("the dot's piece");
+            tree.set_alpha(piece, 1.0);
+            tree.set_scale(piece, v2(1.0, 1.0));
+        }
+        Body::Default { piece, text } => {
+            tree.set_alpha(piece, 1.0);
+            tree.set_scale(piece, v2(1.0, 1.0));
+            tree.set_position(piece, v2(0.0, 0.0));
+            tree.set_rotation(piece, 0.0);
+            tree.set_scale(text, v2(0.85, 1.0));
+        }
+        Body::Text { piece, text, ring } => {
+            tree.set_alpha(piece, 1.0);
+            tree.set_scale(piece, v2(1.0, 1.0));
+            tree.set_position(piece, v2(0.0, 0.0));
+            tree.set_rotation(piece, 0.0);
+            tree.set_alpha(text, 1.0);
+            tree.set_scale(text, v2(1.0, 1.0));
+            if let Some(ring) = ring {
+                tree.set_alpha(ring, 1.0);
+            }
+        }
     }
 }
 
@@ -404,4 +544,54 @@ fn play_ring_explosion(tree: &mut Tree, ring: NodeId, result: HitResult) {
         tree.apply_op(c, Op::MoveTo { position: v2(cos * distance, sin * distance), duration: 600.0, easing: Easing::OutQuint });
     }
     tree.apply_op(ring, Op::FadeOutFromOne { duration: 1000.0, easing: Easing::OutQuint });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn judgements_pool_reuses_root_and_proxy_after_prune() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let layer = tree.add(root, Kind::Container);
+        let above = tree.add(root, Kind::Container);
+        let mut judgements = Judgements::default();
+        judgements.prewarm(&mut tree, false);
+        assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 20);
+
+        let j1 = Judged {
+            result: HitResult::Great,
+            time: 1000.0,
+            position: osu_core::Vec2::new(100.0, 200.0),
+            scale: 1.0,
+            accent: Color4::WHITE,
+            triangles: false,
+        };
+        judgements.show(&mut tree, layer, above, 1, &j1);
+        assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 19);
+        let first_root = judgements.shown[0].item.root;
+        let first_proxy = judgements.shown[0].item.proxy;
+
+        tree.set_clock_time(osu_ui::ClockId(0), 1000.0);
+        judgements.start_pending(&mut tree);
+        tree.update();
+        assert!(tree.node(first_root).is_alive);
+
+        // Advance past lighting fade (1400 ms) so lifetime ends and prune returns it to the pool.
+        tree.set_clock_time(osu_ui::ClockId(0), 2500.0);
+        tree.update();
+        judgements.prune(&mut tree, 2500.0);
+        assert!(judgements.is_empty());
+        assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 20);
+        assert!(tree.node(first_root).parent.is_none());
+        assert!(tree.node(first_proxy).parent.is_none());
+
+        // Next Great pops the exact same root and proxy (LIFO).
+        let j2 = Judged { time: 2600.0, ..j1 };
+        judgements.show(&mut tree, layer, above, 2, &j2);
+        assert_eq!(judgements.shown[0].item.root, first_root);
+        assert_eq!(judgements.shown[0].item.proxy, first_proxy);
+        judgements.dispose_pools(&mut tree);
+    }
 }

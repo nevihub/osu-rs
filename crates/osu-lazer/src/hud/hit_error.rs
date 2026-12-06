@@ -33,8 +33,10 @@ pub struct BarHitErrorMeter {
     pub arrow: NodeId,
     max_hit_window: f64,
     floating_average: f64,
-    /// The circles of the judgement lines in the tree (`CircularContainer.Update` sets their corner radius).
-    line_circles: Vec<NodeId>,
+    /// Active `(line, circle)` pairs attached to `self.judgements`.
+    active_lines: Vec<(NodeId, NodeId)>,
+    /// Detached `(line, circle)` pairs waiting in the pool (lazer: `DrawablePool<JudgementLine>`).
+    line_pool: Vec<(NodeId, NodeId)>,
 }
 
 impl BarHitErrorMeter {
@@ -148,7 +150,14 @@ impl BarHitErrorMeter {
         tree.apply_op(arrow_container, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 250.0, easing: Easing::OutQuint });
         tree.end_delayed_sequence(arrow_container, 450.0, false);
 
-        BarHitErrorMeter { root, inner, colour_bars, colour_bars_early, colour_bars_late, judgements, label_early, label_late, arrow_container, arrow, max_hit_window, floating_average: 0.0, line_circles: Vec::new() }
+        BarHitErrorMeter { root, inner, colour_bars, colour_bars_early, colour_bars_late, judgements, label_early, label_late, arrow_container, arrow, max_hit_window, floating_average: 0.0, active_lines: Vec::new(), line_pool: Vec::new() }
+    }
+
+    /// Disposes detached pooled `JudgementLine` subtrees when the HUD is torn down while its `Tree` lives on.
+    pub fn dispose_pools(&mut self, tree: &mut Tree) {
+        for (line, _) in self.line_pool.drain(..) {
+            tree.dispose(line);
+        }
     }
 
     /// The judgements of this frame (`Schedule(() => OnNewJudgement(j))`, run at the meter's next update).
@@ -187,25 +196,37 @@ impl BarHitErrorMeter {
         (((value / self.max_hit_window) as f32 + 1.0) / 2.0).clamp(0.0, 1.0)
     }
 
-    // lazer: BarHitErrorMeter.JudgementLine (JudgementLine, PrepareForUse, the pool's setup action)
+    // lazer: BarHitErrorMeter.JudgementLine (DrawablePool<JudgementLine>, PrepareForUse, the pool's setup action)
     fn add_judgement_line(&mut self, tree: &mut Tree, j: &HudJudgement) -> NodeId {
         const FADE_IN: f64 = 100.0;
         const FADE_OUT: f64 = 5000.0;
-        let line = composite(tree, self.judgements, "JudgementLine");
-        // the circle child is built (relative) before the line has a size
-        let c = tree.add(line, Kind::Container);
-        tree.set_type_name(c, "Circle");
-        tree.set_masking(c, true);
-        let b = tree.add(c, Kind::Box);
-        tree.set_relative_size_axes(b, Axes::BOTH);
-        tree.set_relative_size_axes(c, Axes::BOTH);
-        tree.set_relative_size_axes(line, Axes::X);
-        tree.set_relative_position_axes(line, Axes::Y);
-        tree.set_blending(line, BlendingParameters::ADDITIVE);
-        tree.set_origin(line, Anchor::CENTRE);
-        tree.set_anchor(line, Anchor::TOP_CENTRE);
-        // LoadComplete: `Height = thickness`; PrepareForUse: `Alpha = 0; Width = 0`
-        tree.set_height(line, JUDGEMENT_LINE_THICKNESS);
+        let (line, c) = match self.line_pool.pop() {
+            Some(pair) => pair,
+            None => {
+                let line = tree.new_detached(Kind::Container);
+                tree.set_type_name(line, "JudgementLine");
+                tree.set_remove_when_not_alive(line, false);
+                // the circle child is built (relative) before the line has a size
+                let c = tree.add(line, Kind::Container);
+                tree.set_type_name(c, "Circle");
+                tree.set_masking(c, true);
+                let b = tree.add(c, Kind::Box);
+                tree.set_relative_size_axes(b, Axes::BOTH);
+                tree.set_relative_size_axes(c, Axes::BOTH);
+                tree.set_relative_size_axes(line, Axes::X);
+                tree.set_relative_position_axes(line, Axes::Y);
+                tree.set_blending(line, BlendingParameters::ADDITIVE);
+                tree.set_origin(line, Anchor::CENTRE);
+                tree.set_anchor(line, Anchor::TOP_CENTRE);
+                // LoadComplete: `Height = thickness`
+                tree.set_height(line, JUDGEMENT_LINE_THICKNESS);
+                tree.load_now(line);
+                (line, c)
+            }
+        };
+        tree.set_lifetime(line, f64::MIN, f64::MAX);
+        tree.attach(self.judgements, line);
+        // PrepareForUse: `Alpha = 0; Width = 0`
         tree.set_alpha(line, 0.0);
         tree.set_width(line, 0.0);
         let s = tree.apply_op(line, Op::FadeTo { alpha: 0.6, duration: FADE_IN, easing: Easing::OutQuint });
@@ -217,14 +238,27 @@ impl BarHitErrorMeter {
         // the pool's setup: `Y = ...; Colour = ...` and `judgementsContainer.Add`
         tree.set_y(line, self.relative_judgement_position(j.time_offset));
         tree.set_colour(line, col(colour_for_hit_result(j.result)));
-        self.line_circles.push(c);
+        self.active_lines.push((line, c));
         line
     }
 
-    /// After the layout: `CircularContainer.Update` of the judgement lines' circles still in the tree.
-    pub fn post_update(&mut self, tree: &mut Tree) {
-        self.line_circles.retain(|&c| tree.node(c).parent.is_some());
-        update_circulars(tree, &self.line_circles);
+    /// After the layout: returns expired `JudgementLine`s to the pool and runs `CircularContainer.Update` on active ones.
+    pub fn post_update(&mut self, tree: &mut Tree, now: f64) {
+        let mut i = 0;
+        while i < self.active_lines.len() {
+            let (line, c) = self.active_lines[i];
+            let node = tree.node(line);
+            if !node.is_alive && node.lifetime_end != f64::MAX && now >= node.lifetime_end {
+                self.active_lines.remove(i);
+                tree.detach(line);
+                tree.clear_transforms_after(line, f64::MIN, true, None);
+                tree.set_lifetime(line, f64::MIN, f64::MAX);
+                self.line_pool.push((line, c));
+            } else {
+                update_circulars(tree, &[c]);
+                i += 1;
+            }
+        }
     }
 }
 

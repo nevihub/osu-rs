@@ -902,6 +902,27 @@ impl Renderer {
     }
 
     /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks.
+    /// Uploads registered UI pictures into the atlas ahead of the first frame that draws them, avoiding
+    /// cold-start mipmap and upload spikes during gameplay.
+    pub fn prewarm_ui_images(&mut self, images: &[crate::UiImage]) {
+        if images.is_empty() {
+            return;
+        }
+        if self.ui_gpu.is_none()
+            && let Some(h) = self.ui_pending.take()
+            && let Ok(g) = h.join()
+        {
+            self.ui_gpu = Some(g);
+        }
+        let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
+        for &img in images {
+            let h = img.0;
+            if self.builder.ui_rects.get(h as usize).is_none_or(Option::is_none) {
+                ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
+            }
+        }
+    }
+
     fn prepare_ui(&mut self, scene: &Scene) {
         if self.ui_gpu.is_none()
             && let Some(h) = self.ui_pending.take()
@@ -1391,10 +1412,16 @@ impl Renderer {
                 ui.inst_buf.reserve(&self.device, quads.len() as u64);
                 put(&ui.inst_buf.buf, 0, quads);
                 let masks: &[u8] = bytemuck::cast_slice(&self.builder.masks);
-                if ui.mask_buf.reserve(&self.device, masks.len() as u64) {
+                let mask_replaced = ui.mask_buf.reserve(&self.device, masks.len() as u64);
+                if mask_replaced {
                     ui.masks_replaced();
+                    ui.last_masks_sig = (0, 0, 0);
                 }
-                put(&ui.mask_buf.buf, 0, masks);
+                let sig = hash_bytes_128(masks);
+                if ui.last_masks_sig != sig {
+                    put(&ui.mask_buf.buf, 0, masks);
+                    ui.last_masks_sig = sig;
+                }
                 // the pass slots (the window and every buffered container's frame buffer); skip upload when unchanged
                 let pass_replaced = ui.pass_buf.reserve(&self.device, self.builder.passes.len() as u64 * PASS_STRIDE);
                 if pass_replaced {
@@ -1875,6 +1902,32 @@ impl Capture {
         }
         image::RgbaImage::from_raw(self.width, self.height, pixels).ok_or_else(|| RenderError::Readback("bad image size".into()))
     }
+}
+
+/// Cheap two-lane 64-bit hash over `u64` words (zero-copy, zero-alloc) used to skip `mask_buf`
+/// GPU uploads when the mask records are identical to the previous frame.
+#[inline]
+fn hash_bytes_128(bytes: &[u8]) -> (usize, u64, u64) {
+    const K1: u64 = 0x517cc1b727220a95;
+    const K2: u64 = 0x9e3779b97f4a7c15;
+    let mut h1 = bytes.len() as u64 ^ 0xcbf29ce484222325;
+    let mut h2 = (bytes.len() as u64).wrapping_mul(K2) ^ 0x84222325cbf29ce4;
+    let mut chunks = bytes.chunks_exact(16);
+    for c in chunks.by_ref() {
+        let a = u64::from_le_bytes(c[0..8].try_into().expect("8 bytes"));
+        let b = u64::from_le_bytes(c[8..16].try_into().expect("8 bytes"));
+        h1 = (h1.rotate_left(5) ^ a).wrapping_mul(K1);
+        h2 = (h2.rotate_left(7) ^ b).wrapping_mul(K2);
+    }
+    let rem = chunks.remainder();
+    if rem.len() >= 8 {
+        let a = u64::from_le_bytes(rem[0..8].try_into().expect("8 bytes"));
+        h1 = (h1.rotate_left(5) ^ a).wrapping_mul(K1);
+    }
+    for &byte in &rem[rem.len() & !7..] {
+        h2 = (h2.rotate_left(5) ^ byte as u64).wrapping_mul(K2);
+    }
+    (bytes.len(), h1 ^ h2.rotate_right(17), h2 ^ h1.rotate_right(29))
 }
 
 #[cfg(test)]

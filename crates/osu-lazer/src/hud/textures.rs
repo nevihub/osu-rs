@@ -121,4 +121,14 @@ impl HudTextures {
             icons: HudIcons::load(assets),
         }
     }
+
+    /// Appends every loaded HUD texture's `UiImage` handle to `out` for atlas prewarming ahead of play.
+    pub fn ui_images(&self, out: &mut Vec<osu_render::UiImage>) {
+        for tex in [&self.key_up, &self.key_glow, &self.mod_icon, &self.avatar_guest].into_iter().flatten() {
+            out.push(tex.image());
+        }
+        for tex in self.icons.glyphs.iter().flatten() {
+            out.push(tex.image());
+        }
+    }
 }

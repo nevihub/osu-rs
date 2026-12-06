@@ -190,6 +190,11 @@ impl Playfield {
         Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
     }
 
+    /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
+    pub fn dispose_pools(&mut self, tree: &mut Tree) {
+        self.judgements.dispose_pools(tree);
+    }
+
     /// Leaves out any object whose index has `excluded[i] == true` (e.g. skipped or already judged before a seek)
     /// without cloning the beatmap. Call before the first `create_due`.
     pub fn exclude(&mut self, excluded: &[bool]) {
@@ -397,7 +402,7 @@ impl Playfield {
 
     /// Adds the judgements of the results queued in this pass.
     fn flush_judgements(&mut self, tree: &mut Tree) {
-        for judged in std::mem::take(&mut self.queued) {
+        for judged in self.queued.drain(..) {
             self.judgements.show(tree, self.stage.judgement_layer, self.stage.judgement_above, self.pass, &judged);
         }
     }
@@ -466,7 +471,7 @@ impl Playfield {
         // OsuCursorContainer.Update and CursorTrail.Update run in the tree's update
         self.cursor.pre_update(tree, self.trail_clock.unwrap_or(time));
         tree.update();
-        self.judgements.prune(tree);
+        self.judgements.prune(tree, time);
         self.flush_judgements(tree);
         for &i in &self.live {
             let slot = &mut self.slots[i];

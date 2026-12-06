@@ -2143,8 +2143,8 @@ impl App {
         }
         let argon_started = Instant::now();
         self.assets.ensure(&mut r, self.legacy.is_none());
-        self.attach_lazer_hud(kit);
-        self.attach_lazer_field(kit);
+        self.attach_lazer_hud(kit, &mut r);
+        self.attach_lazer_field(kit, &mut r);
         self.attach_legacy_mods();
         let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
         println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
@@ -2178,7 +2178,7 @@ impl App {
     /// Presentation=Lazer with an Argon or Triangles skin: this play draws lazer's HUD. Its fonts and textures are loaded on the
     /// first such play of the run and kept in `kit`; each play builds only its node tree.
     // shortcut: a file skin keeps the legacy HUD; upgrade when lazer's `LegacySkin` HUD layout is ported.
-    fn attach_lazer_hud(&mut self, kit: &mut Kit) {
+    fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut Renderer) {
         self.lazer_hud = None;
         let Some(skin) = crate::lazer_hud::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) else { return };
         let mut hud = match kit.lazer_hud.take() {
@@ -2209,6 +2209,7 @@ impl App {
         hud.begin_play(skin);
         hud.set_extra_mods(self.args.extras);
         hud.set_map_bytes(Arc::from(self.osu_bytes.as_slice()));
+        r.prewarm_ui_images(hud.prewarm_images());
         self.lazer_hud = Some(hud);
     }
 
@@ -2229,7 +2230,7 @@ impl App {
     /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on
     /// the first such play of the run and kept in `kit`; each play builds only its playfield.
     // shortcut: a file skin keeps the legacy painter; upgrade when lazer's legacy skin playfields are ported.
-    fn attach_lazer_field(&mut self, kit: &mut Kit) {
+    fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut Renderer) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
             return;
@@ -2262,6 +2263,7 @@ impl App {
         field.set_skin(crate::lazer_field::skin_kind(self.args.skin.as_deref()));
         field.set_mods(self.pf.map.mods.hidden, self.args.extras);
         field.begin_play();
+        r.prewarm_ui_images(field.prewarm_images());
         self.lazer_field = Some(field);
     }
 

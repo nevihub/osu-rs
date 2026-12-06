@@ -282,6 +282,19 @@ impl FontStore {
         None
     }
 
+    /// Pre-loads the glyphs for every character in `chars` from `font_name`, registering their UI images
+    /// and appending their handles to `out`. Calling this ahead of gameplay avoids cold-start glyph
+    /// extraction and atlas upload spikes on the first frames where counters or judgements appear.
+    pub fn prewarm_chars(&mut self, font_name: &str, chars: &str, out: &mut Vec<UiImage>) {
+        for ch in chars.chars() {
+            if let Some(g) = self.get(font_name, ch)
+                && let Some(img) = g.texture
+            {
+                out.push(img);
+            }
+        }
+    }
+
     /// framework: TexturedCharacterGlyph.GetKerning(lastGlyph): the kerning between `last` and `glyph` from the font `glyph`
     /// came from, scaled.
     pub fn kerning(&self, glyph: &TexturedGlyph, last: char) -> f32 {

@@ -18,7 +18,7 @@ use osu_lazer::hud::counter_text::CounterStores;
 use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::overlay::HudConfig;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
-use osu_render::{FontStore, Layout, Scene};
+use osu_render::{FontStore, Layout, Scene, UiImage};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
 use osu_judge::HitResult;
 use std::path::Path;
@@ -162,6 +162,7 @@ pub struct Parts {
     fonts: FontStore,
     counter: CounterFonts,
     textures: HudTextures,
+    prewarm_images: Vec<UiImage>,
 }
 
 impl Parts {
@@ -175,9 +176,19 @@ impl Parts {
         for w in ["Light", "Bold", "Black"] {
             fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
         }
-        let counter = CounterFonts::load(assets).map_err(|e| e.to_string())?;
+        let mut counter = CounterFonts::load(assets).map_err(|e| e.to_string())?;
         let textures = HudTextures::load(assets);
-        Ok(Parts { fonts, counter, textures })
+        // Pre-extract HUD counter, label glyphs and textures so the first frames of play do not spike on glyph extraction or atlas upload.
+        let mut prewarm_images = Vec::new();
+        textures.ui_images(&mut prewarm_images);
+        counter.text.prewarm_chars(osu_lazer::hud::fonts::FONT_NAME, "0123456789.%x", &mut prewarm_images);
+        counter.wireframes.prewarm_chars(osu_lazer::hud::fonts::FONT_NAME, "#.", &mut prewarm_images);
+        const HUD_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,%x+-: ()/";
+        fonts.prewarm_chars("Torus-Bold", HUD_CHARS, &mut prewarm_images);
+        fonts.prewarm_chars("Torus-Regular", HUD_CHARS, &mut prewarm_images);
+        fonts.prewarm_chars("Torus-SemiBold", HUD_CHARS, &mut prewarm_images);
+        fonts.prewarm_chars("Venera-Bold", "0123456789.,%x", &mut prewarm_images);
+        Ok(Parts { fonts, counter, textures, prewarm_images })
     }
 }
 
@@ -207,6 +218,8 @@ pub struct LazerHud {
     extras: ModExtras,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
+    /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
+    prewarm_images: Vec<UiImage>,
 }
 
 impl LazerHud {
@@ -217,7 +230,7 @@ impl LazerHud {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerHud {
-        let Parts { fonts, counter, textures } = parts;
+        let Parts { fonts, counter, textures, prewarm_images } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let stores = CounterStores { text: tree.add_font_store(counter.text), wireframes: tree.add_font_store(counter.wireframes) };
@@ -226,7 +239,12 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, map_bytes: None, pp: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64) }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, map_bytes: None, pp: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
+    }
+
+    /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
+    pub fn prewarm_images(&self) -> &[UiImage] {
+        &self.prewarm_images
     }
 
     pub fn skin(&self) -> HudSkin {
@@ -257,7 +275,8 @@ impl LazerHud {
     /// The play is over: its HUD's nodes are freed.
     pub fn end_play(&mut self) {
         self.pp = None;
-        if let Some(b) = self.built.take() {
+        if let Some(mut b) = self.built.take() {
+            b.hud.dispose_pools(&mut self.tree);
             self.tree.remove(b.host);
         }
     }

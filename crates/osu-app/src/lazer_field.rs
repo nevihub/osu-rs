@@ -20,7 +20,7 @@ use osu_lazer::triangles::TrianglesTextures;
 use crate::mod_extras::ModExtras;
 use osu_lazer::playfield::flashlight::{self, Flashlight, LiveSlider};
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
-use osu_render::{FontStore, Scene};
+use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::icons::{fa, IconStore};
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, ClockId, Easing, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
 use std::path::Path;
@@ -42,6 +42,7 @@ pub struct Parts {
     cursor_trail: Texture,
     /// The Triangles skin's pictures (`None` when the files are missing: that skin then cannot be drawn).
     triangles: Option<TrianglesTextures>,
+    prewarm_images: Vec<UiImage>,
 }
 
 impl Parts {
@@ -69,7 +70,14 @@ impl Parts {
             (Some(disc), Some(ring_glow), Some(asterisk)) => Some(TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() }),
             _ => None,
         };
-        Ok(Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles })
+        // Pre-extract judgement text and hit circle number glyphs plus playfield sprites before gameplay starts.
+        let mut prewarm_images = Vec::new();
+        fonts.prewarm_chars("Torus-Bold", "GREATOKMHIS0123456789", &mut prewarm_images);
+        fonts.prewarm_chars("Venera-Bold", "GREATOKMHIS0123456789", &mut prewarm_images);
+        for tex in [&approach_circle, &spinner_glow, &angle_right, &angle_double_right, &chevron_right, &repeat_edge_piece, &cursor_trail] {
+            prewarm_images.push(tex.image());
+        }
+        Ok(Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images })
     }
 }
 
@@ -161,6 +169,8 @@ pub struct LazerField {
     light: Option<Flashlight>,
     /// Reused each frame: the sliders the flashlight looks at.
     live: Vec<LiveSlider>,
+    /// Glyph and playfield sprite UI images to upload into the renderer's atlas before the first frame of play.
+    prewarm_images: Vec<UiImage>,
 }
 
 impl LazerField {
@@ -171,13 +181,18 @@ impl LazerField {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerField {
-        let Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles } = parts;
+        let Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new(), prewarm_images }
+    }
+
+    /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
+    pub fn prewarm_images(&self) -> &[UiImage] {
+        &self.prewarm_images
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
@@ -246,10 +261,11 @@ impl LazerField {
 
     /// The play is over: the playfield's nodes are freed.
     pub fn end_play(&mut self) {
-        if let Some(b) = self.built.take() {
+        if let Some(mut b) = self.built.take() {
             if let Some(node) = b.flashlight {
                 self.emitter.shaders.set(node, None);
             }
+            b.playfield.dispose_pools(&mut self.tree);
             self.tree.remove(b.host);
             self.tree.remove(b.flash);
         }

@@ -386,8 +386,9 @@ impl Hud {
             tree.update();
         }
         update_circulars(tree, &self.circulars);
+        let now = self.last_time.unwrap_or(0.0);
         for m in &mut self.hit_errors {
-            m.post_update(tree);
+            m.post_update(tree, now);
         }
         let mut health_resized = false;
         if let Parts::Argon(a) = &mut self.parts {
@@ -553,6 +554,13 @@ impl Hud {
     /// `ShowHud.Value`
     pub fn show_hud(&self) -> bool {
         self.show_hud
+    }
+
+    /// Disposes detached pooled drawables owned by HUD components. Call before removing the HUD's host node if `tree` lives on.
+    pub fn dispose_pools(&mut self, tree: &mut Tree) {
+        for m in &mut self.hit_errors {
+            m.dispose_pools(tree);
+        }
     }
 }
 

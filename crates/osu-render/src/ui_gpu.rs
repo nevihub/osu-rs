@@ -26,6 +26,8 @@ pub(crate) struct UiGpu {
     pub inst_buf: GrowBuf,
     pub mask_buf: GrowBuf,
     mask_bg: Option<wgpu::BindGroup>,
+    /// Length and 128-bit hash of the last uploaded `mask_buf` bytes; skips re-uploading when unchanged.
+    pub last_masks_sig: (usize, u64, u64),
 }
 
 impl UiGpu {
@@ -145,6 +147,7 @@ impl UiGpu {
             inst_buf: GrowBuf::new(device, "ui instances", wgpu::BufferUsages::VERTEX),
             mask_buf: GrowBuf::new(device, "ui masks", wgpu::BufferUsages::STORAGE),
             mask_bg: None,
+            last_masks_sig: (0, 0, 0),
         }
     }
 

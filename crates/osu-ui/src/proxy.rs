@@ -58,7 +58,7 @@ impl Tree {
                     }
                     cur = p;
                 }
-                None => return true,
+                None => return cur == NodeId(0),
             }
         }
     }
