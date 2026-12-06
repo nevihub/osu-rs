@@ -1568,6 +1568,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
             .map_or(120.0, |mhz| f64::from(mhz) / 1000.0);
+        crate::fps_view::set_monitor_hz(self.monitor_hz);
     }
 
     /// The rate the menu is drawn at: the user's frame cap, else (limit Unlimited) twice the monitor's refresh, as an

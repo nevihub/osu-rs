@@ -548,7 +548,7 @@ impl SongSelectHost {
         }
         // the cursor follows the pointer (in the scaled content's units)
         if let Some(m) = self.mouse {
-            let local = self.tree.to_local_space(self.content, m);
+            let local = crate::screen_fx::child_position_at(&self.tree, self.content, m);
             self.tree.set_position(self.cursor, local);
         }
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(self.menu_cursor_size * MENU_CURSOR_BASE_SCALE));

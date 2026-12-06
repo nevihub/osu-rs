@@ -74,6 +74,9 @@ pub struct StatsOverlay {
     own_ms: f64,
     own_samples: u32,
     own_sum: f64,
+    /// lazer's FPS counter, built the first time the overlay is drawn (`None` without lazer's fonts: the plain read-out is drawn)
+    view: Option<crate::fps_view::FpsView>,
+    view_tried: bool,
 }
 
 impl Default for StatsOverlay {
@@ -106,6 +109,8 @@ impl Default for StatsOverlay {
             own_ms: 0.0,
             own_samples: 0,
             own_sum: 0.0,
+            view: None,
+            view_tried: false,
         }
     }
 }
@@ -305,12 +310,35 @@ impl StatsOverlay {
         self.refreshed_at = now;
     }
 
-    /// Draws the read-out in the bottom right corner of a window of `size` pixels.
+    /// The rows of the counter's tooltip: the read-out's lines, the labels without the indent of the sub-rows.
+    fn tooltip_rows(&self) -> Vec<(String, String)> {
+        self.lines.iter().map(|(label, value)| (if label.starts_with(' ') { format!("Clock {}", label.trim_start()) } else { (*label).to_string() }, value.clone())).collect()
+    }
+
+    /// Draws the read-out in the bottom right corner of a window of `size` pixels: lazer's FPS counter and its tooltip box when
+    /// lazer's fonts are there, else plain lines.
     pub fn paint(&mut self, scene: &mut Scene, size: (u32, u32)) {
         let t0 = Instant::now();
         let now = self.now_s();
         if now - self.refreshed_at >= REFRESH_S {
             self.refresh(now);
+        }
+        if !self.view_tried {
+            self.view_tried = true;
+            self.view = crate::fps_view::FpsView::build(size);
+        }
+        if self.view.is_some() {
+            let (n, sum_i, _, _, _) = self.window(now);
+            let latest = self.ring[(self.head + RING - 1) % RING].interval;
+            let measured = crate::fps_view::Measured { frame_ms: f64::from(latest), fps: if n > 0 { 1000.0 / (sum_i / f64::from(n)).max(1e-6) } else { 0.0 } };
+            let rows = self.tooltip_rows();
+            let aim = crate::fps_view::aim_hz(crate::settings::frame_limit());
+            if let Some(v) = self.view.as_mut() {
+                v.paint(scene, size, measured, aim, &rows);
+            }
+            self.own_sum += t0.elapsed().as_secs_f64() * 1000.0;
+            self.own_samples += 1;
+            return;
         }
         // Fit the panel into the space right of where circles can reach (the playfield plus a circle radius at CS 3),
         // so it covers no object; text shrinks to at most 0.75 of its size to fit, and below that (a narrow window)

@@ -10,6 +10,7 @@ pub mod cursor;
 pub mod diag;
 pub mod drawlog;
 pub mod fixture;
+pub mod fps_view;
 pub mod frame;
 pub mod game;
 pub mod hidden;

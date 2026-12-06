@@ -150,6 +150,16 @@ fn hide_now(window: &Window) {
     window.set_visible(false);
 }
 
+/// Takes the window off the screen before the slow teardown (sound engine, render thread, library): leaves exclusive
+/// fullscreen first, so the display's mode switch back starts at once instead of when the window is destroyed, and then
+/// hides the window.
+fn vanish(window: &Window) {
+    if matches!(window.fullscreen(), Some(Fullscreen::Exclusive(_))) {
+        window.set_fullscreen(None);
+    }
+    hide_now(window);
+}
+
 /// Plays the one map the command line named, in a window of its own.
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
     crate::ui_assets::warm_up_with_backend(args.backend);
@@ -261,9 +271,17 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPre
         loader_pick: None,
     };
     let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
+    println!("timing: event loop returned at {:.0} ms of the run", hub::since_start_ms());
     diag::flush();
     ran?;
-    game.failed.take().map_or(Ok(()), Err)
+    let failed = game.failed.take();
+    // the window and renderer go first (the display is back at once); the sound engine and the rest after
+    game.play = None;
+    game.menu = None;
+    game.window = None;
+    drop(game);
+    println!("timing: window and sound released at {:.0} ms of the run", hub::since_start_ms());
+    failed.map_or(Ok(()), Err)
 }
 
 impl Game<'_, '_, '_> {
@@ -553,6 +571,14 @@ impl Game<'_, '_, '_> {
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
         crate::diag_warn!("osu-app: {msg}");
         self.failed = Some(msg);
+        self.quit(el);
+    }
+
+    /// Ends the run: the window goes first, the teardown after.
+    fn quit(&self, el: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            vanish(w);
+        }
         el.exit();
     }
 
@@ -612,7 +638,7 @@ impl Game<'_, '_, '_> {
     fn settle(&mut self, el: &ActiveEventLoop) {
         self.sync_toolbar();
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
-            let Some(gfx) = self.take_gfx() else { return el.exit() };
+            let Some(gfx) = self.take_gfx() else { return self.quit(el) };
             let mut play = self.play.take().expect("a play that just ended");
             hub::set_background(None);
             play.record_diag();
@@ -642,10 +668,10 @@ impl Game<'_, '_, '_> {
                             }
                         }
                     } else {
-                        el.exit();
+                        self.quit(el);
                     }
                 }
-                None => el.exit(),
+                None => self.quit(el),
             }
             return;
         }
@@ -662,10 +688,9 @@ impl Game<'_, '_, '_> {
             Some(MenuExit::Quit) => {
                 // hidden at once: winit only calls `exiting` after the loop has wound down, and the window showed its bare frame
                 // until then
-                if let Some(w) = &self.window {
-                    hide_now(w);
-                }
-                el.exit();
+                println!("timing: quit asked at {:.0} ms of the run", hub::since_start_ms());
+                self.quit(el);
+                println!("timing: window hidden at {:.0} ms of the run", hub::since_start_ms());
             }
             Some(MenuExit::Play(launch)) => {
                 let picked = Instant::now();
@@ -805,6 +830,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
         };
+        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+            crate::fps_view::set_monitor_hz(f64::from(mhz) / 1000.0);
+        }
         // The renderer waits for the GPU driver (started in `warm_up`); the lazer screens are built meanwhile.
         if self.first_play.is_none() && let Some(menu) = self.menu.as_mut() {
             let s = window.inner_size();
@@ -877,8 +905,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     /// Hides the window before the renderer and the window are dropped: without it, leaving fullscreen showed the
     /// window's empty (white) client area for a moment on the way out.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        println!("timing: event loop exiting at {:.0} ms of the run", hub::since_start_ms());
         if let Some(w) = &self.window {
-            hide_now(w);
+            vanish(w);
         }
     }
 

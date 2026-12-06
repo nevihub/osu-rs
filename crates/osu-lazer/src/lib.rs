@@ -16,6 +16,7 @@ pub mod break_tracker;
 pub mod colour;
 pub mod cursor;
 pub mod dialog;
+pub mod fps_counter;
 pub mod dialog_slice;
 pub mod hover;
 pub mod hud;

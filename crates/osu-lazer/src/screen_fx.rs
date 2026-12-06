@@ -103,3 +103,12 @@ pub fn apply_layout(tree: &mut osu_ui::Tree, content: osu_ui::NodeId) {
     tree.set_position(content, v2(l.shift_px, 0.0));
     tree.set_colour(content, ColourInfo::single(SrgbColour(Color4::new(l.grey, l.grey, l.grey, 1.0))));
 }
+
+/// The position a pointer-following node under `content` needs for its top-left to sit at the window position `screen`.
+///
+/// `Tree::to_local_space(content, ..)` is in the content's own space, but a child's position counts from the content's padded
+/// corner (framework: `CompositeDrawable.ChildOffset`), so with the toolbar's `Padding.Top` the cursor was drawn one toolbar
+/// height below the pointer while hovering and clicking used the pointer itself.
+pub fn child_position_at(tree: &osu_ui::Tree, content: osu_ui::NodeId, screen: osu_ui::Vec2) -> osu_ui::Vec2 {
+    tree.to_local_space(content, screen) - tree.child_offset(content)
+}

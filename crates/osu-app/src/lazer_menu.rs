@@ -506,7 +506,7 @@ impl LazerMenu {
     /// The menu cursor at the pointer.
     fn place_cursor(&mut self) {
         if let Some(m) = self.mouse {
-            let local = self.tree.to_local_space(self.content, m);
+            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
             self.tree.set_position(self.cursor, local);
         }
         // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live)
