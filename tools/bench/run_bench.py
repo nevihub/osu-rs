@@ -662,7 +662,7 @@ def main():
     ap.add_argument("--clients", default=",".join(CLIENTS), help="comma list of: osu-rs, lazer, stable")
     ap.add_argument("--runs", type=int, default=5, help="runs per client (the summary is the median)")
     ap.add_argument("--seconds", type=float, default=60, help="measured gameplay window")
-    ap.add_argument("--out", default=None, help="output folder (default: a new temp folder; never inside the repo)")
+    ap.add_argument("--out", default=None, help="output folder (default: a new temp folder; with --workload or --ab: %%TEMP%%\\osu-rs-bench; never inside the repo)")
     ap.add_argument("--map-search", default=DEFAULT_MAP, help="search words that select the map in every client")
     ap.add_argument("--osu-rs", default=os.path.join(REPO, "osu-rs.exe"))
     ap.add_argument("--osu-rs-pick", type=int, default=1, help="osu-rs --pick N for the search words")
@@ -678,7 +678,38 @@ def main():
     ap.add_argument("--shots", action="store_true", help="debug: save screenshots of the key steps into the run folder")
     ap.add_argument("--lazer-play-wait", type=float, default=9, help="seconds from Ctrl+Enter to gameplay (loader)")
     ap.add_argument("--stable-play-wait", type=float, default=6)
+    grp = ap.add_argument_group("paired A/B rig (tools/bench/README.md)")
+    grp.add_argument("--ab", nargs=2, metavar=("EXE_A", "EXE_B"), help="alternate two osu-rs builds on --workload and compare them pair by pair")
+    grp.add_argument("--workload", default=None, help="menu-idle, song-browse, play-dense, cold-start, warm-start, map-switch (one osu-rs build via --exe, or two via --ab)")
+    grp.add_argument("--exe", default=None, help="the osu-rs build for a --workload run without --ab (default --osu-rs)")
+    grp.add_argument("--order", choices=("alternate", "random"), default="alternate", help="which build of a pair goes first")
+    grp.add_argument("--seed", type=int, default=1, help="seed of --order random")
+    grp.add_argument("--ci", choices=("t", "bootstrap"), default="t", help="95%% interval of the paired differences (bootstrap needs about 8 pairs)")
+    grp.add_argument("--map", choices=("long_hard", "stacks", "gaster"), default="long_hard", help="play-dense map")
+    grp.add_argument("--cpus", type=int, default=None, help="restrict osu-rs to the first N physical cores (affinity)")
+    grp.add_argument("--cpu-cap", type=int, default=None, metavar="PCT", help="Windows maximum processor state in %% for the run (powercfg; restored after)")
+    grp.add_argument("--backend", default=None, choices=("auto", "dx12", "vulkan"), help="osu-rs --backend")
+    grp.add_argument("--size", default=None, metavar="WxH", help="osu-rs --windowed --size (the game's own window size rules apply)")
+    grp.add_argument("--frame-limit", default="unlimited", help="osu-rs frame limit setting for the run: unlimited, vsync or a number")
+    grp.add_argument("--cold-cmd", default=None, help="cold-start: a command that empties the file cache (needs admin; e.g. RAMMap -Et)")
+    grp.add_argument("--step-ms", type=int, default=60, help="song-browse / map-switch: ms between menu script steps")
+    grp.add_argument("--pause", type=float, default=3, help="seconds between runs")
     args = ap.parse_args()
+    if args.ab and not args.workload:
+        args.workload = "menu-idle"
+    if args.workload:
+        if sys.platform != "win32":
+            sys.exit("Windows only")
+        if not os.path.isfile(args.presentmon):
+            sys.exit(f"PresentMon not found: {args.presentmon} (pass --presentmon; see tools/bench/README.md)")
+        if str(args.frame_limit).isdigit():
+            args.frame_limit = int(args.frame_limit)
+        sys.modules.setdefault("run_bench", sys.modules[__name__])
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import bench_ab
+        args.skin = args.osu_rs_skin
+        bench_ab.run_session(args)
+        return
     args.startup_wait = {"lazer": args.lazer_startup_wait, "stable": args.stable_startup_wait}
     args.play_wait = {"lazer": args.lazer_play_wait, "stable": args.stable_play_wait}
 

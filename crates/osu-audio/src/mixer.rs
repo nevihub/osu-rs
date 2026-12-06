@@ -485,6 +485,8 @@ impl Mixer {
                     let idx = id.0 as usize;
                     if idx < self.samples.len() {
                         if let Some(old) = self.samples[idx].replace(sample) {
+                            // voices of the old sample stop: their position belongs to a sound that is gone
+                            self.voices.retain(|v| v.id.0 as usize != idx);
                             self.send_garbage(Garbage::Sample(old));
                         }
                     } else {
@@ -745,8 +747,9 @@ impl Mixer {
                 if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
                     let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
                     if v.step == ONE_FRAME {
-                        let pos = (v.pos >> FRAC_BITS) as usize;
-                        let left = sample.frames.saturating_sub(pos);
+                        // a slot can be given a shorter sample while a voice of the old one plays: never slice past the end
+                        let pos = ((v.pos >> FRAC_BITS) as usize).min(sample.frames);
+                        let left = sample.frames - pos;
                         let m = left.min(n);
                         let src = &sample.samples[pos * 2..(pos + m) * 2];
                         for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
@@ -944,6 +947,44 @@ mod tests {
             }
             eprintln!("{label}: {best:.3} us per 128-frame callback ({} voices at the end)", m.voices.len());
         }
+    }
+
+    /// A slot replaced by a shorter sample while a voice of the old one plays past the new length must not panic the
+    /// audio thread (the bench rig crashed the game this way on fast map switches: "range start index 90368 out of
+    /// range for slice of length 90000").
+    #[test]
+    fn a_shorter_sample_in_a_playing_slot_does_not_panic() {
+        let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
+        let (mut tx, rx) = RingBuffer::new(64);
+        let (g_tx, _g_rx) = RingBuffer::new(16);
+        let mut m = Mixer::new(
+            rx,
+            g_tx,
+            shared.clock.clone(),
+            shared.stats.clone(),
+            shared.volumes.clone(),
+            shared.triggers.clone(),
+            shared.loops.clone(),
+            48_000,
+            2,
+            0.0,
+            SpeedMode::default(),
+            false,
+        );
+        let long = 48_000;
+        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long }) }).unwrap();
+        let mut out = vec![0.0f32; 128 * 2];
+        m.render(&mut out, Duration::from_millis(5));
+        shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0 });
+        for _ in 0..300 {
+            m.render(&mut out, Duration::from_millis(5));
+        }
+        assert_eq!(m.voices.len(), 1, "the voice plays past frame 38 400");
+        // the voice is now beyond the new sample's length; the swap and the next callbacks must neither panic nor play it
+        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.2; 1000 * 2], frames: 1000 }) }).unwrap();
+        m.render(&mut out, Duration::from_millis(5));
+        assert!(m.voices.is_empty());
+        assert!(out.iter().all(|x| *x == 0.0), "no part of the new sample plays for the old voice");
     }
 
     /// Rough cost of one 128-frame callback at 1.0 speed (run with `--ignored --nocapture`; set
