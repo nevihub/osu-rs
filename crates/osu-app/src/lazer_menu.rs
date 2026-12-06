@@ -387,6 +387,8 @@ impl LazerMenu {
         let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
         self.last_ms = Some(t);
         self.tree.set_clock_time(ClockId(0), t);
+        // the toolbar's push down, the side shift and the dim (`OsuGame.ScreenOffsetContainer`)
+        osu_lazer::screen_fx::apply_layout(&mut self.tree, self.content);
         let mut lead = Vec::new();
         if let Some(intro) = self.intro.clone()
             && !self.intro_frame(&intro, t, &mut lead)

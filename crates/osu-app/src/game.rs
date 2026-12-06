@@ -313,6 +313,10 @@ impl Game<'_, '_, '_> {
     /// Ctrl+F11 (the stats overlay) and Ctrl+O (the options panel), and the options panel's own input while it is
     /// open. Returns true when the event is used up and the screens must not see it.
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
+        // lazer's toolbar sits above the settings overlay: its bar takes the presses over it
+        if crate::lazer_toolbar::route(event) {
+            return true;
+        }
         // Presentation=Lazer: lazer's settings overlay, while it is open, takes the pointer and the keys
         if crate::lazer_settings::route(event, self.mods) {
             self.sync_settings();
@@ -383,6 +387,13 @@ impl Game<'_, '_, '_> {
                     PhysicalKey::Code(code) if code == crate::keys::active().screenshot && !self.mods.control_key() => {
                         if pressed && !ke.repeat {
                             crate::screenshot::request();
+                        }
+                        true
+                    }
+                    // Alt+Home: the toolbar's home button (`GlobalAction.Home`)
+                    PhysicalKey::Code(KeyCode::Home) if self.mods.alt_key() => {
+                        if pressed && !ke.repeat {
+                            crate::lazer_toolbar::home_pressed();
                         }
                         true
                     }
@@ -575,8 +586,31 @@ impl Game<'_, '_, '_> {
         }
     }
 
+    /// lazer's toolbar: whether the screen on the window wants it, and what the player clicked on it.
+    fn sync_toolbar(&mut self) {
+        let wanted = settings::presentation() == settings::Presentation::Lazer && self.play.is_none() && self.pending.is_none() && self.menu.as_ref().is_some_and(|m| m.toolbar_wanted());
+        let size = self.window.as_ref().map_or([1920.0, 1080.0], |w| {
+            let s = w.inner_size();
+            [s.width as f32, s.height as f32]
+        });
+        if wanted || crate::hub::with(|h| h.lazer_toolbar.is_some()) {
+            crate::lazer_toolbar::set_wanted(wanted, size);
+        }
+        for a in crate::lazer_toolbar::take_actions() {
+            match a {
+                crate::lazer_toolbar::ToolbarAction::ToggleSettings => self.toggle_options(),
+                crate::lazer_toolbar::ToolbarAction::Home => {
+                    if let Some(m) = self.menu.as_mut().filter(|m| m.toolbar_wanted()) {
+                        m.go_home();
+                    }
+                }
+            }
+        }
+    }
+
     /// Acts on what the screen that just handled an event decided: a play ended, or the menu chose.
     fn settle(&mut self, el: &ActiveEventLoop) {
+        self.sync_toolbar();
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
             let Some(gfx) = self.take_gfx() else { return el.exit() };
             let mut play = self.play.take().expect("a play that just ended");

@@ -658,6 +658,24 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.lazer_menu.is_some() && self.lazer_on() && matches!(self.screen, LazerScreen::Main | LazerScreen::Leaving(_))
     }
 
+    /// lazer's toolbar shows on the main menu, song select and the results screen (not on the player loader, which hides the overlays).
+    pub(crate) fn toolbar_wanted(&self) -> bool {
+        self.lazer_on() && self.lazer_menu.is_some() && matches!(self.screen, LazerScreen::Main | LazerScreen::Leaving(_) | LazerScreen::Select | LazerScreen::Results)
+    }
+
+    /// The toolbar's home button (`OsuGame.Home`): back to the main menu from song select or the results screen.
+    pub(crate) fn go_home(&mut self) {
+        match self.screen {
+            LazerScreen::Results => {
+                self.flow.end();
+                self.screen = LazerScreen::Select;
+                self.back_to_main();
+            }
+            LazerScreen::Select => self.back_to_main(),
+            _ => {}
+        }
+    }
+
     /// The song select opens (`MainMenu.OnSolo`: the menu was faded out).
     // shortcut: a plain switch after the menu's fade; lazer moves the logo to the song select's corner and fades the screens together.
     fn enter_select(&mut self) {

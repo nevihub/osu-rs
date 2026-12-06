@@ -30,6 +30,7 @@ pub mod lazer_menu;
 pub mod lazer_mods;
 pub mod mod_extras;
 pub mod lazer_settings;
+pub mod lazer_toolbar;
 pub mod lazer_play;
 pub mod beat_sounds;
 pub mod lazer_select;

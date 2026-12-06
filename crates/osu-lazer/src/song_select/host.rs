@@ -477,6 +477,8 @@ impl SongSelectHost {
         let dt = if self.time == 0.0 { 0.0 } else { (now - self.time).max(0.0) };
         self.time = now;
         self.tree.set_clock_time(ClockId(0), now);
+        // the toolbar's push down, the side shift and the dim (`OsuGame.ScreenOffsetContainer`); the default changes nothing
+        crate::screen_fx::apply_layout(&mut self.tree, self.content);
         // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update)
         for d in std::mem::take(&mut *self.scrolls.borrow_mut()) {
             self.screen.model.on_scroll(d);

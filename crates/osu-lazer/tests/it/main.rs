@@ -21,6 +21,7 @@ mod song_select_scores;
 mod spinner_pool;
 mod spinner_glow_pixels;
 mod tooltip;
+mod toolbar_slice;
 mod triangles_playfield;
 
 /// The atlas order is process-wide state of osu-render: every check that renders offscreen holds this lock, so the pixel checks of all

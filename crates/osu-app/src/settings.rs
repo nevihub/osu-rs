@@ -234,6 +234,12 @@ pub struct Settings {
     pub first_combo_break: Option<bool>,
     /// Run GPU submit and present on a second thread (default off; adds ~1 frame of visual latency; restart to apply).
     pub render_thread: bool,
+    /// Titles, artists and the like show in their original (unicode) language (lazer: framework `ShowUnicode`, default off).
+    pub show_unicode: bool,
+    /// The toolbar clock shows 24-hour time (lazer: `Prefer24HourTime`, whose default follows the system culture; osu-rs starts with 24 hours).
+    pub prefer_24_hour: bool,
+    /// The toolbar clock's look: the `ToolbarClockDisplayMode` name (lazer: `ToolbarClockDisplayMode`, default `Full`).
+    pub clock_mode: String,
 }
 
 impl Default for Settings {
@@ -272,6 +278,9 @@ impl Default for Settings {
             beatmap_hitsounds: None,
             first_combo_break: None,
             render_thread: false,
+            show_unicode: false,
+            prefer_24_hour: true,
+            clock_mode: "Full".into(),
         }
     }
 }
@@ -320,6 +329,9 @@ impl Settings {
             "beatmap_hitsounds": self.beatmap_hitsounds,
             "always_play_first_combo_break": self.first_combo_break,
             "render_thread": self.render_thread,
+            "show_unicode": self.show_unicode,
+            "prefer_24_hour_time": self.prefer_24_hour,
+            "toolbar_clock_display_mode": self.clock_mode,
         })
     }
 
@@ -399,6 +411,15 @@ impl Settings {
         let flag = |k: &str| v.get(k).and_then(Value::as_bool);
         if let Some(b) = flag("menu_voice") {
             s.menu_voice = b;
+        }
+        if let Some(b) = flag("show_unicode") {
+            s.show_unicode = b;
+        }
+        if let Some(b) = flag("prefer_24_hour_time") {
+            s.prefer_24_hour = b;
+        }
+        if let Some(m) = v.get("toolbar_clock_display_mode").and_then(Value::as_str).and_then(osu_lazer::toolbar::ClockDisplayMode::from_name) {
+            s.clock_mode = m.name().to_string();
         }
         if let Some(b) = flag("song_select_background_blur") {
             s.song_select_blur = b;
@@ -629,6 +650,8 @@ static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
+static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
+static PREFER_24: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
 /// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
@@ -647,6 +670,8 @@ fn publish(s: &Settings) {
     HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
+    SHOW_UNICODE.store(s.show_unicode, Ordering::Relaxed);
+    PREFER_24.store(s.prefer_24_hour, Ordering::Relaxed);
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
@@ -840,6 +865,18 @@ pub fn menu_voice() -> bool {
 pub fn song_select_blur() -> bool {
     let _ = cell();
     SONG_BLUR.load(Ordering::Relaxed)
+}
+
+/// Whether titles and artists show in their original language (lazer: framework `ShowUnicode`).
+pub fn show_unicode() -> bool {
+    let _ = cell();
+    SHOW_UNICODE.load(Ordering::Relaxed)
+}
+
+/// Whether the toolbar clock shows 24-hour time (lazer: `Prefer24HourTime`).
+pub fn prefer_24_hour() -> bool {
+    let _ = cell();
+    PREFER_24.load(Ordering::Relaxed)
 }
 
 /// Whether the random button picks any map (lazer: `RandomSelectAlgorithm.Random`) instead of never repeating.

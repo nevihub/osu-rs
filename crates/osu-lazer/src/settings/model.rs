@@ -198,6 +198,10 @@ const fn choice_spec(key: &'static str, items: &'static [&'static str], default:
 // `available: false` is osu-rs's list of what it has no feature for; tools/lazer-oracle/UiSettingsSections.cs disables the same controls
 // (`Oracle.Off`), so the two panels draw them alike. Each line says what is missing.
 pub const FLAGS: &[FlagSpec] = &[
+    // General > Language. `FrameworkSetting.ShowUnicode` (song select, now playing and results show the unicode titles) and
+    // `OsuSetting.Prefer24HourTime` (the toolbar clock). lazer's second default follows the system culture; osu-rs starts with 24 hours (shortcut: no culture lookup).
+    flag_spec("show_unicode", false, true),
+    flag_spec("prefer_24_hour", true, true),
     // menu cursor: only its tap sound is ported
     flag_spec("cursor_rotation", true, false),
     // MenuTipDisplay is not ported

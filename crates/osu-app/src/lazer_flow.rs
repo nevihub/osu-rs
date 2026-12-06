@@ -312,6 +312,7 @@ impl LoaderRun {
     pub fn frame(&mut self) -> Vec<LoaderAction> {
         let t = self.stage.now();
         self.stage.tree.set_clock_time(ClockId(0), t);
+        osu_lazer::screen_fx::apply_layout(&mut self.stage.tree, self.stage.content);
         if self.stage.feed(t) {
             self.screen.note_activity(t);
         }
@@ -435,6 +436,7 @@ impl ResultsRun {
         let dt = self.last.map_or(0.0, |l| t - l);
         self.last = Some(t);
         self.stage.tree.set_clock_time(ClockId(0), t);
+        osu_lazer::screen_fx::apply_layout(&mut self.stage.tree, self.stage.content);
         let mut pending = Pending::default();
         if !self.started {
             self.started = true;
@@ -578,7 +580,7 @@ impl Flow {
         let out = ResultsOutbox::default();
         let circulars = Fixups::default();
         let hover = LastHoverPlayback::default();
-        let config = ResultsConfig { prefer_unicode: false, prefer_24_hour: true };
+        let config = ResultsConfig { prefer_unicode: crate::settings::show_unicode(), prefer_24_hour: crate::settings::prefer_24_hour() };
         let textures = parts.results.clone();
         let mut pending = Pending::default();
         let now = stage.now();

@@ -51,6 +51,12 @@ namespace LazerOracle
             return b;
         }
 
+        /// <summary>Runs <paramref name="a"/> with the others of <see cref="ApplyOff"/> (after the sections have loaded).</summary>
+        public static void Later(Action a)
+        {
+            lock (pending) pending.Add(a);
+        }
+
         /// <summary>Disables what <see cref="Off{T}"/> marked (once the panel's sections have loaded).</summary>
         public static void ApplyOff()
         {

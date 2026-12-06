@@ -255,16 +255,13 @@ impl TrianglesState {
     }
 
     /// lazer: Triangles.Update with `Time.Elapsed` in milliseconds.
-    fn legacy_update(&mut self, draw_size: Vec2, elapsed: f64) {
+    fn legacy_update(&mut self, draw_size: Vec2, elapsed: f64, average_alpha: f32) {
         let (hide, triangle_scale) = {
             let lg = self.legacy.as_ref().expect("legacy triangles");
             (lg.hide_alpha_discrepancies, lg.triangle_scale)
         };
-        if hide {
-            // MathF.Pow(DrawColourInfo.Colour.AverageColour.Linear.A, 3)
-            todo!("Triangles.HideAlphaDiscrepancies = true (no gameplay piece uses it): needs the node's DrawColourInfo average alpha");
-        }
-        let adjusted_alpha = 1.0f32;
+        // MathF.Pow(DrawColourInfo.Colour.AverageColour.Linear.A, 3) (Linear leaves the alpha alone)
+        let adjusted_alpha = if hide { average_alpha.powi(3) } else { 1.0f32 };
         let elapsed_seconds = (elapsed as f32) / 1000.0;
         if elapsed_seconds == 0.0 {
             return;
@@ -384,7 +381,15 @@ impl Tree {
                 // LoadComplete: triangleScale.BindValueChanged(_ => Reset(), true)
                 st.legacy_reset(ds, None);
             }
-            st.legacy_update(ds, elapsed);
+            let hide = st.legacy.as_ref().is_some_and(|l| l.hide_alpha_discrepancies);
+            let average_alpha = if hide {
+                // lazer: ColourInfo.AverageColour
+                let c = self.draw_colour_info(id).colour;
+                if c.has_single_colour { c.tl.alpha() } else { (c.tl.alpha() + c.tr.alpha() + c.bl.alpha() + c.br.alpha()) / 4.0 }
+            } else {
+                1.0
+            };
+            self.triangles_mut(id).legacy_update(ds, elapsed, average_alpha);
             self.inv_geo(id);
             return;
         }

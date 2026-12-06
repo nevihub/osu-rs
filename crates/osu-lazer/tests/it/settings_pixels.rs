@@ -100,6 +100,11 @@ fn check_pixels(regions: &[(&str, &str)]) {
         let o = cmd.output().expect("python runs");
         let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
         let failed: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("FAIL")).collect();
+        if !failed.is_empty() && std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
+            eprintln!("kept at {}", out.display());
+        } else if !failed.is_empty() {
+            let _ = std::fs::remove_dir_all(&out);
+        }
         assert!(failed.is_empty(), "t={t}:\n{}\n{text}", failed.join("\n"));
         assert!(o.status.success() && text.lines().any(|l| l.trim() == "RESULT: PASS"), "t={t}: ui_compare.py {}:\n{text}", o.status);
         for (region, _) in regions {
@@ -117,8 +122,13 @@ fn check_pixels(regions: &[(&str, &str)]) {
 #[test]
 fn pixels_match_the_oracle() {
     const SECTION: &str = "0.0.3.0.0.0.0.0.0.1.0";
-    let language_rect = "@rect:239,291,802,430".to_string();
-    let (title, _language, installation, note) = (format!("{SECTION}.0"), format!("{SECTION}.1.0"), format!("{SECTION}.1.1.0"), format!("{SECTION}.1.1.1.0.2.0"));
+    // General is Quick Actions (buttons with a random triangle background: not compared), Language (its header, the dropdown and the two switches:
+    // the whole subsection) and Installation
+    let language_rect = "@rect:239,605,802,851".to_string();
+    let (title, installation) = (format!("{SECTION}.0"), format!("{SECTION}.1.2.0"));
+    // the note's own box (y 1040.6 to the window's bottom edge) starts inside the last pixel row of the button above it, whose random triangles are not
+    // compared; its text starts at y 1046
+    let note = "@rect:256,1042,771,1080".to_string();
     check_pixels(&[
         ("sidebar", "0.1"),
         ("header", "@rect:239,0,802,138"),

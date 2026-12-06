@@ -7,6 +7,9 @@ using osu.Framework.Bindables;
 using osu.Framework.Configuration;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Extensions.ObjectExtensions;
+using osu.Framework.Extensions.IEnumerableExtensions;
+using osu.Framework.Testing;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Input.Handlers.Mouse;
 using osu.Framework.Localisation;
@@ -35,7 +38,19 @@ namespace LazerOracle
         public OracleGeneralSection()
         {
             // lazer: GeneralSection = QuickActionSettings (a setup wizard, wiki and forum links: online), LanguageSettings, UpdateSettings (needs an update manager), InstallationSettings
-            Children = new Drawable[] { new OracleLanguageSettings(), new OracleInstallationSettings() };
+            // QuickActionSettings is lazer's own class; its buttons lead to online pages, the setup wizard and a log export, which osu-rs does not have: disabled.
+            // UpdateSettings is left out (lazer adds it only for an installed build with an update manager).
+            Children = new Drawable[] { new osu.Game.Overlays.Settings.Sections.General.QuickActionSettings(), new OracleLanguageSettings(), new OracleInstallationSettings() };
+        }
+
+        protected override void LoadComplete()
+        {
+            base.LoadComplete();
+            Oracle.Later(() =>
+            {
+                foreach (var b in this.ChildrenOfType<SettingsButtonV2>().Where(b => b.FindClosestParent<osu.Game.Overlays.Settings.Sections.General.QuickActionSettings>() != null))
+                    b.Enabled.Value = false;
+            });
         }
     }
 
@@ -44,7 +59,7 @@ namespace LazerOracle
         protected override LocalisableString Header => GeneralSettingsStrings.LanguageHeader;
 
         [BackgroundDependencyLoader]
-        private void load()
+        private void load(OsuConfigManager config, FrameworkConfigManager frameworkConfig)
         {
             Children = new Drawable[]
             {
@@ -53,6 +68,16 @@ namespace LazerOracle
                     Caption = GeneralSettingsStrings.LanguageDropdown,
                     Current = new Bindable<Language>(Language.en) { Disabled = true },
                     AlwaysShowSearchBar = true,
+                }),
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = GeneralSettingsStrings.PreferOriginalMetadataLanguage,
+                    Current = frameworkConfig.GetBindable<bool>(FrameworkSetting.ShowUnicode)
+                }),
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = GeneralSettingsStrings.Prefer24HourTimeDisplay,
+                    Current = config.GetBindable<bool>(OsuSetting.Prefer24HourTime)
                 }),
             };
         }

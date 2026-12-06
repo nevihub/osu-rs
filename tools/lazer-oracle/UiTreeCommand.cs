@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -444,8 +444,14 @@ namespace LazerOracle
                 this.target = target;
 
                 // the menu fetches news banners and tips from the internet through the real API object; the dummy one answers nothing
-                if (target.StartsWith("main-menu", StringComparison.Ordinal))
-                    API = new osu.Game.Online.API.DummyAPIAccess();
+                if (target.StartsWith("main-menu", StringComparison.Ordinal) || target == "toolbar")
+                {
+                    var dummy = new osu.Game.Online.API.DummyAPIAccess();
+                    // an offline lazer's user is its GuestUser (APIAccess.cs, internal); the dummy's "Local user" would fetch its avatar from the network
+                    if (target == "toolbar")
+                        dummy.LocalUser.Value = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "Guest", Id = osu.Game.Online.API.Requests.Responses.APIUser.SYSTEM_USER_ID };
+                    API = dummy;
+                }
                 this.map = map;
                 this.mapFile = mapFile;
                 this.times = times;
@@ -765,6 +771,102 @@ namespace LazerOracle
                         break;
                     }
 
+                    case "toolbar":
+                    {
+                        // lazer's Toolbar with the settings panel (no screen is pushed, see below), placed as OsuGame places them (UiToolbarLayout.cs); the overlays the toolbar buttons
+                        // belong to are made but not loaded (the buttons only read their state, title and icon)
+                        ToolbarClockPin.Install();
+                        var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
+                        var notifications = new osu.Game.Overlays.NotificationOverlay { Anchor = Anchor.TopRight, Origin = Anchor.TopRight };
+                        var music = new osu.Game.Overlays.MusicController();
+                        stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
+                        var logoContainer = new Container { RelativeSizeAxes = Axes.Both };
+                        logo.SetupDefaultContainer(logoContainer);
+                        var settingsState = new osu.Game.Overlays.SettingsOverlay();
+                        var panel = new OracleSettingsPanel();
+                        var toolbar = new osu.Game.Overlays.Toolbar.Toolbar();
+                        var steppedTrack = new SteppedTrack(Clock, 60000);
+                        tracks.Add(steppedTrack);
+                        typeof(osu.Game.Beatmaps.WorkingBeatmap).GetField("track", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(Beatmap.Value, steppedTrack);
+                        // what the toolbar's settings button toggles is the state holder; the panel follows it
+                        settingsState.State.BindValueChanged(v => panel.State.Value = v.NewValue);
+                        panel.State.BindValueChanged(v => settingsState.State.Value = v.NewValue);
+                        var layout = new OracleToolbarLayout(new Container { RelativeSizeAxes = Axes.Both, Children = new Drawable[] { stack, logoContainer } }, panel, toolbar, new Drawable[] { notifications });
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Screens.Menu.OsuLogo), logo),
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                                (typeof(osu.Game.Overlays.MusicController), music),
+                                (typeof(osu.Game.Overlays.SettingsOverlay), settingsState),
+                                (typeof(osu.Game.Overlays.ChatOverlay), new osu.Game.Overlays.ChatOverlay()),
+                                (typeof(osu.Game.Overlays.RankingsOverlay), new osu.Game.Overlays.RankingsOverlay()),
+                                (typeof(osu.Game.Overlays.DashboardOverlay), new osu.Game.Overlays.DashboardOverlay()),
+                                (typeof(osu.Game.Overlays.NewsOverlay), new osu.Game.Overlays.NewsOverlay()),
+                                (typeof(osu.Game.Overlays.BeatmapListingOverlay), new osu.Game.Overlays.BeatmapListingOverlay()),
+                                (typeof(osu.Game.Overlays.ChangelogOverlay), new osu.Game.Overlays.ChangelogOverlay()),
+                                (typeof(osu.Game.Overlays.WikiOverlay), new osu.Game.Overlays.WikiOverlay()),
+                                (typeof(osu.Game.Overlays.NowPlayingOverlay), new osu.Game.Overlays.NowPlayingOverlay()),
+                                (typeof(osu.Game.Overlays.LoginOverlay), new osu.Game.Overlays.LoginOverlay()),
+                            },
+                            Children = new Drawable[] { music, layout },
+                        });
+                        root = layout;
+                        // no screen is pushed: the main menu draws from the shared framework RNG (tips, triangles) in the order its loads finish, which would make the
+                        // toolbar's own Triangles particles differ between runs; the screen container (0.0.0) is what the dim and the shift act on
+                        int stage = 0;
+                        bool offApplied = false, valuesSet = false;
+                        int loadedFrames = 0;
+                        ready = () =>
+                        {
+                            if (stage == 0)
+                            {
+                                if (layout.LoadState < LoadState.Loaded || toolbar.LoadState < LoadState.Loaded || panel.LoadState < LoadState.Loaded) return false;
+                                stage = 1;
+                                toolbar.Show();
+                                settingsState.Show();
+                                FreezeHost!.Frozen = false;
+                                return false;
+                            }
+
+                            if (stage == 1)
+                            {
+                                // the sections load while the panel is open (as in the settings target); then the panel is closed again and the run starts from the closed state
+                                if (!panel.SectionsLoaded) return false;
+                                if (!offApplied)
+                                {
+                                    if (++loadedFrames < 30) return false;
+                                    offApplied = true;
+                                    Oracle.ApplyOff();
+                                    return false;
+                                }
+
+                                if (!valuesSet)
+                                {
+                                    valuesSet = true;
+                                    Audio.VolumeTrack.Value = 0.8;
+                                    LocalConfig.SetValue(OsuSetting.DimLevel, 0.5);
+                                    LocalConfig.SetValue(OsuSetting.AudioOffset, 12.0);
+                                    return false;
+                                }
+
+                                panel.Defocus();
+                                if (!settled(layout)) return false;
+                                stage = 2;
+                                settingsState.Hide();
+                                return false;
+                            }
+
+                            // the closed state: the screens are back in place and undimmed (the shift is damped, the dim is a 500 ms fade)
+                            if (layout.ScreenOffsetContainer.X != 0 || layout.ScreenContainer.Colour.TopLeft.Linear.R < 1) return false;
+                            return settled(layout) && Clock.CurrentTime % 4000 == 0;
+                        };
+                        RootDescription = "OsuGame's layout (screen offset container, overlay offset container, top-most overlays) with lazer's Toolbar and the settings panel (no screen), closed at t=0";
+                        break;
+                    }
+
                     case "main-menu":
                     case "main-menu-top":
                     case "main-menu-play":
@@ -993,7 +1095,7 @@ namespace LazerOracle
                     }
                 }
 
-                if (root != null && stack == null && target != "settings")
+                if (root != null && stack == null && target != "settings" && target != "toolbar")
                 {
                     // components added with Add(...) above: root is their child; ready when loaded
                     var r = root;

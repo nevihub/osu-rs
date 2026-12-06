@@ -104,6 +104,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         SettingChange::Flag(key, v) => match *key {
             "menu_voice" => s.menu_voice = *v,
             "song_select_blur" => s.song_select_blur = *v,
+            "show_unicode" => s.show_unicode = *v,
+            "prefer_24_hour" => s.prefer_24_hour = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
             // a control of a feature osu-rs does not have is disabled and never reports a change
@@ -172,6 +174,8 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     let base = lazer_audio();
     m.flag("menu_voice").set_silent(s.menu_voice);
     m.flag("song_select_blur").set_silent(s.song_select_blur);
+    m.flag("show_unicode").set_silent(s.show_unicode);
+    m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
     m.flag("always_first_combo_break").set_silent(s.first_combo_break.unwrap_or(base.always_play_first_combo_break));
     m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
     m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);
@@ -427,6 +431,9 @@ impl LazerSettings {
         let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
         self.last_ms = Some(t);
         self.tree.set_clock_time(ClockId(0), t);
+        // lazer: `overlayOffsetContainer.Padding.Top = toolbarOffset`: the panel sits below the toolbar
+        let inset = osu_lazer::screen_fx::layout().top_inset;
+        self.tree.set_padding(self.content, MarginPadding { left: 0.0, top: inset, right: 0.0, bottom: 0.0 });
         if self.first {
             self.first = false;
             self.tree.update();
@@ -847,6 +854,10 @@ mod tests {
             let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
             l.open();
             frames(&mut l, 60);
+            l.mouse_move([300.0, 500.0]);
+            frames(&mut l, 2);
+            l.scroll(-6.0);
+            frames(&mut l, 60);
             present_with_name(&l, "FormDropdownHeader").len()
         };
         assert!(count > 0, "no dropdown on screen");
@@ -856,6 +867,10 @@ mod tests {
             let fonts = crate::lazer_select::read_fonts(&assets).expect("fonts");
             let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
             l.open();
+            frames(&mut l, 60);
+            l.mouse_move([300.0, 500.0]);
+            frames(&mut l, 2);
+            l.scroll(-6.0);
             frames(&mut l, 60);
             let (_, hc) = present_with_name(&l, "FormDropdownHeader")[which];
             l.mouse_move([hc.x, hc.y]);

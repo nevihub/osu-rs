@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "note": "toolbar target: hover the Rankings button (no hotkey, tooltip anchored top right), hover the settings button, click it (the settings panel opens, the screen behind shifts and dims), move to the panel",
+  "events": [
+    { "t": 800, "type": "move", "to": "ToolbarRankingsButton", "note": "pointer over a button without a hotkey" },
+    { "t": 1800, "type": "move", "to": "ToolbarSettingsButton", "note": "hover the settings button" },
+    { "t": 2400, "type": "click", "button": "left", "note": "click: ToggleVisibility of the settings overlay" },
+    { "t": 3600, "type": "move", "x": 200, "y": 600, "note": "pointer into the panel" }
+  ]
+}
