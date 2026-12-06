@@ -45,7 +45,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 
 ## Models
 
-The orchestrator is the only session on a top model. Helper agents that write code run on Sonnet 5.5 at medium effort (high for exact-match porting). Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Gemini 4 Neon is used sparingly: audits and a little speed-critical building.
+The orchestrator is the only session on a top model. Helper agents that write code run on Sonnet 5.5 at medium effort, never higher (a hook in `.claude/settings.json` blocks it). Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Gemini 4 Neon is used sparingly: audits and a little speed-critical building.
 
 ## Commands
 
@@ -54,9 +54,12 @@ Windows. .NET 10 lives in the project: `.tools/dotnet/dotnet.exe`.
 ```sh
 cargo clippy -p <crate> --all-targets -- -D warnings   # while working, and once at the end
 cargo test -p <crate> --lib --bins --tests             # once at the end
+cargo test --profile fasttest -p osu-lazer --test argon_playfield   # pixel and timing tests while iterating
 ```
 
 While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w6`, a free one picked by the orchestrator. Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's build folder and its worktree (`git worktree remove`) once its work is merged; V: is 128 GB and fills up.
+
+Pixel and timing tests need optimized code: run them with `--profile fasttest` (release without LTO, incremental), which rebuilds after an edit in seconds where `--release` takes over a minute. Use `--release` only for a final speed number.
 
 Iterate with clippy, not `cargo check` or `cargo build`: clippy and check share one build of the dependencies, and test and build share the other, so mixing more than these two commands compiles everything twice. `cargo test` proves the build, so no separate `cargo build`. `--lib --bins --tests` skips linking the examples (osu-app has 7); clippy `--all-targets` still type-checks them.
 
