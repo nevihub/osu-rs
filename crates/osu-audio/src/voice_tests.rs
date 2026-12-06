@@ -894,3 +894,138 @@ fn music_levels_follow_the_playing_music_and_empty_when_it_stops() {
     engine.music_levels(&mut lv);
     assert_eq!(lv, MusicLevels::default());
 }
+
+// ---- windowed music: the same samples as a full load, through seeks, loops and rates ------------------------
+
+/// Noise-like stereo (every frame different, so a wrong or missing frame shows).
+fn noise_music(seconds: u32) -> Vec<u8> {
+    wav(44_100, 2, Fmt::F32, 44_100 * seconds as usize, |i| {
+        let h = |k: u64| {
+            let mut x = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(k);
+            x ^= x >> 29;
+            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x ^= x >> 32;
+            ((x & 0xffff) as f32 / 32768.0 - 1.0) * 0.5
+        };
+        vec![h(1), h(2)]
+    })
+}
+
+fn settle_music(engine: &AudioEngine) {
+    let buf = engine.lock().music.clone().expect("music loaded");
+    let t = std::time::Instant::now();
+    while !buf.settled() {
+        assert!(t.elapsed() < Duration::from_secs(20), "the window did not fill");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn resident_music_chunks(engine: &AudioEngine) -> usize {
+    engine.lock().music.clone().expect("music loaded").resident_chunks()
+}
+
+#[test]
+fn windowed_music_plays_the_same_samples_as_a_full_load_through_seeks_loops_and_rates() {
+    let wavbytes = noise_music(70);
+    for mode in [SpeedMode::PreservePitch, SpeedMode::Resample] {
+        for load_start in [0.0, 40_000.0] {
+            let cfg = AudioConfig { speed_mode: mode, ..AudioConfig::default() };
+            let dev_cfg = FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) };
+            let (full, mut dev_full) = AudioEngine::new_fake(cfg.clone(), dev_cfg.clone());
+            let (win, mut dev_win) = AudioEngine::new_fake(cfg, dev_cfg);
+            full.load_music(wavbytes.clone()).unwrap();
+            win.load_music_streaming(wavbytes.clone(), load_start).unwrap();
+            let done = wait_complete(&win);
+            assert!(done.complete && done.error.is_none());
+            assert_eq!(done.frames, 44_100 * 70, "exact length once the first decode is over");
+
+            let mut step = 0;
+            let mut check = |what: &str, frames: usize, dev_full: &mut FakeAudioDevice, dev_win: &mut FakeAudioDevice| {
+                let a = render(dev_full, frames);
+                let b = render(dev_win, frames);
+                step += 1;
+                assert_eq!(a.len(), b.len());
+                let first_diff = a.iter().zip(&b).position(|(x, y)| x.to_bits() != y.to_bits());
+                if let Some(d) = first_diff {
+                    eprintln!("first diff at {d}: full {:?} windowed {:?}; windowed zeros {}", &a[d..d + 4], &b[d..d + 4], b.iter().filter(|x| **x == 0.0).count());
+                }
+                assert_eq!(first_diff, None, "{mode:?} load_start={load_start} step {step} ({what}): output differs at sample {first_diff:?}");
+                assert!(a.iter().any(|x| x.abs() > 0.01), "{what}: the test music is not silent");
+            };
+            let both = |f: &dyn Fn(&AudioEngine)| {
+                f(&full);
+                f(&win);
+            };
+
+            both(&|e| e.seek(0.0));
+            both(&|e| e.play());
+            check("from the front", 48_000, &mut dev_full, &mut dev_win);
+            // far forward, out of the window: the seek waits for the audio, which plays at once
+            both(&|e| e.seek(35_000.0));
+            check("far jump, played at once", 4_800, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            check("far jump, settled", 96_000, &mut dev_full, &mut dev_win);
+            // a practice seek back inside the window (10 s behind is kept)
+            both(&|e| e.seek(29_000.0));
+            check("short seek back", 24_000, &mut dev_full, &mut dev_win);
+            both(&|e| e.set_rate(1.5));
+            check("speed 1.5", 48_000, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            // back to near the start, outside the window of 38 s
+            both(&|e| e.seek(12_000.0));
+            check("far jump back at 1.5x", 4_800, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            check("settled at 1.5x", 48_000, &mut dev_full, &mut dev_win);
+            both(&|e| e.set_rate(0.75));
+            both(&|e| e.seek(66_000.0));
+            // (the playhead moves when the sound thread has run once; a fake device runs only when it is asked to)
+            check("seek near the end", 480, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            // to the end of the track (silence after it) at 0.75x
+            check("to the end", 48_000 * 8, &mut dev_full, &mut dev_win);
+            // a loop restart: the front, then the start of the load, then a section start
+            both(&|e| e.set_rate(1.0));
+            both(&|e| e.seek(0.0));
+            check("loop restart at the front", 9_600, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            both(&|e| e.seek(load_start));
+            check("restart at the load's start", 9_600, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            both(&|e| e.seek(50_000.0));
+            check("section start", 9_600, &mut dev_full, &mut dev_win);
+            settle_music(&win);
+            // the memory is the window and a few pinned places, not the track: 70 s are 189 chunks of 0.37 s
+            let held = resident_music_chunks(&win);
+            assert!(held < 100, "{held} chunks held of the track's 189");
+        }
+    }
+}
+
+#[test]
+fn a_windowed_preview_stretch_plays_like_the_segment_decode_through_a_loop() {
+    let mp3 = data_file("gap_info_cbr.mp3");
+    let seg = AudioEngine::decode_music_segment(mp3.clone(), true, 300.0, 3_600_000.0, &|| false).unwrap();
+    let prev = AudioEngine::decode_music_preview(mp3, true, 300.0, 50.0, 3_600_000.0, &|| false).unwrap();
+    let (a_engine, mut a_dev) = fake(44_100, 441);
+    let (b_engine, mut b_dev) = fake(44_100, 441);
+    a_engine.install_music(seg).unwrap();
+    b_engine.install_music(prev).unwrap();
+    assert!(wait_complete(&b_engine).complete);
+    for e in [&a_engine, &b_engine] {
+        e.seek(0.0);
+        e.play();
+    }
+    let a = render(&mut a_dev, 22_000);
+    let b = render(&mut b_dev, 22_000);
+    assert_eq!(a, b);
+    // the menu loops the preview: seek to 0 again and again
+    for _ in 0..3 {
+        for e in [&a_engine, &b_engine] {
+            e.seek(0.0);
+        }
+        let a = render(&mut a_dev, 4_410);
+        let b = render(&mut b_dev, 4_410);
+        assert_eq!(a, b);
+        assert!(a.iter().any(|x| x.abs() > 0.01));
+    }
+}

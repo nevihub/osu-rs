@@ -1,22 +1,91 @@
-//! Music held in chunks that a worker thread can still be filling while the sound thread plays.
+//! Music held in chunks that a worker thread fills and trims while the sound thread plays.
 //!
-//! A [`MusicBuffer`] is a fixed table of slots, one per chunk of `1 << shift` stereo frames. A slot is a
-//! `OnceLock<Box<[f32]>>`: the decoder publishes a finished chunk once, the sound thread reads a slot with one atomic
-//! load. No lock, no allocation, and a chunk that is not there yet reads as silence. The frames are the `f32` values
-//! a one-shot decode makes, so what is played does not depend on how the song was loaded.
+//! A [`MusicBuffer`] is a fixed table of slots, one per chunk of `1 << shift` stereo frames. A slot is an
+//! `AtomicPtr` to a finished chunk: the worker publishes a chunk with one compare-and-swap, the sound thread reads a
+//! slot with one atomic load. No lock, no allocation, and a chunk that is not there reads as silence. The frames are
+//! the `f32` values a one-shot decode makes, so what is played does not depend on how the song was loaded.
+//!
+//! # Whole buffers and windowed buffers
+//!
+//! A buffer made by [`load_whole`] keeps every chunk until it is dropped, as a one-shot decode does.
+//!
+//! A buffer made by [`load_streaming`] is *windowed*: it keeps decoded chunks only around the playhead (the frame
+//! the sound thread last reported, [`WindowCfg`]: some seconds behind it and some ahead), plus a few pinned places
+//! (where the load started and the last jumps) so that a restart or a loop is instant. The file's compressed bytes
+//! stay in memory. One worker thread per buffer
+//!
+//! 1. decodes the track once from where the load starts to its end, keeping only the chunks the window wants, which
+//!    gives the exact length (`state.done`, [`MusicBuffer::is_complete`]); then
+//! 2. follows the playhead: it frees chunks that left the window and decodes (seeking into the file) the chunks that
+//!    entered it, or that a seek asked for ([`MusicBuffer::prepare_seek`]).
+//!
+//! Decoding from a seek lands on the same samples as decoding from the front (test
+//! `a_head_decoded_by_seek_is_the_same_samples_as_the_full_decode` and the windowed tests below).
+//!
+//! # Why the sound thread never reads a freed chunk
+//!
+//! Only the worker frees chunks, and only like this: it swaps the slot to null (so nobody can load that pointer any
+//! more), parks the box in a local `retired` list, and drops the list only when it sees `readers == 0`. The sound
+//! thread holds a [`ReadGuard`] (`readers += 1`, a `SeqCst` fence) around every stretch of code that reads chunks and
+//! never keeps a slice past it. Either the reader's increment came before the worker's load of `readers` (the worker
+//! sees a reader and waits), or it came after, and then the reader's slot load comes after the swap and sees null
+//! (the usual store/load pairing under `SeqCst`). A reader that finished has decremented with `Release` before the
+//! worker's `Acquire` load, so its reads happened before the free. `frame` and `window4` of a windowed buffer return
+//! silence when no guard is held, so a missing guard is a missed sample, never a read of freed memory (this assumes
+//! the single sound thread of the engine is the only reader).
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering, fence};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::AudioError;
 use crate::decode::{Bytes, ProbeInfo, decode_into, probe_info};
 
 /// Chunk size as a power of two: 65536 frames, 1.49 s at 44.1 kHz, 512 KiB of `f32`.
 pub(crate) const CHUNK_SHIFT: u32 = 16;
-/// Slots in the table: 8192 chunks, about 3.7 hours at 44.1 kHz. Frames past the table are dropped.
-pub(crate) const MAX_CHUNKS: usize = 8192;
+/// Chunk size of a windowed play: 16384 frames, 0.37 s at 44.1 kHz, 128 KiB, so the window is cut finely.
+pub(crate) const WINDOW_SHIFT: u32 = 14;
+/// Slots in the table: 16384 chunks, 1.7 hours at a 16384 frame chunk and 44.1 kHz (7.4 hours at the biggest).
+/// Frames past the table are dropped.
+pub(crate) const MAX_CHUNKS: usize = 16384;
+
+/// How much of the music a windowed buffer keeps decoded, around the playhead.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WindowCfg {
+    pub behind_ms: f64,
+    pub ahead_ms: f64,
+}
+
+impl WindowCfg {
+    /// 10 s behind the playhead (a short practice seek back stays instant) and 20 s ahead (the decode runs at about
+    /// 300x real time, so even at 3x speed the reader is never near the edge).
+    pub const PLAY: WindowCfg = WindowCfg { behind_ms: 10_000.0, ahead_ms: 20_000.0 };
+
+    /// Everything stays: the buffer fills up as a whole decode does (tests).
+    pub const fn unbounded() -> WindowCfg {
+        WindowCfg { behind_ms: f64::INFINITY, ahead_ms: f64::INFINITY }
+    }
+}
+
+/// Audio kept from a pinned place, in ms.
+const PIN_MS: f64 = 3000.0;
+/// How near the playhead (or the last seek target) a missing chunk is urgent, in ms.
+const URGENT_MS: f64 = 1500.0;
+/// A decode that is `SKIP_MS` of audio or less short of a chunk it should make goes on and discards what is between,
+/// rather than seeking again.
+const SKIP_MS: f64 = 3000.0;
+/// Jumps that stay pinned besides the place the load began at.
+const RECENT_PINS: usize = 2;
+/// Places kept decoded outside the window: the load's start, the last jumps, the last seek target.
+const PINNED: usize = RECENT_PINS + 2;
+/// A seek waits at most this long for its target to be decoded (it takes 2 to 5 ms; this is for a starved worker).
+/// Tests run many threads at once, so they wait longer than the game would.
+#[cfg(not(test))]
+const SEEK_WAIT: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const SEEK_WAIT: Duration = Duration::from_secs(10);
 
 /// Progress of a load that may still be running. Shared by the buffer and the worker.
 pub(crate) struct StreamState {
@@ -24,7 +93,7 @@ pub(crate) struct StreamState {
     /// Frames in the track (or stretch) once fully decoded; `usize::MAX` before (and after a failed decode).
     total_frames: AtomicUsize,
     error: Mutex<Option<String>>,
-    /// Pinged after every published chunk and at the end.
+    /// Pinged after every published chunk, at the end, and by a seek.
     wake: Condvar,
     wake_lock: Mutex<()>,
 }
@@ -67,6 +136,12 @@ impl StreamState {
         self.wake.notify_all();
     }
 
+    /// Sleeps until pinged or `ms` have passed.
+    fn nap(&self, ms: u64) {
+        let g = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.wake.wait_timeout(g, Duration::from_millis(ms));
+    }
+
     /// Blocks until `ready()` holds. Returns early with the load's error, or Ok when the load finished (a track
     /// shorter than the head has no more to give), or an error when `cancel` says stop.
     fn wait(&self, ready: &dyn Fn() -> bool, cancel: &dyn Fn() -> bool) -> Result<(), AudioError> {
@@ -83,32 +158,138 @@ impl StreamState {
             if cancel() {
                 return Err(AudioError::Decode("cancelled".into()));
             }
-            let g = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = self.wake.wait_timeout(g, Duration::from_millis(5));
+            self.nap(5);
         }
     }
 }
 
+/// A finished chunk. Boxed once more so that a slot holds a thin pointer. (A retired chunk stays in its `Box<Chunk>`
+/// too: a reader that loaded the pointer reads the `Chunk` itself, so that allocation must live as long as the data.)
+struct Chunk(Box<[f32]>);
+
+/// Places that stay decoded besides the window (chunk numbers, `usize::MAX` for none).
+struct Pins {
+    /// Where the load began: a restart goes back there.
+    home: usize,
+    /// Targets of the last jumps out of the window, newest first.
+    recent: [usize; RECENT_PINS],
+}
+
+/// What a windowed buffer keeps.
+struct Window {
+    behind: usize,
+    ahead: usize,
+    pin_len: usize,
+    urgent_len: usize,
+    skip: usize,
+    /// Buffer frame the sound thread is at (the music position of the frame it renders next).
+    playhead: AtomicUsize,
+    /// Chunk of the last seek target (`usize::MAX`: none).
+    last_hint: AtomicUsize,
+    /// The chunk the first decode starts at: a chunk before it is only made once that decode is over.
+    first_chunk: usize,
+    pins: Mutex<Pins>,
+    /// One past the last frame of the highest chunk published.
+    high_water: AtomicUsize,
+}
+
+/// The chunks a windowed buffer wants right now.
+#[derive(Clone, Copy)]
+struct Desired {
+    lo: usize,
+    hi: usize,
+    pins: [(usize, usize); PINNED],
+}
+
+impl Desired {
+    fn contains(&self, i: usize) -> bool {
+        (self.lo..=self.hi).contains(&i) || self.pins.iter().any(|&(a, b)| (a..b).contains(&i))
+    }
+}
+
+fn chunks_of(ms: f64, rate: u32, shift: u32) -> usize {
+    let frames = ms.max(0.0) * f64::from(rate) / 1000.0;
+    (frames / (1usize << shift) as f64).ceil().min(1.0e9) as usize
+}
+
+/// Keeps the sound thread's reads of a windowed buffer safe from the worker's frees (see the module comment). Taken
+/// around the code that reads chunks; nothing read may be kept past it.
+pub(crate) struct ReadGuard<'a>(&'a MusicBuffer);
+
+impl Drop for ReadGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.readers.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// What the worker does next with the decode it has running.
+enum Flow {
+    Go,
+    Stop,
+    Wait,
+}
+
 /// Interleaved stereo `f32` music shared between the control, worker and audio threads.
 pub(crate) struct MusicBuffer {
-    chunks: Box<[OnceLock<Box<[f32]>>]>,
+    chunks: Box<[AtomicPtr<Chunk>]>,
     shift: u32,
     sample_rate: AtomicU32,
     /// BASS frame number of buffer frame 0 (non-zero for a stretch that starts inside the track).
     origin_frame: AtomicUsize,
     pub state: StreamState,
+    /// Readers inside a [`ReadGuard`].
+    readers: AtomicU32,
+    window: Option<Window>,
+}
+
+impl Drop for MusicBuffer {
+    fn drop(&mut self) {
+        for slot in self.chunks.iter_mut() {
+            let p = *slot.get_mut();
+            if !p.is_null() {
+                // SAFETY: made by `Box::into_raw` in `publish`, and no one else can reach it: we are the last owner.
+                drop(unsafe { Box::from_raw(p) });
+            }
+        }
+    }
 }
 
 impl MusicBuffer {
+    /// A buffer that keeps every chunk.
     pub fn new(shift: u32, slots: usize, sample_rate: u32) -> Arc<Self> {
+        Self::build(shift, slots, sample_rate, None)
+    }
+
+    /// A windowed buffer. `home_chunk` is where the load starts (kept decoded for restarts), `playhead` the frame the
+    /// music is at until the sound thread reports.
+    fn new_windowed(shift: u32, slots: usize, rate: u32, cfg: WindowCfg, home_chunk: usize, playhead: usize) -> Arc<Self> {
+        let window = Window {
+            behind: chunks_of(cfg.behind_ms, rate, shift),
+            ahead: chunks_of(cfg.ahead_ms, rate, shift),
+            pin_len: chunks_of(PIN_MS, rate, shift).max(1),
+            urgent_len: chunks_of(URGENT_MS, rate, shift).max(1),
+            skip: chunks_of(SKIP_MS, rate, shift),
+            playhead: AtomicUsize::new(playhead),
+            last_hint: AtomicUsize::new(usize::MAX),
+            first_chunk: home_chunk,
+            pins: Mutex::new(Pins { home: home_chunk, recent: [usize::MAX; RECENT_PINS] }),
+            high_water: AtomicUsize::new(0),
+        };
+        Self::build(shift, slots, rate, Some(window))
+    }
+
+    fn build(shift: u32, slots: usize, sample_rate: u32, window: Option<Window>) -> Arc<Self> {
         let mut chunks = Vec::with_capacity(slots);
-        chunks.resize_with(slots, OnceLock::new);
+        chunks.resize_with(slots, || AtomicPtr::new(null_mut()));
         Arc::new(Self {
             chunks: chunks.into_boxed_slice(),
             shift,
             sample_rate: AtomicU32::new(sample_rate),
             origin_frame: AtomicUsize::new(0),
             state: StreamState::new(),
+            readers: AtomicU32::new(0),
+            window,
         })
     }
 
@@ -132,14 +313,29 @@ impl MusicBuffer {
         1usize << self.shift
     }
 
-    /// The finished chunk `i`, if it is there.
+    /// Enters a read section: chunks read inside it stay valid until the guard is dropped.
+    #[inline]
+    pub fn read_guard(&self) -> ReadGuard<'_> {
+        self.readers.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        ReadGuard(self)
+    }
+
+    /// The finished chunk `i`, if it is there. On a windowed buffer only inside a [`ReadGuard`].
     #[inline]
     fn chunk(&self, i: usize) -> Option<&[f32]> {
-        self.chunks.get(i)?.get().map(|c| &c[..])
+        let p = self.chunks.get(i)?.load(Ordering::Acquire);
+        if p.is_null() || (self.window.is_some() && self.readers.load(Ordering::Relaxed) == 0) {
+            return None;
+        }
+        // SAFETY: `p` was made by `Box::into_raw` and a chunk of a whole buffer is freed only with the buffer. A
+        // windowed buffer frees a chunk only after taking it out of its slot and seeing no reader (module comment),
+        // and this reader is inside a guard (checked above), so the box outlives every use of the slice by the caller.
+        Some(unsafe { &(&*p).0[..] })
     }
 
     pub fn has_chunk(&self, i: usize) -> bool {
-        self.chunks.get(i).is_some_and(|c| c.get().is_some())
+        self.chunks.get(i).is_some_and(|c| !c.load(Ordering::Acquire).is_null())
     }
 
     /// One frame (silence outside the track, in a chunk not there yet, or past the table).
@@ -163,10 +359,13 @@ impl MusicBuffer {
         self.chunk(first >> self.shift)?.get(within * 2..within * 2 + 8)
     }
 
-    /// Frames in the track: exact once done; before that, the frames of the chunks in a row from the first one.
+    /// Frames in the track: exact once done; before that, what the decode has reached.
     pub fn frames_so_far(&self) -> usize {
         if let Some(t) = self.state.total_frames() {
             return t;
+        }
+        if let Some(w) = &self.window {
+            return w.high_water.load(Ordering::Relaxed);
         }
         let mut n = 0;
         while self.has_chunk(n) {
@@ -176,9 +375,18 @@ impl MusicBuffer {
     }
 
     fn publish(&self, i: usize, data: Box<[f32]>) {
-        if let Some(slot) = self.chunks.get(i) {
-            let _ = slot.set(data);
-            self.state.ping();
+        let Some(slot) = self.chunks.get(i) else { return };
+        let p = Box::into_raw(Box::new(Chunk(data)));
+        match slot.compare_exchange(null_mut(), p, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                if let Some(w) = &self.window {
+                    w.high_water.fetch_max((i + 1) << self.shift, Ordering::Relaxed);
+                }
+                self.state.ping();
+            }
+            // Already there (a decode that ran over a kept chunk): the same samples, so the new box is not needed.
+            // SAFETY: made just above and never shared.
+            Err(_) => drop(unsafe { Box::from_raw(p) }),
         }
     }
 
@@ -187,13 +395,178 @@ impl MusicBuffer {
         self.state.wait(&|| range.clone().all(|i| self.has_chunk(i)), cancel)
     }
 
-    /// Whether the track in the buffer is fully decoded.
+    /// Whether the track in the buffer is fully decoded (for a windowed buffer: its length is known and the first
+    /// decode is over; chunks outside the window are made when they are needed).
     pub fn is_complete(&self) -> bool {
         self.state.is_done() && self.state.error().is_none()
     }
+
+    // ---- the window ----
+
+    /// The sound thread reports where the music is (buffer frame of the next frame it renders).
+    #[inline]
+    pub fn set_playhead_ms(&self, raw_ms: f64) {
+        if let Some(w) = &self.window {
+            let frame = (raw_ms.max(0.0) * f64::from(self.sample_rate()) / 1000.0) as usize;
+            w.playhead.store(frame, Ordering::Relaxed);
+        }
+    }
+
+    fn playhead_chunk(&self, w: &Window) -> usize {
+        w.playhead.load(Ordering::Relaxed) >> self.shift
+    }
+
+    fn desired(&self, w: &Window) -> Desired {
+        let pc = self.playhead_chunk(w);
+        let pins = w.pins.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = [(0, 0); PINNED];
+        let hint = w.last_hint.load(Ordering::Relaxed);
+        for (slot, c) in out.iter_mut().zip(std::iter::once(pins.home).chain(pins.recent).chain(std::iter::once(hint))) {
+            if c != usize::MAX {
+                // the chunk before a place too: the interpolation reads a frame back
+                *slot = (c.saturating_sub(1), c.saturating_add(w.pin_len));
+            }
+        }
+        Desired { lo: pc.saturating_sub(w.behind), hi: pc.saturating_add(w.ahead), pins: out }
+    }
+
+    /// Chunks that can hold audio: up to the end of the track once its length is known.
+    fn chunk_limit(&self) -> usize {
+        let slots = self.chunks.len();
+        match self.state.total_frames() {
+            Some(t) => t.div_ceil(self.chunk_frames()).min(slots),
+            None => slots,
+        }
+    }
+
+    /// The chunk to make next and whether it is urgent (at the playhead or the last seek target): the playhead's
+    /// first, then the lowest missing one of what the window and the pins want.
+    fn next_missing(&self) -> Option<(usize, bool)> {
+        let w = self.window.as_ref()?;
+        let limit = self.chunk_limit();
+        let missing = |i: usize| i < limit && !self.has_chunk(i);
+        let pc = self.playhead_chunk(w);
+        let hint = w.last_hint.load(Ordering::Relaxed);
+        for base in [pc, hint] {
+            if base == usize::MAX {
+                continue;
+            }
+            for i in base.saturating_sub(1)..base.saturating_add(w.urgent_len) {
+                if missing(i) {
+                    return Some((i, true));
+                }
+            }
+        }
+        let d = self.desired(w);
+        for i in d.lo..=d.hi.min(limit.saturating_sub(1)) {
+            if missing(i) {
+                return Some((i, false));
+            }
+        }
+        for &(a, b) in &d.pins {
+            if let Some(i) = (a..b).find(|&i| missing(i)) {
+                return Some((i, false));
+            }
+        }
+        None
+    }
+
+    /// Takes the chunks the window no longer wants out of their slots and frees those nobody can still be reading.
+    #[allow(clippy::vec_box)] // the boxes are the point: a reader may be reading through the pointer
+    fn service(&self, retired: &mut Vec<Box<Chunk>>) {
+        let Some(w) = &self.window else { return };
+        let d = self.desired(w);
+        let top = ((w.high_water.load(Ordering::Relaxed) >> self.shift) + 1).min(self.chunks.len());
+        for (i, slot) in self.chunks[..top].iter().enumerate() {
+            if !d.contains(i) && !slot.load(Ordering::Relaxed).is_null() {
+                let p = slot.swap(null_mut(), Ordering::SeqCst);
+                if !p.is_null() {
+                    // SAFETY: made by `Box::into_raw`; the swap made this thread its only owner. Readers that loaded
+                    // the pointer before the swap are covered by `retired` (freed only when `readers == 0`).
+                    retired.push(unsafe { Box::from_raw(p) });
+                }
+            }
+        }
+        if !retired.is_empty() {
+            fence(Ordering::SeqCst);
+            if self.readers.load(Ordering::SeqCst) == 0 {
+                retired.clear();
+            }
+        }
+    }
+
+    /// What a running decode that is about to make chunk `nxt` should do.
+    #[allow(clippy::vec_box)] // see `service`
+    fn flow(&self, nxt: usize, retired: &mut Vec<Box<Chunk>>) -> Flow {
+        self.service(retired);
+        let Some(w) = &self.window else { return Flow::Go };
+        if nxt >= self.chunk_limit() {
+            return Flow::Go;
+        }
+        let wanted = self.desired(w).contains(nxt);
+        match self.next_missing() {
+            None if wanted => Flow::Go,
+            None => Flow::Wait,
+            Some((m, _)) if m >= nxt && m - nxt <= w.skip => Flow::Go,
+            Some((_, true)) => Flow::Stop,
+            Some(_) if wanted => Flow::Go,
+            Some(_) => Flow::Stop,
+        }
+    }
+
+    /// Called by the control thread before it sends a seek to `raw_ms` (music position, ms). Remembers the target so
+    /// that the worker makes it first and keeps it, and waits a little (at most [`SEEK_WAIT`]) until the audio
+    /// around it is decoded, which is at once when the target is inside the window.
+    pub fn prepare_seek(&self, raw_ms: f64) {
+        let Some(w) = &self.window else { return };
+        let rate = self.sample_rate();
+        if rate == 0 || !raw_ms.is_finite() || raw_ms < 0.0 {
+            return;
+        }
+        let frame = (raw_ms * f64::from(rate) / 1000.0) as usize;
+        if frame >= self.end_frame() {
+            return;
+        }
+        let c = frame >> self.shift;
+        let pc = self.playhead_chunk(w);
+        if c + w.behind < pc || c > pc.saturating_add(w.ahead) {
+            let mut pins = w.pins.lock().unwrap_or_else(|e| e.into_inner());
+            if pins.home != c && !pins.recent.contains(&c) {
+                pins.recent.rotate_right(1);
+                pins.recent[0] = c;
+            }
+        }
+        w.last_hint.store(c, Ordering::Relaxed);
+        // The interpolation reads a frame before and two after the position; the stretcher a little more.
+        let need = (frame.saturating_sub(2) >> self.shift)..(c + 2).min(self.chunk_limit()).max(c + 1);
+        if need.clone().all(|i| self.has_chunk(i)) {
+            return;
+        }
+        // Before the first decode is over, a chunk before its start cannot come: the caller's gate waits for it.
+        if !self.state.is_done() && c < w.first_chunk {
+            return;
+        }
+        self.state.ping();
+        let deadline = Instant::now() + SEEK_WAIT;
+        while !need.clone().all(|i| self.has_chunk(i)) && Instant::now() < deadline && self.state.error().is_none() {
+            self.state.nap(1);
+        }
+    }
+
+    /// The worker has nothing left to make for the playhead (tests).
+    #[cfg(test)]
+    pub(crate) fn settled(&self) -> bool {
+        self.state.is_done() && self.next_missing().is_none()
+    }
+
+    /// Chunks held right now (tests, diagnostics).
+    #[cfg(test)]
+    pub(crate) fn resident_chunks(&self) -> usize {
+        self.chunks.iter().filter(|c| !c.load(Ordering::Acquire).is_null()).count()
+    }
 }
 
-/// Cuts decoded frames into chunks and publishes each full one.
+/// Cuts decoded frames into chunks and publishes each full one the buffer wants.
 pub(crate) struct ChunkWriter<'a> {
     buf: &'a MusicBuffer,
     /// BASS frame number of buffer frame 0, once known.
@@ -210,6 +583,11 @@ impl<'a> ChunkWriter<'a> {
     /// wherever the decode lands, which the first write then tells).
     pub fn new(buf: &'a MusicBuffer, origin: Option<usize>) -> Self {
         Self { buf, origin, acc: Vec::new(), acc_chunk: 0, next: 0, started: false }
+    }
+
+    /// Chunk the next frame goes into.
+    fn next_chunk(&self) -> usize {
+        self.next >> self.buf.shift
     }
 
     /// Takes interleaved `data`, the first frame of it being track frame `first_frame`. A decode that begins inside
@@ -233,30 +611,41 @@ impl<'a> ChunkWriter<'a> {
             }
         }
         while !data.is_empty() {
-            if self.acc.capacity() == 0 {
-                self.acc = Vec::with_capacity(cf * 2);
+            if self.acc.is_empty() {
                 self.acc_chunk = self.next >> self.buf.shift;
+                self.acc.reserve_exact(cf * 2);
             }
             let take = (cf * 2 - self.acc.len()).min(data.len());
             self.acc.extend_from_slice(&data[..take]);
             data = &data[take..];
             self.next += take / 2;
             if self.acc.len() == cf * 2 {
-                let full = std::mem::take(&mut self.acc);
-                self.buf.publish(self.acc_chunk, full.into_boxed_slice());
+                self.emit();
             }
         }
+    }
+
+    /// A full or final chunk: published if the buffer wants it, else the memory is kept for the next one.
+    fn emit(&mut self) {
+        if self.wanted(self.acc_chunk) {
+            let full = std::mem::take(&mut self.acc);
+            self.buf.publish(self.acc_chunk, full.into_boxed_slice());
+        } else {
+            self.acc.clear();
+        }
+    }
+
+    fn wanted(&self, i: usize) -> bool {
+        self.buf.window.as_ref().is_none_or(|w| self.buf.desired(w).contains(i))
     }
 
     /// The decode is over. With `at_end` the partly filled last chunk is final and is published; without, it is
     /// dropped. Returns the frames in the buffer (relative to the origin).
     pub fn finish(&mut self, at_end: bool) -> usize {
         if at_end && !self.acc.is_empty() {
-            let last = std::mem::take(&mut self.acc);
-            self.buf.publish(self.acc_chunk, last.into_boxed_slice());
-        } else {
-            self.acc = Vec::new();
+            self.emit();
         }
+        self.acc = Vec::new();
         self.next
     }
 }
@@ -270,6 +659,8 @@ pub(crate) struct Plan {
     /// Stop after this much audio (`None`: to the end of the track).
     pub max_ms: Option<f64>,
     pub shift: u32,
+    /// What a streaming load keeps decoded (`None`: everything).
+    pub window: Option<WindowCfg>,
 }
 
 /// A loaded (or loading) track.
@@ -278,7 +669,7 @@ pub(crate) struct Loaded {
     pub info: ProbeInfo,
 }
 
-/// Decodes everything on this thread into a new buffer. `cancel` is asked between packets.
+/// Decodes everything on this thread into a new buffer that keeps every chunk. `cancel` is asked between packets.
 pub(crate) fn load_whole(bytes: &Bytes, plan: Plan, cancel: &dyn Fn() -> bool) -> Result<Loaded, AudioError> {
     // The sample rate is known from the first decoded frame; until then no chunk is read, so 0 is safe.
     let buf = MusicBuffer::new(plan.shift, MAX_CHUNKS, 0);
@@ -300,15 +691,111 @@ pub(crate) fn load_whole(bytes: &Bytes, plan: Plan, cancel: &dyn Fn() -> bool) -
     Ok(Loaded { buffer: buf, info })
 }
 
-/// Starts a worker that decodes into a new buffer and returns when the head (`head_ms` of audio from the start,
-/// rounded up to whole chunks) is ready. The worker goes on to the end of the track (or `max_ms`) and ends with the buffer
-/// complete. It stops by itself when nobody else holds the buffer any more.
+/// What the first decode of the worker starts from.
+struct FirstRun {
+    gapless: bool,
+    /// Where it seeks to (`None`: the front of the file).
+    start_ms: Option<f64>,
+    /// Buffer frame 0 is wherever it lands (a stretch).
+    origin_unknown: bool,
+    max_ms: Option<f64>,
+}
+
+/// The worker of a windowed buffer: one decode from the load's start to the end of the track (it learns the length),
+/// then it follows the playhead until nobody else holds the buffer.
+fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
+    let nobody_else = || Arc::strong_count(&buf) <= 1;
+
+    let mut w = ChunkWriter::new(&buf, if first.origin_unknown { None } else { Some(0) });
+    let res = decode_into(&bytes, first.gapless, first.start_ms, first.max_ms, &nobody_else, &mut |at, frames| {
+        w.write(at, frames);
+        true
+    });
+    match res {
+        Ok(_) => {
+            let total = w.finish(true);
+            buf.state.finish(total, None);
+        }
+        Err(e) => {
+            let quiet = nobody_else();
+            w.finish(false);
+            buf.state.finish(0, if quiet { None } else { Some(e.to_string()) });
+            return;
+        }
+    }
+    drop(w);
+
+    let rate = f64::from(buf.sample_rate().max(1));
+    let cf = buf.chunk_frames();
+    #[allow(clippy::vec_box)] // see `MusicBuffer::service`
+    let mut retired: Vec<Box<Chunk>> = Vec::new();
+    loop {
+        if nobody_else() {
+            return;
+        }
+        buf.service(&mut retired);
+        let Some((m, _)) = buf.next_missing() else {
+            buf.state.nap(10);
+            continue;
+        };
+        let track_frame = buf.origin_frame() + m * cf;
+        let start_ms = (track_frame > 0).then(|| track_frame as f64 * 1000.0 / rate);
+        let mut w = ChunkWriter::new(&buf, Some(buf.origin_frame()));
+        let mut stopped = false;
+        let mut last_checked = usize::MAX;
+        let res = decode_into(&bytes, first.gapless, start_ms, None, &nobody_else, &mut |at, frames| {
+            w.write(at, frames);
+            loop {
+                let nxt = w.next_chunk();
+                if nobody_else() {
+                    stopped = true;
+                    return false;
+                }
+                if nxt == last_checked {
+                    return true;
+                }
+                match buf.flow(nxt, &mut retired) {
+                    Flow::Go => {
+                        last_checked = nxt;
+                        return true;
+                    }
+                    Flow::Stop => {
+                        stopped = true;
+                        return false;
+                    }
+                    Flow::Wait => buf.state.nap(5),
+                }
+            }
+        });
+        match res {
+            Ok(_) => {
+                w.finish(!stopped);
+            }
+            Err(e) => {
+                if !nobody_else() {
+                    *buf.state.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.to_string());
+                }
+                return;
+            }
+        }
+        drop(w);
+        // A run that made nothing of what it was started for (the chunk went out of the window, or cannot be
+        // made) must not spin.
+        if buf.next_missing().is_some_and(|(again, _)| again == m) {
+            buf.state.nap(20);
+        }
+    }
+}
+
+/// Starts the worker of a windowed buffer and returns when the head (`head_ms` of audio from the start, rounded up to
+/// whole chunks) is ready. The worker decodes the track once to the end (or `max_ms`), keeping what the window
+/// wants, ends the load as complete (the length is then exact), and goes on following the playhead. It stops by
+/// itself when nobody else holds the buffer.
 ///
-/// - `start_ms == None` or in the first chunk: one worker decodes from the first frame; the call waits for it.
-/// - A start deeper in a track (`stretch == false`): this thread decodes the head by seeking, while the worker
-///   decodes the track from its first frame in parallel and skips what the head already filled.
-/// - `stretch == true`: the buffer holds only the stretch from the start (buffer frame 0 is where the decode
-///   lands); one worker decodes it.
+/// - `start_ms == None`: the decode starts at the first frame.
+/// - A start deeper in a track (`stretch == false`): the decode seeks to the chunk that holds it; the chunks before
+///   come when the window or a seek wants them.
+/// - `stretch == true`: the buffer holds only the stretch from the start (buffer frame 0 is where the decode lands).
 ///
 /// A file whose rate cannot be read before decoding is loaded whole on this thread.
 pub(crate) fn load_streaming(
@@ -322,73 +809,37 @@ pub(crate) fn load_streaming(
     if info.rate == 0 {
         return load_whole(bytes, plan, cancel);
     }
-    let slots = plan.max_ms.map_or(MAX_CHUNKS, |m| ((m / 1000.0 * f64::from(info.rate)) as usize >> plan.shift) + 3).min(MAX_CHUNKS);
-    let buf = MusicBuffer::new(plan.shift, slots, info.rate);
+    let rate = f64::from(info.rate);
+    let slots = plan.max_ms.map_or(MAX_CHUNKS, |m| ((m / 1000.0 * rate) as usize >> plan.shift) + 3).min(MAX_CHUNKS);
     let cf = 1usize << plan.shift;
     let wanted = plan.start_ms.filter(|s| *s > 0.0);
-    let wstart = if stretch { wanted } else { None };
-
-    let (wbuf, wbytes) = (Arc::clone(&buf), bytes.clone());
-    let (gapless, wmax) = (plan.gapless, plan.max_ms);
-    std::thread::Builder::new()
-        .name("osu-audio-decode".into())
-        .spawn(move || {
-            let buf = wbuf;
-            let mut w = ChunkWriter::new(&buf, if wstart.is_some() { None } else { Some(0) });
-            let nobody_else = || Arc::strong_count(&buf) <= 1;
-            let res = decode_into(&wbytes, gapless, wstart, wmax, &nobody_else, &mut |first, frames| {
-                w.write(first, frames);
-                true
-            });
-            match res {
-                Ok(_) => {
-                    let total = w.finish(true);
-                    buf.state.finish(total, None);
-                }
-                Err(e) => {
-                    let quiet = nobody_else();
-                    w.finish(false);
-                    buf.state.finish(0, if quiet { None } else { Some(e.to_string()) });
-                }
-            }
-        })
-        .map_err(|e| AudioError::Decode(format!("cannot start the decode thread: {e}")))?;
-
     let start_frame = match (wanted, stretch) {
-        (Some(ms), false) => (ms * f64::from(info.rate) / 1000.0).round() as usize,
+        (Some(ms), false) => (ms * rate / 1000.0).round() as usize,
         _ => 0,
     };
     let first_chunk = start_frame >> plan.shift;
-    let end_frame = start_frame + (head_ms.max(0.0) / 1000.0 * f64::from(info.rate)).ceil() as usize;
-    let range = first_chunk..(end_frame >> plan.shift) + 1;
+    // Without gapless trimming a decode that seeks counts its frames from the container's own timeline (which
+    // includes the encoder delay), not from where a decode from the front puts them: such a load decodes from the
+    // front and keeps everything, so no later decode has to seek.
+    let seekable = plan.gapless;
+    let cfg = if seekable { plan.window.unwrap_or(WindowCfg::unbounded()) } else { WindowCfg::unbounded() };
+    let buf = MusicBuffer::new_windowed(plan.shift, slots, info.rate, cfg, first_chunk, start_frame);
 
-    if first_chunk > 0 {
-        // The head by seek, on this thread, starting at the boundary of the chunk that holds the start.
-        let chunk_start_ms = (first_chunk * cf) as f64 * 1000.0 / f64::from(info.rate);
-        let mut w = ChunkWriter::new(&buf, Some(0));
-        let mut stopped = false;
-        let res = decode_into(bytes, plan.gapless, Some(chunk_start_ms), None, cancel, &mut |first, frames| {
-            w.write(first, frames);
-            if range.clone().all(|i| buf.has_chunk(i)) {
-                stopped = true;
-                return false;
-            }
-            true
-        });
-        match res {
-            // A decode that reached the end of the track inside the head: its last chunk is final.
-            Ok(_) => {
-                w.finish(!stopped);
-            }
-            // A container that cannot seek, or a cancel: the worker still serves the head.
-            Err(e) => {
-                if cancel() {
-                    return Err(e);
-                }
-            }
-        }
-    }
-    buf.wait_chunks(range, cancel)?;
+    let first_start = match (stretch, first_chunk) {
+        (true, _) => wanted,
+        (false, 0) => None,
+        (false, _) if !seekable => None,
+        (false, c) => Some((c * cf) as f64 * 1000.0 / rate),
+    };
+    let run = FirstRun { gapless: plan.gapless, start_ms: first_start, origin_unknown: stretch && wanted.is_some(), max_ms: plan.max_ms };
+    let (wbuf, wbytes) = (Arc::clone(&buf), bytes.clone());
+    std::thread::Builder::new()
+        .name("osu-audio-decode".into())
+        .spawn(move || window_worker(wbuf, wbytes, run))
+        .map_err(|e| AudioError::Decode(format!("cannot start the decode thread: {e}")))?;
+
+    let end_frame = start_frame + (head_ms.max(0.0) / 1000.0 * rate).ceil() as usize;
+    buf.wait_chunks(first_chunk..(end_frame >> plan.shift) + 1, cancel)?;
     Ok(Loaded { buffer: buf, info })
 }
 
@@ -421,10 +872,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(buf.state.error(), None);
+        // An unbounded window fills up behind the first decode too.
+        let last = buf.state.total_frames().unwrap_or(0).div_ceil(buf.chunk_frames());
+        while !(0..last).all(|i| buf.has_chunk(i)) {
+            assert!(t.elapsed() < Duration::from_secs(20), "the worker did not make every chunk");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Every frame of a finished buffer, as bits.
     fn bits(buf: &MusicBuffer) -> Vec<u32> {
+        let _g = buf.read_guard();
         let n = buf.state.total_frames().expect("finished");
         (0..n as isize)
             .flat_map(|i| {
@@ -439,7 +897,7 @@ mod tests {
     }
 
     fn plan(gapless: bool, start_ms: Option<f64>) -> Plan {
-        Plan { gapless, start_ms, max_ms: None, shift: SHIFT }
+        Plan { gapless, start_ms, max_ms: None, shift: SHIFT, window: None }
     }
 
     #[test]
@@ -516,7 +974,7 @@ mod tests {
         for path in list.lines().filter(|l| !l.trim().is_empty()) {
             let bytes = std::fs::read(path).unwrap();
             let full = full_bits(&bytes, true);
-            let full_plan = |start: Option<f64>| Plan { gapless: true, start_ms: start, max_ms: None, shift: CHUNK_SHIFT };
+            let full_plan = |start: Option<f64>| Plan { gapless: true, start_ms: start, max_ms: None, shift: CHUNK_SHIFT, window: None };
             for start in [None, Some(30_000.0), Some(120_000.0)] {
                 let t = Instant::now();
                 let l = load_streaming(&Bytes::new(bytes.clone()), full_plan(start), false, 4000.0, &|| false).unwrap();
@@ -564,6 +1022,307 @@ mod tests {
         let t = Instant::now();
         while weak.upgrade().is_some() {
             assert!(t.elapsed() < Duration::from_secs(10), "the worker kept the dropped buffer alive");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // ---- windowed buffers ----
+
+    /// A window of 8 chunks behind and 12 ahead (chunks are 1024 frames), small enough that the test files do not fit.
+    fn small_window(shift: u32, rate: u32) -> WindowCfg {
+        let ms = |chunks: f64| chunks * f64::from(1u32 << shift) * 1000.0 / f64::from(rate);
+        WindowCfg { behind_ms: ms(8.0), ahead_ms: ms(12.0) }
+    }
+
+    fn window_plan(gapless: bool, start_ms: Option<f64>, rate: u32) -> Plan {
+        Plan { gapless, start_ms, max_ms: None, shift: SHIFT, window: Some(small_window(SHIFT, rate)) }
+    }
+
+    /// What the control and sound threads do for a seek to track frame `frame`: the control thread's `prepare_seek`,
+    /// then the sound thread reports the new position.
+    fn seek_to(buf: &MusicBuffer, frame: usize) {
+        let ms = frame as f64 * 1000.0 / f64::from(buf.sample_rate());
+        buf.prepare_seek(ms);
+        buf.set_playhead_ms(ms);
+    }
+
+    /// Waits until the worker has nothing left to make for the playhead.
+    fn settle(buf: &MusicBuffer) {
+        let t = Instant::now();
+        while buf.next_missing().is_some() {
+            assert!(t.elapsed() < Duration::from_secs(10), "the worker did not settle");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Frames `from..to` of the buffer against the full decode, bit for bit (inside a read guard).
+    fn assert_frames_equal(buf: &MusicBuffer, full: &[u32], from: usize, to: usize, what: &str) {
+        let _g = buf.read_guard();
+        let to = to.min(full.len() / 2);
+        for i in from..to {
+            let (l, r) = buf.frame(i as isize);
+            assert_eq!((l.to_bits(), r.to_bits()), (full[i * 2], full[i * 2 + 1]), "{what}: frame {i}");
+        }
+    }
+
+    /// The bound on chunks a windowed buffer holds once settled: window, pins, and one for rounding.
+    fn resident_bound(buf: &MusicBuffer) -> usize {
+        let w = buf.window.as_ref().unwrap();
+        w.behind + w.ahead + 1 + PINNED * (w.pin_len + 1)
+    }
+
+    #[test]
+    fn windowed_reads_equal_the_full_decode_after_seeks_forward_back_and_far() {
+        for (name, bytes) in files() {
+            for gapless in [true, false] {
+                let full = full_bits(&bytes, gapless);
+                let frames = full.len() / 2;
+                let b = Bytes::new(bytes.clone());
+                let rate = probe_info(&b).unwrap().rate;
+                for load_start in [0usize, frames / 2] {
+                    let start_ms = (load_start > 0).then(|| load_start as f64 * 1000.0 / f64::from(rate));
+                    let l = load_streaming(&b, window_plan(gapless, start_ms, rate), false, 50.0, &|| false).unwrap();
+                    let buf = &l.buffer;
+                    // The first decode ends the load; chunks outside the window are not kept.
+                    let t = Instant::now();
+                    while !buf.state.is_done() {
+                        assert!(t.elapsed() < Duration::from_secs(20));
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    assert_eq!(buf.state.total_frames(), Some(frames), "{name}: exact length");
+                    // forward, back, far, to the end, to the front, a repeat, one chunk boundary, near the end
+                    let mut targets = vec![load_start, frames / 3, 5, frames - 20, frames / 2 + 7, 0, frames / 2 + 7, 3 * 1024, 3 * 1024 - 1, frames / 5];
+                    let mut x = 0x9e37_79b9_u64;
+                    for _ in 0..12 {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        targets.push((x % frames as u64) as usize);
+                    }
+                    for (n, &t) in targets.iter().enumerate() {
+                        let what = format!("{name} gapless={gapless} load_start={load_start} seek #{n} to {t}");
+                        seek_to(buf, t);
+                        // Right after the seek the audio around the target is there (the seek waited for it)...
+                        assert_frames_equal(buf, &full, t.saturating_sub(2), t + 1024, &what);
+                        // ...and the worker brings in the rest of the window.
+                        settle(buf);
+                        let w = buf.window.as_ref().unwrap();
+                        let lo = t.saturating_sub(w.behind << SHIFT);
+                        assert_frames_equal(buf, &full, lo, t + (w.ahead << SHIFT), &what);
+                        // Settled, the buffer holds no more than the window and its pins.
+                        // (Without gapless the load decodes from the front and keeps everything.)
+                        let t0 = Instant::now();
+                        while gapless && buf.resident_chunks() > resident_bound(buf) {
+                            assert!(t0.elapsed() < Duration::from_secs(5), "{what}: {} chunks held, bound {}", buf.resident_chunks(), resident_bound(buf));
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_windowed_stretch_equals_the_full_decode_from_where_it_starts_after_seeks() {
+        for (name, bytes) in files() {
+            let full = full_bits(&bytes, true);
+            let b = Bytes::new(bytes.clone());
+            let rate = probe_info(&b).unwrap().rate;
+            let l = load_streaming(&b, window_plan(true, Some(500.0), rate), true, 50.0, &|| false).unwrap();
+            let buf = &l.buffer;
+            let t = Instant::now();
+            while !buf.state.is_done() {
+                assert!(t.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let origin = buf.origin_frame();
+            assert_eq!(origin, (500.0f64 * 44.1).round() as usize, "{name}");
+            let len = buf.state.total_frames().unwrap();
+            assert_eq!(len, full.len() / 2 - origin, "{name}: length of the stretch");
+            let stretch = &full[origin * 2..];
+            for t in [0, len / 2, 10, len - 5, len / 3, 0] {
+                seek_to(buf, t);
+                settle(buf);
+                let w = buf.window.as_ref().unwrap();
+                assert_frames_equal(buf, stretch, t.saturating_sub(w.behind << SHIFT), t + (w.ahead << SHIFT), &format!("{name} stretch seek to {t}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_target_stays_decoded_outside_the_window() {
+        // The place the load began at and the last jumps are pinned: going back to them needs no decode.
+        let (name, bytes) = files().remove(4);
+        let full = full_bits(&bytes, true);
+        let frames = full.len() / 2;
+        let b = Bytes::new(bytes);
+        let rate = probe_info(&b).unwrap().rate;
+        let l = load_streaming(&b, window_plan(true, None, rate), false, 50.0, &|| false).unwrap();
+        let buf = &l.buffer;
+        settle(buf);
+        let far = frames - 100;
+        let w = buf.window.as_ref().unwrap();
+        assert!(far > (w.behind + w.ahead + 8) << SHIFT, "{name}: the far end is outside the window of the front");
+        seek_to(buf, far);
+        settle(buf);
+        let t0 = Instant::now();
+        while buf.resident_chunks() > resident_bound(buf) {
+            assert!(t0.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Chunk 0 (home) and the first chunks around the jump stayed although the playhead is far away.
+        assert!(buf.has_chunk(0), "the start of the load stays");
+        assert!(buf.has_chunk(far >> SHIFT));
+        // Going back to the start is instant: no wait, and the audio is there before the worker is asked again.
+        buf.set_playhead_ms(0.0);
+        let _g = buf.read_guard();
+        let (l0, r0) = buf.frame(100);
+        assert_eq!((l0.to_bits(), r0.to_bits()), (full[200], full[201]));
+    }
+
+    #[test]
+    fn a_reader_inside_a_guard_never_sees_a_chunk_freed_under_it() {
+        // One thread reads like the sound thread (guard per block, every frame it gets compared with the full decode);
+        // the other moves the playhead all over the file so the worker frees and makes chunks all the time.
+        let (name, bytes) = files().remove(3);
+        let full = std::sync::Arc::new(full_bits(&bytes, true));
+        let frames = full.len() / 2;
+        let b = Bytes::new(bytes);
+        let rate = probe_info(&b).unwrap().rate;
+        let l = load_streaming(&b, window_plan(true, None, rate), false, 50.0, &|| false).unwrap();
+        let buf = Arc::clone(&l.buffer);
+        let stop = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (buf, full, stop) = (Arc::clone(&buf), Arc::clone(&full), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let (mut present, mut x) = (0u64, 12345usize);
+                while !stop.load(Ordering::Relaxed) {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let at = (x >> 20) % frames.saturating_sub(300);
+                    let _g = buf.read_guard();
+                    for i in at..at + 256 {
+                        let (l, r) = buf.frame(i as isize);
+                        let silent = (l, r) == (0.0, 0.0);
+                        if !silent {
+                            present += 1;
+                            assert_eq!((l.to_bits(), r.to_bits()), (full[i * 2], full[i * 2 + 1]), "frame {i} read garbage");
+                        }
+                        if let Some(s) = buf.window4(i) {
+                            assert_eq!(s[0].to_bits(), full[i * 2], "window4 at {i}");
+                        }
+                    }
+                }
+                present
+            })
+        };
+        let mut x = 99u64;
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(1500) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            buf.set_playhead_ms((x % frames as u64) as f64 * 1000.0 / f64::from(rate));
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let present = reader.join().unwrap();
+        assert!(present > 1000, "{name}: the reader found real audio ({present} frames)");
+    }
+
+    #[test]
+    fn a_read_without_a_guard_is_silence_not_a_crash() {
+        let (_, bytes) = files().remove(0);
+        let b = Bytes::new(bytes);
+        let rate = probe_info(&b).unwrap().rate;
+        let l = load_streaming(&b, window_plan(true, None, rate), false, 50.0, &|| false).unwrap();
+        assert!(l.buffer.has_chunk(0));
+        assert_eq!(l.buffer.frame(10), (0.0, 0.0));
+        assert!(l.buffer.window4(10).is_none());
+        let _g = l.buffer.read_guard();
+        assert!(l.buffer.window4(10).is_some());
+    }
+
+    /// Real songs: how long a seek waits for audio outside the window, and the window against the full decode, bit for
+    /// bit, after every seek. `OSU_STREAM_LIST` is a text file with one audio file path per line.
+    /// `cargo test -p osu-audio --profile fasttest real_songs_window -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs OSU_STREAM_LIST"]
+    fn real_songs_window_bit_for_bit_and_seek_gap() {
+        let list = std::fs::read_to_string(std::env::var("OSU_STREAM_LIST").expect("OSU_STREAM_LIST")).unwrap();
+        for path in list.lines().filter(|l| !l.trim().is_empty()) {
+            let raw = std::fs::read(path).unwrap();
+            let full = full_bits(&raw, true);
+            let bytes = Bytes::new(raw);
+            let rate = probe_info(&bytes).unwrap().rate;
+            let plan = Plan { gapless: true, start_ms: None, max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
+            let l = load_streaming(&bytes, plan, false, 4000.0, &|| false).unwrap();
+            let buf = &l.buffer;
+            wait_done_only(buf);
+            settle(buf);
+            let frames = buf.state.total_frames().unwrap();
+            assert_eq!(frames, full.len() / 2, "{path}: length");
+            let secs = frames as f64 / f64::from(rate);
+            let w = buf.window.as_ref().unwrap();
+            let mut pos = 0.0f64;
+            let mut go = |label: &str, to_s: f64| {
+                let t = Instant::now();
+                let frame = (to_s * f64::from(rate)) as usize;
+                seek_to(buf, frame);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                // right after the seek: the chunk of the target is there and equal (the next ones follow within milliseconds)
+                assert_frames_equal(buf, &full, frame.saturating_sub(2), frame + (1 << WINDOW_SHIFT), label);
+                settle(buf);
+                assert_frames_equal(buf, &full, frame.saturating_sub(w.behind << WINDOW_SHIFT), frame + (w.ahead << WINDOW_SHIFT), label);
+                println!("{path}: {label}: {pos:.0} s -> {to_s:.0} s of {secs:.0} s: the seek waited {ms:.1} ms, {} chunks held", buf.resident_chunks());
+                pos = to_s;
+            };
+            go("far jump", secs * 0.8);
+            go("far jump back", secs * 0.1);
+            go("jump to the start (pinned)", 0.0);
+            go("arrow seek +5 s", 5.0);
+            go("arrow seek +5 s", 10.0);
+            go("arrow seek -5 s", 5.0);
+            go("jump to the middle", secs * 0.5);
+            go("back to the first far jump", secs * 0.8);
+            go("to the end", secs - 0.05);
+        }
+    }
+
+    /// Measurement helper for an outside sampler of the process's private bytes (the first path of `OSU_STREAM_LIST`):
+    /// phases of 3 s: nothing loaded, the whole decode, nothing, the windowed load settled, a far seek settled.
+    #[test]
+    #[ignore = "needs OSU_STREAM_LIST and an outside sampler"]
+    fn memory_probe_phases() {
+        let list = std::fs::read_to_string(std::env::var("OSU_STREAM_LIST").expect("OSU_STREAM_LIST")).unwrap();
+        let path = list.lines().next().unwrap();
+        let raw = std::fs::read(path).unwrap();
+        let nap = || std::thread::sleep(Duration::from_secs(3));
+        println!("phase 0: bytes read, nothing decoded");
+        nap();
+        let whole = load_whole(&Bytes::new(raw.clone()), Plan { gapless: true, start_ms: None, max_ms: None, shift: CHUNK_SHIFT, window: None }, &|| false).unwrap();
+        println!("phase 1: whole decode held ({} frames)", whole.buffer.state.total_frames().unwrap());
+        nap();
+        drop(whole);
+        println!("phase 2: whole decode dropped");
+        nap();
+        let bytes = Bytes::new(raw);
+        let plan = Plan { gapless: true, start_ms: None, max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
+        let l = load_streaming(&bytes, plan, false, 4000.0, &|| false).unwrap();
+        wait_done_only(&l.buffer);
+        settle(&l.buffer);
+        println!("phase 3: windowed load settled ({} chunks)", l.buffer.resident_chunks());
+        nap();
+        let frame = l.buffer.state.total_frames().unwrap() / 2;
+        seek_to(&l.buffer, frame);
+        settle(&l.buffer);
+        println!("phase 4: after a far seek ({} chunks)", l.buffer.resident_chunks());
+        nap();
+    }
+
+    fn wait_done_only(buf: &MusicBuffer) {
+        let t = Instant::now();
+        while !buf.state.is_done() {
+            assert!(t.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(1));
         }
     }

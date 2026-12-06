@@ -719,6 +719,8 @@ impl Mixer {
             let n = (frame_count - done).min(MUSIC_CHUNK_FRAMES);
             let bus = &mut self.music_scratch[..n * 2];
             if render_music && let Some(music) = self.music.as_deref() {
+                // Chunks of a windowed buffer are read only inside a guard (see `stream`).
+                let _read = music.read_guard();
                 if let Some(tape) = self.fail.as_mut() {
                     tape.render(music, self.device_rate, self.rate, bus);
                 } else {
@@ -797,6 +799,17 @@ impl Mixer {
 
         if self.playing {
             self.segment_frames += frame_count as u64;
+        }
+
+        // Tells a windowed music buffer where the playhead is, so it keeps the audio around it decoded.
+        if self.music.is_some() {
+            let pos = match self.fail.as_ref() {
+                Some(tape) => tape.position_ms(),
+                None => self.written_raw_ms(),
+            };
+            if let Some(music) = self.music.as_deref() {
+                music.set_playhead_ms(pos);
+            }
         }
 
         if !self.voices.is_empty() {

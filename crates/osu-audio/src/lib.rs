@@ -43,7 +43,7 @@ pub const MAX_VOICES: usize = crate::mixer::MAX_VOICES;
 use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
 use crate::decode::{Bytes, ProbeInfo, decode_sample_bytes, resample_stereo_offline};
-use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, load_streaming, load_whole};
+use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, WINDOW_SHIFT, WindowCfg, load_streaming, load_whole};
 use crate::mixer::{
     CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SampleBuffer,
 };
@@ -606,7 +606,7 @@ impl AudioEngine {
     /// as the active music buffer (paused at `0.0` ms).
     pub fn load_music(&self, bytes: Vec<u8>) -> Result<MusicInfo, AudioError> {
         let bytes_len = bytes.len();
-        let plan = Plan { gapless: self.cfg.gapless, start_ms: None, max_ms: None, shift: CHUNK_SHIFT };
+        let plan = Plan { gapless: self.cfg.gapless, start_ms: None, max_ms: None, shift: CHUNK_SHIFT, window: None };
         let loaded = load_whole(&Bytes::new(bytes), plan, &|| false)?;
         self.install_loaded(loaded, None, bytes_len)
     }
@@ -618,9 +618,14 @@ impl AudioEngine {
     /// reached yet is silent (the worker decodes far faster than real time, a long song in about a quarter of a
     /// second). While it works, `MusicInfo::duration_ms` is an estimate; [`music_progress`](Self::music_progress)
     /// tells when it is exact. The worker ends by itself when the music is replaced.
+    ///
+    /// Only a window of the decoded music is kept in memory: 10 s behind the playhead and 20 s ahead of it, the place
+    /// the load started at and the last few jumps. The compressed file stays in memory; a seek out of the window
+    /// decodes from there (a few ms: [`seek`](Self::seek) waits for it), and the samples are the same as a full
+    /// decode's. Like osu!lazer's `TrackBass`, which streams from the file and holds no decoded music.
     pub fn load_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<MusicInfo, AudioError> {
         let bytes_len = bytes.len();
-        let plan = Plan { gapless: self.cfg.gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: CHUNK_SHIFT };
+        let plan = Plan { gapless: self.cfg.gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
         let loaded = load_streaming(&Bytes::new(bytes), plan, false, STREAM_HEAD_MS, &|| false)?;
         self.install_loaded(loaded, None, bytes_len)
     }
@@ -640,7 +645,7 @@ impl AudioEngine {
         cancel: &dyn Fn() -> bool,
     ) -> Result<DecodedMusic, AudioError> {
         let bytes_len = bytes.len();
-        let plan = Plan { gapless, start_ms: Some(start_ms.max(0.0)), max_ms: Some(max_ms), shift: PREVIEW_CHUNK_SHIFT };
+        let plan = Plan { gapless, start_ms: Some(start_ms.max(0.0)), max_ms: Some(max_ms), shift: PREVIEW_CHUNK_SHIFT, window: Some(WindowCfg::PLAY) };
         let loaded = load_streaming(&Bytes::new(bytes), plan, true, head_ms, cancel)?;
         Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: Some(max_ms), bytes_len })
     }
@@ -665,7 +670,7 @@ impl AudioEngine {
         cancel: &dyn Fn() -> bool,
     ) -> Result<DecodedMusic, AudioError> {
         let bytes_len = bytes.len();
-        let plan = Plan { gapless, start_ms: Some(start_ms), max_ms: Some(max_ms), shift: CHUNK_SHIFT };
+        let plan = Plan { gapless, start_ms: Some(start_ms), max_ms: Some(max_ms), shift: CHUNK_SHIFT, window: None };
         let loaded = load_whole(&Bytes::new(bytes), plan, cancel)?;
         Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: Some(max_ms), bytes_len })
     }
@@ -873,6 +878,11 @@ impl AudioEngine {
     /// the audio command queue is full.
     pub fn try_seek(&self, map_ms: f64) -> Result<(), AudioError> {
         assert!(map_ms.is_finite(), "seek position must be finite");
+        // A windowed music buffer decodes the target first (and waits a moment for it), so the seek plays real audio.
+        let music = self.lock().music.clone();
+        if let Some(m) = music {
+            m.prepare_seek(map_ms - self.cfg.music_offset_ms);
+        }
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
         if !ctrl.has_room(0) {
