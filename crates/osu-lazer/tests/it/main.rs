@@ -16,6 +16,7 @@ mod slider_meshes;
 mod song_select_footer;
 mod song_select_logic;
 mod song_select_scores;
+mod spinner_pool;
 mod spinner_glow_pixels;
 mod triangles_playfield;
 

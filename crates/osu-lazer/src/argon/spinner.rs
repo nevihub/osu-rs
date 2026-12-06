@@ -219,6 +219,14 @@ impl ArgonSpinner {
         }
     }
 
+    /// lazer: `DrawableHitObject.OnApply` of the spinner as the piece sees it: the hit object's timing, and the piece's own state back to
+    /// what a new one has (the nodes themselves go back through `Tree::restore_subtree`).
+    pub fn apply(&mut self, timing: SpinnerTiming) {
+        self.timing = timing;
+        self.whole_rotation_count = 0;
+        self.tracking_element_interpolation = 0.0;
+    }
+
     /// lazer: `spmCounter.Text = Math.Truncate(spm.NewValue).ToString(@"#0")`
     pub fn set_spins_per_minute(&self, tree: &mut Tree, spm: f64) {
         let t = spm.trunc();

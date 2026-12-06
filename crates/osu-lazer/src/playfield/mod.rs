@@ -111,6 +111,14 @@ pub struct Playfield {
     seen_tracking: Vec<bool>,
     /// finished `DrawableSlider`s waiting in the pool (the next slider created reuses one)
     free_sliders: usize,
+    /// lazer: `DrawablePool<DrawableSpinner>`: finished spinners (detached, back to what a new one is) with the proxy of each; the next
+    /// spinner created takes one
+    spinner_pool: Vec<(Box<DrawableSpinner>, NodeId)>,
+    /// spinners come from `spinner_pool` (default); off, each is built new and removed when it ends (what the tests compare with)
+    pool_spinners: bool,
+    /// spinners that came out of the pool, and spinners built new for it
+    spinner_reuses: u64,
+    spinner_builds: u64,
     /// the number of the current pass, and the pass each object was created in
     pass: u64,
     born: Vec<u64>,
@@ -187,12 +195,16 @@ impl Playfield {
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
         let len = objects.len();
-        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
+        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
     pub fn dispose_pools(&mut self, tree: &mut Tree) {
         self.judgements.dispose_pools(tree);
+        for (s, proxy) in self.spinner_pool.drain(..) {
+            tree.dispose(proxy);
+            tree.dispose(s.root);
+        }
     }
 
     /// Leaves out any object whose index has `excluded[i] == true` (e.g. skipped or already judged before a seek)
@@ -288,6 +300,18 @@ impl Playfield {
         self.time
     }
 
+    /// Spinners come from a pool of finished ones (lazer's `DrawablePool<DrawableSpinner>`, the default) or are built new each time.
+    /// Set it before the first spinner is created.
+    pub fn set_spinner_pooling(&mut self, on: bool) {
+        assert!(self.spinner_pool.is_empty() && self.pending_next == 0, "spinner pooling is chosen before the first object is created");
+        self.pool_spinners = on;
+    }
+
+    /// How many spinners came out of the pool, and how many were built new for it.
+    pub fn spinner_pool_stats(&self) -> (u64, u64) {
+        (self.spinner_reuses, self.spinner_builds)
+    }
+
     /// Moves the gameplay clock to `time` (ms) and creates the objects whose lifetime has begun
     /// (`HitObjectContainer` adding an entry that became alive).
     pub fn set_clock(&mut self, tree: &mut Tree, time: f64) {
@@ -330,6 +354,27 @@ impl Playfield {
                             // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
                             self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, s.head.approach_circle));
                             Slot::Slider(Box::new(s))
+                        }
+                        HitObjectKind::Spinner(_) if self.pool_spinners => {
+                            // DrawablePool<DrawableSpinner>.Get: a finished spinner when there is one, else a new one; `Apply(hitObject)`
+                            let (mut s, proxy) = match self.spinner_pool.pop() {
+                                Some(pooled) => {
+                                    self.spinner_reuses += 1;
+                                    pooled
+                                }
+                                None => {
+                                    self.spinner_builds += 1;
+                                    let s = DrawableSpinner::new_pooled(tree, o, &self.skin, depth);
+                                    let proxy = tree.new_detached(osu_ui::Kind::Container);
+                                    tree.link_proxy(proxy, s.root);
+                                    (Box::new(s), proxy)
+                                }
+                            };
+                            s.begin_use(tree, container, o, &self.skin, depth);
+                            // lazer: `spinnerProxies.Add(drawable.CreateProxy())`
+                            tree.attach(self.stage.spinner_proxies, proxy);
+                            self.proxies[i] = Some(proxy);
+                            Slot::Spinner(s)
                         }
                         HitObjectKind::Spinner(_) => {
                             let s = DrawableSpinner::add(tree, container, o, &self.skin, depth);
@@ -510,7 +555,19 @@ impl Playfield {
                     }
                 }
                 Slot::Spinner(s) => {
-                    if tree.node(s.root).type_name != Some("DrawableSpinner") {
+                    if self.pool_spinners {
+                        // a pooled spinner is not removed by the tree: its lifetime ended, so it goes back to the pool
+                        if s.is_dead(tree, time) {
+                            let proxy = self.proxies[i].take().expect("a pooled spinner has its proxy");
+                            let Slot::Spinner(mut s) = std::mem::replace(slot, Slot::Dead) else { unreachable!("matched a spinner") };
+                            tree.detach(proxy);
+                            tree.detach(s.root);
+                            s.free(tree);
+                            self.spinner_pool.push((s, proxy));
+                            self.structure_pass = self.pass;
+                            continue;
+                        }
+                    } else if tree.node(s.root).type_name != Some("DrawableSpinner") {
                         if let Some(p) = self.proxies[i].take() {
                             tree.remove(p);
                         }

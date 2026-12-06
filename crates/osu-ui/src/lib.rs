@@ -27,6 +27,7 @@ pub mod pool;
 pub mod proxy;
 pub mod segmented;
 pub mod shader;
+pub mod snapshot;
 pub mod text;
 pub mod texture;
 pub mod textflow;

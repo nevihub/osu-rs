@@ -48,6 +48,14 @@ impl SpinnerPiece {
         }
     }
 
+    /// lazer: `DrawableHitObject.OnApply` of the spinner as the piece sees it (see `ArgonSpinner::apply`).
+    pub fn apply(&mut self, tree: &mut Tree, timing: SpinnerTiming) {
+        match self {
+            SpinnerPiece::Argon(a) => a.apply(timing),
+            SpinnerPiece::Default(d) => d.apply(tree, timing),
+        }
+    }
+
     pub fn set_spins_per_minute(&self, tree: &mut Tree, spm: f64) {
         match self {
             SpinnerPiece::Argon(a) => a.set_spins_per_minute(tree, spm),
@@ -98,6 +106,8 @@ pub struct DefaultSpinner {
     centre: NodeId,
     centre_glow: NodeId,
     centre_circle: NodeId,
+    /// the `TrianglesPiece` of the centre circle (`CirclePiece.onHitObjectApplied` resets it from the start time)
+    circle_triangles: NodeId,
     symbol: NodeId,
     bonus_counter: NodeId,
     spm_container: NodeId,
@@ -213,8 +223,7 @@ impl DefaultSpinner {
         let symbol = osu_ui::icons::add_sprite_icon(tree, centre, Some(textures.asterisk.clone()));
         tree.set_size(symbol, v2(48.0, 48.0));
         centre_of(tree, symbol);
-        // CirclePiece.onHitObjectApplied: `triangles.Reset((int)obj.HitObject.StartTime)`
-        reset_triangles_piece(tree, circle_triangles, timing.start_time);
+        // CirclePiece.onHitObjectApplied (`triangles.Reset((int)obj.HitObject.StartTime)`) runs in `apply`, once per hit object
 
         // ---- DefaultSpinner.load ----
         let bonus_counter = add_osu_sprite_text(tree, root);
@@ -249,6 +258,7 @@ impl DefaultSpinner {
             centre,
             centre_glow,
             centre_circle,
+            circle_triangles,
             symbol,
             bonus_counter,
             spm_container,
@@ -261,6 +271,14 @@ impl DefaultSpinner {
     }
 
     /// lazer: `spmCounter.Text = Math.Truncate(spm.NewValue).ToString(@"#0")`
+    /// `DrawableHitObject.OnApply`: the timing, the disc's state and `CirclePiece.onHitObjectApplied` (`triangles.Reset((int)StartTime)`).
+    pub fn apply(&mut self, tree: &mut Tree, timing: SpinnerTiming) {
+        self.timing = timing;
+        self.complete = false;
+        self.whole_rotation_count = 0;
+        reset_triangles_piece(tree, self.circle_triangles, timing.start_time);
+    }
+
     pub fn set_spins_per_minute(&self, tree: &mut Tree, spm: f64) {
         let t = spm.trunc();
         // .NET formats a negative zero as "-0"

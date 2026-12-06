@@ -200,14 +200,20 @@ impl Capture {
     /// is the autoplay of the map without mods (the same frames: Hidden changes no timing).
     pub fn with_mods(map: &str, width: u32, height: u32, kind: SkinKind, codes: &str) -> Capture {
         let root = root();
+        let map_bytes = std::fs::read(root.join(format!("reference/maps/{map}.osu"))).expect("reference map");
+        let frames_doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(format!("reference/golden/{map}.NM.autoplay.json"))).expect("autoplay golden")).expect("autoplay json");
+        let frames = golden::parse_frames(&frames_doc).expect("autoplay frames").frames;
+        Self::from_parts(map, &map_bytes, frames, width, height, kind, codes)
+    }
+
+    /// `with_mods` for a map given as text and a replay given as frames (`name`: what the fitted RNG draws are keyed by).
+    pub fn from_parts(map: &str, map_bytes: &[u8], frames: Vec<osu_judge::ReplayFrame>, width: u32, height: u32, kind: SkinKind, codes: &str) -> Capture {
+        let root = root();
         // (osu-core knows the difficulty and rate mods; the others change what is drawn only)
         let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(*c, "HR" | "EZ" | "DT" | "HT" | "HD")).collect();
         let mods = Mods::from_codes(&core_codes.join("+")).expect("mod codes");
         let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: true };
-        let map_bytes = std::fs::read(root.join(format!("reference/maps/{map}.osu"))).expect("reference map");
-        let playable = Arc::new(load_playable(&map_bytes, &mods).expect("map"));
-        let frames_doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(format!("reference/golden/{map}.NM.autoplay.json"))).expect("autoplay golden")).expect("autoplay json");
-        let frames = golden::parse_frames(&frames_doc).expect("autoplay frames").frames;
+        let playable = Arc::new(load_playable(map_bytes, &mods).expect("map"));
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];
         let driver = ReplayPasses::new(&frames, first.start_time, first.time_preempt, STEP_MS);

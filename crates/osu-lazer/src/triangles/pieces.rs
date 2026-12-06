@@ -27,8 +27,9 @@ pub fn add_triangles_piece(tree: &mut Tree, parent: NodeId) -> NodeId {
 /// (`Tree::triangles_legacy_load`), so a `Reset` with as many as the piece wants only places them anew. PROVEN against the oracle's
 /// particles (`check/triangle_particles.py`, test `triangle_particles_match_lazer`).
 ///
-/// shortcut: the spinner's `DrawableSpinner` pool (2 drawables) is not modelled: a second spinner is made fresh. Upgrade when a map
-/// with two spinners is compared.
+/// The spinner's `DrawablePool<DrawableSpinner>` keeps its piece's particles in the node itself (`playfield::spinner`, `Playfield`'s
+/// spinner pool): a spinner that reuses a drawable finds them there, as above. STRONG, not proven against the oracle (no golden has a
+/// spinner that reuses a drawable with the Triangles skin); `tests/it/spinner_pool.rs` checks it against the model.
 pub fn reset_triangles_piece(tree: &mut Tree, piece: NodeId, start_time: f64) {
     let mut rng = DotNetRandom::new(start_time as i32);
     tree.triangles_legacy_reset(piece, Some(Box::new(move || rng.next_double() as f32)));

@@ -14,19 +14,26 @@
 //! before, while `Tracking` is already the one `DrawableSpinner.Update` set in this frame. `prev_view` keeps the view of the pass
 //! before.
 //!
+//! Pooling (lazer: `DrawablePool<DrawableSpinner>` in `OsuPlayfield`): `build` makes the skeleton and the skin's pieces once per pool slot,
+//! `apply` is `OnApply` (timing, samples, ticks, position, life, the first state), `free` is `OnFree` (the nested ticks and samples go,
+//! `Tree::restore_subtree` puts every node back to what the build made). The skin pieces' own fields are reset by their `apply`.
+//! shortcut: the ticks and the samples are built again for each hit object (lazer pools `DrawableSpinnerTick` too); upgrade when
+//! a spinner's allocation per use matters.
+//!
 //! Not ported: the spinning and bonus samples are not played (no audio here; the nodes exist), `Result.TimeStarted` and
 //! `TimeCompleted` are the pass times, the rewind branches of `SpinnerSpinHistory` (the judge never rewinds).
 
 use super::dho::{base_initial, clear_all, result_name, run_update_state, StateHooks, Timing};
 use crate::argon::fx::fade_out;
 use crate::argon::pieces::update_circulars;
-use crate::argon::samples::{add_samples, samples_length};
+use crate::argon::samples::{add_samples, add_sound_chain, clear_samples, fill_samples, samples_length};
 use crate::argon::spinner::{damp, ArgonSpinner, SpinnerFrame, SpinnerTiming};
 use crate::triangles::spinner::{DefaultSpinner, SpinnerPiece};
 use crate::argon::{ArgonSkin, ArmedState};
 use osu_core::{HitObject, HitObjectKind, Spinner};
 use osu_judge::{HitResult as JResult, Judgement, SpinnerView};
 use osu_ui::node::HitObjectInfo;
+use osu_ui::snapshot::SubtreeSnapshot;
 use osu_ui::{v2, Anchor, Axes, Easing, Kind, NodeId, Tree};
 use std::collections::VecDeque;
 
@@ -46,6 +53,13 @@ impl SpmCalculator {
 
     fn new() -> SpmCalculator {
         SpmCalculator { records: VecDeque::with_capacity(512), last_record: (0.0, 0.0), result: 0.0 }
+    }
+
+    /// `new SpinnerSpmCalculator()` again, keeping the buffer.
+    fn reset(&mut self) {
+        self.records.clear();
+        self.last_record = (0.0, 0.0);
+        self.result = 0.0;
     }
 
     /// lazer: SpinnerSpmCalculator.SetRotation. Returns the new `Result` when it changed.
@@ -220,6 +234,23 @@ pub struct DrawableSpinner {
     custom_enabled: bool,
     /// Hidden
     vis: crate::argon::visibility::ObjectVisibility,
+    /// A pooled spinner: the properties of its built nodes (before any object was applied), written back by `free`
+    snapshot: Option<SubtreeSnapshot>,
+    pooled: bool,
+}
+
+/// `DrawableSpinner.Progress` before anything is spun (`spins_required == 0` counts as complete).
+fn initial_view(sp: &Spinner) -> SpinnerView {
+    SpinnerView {
+        total_rotation: 0.0,
+        progress: if sp.spins_required == 0 { 1.0 } else { 0.0 },
+        progress_unclamped: if sp.spins_required == 0 { 1.0 } else { 0.0 },
+        completed_spins: 0,
+        bonus_score: 0,
+        max_bonus_score: SCORE_PER_TICK * sp.maximum_bonus_spins,
+        spinning: false,
+        rotation: 0.0,
+    }
 }
 
 fn spinner_of(obj: &HitObject) -> &Spinner {
@@ -230,14 +261,59 @@ fn spinner_of(obj: &HitObject) -> &Spinner {
 }
 
 impl DrawableSpinner {
-    /// lazer: `new DrawableSpinner(spinner)`, loaded and applied (`load`, `OnApply`, `LoadComplete`) at the current time of its clock.
+    /// lazer: `new DrawableSpinner(spinner)`, loaded and applied (`load`, `OnApply`, `LoadComplete`) at the current time of its clock,
+    /// under `parent`. It is not pooled: `Playfield` without spinner pooling uses it, and the tests compare the pooled path with it.
     pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, depth: f32) -> DrawableSpinner {
-        let sp = spinner_of(obj);
         let root = tree.add_with_depth(parent, Kind::Container, depth);
+        let mut s = DrawableSpinner::build(tree, root, obj, skin);
+        s.apply(tree, obj, skin);
+        s
+    }
+
+    /// A pool slot: a loaded-on-attach, detached `DrawableSpinner` that has not been applied (lazer: `DrawablePool<DrawableSpinner>.CreateNewDrawable`).
+    /// `obj`: the hit object it is made for first (only its skin pieces' construction reads it; `apply` writes the rest).
+    pub fn new_pooled(tree: &mut Tree, obj: &HitObject, skin: &ArgonSkin, depth: f32) -> DrawableSpinner {
+        let root = tree.new_detached_with_depth(Kind::Container, depth);
+        // a pooled drawable stays a child of nothing: the playfield returns it, the tree must not remove it
+        tree.set_remove_when_not_alive(root, false);
+        let mut s = DrawableSpinner::build(tree, root, obj, skin);
+        s.snapshot = Some(tree.snapshot_subtree(root));
+        s.pooled = true;
+        s
+    }
+
+    /// lazer: `DrawableHitObject.Apply(hitObject)` of a spinner taken from the pool, and the attach to the hit object container: the root goes
+    /// under `container` at `depth` (`HitObjectContainer.Compare`).
+    pub fn begin_use(&mut self, tree: &mut Tree, container: NodeId, obj: &HitObject, skin: &ArgonSkin, depth: f32) {
+        self.apply(tree, obj, skin);
+        tree.attach(container, self.root);
+        tree.change_child_depth(self.root, depth);
+    }
+
+    /// lazer: `DrawableHitObject.OnFree` and the return to the pool (`DrawablePool.Return`): the nested objects and samples go, every
+    /// node is back to what it was when the spinner was built, the root leaves the tree. The caller detaches the root first.
+    pub fn free(&mut self, tree: &mut Tree) {
+        assert!(self.pooled, "only a pooled spinner is freed");
+        // OnFree: `ClearNestedHitObjects`, `Samples.ClearSamples`
+        for t in self.ticks.drain(..) {
+            tree.remove(t.root);
+        }
+        clear_samples(tree, self.samples);
+        clear_samples(tree, self.spinning_sample);
+        clear_samples(tree, self.max_bonus_sample);
+        // ClearTransformsAfter / the properties the object changed
+        tree.restore_subtree(self.snapshot.as_ref().expect("a pooled spinner has its snapshot"));
+        tree.set_hit_object(self.root, None);
+    }
+
+    /// `DrawableSpinner.load` (the `ArgonSpinner` and the rest of the skeleton), built into `root`. The hit object's own parts (samples, ticks,
+    /// timing, position, life) come with `apply`.
+    fn build(tree: &mut Tree, root: NodeId, obj: &HitObject, skin: &ArgonSkin) -> DrawableSpinner {
+        let sp = spinner_of(obj);
         tree.set_type_name(root, "DrawableSpinner");
         tree.set_remove_completed_transforms(root, false);
         // DrawableHitObject.load: `Samples`
-        let samples = add_samples(tree, root, &obj.samples);
+        let samples = add_sound_chain(tree, root);
         // DrawableOsuHitObject.load
         tree.set_alpha(root, 0.0);
 
@@ -266,16 +342,12 @@ impl DrawableSpinner {
         let tracker = tree.add(aspect, Kind::Container);
         tree.set_type_name(tracker, "SpinnerRotationTracker");
         tree.set_relative_size_axes(tracker, Axes::BOTH);
-        let spinning_sample = add_samples(tree, root, &sp.spinning_samples);
-        let max_bonus_sample = add_samples(tree, root, std::slice::from_ref(&sp.bonus_max_sample));
-        // PositionBindable.BindValueChanged(pos => Position = pos.NewValue)
-        let p = obj.stacked_position();
-        tree.set_position(root, v2(p.x, p.y));
+        let spinning_sample = add_sound_chain(tree, root);
+        let max_bonus_sample = add_sound_chain(tree, root);
 
         let circulars = vec![tracker];
 
-        let timing = Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: 0.0 };
-        let mut s = DrawableSpinner {
+        DrawableSpinner {
             root,
             samples,
             spm_node,
@@ -296,7 +368,7 @@ impl DrawableSpinner {
             maximum_bonus_spins: sp.maximum_bonus_spins,
             combo_index: obj.combo_index,
             index_in_combo: obj.index_in_combo,
-            timing,
+            timing: Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: 0.0 },
             spinner_timing,
             state: ArmedState::Idle,
             result: None,
@@ -305,35 +377,73 @@ impl DrawableSpinner {
             time_completed: None,
             spm: SpmCalculator::new(),
             completed_spins: 0,
-            prev_view: SpinnerView {
-                total_rotation: 0.0,
-                progress: if sp.spins_required == 0 { 1.0 } else { 0.0 },
-                progress_unclamped: if sp.spins_required == 0 { 1.0 } else { 0.0 },
-                completed_spins: 0,
-                bonus_score: 0,
-                max_bonus_score: SCORE_PER_TICK * sp.maximum_bonus_spins,
-                spinning: false,
-                rotation: 0.0,
-            },
+            prev_view: initial_view(sp),
             custom_enabled: false,
             vis: skin.vis,
-        };
+            snapshot: None,
+            pooled: false,
+        }
+    }
+
+    /// lazer: `DrawableHitObject.OnApply` of the spinner (`DrawableSpinner.OnApply`, the nested ticks, `PositionBindable`) and the first
+    /// `UpdateState` with `LoadComplete` of the skin pieces, at the current time of the clock.
+    fn apply(&mut self, tree: &mut Tree, obj: &HitObject, skin: &ArgonSkin) {
+        let sp = spinner_of(obj);
+        // the object's values
+        self.start_time = obj.start_time;
+        self.end_time = obj.end_time;
+        self.time_fade_in = obj.time_fade_in;
+        self.duration = sp.duration;
+        self.spins_required_for_bonus = sp.spins_required_for_bonus();
+        self.maximum_bonus_spins = sp.maximum_bonus_spins;
+        self.combo_index = obj.combo_index;
+        self.index_in_combo = obj.index_in_combo;
+        self.timing = Timing { start_time: obj.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: 0.0 };
+        self.spinner_timing = SpinnerTiming { start_time: obj.start_time, time_preempt: obj.time_preempt, duration: sp.duration, time_fade_in: obj.time_fade_in };
+        self.vis = skin.vis;
+        // a spinner that is new has nothing judged, nothing spun
+        self.state = ArmedState::Idle;
+        self.result = None;
+        self.abs_time = None;
+        self.time_started = None;
+        self.time_completed = None;
+        self.spm.reset();
+        self.completed_spins = 0;
+        self.prev_view = initial_view(sp);
+        self.custom_enabled = false;
+        self.piece.apply(tree, self.spinner_timing);
+
+        // DrawableHitObject.OnApply: `Samples.Samples = HitObject.Samples`; DrawableSpinner.OnApply: the spinning and the max bonus samples
+        fill_samples(tree, self.samples, &obj.samples);
+        fill_samples(tree, self.spinning_sample, &sp.spinning_samples);
+        fill_samples(tree, self.max_bonus_sample, std::slice::from_ref(&sp.bonus_max_sample));
+        // PositionBindable.BindValueChanged(pos => Position = pos.NewValue)
+        let p = obj.stacked_position();
+        tree.set_position(self.root, v2(p.x, p.y));
+
         // nested hit objects (`CreateNestedHitObject`, `AddNestedHitObject`: `ticks.Add(tick)`)
         for k in 0..sp.ticks.len() {
-            let tick = SpinnerTick::add(tree, ticks_container, sp, k, obj);
-            s.ticks.push(tick);
+            let tick = SpinnerTick::add(tree, self.ticks_container, sp, k, obj);
+            self.ticks.push(tick);
         }
 
+        let root = self.root;
         tree.set_lifetime(root, obj.start_time - obj.time_preempt, f64::MAX);
-        tree.set_hit_object(root, Some(s.info()));
-        s.update_state(tree, ArmedState::Idle, true);
+        tree.set_hit_object(root, Some(self.info()));
+        self.update_state(tree, ArmedState::Idle, true);
         // ArgonSpinnerDisc.LoadComplete: `ApplyCustomUpdateState += updateStateTransforms; updateStateTransforms(.., State.Value)`
-        s.custom_enabled = true;
-        s.piece.update_state_transforms(tree, ArmedState::Idle, 0.0, None);
+        self.custom_enabled = true;
+        self.piece.update_state_transforms(tree, ArmedState::Idle, 0.0, None);
         // ArgonSpinner.LoadComplete: `spinsPerMinute.BindValueChanged(.., true)`
-        s.piece.set_spins_per_minute(tree, 0.0);
-        s
+        self.piece.set_spins_per_minute(tree, 0.0);
     }
+
+    /// Whether the root has left the tree's life (`Drawable.RemoveWhenNotAlive` of a pooled drawable, which the tree does not remove).
+    pub fn is_dead(&self, tree: &Tree, time: f64) -> bool {
+        let n = tree.node(self.root);
+        !n.is_alive && time > n.lifetime_start
+    }
+
 
     fn info(&self) -> HitObjectInfo {
         HitObjectInfo { kind: "Spinner", start_time: self.start_time, combo_index: self.combo_index, index_in_combo: self.index_in_combo, state: self.state.name(), result: result_name(self.result) }

@@ -9,12 +9,31 @@ use osu_ui::{Axes, Kind, NodeId, Tree};
 
 /// Adds `PausableSkinnableSound > AudioContainer > Container > { PoolableSkinnableSample ... }` under `parent`.
 pub fn add_samples(tree: &mut Tree, parent: NodeId, samples: &[HitSample]) -> NodeId {
+    let sound = add_sound_chain(tree, parent);
+    fill_samples(tree, sound, samples);
+    sound
+}
+
+/// `add_samples` with no sample yet: the chain a pooled drawable keeps (`fill_samples` adds the ones of its hit object).
+pub fn add_sound_chain(tree: &mut Tree, parent: NodeId) -> NodeId {
     let sound = tree.add(parent, Kind::Container);
     tree.set_type_name(sound, "PausableSkinnableSound");
     let audio = tree.add(sound, Kind::Container);
     tree.set_type_name(audio, "AudioContainer");
     let inner = tree.add(audio, Kind::Container);
     tree.set_type_name(inner, "Container");
+    sound
+}
+
+/// The container the `PoolableSkinnableSample`s of a sound chain hang in.
+fn sample_holder(tree: &Tree, sound: NodeId) -> NodeId {
+    let audio = tree.node(sound).children[0];
+    tree.node(audio).children[0]
+}
+
+/// Adds the samples of a hit object to a chain made by `add_sound_chain` (`DrawableHitObject.OnApply`: `Samples.Samples = ...`).
+pub fn fill_samples(tree: &mut Tree, sound: NodeId, samples: &[HitSample]) {
+    let inner = sample_holder(tree, sound);
     for s in samples {
         let p = tree.add(inner, Kind::Container);
         tree.set_type_name(p, "PoolableSkinnableSample");
@@ -28,7 +47,14 @@ pub fn add_samples(tree: &mut Tree, parent: NodeId, samples: &[HitSample]) -> No
         tree.set_type_name(d, "DrawableSample");
         tree.set_name(d, &sample_name(s));
     }
-    sound
+}
+
+/// Removes the samples of a chain (`DrawableHitObject.OnFree`: `Samples.ClearSamples()`).
+pub fn clear_samples(tree: &mut Tree, sound: NodeId) {
+    let inner = sample_holder(tree, sound);
+    while let Some(&c) = tree.node(inner).children.last() {
+        tree.remove(c);
+    }
 }
 
 /// `PausableSkinnableSound.Length`: the longest of the samples, in ms (`DrawableSample.Length`).
