@@ -8,9 +8,10 @@
 //! `Tree::update`, with what they read of the `DrawableSpinner` handed over in a `SpinnerFrame`. `SpinnerRotationTracker` (the
 //! `Rotation` of the frame before) is `playfield::spinner`'s.
 //!
-//! shortcut: `FadeAccent` (a transform of `AccentColour`, which also sets the glow of an `EdgeEffect` each frame) is a transform of the
-//! pieces' colour here; the glows (`SpinnerFill`'s, `SpinnerTicks`') take the target colour at once. Upgrade when the pixels of a
-//! colour change (the spinner's completion) are compared.
+//! `FadeAccent` is a transform of `AccentColour`, whose setter also sets the glow of an `EdgeEffect` (`SpinnerFill`: the hollow glow of
+//! radius 40, `SpinnerTicks`: each tick's glow of radius 20 at 0.8 of the colour). Here it is two transforms started together, one of the
+//! piece's colour and one of the glow's colour (`FadeEdgeEffectColourTo`): the same values at every frame, as the glow starts from the colour
+//! it was set to with the piece's.
 
 use super::main_circle_piece::add_circle_piece;
 use super::pieces::{add_glow_piece, reset_triangles_piece};
@@ -133,8 +134,13 @@ fn add_spinner_fill(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeId>
 }
 
 /// lazer: SpinnerFill.AccentColour's `EdgeEffect` (the `Disc.Colour` is a transform, see the module docs)
-fn set_fill_glow(tree: &mut Tree, f: &SpinnerFill, colour: Color4) {
-    tree.set_edge_effect(f.root, EdgeEffect { kind: EdgeEffectType::Glow, radius: 40.0, roundness: 0.0, offset: Vec2::ZERO, colour, hollow: true });
+fn fill_glow(colour: Color4) -> EdgeEffect {
+    EdgeEffect { kind: EdgeEffectType::Glow, radius: 40.0, roundness: 0.0, offset: Vec2::ZERO, colour, hollow: true }
+}
+
+/// lazer: SpinnerTicks.AccentColour's `EdgeEffect` of each tick
+fn tick_glow(colour: Color4) -> EdgeEffect {
+    EdgeEffect { kind: EdgeEffectType::Glow, radius: 20.0, roundness: 0.0, offset: Vec2::ZERO, colour, hollow: false }
 }
 
 impl DefaultSpinner {
@@ -167,7 +173,7 @@ impl DefaultSpinner {
         let fill = add_spinner_fill(tree, main_container, &mut circulars);
         tree.set_alpha(fill.root, IDLE_ALPHA);
         tree.set_colour(fill.disc, ColourInfo::from_color4(normal));
-        set_fill_glow(tree, &fill, normal);
+        tree.set_edge_effect(fill.root, fill_glow(normal));
 
         // SpinnerTicks
         let ticks = tree.add(main_container, Kind::Container);
@@ -188,7 +194,7 @@ impl DefaultSpinner {
             let angle = i / COUNT * 2.0 * std::f32::consts::PI;
             tree.set_position(c, v2(0.5 + angle.sin() / 2.0 * 0.83, 0.5 + angle.cos() / 2.0 * 0.83));
             tree.set_rotation(c, -i / COUNT * 360.0 + 90.0);
-            tree.set_edge_effect(c, EdgeEffect { kind: EdgeEffectType::Glow, radius: 20.0, roundness: 0.0, offset: Vec2::ZERO, colour: opacity(normal, 0.8), hollow: false });
+            tree.set_edge_effect(c, tick_glow(opacity(normal, 0.8)));
             let b = tree.add(c, Kind::Box);
             tree.set_relative_size_axes(b, Axes::BOTH);
             // (the Box exists before its parent has a size in lazer: RelativeSizeAxes keeps its Size of 1)
@@ -344,14 +350,14 @@ impl DefaultSpinner {
         fade_colour(tree, self.ticks, ColourInfo::from_color4(dark), duration, Easing::None);
         let kids = tree.node(self.ticks).children.clone();
         for c in kids {
-            tree.set_edge_effect(c, EdgeEffect { kind: EdgeEffectType::Glow, radius: 20.0, roundness: 0.0, offset: Vec2::ZERO, colour: opacity(dark, 0.8), hollow: false });
+            tree.apply_op(c, Op::TweenEdgeEffectTo { effect: tick_glow(opacity(dark, 0.8)), duration, easing: Easing::None });
         }
         // fill.FadeAccent(colour.Darken(1))
         fade_colour(tree, self.fill.disc, ColourInfo::from_color4(dark), duration, Easing::None);
-        set_fill_glow(tree, &self.fill, dark);
+        tree.apply_op(self.fill.root, Op::TweenEdgeEffectTo { effect: fill_glow(dark), duration, easing: Easing::None });
         // background.FadeAccent(colour)
         fade_colour(tree, self.background.disc, ColourInfo::from_color4(colour), duration, Easing::None);
-        set_fill_glow(tree, &self.background, colour);
+        tree.apply_op(self.background.root, Op::TweenEdgeEffectTo { effect: fill_glow(colour), duration, easing: Easing::None });
         // centre.FadeAccent(colour): `circle.Colour = glow.Colour = colour`
         fade_colour(tree, self.centre_circle, ColourInfo::from_color4(colour), duration, Easing::None);
         fade_colour(tree, self.centre_glow, ColourInfo::from_color4(colour), duration, Easing::None);

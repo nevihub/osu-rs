@@ -340,6 +340,27 @@ impl Tree {
         self.inv_geo(id);
     }
 
+    /// The particles of a legacy node as they are now (what a pooled drawable keeps when it goes back to its pool).
+    pub fn triangles_legacy_parts(&self, id: NodeId) -> &[LegacyParticle] {
+        let n = self.node(id);
+        assert!(n.kind == Kind::Triangles, "not a Triangles");
+        match n.triangles.as_ref().and_then(|t| t.legacy.as_ref()) {
+            Some(lg) => &lg.parts,
+            None => &[],
+        }
+    }
+
+    /// A legacy node whose `LoadComplete` already ran when it holds `parts` (a drawable out of a pool: loaded at size zero, so its
+    /// `Reset()` made no particles, or used before, so it keeps the particles it had). The next `Reset(seed)` sees them.
+    pub fn triangles_legacy_load(&mut self, id: NodeId, parts: &[LegacyParticle]) {
+        let st = self.triangles_mut(id);
+        let lg = st.legacy.as_mut().expect("not a legacy Triangles");
+        lg.parts.clear();
+        lg.parts.extend_from_slice(parts);
+        st.started = true;
+        self.inv_geo(id);
+    }
+
     /// `TrianglesV2.SpawnRatio`: setting it after load resets the particles (`spawnRatio.BindValueChanged(_ => Reset())`).
     pub fn set_triangles_spawn_ratio(&mut self, id: NodeId, ratio: f32) {
         let ds = self.draw_size(id);

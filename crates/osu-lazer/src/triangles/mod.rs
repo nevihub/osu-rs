@@ -29,6 +29,9 @@ pub struct TrianglesTextures {
     pub ring_glow: Texture,
     /// `FontAwesome.Solid.Asterisk` (`SpinnerCentreLayer`'s symbol), see `load_asterisk`
     pub asterisk: Texture,
+    /// The particles of the hit circle drawables that went back to their pools, see `main_circle_piece::TrianglesPools`. Clones of
+    /// the textures share it.
+    pub pools: main_circle_piece::TrianglesPools,
 }
 
 /// The `FontAwesome-Solid` glyph `Asterisk` as a texture. `framework_fonts`:

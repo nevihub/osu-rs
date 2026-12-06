@@ -276,6 +276,32 @@ namespace LazerOracle
                 fv(w, tr.X); fv(w, tr.Y); fv(w, tr.Width); fv(w, tr.Height);
                 w.WriteEndArray();
             }
+            else if (d is osu.Game.Graphics.Backgrounds.Triangles tri)
+            {
+                // the older `Triangles` (the Triangles skin's TrianglesPiece): its particles are private state, read by reflection:
+                // [x, y, scale, shade] of each, in draw order, as `parts` holds them
+                var list = (System.Collections.IEnumerable?)typeof(osu.Game.Graphics.Backgrounds.Triangles).GetField("parts", any)?.GetValue(tri);
+
+                if (list != null)
+                {
+                    w.WritePropertyName("triangle_particles");
+                    w.WriteStartArray();
+
+                    foreach (object part in list)
+                    {
+                        Type pt = part.GetType();
+                        var pos = (Vector2)pt.GetField("Position")!.GetValue(part)!;
+                        w.WriteStartArray();
+                        fv(w, pos.X);
+                        fv(w, pos.Y);
+                        fv(w, (float)pt.GetField("Scale")!.GetValue(part)!);
+                        fv(w, (float)pt.GetField("ColourShade")!.GetValue(part)!);
+                        w.WriteEndArray();
+                    }
+
+                    w.WriteEndArray();
+                }
+            }
 
             w.WriteEndObject();
         }

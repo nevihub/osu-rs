@@ -827,6 +827,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let Some(r) = self.renderer.as_mut() else { return };
         let (w, h) = r.size();
         if let Some(l) = self.lazer.as_mut() {
+            // lazer: `PlayerLoader.BACKGROUND_BLUR` and `ResultsScreen.BACKGROUND_BLUR`
+            l.set_flow_blur(if self.screen == LazerScreen::Results { osu_lazer::song_select::background::RESULTS_BLUR } else { osu_lazer::song_select::background::LOADER_BLUR });
             l.pump_picture(r);
         }
         let t0 = Instant::now();

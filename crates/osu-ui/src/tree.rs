@@ -1244,6 +1244,13 @@ impl Tree {
         self.circular_mut(id).rounded_caps = rounded_caps;
     }
 
+    /// lazer: `ArgonSpinnerProgressArc.ProgressFill`'s `GlowColour` and glow texture (the `SpinnerGlow` shader behind the arc).
+    /// `size` is `glowSize`, `Blur.KernelSize(50)`, in the node's own units.
+    pub fn set_progress_glow(&mut self, id: NodeId, texture: Texture, colour: Color4, size: f32) {
+        self.circular_mut(id);
+        self.nodes[id.0 as usize].progress_glow = Some(Box::new(crate::node::ProgressGlow { texture, colour, size }));
+    }
+
     /// Makes this sprite a `SpriteIcon` (its texture is fitted and centred in the draw rectangle).
     pub fn set_sprite_icon(&mut self, id: NodeId, icon: bool) {
         let sp = self.sprite_mut(id);

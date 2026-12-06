@@ -122,9 +122,11 @@ impl Scene {
         self.buffered.push(*b);
         self.buffered_stack.push(idx);
         self.cmds.push(Cmd::BufferBegin(idx));
-        let size = b.buffer_size();
+        // The framework's scissor is in frame buffer pixels (`frameBufferSize + 1` after `PushScissorOffset`); the shader here tests it
+        // against the quad's screen position, so it is the container's rectangle in screen pixels (the same at `FrameBufferScale` 1,
+        // where a smaller buffer would otherwise cut the content to its top-left corner).
         let info = MaskingInfo {
-            screen_space_aabb: [b.rect[0].floor() as i32, b.rect[1].floor() as i32, size[0] as i32 + 1, size[1] as i32 + 1],
+            screen_space_aabb: [b.rect[0].floor() as i32, b.rect[1].floor() as i32, b.rect[2].ceil() as i32 + 1, b.rect[3].ceil() as i32 + 1],
             // shortcut: the framework's masking space is the screen (identity matrix, the rectangle in screen pixels); this one is
             // the same rectangle in coordinates relative to the container's corner, which tests the same pixels but makes the
             // content's version independent of where the container is. Upgrade: only if a pixel at the buffer's edge differs.

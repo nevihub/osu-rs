@@ -18,7 +18,7 @@
 //! strict mode (`EmitOptions::strict`) the walk stops with `todo!` there, otherwise it draws with `Mixture` and counts the loss.
 
 use crate::cache::*;
-use crate::colour::{BlendFactor, BlendingParameters, ColourInfo, DrawColourInfo};
+use crate::colour::{BlendFactor, BlendingParameters, Color4, ColourInfo, DrawColourInfo, SrgbColour};
 use crate::math::*;
 use crate::node::*;
 use crate::shader::QuadShaders;
@@ -73,7 +73,6 @@ pub trait Sink {
 /// What a `CircularProgress` leaf hands to `Sink::progress`.
 pub struct ProgressDraw {
     pub matrix: Matrix3,
-    pub layout: Layout,
     /// the node's draw size (the arc fills its square)
     pub size: Vec2,
     pub progress: f64,
@@ -82,6 +81,17 @@ pub struct ProgressDraw {
     /// the node's draw colour (single colour: the top-left one)
     pub colour: [f32; 4],
     pub blend: Blend,
+    /// the glow drawn after the arc (`ArgonSpinnerProgressArc.ProgressFill`)
+    pub glow: Option<ProgressGlowDraw>,
+}
+
+/// What a `ProgressFill`'s glow is drawn with.
+pub struct ProgressGlowDraw {
+    pub texture: osu_render::UiImage,
+    /// the draw colour with `GlowColour` applied (`ColourInfo.ApplyChild`)
+    pub colour: [f32; 4],
+    /// `glowSize` in the node's own units
+    pub size: f32,
 }
 
 /// What a `Path` leaf hands to `Sink::path`.
@@ -132,35 +142,27 @@ impl Sink for SceneSink<'_> {
         self.0.buffered_end();
     }
     fn progress(&mut self, p: &ProgressDraw) {
-        // framework: CircularProgressDrawNode.Blit (the triangulated ring: `sh_CircularProgress`'s `distanceToProgress`)
-        if p.inner_radius == 0.0 || (!p.rounded_caps && p.progress == 0.0) {
-            return;
+        // framework: CircularProgressDrawNode.Blit, `sh_CircularProgress`: the framework triangulates a ring around the arc (or draws the
+        // whole quad for an inner radius over 0.95) and the shader gives each pixel its coverage; the triangles only leave out pixels whose
+        // coverage is zero, so the shader runs over the node's whole rectangle here.
+        let draw_quad = Quad::from_rect(RectF::new(0.0, 0.0, p.size.x, p.size.y)).mul(&p.matrix);
+        // `TexelSize = 1.5f / ScreenSpaceDrawQuad.Size.X`
+        let texel_size = 1.5 / draw_quad.width();
+        let progress = (p.progress as f32).abs();
+        if !(p.inner_radius == 0.0 || (!p.rounded_caps && progress == 0.0)) {
+            let mut q = UiQuad::new(UiTexture::White, quad_corners(&draw_quad), Corners::splat(p.colour));
+            q.blend = p.blend;
+            q.shader = Some(osu_render::UiShader::CircularProgress { inner_radius: p.inner_radius, progress, texel_size, rounded_caps: p.rounded_caps });
+            self.0.ui_quad(&q);
         }
-        // The arc starts at the top and runs clockwise by `progress` turns; its end caps are circles of the stroke's half width
-        // on the centre line, which is what `Scene::arc` draws around its middle direction with the angle `half_angle`.
-        let progress = (p.progress.abs() as f32).min(1.0);
-        let local = |x: f32, y: f32| p.matrix.transform(v2(x, y));
-        let origin = local(0.0, 0.0);
-        let unit = {
-            let ex = local(1.0, 0.0);
-            ((ex.x - origin.x) * (ex.x - origin.x) + (ex.y - origin.y) * (ex.y - origin.y)).sqrt()
-        };
-        let centre = local(p.size.x * 0.5, p.size.y * 0.5);
-        let mid = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * progress;
-        let dir = local(mid.cos(), mid.sin());
-        let angle = (dir.y - origin.y).atan2(dir.x - origin.x);
-        let radius = p.size.x * 0.5 * unit / p.layout.scale;
-        // stroke width: 2 * pathRadius = 0.5 * InnerRadius of the draw width
-        let thickness = (0.5 * p.inner_radius * p.size.x * unit / p.layout.scale).min(radius);
-        let c = p.layout.to_playfield([centre.x, centre.y]);
-        // shortcut: square ends (RoundedCaps=false) are drawn with the arc's round caps, the arc shortened by the cap's angular reach so
-        // the ends land where the square ends do; upgrade when osu-render gets a flat-capped arc (proposal to the render owner).
-        let mut half = std::f32::consts::PI * progress;
-        if !p.rounded_caps {
-            let mid_r = (radius - thickness * 0.5).max(1.0e-3);
-            half = (half - thickness * 0.5 / mid_r).max(0.0);
+        if let Some(g) = &p.glow {
+            // lazer: ArgonSpinnerProgressArc.ProgressFill.ProgressFillDrawNode.drawGlow: additive, the quad inflated by the glow size
+            let glow_quad = Quad::from_rect(RectF::new(-g.size, -g.size, p.size.x + 2.0 * g.size, p.size.y + 2.0 * g.size)).mul(&p.matrix);
+            let mut q = UiQuad::new(UiTexture::Image(g.texture), quad_corners(&glow_quad), Corners::splat(g.colour));
+            q.blend = Blend::Additive;
+            q.shader = Some(osu_render::UiShader::SpinnerGlow { inner_radius: p.inner_radius, progress, texel_size, glow_size: g.size / p.size.x });
+            self.0.ui_quad(&q);
         }
-        self.0.arc(c, radius, thickness, angle, half, p.colour, 0.0, p.blend);
     }
     fn path(&mut self, p: &PathDraw) {
         // the node's vertices to the renderer's playfield space (window pixels through the node's matrix, then the layout's inverse)
@@ -569,7 +571,12 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
         Rec::Progress(r) => {
             if let Some(c) = node.circular {
                 stats.quads += 1;
-                sink.progress(&ProgressDraw { matrix: r.matrix, layout, size: r.size, progress: c.progress, inner_radius: c.inner_radius, rounded_caps: c.rounded_caps, colour: r.colour, blend: r.blend });
+                let glow = node.progress_glow.as_deref().map(|g| ProgressGlowDraw {
+                    texture: g.texture.image(),
+                    colour: SrgbColour(Color4::new(r.colour[0], r.colour[1], r.colour[2], r.colour[3])).mul(SrgbColour(g.colour)).to_vector(),
+                    size: g.size,
+                });
+                sink.progress(&ProgressDraw { matrix: r.matrix, size: r.size, progress: c.progress, inner_radius: c.inner_radius, rounded_caps: c.rounded_caps, colour: r.colour, blend: r.blend, glow });
             }
         }
         Rec::Quads => {

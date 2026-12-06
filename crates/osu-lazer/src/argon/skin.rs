@@ -31,18 +31,26 @@ pub struct ArgonSkin {
     pub combo_colour_normalisation: f32,
     /// The Triangles skin's pictures (`Some` for `SkinKind::Triangles`).
     pub triangles: Option<TrianglesTextures>,
+    /// `textures.Get("Gameplay/osu/spinner-glow")`: the glow behind the Argon spinner's progress arcs (`None`: no glow is drawn).
+    pub spinner_glow: Option<Texture>,
     /// What Hidden and Traceable do to the object about to be made (the playfield sets `increased` before each one).
     pub vis: ObjectVisibility,
 }
 
 impl ArgonSkin {
     pub fn new(approach_circle: Texture) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None, spinner_glow: None, vis: ObjectVisibility::default() }
     }
 
     /// The Triangles (default) skin with lazer's default settings (what the oracle's `--skin triangles` run has).
     pub fn triangles(approach_circle: Texture, textures: TrianglesTextures) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures), vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures), spinner_glow: None, vis: ObjectVisibility::default() }
+    }
+
+    /// The skin with the Argon spinner's glow texture.
+    pub fn with_spinner_glow(mut self, glow: Texture) -> ArgonSkin {
+        self.spinner_glow = Some(glow);
+        self
     }
 
     pub fn is_triangles(&self) -> bool {

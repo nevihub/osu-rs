@@ -10,11 +10,11 @@
 
 use osu_audio::{AudioEngine, SampleId};
 use osu_library::{DifficultyRef, Library, SetId, Source};
-use osu_lazer::song_select::background::{self, Crossfade};
+use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
 use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
-use osu_render::{Align, Blend, FontStore, Renderer, Scene, SpriteId};
+use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Renderer, Scene, UiQuad, UiTexture};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -145,44 +145,64 @@ struct MapRead {
     numbers: Option<MapNumbers>,
 }
 
+/// The ids of the buffered containers of the two backgrounds (two slots each).
+const BG_BUFFER_ID: u64 = 0x4247_5345_4c00_0000;
+const MENU_BG_BUFFER_ID: u64 = 0x4247_4d45_4e00_0000;
+
 struct BgJob {
-    size: [u32; 2],
-    blur: bool,
     id: u64,
     lib: Arc<Library>,
     set: SetId,
     file: String,
 }
 
-struct BgDone {
-    id: u64,
-    pixels: Option<Vec<u8>>,
+/// A picture file decoded: straight RGBA at the file's own size (cut down only past `MAX_PICTURE_SIDE`).
+struct Decoded {
+    rgba: Vec<u8>,
+    size: [u32; 2],
 }
 
-/// The picture behind the screen: read, cut, blurred on a worker thread and uploaded into one of two renderer slots.
+struct BgDone {
+    id: u64,
+    picture: Option<Decoded>,
+}
+
+/// A picture on the GPU (`Renderer::create_picture`) and its size.
+struct Picture {
+    id: PictureId,
+    size: [u32; 2],
+}
+
+/// The picture behind the screen (lazer: `BackgroundScreenBeatmap` and its `Background`): read and decoded on a worker thread, kept in
+/// one of two renderer pictures at the size of the file, and drawn at the window's size with `FillMode.Fill`; blurred, it is drawn
+/// through the `BufferedContainer` lazer puts it in (`Background.BlurTo`): a frame buffer scaled down by `calculateBlurDownscale` and
+/// the two passes of `sh_Blur`, on the GPU.
 struct Background {
     tx: Option<Sender<BgJob>>,
     rx: Receiver<BgDone>,
     latest: Arc<AtomicU64>,
     next_id: u64,
-    slots: Option<[SpriteId; 2]>,
+    slots: [Option<Picture>; 2],
     fade: Crossfade,
     /// the request in flight and what was last shown, as `(set, file)`
     asked: Option<(usize, String)>,
     shown: Option<(usize, String)>,
     asked_id: u64,
-    /// the prepared picture's size, and whether it is blurred (song select) or sharp (the main menu)
-    size: [u32; 2],
-    blur: bool,
-    /// song select's picture follows the player's `SongSelectBackgroundBlur` setting; the main menu's stays sharp
-    follows_blur_setting: bool,
+    /// `Background.BlurTo`'s sigma, which moves to what the screen on top wants
+    blur: BlurAnimation,
+    /// the ids of the two slots' buffered containers (`buffer_id`, `buffer_id + 1`)
+    buffer_id: u64,
 }
 
-/// The main menu's sharp picture: lazer's `BackgroundScreenDefault` shows the beatmap's picture without blur.
-const MENU_PICTURE_SIZE: [u32; 2] = [1920, 1080];
+/// The longest side a picture is kept at: a bigger one is cut down while it is decoded (a window shows at most its own size, and the
+/// GPU copy of a 16K picture would take a gigabyte).
+///
+/// shortcut: lazer keeps the file's size (`LargeTextureStore`, which also cuts down to the device's maximum); a window bigger than
+/// this (4K and over) would show a softer picture. Upgrade by raising it when a bigger window is common.
+const MAX_PICTURE_SIDE: u32 = 4096;
 
 impl Background {
-    fn new(size: [u32; 2], blur: bool) -> Background {
+    fn new(buffer_id: u64) -> Background {
         let (tx, jobs) = channel::<BgJob>();
         let (done_tx, rx) = channel::<BgDone>();
         let latest = Arc::new(AtomicU64::new(0));
@@ -197,32 +217,19 @@ impl Background {
                     if l.load(Ordering::Acquire) != job.id {
                         continue;
                     }
-                    let pixels = job.lib.read_file(job.set, &job.file).ok().and_then(|b| prepare_background(&b, job.size, job.blur));
-                    if done_tx.send(BgDone { id: job.id, pixels }).is_err() {
+                    let picture = job.lib.read_file(job.set, &job.file).ok().and_then(|b| decode_background(&b));
+                    if done_tx.send(BgDone { id: job.id, picture }).is_err() {
                         return;
                     }
                 }
             })
             .ok();
-        Background { tx: Some(tx), rx, latest, next_id: 0, slots: None, fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, size, blur, follows_blur_setting: false }
+        Background { tx: Some(tx), rx, latest, next_id: 0, slots: [None, None], fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, blur: BlurAnimation::default(), buffer_id }
     }
 
-    /// Song select's picture: blurred or not as the player's `SongSelectBackgroundBlur` says.
-    fn new_following_setting(size: [u32; 2]) -> Background {
-        let mut b = Background::new(size, crate::settings::song_select_blur());
-        b.follows_blur_setting = true;
-        b
-    }
-
-    /// The player turned `SongSelectBackgroundBlur` on or off since the picture was prepared: it is prepared again at the next `want`.
-    fn blur_setting_changed(&mut self) -> bool {
-        if self.follows_blur_setting && self.blur != crate::settings::song_select_blur() {
-            self.blur = !self.blur;
-            self.shown = None;
-            self.asked = None;
-            return true;
-        }
-        false
+    /// The screen on top wants the picture blurred by `sigma` (lazer: `BackgroundScreenBeatmap.BlurAmount`).
+    fn set_blur(&mut self, sigma: f32) {
+        self.blur.set_target(sigma);
     }
 
     /// The picture of the set's difficulty `d` is wanted (`BackgroundScreenBeatmap`).
@@ -245,37 +252,37 @@ impl Background {
         self.asked_id = self.next_id;
         self.asked = Some(key);
         if let Some(tx) = &self.tx {
-            let _ = tx.send(BgJob { id: self.next_id, lib: Arc::clone(lib), set: SetId(s as usize), file, size: self.size, blur: self.blur });
+            let _ = tx.send(BgJob { id: self.next_id, lib: Arc::clone(lib), set: SetId(s as usize), file });
         }
     }
 
-    /// Uploads a finished picture (one per frame) and advances the cross-fade.
+    /// Uploads a finished picture (one per frame) and advances the cross-fade and the blur.
     fn pump(&mut self, r: &mut Renderer, dt_ms: f64) {
-        if self.slots.is_none() {
-            let [w, h] = self.size;
-            let a = r.reserve_image(w, h);
-            let b = r.reserve_image(w, h);
-            self.slots = a.zip(b).map(|(a, b)| [a, b]);
-        }
-        if let Some(slots) = self.slots {
-            while let Ok(done) = self.rx.try_recv() {
-                if done.id != self.asked_id {
-                    continue;
-                }
-                let key = self.asked.take();
-                let Some(px) = done.pixels else {
-                    self.shown = key;
-                    self.fade.clear();
-                    continue;
-                };
-                let slot = self.fade.show_new();
-                let [w, h] = self.size;
-                r.update_image(slots[slot], &px, w, h);
-                self.shown = key;
-                break;
+        while let Ok(done) = self.rx.try_recv() {
+            if done.id != self.asked_id {
+                continue;
             }
+            let key = self.asked.take();
+            let Some(px) = done.picture else {
+                self.shown = key;
+                self.fade.clear();
+                continue;
+            };
+            let Some(id) = r.create_picture(&px.rgba, px.size[0], px.size[1]) else {
+                self.shown = key;
+                self.fade.clear();
+                continue;
+            };
+            // the slot the new picture takes held the one two pictures ago, which no layer shows any more
+            let slot = self.fade.show_new();
+            if let Some(old) = self.slots[slot].replace(Picture { id, size: px.size }) {
+                r.remove_picture(old.id);
+            }
+            self.shown = key;
+            break;
         }
         self.fade.advance(dt_ms);
+        self.blur.advance(dt_ms);
     }
 
     /// The picture under the screen, dimmed (`UserDimContainer`), covering a window of `w` x `h`.
@@ -287,14 +294,47 @@ impl Background {
     fn draw_with(&self, scene: &mut Scene, w: f32, h: f32, b: f32) {
         scene.set_window_space(true);
         scene.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
-        let Some(slots) = self.slots else { return };
-        let [pw, ph] = self.size.map(|v| v as f32);
-        // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
-        let k = (w / pw).max(h / ph);
-        let (vis_w, vis_h) = (w / k, h / k);
-        let src = [(pw - vis_w) / 2.0, (ph - vis_h) / 2.0, vis_w, vis_h];
+        let sigma = self.blur.value();
+        let (scale, fb_sigma) = background::frame_buffer_blur(sigma);
+        let radius = osu_ui::tree::blur_kernel_size(fb_sigma);
+        let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
         for (slot, alpha) in self.fade.layers().into_iter().flatten() {
-            scene.sprite(slots[slot], src, [w / 2.0, h / 2.0], [w, h], 0.0, [b * alpha, b * alpha, b * alpha, alpha], Blend::Alpha);
+            let Some(pic) = &self.slots[slot] else { continue };
+            let [pw, ph] = pic.size.map(|v| v as f32);
+            // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
+            let k = (w / pw).max(h / ph);
+            let (vis_w, vis_h) = (w / k, h / k);
+            let colour = [b, b, b, alpha];
+            let buffered = radius > 0;
+            // inside the container the picture is drawn plain; the container's colour (the fade and the dim) is applied when it is drawn
+            let mut q = UiQuad::new(UiTexture::Picture(pic.id), rect, Corners::splat(if buffered { [1.0; 4] } else { colour }));
+            q.texture_rect = Some([(pw - vis_w) / 2.0 / pw, (ph - vis_h) / 2.0 / ph, vis_w / pw, vis_h / ph]);
+            q.blend = Blend::Alpha;
+            if buffered {
+                // lazer: Background.BlurTo's `BufferedContainer(cachedFrameBuffer: true)`, `FrameBufferScale = blurScale`,
+                // `BlurSigma = sigma * blurScale`
+                scene.buffered_begin(&BufferedBegin {
+                    id: self.buffer_id + slot as u64,
+                    rect: [0.0, 0.0, w, h],
+                    background: [0.0; 4],
+                    frame_buffer_scale: [scale; 2],
+                    blur_sigma: [fb_sigma; 2],
+                    blur_radius: [radius; 2],
+                    blur_rotation: 0.0,
+                    grayscale: 0.0,
+                    draw_original: false,
+                    effect_in_front: false,
+                    colour: Corners::splat(colour),
+                    blend: Blend::Alpha,
+                    effect_colour: Corners::splat(colour),
+                    effect_blend: Blend::Alpha,
+                    cached: true,
+                });
+                scene.ui_quad(&q);
+                scene.buffered_end();
+            } else {
+                scene.ui_quad(&q);
+            }
         }
     }
 }
@@ -305,15 +345,19 @@ impl Drop for Background {
     }
 }
 
-/// A picture file as a slot wants it: cut to fill `size`, then blurred when `blur` (`Sprite` with `FillMode.Fill`, `BlurTo`).
-fn prepare_background(bytes: &[u8], size: [u32; 2], blur: bool) -> Option<Vec<u8>> {
+/// A picture file as a texture wants it: straight RGBA, cut down to `MAX_PICTURE_SIDE` when it is bigger.
+fn decode_background(bytes: &[u8]) -> Option<Decoded> {
     let img = image::load_from_memory(bytes).ok()?;
-    let [w, h] = size;
-    let filled = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
-    if !blur {
-        return Some(filled.into_raw());
-    }
-    Some(image::imageops::blur(&filled, background::blur_sigma_px()).into_raw())
+    let (w, h) = (img.width(), img.height());
+    let img = if w.max(h) > MAX_PICTURE_SIDE {
+        let k = MAX_PICTURE_SIDE as f32 / w.max(h) as f32;
+        img.resize_exact(((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1), image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = img.to_rgba8();
+    let size = [rgba.width(), rgba.height()];
+    Some(Decoded { rgba: rgba.into_raw(), size })
 }
 
 /// UI samples by lazer's name (`UI/cursor-tap`, `SongSelect/select-difficulty`), loaded from the extracted resources
@@ -378,8 +422,8 @@ impl LazerSelect {
         let mut s = LazerSelect {
             host,
             lib,
-            bg: Background::new_following_setting(background::PREPARED_SIZE),
-            menu_bg: Background::new(MENU_PICTURE_SIZE, false),
+            bg: Background::new(BG_BUFFER_ID),
+            menu_bg: Background::new(MENU_BG_BUFFER_ID),
             beat: BeatTracker::default(),
             map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None })),
             samples: SampleBank::new(Some(assets.clone())),
@@ -388,6 +432,9 @@ impl LazerSelect {
             started: std::time::Instant::now(),
             mod_stars: None,
         };
+        // lazer's main menu does not blur the beatmap's picture
+        s.menu_bg.set_blur(0.0);
+        s.follow_settings();
         s.install_loader();
         s
     }
@@ -521,13 +568,9 @@ impl LazerSelect {
         }
     }
 
-    /// The picture follows `SongSelectBackgroundBlur`.
+    /// Song select's picture follows `SongSelectBackgroundBlur` (lazer: `SongSelect.updateBackgroundDim`).
     fn follow_settings(&mut self) {
-        if self.bg.blur_setting_changed()
-            && let Some((s, d)) = self.host.screen.selected
-        {
-            self.bg.want(&self.lib, s, d);
-        }
+        self.bg.set_blur(if crate::settings::song_select_blur() { background::BLUR_AMOUNT } else { 0.0 });
     }
 
     /// One frame: the screen's logic, the beat from the preview track (`track_ms`: where the music is in the song, `None` when nothing
@@ -558,6 +601,12 @@ impl LazerSelect {
         self.bg.draw_with(scene, w, h, b);
     }
 
+    /// The loader's or the results screen's blur (`PlayerLoader` and `ResultsScreen` `BACKGROUND_BLUR`), which the picture moves to over
+    /// 800 ms.
+    pub fn set_flow_blur(&mut self, sigma: f32) {
+        self.bg.set_blur(sigma);
+    }
+
     /// The main menu's picture at the grey level `b`: the selected beatmap's, sharp (lazer's main menu does not blur it).
     pub fn draw_menu_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
         self.menu_bg.draw_with(scene, w, h, b);
@@ -579,7 +628,6 @@ impl LazerSelect {
     pub fn pump_picture(&mut self, r: &mut Renderer) {
         let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         self.last_frame = Some(std::time::Instant::now());
-        self.follow_settings();
         self.bg.pump(r, dt);
     }
 
@@ -774,6 +822,96 @@ mod tests {
         bank.play(&engine, &HostSample { name: "SongSelect/nothing".into(), frequency: 1.5, volume: 1.0, balance: 0.0 });
         assert_eq!(sounding_frames(&mut dev, 960), 0);
         assert_eq!(bank.loaded.len(), 2);
+    }
+
+    /// The picture behind the screens through the renderer: sharp at blur 0 (a picture of any size, cut to fill the window), blurred on
+    /// the GPU at lazer's sigma (the frame buffer scaled down by `calculateBlurDownscale`), dimmed by the colour the caller gives.
+    #[test]
+    fn the_background_is_drawn_sharp_and_blurred_on_the_gpu() {
+        let cfg = osu_render::RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+        let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(320, 180, cfg)) else {
+            eprintln!("SKIPPED: no usable GPU adapter");
+            return;
+        };
+        // a 400 x 200 picture (wider than the window: cut at the sides): black and white blocks of 50 px
+        let (pw, ph) = (400u32, 200u32);
+        let mut rgba = Vec::new();
+        for y in 0..ph {
+            for x in 0..pw {
+                let g = if (x / 50 + y / 50) % 2 == 0 { 255u8 } else { 0 };
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        let id = r.create_picture(&rgba, pw, ph).expect("picture");
+        let mut bg = Background::new(BG_BUFFER_ID);
+        bg.slots[bg.fade.show_new()] = Some(Picture { id, size: [pw, ph] });
+        bg.fade.advance(1000.0);
+        let render = |bg: &Background, r: &mut Renderer| {
+            let mut scene = Scene::new();
+            bg.draw_with(&mut scene, 320.0, 180.0, 0.9);
+            r.render(&scene).unwrap();
+            r.read_pixels().unwrap()
+        };
+        bg.set_blur(0.0);
+        let sharp = render(&bg, &mut r);
+        // the window shows the picture's middle 360 x 180 of 400 x 200 (cover), scaled by 320/360: a block edge at picture x = 150
+        // is at window x = (150 - 20) * 320 / 360 = 115.6; the colour is dimmed to 0.9
+        let at = |img: &image::RgbaImage, x: u32, y: u32| img.get_pixel(x, y).0[0];
+        assert!(at(&sharp, 100, 30) >= 224 && at(&sharp, 130, 30) <= 4, "sharp: {} {}", at(&sharp, 100, 30), at(&sharp, 130, 30));
+        bg.set_blur(20.0);
+        // the blur moves to its target over 800 ms
+        assert_eq!(bg.blur.value(), 0.0);
+        bg.blur.advance(background::BLUR_FADE_MS);
+        let blurred = render(&bg, &mut r);
+        // the edge is a ramp now, and the middle of a block is no longer pure
+        let (a, b, c) = (at(&blurred, 100, 30), at(&blurred, 116, 30), at(&blurred, 130, 30));
+        assert!(a > b && b > c && b > 40 && b < 190, "blurred ramp across the edge: {a} {b} {c}");
+        // the blur does not make the picture brighter or darker overall (within the border it smears into)
+        let mean = |img: &image::RgbaImage| img.pixels().map(|p| u64::from(p.0[0])).sum::<u64>() as f64 / (320.0 * 180.0);
+        assert!((mean(&blurred) - mean(&sharp)).abs() < 6.0, "mean {} vs {}", mean(&blurred), mean(&sharp));
+    }
+
+    /// The picture behind the screens against lazer's own `Background` (oracle `ui-tree background` with `BlurTo(sigma)` on a 1000 x 700
+    /// picture, window 1920 x 1080, colour 0.9; goldens in `reference/golden/ui/background-blur`, two fresh runs gave identical
+    /// pictures): sharp, and the three blurs of the screens. Measured: mean 0.000/255 and 1/255 at most, at every sigma; a wrong sigma or
+    /// buffer scale is off by several 255ths on average.
+    #[test]
+    fn the_background_matches_lazers_blurred_background() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/background-blur");
+        let Ok(picture) = image::open(dir.join("picture.png")) else {
+            eprintln!("SKIPPED: {} is missing", dir.display());
+            return;
+        };
+        let cfg = osu_render::RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+        let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
+            eprintln!("SKIPPED: no usable GPU adapter");
+            return;
+        };
+        let rgba = picture.to_rgba8();
+        let id = r.create_picture(rgba.as_raw(), rgba.width(), rgba.height()).expect("picture");
+        for (sigma, mean_limit, over_limit) in [(0.0f32, 0.05, 0u32), (10.0, 0.05, 0), (15.0, 0.05, 0), (20.0, 0.05, 0)] {
+            let mut bg = Background::new(BG_BUFFER_ID);
+            bg.slots[bg.fade.show_new()] = Some(Picture { id, size: [rgba.width(), rgba.height()] });
+            bg.fade.advance(1000.0);
+            bg.set_blur(sigma);
+            let mut scene = Scene::new();
+            bg.draw_with(&mut scene, 1920.0, 1080.0, 0.9);
+            r.render(&scene).unwrap();
+            let ours = r.read_pixels().unwrap();
+            let theirs = image::open(dir.join(format!("blur{sigma}.t300.png"))).expect("golden").to_rgba8();
+            assert_eq!(ours.dimensions(), theirs.dimensions());
+            let (mut sum, mut over, mut worst) = (0u64, 0u32, 0u8);
+            for (a, b) in ours.pixels().zip(theirs.pixels()) {
+                let d = (0..3).map(|c| a.0[c].abs_diff(b.0[c])).max().unwrap_or(0);
+                sum += (0..3).map(|c| u64::from(a.0[c].abs_diff(b.0[c]))).sum::<u64>();
+                over += u32::from(d > 8);
+                worst = worst.max(d);
+            }
+            let mean = sum as f64 / (1920.0 * 1080.0 * 3.0);
+            eprintln!("blur {sigma}: mean {mean:.3}/255, {over} pixels over 8, largest {worst}");
+            assert!(mean < mean_limit, "blur {sigma}: differs from lazer's by {mean:.3}/255 on average");
+            assert!(over <= over_limit, "blur {sigma}: {over} pixels differ by more than 8/255");
+        }
     }
 
     #[test]

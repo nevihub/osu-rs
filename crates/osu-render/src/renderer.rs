@@ -1,5 +1,5 @@
 use crate::buffered::{BufferGpu, PARAM_STRIDE};
-use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PAGES_PER_SET, PASS_STRIDE};
+use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PAGES_PER_SET, PASS_STRIDE, PICTURE_SET_BASE};
 use crate::config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::gpu_timer::GpuTimer;
 use crate::layout::Layout;
@@ -10,6 +10,14 @@ use crate::ui_gpu::UiGpu;
 use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// A picture of `create_picture`: its texture and the UI shader's bind group showing it.
+struct PictureGpu {
+    texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    size: [u32; 2],
+    group: wgpu::BindGroup,
+}
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Width and height of an image page unless a picture needs a bigger one.
@@ -170,6 +178,8 @@ pub struct Renderer {
     ui_gpu: Option<UiGpu>,
     /// The frame buffers and effect pipelines of buffered containers; made the first time a frame draws one.
     fbs: Option<BufferGpu>,
+    /// The pictures of `create_picture`; a removed one leaves `None`.
+    pictures: Vec<Option<PictureGpu>>,
     /// The containers whose content is being drawn (the pass targets above the window), and whether the pass of each was begun.
     target_stack: Vec<(u32, bool)>,
     /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
@@ -726,6 +736,7 @@ impl Renderer {
             builder: FrameBuilder::new(layout, atlas),
             ui_gpu: None,
             fbs: None,
+            pictures: Vec::new(),
             target_stack: Vec::new(),
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
@@ -901,6 +912,81 @@ impl Renderer {
             fbs.ensure(device, r.id, r.size, r.needs, self.builder.frame, &|v| ui.view_group(device, v));
         }
         fbs.evict(self.builder.frame);
+    }
+
+    /// Makes a picture of `width` x `height` pixels that is not in the UI atlas (a beatmap's background, the size of the file),
+    /// holding `rgba` (straight RGBA, `width * height * 4` bytes), for [`UiTexture::Picture`](crate::UiTexture::Picture). `None`
+    /// for a wrong buffer size or a size the device cannot make a texture of.
+    ///
+    /// framework: `LargeTextureStore` (a texture of its own, no atlas, no mipmaps).
+    pub fn create_picture(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<crate::PictureId> {
+        let max = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > max || height > max || rgba.len() != (width as usize) * (height as usize) * 4 {
+            return None;
+        }
+        let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("osu-render picture"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = ui.view_group(&self.device, &view);
+        let pic = PictureGpu { texture, size: [width, height], group, _view: view };
+        let index = match self.pictures.iter().position(Option::is_none) {
+            Some(i) => {
+                self.pictures[i] = Some(pic);
+                i
+            }
+            None => {
+                self.pictures.push(Some(pic));
+                self.pictures.len() - 1
+            }
+        };
+        if self.builder.picture_versions.len() <= index {
+            self.builder.picture_versions.resize(index + 1, 0);
+        }
+        // a new version, so that a cached container that drew the picture of a removed id draws this one
+        self.builder.picture_versions[index] = self.builder.picture_versions[index].wrapping_add(1);
+        let id = crate::PictureId(index as u32);
+        self.write_picture(id, rgba);
+        Some(id)
+    }
+
+    /// Replaces the pixels of a picture with ones of the same size. Returns false for an id that is gone or another size.
+    pub fn update_picture(&mut self, id: crate::PictureId, rgba: &[u8], width: u32, height: u32) -> bool {
+        match self.pictures.get(id.0 as usize).and_then(Option::as_ref) {
+            Some(p) if p.size == [width, height] && rgba.len() == (width as usize) * (height as usize) * 4 => {}
+            _ => return false,
+        }
+        self.builder.picture_versions[id.0 as usize] = self.builder.picture_versions[id.0 as usize].wrapping_add(1);
+        self.write_picture(id, rgba);
+        true
+    }
+
+    fn write_picture(&mut self, id: crate::PictureId, rgba: &[u8]) {
+        let Some(p) = self.pictures.get(id.0 as usize).and_then(Option::as_ref) else { return };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &p.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.size[0] * 4), rows_per_image: Some(p.size[1]) },
+            wgpu::Extent3d { width: p.size[0], height: p.size[1], depth_or_array_layers: 1 },
+        );
+    }
+
+    /// Frees a picture; drawing its id draws nothing. Returns false for an id that is not a live picture.
+    pub fn remove_picture(&mut self, id: crate::PictureId) -> bool {
+        self.pictures.get_mut(id.0 as usize).is_some_and(|p| p.take().is_some())
+    }
+
+    /// The size of a picture in pixels.
+    pub fn picture_size(&self, id: crate::PictureId) -> Option<[u32; 2]> {
+        self.pictures.get(id.0 as usize).and_then(Option::as_ref).map(|p| p.size)
     }
 
     /// Frees the atlas copy of a UI picture (see [`register_ui_image`](crate::register_ui_image)). A scene that draws it
@@ -1486,6 +1572,11 @@ impl Renderer {
                         stats.instances += count;
                     }
                     Batch::Ui { first, count, set, additive } => {
+                        // a picture that was removed since the frame was built draws nothing
+                        if set >= PICTURE_SET_BASE && self.pictures.get((set - PICTURE_SET_BASE) as usize).and_then(Option::as_ref).is_none() {
+                            i += 1;
+                            continue;
+                        }
                         let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
                         let want = 3 + additive as u32;
                         let was_ui = bound == 3 || bound == 4;
@@ -1494,7 +1585,13 @@ impl Renderer {
                             pass.set_pipeline(if flat { &ui.pipelines_flat[additive as usize] } else { &ui.pipelines[additive as usize] });
                             bound = want;
                         }
-                        let group = if set >= FB_SET_BASE {
+                        let group = if set >= PICTURE_SET_BASE {
+                            // a picture of its own
+                            match self.pictures.get((set - PICTURE_SET_BASE) as usize).and_then(Option::as_ref) {
+                                Some(p) => &p.group,
+                                None => unreachable!("checked before the pipeline was set"),
+                            }
+                        } else if set >= FB_SET_BASE {
                             // a container's frame buffer: `region * 3 + which`
                             let code = set - FB_SET_BASE;
                             let id = self.builder.regions[(code / 3) as usize].id;

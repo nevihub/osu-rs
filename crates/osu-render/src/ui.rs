@@ -59,12 +59,20 @@ pub enum Wrap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UiImage(pub(crate) u32);
 
+/// A picture of any size that is not in the UI atlas, from [`Renderer::create_picture`](crate::Renderer::create_picture): a
+/// beatmap's background. It is one texture of its own with no mipmaps (a `LargeTextureStore` texture of the framework, which is
+/// not atlased either), drawn whole by a quad whose `texture_rect` picks the part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PictureId(pub(crate) u32);
+
 /// What a quad is textured with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiTexture {
     /// `IRenderer.WhitePixel`: every texel is white. Boxes and edge effects.
     White,
     Image(UiImage),
+    /// A full-size picture (`LargeTextureStore`).
+    Picture(PictureId),
 }
 
 /// The arguments of `IRenderer.DrawQuad`. Use [`UiQuad::new`] and set what differs from the defaults.
@@ -117,6 +125,14 @@ pub enum UiShader {
     /// has an alpha of `smoothstep(radius, radius * smoothness, distance to position)`, mixed with its full alpha by `dim`. `position`
     /// and `radius` are in window pixels (the shader's screen space).
     Flashlight { position: [f32; 2], radius: f32, dim: f32, smoothness: f32 },
+    /// `sh_CircularProgress.fs` (osu-framework's `CircularProgress`, `m_CircularProgressParameters`): the texel's alpha times
+    /// `progressAlphaAt` of the quad's own 0..1 position. Drawn over the node's whole rectangle, as the triangulated ring of
+    /// `CircularProgressDrawNode.Blit` only leaves out pixels whose alpha is zero. `texel_size` is `1.5 / ScreenSpaceDrawQuad.Size.X`.
+    CircularProgress { inner_radius: f32, progress: f32, texel_size: f32, rounded_caps: bool },
+    /// lazer's `sh_SpinnerGlow.fs` (`ArgonSpinnerProgressArc.ProgressFill`, `m_ProgressGlowParameters`): the glow texture's column
+    /// by the distance to the progress arc, over the quad inflated by `glow_size` (relative to the draw width) on every side. The
+    /// quad's texture coordinates are the glow texture's own. Rounded caps always.
+    SpinnerGlow { inner_radius: f32, progress: f32, texel_size: f32, glow_size: f32 },
 }
 
 impl UiQuad {
@@ -395,6 +411,8 @@ impl Scene {
                 UiShader::Flashlight { position, radius, dim, smoothness } => (4, MaskRecord { rows: [[position[0], position[1], radius, dim], [smoothness, 0.0, 0.0, 0.0], [0.0; 4]], ..zero }),
                 UiShader::ArgonBarBackground { size } => (2, MaskRecord { rows: [[0.0; 4], [0.0; 4], [size[0], size[1], 0.0, 0.0]], ..zero }),
                 UiShader::LogoAnimation { progress } => (3, MaskRecord { rows: [[0.0; 4], [0.0; 4], [progress, 0.0, 0.0, 0.0]], ..zero }),
+                UiShader::CircularProgress { inner_radius, progress, texel_size, rounded_caps } => (5, MaskRecord { rows: [[inner_radius, progress, texel_size, f32::from(u8::from(rounded_caps))], [0.0; 4], [0.0; 4]], ..zero }),
+                UiShader::SpinnerGlow { inner_radius, progress, texel_size, glow_size } => (6, MaskRecord { rows: [[inner_radius, progress, texel_size, glow_size], [0.0; 4], [0.0; 4]], ..zero }),
             };
             self.ui.shaders.push(rec);
             (kind, self.ui.shaders.len() as u32 - 1)

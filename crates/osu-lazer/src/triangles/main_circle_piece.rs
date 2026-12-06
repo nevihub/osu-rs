@@ -6,7 +6,39 @@ use super::TrianglesTextures;
 use crate::argon::fx::{fade_out, fade_to, scale_to};
 use crate::argon::main_circle_piece::ArmedState;
 use crate::argon::pieces::{add_ring_piece, KiaiFlash, OBJECT_DIMENSIONS, OBJECT_RADIUS};
+use osu_ui::triangles::LegacyParticle;
 use osu_ui::{v2, Anchor, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// The particles a hit circle drawable's two `TrianglesPiece`s (`CirclePiece`, `ExplodePiece`) hold.
+#[derive(Clone, Default)]
+pub struct PieceParts {
+    circle: Vec<LegacyParticle>,
+    explode: Vec<LegacyParticle>,
+}
+
+/// lazer: `DrawablePool<DrawableHitCircle>` (and the slider head's), as far as the triangles go. A pool hands out the drawable that
+/// went back last (a stack), and a drawable keeps its `TrianglesPiece`s' particles while it waits: `Triangles.Reset(seed)` of the
+/// next use finds as many particles as it wants only when none left the top of the piece during the last use (`CreateNewTriangles`
+/// is false), and then places them anew and keeps their scales and shades. A drawable that was never used has no particles (its
+/// `LoadComplete` made the `Reset()` at size zero). The 20 drawables a pool makes ahead are all such, so an empty pool hands out one.
+///
+/// PROVEN (oracle `triangle_particles` of `spinner_heavy` at 45300 to 46700 ms, see `check/triangle_particles.py`).
+#[derive(Clone, Default)]
+pub struct TrianglesPools(Arc<Mutex<HashMap<&'static str, Vec<PieceParts>>>>);
+
+impl TrianglesPools {
+    /// `DrawablePool.Get`: the drawable that went back last, or a new one.
+    fn get(&self, kind: &'static str) -> PieceParts {
+        self.0.lock().expect("triangles pools").get_mut(kind).and_then(|p| p.pop()).unwrap_or_default()
+    }
+
+    /// `DrawablePool.Return`
+    fn put(&self, kind: &'static str, parts: PieceParts) {
+        self.0.lock().expect("triangles pools").entry(kind).or_default().push(parts);
+    }
+}
 
 pub struct MainCirclePiece {
     pub root: NodeId,
@@ -18,12 +50,23 @@ pub struct MainCirclePiece {
     flash: NodeId,
     explode: NodeId,
     pub kiai_flash: KiaiFlash,
+    circle_triangles: NodeId,
+    explode_triangles: NodeId,
+    /// the pool (`HitCircle` or `SliderHeadCircle`) the drawable came from and goes back to
+    pool_kind: &'static str,
+    /// the particles as of the last `checkpoint`
+    kept: PieceParts,
+    /// the drawable went back to its pool
+    released: bool,
 }
 
 impl MainCirclePiece {
     /// lazer: `new MainCirclePiece()` and its `load` / the children's. `start_time` is the hit object's (`CirclePiece`'s and
     /// `ExplodePiece`'s `Reset((int)obj.HitObject.StartTime)`).
-    pub fn add(tree: &mut Tree, parent: NodeId, start_time: f64, textures: &TrianglesTextures, circulars: &mut Vec<NodeId>) -> MainCirclePiece {
+    ///
+    /// `pool_kind` names the pool of the drawable (`HitCircle` or `SliderHeadCircle`, the oracle's `hit_object` type): its
+    /// `TrianglesPiece`s start with what the drawable the pool hands out kept.
+    pub fn add(tree: &mut Tree, parent: NodeId, start_time: f64, pool_kind: &'static str, textures: &TrianglesTextures, circulars: &mut Vec<NodeId>) -> MainCirclePiece {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "MainCirclePiece");
         tree.set_anchor(root, Anchor::CENTRE);
@@ -40,10 +83,34 @@ impl MainCirclePiece {
         tree.set_size(root, OBJECT_DIMENSIONS);
 
         // CirclePiece.load / ExplodePiece.load: onHitObjectApplied -> triangles.Reset((int)obj.HitObject.StartTime)
+        let taken = textures.pools.get(pool_kind);
+        tree.triangles_legacy_load(circle_triangles, &taken.circle);
+        tree.triangles_legacy_load(explode_triangles, &taken.explode);
         reset_triangles_piece(tree, circle_triangles, start_time);
         reset_triangles_piece(tree, explode_triangles, start_time);
 
-        MainCirclePiece { root, glow, circle, number, number_text, ring, flash, explode, kiai_flash }
+        let mut piece = MainCirclePiece { root, glow, circle, number, number_text, ring, flash, explode, kiai_flash, circle_triangles, explode_triangles, pool_kind, kept: taken, released: false };
+        piece.checkpoint(tree);
+        piece
+    }
+
+    /// Remembers the particles, which are what the drawable keeps in its pool when it goes back (the node is gone by then).
+    pub fn checkpoint(&mut self, tree: &Tree) {
+        if self.released {
+            return;
+        }
+        self.kept.circle.clear();
+        self.kept.circle.extend_from_slice(tree.triangles_legacy_parts(self.circle_triangles));
+        self.kept.explode.clear();
+        self.kept.explode.extend_from_slice(tree.triangles_legacy_parts(self.explode_triangles));
+    }
+
+    /// `DrawablePool.Return`: the drawable's particles wait for the next one the pool hands out.
+    pub fn release(&mut self, textures: &TrianglesTextures) {
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        textures.pools.put(self.pool_kind, std::mem::take(&mut self.kept));
     }
 
     /// lazer: `indexInCurrentCombo.BindValueChanged(index => number.Text = (index.NewValue + 1).ToString(), true)`

@@ -31,6 +31,8 @@ use std::time::Instant;
 pub struct Parts {
     fonts: FontStore,
     approach_circle: Texture,
+    /// `Gameplay/osu/spinner-glow`
+    spinner_glow: Texture,
     angle_right: Texture,
     angle_double_right: Texture,
     chevron_right: Texture,
@@ -51,6 +53,7 @@ impl Parts {
         let mut textures = TextureStore::new(assets, "resources", 2.0);
         let mut get = |name: &str| textures.get(name).ok_or_else(|| format!("{name} is missing in {}", assets.display()));
         let approach_circle = get("Gameplay/osu/approachcircle")?;
+        let spinner_glow = get("Gameplay/osu/spinner-glow")?;
         let repeat_edge_piece = get("Gameplay/osu/repeat-edge-piece")?;
         let cursor_trail = get("Cursor/cursortrail")?;
         let mut icons = IconStore::load(assets)?;
@@ -62,10 +65,10 @@ impl Parts {
             fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
         }
         let triangles = match (textures.get("Gameplay/osu/disc"), textures.get("Gameplay/osu/ring-glow"), icons.solid('\u{f069}')) {
-            (Some(disc), Some(ring_glow), Some(asterisk)) => Some(TrianglesTextures { disc, ring_glow, asterisk }),
+            (Some(disc), Some(ring_glow), Some(asterisk)) => Some(TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() }),
             _ => None,
         };
-        Ok(Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles })
+        Ok(Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles })
     }
 }
 
@@ -129,6 +132,7 @@ pub struct LazerField {
     tree: Tree,
     emitter: Emitter,
     approach_circle: Texture,
+    spinner_glow: Texture,
     angle_right: Texture,
     angle_double_right: Texture,
     chevron_right: Texture,
@@ -166,13 +170,13 @@ impl LazerField {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerField {
-        let Parts { fonts, approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles } = parts;
+        let Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new() }
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
@@ -373,7 +377,7 @@ impl LazerField {
         self.tree.set_alpha(flash, 0.0);
         let skin = match (self.skin, &self.triangles) {
             (SkinKind::Triangles, Some(t)) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
-            _ => ArgonSkin::new(self.approach_circle.clone()),
+            _ => ArgonSkin::new(self.approach_circle.clone()).with_spinner_glow(self.spinner_glow.clone()),
         };
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
         let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);

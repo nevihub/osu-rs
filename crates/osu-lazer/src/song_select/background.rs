@@ -1,16 +1,25 @@
-//! The picture behind song select: its dim, blur and cross-fade.
+//! The picture behind the screens: its dim, blur and cross-fade.
 //!
 //! Not in the oracle's dump (the picture is `BackgroundScreenBeatmap`, a screen of `OsuGame`'s background stack), so the numbers are read
-//! in the source (STRONG) and the look is not compared (LEAD).
+//! in the source (STRONG); the blur itself (the `BufferedContainer` the `Background` puts the picture in, and its two `sh_Blur` passes)
+//! is `osu-render`'s buffered container, checked against the framework (`crates/osu-render/tests/buffered.rs`, a CPU transcription of
+//! the shader), and the `Background`'s own part (the frame buffer's scale and the sigma in it) is `calculate_blur_downscale` and
+//! `frame_buffer_blur` below, with the numbers of lazer's source in the tests.
 //!
 //! lazer: osu.Game/Screens/Select/SongSelect.cs SongSelect.updateBackgroundDim (`IgnoreUserSettings = true`,
 //! `DimWhenUserSettingsIgnored = 0.1`, `BlurAmount = 20` when `SongSelectBackgroundBlur` is on, which it is by default)
+//! lazer: osu.Game/Screens/Play/PlayerLoader.cs `BACKGROUND_BLUR = 15`, osu.Game/Screens/Ranking/ResultsScreen.cs `BACKGROUND_BLUR = 10`
 //! lazer: osu.Game/Graphics/Containers/UserDimContainer.cs UserDimContainer (`DimContainer` colour = `Colour4.Gray(1 - dim)`)
-//! lazer: osu.Game/Screens/BackgroundScreenBeatmap.cs BackgroundScreenBeatmap.LoadBackground (the new picture fades in over 500 ms)
+//! lazer: osu.Game/Screens/Backgrounds/BackgroundScreenBeatmap.cs DimmableBackground.UpdateVisuals (`BlurTo(blurTarget, 800 ms,
+//! Easing.OutQuint)`), switchBackground (the new picture fades in over 500 ms)
+//! lazer: osu.Game/Graphics/Backgrounds/Background.cs Background.BlurTo, calculateBlurDownscale
 //!
-//! shortcut: lazer blurs on the GPU at the screen's resolution; here the picture is blurred once on a worker thread at a quarter of
-//! the window height (a Gaussian whose sigma is lazer's 20 units scaled to that size), then drawn stretched. Upgrade with a GPU blur
-//! pass when `osu-render` has one a scene can use.
+//! PROVEN: the picture drawn here equals the oracle's own `Background` (`ui-tree background`, `BlurTo` 0, 10, 15, 20) to 1/255 on a 1920 x 1080
+//! window (`osu-app` test `the_background_matches_lazers_blurred_background`, goldens in `reference/golden/ui/background-blur`).
+//!
+//! shortcut: the sigma is in pixels of the frame buffer as lazer's `BlurSigma` is, so a window that is not 768 units high blurs by the
+//! same number of pixels, as lazer does (`ScalingMode.Everything` scales the UI, not a `BufferedContainer`'s sigma). Upgrade only if
+//! a frame of lazer at another size shows otherwise.
 
 /// lazer: SongSelect.updateBackgroundDim: `DimWhenUserSettingsIgnored`
 pub const DIM: f32 = 0.1;
@@ -26,12 +35,61 @@ pub fn brightness() -> f32 {
     1.0 - DIM
 }
 
-/// The size a picture is prepared at (kept in the renderer's slots): 16:9, small enough to upload in one frame.
-pub const PREPARED_SIZE: [u32; 2] = [480, 270];
+/// lazer: PlayerLoader `BACKGROUND_BLUR`
+pub const LOADER_BLUR: f32 = 15.0;
+/// lazer: ResultsScreen `BACKGROUND_BLUR`
+pub const RESULTS_BLUR: f32 = 10.0;
+/// lazer: UserDimContainer `BACKGROUND_FADE_DURATION`, the duration of `BlurTo` in `DimmableBackground.UpdateVisuals`
+pub const BLUR_FADE_MS: f64 = 800.0;
 
-/// The Gaussian sigma in pixels of a picture prepared at `PREPARED_SIZE`: lazer's 20 units at 768 units of height.
-pub fn blur_sigma_px() -> f32 {
-    BLUR_AMOUNT * PREPARED_SIZE[1] as f32 / 768.0
+/// lazer: Background.calculateBlurDownscale: the factor the frame buffer of a picture blurred by `sigma` is scaled down by, to cut
+/// the cost of the blur: a log curve through {1, 1}, {4, 0.75}, {16, 0.5}, {32, 0.25}, in steps of 0.2 (`MathF.Round(.., AwayFromZero)`).
+pub fn calculate_blur_downscale(sigma: f32) -> f32 {
+    // If we're blurring within one pixel, scaling down will always result in an undesirable loss of quality.
+    if sigma <= 1.0 {
+        return 1.0;
+    }
+    let scale = -0.18f32 * (0.004f32 * sigma).ln();
+    (scale / 0.2f32).round() * 0.2f32
+}
+
+/// lazer: Background.blurSigma's setter: `(FrameBufferScale, BlurSigma)` of the picture's `BufferedContainer` for `BlurTo(sigma)`.
+/// The blur radius of the sigma in the smaller buffer is that sigma times the scale, "to cover the same pixel block".
+pub fn frame_buffer_blur(sigma: f32) -> (f32, f32) {
+    let scale = calculate_blur_downscale(sigma);
+    (scale, sigma * scale)
+}
+
+/// lazer: `Background.BlurTo(sigma, 800 ms, OutQuint)`: the sigma of the picture, moving to the target the screen on top asks for.
+/// The first target is taken at once (`DimmableBackground.Background`'s setter: `BlurTo(blurTarget, 0)`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BlurAnimation {
+    from: f32,
+    to: f32,
+    elapsed: f64,
+    started: bool,
+}
+
+impl BlurAnimation {
+    /// The screen on top wants `target` (a `BlurAmount`). Asking for what is already the target changes nothing.
+    pub fn set_target(&mut self, target: f32) {
+        if !self.started {
+            *self = BlurAnimation { from: target, to: target, elapsed: BLUR_FADE_MS, started: true };
+        } else if target != self.to {
+            *self = BlurAnimation { from: self.value(), to: target, elapsed: 0.0, started: true };
+        }
+    }
+
+    pub fn advance(&mut self, dt_ms: f64) {
+        self.elapsed = (self.elapsed + dt_ms).min(BLUR_FADE_MS);
+    }
+
+    /// The sigma now.
+    pub fn value(&self) -> f32 {
+        let t = (self.elapsed / BLUR_FADE_MS).clamp(0.0, 1.0);
+        let e = osu_ui::Easing::OutQuint.apply(t);
+        (f64::from(self.from) + (f64::from(self.to) - f64::from(self.from)) * e) as f32
+    }
 }
 
 /// Which of two slots shows what, and how opaque: the new picture fades in over the old one.
@@ -89,6 +147,50 @@ mod tests {
         assert_eq!(c.layers(), [Some((0, 1.0)), Some((1, 0.5))]);
         c.advance(CROSSFADE_MS);
         assert_eq!(c.layers(), [None, Some((1, 1.0))]);
+    }
+
+    /// The numbers of `calculateBlurDownscale`'s own comment: the curve passes {1, 1}, {4, 0.75}, {16, 0.5}, {32, 0.25} before the
+    /// rounding to steps of 0.2, so each of those sigmas lands on the nearest step (1 and below: no scaling).
+    #[test]
+    fn the_downscale_follows_lazers_log_curve_in_steps_of_a_fifth() {
+        assert_eq!(calculate_blur_downscale(0.0), 1.0);
+        assert_eq!(calculate_blur_downscale(1.0), 1.0);
+        let steps: Vec<(f32, f32)> = [(2.0, 0.8), (4.0, 0.8), (10.0, 0.6), (15.0, 0.6), (16.0, 0.4), (20.0, 0.4), (32.0, 0.4), (64.0, 0.2)].to_vec();
+        for (sigma, want) in steps {
+            let got = calculate_blur_downscale(sigma);
+            assert!((got - want).abs() < 1e-5, "sigma {sigma}: {got}, lazer's formula gives {want}");
+        }
+    }
+
+    /// The three blurs of the screens: song select 20, the loader 15, results 10.
+    #[test]
+    fn the_buffer_blur_of_each_screen() {
+        for (sigma, scale) in [(BLUR_AMOUNT, 0.4), (LOADER_BLUR, 0.6), (RESULTS_BLUR, 0.6)] {
+            let (s, fb) = frame_buffer_blur(sigma);
+            assert!((s - scale).abs() < 1e-5, "{sigma}: scale {s}");
+            assert!((fb - sigma * scale).abs() < 1e-4, "{sigma}: sigma in the buffer {fb}");
+        }
+    }
+
+    #[test]
+    fn the_blur_moves_to_its_target_over_800_ms() {
+        let mut b = BlurAnimation::default();
+        b.set_target(20.0);
+        assert_eq!(b.value(), 20.0, "the first target is taken at once");
+        b.set_target(15.0);
+        assert_eq!(b.value(), 20.0);
+        b.advance(BLUR_FADE_MS / 2.0);
+        // OutQuint at half: 1 - 0.5^5
+        let want = 20.0 + (15.0 - 20.0) * (1.0 - 0.5f32.powi(5));
+        assert!((b.value() - want).abs() < 1e-4, "{} vs {want}", b.value());
+        b.advance(BLUR_FADE_MS);
+        assert_eq!(b.value(), 15.0);
+        // a new target half way starts from where the blur is
+        b.set_target(0.0);
+        b.advance(100.0);
+        let v = b.value();
+        b.set_target(10.0);
+        assert_eq!(b.value(), v);
     }
 
     #[test]

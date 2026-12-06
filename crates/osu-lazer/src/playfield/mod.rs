@@ -457,11 +457,13 @@ impl Playfield {
                         if let Some(p) = self.proxies[i].take() {
                             tree.remove(p);
                         }
+                        c.piece.release(&self.skin);
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
                         continue;
                     }
                     c.update_flash(tree);
+                    c.piece.checkpoint(tree);
                 }
                 Slot::Slider(s) => {
                     if tree.node(s.root).type_name != Some("DrawableSlider") {
@@ -469,12 +471,19 @@ impl Playfield {
                             tree.remove(p);
                         }
                         self.dead_rebuilds += s.path_rebuilds();
+                        s.head.piece.release(&self.skin);
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
                         self.free_sliders += 1;
                         continue;
                     }
                     s.update_after_children(tree, time, elapsed);
+                    // the head's lifetime can end before the slider's
+                    if tree.node(s.head.root).type_name == Some("DrawableSliderHead") {
+                        s.head.piece.checkpoint(tree);
+                    } else {
+                        s.head.piece.release(&self.skin);
+                    }
                 }
                 Slot::Spinner(s) => {
                     if tree.node(s.root).type_name != Some("DrawableSpinner") {

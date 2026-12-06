@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "song-select-footer" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "song-select-footer", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -621,6 +621,27 @@ namespace LazerOracle
                         ready = () => dialogs.LoadState >= LoadState.Loaded && settled(dialogs);
                         onStart = () => dialogs.Push(new osu.Game.Screens.Menu.ConfirmExitDialog(() => { }, () => { }));
                         RootDescription = "DialogOverlay with a ConfirmExitDialog pushed at t=0";
+                        break;
+                    }
+
+                    case "background":
+                    {
+                        // lazer's Background (what BackgroundScreenBeatmap shows) with a picture from ORACLE_BG_TEXTURE (a PNG) and BlurTo(ORACLE_BG_BLUR) at t=0,
+                        // dimmed by the colour ORACLE_BG_COLOUR (a grey level, default 1): the blur's `BufferedContainer` and its frame buffer scale as lazer makes them
+                        string texPath = Environment.GetEnvironmentVariable("ORACLE_BG_TEXTURE") ?? throw new ArgumentException("ui-tree background: set ORACLE_BG_TEXTURE to a PNG file.");
+                        float sigma = float.Parse(Environment.GetEnvironmentVariable("ORACLE_BG_BLUR") ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+                        float grey = float.Parse(Environment.GetEnvironmentVariable("ORACLE_BG_COLOUR") ?? "1", System.Globalization.CultureInfo.InvariantCulture);
+                        using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(texPath);
+                        var texture = Host.Renderer.CreateTexture(image.Width, image.Height, false, osu.Framework.Graphics.Textures.TextureFilteringMode.Linear);
+                        texture.SetData(new osu.Framework.Graphics.Textures.TextureUpload(image.Clone()));
+                        var background = new osu.Game.Graphics.Backgrounds.Background { Colour = new osuTK.Graphics.Color4(grey, grey, grey, 1f) };
+                        background.Sprite.Texture = texture;
+                        Add(new osu.Framework.Graphics.Shapes.Box { RelativeSizeAxes = Axes.Both, Colour = osuTK.Graphics.Color4.Black });
+                        Add(background);
+                        root = background;
+                        ready = () => background.LoadState >= LoadState.Loaded;
+                        onStart = () => background.BlurTo(new osuTK.Vector2(sigma), 0);
+                        RootDescription = $"Background with {Path.GetFileName(texPath)}, BlurTo({sigma}), colour {grey}";
                         break;
                     }
 

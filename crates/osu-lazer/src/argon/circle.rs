@@ -121,6 +121,20 @@ impl CirclePieceKind {
         }
     }
 
+    /// The Triangles piece's particles, remembered for the pool the drawable goes back to (`TrianglesPools`).
+    pub fn checkpoint(&mut self, tree: &Tree) {
+        if let CirclePieceKind::Triangles(p) = self {
+            p.checkpoint(tree);
+        }
+    }
+
+    /// `DrawablePool.Return` of the drawable, as far as the Triangles piece's particles go.
+    pub fn release(&mut self, skin: &ArgonSkin) {
+        if let (CirclePieceKind::Triangles(p), Some(textures)) = (self, &skin.triangles) {
+            p.release(textures);
+        }
+    }
+
     /// lazer: ArgonMainCirclePiece.FlashPiece.Update (the Triangles piece has no per-frame work)
     pub fn update_flash(&mut self, tree: &mut Tree) {
         if let CirclePieceKind::Argon(p) = self {
@@ -238,7 +252,7 @@ impl DrawableHitCircle {
         tree.set_type_name(circle_piece, "SkinnableDrawable");
         centre(tree, circle_piece);
         let mut piece = match &skin.triangles {
-            Some(textures) if skin.is_triangles() => CirclePieceKind::Triangles(TrianglesMainCirclePiece::add(tree, circle_piece, obj.start_time, textures, &mut circulars)),
+            Some(textures) if skin.is_triangles() => CirclePieceKind::Triangles(TrianglesMainCirclePiece::add(tree, circle_piece, obj.start_time, obj.kind, textures, &mut circulars)),
             _ => CirclePieceKind::Argon(ArgonMainCirclePiece::add(tree, circle_piece, obj.outer_fill, skin.hit_lighting, &mut circulars)),
         };
         tree.set_relative_size_axes(circle_piece, Axes::BOTH);

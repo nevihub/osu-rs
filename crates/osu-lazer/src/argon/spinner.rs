@@ -12,7 +12,7 @@ use super::fx::{fade_to, scale_to};
 use super::main_circle_piece::ArmedState;
 use super::pieces::{add_circular_container, add_ring_piece, update_circulars};
 use crate::text::add_osu_sprite_text;
-use osu_ui::{v2, Anchor, Axes, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, FontWeight, Kind, MarginPadding, Member, NodeId, Op, OsuFont, Tree, Typeface, Vec2};
+use osu_ui::{v2, Anchor, Axes, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, FontWeight, Kind, MarginPadding, Member, NodeId, Op, OsuFont, Texture, Tree, Typeface, Vec2};
 
 const INITIAL_SCALE: f32 = 1.0;
 const IDLE_ALPHA: f32 = 0.2;
@@ -102,8 +102,9 @@ pub struct ArgonSpinner {
 }
 
 impl ArgonSpinner {
-    /// `new ArgonSpinner()` loaded (`load`) under `parent` (the `SkinnableDrawable` of the body).
-    pub fn add(tree: &mut Tree, parent: NodeId, timing: SpinnerTiming) -> ArgonSpinner {
+    /// `new ArgonSpinner()` loaded (`load`) under `parent` (the `SkinnableDrawable` of the body). `glow` is `textures.Get("Gameplay/osu/spinner-glow")`
+    /// of the progress arcs' `ProgressFill` (`None`: the arcs have no glow, which lazer's own resources never lack).
+    pub fn add(tree: &mut Tree, parent: NodeId, timing: SpinnerTiming, glow: Option<&Texture>) -> ArgonSpinner {
         let centre_of = |tree: &mut Tree, n: NodeId| {
             tree.set_anchor(n, Anchor::CENTRE);
             tree.set_origin(n, Anchor::CENTRE);
@@ -162,8 +163,8 @@ impl ArgonSpinner {
         let sides = tree.add(disc, Kind::Container);
         tree.set_name(sides, "Sides");
         tree.set_relative_size_axes(sides, Axes::BOTH);
-        let left_bar = add_progress_arc(tree, sides, "Left Bar", Vec2::ONE);
-        let right_bar = add_progress_arc(tree, sides, "Right Bar", v2(-1.0, 1.0));
+        let left_bar = add_progress_arc(tree, sides, "Left Bar", Vec2::ONE, glow);
+        let right_bar = add_progress_arc(tree, sides, "Right Bar", v2(-1.0, 1.0), glow);
 
         let centre = tree.add(disc_piece, Kind::Container);
         centre_of(tree, centre);
@@ -421,7 +422,7 @@ const PROGRESS_ARC_FILL: f32 = 0.15;
 const PROGRESS_ARC_RADIUS: f32 = 0.12;
 
 /// lazer: ArgonSpinnerProgressArc.load
-fn add_progress_arc(tree: &mut Tree, parent: NodeId, name: &str, scale: Vec2) -> ProgressArc {
+fn add_progress_arc(tree: &mut Tree, parent: NodeId, name: &str, scale: Vec2, glow: Option<&Texture>) -> ProgressArc {
     let root = tree.add(parent, Kind::Container);
     tree.set_type_name(root, "ArgonSpinnerProgressArc");
     tree.set_anchor(root, Anchor::CENTRE);
@@ -440,9 +441,8 @@ fn add_progress_arc(tree: &mut Tree, parent: NodeId, name: &str, scale: Vec2) ->
     tree.set_inner_radius(background, PROGRESS_ARC_RADIUS);
     tree.set_rounded_caps(background, true);
 
-    // ProgressFill: a CircularProgress that also draws a glow of `GlowColour` (171, 255, 255, 180) around its arc
-    // shortcut: the glow (`Gameplay/osu/spinner-glow` through the `SpinnerGlow` shader) is not drawn: the Scene has no such shape,
-    // PROPOSAL for osu-render (an additive glow quad along the arc), when the pixel check of the spinner is taken
+    // ProgressFill: a CircularProgress that also draws a glow of `GlowColour` (171, 255, 255, 180) around its arc: `Gameplay/osu/spinner-glow`
+    // through the `SpinnerGlow` shader (osu-render's `UiShader::SpinnerGlow`), additive, over the quad inflated by `Blur.KernelSize(50)`
     let fill = tree.add(root, Kind::CircularProgress);
     tree.set_type_name(fill, "ProgressFill");
     tree.set_anchor(fill, Anchor::CENTRE);
@@ -450,6 +450,10 @@ fn add_progress_arc(tree: &mut Tree, parent: NodeId, name: &str, scale: Vec2) ->
     tree.set_relative_size_axes(fill, Axes::BOTH);
     tree.set_inner_radius(fill, PROGRESS_ARC_RADIUS);
     tree.set_rounded_caps(fill, true);
+    if let Some(glow) = glow {
+        // lazer: `glowSize = Blur.KernelSize(50)` (half of the maximum blur sigma in the design, which is 100)
+        tree.set_progress_glow(fill, glow.clone(), Color4::new(171.0 / 255.0, 1.0, 1.0, 180.0 / 255.0), osu_ui::tree::blur_kernel_size(50.0) as f32);
+    }
     ProgressArc { background, fill }
 }
 

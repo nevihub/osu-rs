@@ -334,6 +334,24 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
         }
         s.push(']');
     }
+    if let Some(lg) = n.triangles.as_deref().and_then(|t| t.legacy.as_deref()) {
+        // the older `Triangles`' particles (the oracle reads its private `parts`): [x, y, scale, shade] each
+        s.push_str(",\"triangle_particles\":[");
+        for (i, p) in lg.parts.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            for (k, v) in [p.position.x, p.position.y, p.scale, p.colour_shade].iter().enumerate() {
+                if k > 0 {
+                    s.push(',');
+                }
+                fv(s, *v);
+            }
+            s.push(']');
+        }
+        s.push(']');
+    }
     if let Some(h) = n.hit_object.as_deref() {
         let _ = write!(
             s,

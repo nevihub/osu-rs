@@ -215,13 +215,13 @@ impl Capture {
         let mut textures = TextureStore::new(assets(), "resources", 2.0);
         let approach = textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer");
         let skin = match kind {
-            SkinKind::Argon => ArgonSkin::new(approach),
+            SkinKind::Argon => ArgonSkin::new(approach).with_spinner_glow(textures.get("Gameplay/osu/spinner-glow").expect("spinner-glow texture in .assets/lazer")),
             SkinKind::Triangles => {
                 let disc = textures.get("Gameplay/osu/disc").expect("disc texture in .assets/lazer");
                 let ring_glow = textures.get("Gameplay/osu/ring-glow").expect("ring-glow texture in .assets/lazer");
                 let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
                 let asterisk = crate::triangles::load_asterisk(&fa).expect("asterisk glyph");
-                ArgonSkin::triangles(approach, TrianglesTextures { disc, ring_glow, asterisk })
+                ArgonSkin::triangles(approach, TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() })
             }
         };
         let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");

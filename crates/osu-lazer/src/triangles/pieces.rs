@@ -23,9 +23,12 @@ pub fn add_triangles_piece(tree: &mut Tree, parent: NodeId) -> NodeId {
 /// lazer: `triangles.Reset((int)obj.HitObject.StartTime)` (`CirclePiece.onHitObjectApplied`, `ExplodePiece.onHitObjectApplied`):
 /// the particles are made again from `new Random(seed)`.
 ///
-/// shortcut: lazer pools its hit object drawables, and a pooled drawable that is reused keeps the scales and shades its
-/// triangles first had (`Reset` with the same count only places them anew); here every object is a fresh drawable, as the first use
-/// of a pooled one. The tree dump has no particle data, so the oracle cannot tell; upgrade when the pixels are compared.
+/// A pooled drawable keeps its particles between uses (`main_circle_piece::TrianglesPools`); the caller has put them in the node
+/// (`Tree::triangles_legacy_load`), so a `Reset` with as many as the piece wants only places them anew. PROVEN against the oracle's
+/// particles (`check/triangle_particles.py`, test `triangle_particles_match_lazer`).
+///
+/// shortcut: the spinner's `DrawableSpinner` pool (2 drawables) is not modelled: a second spinner is made fresh. Upgrade when a map
+/// with two spinners is compared.
 pub fn reset_triangles_piece(tree: &mut Tree, piece: NodeId, start_time: f64) {
     let mut rng = DotNetRandom::new(start_time as i32);
     tree.triangles_legacy_reset(piece, Some(Box::new(move || rng.next_double() as f32)));

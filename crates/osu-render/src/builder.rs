@@ -91,6 +91,8 @@ pub(crate) struct EffectParams {
 /// Batches of the UI atlas sets are numbered from 0; from this number up a batch draws the frame buffer `set - FB_SET_BASE`
 /// (`region * 3 + which`).
 pub(crate) const FB_SET_BASE: u32 = 1 << 24;
+/// From this number up a batch draws the picture `set - PICTURE_SET_BASE` (`Renderer::create_picture`).
+pub(crate) const PICTURE_SET_BASE: u32 = 1 << 25;
 
 /// One buffered container of the frame, as the builder lays it out.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +187,11 @@ pub(crate) struct FrameBuilder {
     pub passes: Vec<PassParams>,
     /// Open regions: (index into `regions`, index of the first UI instance of its content, whether another container was seen inside).
     region_stack: Vec<(u32, usize, bool)>,
+    /// `(picture, version)` of the pictures the frame's quads draw, in order, and where each open region's part starts
+    pic_log: Vec<(u32, u32)>,
+    pic_stack: Vec<usize>,
+    /// the version of each picture (`Renderer::update_picture` makes it a new one): a cached container redraws when it changes
+    pub picture_versions: Vec<u32>,
     /// Index of the first shader block in `masks`.
     pub shader_base: u32,
     /// Where each registered UI picture the renderer holds sits (`None`: not uploaded).
@@ -229,6 +236,9 @@ impl FrameBuilder {
             effects: Vec::new(),
             passes: Vec::new(),
             region_stack: Vec::new(),
+            pic_log: Vec::new(),
+            pic_stack: Vec::new(),
+            picture_versions: Vec::new(),
             shader_base: 0,
             ui_rects: Vec::new(),
             window: [1.0, 1.0],
@@ -330,6 +340,8 @@ impl FrameBuilder {
         self.regions.clear();
         self.effects.clear();
         self.region_stack.clear();
+        self.pic_log.clear();
+        self.pic_stack.clear();
         self.passes.clear();
         self.passes.push(PassParams { origin: [0.0; 2], scale: [1.0; 2], size: self.window, pad: [0.0; 2] });
         if scene.ui.quads > 0 {
@@ -489,18 +501,20 @@ impl FrameBuilder {
         });
         self.batches.push(Batch::Region { region, begin: true });
         self.region_stack.push((region, self.ui.len(), false));
+        self.pic_stack.push(self.pic_log.len());
         self.ui_run_start = self.ui.len();
     }
 
     fn end_region(&mut self, scene: &Scene) {
         let (region, start, nested) = self.region_stack.pop().expect("a region is open");
+        let pic_start = self.pic_stack.pop().unwrap_or(0);
         let end_batch = self.batches.len();
         self.batches.push(Batch::Region { region, begin: false });
         self.ui_run_start = self.ui.len();
         let r = self.regions[region as usize];
         // an uncached container (and one that holds another) draws every frame
         let version = if r.cached && !nested {
-            self.region_version(scene, region, start)
+            self.region_version(scene, region, start, pic_start)
         } else {
             self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(region) ^ 0xD1B5_4A32_D192_ED03
         };
@@ -510,7 +524,7 @@ impl FrameBuilder {
 
     /// What a cached container's buffers hold, as a number: its effect settings and everything its content draws, relative to
     /// the container's top-left corner (so that moving the container is not a change).
-    fn region_version(&self, scene: &Scene, region: u32, start: usize) -> u64 {
+    fn region_version(&self, scene: &Scene, region: u32, start: usize, pic_start: usize) -> u64 {
         struct Fnv(u64);
         impl Fnv {
             fn word(&mut self, w: u32) {
@@ -557,6 +571,10 @@ impl FrameBuilder {
                 h.fs(b);
             }
         };
+        for &(p, v) in &self.pic_log[pic_start..] {
+            h.word(p);
+            h.word(v);
+        }
         for u in &self.ui[start..] {
             h.fs(&[u.pa[0] - ox, u.pa[1] - oy, u.pa[2] - ox, u.pa[3] - oy, u.pb[0] - ox, u.pb[1] - oy, u.pb[2] - ox, u.pb[3] - oy]);
             for c in &u.colours {
@@ -626,14 +644,20 @@ impl FrameBuilder {
             // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
             (_, Some(_)) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 0u32),
             (UiTexture::White, None) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 255u32),
+            // a picture of its own: the whole texture, in slot 0 of a bind group of its own
+            (UiTexture::Picture(p), None) => {
+                self.pic_log.push((p.0, self.picture_versions.get(p.0 as usize).copied().unwrap_or(0)));
+                ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 0u32)
+            }
             (UiTexture::Image(img), None) => {
                 let Some(Some(r)) = self.ui_rects.get(img.0 as usize) else { return };
                 (r.rect, r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
             }
         };
-        let set = match u.fb {
-            Some(f) => FB_SET_BASE + f.region * 3 + u32::from(f.which),
-            None => page / crate::ui_atlas::PAGES_PER_SET,
+        let set = match (u.fb, u.texture) {
+            (Some(f), _) => FB_SET_BASE + f.region * 3 + u32::from(f.which),
+            (None, UiTexture::Picture(p)) => PICTURE_SET_BASE + p.0,
+            (None, _) => page / crate::ui_atlas::PAGES_PER_SET,
         };
         // `Texture.GetTextureRect(area)`: fractions of the texture to fractions of the page.
         let map = |a: [f32; 4]| -> [f32; 4] {
@@ -677,12 +701,12 @@ impl FrameBuilder {
                 (None, Some((_, k))) => [blend_range[0], blend_range[1], (self.shader_base + k) as f32, 0.0],
                 _ => [blend_range[0], blend_range[1], 0.0, 0.0],
             },
-            // wrap T bit 4: the TriangleBorder shader; bits 5 and 6: the Argon bar and its background; bit 7: the LogoAnimation shader; bit 8: the flashlight
+            // wrap T bit 4: the TriangleBorder shader; bits 5 and 6: the Argon bar and its background; bit 7: the LogoAnimation shader; bit 8: the flashlight; bit 9: CircularProgress; bit 10: the spinner glow
             ids: [
                 u.mask,
                 slot,
                 u.wrap[0] as u32,
-                u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 } | match u.shader { Some((1, _)) => 32, Some((2, _)) => 64, Some((3, _)) => 128, Some((4, _)) => 256, _ => 0 },
+                u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 } | match u.shader { Some((1, _)) => 32, Some((2, _)) => 64, Some((3, _)) => 128, Some((4, _)) => 256, Some((5, _)) => 512, Some((6, _)) => 1024, _ => 0 },
             ],
         });
     }

@@ -220,6 +220,15 @@ impl Default for ProgressState {
     }
 }
 
+/// lazer: `ArgonSpinnerProgressArc.ProgressFill` (a `CircularProgress` that also draws a glow of its arc with the `SpinnerGlow` shader):
+/// the glow texture (`Gameplay/osu/spinner-glow`), `GlowColour` and `glowSize` (`Blur.KernelSize(50)`, in the node's own units).
+#[derive(Clone, PartialEq, Debug)]
+pub struct ProgressGlow {
+    pub texture: Texture,
+    pub colour: Color4,
+    pub size: f32,
+}
+
 /// What the input managers read from a node: which events it takes part in and its input state.
 /// framework: Drawable.HandlePositionalInput, HandleNonPositionalInput, RequestsFocus, AcceptsFocus, ChangeFocusOnClick, DragBlocksClick,
 /// IsHovered, HasFocus, IsDragged. The framework derives the two `Handle*` flags from which `On...` methods a class overrides; here the
@@ -420,6 +429,8 @@ pub struct Node {
     pub quads: Vec<osu_render::UiQuad>,
     /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
     pub circular: Option<ProgressState>,
+    /// The glow a `CircularProgress` draws behind its arc (see [`ProgressGlow`]).
+    pub progress_glow: Option<Box<ProgressGlow>>,
     /// A `SegmentedGraph`'s segments (a childless container; `segmented.rs`).
     pub segmented: Option<Box<crate::segmented::SegmentedState>>,
     /// `TextFlowContainer.InnerFlow`: the text layout of a `FillFlow` (`textflow.rs`).
@@ -529,6 +540,7 @@ impl Node {
             path: None,
             quads: Vec::new(),
             circular: if kind == Kind::CircularProgress { Some(ProgressState::default()) } else { None },
+            progress_glow: None,
             segmented: None,
             text_flow: None,
             new_line: None,

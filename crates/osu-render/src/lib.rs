@@ -68,4 +68,4 @@ pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
 pub use ui_place::{set_ui_atlas_script, UiScriptEntry, UiStore};
-pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, SpriteTextPart, UiImage, UiQuad, UiShader, UiTexture, Wrap};
+pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, PictureId, SpriteTextPart, UiImage, UiQuad, UiShader, UiTexture, Wrap};

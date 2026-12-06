@@ -275,6 +275,63 @@ fn dst_to_line(start: vec2<f32>, end: vec2<f32>, pixel_pos: vec2<f32>) -> f32 {
     return distance(closest, pixel_pos);
 }
 
+// framework: sh_CircularProgressUtils.h dstToLine (the circular progress' own, not the Argon bar's)
+fn cp_dst_to_line(start: vec2<f32>, end: vec2<f32>, pixel_pos: vec2<f32>) -> f32 {
+    let dir = end - start;
+    let line_length_squared = dir.x * dir.x + dir.y * dir.y;
+    if (line_length_squared < 0.000001) {
+        return distance(pixel_pos, start);
+    }
+    let dir2 = pixel_pos - start;
+    let t = clamp(dot(dir2, dir), 0.0, line_length_squared) / line_length_squared;
+    return distance(pixel_pos, start + dir * t);
+}
+
+// framework: sh_CircularProgressUtils.h distanceToProgress (distance to the closest pixel of the progress shape's border)
+fn distance_to_progress(pixel_pos: vec2<f32>, progress: f32, inner_radius: f32, rounded_caps: bool, texel_size: f32) -> f32 {
+    // the angle of the current pixel in the (0, 2 * PI) range
+    var pixel_angle = atan2(0.5 - pixel_pos.y, 0.5 - pixel_pos.x) - HALF_PI;
+    if (pixel_angle < 0.0) {
+        pixel_angle += TWO_PI;
+    }
+    let progress_angle = TWO_PI * progress;
+    let path_radius = 0.25 * inner_radius;
+    let half_texel = texel_size * 0.5;
+
+    if (progress >= 1.0 || pixel_angle < progress_angle) {
+        return abs(distance(pixel_pos, vec2<f32>(0.5)) - (0.5 - path_radius - half_texel)) - path_radius + half_texel;
+    }
+
+    let cs = vec2<f32>(cos(progress_angle - HALF_PI), sin(progress_angle - HALF_PI));
+
+    if (rounded_caps) {
+        let arc_start = vec2<f32>(0.5, path_radius + half_texel);
+        let arc_end = vec2<f32>(0.5) + cs * vec2<f32>(0.5 - path_radius - half_texel);
+        return min(distance(pixel_pos, arc_start), distance(pixel_pos, arc_end)) + half_texel - path_radius;
+    }
+
+    let dst_to_idle_edge = cp_dst_to_line(vec2<f32>(0.5, texel_size), vec2<f32>(0.5, 2.0 * path_radius), pixel_pos);
+    let rotating_edge_top = vec2<f32>(0.5) + cs * vec2<f32>(0.5 - texel_size);
+    let rotating_edge_bottom = vec2<f32>(0.5) + cs * vec2<f32>(0.5 - 2.0 * path_radius);
+    let dst_to_rotating_edge = cp_dst_to_line(rotating_edge_top, rotating_edge_bottom, pixel_pos);
+    return min(dst_to_idle_edge, dst_to_rotating_edge);
+}
+
+// GLSL's smoothstep(edge0, edge1, x) written out: WGSL leaves edge0 > edge1 open, the framework's shaders use it that way
+fn smooth_step(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// framework: sh_CircularProgressUtils.h progressAlphaAt
+fn progress_alpha_at(pixel_pos: vec2<f32>, progress: f32, inner_radius_in: f32, rounded_caps: bool, texel_size: f32) -> f32 {
+    // a progress thinner than a texel is made more transparent, with its thickness kept
+    let sub_aa_multiplier = clamp(inner_radius_in / (texel_size * 2.0), 0.1, 1.0);
+    let inner_radius = max(inner_radius_in, texel_size * 2.0);
+    return smooth_step(texel_size, 0.0, distance_to_progress(pixel_pos, progress, inner_radius, rounded_caps, texel_size)) * sub_aa_multiplier;
+}
+
+
 fn dst_to_arc(arc_pos: vec2<f32>, radius: f32, angle: f32, pixel_pos_in: vec2<f32>, rotation: f32) -> f32 {
     var pixel_pos = pixel_pos_in - arc_pos;
     var pixel_angle = atan2(-pixel_pos.y, -pixel_pos.x) - HALF_PI + rotation;
@@ -466,6 +523,30 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
     let masking_pos = mp.xy / mp.z;
 
+    // lazer: Shaders/sh_SpinnerGlow.fs main (wrap T bit 10); the block's row 0 is (innerRadius, progress, texelSize, glowSize)
+    if ((i.ids.w & 1024u) != 0u) {
+        let b = masks[u32(i.triangle.x)];
+        let inner_radius = b.row0.x;
+        let glow_size = b.row0.w;
+        let resolution = i.tex_rect.zw - i.tex_rect.xy;
+        // inflate the coordinate space, so it is (-glowSize -> 0 -> 1 -> glowSize): everything stays in place while the quad is inflated
+        let pixel_pos = (i.uv - i.tex_rect.xy) / resolution * (vec2<f32>(1.0) + glow_size * 2.0) - glow_size;
+        let dst = distance_to_progress(pixel_pos, b.row0.y, inner_radius, true, b.row0.z);
+        let progress_thickness = inner_radius * 0.25;
+        let relative_texture_height = glow_size + progress_thickness;
+        if (dst > relative_texture_height) {
+            return vec4<f32>(0.0);
+        }
+        let texture_y = 1.0 - (dst / relative_texture_height);
+        let coord = i.tex_rect.xy + vec2<f32>(0.0, texture_y) * resolution;
+        // the texture's rows per pixel of the screen: the distance moves by at most the gradient of the position, mapped onto the texture's height
+        let per_pixel = max(length(ddx / resolution), length(ddy / resolution)) * (1.0 + glow_size * 2.0);
+        let rho = resolution.y * UI_PAGE_SIZE * per_pixel / relative_texture_height;
+        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
+        let texel = sample_ui(i.ids.y, coord, lod);
+        return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
+    }
+
     // lazer: Shaders/sh_LogoAnimation.fs main (wrap T bit 7): the texel's red channel is the time a pixel appears, its green channel the
     // alpha; the block's `progress` is the first number of row 2
     if ((i.ids.w & 128u) != 0u) {
@@ -533,8 +614,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(col.rgb, col.a * alpha);
     }
 
+    // framework: sh_CircularProgress.fs main (wrap T bit 9): the texel as drawn, its alpha times the progress' coverage of the quad's own position
+    let circular = (i.ids.w & 512u) != 0u;
     let wrap_s = i.ids.z;
-    let wrap_t = i.ids.w;
+    let wrap_t = i.ids.w & 15u;
     let wrapped = vec2<f32>(
         wrap1(i.uv.x, wrap_s, i.tex_rect.x, i.tex_rect.z),
         wrap1(i.uv.y, wrap_t, i.tex_rect.y, i.tex_rect.w));
@@ -547,5 +630,11 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         texel = sample_ui(i.ids.y, wrapped, lod);
     }
-    return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
+    var out = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
+    if (circular) {
+        let b = masks[u32(i.triangle.x)];
+        let pixel_pos = (i.uv - i.tex_rect.xy) / (i.tex_rect.zw - i.tex_rect.xy);
+        out.a = out.a * progress_alpha_at(pixel_pos, b.row0.y, b.row0.x, b.row0.w > 0.5, b.row0.z);
+    }
+    return out;
 }

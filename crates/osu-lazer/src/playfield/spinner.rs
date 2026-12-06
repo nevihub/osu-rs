@@ -259,7 +259,7 @@ impl DrawableSpinner {
         let spinner_timing = SpinnerTiming { start_time: obj.start_time, time_preempt: obj.time_preempt, duration: sp.duration, time_fade_in: obj.time_fade_in };
         let piece = match &skin.triangles {
             Some(textures) => SpinnerPiece::Default(DefaultSpinner::add(tree, body, spinner_timing, textures)),
-            None => SpinnerPiece::Argon(ArgonSpinner::add(tree, body, spinner_timing)),
+            None => SpinnerPiece::Argon(ArgonSpinner::add(tree, body, spinner_timing, skin.spinner_glow.as_ref())),
         };
         tree.set_relative_size_axes(body, Axes::BOTH);
         // SpinnerRotationTracker: a CircularContainer, `RelativeSizeAxes = Axes.Both`
