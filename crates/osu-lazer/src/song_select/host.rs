@@ -13,6 +13,7 @@ use super::screen::{Env, ScreenEvent, ScreenKey, SongSelectScreen};
 use super::theme::OverlayColourProvider;
 use super::ui::{Circulars, Glyphs};
 use crate::mod_select::footer::MapInfo;
+use crate::tooltip::OsuTooltipContainer;
 use crate::mod_select::layer::{ModsEvent, ModsLayer};
 use crate::mod_select::model::Mod;
 use crate::mod_select::overlay::ModSelectEnv;
@@ -144,6 +145,8 @@ pub struct SongSelectHost {
     pub input: InputManager,
     pub screen: SongSelectScreen,
     pub footer: Footer,
+    /// lazer's `OsuTooltipContainer`: the tooltips of the screen, the footer and the mod select
+    pub tooltips: OsuTooltipContainer,
     emitter: Emitter,
     circulars: Circulars,
     content: NodeId,
@@ -204,6 +207,8 @@ impl SongSelectHost {
         // the footer is above the screen (`ScreenFooter` is a child of the game's screen stack container, after the screens)
         let mut footer = Footer::build(&mut tree, &mut input, content, &env, assets);
         footer.show(&mut tree);
+        // lazer: OsuGameBase wraps the game's screens in an `OsuTooltipContainer`, so its tooltip is over them (and under the cursor)
+        let mut tooltips = OsuTooltipContainer::new(&mut tree, content, None);
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
         let cursor = tree.add(content, Kind::Sprite);
         tree.set_type_name(cursor, "MenuCursor");
@@ -214,11 +219,13 @@ impl SongSelectHost {
         let mut store = TextureStore::new(assets, "resources", 2.0);
         tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
         tree.set_alpha(cursor, 0.0);
+        tooltips.set_cursor(Some(cursor));
         SongSelectHost {
             tree,
             input,
             screen,
             footer,
+            tooltips,
             emitter: Emitter::new(),
             circulars,
             content,
@@ -287,6 +294,11 @@ impl SongSelectHost {
 
     pub fn mods_open(&self) -> bool {
         self.mods.as_ref().is_some_and(ModsLayer::is_open)
+    }
+
+    /// lazer: `FooterButtonOptions.Popover.UpdateState`: the Options button is tinted while its popover is open.
+    pub fn set_options_popover_visible(&mut self, visible: bool) {
+        self.footer.set_options_popover_visible(visible);
     }
 
     /// The numbers of the selected difficulty, for the open overlay's footer.
@@ -424,6 +436,7 @@ impl SongSelectHost {
         }
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, now, &inputs);
+        self.tooltips.update(&mut self.tree, &self.input, now);
         self.inputs = inputs;
         self.inputs.clear();
         self.screen.update_layout(&mut self.tree);

@@ -7,11 +7,13 @@
 //! lazer: osu.Game/Utils/ModUtils.cs FormatScoreMultiplier
 //!
 //! shortcut: hovering the mod display does not expand it (lazer's footer sets `ExpansionMode.AlwaysContracted`, so there is nothing to
-//! expand), the overflow tooltip (`ModOverflowTooltip`) and the unranked badge's tooltip are not built.
+//! expand).
+//!
+//! Tooltips (`footer_tooltips.rs`): the mod icons' `ModTooltip`, the overflow text's `ModOverflowTooltip` and the unranked badge's text.
 
 use super::footer::{BUTTON_CORNER_RADIUS, BUTTON_WIDTH};
+use super::footer_tooltips::{mod_tooltip_provider, overflow_tooltip_provider, SharedProvider};
 use super::screen::SHEAR;
-use super::theme::OverlayColourProvider;
 use super::ui::*;
 use crate::colour::darken;
 use crate::mod_select::footer::MapInfo;
@@ -20,6 +22,8 @@ use crate::mod_select::parts::for_mod_type;
 use osu_ui::colour::lerp_color4;
 use osu_ui::icons::{fa, IconStore};
 use osu_ui::*;
+use std::any::Any;
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -48,6 +52,8 @@ pub struct ModIconEnv {
     pub cog: Option<Texture>,
     /// the `OsuIcon` of each mod, by `ModDef::index`
     pub glyphs: Rc<Vec<Option<Texture>>>,
+    /// the footer's colour provider, which the icons' tooltips read when they are built (`ModIcon`'s resolved `OverlayColourProvider`)
+    pub provider: Option<SharedProvider>,
 }
 
 impl ModIconEnv {
@@ -61,6 +67,7 @@ impl ModIconEnv {
             circle: store.as_mut().and_then(|s| s.solid('\u{f111}')),
             cog: store.as_mut().and_then(|s| s.solid(fa::COG)),
             glyphs: Rc::new(ModDef::all().iter().map(|d| store.as_mut().and_then(|s| s.osu_icon(d.icon))).collect()),
+            provider: None,
         }
     }
 }
@@ -265,6 +272,8 @@ impl ModDisplay {
             let icon = add_mod_icon(tree, self.flow, m, &self.env, true);
             tree.set_scale(icon, v2(MOD_ICON_SCALE, MOD_ICON_SCALE));
             tree.change_child_depth(icon, i as f32);
+            // lazer: ModIcon (`IHasCustomTooltip<Mod>`, `showTooltip` true by default)
+            tree.set_tooltip(icon, Some(mod_tooltip_provider(m, self.env.provider.clone())));
         }
     }
 }
@@ -280,7 +289,10 @@ pub struct ModsDisplayNodes {
     overflow: NodeId,
     /// the box and the text of `ModCountText`: its `LoadComplete` adds them, which only runs once the bar has been updated (shown)
     overflow_text: Option<NodeId>,
-    provider: OverlayColourProvider,
+    /// the footer's provider, read when a part is built (not copied at build time: `ScreenFooter.updateColourScheme` changes its hue)
+    provider: SharedProvider,
+    /// the content of `ModCountText`'s tooltip (`TooltipContent => Mods.Value`): a new list object whenever the mods change
+    overflow_mods: Rc<RefCell<Rc<dyn Any>>>,
     /// `ModCountText` is shown (a `VisibilityContainer`, hidden at the start)
     overflow_visible: bool,
     mods: Vec<Mod>,
@@ -292,7 +304,7 @@ pub struct ModsDisplayNodes {
 impl ModsDisplayNodes {
     /// The part of `FooterButtonMods.load` after the base class: the unranked badge and the bar with the multiplier and the mods.
     /// `content` is the button's `Content` (the badge and the bar go in before the sheared content: `Depth = float.MaxValue`).
-    pub fn build(tree: &mut Tree, input: &mut InputManager, button: NodeId, content: NodeId, provider: OverlayColourProvider, env: ModIconEnv) -> ModsDisplayNodes {
+    pub fn build(tree: &mut Tree, input: &mut InputManager, button: NodeId, content: NodeId, provider: SharedProvider, env: ModIconEnv) -> ModsDisplayNodes {
         let shear = SHEAR;
         // UnrankedBadge
         let badge = named(tree, content, "UnrankedBadge");
@@ -316,6 +328,8 @@ impl ModsDisplayNodes {
         tree.set_use_full_glyph_height(badge_text, false);
         tree.set_colour(badge_text, ColourInfo::from_color4(Color4::BLACK));
         block_input(tree, input, badge);
+        // lazer: UnrankedBadge.TooltipText (ModSelectOverlayStrings.UnrankedExplanation)
+        tree.set_tooltip_text(badge, "Performance points will not be granted due to active mods.");
 
         // modDisplayBar
         let bar = named(tree, content, "InputBlockingContainer");
@@ -328,7 +342,7 @@ impl ModsDisplayNodes {
         tree.set_edge_effect(bar, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 4.0, roundness: 0.0, offset: v2(0.0, 2.0), colour: black_a(0.25), hollow: false });
         block_input(tree, input, bar);
         let bar_box = fill_box(tree, bar);
-        tree.set_colour(bar_box, ColourInfo::from_color4(provider.background4()));
+        tree.set_colour(bar_box, ColourInfo::from_color4(provider.get().background4()));
         let multiplier_holder = tree.add(bar, Kind::Container);
         tree.set_anchor(multiplier_holder, Anchor::CENTRE_RIGHT);
         tree.set_origin(multiplier_holder, Anchor::CENTRE_RIGHT);
@@ -348,8 +362,8 @@ impl ModsDisplayNodes {
         tree.set_height(mod_container, 1.0);
         tree.set_masking(mod_container, true);
         let container_box = fill_box(tree, mod_container);
-        tree.set_colour(container_box, ColourInfo::from_color4(provider.background3()));
-        let display = ModDisplay::new(tree, mod_container, env, &[]);
+        tree.set_colour(container_box, ColourInfo::from_color4(provider.get().background3()));
+        let display = ModDisplay::new(tree, mod_container, env.clone(), &[]);
         tree.set_anchor(display.root, Anchor::CENTRE);
         tree.set_origin(display.root, Anchor::CENTRE);
         tree.set_shear(display.root, v2(-shear.x, 0.0));
@@ -360,6 +374,9 @@ impl ModsDisplayNodes {
         tree.set_width(overflow, 1.0);
         tree.set_height(overflow, 1.0);
         tree.set_alpha(overflow, 0.0);
+        // lazer: ModCountText (`IHasCustomTooltip<IReadOnlyList<Mod>>`)
+        let overflow_mods: Rc<RefCell<Rc<dyn Any>>> = Rc::new(RefCell::new(Rc::new(Vec::<Mod>::new())));
+        tree.set_tooltip(overflow, Some(overflow_tooltip_provider(overflow_mods.clone(), provider.clone(), env.clone())));
         tree.set_alpha(display.root, 0.0);
         tree.set_alpha(bar, 0.0);
         tree.set_alpha(badge, 0.0);
@@ -378,6 +395,7 @@ impl ModsDisplayNodes {
             overflow,
             overflow_text: None,
             provider,
+            overflow_mods,
             overflow_visible: false,
             mods: Vec::new(),
             map,
@@ -387,6 +405,9 @@ impl ModsDisplayNodes {
 
     /// `Mods` or the beatmap changed: `updateDisplay` runs at the next `update`.
     pub fn set_state(&mut self, mods: &[Mod], map: MapInfo, instant: bool) {
+        if self.mods != mods {
+            *self.overflow_mods.borrow_mut() = Rc::new(mods.to_vec());
+        }
         self.mods = mods.to_vec();
         self.map = map;
         self.pending = Some(self.pending.unwrap_or(false) || instant);
@@ -399,6 +420,10 @@ impl ModsDisplayNodes {
 
     /// `FooterButtonMods.Update`, and `updateDisplay` once the layout has given the badge its width.
     pub fn update(&mut self, tree: &mut Tree) {
+        if self.pending.is_some() {
+            // `unrankedBadge.DrawWidth` of a badge that is not shown (alpha 0, not updated) computes its auto size when it is read
+            tree.read_size(self.unranked_badge);
+        }
         if let Some(instant) = self.pending
             && tree.draw_size(self.unranked_badge).x > 0.0
         {
@@ -457,7 +482,8 @@ impl ModsDisplayNodes {
         if !self.mods.is_empty() {
             let overflow_text = *self.overflow_text.get_or_insert_with(|| {
                 let overflow_box = fill_box(tree, overflow);
-                tree.set_colour(overflow_box, ColourInfo::from_color4(self.provider.background3()));
+                // ModCountText.LoadComplete: `colourProvider.Background3` of the hue the footer has now
+                tree.set_colour(overflow_box, ColourInfo::from_color4(self.provider.get().background3()));
                 tree.set_alpha(overflow_box, 0.8);
                 let t = text(tree, overflow, "", font(Typeface::Torus, 14.0, FontWeight::Bold));
                 tree.set_anchor(t, Anchor::CENTRE);
@@ -479,7 +505,6 @@ impl ModsDisplayNodes {
             Color4::WHITE
         };
         tree.apply_op(self.multiplier_text, Op::FadeColour { colour: ColourInfo::from_color4(colour), duration: DURATION, easing: EASING });
-        let _ = self.provider;
     }
 }
 

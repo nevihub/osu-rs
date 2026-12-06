@@ -6,7 +6,7 @@
 //!
 //! Every control lazer's offline sections show is here. One osu-rs has no feature for is shown disabled (the model's `FLAGS`, `NUMS` and
 //! `CHOICES` say which: `available: false`), as lazer draws a bindable that cannot change. Left out: the Online, Account and
-//! multiplayer sections, the update and quick-action subsections of General, the `HintText` icon of every item but "Hit animations" (its tooltip is not shown), the hint notes of the mouse and
+//! multiplayer sections, the update and quick-action subsections of General, the `HintText` of every item but "Hit animations" (its icon and tooltip are shown), the hint notes of the mouse and
 //! installation items other than the installation one, and the sections of the other rulesets.
 
 use super::dropdown::{dropdown_item, settings_button, settings_button_ex, settings_note, ButtonOpts};

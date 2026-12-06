@@ -41,6 +41,8 @@ pub struct OverlayColourProvider {
 
 impl OverlayColourProvider {
     pub const BLUE: OverlayColourProvider = OverlayColourProvider { hue: 200 };
+    /// `OverlayColourScheme.Aquamarine` (hue 160)
+    pub const AQUAMARINE: OverlayColourProvider = OverlayColourProvider { hue: 160 };
 
     fn get(&self, saturation: f32, lightness: f32) -> Color4 {
         from_hsl(self.hue as f32 / 360.0, saturation, lightness, 1.0)

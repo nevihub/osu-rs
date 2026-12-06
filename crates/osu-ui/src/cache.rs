@@ -500,6 +500,16 @@ impl Tree {
         self.read_geometry(NodeId(0), DrawInfo::IDENTITY, DrawColourInfo::ROOT);
     }
 
+    /// Reading `Size`, `DrawSize` or `DrawWidth` of a composite in the framework computes its auto size first when it is stale, also when the
+    /// node is not present and the update skipped it. This does that for `id` and the auto-sized nodes under it (the accessors here read
+    /// what the update computed).
+    /// (osu-framework: `CompositeDrawable.Size` getter -> `updateChildrenSizeDependencies`)
+    pub fn read_size(&mut self, id: NodeId) {
+        self.refresh();
+        self.settle_sizes(id, false);
+        self.refresh();
+    }
+
     /// `CompositeDrawable.updateChildrenSizeDependencies` (what reading `Size` does) for every auto-sized node the update did not reach
     /// (it, or an ancestor, is not alive or not present) and whose auto size is stale, children first. The nodes the update did reach
     /// keep what it computed (in the framework they are valid, here a text laid out at the end of the frame can leave them marked).

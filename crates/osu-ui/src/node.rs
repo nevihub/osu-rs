@@ -397,6 +397,8 @@ pub struct Node {
     pub border_thickness: f32,
     pub border_colour: ColourInfo,
     pub edge_effect: EdgeEffect,
+    /// `IHasTooltip.TooltipText` / `IHasCustomTooltip.TooltipContent`: what the tooltip container shows while the node is hovered.
+    pub tooltip: Option<crate::tooltip::TooltipProvider>,
     /// A `BufferedContainer`'s `BlurSigma` and `GrayscaleStrength` (`None` on every other container). It is a container as far as the
     /// tree goes; the buffer itself is not drawn (the children are, straight to the target).
     pub buffered: Option<Box<Buffered>>,
@@ -518,6 +520,7 @@ impl Node {
             border_thickness: 0.0,
             border_colour: ColourInfo::from_color4(Color4::BLACK),
             edge_effect: EdgeEffect::default(),
+            tooltip: None,
             buffered: None,
             direction: FillDirection::Full,
             spacing: Vec2::ZERO,

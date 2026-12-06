@@ -34,4 +34,5 @@ pub mod slice;
 pub mod song_select;
 pub mod sound;
 pub mod text;
+pub mod tooltip;
 pub mod triangles;

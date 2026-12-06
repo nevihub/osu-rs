@@ -13,9 +13,10 @@
 //! overlay such as the mod select is open `DisappearToBottom` / `AppearFromBottom` of the buttons after the overlay's own button).
 //! `AppearFromLeft` / `DisappearToRight` (a screen change with `Direction.Horizontal`) are not ported: the song select never uses them.
 //!
-//! shortcut: the options popover (`FooterButtonOptions.Popover`) is not ported.
+//! shortcut: the options popover (`FooterButtonOptions.Popover`) is not ported; its tint of the button (`OverlayState`) is: `set_options_popover_visible`.
 
 use super::footer_mods::{ModIconEnv, ModsDisplayNodes};
+use super::footer_tooltips::SharedProvider;
 use super::screen::{Env, SHEAR};
 use super::theme::OverlayColourProvider;
 use super::ui::*;
@@ -82,7 +83,7 @@ struct FooterButton {
     hovered: Rc<Cell<bool>>,
     /// the `hovered` value `UpdateDisplay` last ran for
     shown: bool,
-    /// `OverlayState.Value == Visibility.Visible`: the mods button follows the mod select overlay's state (`ScreenFooterButton.Overlay`)
+    /// `OverlayState.Value == Visibility.Visible`: the mods button follows the mod select overlay's state (`ScreenFooterButton.Overlay`), the options button its popover's
     overlay_visible: bool,
     /// the `overlay_visible` value `UpdateDisplay` last ran for
     shown_overlay: bool,
@@ -101,6 +102,8 @@ pub struct Footer {
     /// `Left footer buttons`
     flow: NodeId,
     provider: OverlayColourProvider,
+    /// `provider` for the parts that read it when they are built (tooltips, the mods overflow text); kept equal to it
+    shared_provider: SharedProvider,
     /// the `background` box of `ScreenFooter`
     background: NodeId,
     buttons: Vec<FooterButton>,
@@ -199,7 +202,9 @@ impl Footer {
         // lazer: osu.Game/Screens/Select/SongSelect.cs LogoArriving, osu.Game/Graphics/Containers/LogoTrackingContainer.cs UpdateAfterChildren
         tree.set_size(facade, v2(512.0 * 0.4, 512.0 * 0.4));
 
-        let icons = ModIconEnv::load(assets);
+        let shared_provider: SharedProvider = Rc::new(Cell::new(p));
+        let mut icons = ModIconEnv::load(assets);
+        icons.provider = Some(shared_provider.clone());
         let mut buttons = Vec::new();
         // lazer: FooterButtonMods (ExchangeAlt, Lime1), FooterButtonRandom (Random, Blue1), FooterButtonOptions (Cog, Purple1)
         let spec: [(ButtonKind, &'static str, &str, Option<Texture>, Color4); 3] = [
@@ -256,7 +261,7 @@ impl Footer {
         tree.set_y(root, BUTTON_HEIGHT);
         tree.set_alpha(root, 0.0);
         tree.set_alpha(flow, 0.0);
-        Footer { root, flow, provider: p, background, buttons, back, events, appear_after: None, overlay_active: false, hidden_left: Vec::new(), restore_at: None }
+        Footer { root, flow, provider: p, shared_provider, background, buttons, back, events, appear_after: None, overlay_active: false, hidden_left: Vec::new(), restore_at: None }
     }
 
     /// `ScreenFooter.PopIn`
@@ -339,6 +344,7 @@ impl Footer {
     /// lazer: ScreenFooter.updateColourScheme
     fn update_colour_scheme(&mut self, tree: &mut Tree, hue: i32) {
         self.provider.hue = hue;
+        self.shared_provider.set(self.provider);
         tree.apply_op(self.background, Op::FadeColour { colour: ColourInfo::from_color4(self.provider.background5()), duration: 150.0, easing: Easing::OutQuint });
         let p = self.provider;
         for b in &mut self.buttons {
@@ -346,6 +352,19 @@ impl Footer {
             b.shown_overlay = b.overlay_visible;
             update_display(tree, b, &p, b.shown, b.shown_overlay);
         }
+    }
+
+    /// lazer: `FooterButtonOptions.Popover.UpdateState`: `footerButton.OverlayState.Value = state.NewValue`. The Options button is tinted
+    /// (`ScreenFooterButton.UpdateDisplay` with `OverlayState == Visible`) while its popover is open; the next `update` runs `UpdateDisplay`.
+    pub fn set_options_popover_visible(&mut self, visible: bool) {
+        for b in self.buttons.iter_mut().filter(|b| b.kind == ButtonKind::Options) {
+            b.overlay_visible = visible;
+        }
+    }
+
+    /// `OverlayState.Value == Visibility.Visible` of the Options button.
+    pub fn options_popover_visible(&self) -> bool {
+        self.buttons.iter().any(|b| b.kind == ButtonKind::Options && b.overlay_visible)
     }
 
     fn set_mods_overlay_visible(&mut self, visible: bool) {
@@ -538,7 +557,7 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     tree.set_alpha(flash, 0.0);
 
     // FooterButtonMods.load: the unranked badge and the bar with the mods, behind the button's content
-    let mods = (kind == ButtonKind::Mods).then(|| ModsDisplayNodes::build(tree, input, root, content, p, icons.clone()));
+    let mods = (kind == ButtonKind::Mods).then(|| ModsDisplayNodes::build(tree, input, root, content, icons.provider.clone().expect("the footer shares its colour provider"), icons.clone()));
 
     // hover tracking and the click flash (`Flash`: FadeOutFromOne 800 OutQuint); the hit area is the sheared content
     let hovered = Rc::new(Cell::new(false));

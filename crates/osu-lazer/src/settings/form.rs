@@ -211,10 +211,9 @@ pub fn form_field_caption(tree: &mut Tree, parent: NodeId, text: &str) -> NodeId
     form_field_caption_hint(tree, parent, text, None, None)
 }
 
-/// A `FormFieldCaption` with `TooltipText` (the `HintText` of its control): the question-circle icon `updateDisplay` appends. The
-/// tooltip itself is not shown.
-// shortcut: lazer shows `TooltipText` in an `OsuTooltipContainer` after the hover delay; osu-rs has no tooltip layer in the settings
-// panel, so only the icon is drawn and the text is searchable (`FilterTerms`). Upgrade when a tooltip layer is ported.
+/// A `FormFieldCaption` with `TooltipText` (the `HintText` of its control): the question-circle icon `updateDisplay` appends, and the
+/// tooltip the caption shows (`IHasTooltip`; the host's `OsuTooltipContainer` displays it).
+// lazer: osu.Game/Graphics/UserInterfaceV2/FormFieldCaption.cs FormFieldCaption.updateDisplay, TooltipText
 pub fn form_field_caption_hint(tree: &mut Tree, parent: NodeId, text: &str, hint: Option<&str>, question_circle: Option<Texture>) -> NodeId {
     let root = named(tree, parent, "FormFieldCaption");
     tree.set_relative_size_axes(root, Axes::X);
@@ -225,7 +224,8 @@ pub fn form_field_caption_hint(tree: &mut Tree, parent: NodeId, text: &str, hint
     tree.set_relative_size_axes(flow.outer, Axes::X);
     tree.set_width(flow.outer, 1.0);
     osu_text_flow_add_text(tree, flow, text, &style_caption1(), None);
-    if hint.is_some() {
+    if let Some(hint) = hint {
+        tree.set_tooltip_text(root, hint);
         // lazer: FormFieldCaption.updateDisplay
         // Use a space to pad the icon drawable, so that it does not have an awkward left margin if it gets pushed to a new line.
         let font = style_caption1();

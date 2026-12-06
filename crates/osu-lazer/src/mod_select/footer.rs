@@ -256,6 +256,8 @@ impl ModFooter {
         at(tree, mult_holder, Anchor::CENTRE);
         let counter = tree.add(mult_holder, Kind::Container);
         tree.set_type_name(counter, "EffectCounter");
+        // lazer: RankingInformationDisplay.EffectCounter.TooltipText (ModSelectOverlayStrings.ScoreMultiplier)
+        tree.set_tooltip_text(counter, "Score Multiplier");
         tree.set_auto_size_axes(counter, Axes::BOTH);
         at(tree, counter, Anchor::CENTRE);
         tree.set_shear(counter, v2(-SHEAR, 0.0));
@@ -406,6 +408,8 @@ impl ModFooter {
         let p = self.provider;
         let (label, text_col, front) = if ranked { ("Ranked", Color4::WHITE, p.background3()) } else { ("Unranked", p.background5(), from_hex("ffb366")) };
         tree.set_text(self.ranked_text, label);
+        // lazer: RankingInformationDisplay `rankedText.TooltipText` (ModSelectOverlayStrings.RankedExplanation / UnrankedExplanation)
+        tree.set_tooltip_text(self.ranked_text, if ranked { "Performance points can be granted for the active mods." } else { "Performance points will not be granted due to active mods." });
         if first {
             tree.set_colour(self.ranked_text, col(text_col));
             tree.set_colour(self.front_background, col(front));

@@ -215,6 +215,8 @@ pub struct LazerSettings {
     tree: Tree,
     input: InputManager,
     panel: SettingsPanel,
+    /// lazer's `OsuTooltipContainer`: the settings' hint tooltips
+    tooltips: osu_lazer::tooltip::OsuTooltipContainer,
     emitter: Emitter,
     content: NodeId,
     size: Vec2,
@@ -275,10 +277,13 @@ impl LazerSettings {
                 shown: false,
             },
         );
+        // lazer: OsuGameBase's `OsuTooltipContainer` (the hint tooltips of the settings), over the panel
+        let tooltips = osu_lazer::tooltip::OsuTooltipContainer::new(&mut tree, content, None);
         LazerSettings {
             tree,
             input,
             panel,
+            tooltips,
             emitter: Emitter::new(),
             content,
             size,
@@ -428,6 +433,7 @@ impl LazerSettings {
         }
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
+        self.tooltips.update(&mut self.tree, &self.input, t);
         self.panel.update(&mut self.tree);
         self.tree.update();
         self.panel.update_after_children(&mut self.tree, dt);
