@@ -12,6 +12,10 @@ after allowing a 1 px shift, the plain largest difference, the pixels over the t
 - `slider <n>`: the screen quad of every present `*DrawableSliderPath` of the oracle's dump (the slider body with whatever is drawn over it);
 - `cursor`: a square of `--cursor-box` px (default 300) around the oracle's `OsuCursor`, where the trail is.
 
+`--skip-overlay` replaces `<whole frame>` by the parts of it that the replay overlay of lazer's `ReplayPlayer` (the "Watching ... play ..." text
+and the settings gear, which `--playfield-only` does not hide and which we do not draw) does not touch: `top`, `body`, `right`. That is
+how a frame is judged as a whole (the flashlight's edge, what a break leaves of the playfield): `mods_playfield.rs` runs it so.
+
 Exit code 0 when every region is within the mean tolerance (2/255) and the edge-tolerant maximum (8/255), 1 otherwise; `-v` prints every region.
 """
 import argparse
@@ -39,6 +43,7 @@ def main():
     p.add_argument("--mean-tol", type=float, default=2.0)
     p.add_argument("--pixel-tol", type=float, default=8.0)
     p.add_argument("--cursor-box", type=int, default=300)
+    p.add_argument("--skip-overlay", action="store_true")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
     uc = load_ui_compare()
@@ -65,11 +70,15 @@ def main():
                 cx, cy = (q[0] + q[4]) / 2, (q[1] + q[5]) / 2
                 r = args.cursor_box // 2
                 regions.append(("cursor", (max(0, int(cx - r)), max(0, int(cy - r)), min(w, int(cx + r)), min(h, int(cy + r)))))
+        if args.skip_overlay:
+            # the overlay's text runs along y 140-165 (sliding in from the left at the start), the gear is at x 1860-1920, y 230-290 (at 1920x1080)
+            regions += [("top", (0, 0, w, 120)), ("body", (0, 175, 1850, h)), ("right", (1850, 290, w, h))]
         print("t=%d (gameplay %.0f ms)" % (t, snap["gameplay_time"]))
         class A:  # the options report_png reads
             mean_tol = args.mean_tol
             pixel_tol = args.pixel_tol
             verbose = args.verbose
+        A.skip_whole = args.skip_overlay
         ok = uc.report_png(pa, pb, regions, A) and ok
     print("OK: every region within tolerance" if ok else "FAIL: some regions differ")
     return 0 if ok else 1

@@ -117,6 +117,12 @@ impl KeyOverlay {
     /// The input as it is at map time `t`: a key that went down since the last call counts one press.
     /// lazer: KeyCounter.Activate counts each press (`CountPresses`).
     pub fn observe(&mut self, input: &InputFrame, t: f64) {
+        self.observe_counting(input, t, true);
+    }
+
+    /// `observe` with lazer's `InputTrigger.IsCounting`: while it is false (break time) a press moves the key but adds nothing to its count.
+    // lazer: osu.Game/Screens/Play/HUD/InputTrigger.cs InputTrigger.Activate, Player.onBreakTimeChanged (`IsCounting = !IsBreakTime`)
+    pub fn observe_counting(&mut self, input: &InputFrame, t: f64, counting: bool) {
         let now = Self::pressed(input);
         self.cursor.observe([now[0] || now[2], now[1] || now[3]], t);
         #[allow(clippy::needless_range_loop)]
@@ -128,7 +134,9 @@ impl KeyOverlay {
             self.changed[i] = t;
             self.down[i] = now[i];
             if now[i] {
-                self.count[i] += 1;
+                if counting {
+                    self.count[i] += 1;
+                }
                 if self.first[i] == f64::NEG_INFINITY {
                     self.first[i] = t;
                 }
@@ -476,6 +484,18 @@ mod tests {
         k.observe(&input(true, true, false, false), 200.0);
         assert_eq!(k.count, [2, 1, 0, 0]);
         assert_eq!(k.down, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_press_in_break_time_moves_the_key_but_is_not_counted() {
+        // lazer: InputTrigger.Activate adds to the count only while `IsCounting`; the key still goes down (and up)
+        let mut k = KeyOverlay::new();
+        k.observe_counting(&input(true, false, false, false), 100.0, false);
+        assert_eq!(k.count, [0, 0, 0, 0]);
+        assert_eq!(k.down, [true, false, false, false]);
+        k.observe_counting(&input(false, false, false, false), 150.0, false);
+        k.observe_counting(&input(true, false, false, false), 200.0, true);
+        assert_eq!(k.count, [1, 0, 0, 0]);
     }
 
     #[test]

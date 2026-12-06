@@ -183,7 +183,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         // interpolated between the frames around each pass (`OsuFramedReplayInputHandler`).
         replay.advance(t, |f| {
             input = Replay::input_of(f);
-            keys.observe(&input, f.time);
+            let counting = pf.keys_counting(f.time);
+            keys.observe_counting(&input, f.time, counting);
             play.frame(f.time, &input);
             trail.push(f.time, input.cursor);
         });

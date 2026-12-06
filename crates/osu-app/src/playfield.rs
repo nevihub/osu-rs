@@ -56,7 +56,7 @@ pub struct DrawCtx<'a> {
 /// lazer: DrawableOsuRuleset.GameplayStartTime and MasterGameplayClockContainer.findEarliestStartTime.
 fn lead_in_for(first: Option<(f64, f64)>, audio_lead_in: f64) -> f64 {
     let Some((start, preempt)) = first else { return 0.0 };
-    let mut time = (start - 2000.0_f64.max(preempt)).min(0.0);
+    let mut time = osu_lazer::break_tracker::gameplay_start_time(Some((start, preempt))).min(0.0);
     if audio_lead_in > 0.0 {
         time = time.min(start - audio_lead_in);
     }
@@ -106,6 +106,8 @@ pub struct Playfield {
     kiai: f32,
     /// The background's fading brightness (lightening during breaks).
     pub break_dim: crate::break_dim::BreakDim,
+    /// lazer: `Player`'s `BreakTracker` (`IsBreakTime`).
+    breaks: osu_lazer::break_tracker::BreakTracker,
     /// The Flashlight mod, when this play has it and lazer's playfield is not the one drawing (see `crate::legacy_flashlight`).
     pub flashlight: Option<crate::legacy_flashlight::LegacyFlashlight>,
 }
@@ -159,7 +161,9 @@ impl Playfield {
         let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
         let end_ms = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), flashlight: None }
+        let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
+        let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -208,22 +212,25 @@ impl Playfield {
         self.map.objects.first().map_or(0.0, |o| o.start_time)
     }
 
-    /// Whether map time `t` is inside a break that has an effect.
-    /// lazer: BreakTracker (`BreakPeriod.HasEffect`: at least 650 ms; the period ends `BREAK_FADE_DURATION` = 140 ms
-    /// before the break does).
-    pub fn in_break(&self, t: f64) -> bool {
-        self.map.breaks.iter().any(|b| b.end_time - b.start_time >= 650.0 && t >= b.start_time && t < b.end_time - 140.0)
+    /// lazer: `Player.IsBreakTime` at map time `t`: inside a break that has an effect (a break ends `BREAK_FADE_DURATION` = 325 ms before
+    /// the map says), before the gameplay start (`first start - max(2000, first preempt)`), or once the score has completed.
+    /// Feeds the background dim, the legacy cursor's stars and the Flashlight; call it with the frame's time before reading.
+    /// lazer: BreakTracker.updateBreakTime
+    /// shortcut: "completed" is `t >= last object end` (lazer: `ScoreProcessor.HasCompleted`, the last judgement is in); upgrade when
+    /// the judge exposes its completion through `Judging`.
+    pub fn is_break_time(&mut self, t: f64) -> bool {
+        self.breaks.update(t, t >= self.end_ms)
     }
 
-    /// `Player.IsBreakTime` at map time `t`, what lazer's Flashlight reads.
-    /// lazer: BreakTracker.updateBreakTime (a break with an effect, `BreakPeriod.HasEffect`, ends `BreakOverlay.BREAK_FADE_DURATION` = 325 ms
-    /// early and both ends count: `PeriodTracker.IsInAny`), else before `DrawableOsuRuleset.GameplayStartTime` (the first object minus
-    /// `max(2000, TimePreempt)`) or once the score has completed.
-    // shortcut: "completed" is `t >= end_ms` (lazer: the last judgement is in), as in `break_dim::is_break_time`; upgrade when the judge
-    // exposes its completion time.
-    pub fn player_break_time(&self, t: f64) -> bool {
-        let start = osu_lazer::playfield::flashlight::gameplay_start_time(self.map.objects.first().map(|o| (o.start_time, o.time_preempt)));
-        osu_lazer::playfield::flashlight::is_break_time(t, self.map.breaks.iter().map(|b| (b.start_time, b.end_time)), start, self.end_ms)
+    /// Whether the key counters count a press at `t`: lazer's `InputCountController.IsCounting` (`Player.onBreakTimeChanged`: `!IsBreakTime`).
+    /// Stable's key overlay counts every press, so only Presentation=Lazer stops in breaks.
+    pub fn keys_counting(&mut self, t: f64) -> bool {
+        crate::settings::presentation() != crate::settings::Presentation::Lazer || !self.is_break_time(t)
+    }
+
+    /// lazer: `DrawableOsuRuleset.GameplayStartTime` (`first start - max(2000, first preempt)`), the time before which it is break time.
+    pub fn gameplay_start_ms(&self) -> f64 {
+        self.breaks.gameplay_start_time()
     }
 
     /// Whether a slider or spinner of a kiai section is being tracked at `t`: the condition of the legacy cursor's
@@ -1119,21 +1126,21 @@ mod tests {
     }
 
     #[test]
-    fn player_break_time_follows_the_break_tracker() {
+    fn is_break_time_follows_the_break_tracker() {
         // catmull.osu (format v3: +24 ms) has breaks 74531 to 83800 and 126104 to 134270: the period ends 325 ms before the break does.
-        let pf = Playfield::new(map("NM"));
+        let mut pf = Playfield::new(map("NM"));
         let (b_start, b_end) = (pf.map.breaks[0].start_time, pf.map.breaks[0].end_time);
         assert_eq!((b_start, b_end), (74_531.0, 83_800.0));
         let first = pf.map.objects[0].start_time;
         let preempt = pf.map.objects[0].time_preempt;
         let start = first - preempt.max(2000.0);
-        assert!(pf.player_break_time(start - 1.0), "before the gameplay start");
-        assert!(!pf.player_break_time(start), "from the gameplay start");
-        assert!(!pf.player_break_time(b_start - 1.0));
-        assert!(pf.player_break_time(b_start), "BreakPeriod start counts");
-        assert!(pf.player_break_time(b_end - 325.0), "and its end, 325 ms early");
-        assert!(!pf.player_break_time(b_end - 324.0), "out of the break `BREAK_FADE_DURATION` before it ends");
-        assert!(pf.player_break_time(pf.end_ms()), "after the last object");
+        assert!(pf.is_break_time(start - 1.0), "before the gameplay start");
+        assert!(!pf.is_break_time(start), "from the gameplay start");
+        assert!(!pf.is_break_time(b_start - 1.0));
+        assert!(pf.is_break_time(b_start), "BreakPeriod start counts");
+        assert!(pf.is_break_time(b_end - 325.0), "and its end, 325 ms early");
+        assert!(!pf.is_break_time(b_end - 324.0), "out of the break `BREAK_FADE_DURATION` before it ends");
+        assert!(pf.is_break_time(pf.end_ms()), "after the last object");
     }
 
     #[test]

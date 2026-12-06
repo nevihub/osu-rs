@@ -9,6 +9,7 @@
 //! one mouse event per frame (a replay's interpolated cursor); a real mouse that reports faster than the frame rate would move the light
 //! faster in lazer. Upgrade when the host feeds every mouse event.
 
+use crate::break_tracker::BREAK_FADE_DURATION;
 use osu_render::UiShader;
 use osu_ui::{Axes, Color4, ColourInfo, Kind, NodeId, QuadShaders, Tree};
 
@@ -22,8 +23,6 @@ pub const SMOOTHNESS: f32 = 1.4;
 const BREAK_TIME_SCALE: f32 = 2.5;
 /// lazer: OsuModFlashlight.scale_animation_speed (per ms, in `DefaultFlashlightSize` units)
 const SCALE_ANIMATION_SPEED: f64 = 1.875 / 1000.0;
-/// lazer: BreakOverlay.BREAK_FADE_DURATION (`BreakPeriod.MIN_BREAK_DURATION / 2`)
-const BREAK_FADE_DURATION: f64 = 650.0 / 2.0;
 /// What a tracked slider dims the rest of the playfield to (`FlashlightDim`).
 const SLIDER_DIM: f32 = 0.8;
 
@@ -53,28 +52,6 @@ pub fn combo_scale(combo: i32) -> f32 {
     } else {
         1.0
     }
-}
-
-/// `Player.IsBreakTime` at gameplay time `t`, what `ModFlashlight.Flashlight.isBreakTime` is bound to.
-/// `breaks`: the beatmap's `(StartTime, EndTime)` pairs; `gameplay_start`: `DrawableOsuRuleset.GameplayStartTime`; `completed_at`: when
-/// `ScoreProcessor.HasCompleted` turns true.
-///
-/// lazer: osu.Game/Screens/Play/BreakTracker.cs (`Breaks` set, `updateBreakTime`), osu.Game/Beatmaps/Timing/BreakPeriod.cs `HasEffect`,
-/// osu.Game/Utils/PeriodTracker.cs `IsInAny`, osu.Game.Rulesets.Osu/UI/DrawableOsuRuleset.cs `GameplayStartTime`
-pub fn is_break_time(t: f64, breaks: impl IntoIterator<Item = (f64, f64)>, gameplay_start: f64, completed_at: f64) -> bool {
-    // BreakPeriod.MIN_BREAK_DURATION; BreakOverlay.BREAK_FADE_DURATION
-    for (start, end) in breaks {
-        // `b.HasEffect` (a break of 650 ms or more) -> `Period(b.StartTime, b.EndTime - BREAK_FADE_DURATION)`, both ends inside
-        if end - start >= 650.0 && t >= start && t <= end - BREAK_FADE_DURATION {
-            return true;
-        }
-    }
-    t < gameplay_start || t >= completed_at
-}
-
-/// `DrawableOsuRuleset.GameplayStartTime`: the first object's start minus `Math.Max(2000, TimePreempt)` (0 without objects).
-pub fn gameplay_start_time(first: Option<(f64, f64)>) -> f64 {
-    first.map_or(0.0, |(start, preempt)| start - preempt.max(2000.0))
 }
 
 /// A slider that is on the playfield, as the flashlight sees it (`OsuFlashlight.OnSliderUpdate`).

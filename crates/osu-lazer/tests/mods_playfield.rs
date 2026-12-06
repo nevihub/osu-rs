@@ -124,3 +124,102 @@ fn hidden_matches_lazer() {
 fn traceable_matches_lazer() {
     check("linear", "mods-tc", "TC");
 }
+
+/// `Player.IsBreakTime`, the `BreakTracker`'s period and the Flashlight's size, position and dim across `spinner_heavy.osu`'s break
+/// (81632 to 96968 ms) against lazer's own `Player` (`ui-tree player --mods FL`, the `"player"` member of each snapshot, goldens in
+/// `reference/golden/ui/break-fl`): the tracker leaves the break `BREAK_FADE_DURATION` (325 ms) before the map says, and the light
+/// grows at the break's start and shrinks 325 ms after the tracker left it.
+#[test]
+fn flashlight_break_state_matches_lazer_probe() {
+    let map = "spinner_heavy";
+    let dump = root().join("reference/golden/ui/break-fl/spinner_heavy.json");
+    let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
+    if !ok {
+        eprintln!("SKIPPED: {} or the lazer assets are missing", dump.display());
+        return;
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&dump).expect("golden")).expect("golden json");
+    let snaps = oracle_snaps(&dump);
+    let mut cap = Capture::with_mods(map, 1920, 1080, osu_lazer::argon::SkinKind::Argon, "FL");
+    let mut errors = Vec::new();
+    let mut in_break_seen = 0;
+    for (snap, golden) in snaps.iter().zip(doc["snapshots"].as_array().expect("snapshots")) {
+        cap.advance_to(snap.gameplay);
+        let want = &golden["player"];
+        let at = snap.gameplay;
+        let flag = want["is_break_time"].as_bool().expect("is_break_time");
+        in_break_seen += usize::from(flag);
+        if cap.breaks.is_break_time() != flag {
+            errors.push(format!("{at}: IsBreakTime {} but lazer's is {flag}", cap.breaks.is_break_time()));
+        }
+        let period = want["break_period"].as_array().map(|p| (p[0].as_f64().expect("start"), p[1].as_f64().expect("end")));
+        if cap.breaks.current() != period {
+            errors.push(format!("{at}: period {:?} but lazer's is {period:?}", cap.breaks.current()));
+        }
+        let light = cap.flashlight.as_ref().expect("flashlight");
+        let size = want["flashlight"]["size"][1].as_f64().expect("size");
+        if (f64::from(light.size()) - size).abs() > 0.01 {
+            errors.push(format!("{at}: light size {} but lazer's is {size}", light.size()));
+        }
+        let dim = want["flashlight"]["dim"].as_f64().expect("dim");
+        if (f64::from(light.dim()) - dim).abs() > 1e-5 {
+            errors.push(format!("{at}: light dim {} but lazer's is {dim}", light.dim()));
+        }
+        // lazer keeps the position in the flashlight's own space (the screen is 768 units high there), ours is in window pixels
+        let ui = 1080.0 / 768.0;
+        let pos = [want["flashlight"]["position"][0].as_f64().expect("x") * ui, want["flashlight"]["position"][1].as_f64().expect("y") * ui];
+        if (f64::from(light.position()[0]) - pos[0]).abs() > 0.5 || (f64::from(light.position()[1]) - pos[1]).abs() > 0.5 {
+            errors.push(format!("{at}: light at {:?} but lazer's is {pos:?}", light.position()));
+        }
+    }
+    assert!(in_break_seen >= 5 && in_break_seen < snaps.len(), "the golden must have snapshots in and out of the break");
+    assert!(errors.is_empty(), "the flashlight in the break differs from lazer:\n{}", errors.join("\n"));
+}
+
+/// The pixels of the break and its end with the Flashlight: the light shrinks from 312.5 to 101.5 osu! pixels from 325 ms after the tracker left
+/// the break (gameplay 96968) while the next objects come in (oracle `ui-tree player --mods FL --pixels --playfield-only`, goldens in
+/// `reference/golden/ui/break-fl-pixels`; the HUD and the break overlay are hidden there). Compared by `check/playfield_pixels.py --skip-overlay`
+/// (the whole frame but the replay overlay's text and gear, the sliders and the cursor): region mean 2/255, edge-tolerant maximum 8/255, never
+/// loosened.
+///
+/// Not in the golden, on purpose: gameplay 81600 to 82056 (the cursor's release animation differs by up to 25/255 on 27 px; not the break) and
+/// 97600 and 97800 (slider body edge pixels, up to 14/255 on 18 px; the light's position and size there agree with lazer's to 1e-3).
+///
+/// Needs python and a GPU adapter; without them it prints SKIPPED and passes.
+#[test]
+fn flashlight_pixels_across_a_break_match_lazer() {
+    use osu_render::{RenderConfig, Renderer, Scene};
+    use osu_ui::{EmitOptions, Emitter};
+    let map = "spinner_heavy";
+    let dump = root().join("reference/golden/ui/break-fl-pixels/spinner_heavy.json");
+    let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
+    let Some(py) = python().filter(|_| ok) else {
+        eprintln!("SKIPPED: python, {} or the lazer assets are missing", dump.display());
+        return;
+    };
+    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
+        eprintln!("SKIPPED: no usable GPU adapter");
+        return;
+    };
+    let dir = out_dir("break-fl-pixels");
+    let mut cap = Capture::with_mods(map, 1920, 1080, osu_lazer::argon::SkinKind::Argon, "FL");
+    let mut scene = Scene::new();
+    let mut emitter = Emitter::new();
+    for snap in oracle_snaps(&dump) {
+        cap.advance_to(snap.gameplay);
+        scene.clear();
+        emitter.shaders = cap.shaders.clone();
+        emitter.emit(&cap.tree, &mut scene, EmitOptions { strict: true });
+        renderer.render(&scene).expect("render");
+        renderer.read_pixels().expect("read pixels").save(dir.join(format!("{map}.t{}.png", snap.time))).expect("save png");
+    }
+    let result = run(py, &[&root().join("crates/osu-lazer/check/playfield_pixels.py"), &dump, &dir, Path::new(map), Path::new("--skip-overlay")]);
+    match result {
+        Ok(text) => {
+            eprintln!("{}", text.lines().last().unwrap_or(""));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Err(e) => panic!("pixel check against {} failed (ours kept in {}):\n{e}", dump.display(), dir.display()),
+    }
+}

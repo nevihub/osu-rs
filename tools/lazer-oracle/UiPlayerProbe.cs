@@ -1,0 +1,58 @@
+using System;
+using System.Globalization;
+using System.Reflection;
+using osu.Framework.Graphics;
+using osu.Game.Screens.Play;
+using osuTK;
+
+namespace LazerOracle
+{
+    /// <summary>
+    /// What a player target adds to each snapshot (`ui-tree player`): lazer's own `Player.IsBreakTime`, the `BreakTracker`'s current
+    /// period, and the Flashlight mod's drawable state when it is in play. Read-only: nothing here changes the play.
+    /// Written as `"player": {...}` next to `nodes`; format in reference/golden/SCHEMA.md.
+    /// </summary>
+    public static class UiPlayerProbe
+    {
+        private const BindingFlags any = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
+
+        private static string num(double v) => v.ToString("R", CultureInfo.InvariantCulture);
+
+        /// <summary>The `"player": {...}` member of a snapshot, or null while the player is not loaded.</summary>
+        public static string? Extra(Player player)
+        {
+            if (player.LoadState < LoadState.Loaded)
+                return null;
+
+            var tracker = (BreakTracker)typeof(Player).GetField("breakTracker", any)!.GetValue(player)!;
+            var period = tracker.CurrentPeriod.Value;
+
+            string text = "\"player\": {\"is_break_time\": " + (player.IsBreakTime.Value ? "true" : "false")
+                          + ", \"break_period\": " + (period == null ? "null" : "[" + num(period.Value.Start) + ", " + num(period.Value.End) + "]");
+
+            Drawable? flashlight = null;
+            UiTreeDump.Visit(player, d =>
+            {
+                for (var t = d.GetType(); t != null && flashlight == null; t = t.BaseType)
+                {
+                    if (t.Name == "Flashlight" && t.DeclaringType?.Name.StartsWith("ModFlashlight", StringComparison.Ordinal) == true)
+                        flashlight = d;
+                }
+            });
+
+            if (flashlight != null)
+            {
+                Type? t = flashlight.GetType();
+                while (t != null && !(t.Name == "Flashlight" && t.DeclaringType?.Name.StartsWith("ModFlashlight", StringComparison.Ordinal) == true))
+                    t = t.BaseType;
+
+                var size = (Vector2)t!.GetProperty("FlashlightSize", any)!.GetValue(flashlight)!;
+                var position = (Vector2)t.GetProperty("FlashlightPosition", any)!.GetValue(flashlight)!;
+                float dim = (float)t.GetProperty("FlashlightDim", any)!.GetValue(flashlight)!;
+                text += ", \"flashlight\": {\"size\": [" + num(size.X) + ", " + num(size.Y) + "], \"position\": [" + num(position.X) + ", " + num(position.Y) + "], \"dim\": " + num(dim) + "}";
+            }
+
+            return text + "}";
+        }
+    }
+}

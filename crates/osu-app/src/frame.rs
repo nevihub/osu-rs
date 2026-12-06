@@ -35,7 +35,7 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     scene.set_window_space(true);
     // hook (options/overlay): with the background dim below 100 % the map's picture shows, darkened by the dim.
     // lazer: UserDimContainer (the dim, lightened by 0.3 in break time, fades over 800 ms OutQuint).
-    let break_time = crate::break_dim::is_break_time(pf.in_break(t), t, pf.first_hit_ms(), pf.end_ms());
+    let break_time = pf.is_break_time(t);
     let dim = crate::break_dim::dim_level(crate::settings::dim(), crate::settings::lighten_during_breaks(), break_time);
     let bright = pf.break_dim.brightness(t, dim);
     // Presentation=Stable: the picture shows through the lead-in and dims as the first objects appear (measured on stable).
@@ -60,7 +60,7 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
         None => {
             pf.build_scene(scene, t, ctx);
             // the Flashlight mod over the legacy painter's objects, under the cursor
-            let in_break = pf.player_break_time(t);
+            let in_break = break_time;
             let cursor = if input.mouse_seen { input.cursor } else { auto_cursor(pf, t) };
             if let Some(fl) = pf.flashlight.as_mut() {
                 fl.update(t, cursor, ctx.judge.stats(t).combo, in_break, info.window);
@@ -102,7 +102,7 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     hud::draw(scene, info, &data, ctx.assets, ctx.legacy, lazer_drawn);
     pf.errors = errors;
     if let Some(l) = ctx.legacy {
-        let (in_break, kiai) = (pf.in_break(t), pf.kiai_tracking(t, ctx));
+        let (in_break, kiai) = (break_time, pf.kiai_tracking(t, ctx));
         legacy_cursor(scene, l, pf, t, input, trail, info, (in_break, kiai));
     }
 }

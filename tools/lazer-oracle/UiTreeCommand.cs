@@ -524,11 +524,13 @@ namespace LazerOracle
 
                         if (PlayfieldOnly)
                         {
-                            // --playfield-only: the HUD keeps running but is not drawn; the ruleset is its sibling
+                            // --playfield-only: the HUD and the break overlay (its sibling in the Player) keep running but are not drawn; the ruleset is their sibling
                             player.OnLoadComplete += _ =>
                             {
                                 player.HUDOverlay.Alpha = 0;
                                 player.HUDOverlay.AlwaysPresent = true;
+                                player.BreakOverlay.Alpha = 0;
+                                player.BreakOverlay.AlwaysPresent = true;
                             };
                         }
 
@@ -563,6 +565,8 @@ namespace LazerOracle
                             {
                                 root = player;
                                 RootDescription = "Player screen (autoplay)";
+                                // lazer's own IsBreakTime, the break tracker's period and the flashlight's state at each snapshot
+                                snapshotExtra = () => UiPlayerProbe.Extra(player);
                             }
 
                             deferredPush = () => stack.Push(player);

@@ -81,7 +81,7 @@ pub struct FieldView<'a> {
     pub cursor: [f32; 2],
     pub left: bool,
     pub right: bool,
-    /// `Player.IsBreakTime` (see `Playfield::player_break_time`): the Flashlight's light grows in a break.
+    /// `Player.IsBreakTime` (`Playfield::is_break_time`): the Flashlight's light grows in a break.
     pub in_break: bool,
 }
 

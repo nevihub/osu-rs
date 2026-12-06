@@ -1,4 +1,4 @@
-//! The background brightness behind a play, with lazer's lightening during breaks.
+//! The background brightness behind a play, with lazer's lightening during breaks (`IsBreakTime`: `Playfield::is_break_time`).
 
 use crate::anim::{out_quad, out_quint};
 
@@ -6,21 +6,11 @@ use crate::anim::{out_quad, out_quint};
 pub const BREAK_LIGHTEN_AMOUNT: f32 = 0.3;
 /// lazer: UserDimContainer.BACKGROUND_FADE_DURATION (the colour fades in this time with Easing.OutQuint).
 pub const FADE_MS: f64 = 800.0;
-/// lazer: DrawableRuleset.GameplayStartTime is the first object minus this.
-const LEAD_IN_MS: f64 = 2000.0;
 
 /// The dim in force. lazer: UserDimContainer.DimLevel (`max(UserDimLevel - breakLightening, 0)`).
 pub fn dim_level(user_dim: f32, lighten: bool, break_time: bool) -> f32 {
     let lightening = if lighten && break_time { BREAK_LIGHTEN_AMOUNT } else { 0.0 };
     (user_dim - lightening).max(0.0)
-}
-
-/// Whether the background counts as being in break time at `t`.
-/// lazer: BreakTracker.updateBreakTime: inside a break with an effect, before the gameplay start, or once the score
-/// has completed. shortcut: "completed" is `t >= last object end` (lazer: the last judgement is in); upgrade when the
-/// judge exposes its completion time.
-pub fn is_break_time(in_break: bool, t: f64, first_hit_ms: f64, end_ms: f64) -> bool {
-    in_break || t < first_hit_ms - LEAD_IN_MS || t >= end_ms
 }
 
 /// Share of the dim not applied yet when play starts (stable's intro look: the picture shows, lightly dimmed).
@@ -157,14 +147,6 @@ mod tests {
         assert_eq!(dim_level(1.0, true, false), 1.0);
         assert_eq!(dim_level(1.0, false, true), 1.0);
         assert_eq!(dim_level(0.2, true, true), 0.0);
-    }
-
-    #[test]
-    fn break_time_before_start_in_break_and_after_end() {
-        assert!(is_break_time(false, 0.0, 5000.0, 90_000.0));
-        assert!(!is_break_time(false, 3000.0, 5000.0, 90_000.0));
-        assert!(is_break_time(true, 40_000.0, 5000.0, 90_000.0));
-        assert!(is_break_time(false, 90_000.0, 5000.0, 90_000.0));
     }
 
     #[test]

@@ -386,7 +386,8 @@ def report_png(pa, pb, regions, args):
         return False
     h, w = a.shape[:2]
     ok = True
-    rows = [("<whole frame>", (0, 0, w, h))] + regions
+    # `args.skip_whole` (set by crates/osu-lazer/check/playfield_pixels.py --skip-overlay): the caller names the parts of the frame it judges
+    rows = ([] if getattr(args, "skip_whole", False) else [("<whole frame>", (0, 0, w, h))]) + regions
     for name, (x0, y0, x1, y1) in rows:
         if x1 <= x0 or y1 <= y0:
             continue

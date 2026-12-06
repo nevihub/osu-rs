@@ -12,6 +12,7 @@ pub mod actions;
 pub mod argon;
 pub mod button;
 pub mod atlas_log;
+pub mod break_tracker;
 pub mod colour;
 pub mod cursor;
 pub mod dialog;

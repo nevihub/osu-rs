@@ -5,17 +5,19 @@
 //! osu.Game/Screens/Play/Break/{BreakInfo,BreakInfoLine,RemainingTimeCounter,BreakArrows,GlowIcon,BlurredIcon}.cs,
 //! osu.Game/Graphics/Containers/ParallaxContainer.cs, osu.Game/Graphics/Sprites/GlowingDrawable.cs, osu-framework Counter
 //!
-//! Shortcuts: the glow and blur of the icons are drawn by osu-render's buffered container (`Node::buffered`); the `BreakTracker.IsBreakTime` bindable has no
-//! reader here (the playfield's own break behaviour is not part of the HUD), `scoreProcessor.Rank` is `RankFromScore` of the feed's
+//! The period logic is [`crate::break_tracker::BreakTracker`] (also read by the host for `IsBreakTime`: background dim, Flashlight, key
+//! counters).
+//!
+//! Shortcuts: the glow and blur of the icons are drawn by osu-render's buffered container (`Node::buffered`); `scoreProcessor.Rank` is `RankFromScore` of the feed's
 //! accuracy and miss count with the `AdjustRank` of Hidden and Flashlight (other rank-adjusting mods are not modelled),
 //! `OsuSetting.MenuParallaxScale` is its default 1.
 
 use super::feed::HudSetup;
 use super::util::*;
+use crate::break_tracker::BreakTracker;
 use osu_ui::*;
 
-/// `BreakOverlay.BREAK_FADE_DURATION` (`BreakPeriod.MIN_BREAK_DURATION / 2`)
-pub const BREAK_FADE_DURATION: f64 = 650.0 / 2.0;
+pub use crate::break_tracker::BREAK_FADE_DURATION;
 const REMAINING_TIME_CONTAINER_MAX_SIZE: f32 = 0.3;
 const VERTICAL_MARGIN: f32 = 15.0;
 
@@ -86,32 +88,6 @@ pub fn rank_from_score(accuracy: f64, misses: u32, mods: &[&str]) -> ScoreRank {
     rank
 }
 
-/// `PeriodTracker` over the breaks with an effect, each ending `BREAK_FADE_DURATION` early (`BreakTracker.Breaks`).
-struct PeriodTracker {
-    periods: Vec<(f64, f64)>,
-    nearest_index: usize,
-}
-
-impl PeriodTracker {
-    // lazer: osu.Game/Utils/PeriodTracker.cs PeriodTracker.IsInAny
-    fn is_in_any(&mut self, time: f64) -> Option<(f64, f64)> {
-        if self.periods.is_empty() {
-            return None;
-        }
-        if time > self.periods[self.nearest_index].1 {
-            while time > self.periods[self.nearest_index].1 && self.nearest_index < self.periods.len() - 1 {
-                self.nearest_index += 1;
-            }
-        } else {
-            while time < self.periods[self.nearest_index].0 && self.nearest_index > 0 {
-                self.nearest_index -= 1;
-            }
-        }
-        let nearest = self.periods[self.nearest_index];
-        (time >= nearest.0 && time <= nearest.1).then_some(nearest)
-    }
-}
-
 /// `ParallaxContainer`: the container and its inner `content`.
 struct Parallax {
     root: NodeId,
@@ -139,7 +115,7 @@ pub struct BreakOverlay {
     accuracy_text: NodeId,
     grade_text: NodeId,
     arrows: BreakArrows,
-    tracker: PeriodTracker,
+    tracker: BreakTracker,
     current: Option<(f64, f64)>,
     /// The latest `Counter.CountTo` run: the absolute start and the value it counts down from.
     count_run: Option<(f64, f64)>,
@@ -233,9 +209,6 @@ impl BreakOverlay {
         fill_parent(tree, root);
 
         // BreakTracker.Breaks: the breaks that have an effect, shortened by the fade
-        let periods = setup.breaks.iter().filter(|b| b.1 - b.0 >= 650.0).map(|b| (b.0, b.1 - BREAK_FADE_DURATION)).collect::<Vec<_>>();
-        let mut periods = periods;
-        periods.sort_by(|a, b| a.0.total_cmp(&b.0));
         BreakOverlay {
             root,
             fade,
@@ -247,7 +220,8 @@ impl BreakOverlay {
             accuracy_text,
             grade_text,
             arrows,
-            tracker: PeriodTracker { periods, nearest_index: 0 },
+            // (the overlay reads `CurrentPeriod` only, so the gameplay start time, which only `IsBreakTime` uses, is left at 0)
+            tracker: BreakTracker::new(0.0, setup.breaks.iter().copied()),
             current: None,
             count_run: None,
             count: 0.0,
@@ -265,7 +239,8 @@ impl BreakOverlay {
         self.now = now;
         self.elapsed = elapsed;
         // BreakTracker.updateBreakTime
-        let found = self.tracker.is_in_any(now);
+        self.tracker.update(now, false);
+        let found = self.tracker.current();
         if found != self.current {
             self.current = found;
             if let Some(b) = found {

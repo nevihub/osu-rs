@@ -3,6 +3,7 @@
 
 use crate::argon::{ArgonSkin, SkinKind};
 use crate::triangles::TrianglesTextures;
+use crate::break_tracker::{gameplay_start_time, BreakTracker};
 use crate::playfield::{Playfield, PlayfieldAssets};
 use osu_core::{load_playable, Mods};
 use osu_judge::{golden, Judge, Judgement, ReplayPasses};
@@ -177,11 +178,9 @@ pub struct Capture {
     /// The flashlight's node and the shaders the emit walk reads (`Emitter::shaders`): the caller copies them to its emitter.
     pub flashlight_node: Option<NodeId>,
     pub shaders: QuadShaders,
+    /// `Player`'s `BreakTracker` (`IsBreakTime` feeds the flashlight).
+    pub breaks: BreakTracker,
     window: [f32; 2],
-    /// `Player.IsBreakTime` for the flashlight: the map's breaks, `GameplayStartTime` and the end of the last object (`flashlight::is_break_time`)
-    breaks: Vec<(f64, f64)>,
-    gameplay_start: f64,
-    completed_at: f64,
     live: Vec<crate::playfield::flashlight::LiveSlider>,
     stale: HashMap<String, serde_json::Value>,
 }
@@ -255,11 +254,9 @@ impl Capture {
             tree.create_proxy(layer, playfield.cursor_node());
             node
         });
-        let breaks: Vec<(f64, f64)> = playable.breaks.iter().map(|b| (b.start_time, b.end_time)).collect();
-        let gameplay_start = crate::playfield::flashlight::gameplay_start_time(playable.objects.first().map(|o| (o.start_time, o.time_preempt)));
-        let completed_at = playable.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
         let flashlight = codes.contains("FL").then(|| crate::playfield::flashlight::Flashlight::new(crate::playfield::flashlight::FlashlightSettings::default()));
-        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, flashlight, flashlight_node, shaders: QuadShaders::default(), window: [width as f32, height as f32], breaks, gameplay_start, completed_at, live: Vec::new(), stale: HashMap::new() }
+        let breaks = BreakTracker::new(gameplay_start_time(Some((first.start_time, first.time_preempt))), playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
+        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new() }
     }
 
     /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
@@ -270,21 +267,23 @@ impl Capture {
         self.playfield.set_clock(&mut self.tree, pass.time);
         self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
+        // lazer: Player.IsBreakTime (BreakTracker.Update on the gameplay clock; ScoreProcessor.HasCompleted once every object is judged)
+        let break_time = self.breaks.update(pass.time, self.judge.all_judged());
         if let Some(f) = self.flashlight.as_mut() {
             self.playfield.live_sliders(&mut self.live);
             let at = Playfield::to_window(self.window, pass.input.x, pass.input.y);
             if self.passes == 0 {
                 // lazer's gameplay clock runs from 0 and the light has been following the replay's cursor since its first mouse event
-                // (4 ms steps): start it where that has led by the first pass.
+                // (4 ms steps): start it where that has led by the first pass. Before the gameplay start it is break time.
+                let mut pre = BreakTracker::new(self.breaks.gameplay_start_time(), std::iter::empty());
                 let mut t = 0.0;
                 while t < pass.time - 4.0 {
-                    let in_break = crate::playfield::flashlight::is_break_time(t, self.breaks.iter().copied(), self.gameplay_start, self.completed_at);
+                    let in_break = pre.update(t, false);
                     f.update_with_events(t, at, 0, in_break, &[], FLASHLIGHT_EVENTS_PER_PASS);
                     t += 4.0;
                 }
             }
-            let in_break = crate::playfield::flashlight::is_break_time(pass.time, self.breaks.iter().copied(), self.gameplay_start, self.completed_at);
-            f.update_with_events(pass.time, at, self.judge.score().combo as i32, in_break, &self.live, FLASHLIGHT_EVENTS_PER_PASS);
+            f.update_with_events(pass.time, at, self.judge.score().combo as i32, break_time, &self.live, FLASHLIGHT_EVENTS_PER_PASS);
             if let Some(node) = self.flashlight_node {
                 f.apply(&mut self.shaders, node, Playfield::pixels_per_osu_pixel(self.window));
             }

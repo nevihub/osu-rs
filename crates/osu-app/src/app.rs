@@ -668,8 +668,9 @@ impl App {
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
         let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
         let key_overlay = &mut self.key_overlay;
+        let pf = &mut self.pf;
         self.feeder.run(self.judge.as_mut(), &mut self.input, events, self.mouse_buttons, |judge, input, ev, t| {
-            key_overlay.observe(input, t);
+            key_overlay.observe_counting(input, t, pf.keys_counting(t));
             // The stamps of a key press, for the audio latency breakdown: the raw-input thread's reading and ours now.
             let mut stamps = osu_audio::HitStamps::default();
             if let InputKind::Button { button, down } = ev.kind {
@@ -1579,7 +1580,8 @@ impl App {
                 }
                 for f in &passes {
                     self.input = Replay::input_of(f);
-                    self.key_overlay.observe(&self.input, f.time);
+                    let counting = self.pf.keys_counting(f.time);
+                    self.key_overlay.observe_counting(&self.input, f.time, counting);
                     self.judge.frame(f.time, &self.input);
                     self.trail.push(f.time, self.input.cursor);
                     self.play_sounds();
@@ -1708,7 +1710,8 @@ impl App {
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: self.pf.player_break_time(t) });
+            let break_time = self.pf.is_break_time(t);
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0));
             self.stats.d.field_update.record_us(started.elapsed().as_micros() as u64);
         }
