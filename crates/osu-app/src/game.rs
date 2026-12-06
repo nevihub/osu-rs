@@ -569,7 +569,14 @@ impl Game<'_, '_, '_> {
         };
         match exit {
             None => {}
-            Some(MenuExit::Quit) => el.exit(),
+            Some(MenuExit::Quit) => {
+                // hidden at once: winit only calls `exiting` after the loop has wound down, and the window showed its bare frame
+                // until then
+                if let Some(w) = &self.window {
+                    hide_now(w);
+                }
+                el.exit();
+            }
             Some(MenuExit::Play(launch)) => {
                 let picked = Instant::now();
                 // No disk reads of the scan while the map loads and plays (`tick_scan` resumes it back in the menu).

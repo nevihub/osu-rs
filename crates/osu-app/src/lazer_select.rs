@@ -144,6 +144,8 @@ struct MapRead {
 }
 
 struct BgJob {
+    size: [u32; 2],
+    blur: bool,
     id: u64,
     lib: Arc<Library>,
     set: SetId,
@@ -167,10 +169,16 @@ struct Background {
     asked: Option<(usize, String)>,
     shown: Option<(usize, String)>,
     asked_id: u64,
+    /// the prepared picture's size, and whether it is blurred (song select) or sharp (the main menu)
+    size: [u32; 2],
+    blur: bool,
 }
 
+/// The main menu's sharp picture: lazer's `BackgroundScreenDefault` shows the beatmap's picture without blur.
+const MENU_PICTURE_SIZE: [u32; 2] = [1920, 1080];
+
 impl Background {
-    fn new() -> Background {
+    fn new(size: [u32; 2], blur: bool) -> Background {
         let (tx, jobs) = channel::<BgJob>();
         let (done_tx, rx) = channel::<BgDone>();
         let latest = Arc::new(AtomicU64::new(0));
@@ -185,14 +193,14 @@ impl Background {
                     if l.load(Ordering::Acquire) != job.id {
                         continue;
                     }
-                    let pixels = job.lib.read_file(job.set, &job.file).ok().and_then(|b| prepare_background(&b));
+                    let pixels = job.lib.read_file(job.set, &job.file).ok().and_then(|b| prepare_background(&b, job.size, job.blur));
                     if done_tx.send(BgDone { id: job.id, pixels }).is_err() {
                         return;
                     }
                 }
             })
             .ok();
-        Background { tx: Some(tx), rx, latest, next_id: 0, slots: None, fade: Crossfade::default(), asked: None, shown: None, asked_id: 0 }
+        Background { tx: Some(tx), rx, latest, next_id: 0, slots: None, fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, size, blur }
     }
 
     /// The picture of the set's difficulty `d` is wanted (`BackgroundScreenBeatmap`).
@@ -215,14 +223,14 @@ impl Background {
         self.asked_id = self.next_id;
         self.asked = Some(key);
         if let Some(tx) = &self.tx {
-            let _ = tx.send(BgJob { id: self.next_id, lib: Arc::clone(lib), set: SetId(s as usize), file });
+            let _ = tx.send(BgJob { id: self.next_id, lib: Arc::clone(lib), set: SetId(s as usize), file, size: self.size, blur: self.blur });
         }
     }
 
     /// Uploads a finished picture (one per frame) and advances the cross-fade.
     fn pump(&mut self, r: &mut Renderer, dt_ms: f64) {
         if self.slots.is_none() {
-            let [w, h] = background::PREPARED_SIZE;
+            let [w, h] = self.size;
             let a = r.reserve_image(w, h);
             let b = r.reserve_image(w, h);
             self.slots = a.zip(b).map(|(a, b)| [a, b]);
@@ -239,7 +247,7 @@ impl Background {
                     continue;
                 };
                 let slot = self.fade.show_new();
-                let [w, h] = background::PREPARED_SIZE;
+                let [w, h] = self.size;
                 r.update_image(slots[slot], &px, w, h);
                 self.shown = key;
                 break;
@@ -258,7 +266,7 @@ impl Background {
         scene.set_window_space(true);
         scene.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
         let Some(slots) = self.slots else { return };
-        let [pw, ph] = background::PREPARED_SIZE.map(|v| v as f32);
+        let [pw, ph] = self.size.map(|v| v as f32);
         // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
         let k = (w / pw).max(h / ph);
         let (vis_w, vis_h) = (w / k, h / k);
@@ -275,12 +283,15 @@ impl Drop for Background {
     }
 }
 
-/// A picture file as the slot wants it: cut to fill `PREPARED_SIZE`, then blurred (`Sprite` with `FillMode.Fill`, `BlurTo`).
-fn prepare_background(bytes: &[u8]) -> Option<Vec<u8>> {
+/// A picture file as a slot wants it: cut to fill `size`, then blurred when `blur` (`Sprite` with `FillMode.Fill`, `BlurTo`).
+fn prepare_background(bytes: &[u8], size: [u32; 2], blur: bool) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
-    let [w, h] = background::PREPARED_SIZE;
-    let small = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
-    Some(image::imageops::blur(&small, background::blur_sigma_px()).into_raw())
+    let [w, h] = size;
+    let filled = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8();
+    if !blur {
+        return Some(filled.into_raw());
+    }
+    Some(image::imageops::blur(&filled, background::blur_sigma_px()).into_raw())
 }
 
 /// UI samples by lazer's name (`UI/cursor-tap`, `SongSelect/select-difficulty`), loaded from the extracted resources
@@ -322,6 +333,8 @@ pub struct LazerSelect {
     pub host: SongSelectHost,
     lib: Arc<Library>,
     bg: Background,
+    /// the main menu's picture: the same beatmap's, sharp and full size (read only while the main menu shows)
+    menu_bg: Background,
     beat: BeatTracker,
     map: Rc<RefCell<MapRead>>,
     pub samples: SampleBank,
@@ -336,7 +349,8 @@ impl LazerSelect {
         let mut s = LazerSelect {
             host,
             lib,
-            bg: Background::new(),
+            bg: Background::new(background::PREPARED_SIZE, true),
+            menu_bg: Background::new(MENU_PICTURE_SIZE, false),
             beat: BeatTracker::default(),
             map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None })),
             samples: SampleBank::new(Some(assets.clone())),
@@ -375,6 +389,8 @@ impl LazerSelect {
         self.host.screen.replace_sets(&mut self.host.tree, sets_of(&lib));
         self.bg.shown = None;
         self.bg.asked = None;
+        self.menu_bg.shown = None;
+        self.menu_bg.asked = None;
         if let Some(md5) = md5
             && let Some((s, d)) = find_md5(&lib, &md5)
         {
@@ -432,11 +448,25 @@ impl LazerSelect {
         events
     }
 
-    /// The picture alone at the grey level `b`, for the main menu (it shows the beatmap's picture behind its own screen).
-    // shortcut: the picture is the song select's (480 x 270, blurred); lazer's main menu shows it sharp. Upgrade with a second prepared
-    // size without the blur.
+    /// The picture alone at the grey level `b`, for the loader and the results screen.
     pub fn draw_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
         self.bg.draw_with(scene, w, h, b);
+    }
+
+    /// The main menu's picture at the grey level `b`: the selected beatmap's, sharp (lazer's main menu does not blur it).
+    pub fn draw_menu_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
+        self.menu_bg.draw_with(scene, w, h, b);
+    }
+
+    /// Asks for the selected beatmap's sharp picture and advances its loading and cross-fade, while the main menu shows.
+    pub fn pump_menu_picture(&mut self, r: &mut Renderer) {
+        let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+        self.last_frame = Some(std::time::Instant::now());
+        if let Some((s, d)) = self.host.screen.selected {
+            self.menu_bg.want(&self.lib, s, d);
+        }
+        self.menu_bg.pump(r, dt);
+        self.bg.pump(r, dt);
     }
 
     /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).

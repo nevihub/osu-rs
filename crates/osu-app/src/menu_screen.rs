@@ -845,7 +845,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let (w, h) = r.size();
         m.resize(w as f32, h as f32);
         if let Some(l) = self.lazer.as_mut() {
-            l.pump_picture(r);
+            l.pump_menu_picture(r);
         }
         let actions = m.frame(&self.beat);
         self.lazer_menu = Some(m);
@@ -943,6 +943,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 // the game opens on lazer's main menu (no intro sequence yet)
                 self.lazer_menu = Some(menu);
                 self.screen = LazerScreen::Main;
+                // lazer: IntroScreen.LoadComplete with MenuMusic on: a random usable set (`RNG.Next`) is the first beatmap, its
+                // picture behind the main menu (background source Beatmap)
+                self.select_random_start();
                 if let Some(d) = self.shell.menu.selection() {
                     l.select(d.set.0 as u32, d.index as u16);
                     self.preview.selected(d, true);
@@ -952,6 +955,27 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             Err(e) => {
                 self.lazer_failed = true;
                 crate::diag_warn!("lazer song select unavailable, the stable list is shown: {e}");
+            }
+        }
+    }
+
+    /// Moves the old menu's cursor to a random set's first difficulty (a different one each session); the lazer screens follow it.
+    fn select_random_start(&mut self) {
+        let n = self.lib.sets().len();
+        if n == 0 {
+            return;
+        }
+        let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+        // a few tries: a set the menu's list hides (no osu!standard difficulty) or without a picture is skipped
+        for _ in 0..64 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let d = DifficultyRef { set: osu_library::SetId((x % n as u64) as usize), index: 0 };
+            // a set with a picture: the menu shows it (lazer would also take one without, and show its default picture)
+            let has_picture = self.lib.sets().get(d.set.0).is_some_and(|s| s.difficulties.iter().any(|x| !x.background_file.is_empty()));
+            if has_picture && self.shell.menu.select(d) {
+                return;
             }
         }
     }
@@ -1311,7 +1335,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         } else if main_on {
             // lazer's main menu over the beatmap's picture
             if let (Some(mut l), Some(mut m)) = (self.lazer.take(), self.lazer_menu.take()) {
-                l.draw_picture(&mut self.scene, w as f32, h as f32, m.background_level());
+                l.draw_menu_picture(&mut self.scene, w as f32, h as f32, m.background_level());
                 m.draw(&mut self.scene);
                 self.lazer = Some(l);
                 self.lazer_menu = Some(m);

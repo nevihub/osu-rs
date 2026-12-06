@@ -252,7 +252,7 @@ impl<'a> Menu<'a> {
             overlay: false,
             overlay_t: 0.0,
             scores: None,
-            rng: 0x9E37_79B9_7F4A_7C15,
+            rng: session_seed(),
             scan_note: None,
         };
         m.refilter(true);
@@ -1263,3 +1263,14 @@ fn set_speed(o: &mut PlayOptions, to: f64) {
     let target = if (o.speed - to).abs() < 1e-9 { 1.0 } else { to };
     o.step_speed(((target - o.speed) / crate::options::SPEED_STEP).round() as i32);
 }
+
+/// A seed that differs every session (lazer's `RNG` is a time-seeded `Random`).
+fn session_seed() -> u64 {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    // splitmix64 of the clock, never 0 (xorshift stays at 0)
+    let mut z = ns.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) | 1
+}
+
