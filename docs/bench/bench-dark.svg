@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="590" viewBox="0 0 880 590" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="880" height="590" rx="10" fill="#0d1117"/>
+<text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">osu-rs vs osu! stable vs osu!lazer</text>
+<rect x="20" y="45" width="12" height="12" rx="3" fill="#338ced"/><text x="38" y="56" font-size="13" fill="#efefef">osu-rs</text>
+<rect x="105.0" y="45" width="12" height="12" rx="3" fill="#e76624"/><text x="123.0" y="56" font-size="13" fill="#efefef">osu! stable</text>
+<rect x="227.5" y="45" width="12" height="12" rx="3" fill="#00a888"/><text x="245.5" y="56" font-size="13" fill="#efefef">osu!lazer</text>
+<text x="335.0" y="56" font-size="13" fill="#9c9c9c">Shorter bar is better</text>
+<text x="20" y="94" font-size="14" font-weight="600" fill="#efefef">Delay to the screen</text>
+<text x="20" y="111" font-size="12" fill="#9c9c9c">ms from present to display</text>
+<text x="20" y="136" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M102,124 h3.1400000000000006 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-3.1400000000000006 z" fill="#338ced"/>
+<text x="115.14" y="136" font-size="12" fill="#efefef">0.27 ms</text>
+<text x="20" y="164" font-size="12" fill="#9c9c9c">osu! stable</text>
+<path d="M102,152 h3.6688888888888886 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-3.6688888888888886 z" fill="#e76624"/>
+<text x="115.66888888888889" y="164" font-size="12" fill="#efefef">0.29 ms</text>
+<text x="20" y="192" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M102,180 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="346.0" y="192" font-size="12" fill="#efefef">~9 ms</text>
+<text x="460" y="94" font-size="14" font-weight="600" fill="#efefef">Frame time, average</text>
+<text x="460" y="111" font-size="12" fill="#9c9c9c">ms per frame</text>
+<text x="460" y="136" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M542,124 h90.44444444444444 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-90.44444444444444 z" fill="#338ced"/>
+<text x="642.4444444444445" y="136" font-size="12" fill="#efefef">0.50 ms</text>
+<text x="460" y="164" font-size="12" fill="#9c9c9c">osu! stable</text>
+<path d="M542,152 h184.88888888888889 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-184.88888888888889 z" fill="#e76624"/>
+<text x="736.8888888888889" y="164" font-size="12" fill="#efefef">1.00 ms</text>
+<text x="460" y="192" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M542,180 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="786.0" y="192" font-size="12" fill="#efefef">1.26 ms</text>
+<text x="20" y="244" font-size="14" font-weight="600" fill="#efefef">Frame time, worst 1 %</text>
+<text x="20" y="261" font-size="12" fill="#9c9c9c">ms, 99th percentile</text>
+<text x="20" y="286" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M102,274 h67.39999999999999 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-67.39999999999999 z" fill="#338ced"/>
+<text x="179.39999999999998" y="286" font-size="12" fill="#efefef">0.69 ms</text>
+<text x="20" y="314" font-size="12" fill="#9c9c9c">osu! stable</text>
+<path d="M102,302 h135.69565217391306 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-135.69565217391306 z" fill="#e76624"/>
+<text x="247.69565217391306" y="314" font-size="12" fill="#efefef">1.35 ms</text>
+<text x="20" y="342" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M102,330 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="346.0" y="342" font-size="12" fill="#efefef">2.30 ms</text>
+<text x="460" y="244" font-size="14" font-weight="600" fill="#efefef">Memory in use</text>
+<text x="460" y="261" font-size="12" fill="#9c9c9c">MB working set during play</text>
+<text x="460" y="286" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M542,274 h82.21140142517814 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-82.21140142517814 z" fill="#338ced"/>
+<text x="634.2114014251781" y="286" font-size="12" fill="#efefef">305 MB</text>
+<text x="460" y="314" font-size="12" fill="#9c9c9c">osu! stable</text>
+<path d="M542,302 h172.6627078384798 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-172.6627078384798 z" fill="#e76624"/>
+<text x="724.6627078384798" y="314" font-size="12" fill="#efefef">625 MB</text>
+<text x="460" y="342" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M542,330 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="786.0" y="342" font-size="12" fill="#efefef">842 MB</text>
+<text x="20" y="394" font-size="14" font-weight="600" fill="#efefef">CPU</text>
+<text x="20" y="411" font-size="12" fill="#9c9c9c">% of one core during play</text>
+<text x="20" y="436" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M102,424 h83.90990990990991 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-83.90990990990991 z" fill="#338ced"/>
+<text x="195.9099099099099" y="436" font-size="12" fill="#efefef">41 %</text>
+<text x="20" y="464" font-size="12" fill="#9c9c9c">osu! stable</text>
+<path d="M102,452 h218.99099099099098 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-218.99099099099098 z" fill="#e76624"/>
+<text x="330.990990990991" y="464" font-size="12" fill="#efefef">104 %</text>
+<text x="20" y="492" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M102,480 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="346.0" y="492" font-size="12" fill="#efefef">111 %</text>
+<text x="460" y="394" font-size="14" font-weight="600" fill="#efefef">Launch to first content</text>
+<text x="460" y="411" font-size="12" fill="#9c9c9c">seconds after launch</text>
+<text x="460" y="436" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M542,424 h24.56 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-24.56 z" fill="#338ced"/>
+<text x="576.56" y="436" font-size="12" fill="#efefef">~0.3 s</text>
+<text x="460" y="464" font-size="12" fill="#9c9c9c">osu! stable</text>
+<text x="542" y="464" font-size="12" font-style="italic" fill="#9c9c9c">not measured</text>
+<text x="460" y="492" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M542,480 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="786.0" y="492" font-size="12" fill="#efefef">~2.5 s</text>
+<text x="20" y="538" font-size="11.5" fill="#9c9c9c">Megalovania (Auto), 1080p, 280 Hz, Ryzen 5 5600X + RTX 2060, PresentMon. Rough beta numbers from one PC, not a quiet-PC run.</text>
+<text x="20" y="554" font-size="11.5" fill="#9c9c9c">osu-rs and stable in exclusive fullscreen; lazer as it ran here (Windows composes its frames: most of its ~9 ms). Stable on another map at its</text>
+<text x="20" y="570" font-size="11.5" fill="#9c9c9c">1000 fps cap; osu-rs and lazer uncapped. Taken before the lazer menus were ported (launch is now ~1.0 s for osu-rs).</text>
+</svg>

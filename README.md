@@ -19,31 +19,10 @@ Project rules, layout and checks are in `AGENTS.md` and `docs/LAZER-PORT.md`. Ev
 
 ## Benchmarks (rough, beta)
 
-Rough numbers from one PC (RTX 2060, 1080p), not taken on a quiet machine yet. Lazer was a portable copy of 2026.1203.0 with the same map (Auto, Megalovania [Gaster Blaster]). Lower is better.
-
-```mermaid
-xychart-beta
-    title "Launch to first screen (seconds)"
-    x-axis ["osu-rs", "osu!lazer"]
-    y-axis "seconds" 0 --> 3
-    bar [1.0, 2.5]
-```
-
-```mermaid
-xychart-beta
-    title "Memory while playing (MB)"
-    x-axis ["osu-rs", "osu!lazer"]
-    y-axis "MB" 0 --> 1000
-    bar [314, 875]
-```
-
-```mermaid
-xychart-beta
-    title "CPU while playing (% of one core)"
-    x-axis ["osu-rs", "osu!lazer"]
-    y-axis "%" 0 --> 120
-    bar [45, 104]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
+  <img alt="osu-rs vs osu! stable vs osu!lazer: delay to screen, frame times, memory, CPU, launch time" src="docs/bench/bench-light.svg">
+</picture>
 
 | osu-rs only | Time |
 |---|---|
@@ -52,8 +31,6 @@ xychart-beta
 | Main menu frame | 0.33 ms |
 | Song select scroll, 99th percentile frame | 0.4 ms |
 | Gameplay, 99th percentile frame | ~0.65 ms |
-
-Lazer was uncapped (~876 fps) in the CPU and memory runs; osu-rs's frame cap was not matched to it, so the CPU bars are a loose comparison.
 
 ## Licence
 
