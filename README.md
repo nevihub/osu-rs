@@ -64,7 +64,7 @@ osu-rs has no login, sends no scores and never talks to osu! servers. It doesn't
 
 A small C# tool runs lazer's own code and saves its answers: object positions and timing, judgements and scores for scripted inputs, and every element of every screen at fixed time steps. Each part of osu-rs is tested against those answers. Two fresh runs must agree before an answer is accepted. More than 1,100 tests run on every merge.
 
-osu-rs is written with AI coding agents and directed by the maintainer. Code only merges when it matches lazer's output.
+<sub><i>osu-rs is written with AI coding agents and directed by the maintainer. Code only merges when it matches lazer's output.</i></sub>
 
 ## Roadmap
 
