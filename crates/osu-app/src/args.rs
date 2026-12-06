@@ -10,7 +10,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
-               [--windowed] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--render-thread] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -99,6 +99,8 @@ pub struct Args {
     pub fixture_times: Vec<f64>,
     /// `--windowed`: open in a window whatever the display mode setting says (the test flags imply it).
     pub windowed: bool,
+    /// `--render-thread`: run GPU submit and present on a second thread (restart-level choice; adds ~1 frame of visual latency).
+    pub render_thread: bool,
 }
 
 impl Args {
@@ -188,6 +190,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         menu_script: None,
         play_keys: Vec::new(),
         windowed: false,
+        render_thread: false,
         fixture: None,
         fixture_name: None,
         fixture_times: Vec::new(),
@@ -233,6 +236,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
             "--mute" => a.mute = true,
             "--windowed" => a.windowed = true,
+            "--render-thread" => a.render_thread = true,
             "--no-hitsounds" => a.no_hitsounds = true,
             "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
             "--music-volume" => a.music_volume = Some(fraction(&mut it, "--music-volume")?),

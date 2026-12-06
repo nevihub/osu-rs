@@ -16,16 +16,25 @@ pub fn request() {
     WANTED.store(true, Ordering::Relaxed);
 }
 
+/// Consumes a pending screenshot request (`true` once after F12 was pressed).
+pub fn take_wanted() -> bool {
+    WANTED.swap(false, Ordering::Relaxed)
+}
+
+/// Reports that the current surface cannot be copied from.
+pub fn report_unsupported() {
+    say("screenshot: this display cannot be copied from".into());
+}
+
 /// Call right before drawing a frame.
 pub fn before_frame(r: &mut Renderer) {
-    if WANTED.swap(false, Ordering::Relaxed) && !r.request_capture() {
-        say("screenshot: this display cannot be copied from".into());
+    if take_wanted() && !r.request_capture() {
+        report_unsupported();
     }
 }
 
-/// Call right after drawing a frame: hands a finished copy to a worker thread.
-pub fn after_frame(r: &mut Renderer) {
-    let Some(cap) = r.take_capture() else { return };
+/// Hands a finished GPU capture to a worker thread to encode and save as PNG.
+pub fn spawn_save(cap: osu_render::Capture) {
     let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
         let msg = match cap.finish().map_err(|e| e.to_string()).and_then(|img| save(&img)) {
             Ok(path) => format!("screenshot saved: {}", path.display()),
@@ -36,6 +45,12 @@ pub fn after_frame(r: &mut Renderer) {
     if spawned.is_err() {
         say("screenshot failed: could not start a thread".into());
     }
+}
+
+/// Call right after drawing a frame: hands a finished copy to a worker thread.
+pub fn after_frame(r: &mut Renderer) {
+    let Some(cap) = r.take_capture() else { return };
+    spawn_save(cap);
 }
 
 /// A message to show (a saved file name or an error), if one is waiting.

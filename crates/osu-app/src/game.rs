@@ -13,6 +13,7 @@ use crate::settings::{self, DisplayMode, FrameLimit, Settings};
 use crate::shell::Shell;
 use crate::ui_assets::UiAssets;
 use osu_library::Library;
+use crate::render_thread::RenderHost;
 use osu_render::{PresentPreference, RenderConfig, Renderer};
 
 use std::sync::Arc;
@@ -539,7 +540,7 @@ impl Game<'_, '_, '_> {
     }
 
     /// The window and renderer of whichever screen is up have to move: takes them out.
-    fn take_gfx(&mut self) -> Option<(Arc<Window>, Renderer)> {
+    fn take_gfx(&mut self) -> Option<(Arc<Window>, RenderHost)> {
         if let Some(p) = self.play.as_mut() {
             return p.detach(&mut self.kit);
         }
@@ -547,7 +548,7 @@ impl Game<'_, '_, '_> {
     }
 
     /// Starts `play` on the window and renderer that were taken out.
-    fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, Renderer)) {
+    fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, RenderHost)) {
         match play.attach(gfx.0, gfx.1, &mut self.kit) {
             Ok(()) => {
                 hub::set_background(play.background());
@@ -777,8 +778,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             Ok(r) => r,
             Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),
         };
+        let use_render_thread = self.args.render_thread || set.render_thread;
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
-        println!("adapter: {} ({:?}), present mode: {:?}", r.adapter_name(), r.backend(), r.present_mode());
+        println!("adapter: {} ({:?}), present mode: {:?}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), if use_render_thread { "on" } else { "off" });
         diag::session_set(
             "gfx",
             serde_json::json!({
@@ -787,6 +789,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "driver": r.adapter_driver(),
                 "present_mode": r.present_mode().map(|m| format!("{m:?}")),
                 "surface_format": format!("{:?}", r.surface_format()),
+                "render_thread": use_render_thread,
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
         );
@@ -816,14 +819,15 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let ui_started = Instant::now();
         self.kit.ui = Some(UiAssets::load(&mut r));
         println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
+        let host = RenderHost::new(r, use_render_thread);
         self.window = Some(Arc::clone(&window));
         if let Some((args, loaded)) = self.first_play.take() {
             match app::new_play(self.proxy.clone(), args, loaded, false, &mut self.kit) {
-                Ok(play) => self.start_play(el, play, (window, r)),
+                Ok(play) => self.start_play(el, play, (window, host)),
                 Err(e) => self.fail(el, e),
             }
         } else if let Some(menu) = self.menu.as_mut() {
-            menu.attach(window, r, &self.kit);
+            menu.attach(window, host, &self.kit);
         }
     }
 

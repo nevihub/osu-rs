@@ -6,6 +6,7 @@ use crate::menu_images::{self, MenuImages};
 use crate::lazer_menu::{self, LazerMenu, MenuAction};
 use crate::lazer_flow::{self, Flow, LoaderAction, ResultsAction, ResultsHandoff};
 use crate::lazer_select::{self, LazerSelect};
+use crate::render_thread::RenderHost;
 use crate::shell::{Launch, Next, Shell};
 use crate::sounds::AudioSettings;
 use osu_audio::{AudioEngine, DecodedMusic};
@@ -15,7 +16,7 @@ use osu_lazer::song_select::footer::FooterEvent;
 use osu_lazer::song_select::host::{HostEvent, HostKey};
 use osu_lazer::song_select::screen::ScreenEvent;
 use osu_menu::{Event, Key};
-use osu_render::{Renderer, Scene};
+use osu_render::Scene;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::rc::Rc;
@@ -524,7 +525,7 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     pub(crate) shell: &'s mut Shell<'a>,
     args: &'r Args,
     window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    renderer: Option<RenderHost>,
     scene: Scene,
     last: Instant,
     start: Instant,
@@ -1221,21 +1222,21 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
     /// time (`kit.ui` is made by the owner of the window) and stay there while a play uses the window.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut r: Renderer, kit: &Kit) {
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: RenderHost, kit: &Kit) {
         if !self.images.slots_reserved {
             self.shell.menu.clear_ui();
             if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
                 self.shell.menu.set_ui(u);
             }
-            menu_images::reserve_slots(&mut r, &mut self.shell.menu);
+            host.with_renderer(|r| menu_images::reserve_slots(r, &mut self.shell.menu));
             self.images.slots_reserved = true;
         }
         // The menu draws the skin's cursor itself.
         window.set_cursor_visible(false);
         self.shell.menu.draw_cursor = true;
         crate::ui_assets::install_menu_pictures();
-        let (w, h) = r.size();
-        self.renderer = Some(r);
+        let (w, h) = host.size();
+        self.renderer = Some(host);
         self.window = Some(window);
         self.exit = None;
         // The window may have been resized during a play.
@@ -1257,7 +1258,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
-    pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, Renderer)> {
+    pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, RenderHost)> {
         self.preview.suspend();
         Some((self.window.take()?, self.renderer.take()?))
     }
@@ -1558,15 +1559,18 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if self.exit.is_some() {
             return;
         }
-        // The swap chain's wait (frame latency, vsync) comes first; what the frame shows is worked out after it.
-        let image = match self.renderer.as_ref().map(Renderer::acquire) {
-            Some(Ok(f)) => Some(f),
-            Some(Err(e)) => {
-                crate::diag_warn!("render error: {e}");
-                self.exit = Some(MenuExit::Quit);
-                return;
-            }
-            None => None,
+        // On the single-thread path, the swap chain's wait (frame latency, vsync) comes first; what the frame shows
+        // is worked out after it. On the render-thread path, the render thread acquires on its own.
+        let image = match self.renderer.as_ref() {
+            Some(RenderHost::Direct(r)) => match r.acquire() {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    crate::diag_warn!("render error: {e}");
+                    self.exit = Some(MenuExit::Quit);
+                    return;
+                }
+            },
+            Some(RenderHost::Threaded(_)) | None => None,
         };
         // The time step is read after the wait, so the motion it drives matches the moment the frame is shown.
         let now = Instant::now();
@@ -1590,10 +1594,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.sync_scores();
         let main_on = self.main_active();
         let flow_on = self.flow_active();
-        let Some(r) = self.renderer.as_mut() else { return };
-        // Minimised or hidden: nothing can be drawn.
-        let Some(image) = image.filter(osu_render::Frame::is_drawable) else { return };
-        let (w, h) = r.size();
+        let Some(host) = self.renderer.as_mut() else { return };
+        // Minimised or hidden on the single-thread path: nothing can be drawn.
+        if !host.is_threaded() && !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
+            return;
+        }
+        let (w, h) = host.size();
         self.scene.clear();
         let lazer_on = self.lazer.is_some() && lazer_select::wanted();
         if flow_on {
@@ -1640,7 +1646,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         } else {
             self.shell.menu.draw_backdrop = true;
             self.shell.menu.build(&mut self.scene, w, h);
-            self.images.pump(&mut self.shell.menu, r);
+            self.images.pump_host(&mut self.shell.menu, host);
         }
         if let Some(n) = self.shell.notice.as_ref() {
             n.draw(&mut self.scene, w as f32, h as f32);
@@ -1649,16 +1655,39 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(e) = self.preview.engine.as_ref() {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
-        crate::hub::paint(&mut self.scene, r);
-        crate::screenshot::before_frame(r);
-        let rendered = r.render_to(image, &self.scene);
-        crate::screenshot::after_frame(r);
-        if let Ok(s) = &rendered {
-            crate::hub::feed_gpu(s.gpu_time);
-        }
-        if let Err(e) = rendered {
-            crate::diag_warn!("render error: {e}");
-            self.exit = Some(MenuExit::Quit);
+        crate::hub::paint_host(&mut self.scene, host);
+        match host {
+            RenderHost::Direct(r) => {
+                let image = image.expect("acquired frame on direct path");
+                crate::screenshot::before_frame(r);
+                let rendered = r.render_to(image, &self.scene);
+                crate::screenshot::after_frame(r);
+                if let Ok(s) = &rendered {
+                    crate::hub::feed_gpu(s.gpu_time);
+                }
+                if let Err(e) = rendered {
+                    crate::diag_warn!("render error: {e}");
+                    self.exit = Some(MenuExit::Quit);
+                }
+            }
+            RenderHost::Threaded(t) => {
+                let capture = crate::screenshot::take_wanted();
+                if let Some(out) = t.submit(&mut self.scene, None, capture) {
+                    if out.capture_unsupported {
+                        crate::screenshot::report_unsupported();
+                    }
+                    if let Some(cap) = out.capture {
+                        crate::screenshot::spawn_save(cap);
+                    }
+                    match out.stats {
+                        Ok(s) => crate::hub::feed_gpu(s.gpu_time),
+                        Err(e) => {
+                            crate::diag_warn!("render error: {e}");
+                            self.exit = Some(MenuExit::Quit);
+                        }
+                    }
+                }
+            }
         }
         if !self.first_frame_noted {
             self.first_frame_noted = true;

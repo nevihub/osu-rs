@@ -205,6 +205,8 @@ pub struct Settings {
     pub beatmap_hitsounds: Option<bool>,
     /// The first combo break of a play always makes its sound (lazer: `AlwaysPlayFirstComboBreak`); `None`: lazer's `game.ini`.
     pub first_combo_break: Option<bool>,
+    /// Run GPU submit and present on a second thread (default off; adds ~1 frame of visual latency; restart to apply).
+    pub render_thread: bool,
 }
 
 impl Default for Settings {
@@ -240,6 +242,7 @@ impl Default for Settings {
             positional: None,
             beatmap_hitsounds: None,
             first_combo_break: None,
+            render_thread: false,
         }
     }
 }
@@ -284,6 +287,7 @@ impl Settings {
             "positional_hitsounds_level": self.positional,
             "beatmap_hitsounds": self.beatmap_hitsounds,
             "always_play_first_combo_break": self.first_combo_break,
+            "render_thread": self.render_thread,
         })
     }
 
@@ -379,6 +383,9 @@ impl Settings {
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
         }
+        if let Some(b) = flag("render_thread") {
+            s.render_thread = b;
+        }
         s
     }
 
@@ -405,6 +412,7 @@ impl Settings {
         }
         a.exclusive_in_play |= self.exclusive_audio;
         a.no_raw_input |= !self.raw_input;
+        a.render_thread |= self.render_thread;
     }
 }
 
@@ -969,5 +977,20 @@ mod tests {
         assert_eq!(a.volume, Some(0.5));
         assert_eq!(a.music_volume, Some(0.4));
         assert_eq!(a.fps_cap, Some(240.0));
+    }
+
+    #[test]
+    fn render_thread_defaults_false_and_round_trips() {
+        assert!(!Settings::default().render_thread);
+        let s = Settings { render_thread: true, ..Settings::default() };
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert!(back.render_thread);
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        save_to(&file, &s).unwrap();
+        assert!(load_from(&file, None, None).render_thread);
+        // An older file without the key keeps the default (false).
+        std::fs::write(&file, r#"{"schema": 2, "volume_master": 0.5}"#).unwrap();
+        assert!(!load_from(&file, None, None).render_thread);
     }
 }

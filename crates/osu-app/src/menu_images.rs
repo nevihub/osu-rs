@@ -125,6 +125,41 @@ impl MenuImages {
             }
         }
     }
+
+    /// Like [`pump`](Self::pump), for a [`crate::render_thread::RenderHost`]: only touches the render thread when a
+    /// finished image is ready to upload.
+    pub fn pump_host(&mut self, menu: &mut Menu, host: &mut crate::render_thread::RenderHost) {
+        let wants = menu.take_image_wants();
+        if !wants.is_empty() {
+            let (lock, cv) = &*self.queue;
+            if let Ok(mut q) = lock.lock() {
+                for want in wants {
+                    let before = q.wants.len();
+                    q.wants.retain(|old| old.slot.id != want.slot.id && !(old.key.kind == ImageKind::Background && want.key.kind == ImageKind::Background));
+                    let dropped = before - q.wants.len();
+                    self.dropped_stale += dropped;
+                    self.pending = self.pending.saturating_sub(dropped);
+                    q.wants.push_back(want);
+                    self.pending += 1;
+                }
+                cv.notify_all();
+            }
+        }
+        let mut budget = UPLOAD_BYTES_PER_FRAME;
+        while budget > 0 && let Ok(d) = self.done.try_recv() {
+            self.pending = self.pending.saturating_sub(1);
+            match d.pixels {
+                Some(px) => {
+                    if menu.accept_image(d.want.key, d.want.ticket) {
+                        let [w, h] = [d.want.slot.size[0] as u32, d.want.slot.size[1] as u32];
+                        host.with_renderer(|r| r.update_image(d.want.slot.id, &px, w, h));
+                        budget = budget.saturating_sub(px.len());
+                    }
+                }
+                None => menu.image_failed(d.want.key, d.want.ticket),
+            }
+        }
+    }
 }
 
 impl Drop for MenuImages {

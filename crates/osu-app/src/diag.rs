@@ -700,6 +700,7 @@ fn settings_json() -> Value {
         "exclusive_audio": s.exclusive_audio,
         "raw_input": s.raw_input,
         "hit_lighting": s.hit_lighting,
+        "render_thread": s.render_thread,
     })
 }
 

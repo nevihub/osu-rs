@@ -51,6 +51,7 @@ pub mod prewarm;
 pub mod probe;
 pub mod qos;
 pub mod rawinput;
+pub mod render_thread;
 #[cfg(all(feature = "sample", windows))]
 pub mod sampler;
 pub mod scores;

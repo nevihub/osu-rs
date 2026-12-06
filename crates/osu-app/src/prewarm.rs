@@ -134,6 +134,45 @@ impl Prewarm {
         false
     }
 
+    /// Like [`poll`](Self::poll), for a [`crate::render_thread::RenderHost`]: only pauses the render thread when a
+    /// finished mesh batch has actually arrived (or on the first call to set the budget).
+    pub fn poll_host(&mut self, host: &mut crate::render_thread::RenderHost) -> bool {
+        if !self.budget_set {
+            host.with_renderer(|r| {
+                r.clear_slider_meshes();
+                r.reserve_slider_meshes(self.gpu_bytes.0, self.gpu_bytes.1);
+                r.set_mesh_budget_mib(self.budget_mib);
+            });
+            self.budget_set = true;
+        }
+        let began = Instant::now();
+        loop {
+            match self.rx.try_recv() {
+                Ok(batch) => {
+                    self.added += host.with_renderer(|r| {
+                        if self.lazer {
+                            let layout = r.layout();
+                            r.add_slider_meshes(batch.into_iter().map(|(id, m)| (SliderId(osu_lazer::playfield::renderer_mesh_id(id.0, &layout)), m)))
+                        } else {
+                            r.add_slider_meshes(batch)
+                        }
+                    });
+                    if began.elapsed() >= SLICE {
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.add_time += began.elapsed();
+                    self.report();
+                    return true;
+                }
+            }
+        }
+        self.add_time += began.elapsed();
+        false
+    }
+
     fn report(&mut self) {
         if !self.reported {
             self.reported = true;

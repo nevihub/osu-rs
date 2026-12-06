@@ -91,6 +91,30 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
     });
 }
 
+/// Like [`paint`], for screens owning a [`crate::render_thread::RenderHost`]. Never touches the render thread while
+/// the options panel is closed and GPU timing has not toggled.
+pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost) {
+    let size = host.size();
+    crate::lazer_settings::paint(scene, size);
+    with(|h| {
+        if !std::mem::take(&mut h.tablet_fed) {
+            h.feed_tablet(crate::rawinput::qpc_now());
+        }
+    });
+    with(|h| {
+        let want = h.overlay.visible() || gpu_timing_env();
+        if want != h.gpu_on {
+            h.gpu_on = host.set_gpu_timing(want);
+        }
+        if h.options.visible() {
+            host.with_renderer(|r| h.options.paint(scene, r, h.pointer));
+        }
+        if h.overlay.visible() {
+            h.overlay.paint(scene, size);
+        }
+    });
+}
+
 /// The audio side for the overlay, once per frame by the screen that has an engine. Does nothing while the overlay
 /// is hidden. `clock_ms` is the game clock (ms of music) read this frame.
 /// The GPU time of the frame just rendered (about two frames old; `None` while not timed).

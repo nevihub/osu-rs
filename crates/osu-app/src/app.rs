@@ -19,9 +19,10 @@ use crate::offscreen::{load_replay, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
 use crate::music_gate::{MusicGate, Poll};
+use crate::render_thread::RenderHost;
 use osu_audio::{AudioEngine, Clock, SpeedMode};
 use osu_core::{Mods, PlayableBeatmap};
-use osu_render::{Renderer, Scene};
+use osu_render::Scene;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -237,7 +238,7 @@ pub(crate) struct App {
     /// The pause overlay was left with Continue and the orange cursor waits for its click (`OsuResumeOverlay`).
     resume_wait: bool,
     window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    renderer: Option<RenderHost>,
     scene: Scene,
     input: InputFrame,
     rate: f64,
@@ -1306,7 +1307,7 @@ impl App {
     /// Continue on the pause overlay: `Player.Resume` -> `DrawableRuleset.RequestResume`. The orange cursor asks for a click where the gameplay
     /// cursor was; without a mouse cursor in the window (autoplay, a replay, the pointer outside) the play goes on at once.
     fn begin_resume(&mut self) {
-        let size = self.renderer.as_ref().map(Renderer::size);
+        let size = self.renderer.as_ref().map(RenderHost::size);
         let at = self.renderer.as_ref().map(|r| r.playfield_to_screen(self.input.cursor));
         if let (Some((w, h)), Some(at), true) = (size, at, self.play && self.replay.is_none() && !self.args.auto && self.input.mouse_seen) {
             let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= w as f32 && at[1] <= h as f32;
@@ -1546,16 +1547,19 @@ impl App {
             return;
         }
         self.schedule_next_frame();
-        // The swap chain's wait (frame latency, vsync) happens here, before input and the clock are read: the frame is
-        // then drawn from data as fresh as it can be and presented as soon as it is composed.
-        let image = match self.renderer.as_ref().map(Renderer::acquire) {
-            Some(Ok(f)) => Some(f),
-            Some(Err(e)) => {
-                crate::diag_warn!("render error: {e}");
-                self.finish(PlayEnd::Closed);
-                return;
-            }
-            None => None,
+        // On the single-thread path, the swap chain's wait (frame latency, vsync) happens here, before input and the
+        // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
+        // composed. On the render-thread path, the render thread calls acquire() itself while we build the next frame.
+        let image = match self.renderer.as_ref() {
+            Some(RenderHost::Direct(r)) => match r.acquire() {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    crate::diag_warn!("render error: {e}");
+                    self.finish(PlayEnd::Closed);
+                    return;
+                }
+            },
+            Some(RenderHost::Threaded(_)) | None => None,
         };
         self.scripted_keys();
         self.tick_lazer_overlays();
@@ -1722,10 +1726,12 @@ impl App {
         }
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
-        let Some(r) = self.renderer.as_mut() else { return };
-        // Minimised or hidden: nothing can be drawn (the play itself went on above).
-        let Some(image) = image.filter(osu_render::Frame::is_drawable) else { return };
-        let (w, h) = r.size();
+        let Some(host) = self.renderer.as_mut() else { return };
+        // Minimised or hidden on the single-thread path: nothing can be drawn (the play itself went on above).
+        if !host.is_threaded() && !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
+            return;
+        }
+        let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {
             time_ms: t,
@@ -1826,27 +1832,64 @@ impl App {
             self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
-        crate::hub::paint(&mut self.scene, r);
-        crate::screenshot::before_frame(r);
-        let render_started = Instant::now();
-        let rendered = r.render_to(image, &self.scene);
-        self.stats.d.render_us(render_started.elapsed().as_micros() as u64);
-        crate::screenshot::after_frame(r);
-        let presented = rawinput::qpc_now();
-        if let Ok(s) = &rendered {
-            crate::hub::feed_gpu(s.gpu_time);
-            self.stats.d.render_phases(s);
-        }
-        if let Err(e) = rendered {
-            crate::diag_warn!("render error: {e}");
-            self.finish(PlayEnd::Closed);
-        }
-        if let Some(stamp) = self.stats.pending_stamp.take() {
-            let d = self.qpc.ms_between(stamp, presented);
-            self.stats.present_frames += 1;
-            self.stats.present_delay_sum_ms += d;
-            self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
-            self.stats.d.present.record_ms(d);
+        crate::hub::paint_host(&mut self.scene, host);
+        match host {
+            RenderHost::Direct(r) => {
+                let image = image.expect("acquired frame on direct path");
+                crate::screenshot::before_frame(r);
+                let render_started = Instant::now();
+                let rendered = r.render_to(image, &self.scene);
+                self.stats.d.render_us(render_started.elapsed().as_micros() as u64);
+                crate::screenshot::after_frame(r);
+                let presented = rawinput::qpc_now();
+                if let Ok(s) = &rendered {
+                    crate::hub::feed_gpu(s.gpu_time);
+                    self.stats.d.render_phases(s);
+                }
+                if let Err(e) = rendered {
+                    crate::diag_warn!("render error: {e}");
+                    self.finish(PlayEnd::Closed);
+                }
+                if let Some(stamp) = self.stats.pending_stamp.take() {
+                    let d = self.qpc.ms_between(stamp, presented);
+                    self.stats.present_frames += 1;
+                    self.stats.present_delay_sum_ms += d;
+                    self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
+                    self.stats.d.present.record_ms(d);
+                }
+            }
+            RenderHost::Threaded(t) => {
+                let capture = crate::screenshot::take_wanted();
+                let pending_stamp = self.stats.pending_stamp.take();
+                let handover_started = Instant::now();
+                let outcome = t.submit(&mut self.scene, pending_stamp, capture);
+                self.stats.d.render_us(handover_started.elapsed().as_micros() as u64);
+                if let Some(out) = outcome {
+                    if out.capture_unsupported {
+                        crate::screenshot::report_unsupported();
+                    }
+                    if let Some(cap) = out.capture {
+                        crate::screenshot::spawn_save(cap);
+                    }
+                    match out.stats {
+                        Ok(s) => {
+                            crate::hub::feed_gpu(s.gpu_time);
+                            self.stats.d.render_phases(&s);
+                        }
+                        Err(e) => {
+                            crate::diag_warn!("render error: {e}");
+                            self.finish(PlayEnd::Closed);
+                        }
+                    }
+                    if let Some(stamp) = out.pending_stamp {
+                        let d = self.qpc.ms_between(stamp, out.presented_qpc);
+                        self.stats.present_frames += 1;
+                        self.stats.present_delay_sum_ms += d;
+                        self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
+                        self.stats.d.present.record_ms(d);
+                    }
+                }
+            }
         }
         self.stats.d.frame_work(now.elapsed());
         if !self.first_frame_noted {
@@ -2013,7 +2056,7 @@ impl App {
 
     /// Uploads the map's picture once its decode thread is done. The picture is always decoded (the intro shows it even
     /// at 100 % dim), off the frame path.
-    fn upload_background(&mut self, r: &mut Renderer) {
+    fn upload_background(&mut self, host: &mut RenderHost) {
         let Some(rx) = self.background_rx.as_ref() else { return };
         let px = match rx.try_recv() {
             Ok(px) => px,
@@ -2022,7 +2065,7 @@ impl App {
         };
         self.background_rx = None;
         if let Some(px) = px {
-            self.background = self.background_slot.filter(|s| r.update_image(s.id, &px, 1280, 720));
+            self.background = self.background_slot.filter(|s| host.with_renderer(|r| r.update_image(s.id, &px, 1280, 720)));
             crate::hub::set_background(self.background);
         }
     }
@@ -2072,83 +2115,91 @@ impl App {
 
     /// Takes over the window and its renderer and starts the play. The pictures in `kit` are used if they are there
     /// and uploaded (into `kit`) if not. Fails when the skin cannot be drawn.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut r: Renderer, kit: &mut Kit) -> Result<(), String> {
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: RenderHost, kit: &mut Kit) -> Result<(), String> {
         let assets_started = Instant::now();
         self.assets = kit.assets.take().unwrap_or_default();
-        self.ui = Some(kit.ui.take().unwrap_or_else(|| UiAssets::load(&mut r)));
-        if self.background_bytes.is_some() {
-            if kit.play_bg.is_none() {
-                kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
-            }
-            self.background_slot = kit.play_bg;
-            // Decoded on a thread: the intro fades the picture out even at 100 % dim (stable's look).
-            if let Some(bytes) = self.background_bytes.take() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.background_rx = Some(rx);
-                let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
-                    let _ = tx.send(crate::menu_images::prepare(&bytes, 1280, 720));
-                });
-                if spawned.is_err() {
-                    self.background_rx = None;
+        let attach_res: Result<(), String> = host.with_renderer(|r| {
+            self.ui = Some(kit.ui.take().unwrap_or_else(|| UiAssets::load(r)));
+            if self.background_bytes.is_some() {
+                if kit.play_bg.is_none() {
+                    kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
+                }
+                self.background_slot = kit.play_bg;
+                // Decoded on a thread: the intro fades the picture out even at 100 % dim (stable's look).
+                if let Some(bytes) = self.background_bytes.take() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.background_rx = Some(rx);
+                    let spawned = std::thread::Builder::new().name("bg-decode".into()).spawn(move || {
+                        let _ = tx.send(crate::menu_images::prepare(&bytes, 1280, 720));
+                    });
+                    if spawned.is_err() {
+                        self.background_rx = None;
+                    }
                 }
             }
-        }
-        for l in kit.skin_stale.drain(..) {
-            l.free(&mut r);
-        }
-        if !skin_reusable(kit.skin_for.as_deref(), self.args.skin.as_deref()) {
-            kit.discard_skin();
             for l in kit.skin_stale.drain(..) {
-                l.free(&mut r);
+                l.free(r);
             }
-        }
-        if kit.skin.is_none() {
-            kit.skin_for = self.args.skin.clone();
-            match crate::legacy::load(&mut r, self.args.skin.as_deref()) {
-                Ok(crate::legacy::Selection::Legacy(l)) => {
-                    println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
-                    crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
-                    self.stats.d.skin_load_ms = Some(l.load_ms);
-                    kit.skin = Some(Some(*l));
-                }
-                Ok(crate::legacy::Selection::Argon) => {
-                    println!("skin: Argon");
-                    self.stats.d.skin_load_ms = Some(0.0);
-                    kit.skin = Some(None);
-                }
-                Err(e) => {
-                    crate::diag_warn!("osu-app: {e}");
-                    // The owner takes the window and renderer back with `detach` and shows the menu again.
-                    self.skin_failed = true;
-                    self.renderer = Some(r);
-                    self.window = Some(window);
-                    return Err(e);
+            if !skin_reusable(kit.skin_for.as_deref(), self.args.skin.as_deref()) {
+                kit.discard_skin();
+                for l in kit.skin_stale.drain(..) {
+                    l.free(r);
                 }
             }
-        }
-        self.legacy = kit.skin.as_mut().and_then(Option::take);
-        self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
-        // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
-        if let Some(l) = self.legacy.as_mut() {
-            let s = crate::settings::current();
-            l.cursor_size = s.cursor_size;
-            l.hit_lighting = s.hit_lighting;
-        }
-        match &self.legacy {
-            Some(l) => {
-                let (mode, life) = l.trail_mode();
-                self.trail.set_mode(mode, life);
+            if kit.skin.is_none() {
+                kit.skin_for = self.args.skin.clone();
+                match crate::legacy::load(r, self.args.skin.as_deref()) {
+                    Ok(crate::legacy::Selection::Legacy(l)) => {
+                        println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+                        crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
+                        self.stats.d.skin_load_ms = Some(l.load_ms);
+                        kit.skin = Some(Some(*l));
+                    }
+                    Ok(crate::legacy::Selection::Argon) => {
+                        println!("skin: Argon");
+                        self.stats.d.skin_load_ms = Some(0.0);
+                        kit.skin = Some(None);
+                    }
+                    Err(e) => {
+                        crate::diag_warn!("osu-app: {e}");
+                        self.skin_failed = true;
+                        return Err(e);
+                    }
+                }
             }
-            None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::ARGON_INTERVAL, avoid_near_cursor: false }, 300.0),
+            self.legacy = kit.skin.as_mut().and_then(Option::take);
+            self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
+            // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
+            if let Some(l) = self.legacy.as_mut() {
+                let s = crate::settings::current();
+                l.cursor_size = s.cursor_size;
+                l.hit_lighting = s.hit_lighting;
+            }
+            match &self.legacy {
+                Some(l) => {
+                    let (mode, life) = l.trail_mode();
+                    self.trail.set_mode(mode, life);
+                }
+                None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::ARGON_INTERVAL, avoid_near_cursor: false }, 300.0),
+            }
+            let argon_started = Instant::now();
+            self.assets.ensure(r, self.legacy.is_none());
+            self.attach_lazer_hud(kit, r);
+            self.attach_lazer_field(kit, r);
+            self.attach_legacy_mods();
+            let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
+            println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
+            crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
+            // The play's own colour behind everything (100 % dim: black), so the frame needs no full-screen quad.
+            r.set_clear_color(BLACK);
+            Ok(())
+        });
+        if let Err(e) = attach_res {
+            // The owner takes the window and renderer back with `detach` and shows the menu again.
+            self.renderer = Some(host);
+            self.window = Some(window);
+            return Err(e);
         }
-        let argon_started = Instant::now();
-        self.assets.ensure(&mut r, self.legacy.is_none());
-        self.attach_lazer_hud(kit, &mut r);
-        self.attach_lazer_field(kit, &mut r);
-        self.attach_legacy_mods();
-        let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
-        println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
-        crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
         if let Some(l) = &self.legacy {
             self.pf.recolour(l);
         }
@@ -2159,9 +2210,7 @@ impl App {
         if let (Some(raw), Some(id)) = (self.raw.as_ref(), rawinput::window_id(&window)) {
             raw.set_window(id);
         }
-        // The play's own colour behind everything (100 % dim: black), so the frame needs no full-screen quad.
-        r.set_clear_color(BLACK);
-        self.renderer = Some(r);
+        self.renderer = Some(host);
         self.window = Some(window);
         self.poll_prewarm();
         if !self.gate.waiting() {
@@ -2178,7 +2227,7 @@ impl App {
     /// Presentation=Lazer with an Argon or Triangles skin: this play draws lazer's HUD. Its fonts and textures are loaded on the
     /// first such play of the run and kept in `kit`; each play builds only its node tree.
     // shortcut: a file skin keeps the legacy HUD; upgrade when lazer's `LegacySkin` HUD layout is ported.
-    fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut Renderer) {
+    fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
         self.lazer_hud = None;
         let Some(skin) = crate::lazer_hud::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) else { return };
         let mut hud = match kit.lazer_hud.take() {
@@ -2230,7 +2279,7 @@ impl App {
     /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on
     /// the first such play of the run and kept in `kit`; each play builds only its playfield.
     // shortcut: a file skin keeps the legacy painter; upgrade when lazer's legacy skin playfields are ported.
-    fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut Renderer) {
+    fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
             return;
@@ -2268,7 +2317,7 @@ impl App {
     }
 
     /// Gives the window and renderer back (the play has ended) and puts what was uploaded into `kit`.
-    pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
+    pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, RenderHost)> {
         kit.assets = Some(std::mem::take(&mut self.assets));
         if let Some(mut h) = self.lazer_hud.take() {
             h.end_play();
@@ -2288,12 +2337,14 @@ impl App {
             p.stop_all(&self.audio);
         }
         self.audio.pause();
-        let (w, mut r) = (self.window.take()?, self.renderer.take()?);
+        let (w, mut host) = (self.window.take()?, self.renderer.take()?);
         // The map's slider meshes are not wanted in the menu.
-        r.clear_slider_meshes();
-        r.set_clear_color(crate::game::MENU_BACKGROUND);
+        host.with_renderer(|r| {
+            r.clear_slider_meshes();
+            r.set_clear_color(crate::game::MENU_BACKGROUND);
+        });
         w.set_cursor_visible(true);
-        Some((w, r))
+        Some((w, host))
     }
 
     /// After the play's report: its map's hit sounds are unloaded from the engine (the skin's stay) and the raw input
@@ -2311,7 +2362,7 @@ impl App {
     /// the map first.
     fn poll_prewarm(&mut self) {
         let (Some(pw), Some(r)) = (self.prewarm.as_mut(), self.renderer.as_mut()) else { return };
-        if pw.poll(r) {
+        if pw.poll_host(r) {
             self.prewarm = None;
         }
     }

@@ -14,7 +14,9 @@ use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
 use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
-use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Renderer, Scene, UiQuad, UiTexture};
+use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Scene, UiQuad, UiTexture};
+#[cfg(test)]
+use osu_render::Renderer;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -261,7 +263,8 @@ impl Background {
     }
 
     /// Uploads a finished picture (one per frame) and advances the cross-fade and the blur.
-    fn pump(&mut self, r: &mut Renderer, dt_ms: f64) {
+    /// Only touches the render thread when a finished picture has actually arrived.
+    fn pump_host(&mut self, host: &mut crate::render_thread::RenderHost, dt_ms: f64) {
         while let Ok(done) = self.rx.try_recv() {
             if done.id != self.asked_id {
                 continue;
@@ -272,15 +275,15 @@ impl Background {
                 self.fade.clear();
                 continue;
             };
-            let Some(id) = r.create_picture(&px.rgba, px.size[0], px.size[1]) else {
+            let id = host.with_renderer(|r| r.create_picture(&px.rgba, px.size[0], px.size[1]));
+            let Some(id) = id else {
                 self.shown = key;
                 self.fade.clear();
                 continue;
             };
-            // the slot the new picture takes held the one two pictures ago, which no layer shows any more
             let slot = self.fade.show_new();
             if let Some(old) = self.slots[slot].replace(Picture { id, size: px.size }) {
-                r.remove_picture(old.id);
+                host.with_renderer(|r| r.remove_picture(old.id));
             }
             self.shown = key;
             break;
@@ -579,14 +582,14 @@ impl LazerSelect {
 
     /// One frame: the screen's logic, the beat from the preview track (`track_ms`: where the music is in the song, `None` when nothing
     /// plays), the picture's cross-fade. Returns what the app has to do.
-    pub fn frame(&mut self, track_ms: Option<f64>, r: &mut Renderer) -> Vec<HostEvent> {
+    pub fn frame(&mut self, track_ms: Option<f64>, host: &mut crate::render_thread::RenderHost) -> Vec<HostEvent> {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         self.last_frame = Some(std::time::Instant::now());
         self.follow_settings();
         self.host.screen.model.true_random = crate::settings::true_random();
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
-        self.bg.pump(r, dt);
+        self.bg.pump_host(host, dt);
         let events = self.host.frame(now);
         if let Some(t) = track_ms {
             let m = self.map.borrow();
@@ -617,22 +620,22 @@ impl LazerSelect {
     }
 
     /// Asks for the selected beatmap's sharp picture and advances its loading and cross-fade, while the main menu shows.
-    pub fn pump_menu_picture(&mut self, r: &mut Renderer) {
+    pub fn pump_menu_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
         let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         self.last_frame = Some(std::time::Instant::now());
         if let Some((s, d)) = self.host.screen.selected {
             self.menu_bg.want(&self.lib, s, d);
         }
-        self.menu_bg.pump(r, dt);
+        self.menu_bg.pump_host(host, dt);
         self.follow_settings();
-        self.bg.pump(r, dt);
+        self.bg.pump_host(host, dt);
     }
 
     /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).
-    pub fn pump_picture(&mut self, r: &mut Renderer) {
+    pub fn pump_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
         let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         self.last_frame = Some(std::time::Instant::now());
-        self.bg.pump(r, dt);
+        self.bg.pump_host(host, dt);
     }
 
     /// The picture, the screen, and nothing else (the caller adds its notices after).
