@@ -74,7 +74,7 @@ def main():
         cmd = [exe, "ui-tree", "player", "--map", args.map, "--only-present", "--skin", args.skin, "--trace", "--pixels", "--size", args.size,
                "--times", ",".join(f"{t:g}" for t in ot), "-o", oracle_json]
         if args.mods:
-            print("note: the oracle `player` target has no --mods; mods are not applied on its side", file=sys.stderr)
+            cmd += ["--mods", args.mods]
         run(cmd, env)
     if os.path.exists(oracle_json):
         # The oracle's gameplay clock is not always on its 4 ms grid (right after the lead-in it runs up to 2 ms off, see

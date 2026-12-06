@@ -455,6 +455,16 @@ impl SongSelectHost {
                 out.push(HostEvent::Screen(e));
             }
         }
+        // The samples the mod overlay made outside an input handler (typing in its search box: `OsuTextBox` feedback samples, kept in
+        // `ModsLayer.pending` by `key_down` and `text_input`).
+        if let Some(m) = self.mods.as_mut() {
+            for entry in std::mem::take(&mut m.pending.0) {
+                if entry.kind == "sample" {
+                    let get = |k: &str| entry.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                    out.push(HostEvent::Sample(HostSample { name: entry.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0) * get("global_volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) }));
+                }
+            }
+        }
         for e in mod_events {
             match e {
                 ModsEvent::Changed(v) => out.push(HostEvent::ModsChanged(v)),

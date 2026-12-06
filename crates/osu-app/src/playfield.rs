@@ -110,6 +110,8 @@ pub struct Playfield {
     breaks: osu_lazer::break_tracker::BreakTracker,
     /// The Flashlight mod, when this play has it and lazer's playfield is not the one drawing (see `crate::legacy_flashlight`).
     pub flashlight: Option<crate::legacy_flashlight::LegacyFlashlight>,
+    /// The Traceable mod (TC) is on: circle pieces and tail pieces stay hidden, slider bodies show only their outline.
+    pub traceable: bool,
 }
 
 impl Playfield {
@@ -163,7 +165,7 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -181,6 +183,13 @@ impl Playfield {
     /// piece fades but whose approach circle stays.
     fn approach_hidden(&self, i: usize) -> bool {
         self.map.mods.hidden && self.first_adjustable != Some(i)
+    }
+
+    /// Whether Traceable hides the circle piece of object `i` (and the end pieces of its nested objects). lazer:
+    /// `OsuModTraceable.applyTraceableState` hides the circle pieces from `StartTime - TimePreempt` on; the first object
+    /// that is no spinner (`IncreaseFirstObjectVisibility`, with its nested objects) is left whole (`ApplyIncreasedVisibilityState` is empty).
+    fn traceable_hides(&self, i: usize) -> bool {
+        self.traceable && self.first_adjustable != Some(i)
     }
 
     pub fn index(&self) -> &VisibleIndex {
@@ -261,6 +270,31 @@ impl Playfield {
                 HitObjectKind::Circle => false,
             }
         })
+    }
+
+    /// The sliders on the playfield at `t` (those of the last `build_scene`), later objects first, as the Flashlight sees them.
+    /// lazer: `OsuModFlashlight.OsuFlashlight.OnSliderUpdate` (`DrawableSlider.Tracking`, which follows the follow circle's presses and releases).
+    // shortcut: a slider counts as alive from `StartTime - TimePreempt` to its visible end (`VisibleIndex`), lazer's lifetime also holds the hit
+    // animation; only tracked sliders dim and a slider is not tracked after its end, so the dim is the same.
+    pub fn live_sliders(&self, t: f64, ctx: &DrawCtx, out: &mut Vec<osu_lazer::playfield::flashlight::LiveSlider>) {
+        out.clear();
+        for &i in self.scratch.iter().rev() {
+            let i = i as usize;
+            let o = &self.map.objects[i];
+            if !matches!(o.kind, HitObjectKind::Slider(_)) {
+                continue;
+            }
+            let tracking = t <= o.end_time
+                && match ctx.judge.follow_events(i) {
+                    Some(events) => events.iter().take_while(|e| e.time() <= t).fold(false, |on, e| match e {
+                        FollowEvent::Press(_) => true,
+                        FollowEvent::Release(_) => false,
+                        _ => on,
+                    }),
+                    None => t >= o.start_time,
+                };
+            out.push(osu_lazer::playfield::flashlight::LiveSlider { index: i, start_time: o.start_time, tracking });
+        }
     }
 
     /// Hit windows of the map (every object has the same ones), for the hit error bar.
@@ -403,6 +437,10 @@ impl Playfield {
         let o = &self.map.objects[i];
         let it = &self.items[i];
         let fate = self.head_fate(i, t, ctx);
+        // lazer: OsuModTraceable.applyTraceableState (DrawableHitCircle): `CirclePiece.Hide()`; the approach circle stays (`draw_approach`).
+        if self.traceable_hides(i) {
+            return;
+        }
         let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in) else { return };
         let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t), ..look };
         crate::drawlog::object("HitCircle", o.start_time);
@@ -476,6 +514,8 @@ impl Playfield {
             s.span_at(completion),
             s.progress_at(completion),
         );
+        // lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)` (no body), `BorderColour = accent` (the combo colour).
+        let traceable = self.traceable_hides(i);
         let it = &mut self.items[i];
         if let Some(l) = ctx.legacy {
             let cached = it.last_drawn.wrapping_add(1) == self.frame;
@@ -489,11 +529,16 @@ impl Playfield {
                     vertices: visible_vertices(&it.points, &it.cum, a, b),
                 });
             }
-            l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32));
+            l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32), traceable);
             it.last_drawn = self.frame;
             return;
         }
-        let (border, body) = skin::slider_colors(it.colour, anim::dim_at(t, o.start_time));
+        let (mut border, mut body) = skin::slider_colors(it.colour, anim::dim_at(t, o.start_time));
+        if traceable {
+            let dim = anim::dim_at(t, o.start_time);
+            border = [it.colour[0] * dim, it.colour[1] * dim, it.colour[2] * dim, 1.0];
+            body[3] = 0.0;
+        }
         let radius = skin::slider_radius(o.scale);
         let id = SliderId(self.slider_id_base + i as u64);
         if it.last_drawn.wrapping_add(1) == self.frame {
@@ -611,7 +656,7 @@ impl Playfield {
 
         // Head circle: no dark outer fill under a slider head.
         let head_fate = self.head_fate(i, t, ctx);
-        if let Some(look) = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)) {
+        if let Some(look) = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)) {
             let piece = CirclePiece {
                 center: it.pos,
                 scale,
@@ -688,7 +733,8 @@ impl Playfield {
 
         // The head circle; the overlay layer of it goes in front of the arrows.
         let head_fate = self.head_fate(i, t, ctx);
-        let head = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)).map(|look| PieceArgs {
+        // lazer: Traceable hides the head's `CirclePiece` (the circle, overlay and number), not the approach circle nor the arrows.
+        let head = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)).map(|look| PieceArgs {
             center: it.pos,
             scale,
             accent: it.colour,
@@ -755,6 +801,10 @@ impl Playfield {
         out: f32,
     ) {
         let Some(l) = ctx.legacy else { return };
+        // lazer: Traceable hides a tail (`applyCirclePieceState(sliderTail)`) and a repeat's `CirclePiece` (the arrow is drawn apart).
+        if self.traceable_hides(i) {
+            return;
+        }
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
         let appear = (start_time - time_preempt).max(o.start_time - o.time_preempt);
@@ -1164,6 +1214,60 @@ mod tests {
         b.first_adjustable = None;
         b.build_scene(&mut without, t, &ctx);
         assert!(with.len() > without.len(), "the approach circle of the first object is drawn: {} vs {} shapes", with.len(), without.len());
+    }
+
+    #[test]
+    fn traceable_hides_circle_pieces_but_not_the_first_objects_or_the_approach_circles() {
+        let m = map("NM");
+        assert_eq!(Playfield::new(m.clone()).first_adjustable, Some(0));
+        let judge = WatchMode::new(&m);
+        let assets = Assets::default();
+        let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: None };
+        let mut on = Playfield::new(m.clone());
+        on.traceable = true;
+        assert!(!on.traceable_hides(0), "IncreaseFirstObjectVisibility: ApplyIncreasedVisibilityState does nothing for Traceable");
+        assert!(on.traceable_hides(1) && on.traceable_hides(5));
+        assert!(!Playfield::new(m.clone()).traceable_hides(1));
+        // a circle of the third object, in view: the traceable play draws its approach circle and nothing else of it
+        let (i, o) = m.objects.iter().enumerate().skip(1).find(|(_, o)| matches!(o.kind, HitObjectKind::Circle)).expect("a circle");
+        let t = o.start_time - o.time_preempt / 2.0;
+        let count = |traceable: bool| {
+            let mut pf = Playfield::new(m.clone());
+            pf.traceable = traceable;
+            let mut scene = Scene::new();
+            pf.draw_circle(&mut scene, i, t, &ctx);
+            let circle = scene.len();
+            pf.draw_approach(&mut scene, i, t, &ctx);
+            (circle, scene.len() - circle)
+        };
+        let (plain, traced) = (count(false), count(true));
+        assert!(plain.0 > 0 && plain.1 > 0);
+        assert_eq!(traced, (0, plain.1), "the circle piece is hidden, the approach circle stays");
+    }
+
+    #[test]
+    fn live_sliders_list_the_tracked_slider_later_objects_first() {
+        let m = map("NM");
+        let judge = WatchMode::new(&m);
+        let assets = Assets::default();
+        let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: None };
+        let (i, o) = m.objects.iter().enumerate().find(|(_, o)| matches!(o.kind, HitObjectKind::Slider(_))).expect("a slider");
+        let mut pf = Playfield::new(m.clone());
+        let mut out = Vec::new();
+        let mut scene = Scene::new();
+        let before = o.start_time - 10.0;
+        pf.build_scene(&mut scene, before, &ctx);
+        pf.live_sliders(before, &ctx, &mut out);
+        assert!(out.iter().any(|l| l.index == i && !l.tracking), "alive before its start, not tracked");
+        let during = (o.start_time + o.end_time) / 2.0;
+        pf.build_scene(&mut scene, during, &ctx);
+        pf.live_sliders(during, &ctx, &mut out);
+        assert!(out.iter().any(|l| l.index == i && l.tracking && l.start_time == o.start_time));
+        assert!(out.windows(2).all(|w| w[0].index > w[1].index), "later objects first");
+        let after = o.end_time + 1.0;
+        pf.build_scene(&mut scene, after, &ctx);
+        pf.live_sliders(after, &ctx, &mut out);
+        assert!(out.iter().all(|l| l.index != i || !l.tracking), "not tracked after its end");
     }
 
     #[test]

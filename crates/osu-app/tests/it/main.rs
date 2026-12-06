@@ -7,6 +7,7 @@ mod lazer_field;
 mod lazer_flashlight;
 mod lazer_hud;
 mod menu_flow;
+mod mod_typing_sounds;
 mod play_replay;
 mod practice;
 mod spinner_display;

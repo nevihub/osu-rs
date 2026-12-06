@@ -128,14 +128,20 @@ impl Legacy {
 
     /// lazer: LegacySliderBody + LegacyDrawableSliderPath.ColourAt. An empty `points` reuses the mesh of `id`.
     #[allow(clippy::too_many_arguments)]
-    pub fn slider_body(&self, scene: &mut Scene, id: SliderId, points: &[[f32; 2]], scale: f32, accent: Color, dim: f32, alpha: f32, range: (f32, f32)) {
+    pub fn slider_body(&self, scene: &mut Scene, id: SliderId, points: &[[f32; 2]], scale: f32, accent: Color, dim: f32, alpha: f32, range: (f32, f32), traceable: bool) {
         // lazer: GetBodyAccentColour: the track override or the combo colour at opacity 0.7.
         let track = self.slider_track.unwrap_or(accent);
         let c = |v: Color| [v[0] * dim, v[1] * dim, v[2] * dim, v[3]];
         // lazer: ColourAt: outer = AccentColour.Darken(0.1), inner = lighten(AccentColour, 0.5).
         let outer = c([track[0] / 1.1, track[1] / 1.1, track[2] / 1.1, 0.7]);
         let inner = c([lighten(track[0], 0.5), lighten(track[1], 0.5), lighten(track[2], 0.5), 0.7]);
-        let border = c(self.slider_border);
+        let (outer, inner, border) = if traceable {
+            // lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)` (the track is invisible, the shadow stays),
+            // `BorderColour = accent` (the combo colour at full opacity, not the skin's border).
+            ([outer[0], outer[1], outer[2], 0.0], [inner[0], inner[1], inner[2], 0.0], c(accent))
+        } else {
+            (outer, inner, c(self.slider_border))
+        };
         // lazer: LegacySliderBody shadow_portion = 1 - LEGACY_CIRCLE_RADIUS / OBJECT_RADIUS, border_portion 0.1875,
         // the shadow colour is black at opacity 0.25. The path radius is OBJECT_RADIUS * scale.
         let shadow_portion = 1.0 - elements_circle_radius() / 64.0;

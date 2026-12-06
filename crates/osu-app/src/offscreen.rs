@@ -129,9 +129,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         _ => None,
     };
-    // the legacy painter has the Flashlight too (Traceable only on lazer's playfield: see `App::attach_legacy_mods`)
+    // the legacy painter has the Flashlight and Traceable too (see `App::attach_legacy_mods`)
     if lazer_field.is_none() {
         pf.flashlight = args.extras.flashlight.map(crate::legacy_flashlight::LegacyFlashlight::new);
+        pf.traceable = args.extras.traceable;
     }
     let mut hud_at: Option<f64> = None;
     let mut scene = Scene::new();

@@ -6,8 +6,12 @@
 //!
 //! The search box takes text, filters the columns and handles the keyboard like lazer (`search.rs`, `text_input`, `key_down`).
 //!
-//! shortcut: the context menu is built hidden and never opens; the
-//! `TrianglesV2` of a column header draws no triangles; enum and seed settings of a mod have no control (they stay at their default);
+//! The context menu: lazer's `ModSelectOverlay` wraps its main area in an `OsuContextMenuContainer` (PROVEN: it is in the oracle's tree,
+//! so it is built, hidden), but the only things that open it are the preset panels (`ModPresetPanel.ContextMenuItems`: Edit, Delete). Mod
+//! panels, the customisation panel and the columns have no context menu (STRONG: `rg ContextMenu osu.Game/Overlays/Mods`), and osu-rs has
+//! no preset column, so the menu never opens. It is kept because the tree compare needs the node.
+//!
+//! shortcut: the `TrianglesV2` of a column header draws no triangles; enum and seed settings of a mod have no control (they stay at their default);
 //! the preset column and the select all button do not exist (lazer's `UserModSelectOverlay` has neither offline); the customisation
 //! panel's slider and checkbox are the player loader's (`player_loader::widgets`), not `SettingsSlider`.
 

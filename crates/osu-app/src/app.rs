@@ -2179,21 +2179,17 @@ impl App {
     }
 
     /// The light and visibility mods for a play that lazer's playfield does not draw (a file skin, Presentation Stable, or lazer's
-    /// playfield not available): the Flashlight goes over the legacy painter; Traceable is not drawn there, so the play says so on screen.
-    // shortcut: Traceable has no legacy painter version (lazer hides the circle bodies, the body of a slider and the numbers while the
-    // approach circles stay; each piece of a file skin would need that treatment); the notice tells the player. Upgrade with the legacy
-    // painter's per-piece alpha.
+    /// playfield not available): the Flashlight goes over the legacy painter, and Traceable hides the circle pieces the painter draws.
     fn attach_legacy_mods(&mut self) {
         self.pf.flashlight = None;
+        self.pf.traceable = false;
         if self.lazer_field.is_some() {
             return;
         }
         if let Some(settings) = self.args.extras.flashlight {
             self.pf.flashlight = Some(crate::legacy_flashlight::LegacyFlashlight::new(settings));
         }
-        if self.args.extras.traceable {
-            self.notify("Traceable is drawn only by lazer's playfield (Presentation Lazer with the Argon or Triangles skin): this play shows full circles");
-        }
+        self.pf.traceable = self.args.extras.traceable;
     }
 
     /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on

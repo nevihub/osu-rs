@@ -152,6 +152,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     if let Some(l) = &legacy {
         pf.recolour(l);
     }
+    // the legacy painter's mods (see `App::attach_legacy_mods`)
+    pf.traceable = args.extras.traceable;
+    pf.flashlight = args.extras.flashlight.map(crate::legacy_flashlight::LegacyFlashlight::new);
 
     // A requested time is captured exactly: the oracle's own gameplay clock is not always on its 4 ms grid (the hand-over
     // from the lead-in clock to the track's clock leaves it up to 2 ms off for a while), so a time off the grid gets a

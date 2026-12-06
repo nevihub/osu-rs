@@ -62,9 +62,14 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
             // the Flashlight mod over the legacy painter's objects, under the cursor
             let in_break = break_time;
             let cursor = if input.mouse_seen { input.cursor } else { auto_cursor(pf, t) };
-            if let Some(fl) = pf.flashlight.as_mut() {
-                fl.update(t, cursor, ctx.judge.stats(t).combo, in_break, info.window);
-                fl.draw(scene);
+            if let Some(mut live) = pf.flashlight.as_mut().map(|fl| fl.take_live()) {
+                pf.live_sliders(t, ctx, &mut live);
+                let combo = ctx.judge.stats(t).combo;
+                if let Some(fl) = pf.flashlight.as_mut() {
+                    fl.update(t, cursor, combo, in_break, info.window, &live);
+                    fl.put_live(live);
+                    fl.draw(scene);
+                }
                 crate::drawlog::space(crate::drawlog::Space::Playfield);
             }
             false
