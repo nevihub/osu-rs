@@ -54,10 +54,9 @@ osu-rs is written with AI coding agents and directed by the maintainer. Code onl
 
 ## Roadmap
 
-- Hidden, Flashlight and Traceable; No Fail, Sudden Death and Perfect
-- Lazer's intro, full-song menu music and menu visualiser
-- First frame under 0.8 s; worst 1 % of frames under 0.5 ms
-- Reads your lazer library on first launch, so it works on any PC
+- Reads your lazer library and lazer's files on first launch, so it works on any PC
+- Mod select search, the remaining settings sections and menu sounds
+- Worst 1 % of frames under 0.5 ms
 - Public benchmark script, with click-to-photon and audio latency for osu-rs, lazer and stable
 - A stable look and stable rules, as a switch
 
