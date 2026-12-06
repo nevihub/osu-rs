@@ -1,5 +1,10 @@
 # osu-rs
 
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-2ea44f?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](../../releases)
+[![Licence: MIT](https://img.shields.io/badge/Licence-MIT-blue)](LICENSE)
+[![Release: 2026.1205.0-beta](https://img.shields.io/badge/Release-2026.1205.0--beta-orange)](../../releases)
+
 An unofficial osu!standard practice client written in Rust: a one-to-one port of osu!lazer's gameplay and offline screens (main menu, song select, player loader, play, pause, results), with practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets) and a focus on low latency and fast frames.
 
 ## Benchmarks (rough, beta)
