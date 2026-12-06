@@ -45,7 +45,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 
 ## Models
 
-The orchestrator is the only session on a top model. Helper agents run on Sonnet 5.5 at medium effort (high for exact-match porting). Gemini 4 Neon is used sparingly: audits and a little speed-critical building.
+The orchestrator is the only session on a top model. Helper agents that write code run on Sonnet 5.5 at medium effort (high for exact-match porting). Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Gemini 4 Neon is used sparingly: audits and a little speed-critical building.
 
 ## Commands
 
