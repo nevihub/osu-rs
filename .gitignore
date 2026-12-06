@@ -25,3 +25,7 @@ reference/golden/mod-select-search/
 
 # Personal launcher, kept local
 /play.cmd
+
+# local tool output: command history and browser logs
+rtk/
+.playwright-mcp/
