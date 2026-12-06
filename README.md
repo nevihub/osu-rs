@@ -2,8 +2,6 @@
 
 An unofficial osu!standard practice client written in Rust: a one-to-one port of osu!lazer's gameplay and offline screens (main menu, song select, player loader, play, pause, results), with practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets) and a focus on low latency and fast frames.
 
-Not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd. No online or multiplayer features.
-
 ## Benchmarks (rough, beta)
 
 <picture>
@@ -47,3 +45,5 @@ It ports code from these MIT-licensed projects, marked in the source with `// la
 - [rosu-map](https://github.com/MaxOhn/rosu-map), (c) MaxOhn
 
 lazer's game resources (fonts, textures, sounds) are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not included here; they are extracted locally from your own lazer install.
+
+Not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd. No online or multiplayer features.
