@@ -36,7 +36,7 @@ def run(cmd, env=None):
 
 
 def OSU_EXE():
-    return os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w2/debug/osu-app.exe")
+    return os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w1/debug/osu-app.exe")
 
 
 def main():
@@ -46,35 +46,45 @@ def main():
     ap.add_argument("--times", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--mods", default="")
+    ap.add_argument("--replay", default="", help="a frames file (perturb or autoplay) played instead of the autoplay; made absolute (the oracle hangs on a relative path)")
+    ap.add_argument("--name", default="", help="output sub-folder name (default: map-skin-mods)")
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("--no-ours", action="store_true")
     args = ap.parse_args()
     times = [float(t) for t in args.times.split(",")]
     name = os.path.splitext(os.path.basename(args.map))[0] + "-" + args.skin + (("-" + args.mods.replace("+", "")) if args.mods else "")
+    if args.name:
+        name = args.name
+    if args.replay:
+        args.replay = os.path.abspath(args.replay)
     out = os.path.join(args.out, name)
     os.makedirs(out, exist_ok=True)
     ours_json = os.path.join(out, "ours.json")
     oracle_json = os.path.join(out, "oracle.json")
 
     if not args.no_ours:
-        exe = os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w2/debug/osu-app.exe")
+        exe = os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w1/debug/osu-app.exe")
         cmd = [exe, "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:g}" for t in times)]
         if args.mods:
             cmd += ["--mods", args.mods]
+        if args.replay:
+            cmd += ["--replay", args.replay]
         run(cmd)
     lead = json.load(open(ours_json))["lead_in_start"]
 
     if not args.no_oracle:
-        exe = os.environ.get("ORACLE_EXE", "V:/cargo-target/ui-shot-bin/lazer-oracle.exe")
+        exe = os.environ.get("ORACLE_EXE", os.path.join(HERE, "../lazer-oracle/bin/lazer-oracle.exe"))
         env = dict(os.environ)
-        env.setdefault("DOTNET_ROOT", "C:/Users/nevi/Documents/osu-rs/.tools/dotnet")
+        env.setdefault("DOTNET_ROOT", os.path.abspath(os.path.join(HERE, "../../.tools/dotnet")))
         # an oracle time is a multiple of the 4 ms step: take the first step at or after the wanted gameplay time
         ot = sorted({BG_TIME_MS} | {float(-(-(t - lead + CLOCK_START_MS) // 4) * 4) for t in times})
         cmd = [exe, "ui-tree", "player", "--map", args.map, "--only-present", "--skin", args.skin, "--trace", "--pixels", "--size", args.size,
                "--times", ",".join(f"{t:g}" for t in ot), "-o", oracle_json]
         if args.mods:
             cmd += ["--mods", args.mods]
+        if args.replay:
+            cmd += ["--replay", args.replay]
         run(cmd, env)
     if os.path.exists(oracle_json):
         # The oracle's gameplay clock is not always on its 4 ms grid (right after the lead-in it runs up to 2 ms off, see
@@ -86,6 +96,8 @@ def main():
                 cmd = [OSU_EXE(), "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:.4f}" for t in exact)]
                 if args.mods:
                     cmd += ["--mods", args.mods]
+                if args.replay:
+                    cmd += ["--replay", args.replay]
                 run(cmd)
 
     report = os.path.join(out, "report.json")

@@ -1,5 +1,6 @@
 mod appfix;
 mod break_time;
+mod classic_skin_compare;
 mod hitsounds;
 mod hud_score_health;
 mod input_stall;

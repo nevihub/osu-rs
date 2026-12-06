@@ -861,16 +861,19 @@ impl Playfield {
         // while the repeats are dimmed as a container with the slider's own ramp. PROVEN on linear.osu, repeat_sliders.osu and
         // spinner_heavy.osu (docs/lazer-port-gameplay-diff.md): the tail's ramp starts `P - 400` ms after the tail's own lifetime
         // start (`start - TimePreempt`), P being the slider's preempt, and it is white once it has its result.
-        // shortcut: a missed tail is taken as white too (not measured), check with an oracle run that misses a tail.
+        // lazer: a tail that gets its result before its own time (the slider tail leniency: `TryJudgeNestedObject` accepts it 36 ms early, so an
+        // autoplay tail is judged at about `start - 31`) runs `ApplyCustomUpdateState` -> `applyDim` at that moment: dim from the result until its own
+        // time, white after. A tail judged at its own time or later is never re-dimmed (PROVEN: oracle `ui-tree player --mods CL --replay
+        // linear.CL.mixed.frames.json`: tails judged at offset -30.7 and -31.4 are dim in their last 31 ms, tails judged at offset 0, missed or hit,
+        // are white).
         let dim = if is_repeat {
             dim
-        } else if fate == Fate::Pending || t < start_time {
-            // lazer judges a tail from its own start time on (`timeOffset >= 0`), so before that it has no result yet.
-            // The last 36 ms before it the tail is dim again (repeat_sliders.osu: 0.765 from 560 to 596 ms, tail at 594.5, white
-            // before and after); LEAD: something refreshes the tail's state then (`LegacyLastTickOffset` is 36 ms).
-            if t >= start_time - 36.0 { 195.0 / 255.0 } else { anim::dim_at(t, start_time - time_preempt + o.time_preempt) }
         } else {
-            1.0
+            match fate {
+                Fate::Hit(h) | Fate::Miss(h) if t < start_time && h < start_time => 195.0 / 255.0,
+                Fate::Pending => anim::dim_at(t, start_time - time_preempt + o.time_preempt),
+                _ => 1.0,
+            }
         };
         match fate {
             Fate::Pending => {}
@@ -890,18 +893,26 @@ impl Playfield {
         l.circle(scene, &l.tail, &p);
     }
 
-    /// Direction the ball moves in. lazer: ArgonSliderBall rotates its icon towards the movement.
-    fn ball_angle(&self, i: usize, s: &Slider, t: f64, o: &HitObject) -> f32 {
-        let t = t.clamp(o.start_time, o.end_time);
-        let a = self.ball_pos(i, s, (t - 8.0).max(o.start_time));
-        let b = self.ball_pos(i, s, (t + 8.0).min(o.end_time));
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        if dx.abs() + dy.abs() < 1e-4 {
-            let c = self.ball_pos(i, s, (t - 40.0).max(o.start_time));
-            let d = self.ball_pos(i, s, (t + 40.0).min(o.end_time));
-            return (d[1] - c[1]).atan2(d[0] - c[0]);
+    /// Direction the ball moves in (radians).
+    /// lazer: DrawableSliderBall.UpdateProgress: the direction from the curve 0.1 distance units ahead back to 0.1 behind the completion
+    /// (`CurvePositionAt` of the whole slider, so it folds at repeats), `Rotation = -90 - atan2(diff.X, diff.Y)`; a diff shorter than 0.01 leaves
+    /// the previous rotation, here the one a little earlier on the slider.
+    fn ball_angle(&self, _i: usize, s: &Slider, t: f64, _o: &HitObject) -> f32 {
+        let check = 0.1 / s.path.distance();
+        let mut p = s.completion_at_time(t);
+        for _ in 0..200 {
+            let a = s.curve_position_at(p.min(1.0 - check));
+            let b = s.curve_position_at((p + check).min(1.0));
+            let (dx, dy) = (a.x - b.x, a.y - b.y);
+            if dx.hypot(dy) >= 0.01 {
+                return (-90.0 - f64::from(dx).atan2(f64::from(dy)).to_degrees()).to_radians() as f32;
+            }
+            if p <= 0.0 {
+                break;
+            }
+            p = (p - 2.0 * check).max(0.0);
         }
-        dy.atan2(dx)
+        0.0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1097,8 +1108,14 @@ impl Playfield {
         let lo = s.nested.partition_point(|n| n.start_time < t - 700.0);
         let hi = s.nested.partition_point(|n| n.start_time <= t + 50.0);
         let stack = o.stack_offset();
+        let classic_tail = self.map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy);
         for (off, n) in s.nested[lo..hi.max(lo)].iter().enumerate() {
             if n.kind == NestedKind::Head {
+                continue;
+            }
+            // lazer: OsuPlayfield's JudgementPooler holds no SmallTickHit/SmallTickMiss: with the Classic mod's `ClassicSliderBehaviour` the tail is
+            // judged by `LegacyTailJudgement` (SmallTick*), `judgementPooler.Get` answers null and no mark is shown (PROVEN: oracle `mods-cl-skin`).
+            if n.kind == NestedKind::Tail && classic_tail {
                 continue;
             }
             let Some(m) = ctx.judge.nested(i, lo + off, n.start_time) else { continue };

@@ -1,0 +1,8 @@
+[
+  {"match": "t=7644: judgement None: angle differs by 0.24", "why": "a Miss judgement turns by RNG.NextSingle(-8.6, 8.6) (LegacyJudgementPieceOld.PlayAnimation); the oracle's RNG is a seeded System.Random that thousands of other draws have advanced before this one (no draw is this value in the first 20000), ours is a hash of the object index. LEAD, not matchable without lazer's whole draw order"},
+  {"match": "follow-circle ('Slider', 7989)", "why": "lazer's follow circle press (LegacyFollowCircle.OnSliderPress) is at 8000.0 (scale 1.98765 at 8160 = out-quad 160/180 ms), ours at 7996: the cursor is 35.3 px from the head at 7996 (strict radius 36.5) and lazer is not yet tracking then. LEAD: lazer sees the cursor of the previous pass (or a rounded one) when it decides to start tracking"},
+  {"match": "follow-circle ('Slider', 11542) only in lazer", "why": "lazer's follow circle of the slider whose head was missed starts at the slider's start 11542 (scale 1.07 at 11548, 2.0 from 11724) with no key down until 11730; ours has none until the press at 11730. PROVEN by the dump, cause not found (SliderInputManager.Tracking needs a pressed left or right action; the replay has none before 11730)"},
+  {"match": "sample soft-sliderslide at lazer 8000.0", "why": "lazer starts a looping slide sample one 4 ms step after ours on all three sliders that start tracking mid-play (8000, 10528, 11740); same one-step lag as the follow circle press. LEAD"},
+  {"match": "sample soft-sliderslide at lazer 10528.0", "why": "see 8000.0"},
+  {"match": "sample soft-sliderslide at lazer 11740.0", "why": "see 8000.0"}
+]

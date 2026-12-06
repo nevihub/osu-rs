@@ -56,6 +56,9 @@ def norm_texture(name):
         (r"^sliderfollowcircle(-\d+)?$", "follow-circle"),
         (r"^followpoint(-\d+)?$", "follow-point"),
         (r"^hit(0|50|100|300)[gk]?(-\d+)?$", "judgement"),
+        # the small marks of a missed slider part (`LegacyJudgementPieceOld` with lazer's `slidertickmiss` / `sliderendmiss`) and the
+        # old skins' tick-hit marks (`LegacyJudgementPieceSliderTickHit`)
+        (r"^(slidertickmiss|sliderendmiss|sliderpoint(10|30))$", "judgement"),
         (r"^particle(0|50|100|300)$", "judgement-particle"),
         (r"^lighting$", "lighting"),
         (r"^spinner-[a-z0-9]+$", None),  # kept as is below
@@ -105,6 +108,11 @@ def oracle_parts(snap):
         nodes_up = [(dd, nn) for dd, nn in nodes_up if dd < d] + [(d, n)]
         key = stack[-1][1] if stack else None
         if not n.get("present") or "quad" not in n:
+            continue
+        # A node under a dead ancestor is not drawn: osu-framework neither updates nor draws a child that is not alive. The oracle's dump still
+        # lists it, with the alpha of its last updated frame. FollowPoint overrides `RemoveWhenNotAlive` to false, so every expired follow point stays
+        # in its connection that way (PROVEN: the `FollowPoint` node has "alive": false, its Sprite "alive": true, alpha 0.0073 = the frame before expiry).
+        if any(nn.get("alive") is False for _, nn in nodes_up):
             continue
         alpha, rgb = draw_alpha(n)
         if alpha <= 0.0:
@@ -280,6 +288,76 @@ def med(xs):
     return statistics.median(xs) if xs else 0.0
 
 
+# What `--strict` accepts: the compare of the classic skin against lazer is exact to float rounding, so these only leave room for it.
+STRICT = {"pos_px": 0.01, "size_px": 0.01, "alpha": 0.002, "rgb": 0.01, "angle_deg": 0.01, "body_radius_px": 0.01, "sample_ms": 0.5, "sample_gain": 1e-4}
+
+
+def strict_check(report, lines, args):
+    """Lists every difference beyond STRICT. Not compared: pixels (see `pixels` in the report; a different renderer), slider body vertices (the
+    two sample the path differently), particles. Exit 0: none; 1: one that `--known` does not list; 3: a `--known` entry that no longer occurs;
+    2: only known ones and `--fail-on-known`."""
+    S = STRICT
+    fails = list(lines)
+    for sn in report["snapshots"]:
+        t = sn["time"]
+        for p in sn["pairs"]:
+            what = f"{p['layer']} {p['key']}"
+            checks = [("position", math.hypot(p["dx"], p["dy"]), S["pos_px"]), ("alpha", abs(p["dalpha"]), S["alpha"]),
+                      ("colour", p["drgb"], S["rgb"]), ("angle", abs(p["dangle"]), S["angle_deg"])]
+            if p["layer"] != "number":  # a number is a run of digit sprites: our one box and lazer's text node do not have the same size
+                checks += [("width", abs(p["w_ours"] - p["w_lazer"]), S["size_px"]), ("height", abs(p["h_ours"] - p["h_lazer"]), S["size_px"])]
+            for name, v, tol in checks:
+                if v > tol:
+                    fails.append(f"t={t:g}: {what}: {name} differs by {v:.4f} (ours alpha {p['alpha_ours']:.3f}, lazer {p['alpha_lazer']:.3f}, centre diff {p['dx']:.2f},{p['dy']:.2f}; limit {tol})")
+        for side, key in (("ours", "only_ours"), ("lazer", "only_lazer")):
+            for u in sn[key]:
+                fails.append(f"t={t:g}: {u['layer']} {u.get('key') or ('about %s' % u.get('about'))} only in {side} (alpha {u['alpha']:.3f}, centre {[round(c, 1) for c in u['centre']]})")
+        for b in sn["bodies"]:
+            what = f"slider body {b['key']}"
+            if "only" in b:
+                fails.append(f"t={t:g}: {what} only in {b['only']}")
+            else:
+                if abs(b["radius_ours"] - b["radius_lazer"]) > S["body_radius_px"]:
+                    fails.append(f"t={t:g}: {what}: radius {b['radius_ours']:.2f} vs {b['radius_lazer']:.2f}")
+                if abs(b["alpha_ours"] - b["alpha_lazer"]) > S["alpha"]:
+                    fails.append(f"t={t:g}: {what}: alpha {b['alpha_ours']:.3f} vs {b['alpha_lazer']:.3f}")
+    sm = report.get("samples")
+    if sm:
+        for u in sm["only_ours"]:
+            fails.append(f"sample {u['name']} at {u['t']:.1f} only in ours")
+        for u in sm["only_lazer"]:
+            fails.append(f"sample {u['name']} at {u['t']:.1f} only in lazer")
+        for p in sm["pairs"]:
+            if abs(p["dt"]) > S["sample_ms"]:
+                fails.append(f"sample {p['name']} at lazer {p['t_lazer']:.1f}: ours {p['t_ours']:.1f} ({p['dt']:+.1f} ms)")
+            if abs(p["v_lazer"] - p["v_ours"]) > S["sample_gain"] or abs(p["b_lazer"] - p["b_ours"]) > S["sample_gain"]:
+                fails.append(f"sample {p['name']} at lazer {p['t_lazer']:.1f}: volume {p['v_ours']:.4f} vs {p['v_lazer']:.4f}, balance {p['b_ours']:.4f} vs {p['b_lazer']:.4f}")
+    known = json.load(open(args.known)) if args.known else []
+    unknown, accepted, used = [], [], set()
+    for f in fails:
+        hit = next((i for i, k in enumerate(known) if k["match"] in f), None)
+        if hit is None:
+            unknown.append(f)
+        else:
+            used.add(hit)
+            accepted.append((f, known[hit]["why"]))
+    for f in unknown:
+        print("STRICT FAIL:", f)
+    for f, why in accepted:
+        print("STRICT KNOWN:", f, "--", why)
+    stale = [k["match"] for i, k in enumerate(known) if i not in used]
+    for m in stale:
+        print("STRICT STALE: the known difference", repr(m), "no longer occurs; remove it from the list")
+    print(f"strict: {len(unknown)} new, {len(accepted)} known, {len(stale)} stale known entries")
+    if unknown:
+        return 1
+    if stale:
+        return 3
+    if accepted and args.fail_on_known:
+        return 2
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("oracle")
@@ -289,6 +367,9 @@ def main():
     ap.add_argument("--no-png", action="store_true")
     ap.add_argument("--bg", help="an oracle frame with no hit objects (same run): the pixel mask is where lazer differs from it or we drew something")
     ap.add_argument("--time-tol", type=float, default=0.5, help="ms between paired gameplay times")
+    ap.add_argument("--strict", action="store_true", help="exit 1 on any difference beyond the tolerances (STRICT below) that is not listed in --known")
+    ap.add_argument("--known", help="JSON list of {match, why}: differences accepted for now, matched by substring of the printed failure line; --strict then also fails when an entry no longer occurs (exit 3)")
+    ap.add_argument("--fail-on-known", action="store_true", help="with --strict: the known differences count as failures too (exit 2 when only they remain)")
     args = ap.parse_args()
     O = json.load(open(args.oracle))
     U = json.load(open(args.ours))
@@ -471,6 +552,8 @@ def main():
             bad_v = [p for p in s["pairs"] if abs(p["v_lazer"] - p["v_ours"]) > 1e-3]
             bad_b = [p for p in s["pairs"] if abs(p["b_lazer"] - p["b_ours"]) > 1e-3]
             print(f"  volume differs in {len(bad_v)} pairs, balance in {len(bad_b)}")
+    if args.strict:
+        return strict_check(report, lines, args)
     return 0
 
 
