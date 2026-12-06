@@ -1714,18 +1714,18 @@ impl App {
             let break_time = self.pf.is_break_time(t);
             f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0));
-            self.stats.d.field_update.record_us(started.elapsed().as_micros() as u64);
+            self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
             let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, auto: self.args.auto };
             let started = Instant::now();
             h.update(self.judge.as_mut(), &view);
-            self.stats.d.hud_update.record_us(started.elapsed().as_micros() as u64);
+            self.stats.d.hud_us(started.elapsed().as_micros() as u64);
         }
         let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
         let started = Instant::now();
         compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut());
-        self.stats.d.compose.record_us(started.elapsed().as_micros() as u64);
+        self.stats.d.compose_us(started.elapsed().as_micros() as u64);
         if self.screen != Screen::Play
             && !(lazer_menus && kind_now.is_some())
             && let Some(ui) = self.ui.as_ref()
@@ -1796,11 +1796,12 @@ impl App {
         crate::screenshot::before_frame(r);
         let render_started = Instant::now();
         let rendered = r.render_to(image, &self.scene);
-        self.stats.d.render.record_us(render_started.elapsed().as_micros() as u64);
+        self.stats.d.render_us(render_started.elapsed().as_micros() as u64);
         crate::screenshot::after_frame(r);
         let presented = rawinput::qpc_now();
         if let Ok(s) = &rendered {
             crate::hub::feed_gpu(s.gpu_time);
+            self.stats.d.render_phases(s);
         }
         if let Err(e) = rendered {
             crate::diag_warn!("render error: {e}");

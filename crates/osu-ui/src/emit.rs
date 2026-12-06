@@ -54,6 +54,13 @@ pub struct EmitStats {
 pub trait Sink {
     /// `IRenderer.DrawQuad` of a sprite or box.
     fn quad(&mut self, q: &UiQuad);
+    /// A run of sprites (`Node::sprite_run`): the same as a `quad` call for each of its quads, in order. A sink that can draw them
+    /// in one go overrides this.
+    fn sprite_run(&mut self, run: &osu_render::UiSpriteRun) {
+        for q in run.quads() {
+            self.quad(&q);
+        }
+    }
     /// `CompositeDrawableDrawNode.Draw` up to the children: edge effect, then `PushMaskingInfo`.
     fn begin_masking(&mut self, c: &CompositeMasking);
     /// `PopMaskingInfo` after the children.
@@ -121,6 +128,10 @@ impl Sink for SceneSink<'_> {
     #[inline]
     fn quad(&mut self, q: &UiQuad) {
         self.0.ui_quad(q);
+    }
+    #[inline]
+    fn sprite_run(&mut self, run: &osu_render::UiSpriteRun) {
+        self.0.ui_sprite_run(run);
     }
     #[inline]
     fn begin_masking(&mut self, c: &CompositeMasking) {
@@ -583,6 +594,10 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
             for q in &node.quads {
                 stats.quads += 1;
                 sink.quad(q);
+            }
+            if let Some(run) = &node.sprite_run {
+                stats.quads += run.parts.len() as u32;
+                sink.sprite_run(run);
             }
         }
         Rec::Triangles => {

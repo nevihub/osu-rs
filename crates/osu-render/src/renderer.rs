@@ -176,6 +176,9 @@ pub struct Renderer {
     builder: FrameBuilder,
     /// The UI quads' pipelines, atlas and buffers; made the first time a frame draws one.
     ui_gpu: Option<UiGpu>,
+    /// A window's UI pipelines are made on their own thread while the program starts (making them takes 140 - 170 ms, which
+    /// the first frame that drew a UI quad then paid as a hitch); `prepare_ui` takes them.
+    ui_pending: Option<std::thread::JoinHandle<UiGpu>>,
     /// The frame buffers and effect pipelines of buffered containers; made the first time a frame draws one.
     fbs: Option<BufferGpu>,
     /// The pictures of `create_picture`; a removed one leaves `None`.
@@ -726,6 +729,10 @@ impl Renderer {
             slider_pipeline("slider color", "fs_color", false, wgpu::CompareFunction::LessEqual, true, &color_target);
 
         trace.lap("  slider pipelines");
+        let ui_pending = matches!(target, Target::Window { .. }).then(|| {
+            let (d, f, b) = (device.clone(), format, bgl.clone());
+            std::thread::Builder::new().name("ui-pipelines".into()).spawn(move || UiGpu::new(&d, f, &b)).expect("spawn the UI pipeline thread")
+        });
         let layout = Layout::for_window(w as f32, h as f32);
         let mut r = Self {
             depth_view: depth_texture(&device, w, h),
@@ -735,6 +742,7 @@ impl Renderer {
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
             builder: FrameBuilder::new(layout, atlas),
             ui_gpu: None,
+            ui_pending,
             fbs: None,
             pictures: Vec::new(),
             target_stack: Vec::new(),
@@ -895,6 +903,12 @@ impl Renderer {
 
     /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks.
     fn prepare_ui(&mut self, scene: &Scene) {
+        if self.ui_gpu.is_none()
+            && let Some(h) = self.ui_pending.take()
+            && let Ok(g) = h.join()
+        {
+            self.ui_gpu = Some(g);
+        }
         let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
         for &h in &scene.ui.used {
             if self.builder.ui_rects.get(h as usize).is_none_or(Option::is_none) {
@@ -1453,6 +1467,7 @@ impl Renderer {
         let Some(view) = view else {
             return Ok(FrameStats { cpu_time: t0.elapsed(), acquire_time, ..Default::default() });
         };
+        let t_build = Instant::now();
         for &h in &scene.lazy_used {
             if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
                 self.upload_lazy(h);
@@ -1469,6 +1484,7 @@ impl Renderer {
         }
 
         self.ensure_sets();
+        let t_upload = Instant::now();
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let uploaded = self.upload(&mut encoder);
         // After the upload: it may have replaced the mask buffer.
@@ -1481,6 +1497,9 @@ impl Renderer {
             fbs.ensure_params_group(&self.device);
         }
         let mut stats = FrameStats { bytes_uploaded: uploaded, acquire_time, ..Default::default() };
+        let t_encode = Instant::now();
+        stats.phases.build = t_upload - t_build;
+        stats.phases.upload = t_encode - t_upload;
         if let Some(t) = &mut self.gpu_timer {
             stats.gpu_time = t.collect(&self.device);
         }
@@ -1682,7 +1701,10 @@ impl Renderer {
             t.resolve(&mut encoder);
         }
         self.belt.finish_and_recall_on_submit(&encoder);
+        let t_submit = Instant::now();
+        stats.phases.encode = t_submit - t_encode;
         self.queue.submit([encoder.finish()]);
+        stats.phases.submit = t_submit.elapsed();
         if let Some(mut c) = capture {
             c.start_map();
             self.capture = Some(c);
@@ -1691,7 +1713,9 @@ impl Renderer {
             t.end_frame();
         }
         if let Some(t) = surface_tex {
+            let t_present = Instant::now();
             self.queue.present(t);
+            stats.phases.present = t_present.elapsed();
         }
         stats.cpu_time = t0.elapsed();
         Ok(stats)

@@ -361,10 +361,15 @@ impl FrameBuilder {
                     self.close_group();
                     self.end_region(scene);
                 }
-                Cmd::Ui(u) => {
+                Cmd::Ui(ref u) => {
                     self.flush();
                     self.close_group();
-                    self.push_ui(&u);
+                    self.push_ui(u);
+                }
+                Cmd::UiRun(i) => {
+                    self.flush();
+                    self.close_group();
+                    self.push_run(scene, i);
                 }
                 Cmd::Slider { .. } | Cmd::Shape(_) | Cmd::Stable { .. } | Cmd::Text { .. } if !self.region_stack.is_empty() => {
                     todo!("osu-render: shapes, text and slider bodies of the older Scene API inside a buffered container (only UI quads are drawn into frame buffers)")
@@ -636,6 +641,29 @@ impl FrameBuilder {
         self.masks.extend_from_slice(&scene.ui.shaders);
     }
 
+    /// A run of sprites (`Scene::ui_sprite_run`): the first becomes an instance the way `push_ui` makes it, the others copy that one and
+    /// take their own corners and colours (everything else is the same for the whole run).
+    fn push_run(&mut self, scene: &Scene, i: u32) {
+        let r = scene.runs[i as usize];
+        let parts = &scene.run_parts[r.first as usize..(r.first + r.count) as usize];
+        let before = self.ui.len();
+        self.push_ui(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask));
+        if self.ui.len() == before {
+            // the picture is not in the atlas: the whole run draws nothing
+            return;
+        }
+        let template = self.ui[before];
+        self.ui.reserve(parts.len() - 1);
+        for p in &parts[1..] {
+            let [bl, br, tr, tl] = r.geom.corners(p);
+            let mut inst = template;
+            inst.pa = [bl[0], bl[1], br[0], br[1]];
+            inst.pb = [tr[0], tr[1], tl[0], tl[1]];
+            inst.colours = r.geom.colours(p);
+            self.ui.push(inst);
+        }
+    }
+
     /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
     /// framework: Graphics/Rendering/RendererExtensions.cs RendererExtensions.DrawQuad
     fn push_ui(&mut self, u: &UiCmd) {
@@ -713,7 +741,7 @@ impl FrameBuilder {
 
     fn push_shapes(&mut self, cmd: Cmd, scene: &Scene, queue: &wgpu::Queue) {
         match cmd {
-            Cmd::Slider { .. } | Cmd::Ui(_) | Cmd::BufferBegin(_) | Cmd::BufferEnd => unreachable!("sliders, UI quads and buffered containers are handled by build"),
+            Cmd::Slider { .. } | Cmd::Ui(_) | Cmd::UiRun(_) | Cmd::BufferBegin(_) | Cmd::BufferEnd => unreachable!("sliders, UI quads and buffered containers are handled by build"),
             Cmd::Shape(s) => self.shape(&s),
             Cmd::Stable { font, base_px, scale, pos, color, align, text, len } => {
                 let s = &scene.text[text as usize..(text + len) as usize];

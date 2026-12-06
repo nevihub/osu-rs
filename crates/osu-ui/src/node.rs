@@ -427,6 +427,8 @@ pub struct Node {
     pub path: Option<Box<crate::path::PathState>>,
     /// The quads of a `Kind::Quads` leaf, in window pixels, put by its owner each frame.
     pub quads: Vec<osu_render::UiQuad>,
+    /// A run of sprites of a `Kind::Quads` leaf, drawn after its quads (`Tree::sprite_run_mut`).
+    pub sprite_run: Option<osu_render::UiSpriteRun>,
     /// A `CircularProgress`'s arc (`Kind::CircularProgress`).
     pub circular: Option<ProgressState>,
     /// The glow a `CircularProgress` draws behind its arc (see [`ProgressGlow`]).
@@ -539,6 +541,7 @@ impl Node {
             triangles: None,
             path: None,
             quads: Vec::new(),
+            sprite_run: None,
             circular: if kind == Kind::CircularProgress { Some(ProgressState::default()) } else { None },
             progress_glow: None,
             segmented: None,

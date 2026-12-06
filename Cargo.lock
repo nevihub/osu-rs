@@ -1673,7 +1673,9 @@ dependencies = [
 name = "osu-pp"
 version = "0.1.0"
 dependencies = [
+ "osu-core",
  "rosu-pp",
+ "serde_json",
 ]
 
 [[package]]

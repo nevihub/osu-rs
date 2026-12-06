@@ -389,11 +389,143 @@ fn quad_aabb(q: &[[f32; 2]; 4]) -> [i32; 4] {
     [min_x, min_y, max_x - min_x, max_y - min_y]
 }
 
+/// One sprite of a [`UiSpriteRun`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpritePart {
+    /// The sprite's position in the run's local space.
+    pub position: [f32; 2],
+    pub scale: [f32; 2],
+    /// Multiplies the alpha of the run's colours.
+    pub fade: f32,
+}
+
+/// What the sprites of a [`UiSpriteRun`] share: a textured quad per sprite, centred on its position by the origin, sized by the
+/// texture and the sprite's scale, moved to window pixels by `matrix`. The numbers are the ones lazer's `CursorTrail` draw node uses
+/// (`TrailDrawNode.Draw`, without part rotation); [`SpriteGeom::quad`] is the quad one sprite stands for. A run is the same picture
+/// as that many [`Scene::ui_quad`] calls, drawn with less work: the renderer forms the instances in one loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteGeom {
+    pub texture: UiTexture,
+    /// `DrawInfo.Matrix` rows (osuTK `Matrix3`: `[row][column]`), local space to window pixels.
+    pub matrix: [[f32; 3]; 3],
+    /// The texture's display width and height.
+    pub size: [f32; 2],
+    /// `TrailOrigin` as a fraction of the size.
+    pub origin: [f32; 2],
+    pub cursor_scale: [f32; 2],
+    /// Vertex colours: bottom left, bottom right, top right, top left (straight alpha); a sprite's `fade` multiplies the alpha.
+    pub colours: [[f32; 4]; 4],
+    pub blend: Blend,
+}
+
+impl SpriteGeom {
+    /// Window pixel corners of a sprite: bottom left, bottom right, top right, top left.
+    #[inline]
+    pub fn corners(&self, p: &SpritePart) -> [[f32; 2]; 4] {
+        let pos = p.position;
+        let (w, h, o, cs) = (self.size[0], self.size[1], self.origin, self.cursor_scale);
+        let left = pos[0] - w * o[0] * p.scale[0] * cs[0];
+        let right = pos[0] + w * (1.0 - o[0]) * p.scale[0] * cs[0];
+        let bottom = pos[1] + h * (1.0 - o[1]) * p.scale[1] * cs[1];
+        let top = pos[1] - h * o[1] * p.scale[1] * cs[1];
+        // lazer: TrailDrawNode.rotateAround with no rotation (sin 0, cos 1)
+        let (sin, cos) = (0.0f32, 1.0f32);
+        let m = &self.matrix;
+        let corner = |x: f32, y: f32| {
+            let xt = x - pos[0];
+            let yt = y - pos[1];
+            let lx = (xt * cos - yt * sin) + pos[0];
+            let ly = (xt * sin + yt * cos) + pos[1];
+            // framework: Vector2Extensions.Transform
+            [m[0][0] * lx + m[1][0] * ly + m[2][0], m[0][1] * lx + m[1][1] * ly + m[2][1]]
+        };
+        [corner(left, bottom), corner(right, bottom), corner(right, top), corner(left, top)]
+    }
+
+    #[inline]
+    pub fn colours(&self, p: &SpritePart) -> [[f32; 4]; 4] {
+        let f = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * p.fade];
+        [f(self.colours[0]), f(self.colours[1]), f(self.colours[2]), f(self.colours[3])]
+    }
+
+    /// The `DrawQuad` call a sprite stands for.
+    pub fn quad(&self, p: &SpritePart) -> UiQuad {
+        let [bl, br, tr, tl] = self.corners(p);
+        let [cbl, cbr, ctr, ctl] = self.colours(p);
+        let mut q = UiQuad::new(self.texture, Corners { bl, br, tr, tl }, Corners { bl: cbl, br: cbr, tr: ctr, tl: ctl });
+        // TexturePosition is the texture's rectangle (`GetTextureRect`: the whole picture)
+        q.texture_coords = Some([0.0, 0.0, 1.0, 1.0]);
+        q.blend = self.blend;
+        q
+    }
+}
+
+/// Many sprites that share a [`SpriteGeom`]: see there. Cheap to refill each frame (`parts` keeps its memory).
+#[derive(Clone, Debug)]
+pub struct UiSpriteRun {
+    pub geom: SpriteGeom,
+    pub parts: Vec<SpritePart>,
+}
+
+/// A run as the scene keeps it: its parts are `Scene::run_parts[first..first + count]`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RunRec {
+    pub geom: SpriteGeom,
+    pub mask: u32,
+    pub first: u32,
+    pub count: u32,
+}
+
+impl UiSpriteRun {
+    /// The `DrawQuad` calls of the run, in order.
+    pub fn quads(&self) -> impl Iterator<Item = UiQuad> + '_ {
+        self.parts.iter().map(|p| self.geom.quad(p))
+    }
+}
+
+impl Scene {
+    /// A run of sprites (see [`SpriteGeom`]): the same as a [`Scene::ui_quad`] call of [`SpriteGeom::quad`] for each part, in order.
+    pub fn ui_sprite_run(&mut self, run: &UiSpriteRun) {
+        if run.parts.is_empty() {
+            return;
+        }
+        if let UiTexture::Image(img) = run.geom.texture
+            && self.ui.used.last() != Some(&img.0)
+        {
+            self.ui.used.push(img.0);
+        }
+        self.ui.quads += run.parts.len() as u32;
+        let first = self.run_parts.len() as u32;
+        self.run_parts.extend_from_slice(&run.parts);
+        self.runs.push(RunRec { geom: run.geom, mask: self.ui.current_record, first, count: run.parts.len() as u32 });
+        self.cmds.push(Cmd::UiRun(self.runs.len() as u32 - 1));
+    }
+}
+
+/// The scene's record of one `DrawQuad`.
+pub(crate) fn ui_cmd(q: &UiQuad, shader: Option<(u32, u32)>, mask: u32) -> UiCmd {
+    let (tl, tr, bl, br) = (q.quad.tl, q.quad.tr, q.quad.bl, q.quad.br);
+    let c = &q.colour;
+    UiCmd {
+        texture: q.texture,
+        corners: [bl, br, tr, tl],
+        colours: [c.bl, c.br, c.tr, c.tl],
+        texture_rect: q.texture_rect,
+        texture_coords: q.texture_coords,
+        inflation: q.inflation_percentage,
+        blend_range: q.blend_range_override,
+        additive: q.blend == Blend::Additive,
+        wrap: q.wrap,
+        triangle: q.triangle,
+        shader,
+        mask,
+        fb: None,
+    }
+}
+
 impl Scene {
     /// `IRenderer.DrawQuad`. See the module notes.
     pub fn ui_quad(&mut self, q: &UiQuad) {
-        let (tl, tr, bl, br) = (q.quad.tl, q.quad.tr, q.quad.bl, q.quad.br);
-        let c = &q.colour;
         if let UiTexture::Image(img) = q.texture
             && self.ui.used.last() != Some(&img.0)
         {
@@ -417,21 +549,7 @@ impl Scene {
             self.ui.shaders.push(rec);
             (kind, self.ui.shaders.len() as u32 - 1)
         });
-        self.cmds.push(Cmd::Ui(UiCmd {
-            texture: q.texture,
-            corners: [bl, br, tr, tl],
-            colours: [c.bl, c.br, c.tr, c.tl],
-            texture_rect: q.texture_rect,
-            texture_coords: q.texture_coords,
-            inflation: q.inflation_percentage,
-            blend_range: q.blend_range_override,
-            additive: q.blend == Blend::Additive,
-            wrap: q.wrap,
-            triangle: q.triangle,
-            shader,
-            mask: self.ui.current_record,
-            fb: None,
-        }));
+        self.cmds.push(Cmd::Ui(ui_cmd(q, shader, self.ui.current_record)));
     }
 
     /// `IRenderer.PushMaskingInfo(info)`: quads drawn from now on are masked by `info` (and clipped to the

@@ -247,6 +247,14 @@ impl Tree {
         &mut n.quads
     }
 
+    /// The sprite run a `Kind::Quads` leaf draws after its quads: many sprites that share their texture, colours and transform, as
+    /// cheap as the owner can make them (`osu_render::UiSpriteRun`). Like the quads, it is read at emit time and refilled each frame.
+    pub fn sprite_run_mut(&mut self, id: NodeId) -> &mut Option<osu_render::UiSpriteRun> {
+        let n = &mut self.nodes[id.0 as usize];
+        assert!(n.kind == Kind::Quads, "not a Quads node");
+        &mut n.sprite_run
+    }
+
     /// What a new node of its kind needs besides its fields.
     pub(crate) fn init_kind(&mut self, id: NodeId) {
         let kind = self.nodes[id.0 as usize].kind;

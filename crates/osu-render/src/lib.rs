@@ -59,7 +59,7 @@ mod ui_place;
 
 pub use bmfont::{BmFont, BmFontData, BmMetrics};
 pub use buffered::BufferedBegin;
-pub use config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
+pub use config::{BackendPreference, FramePhases, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
 pub use lazer_font::{FontError, FontStore, TexturedGlyph};
@@ -68,4 +68,4 @@ pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
 pub use ui_place::{set_ui_atlas_script, UiScriptEntry, UiStore};
-pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, PictureId, SpriteTextPart, UiImage, UiQuad, UiShader, UiTexture, Wrap};
+pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, PictureId, SpriteGeom, SpritePart, SpriteTextPart, UiImage, UiQuad, UiShader, UiSpriteRun, UiTexture, Wrap};

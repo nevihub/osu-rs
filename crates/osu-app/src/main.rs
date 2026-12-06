@@ -9,6 +9,8 @@ fn main() -> ExitCode {
     osu_app::hub::mark_start();
     osu_app::diag::init();
     osu_app::qos::init_process();
+    #[cfg(all(feature = "sample", windows))]
+    osu_app::sampler::start();
     let args = match args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(msg) => {

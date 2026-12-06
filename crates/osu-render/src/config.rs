@@ -74,6 +74,23 @@ pub struct FrameStats {
     pub fb_redraws: u32,
     /// Buffered containers drawn from the buffers of an earlier frame (their content had not changed).
     pub fb_reused: u32,
+    /// Where `render_to` spent its CPU time.
+    pub phases: FramePhases,
+}
+
+/// CPU time of the parts of `Renderer::render_to`, in order.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FramePhases {
+    /// Turning the scene into instance lists and batches (`FrameBuilder::build`), plus registering new pictures.
+    pub build: std::time::Duration,
+    /// Copying the instance lists to the staging belt (`Renderer::upload`).
+    pub upload: std::time::Duration,
+    /// Recording the render passes into the command encoder.
+    pub encode: std::time::Duration,
+    /// `Queue::submit`, including `finish`.
+    pub submit: std::time::Duration,
+    /// `Queue::present`.
+    pub present: std::time::Duration,
 }
 
 #[derive(Debug)]

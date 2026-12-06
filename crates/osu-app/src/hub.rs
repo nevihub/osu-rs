@@ -60,6 +60,11 @@ pub fn set_pointer(p: [f32; 2]) {
     with(|h| h.pointer = p);
 }
 
+fn gpu_timing_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OSU_RS_GPU_TIMING").is_some())
+}
+
 /// Draws the options panel and the stats overlay on top of `scene`. Costs nothing but two flag checks while both are
 /// hidden. Call it after the screen has built its scene and before `Renderer::render`.
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
@@ -71,7 +76,8 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
         }
     });
     with(|h| {
-        let want = h.overlay.visible();
+        // `OSU_RS_GPU_TIMING=1` times the GPU for the diagnostics log without the overlay
+        let want = h.overlay.visible() || gpu_timing_env();
         if want != h.gpu_on {
             h.gpu_on = r.set_gpu_timing(want);
         }

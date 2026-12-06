@@ -22,9 +22,9 @@
 //! drawn (nothing changes in the frame: alpha 0 adds and blends nothing); `AllowPartRotation` is written (angle in radians) but no
 //! skin turns it on; `CursorScale` is 1 (see `cursor.rs`).
 
-use osu_render::{Blend, Corners, UiQuad, UiTexture};
+use osu_render::{Blend, SpriteGeom, SpritePart, UiSpriteRun, UiTexture};
 use osu_ui::colour::BlendFactor;
-use osu_ui::{v2, NodeId, Texture, Tree, Vec2};
+use osu_ui::{NodeId, Texture, Tree, Vec2};
 
 /// lazer: CursorTrail.max_sprites
 const MAX_SPRITES: usize = 2048;
@@ -125,9 +125,9 @@ pub struct CursorTrail {
 
 impl CursorTrail {
     /// `node` is the trail's `Kind::Quads` node. `triangles`: `DefaultCursorTrail` (the Triangles skin), else `ArgonCursorTrail`.
-    pub fn new(tree: &mut Tree, node: NodeId, texture: Texture, triangles: bool) -> CursorTrail {
+    pub fn new(_tree: &mut Tree, node: NodeId, texture: Texture, triangles: bool) -> CursorTrail {
         // room for every part's quad: the frame never allocates
-        tree.quads_mut(node).reserve(MAX_SPRITES);
+        // (the sprite run takes its room on the first frame)
         let part = TrailPart { position: Vec2::ZERO, time: 0.0, scale: Vec2::ONE, invalidation_id: -1 };
         CursorTrail {
             node,
@@ -210,24 +210,30 @@ impl CursorTrail {
         self.time_offset = Some(self.clock_now);
     }
 
-    /// lazer: `TrailDrawNode.ApplyState` and `Draw`: the quads of the parts that have not run out, in the node's `Kind::Quads` list.
-    /// Call it after the frame's update, with the node's `DrawInfo` and `DrawColourInfo` final.
+    /// lazer: `TrailDrawNode.ApplyState` and `Draw`: the parts that have not run out, as the node's sprite run (the renderer forms the quads;
+    /// `SpriteGeom::corners` is `TrailDrawNode.Draw`'s corner arithmetic). Call it after the frame's update, with the node's `DrawInfo`
+    /// and `DrawColourInfo` final.
     pub fn build_quads(&self, tree: &mut Tree) {
         let di = tree.draw_info(self.node);
         let ci = tree.draw_colour_info(self.node);
         let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
         let colours = [ci.colour.bl.0.to_array(), ci.colour.br.0.to_array(), ci.colour.tr.0.to_array(), ci.colour.tl.0.to_array()];
-        let image = UiTexture::Image(self.texture.image());
-        let (width, height) = (self.texture.display_width(), self.texture.display_height());
-        // originPosition: TrailOrigin is Centre
-        let origin = v2(0.5, 0.5);
-        // AllowPartRotation is false: angle 0
-        let (sin, cos) = (0.0f32.sin(), 0.0f32.cos());
+        let geom = SpriteGeom {
+            texture: UiTexture::Image(self.texture.image()),
+            matrix: di.matrix.r,
+            size: [self.texture.display_width(), self.texture.display_height()],
+            // originPosition: TrailOrigin is Centre
+            origin: [0.5, 0.5],
+            cursor_scale: [self.cursor_scale.x, self.cursor_scale.y],
+            colours,
+            blend,
+        };
         let time = self.time;
         let exponent = self.fade_exponent;
-        let cursor_scale = self.cursor_scale;
-        let quads = tree.quads_mut(self.node);
-        quads.clear();
+        let slot = tree.sprite_run_mut(self.node);
+        let run = slot.get_or_insert_with(|| UiSpriteRun { geom, parts: Vec::with_capacity(MAX_SPRITES) });
+        run.geom = geom;
+        run.parts.clear();
         if !self.enabled {
             return;
         }
@@ -239,41 +245,37 @@ impl CursorTrail {
                 continue;
             }
             // sh_CursorTrail.vs: v_Colour = vec4(m_Colour.rgb, m_Colour.a * pow(clamp(m_Time - g_FadeClock, 0.0, 1.0), g_FadeExponent))
-            let fade = (part.time - time).clamp(0.0, 1.0).powf(exponent);
+            let fade = fade_pow((part.time - time).clamp(0.0, 1.0), exponent);
             if fade <= 0.0 {
                 continue;
             }
-            let p = part.position;
-            let corner = |x: f32, y: f32| {
-                let local = rotate_around(v2(x, y), p, sin, cos);
-                let w = di.matrix.transform(local);
-                [w.x, w.y]
-            };
-            let left = p.x - width * origin.x * part.scale.x * cursor_scale.x;
-            let right = p.x + width * (1.0 - origin.x) * part.scale.x * cursor_scale.x;
-            let bottom = p.y + height * (1.0 - origin.y) * part.scale.y * cursor_scale.y;
-            let top = p.y - height * origin.y * part.scale.y * cursor_scale.y;
-            let faded = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * fade];
-            let mut q = UiQuad::new(
-                image,
-                Corners { bl: corner(left, bottom), br: corner(right, bottom), tr: corner(right, top), tl: corner(left, top) },
-                Corners { bl: faded(colours[0]), br: faded(colours[1]), tr: faded(colours[2]), tl: faded(colours[3]) },
-            );
-            // TexturePosition is the texture's rectangle (`GetTextureRect`: the whole picture)
-            q.texture_coords = Some([0.0, 0.0, 1.0, 1.0]);
-            q.blend = blend;
-            quads.push(q);
+            run.parts.push(SpritePart { position: [part.position.x, part.position.y], scale: [part.scale.x, part.scale.y], fade });
         }
     }
 
     /// How many parts are drawn this frame (tests).
     pub fn drawn(&self, tree: &Tree) -> usize {
-        tree.node(self.node).quads.len()
+        tree.node(self.node).sprite_run.as_ref().map_or(0, |r| r.parts.len())
     }
 }
 
-/// lazer: CursorTrail.TrailDrawNode.rotateAround
+/// `pow(x, exponent)` of the vertex shader, which the GPU computes to a few ulp anyway. Argon's exponent 4 (the common case, 750 parts
+/// a frame) is two multiplications instead of a `powf` call.
+// shortcut: x^4 as (x*x)*(x*x) differs from a correctly rounded `powf` by at most 2 ulp, far below the 8-bit alpha it feeds; upgrade: never
+#[inline]
+fn fade_pow(x: f32, exponent: f32) -> f32 {
+    if exponent == 4.0 {
+        let x2 = x * x;
+        x2 * x2
+    } else {
+        x.powf(exponent)
+    }
+}
+
+/// lazer: CursorTrail.TrailDrawNode.rotateAround (the sprite run's `SpriteGeom::corners` does it inline; kept to check that)
+#[cfg(test)]
 fn rotate_around(input: Vec2, origin: Vec2, sin: f32, cos: f32) -> Vec2 {
+    use osu_ui::v2;
     let x_translated = input.x - origin.x;
     let y_translated = input.y - origin.y;
     v2(x_translated * cos - y_translated * sin, x_translated * sin + y_translated * cos) + origin
@@ -282,6 +284,41 @@ fn rotate_around(input: Vec2, origin: Vec2, sin: f32, cos: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use osu_ui::v2;
+
+    /// The corners the sprite run forms are the ones `TrailDrawNode.Draw` computes, to the last digit.
+    #[test]
+    fn sprite_corners_are_the_draw_nodes_corners() {
+        let matrix = [[1.37, 0.011, 0.0], [-0.013, 1.37, 0.0], [412.3, 77.7, 1.0]];
+        let geom = SpriteGeom {
+            texture: UiTexture::White,
+            matrix,
+            size: [21.0, 21.0],
+            origin: [0.5, 0.5],
+            cursor_scale: [0.93, 0.93],
+            colours: [[1.0; 4]; 4],
+            blend: Blend::Alpha,
+        };
+        let m = osu_ui::Matrix3 { r: matrix };
+        let (sin, cos) = (0.0f32.sin(), 0.0f32.cos());
+        for k in 0..2000 {
+            let f = k as f32;
+            let part = SpritePart { position: [f * 0.37 - 100.1, f * 0.91 + 3.3], scale: [1.0 + f * 0.001, 1.2 - f * 0.0003], fade: 0.5 };
+            let p = v2(part.position[0], part.position[1]);
+            let [bl, br, tr, tl] = geom.corners(&part);
+            let (w, h) = (21.0f32, 21.0f32);
+            let (cs, sc) = (0.93f32, v2(part.scale[0], part.scale[1]));
+            let left = p.x - w * 0.5 * sc.x * cs;
+            let right = p.x + w * (1.0 - 0.5) * sc.x * cs;
+            let bottom = p.y + h * (1.0 - 0.5) * sc.y * cs;
+            let top = p.y - h * 0.5 * sc.y * cs;
+            let corner = |x: f32, y: f32| {
+                let w = m.transform(rotate_around(v2(x, y), p, sin, cos));
+                [w.x, w.y]
+            };
+            assert_eq!([bl, br, tr, tl], [corner(left, bottom), corner(right, bottom), corner(right, top), corner(left, top)], "part {k}");
+        }
+    }
 
     #[test]
     fn resampler_keeps_the_corners_of_a_path() {
@@ -306,5 +343,15 @@ mod tests {
         assert!((fade - 0.31640625).abs() < 1e-6);
         // past the duration: 0
         assert_eq!((part_time - 1.5f32).clamp(0.0, 1.0).powf(4.0), 0.0);
+    }
+
+    #[test]
+    fn the_quick_fourth_power_is_a_powf_to_a_few_ulp() {
+        for k in 0..=1000 {
+            let x = k as f32 / 1000.0;
+            let (a, b) = (fade_pow(x, 4.0), x.powf(4.0));
+            assert!((a - b).abs() <= 2.0 * f32::EPSILON * b.max(f32::MIN_POSITIVE), "{x}: {a} vs {b}");
+        }
+        assert_eq!(fade_pow(0.37, 1.7), 0.37f32.powf(1.7));
     }
 }

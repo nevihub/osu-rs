@@ -232,6 +232,20 @@ pub struct PlayDiag {
     pub hud_update: Hist,
     pub compose: Hist,
     pub render: Hist,
+    /// The parts of `render`: instance building, staging copies, pass recording, submit, present call.
+    pub phases: [Hist; 5],
+    /// The GPU time of the frame's pass, when `OSU_RS_GPU_TIMING` is set (a frame or two old).
+    pub gpu: Hist,
+    /// The swap chain's wait at the start of a frame (`Renderer::acquire`), which is not work.
+    pub acquire: Hist,
+    /// Summed over the frames: draw calls, pipeline switches, instances, bytes uploaded, UI quads' share left out.
+    pub counts: [u64; 4],
+    pub counts_max: [u64; 4],
+    /// The frame being drawn: field update, HUD update, compose, render, then the five render phases and the draw calls (us).
+    cur: [u32; 10],
+    /// Frames whose work passed [`SLOW_US`], newest last (at most [`SLOW_KEEP`]; the first ones are kept).
+    slow: Vec<SlowFrame>,
+    slow_over: u64,
     /// Raw stamp of a button to the moment the judge got it.
     pub input: Hist,
     /// Raw stamp of a button to the return of the present call of the frame that showed it.
@@ -254,7 +268,39 @@ pub struct PlayDiag {
     pub skin_load_ms: Option<f64>,
 }
 
+/// A frame whose work took longer than this is listed in the run file with where its time went.
+const SLOW_US: u64 = 1000;
+const SLOW_KEEP: usize = 64;
+
+/// One slow frame: when (ms since the play began), its work, then `PlayDiag::cur`.
+#[derive(Clone, Copy)]
+struct SlowFrame {
+    at_ms: f64,
+    work_us: u64,
+    parts: [u32; 10],
+}
+
 impl PlayDiag {
+    pub fn field_us(&mut self, us: u64) {
+        self.field_update.record_us(us);
+        self.cur[0] = us as u32;
+    }
+
+    pub fn hud_us(&mut self, us: u64) {
+        self.hud_update.record_us(us);
+        self.cur[1] = us as u32;
+    }
+
+    pub fn compose_us(&mut self, us: u64) {
+        self.compose.record_us(us);
+        self.cur[2] = us as u32;
+    }
+
+    pub fn render_us(&mut self, us: u64) {
+        self.render.record_us(us);
+        self.cur[3] = us as u32;
+    }
+
     /// The play starts drawing: the baseline of memory and CPU time.
     pub fn begin(&mut self) {
         self.began = Some(Instant::now());
@@ -278,8 +324,36 @@ impl PlayDiag {
         }
     }
 
+    /// One frame's `render_to` split (`FrameStats::phases`) and counts.
+    pub fn render_phases(&mut self, s: &osu_render::FrameStats) {
+        let p = &s.phases;
+        let c = [u64::from(s.draw_calls), u64::from(s.pipeline_switches), u64::from(s.instances), s.bytes_uploaded];
+        for ((t, m), v) in self.counts.iter_mut().zip(self.counts_max.iter_mut()).zip(c) {
+            *t += v;
+            *m = (*m).max(v);
+        }
+        for (i, (h, d)) in self.phases.iter_mut().zip([p.build, p.upload, p.encode, p.submit, p.present]).enumerate() {
+            h.record_us(d.as_micros() as u64);
+            self.cur[4 + i] = d.as_micros() as u32;
+        }
+        self.cur[9] = s.draw_calls;
+        self.acquire.record_us(s.acquire_time.as_micros() as u64);
+        if let Some(g) = s.gpu_time {
+            self.gpu.record_us(g.as_micros() as u64);
+        }
+    }
+
     pub fn frame_work(&mut self, d: Duration) {
-        self.work.record_us(d.as_micros() as u64);
+        let us = d.as_micros() as u64;
+        self.work.record_us(us);
+        if us > SLOW_US {
+            self.slow_over += 1;
+            if self.slow.len() < SLOW_KEEP {
+                let at_ms = self.began.map_or(0.0, |b| b.elapsed().as_secs_f64() * 1000.0);
+                self.slow.push(SlowFrame { at_ms, work_us: us, parts: self.cur });
+            }
+        }
+        self.cur = [0; 10];
     }
 
     pub fn clock_back(&mut self, ms: f64) {
@@ -321,6 +395,31 @@ impl PlayDiag {
         }
         m.insert("compose".into(), self.compose.to_json());
         m.insert("render".into(), self.render.to_json());
+        if self.phases[0].count() > 0 {
+            let names = ["build", "upload", "encode", "submit", "present"];
+            m.insert("render_phases".into(), Value::Object(names.iter().zip(&self.phases).map(|(n, h)| ((*n).to_string(), h.to_json())).collect()));
+            m.insert("acquire_wait".into(), self.acquire.to_json());
+            if self.gpu.count() > 0 {
+                m.insert("gpu_time".into(), self.gpu.to_json());
+            }
+            let n = self.phases[0].count().max(1) as f64;
+            let counts: Map<String, Value> = ["draw_calls", "pipeline_switches", "instances", "bytes_uploaded"]
+                .iter()
+                .enumerate()
+                .map(|(i, k)| ((*k).to_string(), json!({ "avg": r3(self.counts[i] as f64 / n), "max": self.counts_max[i] })))
+                .collect();
+            m.insert("render_counts".into(), Value::Object(counts));
+            let rows: Vec<Value> = self
+                .slow
+                .iter()
+                .map(|f| {
+                    let p = &f.parts;
+                    json!({ "at_ms": r3(f.at_ms), "work_us": f.work_us, "field": p[0], "hud": p[1], "compose": p[2], "render": p[3],
+                            "build": p[4], "upload": p[5], "encode": p[6], "submit": p[7], "present": p[8], "draws": p[9] })
+                })
+                .collect();
+            m.insert("slow_frames".into(), json!({ "threshold_us": SLOW_US, "count": self.slow_over, "first": rows }));
+        }
         let mut input = self.input.to_json();
         input["cumulative_count_le_ms"] = Value::Object(cumulative);
         m.insert("input_delay".into(), input);
