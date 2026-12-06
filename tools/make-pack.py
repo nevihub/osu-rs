@@ -47,7 +47,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--cpu", default="x86-64-v2", help="rustc target-cpu for the package (default x86-64-v2)")
-    ap.add_argument("--target-dir", default="V:/cargo-target/osu-rs-w2", help="cargo build folder for the portable build")
+    ap.add_argument("--target-dir", default="V:/cargo-target/osu-rs-w6", help="cargo build folder for the portable build (w6 is kept for packaging; workers use w1 to w5)")
     ap.add_argument("--exe", help="pack this exe instead of building one")
     a = ap.parse_args()
 
