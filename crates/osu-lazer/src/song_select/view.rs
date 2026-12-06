@@ -414,7 +414,7 @@ impl CarouselView {
                         BeatmapPanel::new(tree, input, &env, self.panels, id, now)
                     }
                 };
-                p.prepare(tree, now, item.depth_layer, set, &set.difficulties[d as usize]);
+                p.prepare(tree, now, item.depth_layer, set, &set.difficulties[d as usize], model.shown_stars(s, d));
                 Kinded::Beatmap(p)
             }
         };
@@ -566,7 +566,7 @@ impl CarouselView {
     pub fn refresh_stars(&mut self, tree: &mut Tree, model: &Carousel, now: f64) {
         for l in &mut self.live {
             match (&mut l.panel, l.model) {
-                (Kinded::Beatmap(p), Model::Beatmap(s, d, _)) => p.set_stars(tree, now, model.sets[s as usize].difficulties[d as usize].star_rating),
+                (Kinded::Beatmap(p), Model::Beatmap(s, d, _)) => p.set_stars(tree, now, model.shown_stars(s, d)),
                 (Kinded::Set(p), Model::Set(s, g)) => {
                     model.visible_difficulties_into(s, g, &mut self.visible);
                     p.set_spread(tree, &model.sets[s as usize], &self.visible);
@@ -574,6 +574,11 @@ impl CarouselView {
                 _ => {}
             }
         }
+    }
+
+    /// The difficulties whose beatmap panels are on show (`Item.IsVisible` panels: what `PanelBeatmap.computeStarRating` asks the cache for).
+    pub fn live_beatmaps(&self) -> Vec<(u32, u16)> {
+        self.live.iter().filter(|l| l.item.is_some()).filter_map(|l| if let Model::Beatmap(s, d, _) = l.model { Some((s, d)) } else { None }).collect()
     }
 
     /// A filter pass finished: the set panels on show show which of their difficulties match (`HandleFilterCompleted`

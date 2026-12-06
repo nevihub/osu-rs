@@ -66,6 +66,8 @@ pub struct SongSelectScreen {
     out: Vec<ScreenEvent>,
     clock: f64,
     queued_wedge: Option<(u32, u16)>,
+    /// what the wedge shows now, kept to show a mod-adjusted star rating that arrives later
+    wedge_data: Option<super::wedge::WedgeData>,
     /// star ratings arrived and the list has not been sorted with them yet, and the clock when it last was
     stars_dirty: bool,
     stars_sorted_at: f64,
@@ -266,6 +268,7 @@ impl SongSelectScreen {
             out: Vec::new(),
             clock: 0.0,
             queued_wedge: None,
+            wedge_data: None,
             stars_dirty: false,
             stars_sorted_at: f64::NEG_INFINITY,
             object_counts: Box::new(|_, _| (0, 0, 0)),
@@ -351,6 +354,30 @@ impl SongSelectScreen {
         }
     }
 
+    /// The difficulties whose panels are on show: the ones `PanelBeatmap.computeStarRating` asks `BeatmapDifficultyCache` about.
+    pub fn visible_beatmaps(&self) -> Vec<(u32, u16)> {
+        self.view.live_beatmaps()
+    }
+
+    /// Mod-adjusted star ratings `(set, difficulty, stars)` from `BeatmapDifficultyCache` (`None`: back to the stored rating). The panels and the wedge
+    /// show them; the order and the groups keep the stored rating.
+    pub fn apply_shown_stars(&mut self, tree: &mut Tree, updates: &[(u32, u16, Option<f64>)]) {
+        if self.model.set_shown_stars(updates) == 0 {
+            return;
+        }
+        self.view.refresh_stars(tree, &self.model, self.clock);
+        if let Some((s, d)) = self.selected
+            && let Some(data) = self.wedge_data.as_mut()
+        {
+            let stars = self.model.shown_stars(s, d);
+            if data.stars != stars {
+                data.stars = stars;
+                let data = data.clone();
+                self.wedge.set_beatmap(tree, &data, self.clock);
+            }
+        }
+    }
+
     /// `Beatmap.Value = ...`: the wedge and the details follow the global beatmap.
     pub fn set_global_beatmap(&mut self, tree: &mut Tree, sel: Option<(u32, u16)>) {
         self.selected = sel;
@@ -368,8 +395,10 @@ impl SongSelectScreen {
             && let Some(diff) = set.difficulties.get(d as usize)
         {
             let (c, sl, sp) = counts.unwrap_or_else(|| (self.object_counts)(s, d));
-            let data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
+            let mut data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
+            data.stars = self.model.shown_stars(s, d);
             self.wedge.set_beatmap(tree, &data, self.clock);
+            self.wedge_data = Some(data);
         }
     }
 

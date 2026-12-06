@@ -257,6 +257,9 @@ pub struct Carousel {
     /// per set, its difficulty indices in `compareDifficulty` order (stable)
     diff_order: Vec<u16>,
     flat_order: Vec<(u32, u16)>,
+    /// `BeatmapDifficultyCache` values: the star rating of a difficulty for the selected mods, where one has arrived. The panels and the wedge
+    /// show it (`starRatingDisplay.Current`); sorting, grouping and filtering keep using `BeatmapInfo.StarRating` (`DifficultyInfo::star_rating`).
+    shown_stars: HashMap<(u32, u16), f64>,
 
     pub items: Vec<Item>,
     flat_base: Vec<u32>,
@@ -383,6 +386,7 @@ impl Carousel {
             // BeatmapCarousel ctor: DistanceOffscreenToPreload = 100
             distance_offscreen_to_preload: 100.0,
             displayed_range: None,
+            shown_stars: HashMap::new(),
             panel_count: 0,
             time: 0.0,
             audio_last_playback: f64::NEG_INFINITY,
@@ -410,6 +414,32 @@ impl Carousel {
             self.sorted_for = None;
             // the star groups follow the ratings
             self.group_keys_for = None;
+        }
+        n
+    }
+
+    /// The star rating the panels and the wedge show for `(set, difficulty)`: the mod-adjusted value when one has arrived, else `StarRating`
+    /// (what `GetBindableDifficulty` starts with: `new StarDifficulty(beatmapInfo.StarRating, 0)`).
+    pub fn shown_stars(&self, s: u32, d: u16) -> f64 {
+        self.shown_stars.get(&(s, d)).copied().unwrap_or_else(|| self.sets.get(s as usize).and_then(|set| set.difficulties.get(d as usize)).map_or(0.0, |x| x.star_rating))
+    }
+
+    /// New mod-adjusted star ratings `(set, difficulty, stars)`; `None` goes back to the stored rating. Returns how many shown values changed.
+    pub fn set_shown_stars(&mut self, updates: &[(u32, u16, Option<f64>)]) -> usize {
+        let mut n = 0;
+        for &(s, d, stars) in updates {
+            let before = self.shown_stars(s, d);
+            match stars {
+                Some(v) => {
+                    self.shown_stars.insert((s, d), v);
+                }
+                None => {
+                    self.shown_stars.remove(&(s, d));
+                }
+            }
+            if self.shown_stars(s, d) != before {
+                n += 1;
+            }
         }
         n
     }

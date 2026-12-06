@@ -419,13 +419,31 @@ pub struct LazerSelect {
     assets: PathBuf,
     last_frame: Option<std::time::Instant>,
     started: std::time::Instant,
-    /// the difficulty whose carousel star rating `mods_changed` replaced with a mod-adjusted one
-    mod_stars: Option<(u32, u16)>,
+    /// `BeatmapDifficultyCache`: star ratings of the difficulties on show for the selected mods, rated on a thread of their own
+    mod_stars: osu_library::ModStarCache,
+    /// the selected mods as osu-pp takes them, and whether they change a star rating at all
+    mods_now: (osu_pp::Mods, bool),
+    /// the difficulties whose shown star rating is a mod-adjusted one (everything else shows the stored rating)
+    stars_shown: std::collections::HashSet<(u32, u16)>,
+    /// what the last `tick_stars` looked at: the cache's generation, the mods, the difficulties on show and the selected one
+    stars_seen: Option<StarsSeen>,
+}
+
+type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>);
+
+/// The mods of the practice `options` as osu-pp takes them (the legacy bits that change difficulty, the clock rate and the overrides), and
+/// whether any of them changes a star rating (`false`: the stored rating is the answer).
+pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
+    let changes_difficulty = (options.speed - 1.0).abs() > 1e-9 || options.easy || options.hard_rock || options.hidden || options.traceable || options.flashlight || options.ar.is_some() || options.cs.is_some() || options.od.is_some() || options.hp.is_some();
+    let bits = if options.easy { 2 } else { 0 } | if options.hidden { 8 } else { 0 } | if options.hard_rock { 16 } else { 0 } | if options.flashlight { 1024 } else { 0 };
+    let mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles };
+    (mods, changes_difficulty)
 }
 
 impl LazerSelect {
     pub fn new(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2]) -> LazerSelect {
         let host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
+        let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
             host,
             lib,
@@ -437,7 +455,10 @@ impl LazerSelect {
             assets,
             last_frame: None,
             started: std::time::Instant::now(),
-            mod_stars: None,
+            mod_stars,
+            mods_now: (osu_pp::Mods::NOMOD, false),
+            stars_shown: std::collections::HashSet::new(),
+            stars_seen: None,
         };
         // lazer's main menu does not blur the beatmap's picture
         s.menu_bg.set_blur(0.0);
@@ -463,14 +484,13 @@ impl LazerSelect {
         }));
     }
 
-    /// The numbers the mod select's footer shows for the selected difficulty (its star rating and BPM from the library, AR, CS, OD and
-    /// HP from its file).
-    // shortcut: the star rating is the library's (lazer's stored one, or the background rater's), not recomputed for the selected mods
+    /// The numbers the mod select's footer shows for the selected difficulty (its star rating for the selected mods as the carousel shows
+    /// it, and BPM from the library, AR, CS, OD and HP from its file).
     pub fn mods_map(&self) -> osu_lazer::mod_select::footer::MapInfo {
         let mut info = osu_lazer::mod_select::footer::MapInfo { stars: 0.0, bpm: 0.0, cs: 5.0, ar: 5.0, od: 5.0, hp: 5.0 };
         if let Some((s, d)) = self.host.screen.selected {
             if let Some((_, diff)) = self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }) {
-                info.stars = diff.star_rating.unwrap_or(0.0);
+                info.stars = self.host.screen.model.shown_stars(s, d);
                 info.bpm = diff.bpm;
             }
             let m = self.map.borrow();
@@ -483,38 +503,68 @@ impl LazerSelect {
         info
     }
 
-    /// `BeatmapDifficultyCache.GetBindableDifficultyAsync(beatmap, ruleset, mods)` for the selected difficulty: the mod select's footer and the song select show
-    /// its star rating for the mods of `options` (osu-pp's `stars` with the legacy bits and the clock rate; with no difficulty-changing mod the library's value).
-    // shortcut: only the selected difficulty is recalculated (lazer also rates every other difficulty of the set and the carousel's panels with the mods), and
-    // on the calling thread (one difficulty calculation per change of the mods, a few ms to tens of ms on a long map), when the carousel needs them move this
-    // into the background rater
+    /// The selected mods changed (`BeatmapDifficultyCache`'s `currentMods.BindValueChanged`): the footer shows them and the difficulties on show are
+    /// rated again for them, on the cache's thread (`tick_stars` takes the answers). Until a rating arrives a panel keeps what it showed, as a
+    /// lazer panel's bindable does.
     pub fn mods_changed(&mut self, options: &osu_menu::PlayOptions) {
         // the footer's Mods button shows the selected mods (`FooterButtonMods.Current`)
         let footer_map = self.mods_map();
         self.host.set_footer_mods(&crate::lazer_mods::mods_from_options(options), footer_map);
-        // the difficulty rated for earlier mods goes back to the library's rating
-        if let Some((ps, pd)) = self.mod_stars.take()
-            && let Some(base) = self.lib.difficulty(DifficultyRef { set: SetId(ps as usize), index: pd as usize }).and_then(|(_, diff)| diff.star_rating)
-        {
-            self.host.screen.apply_star_ratings(&[(ps, pd, base)]);
+        self.mods_now = pp_mods(options);
+        self.stars_seen = None;
+        self.tick_stars();
+    }
+
+    /// What the cache calls the beatmap of `(set, difficulty)`: its md5 (the same beatmap keeps its ratings when the library is opened again).
+    fn star_id(&self, s: u32, d: u16) -> String {
+        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.clone()).unwrap_or_else(|| format!("{s}:{d}"))
+    }
+
+    /// Once per frame: asks `BeatmapDifficultyCache` for the difficulties on show (the selected one first and at once, the others after
+    /// `DIFFICULTY_CALCULATION_DEBOUNCE`) and shows the ratings that have arrived. Never waits for the rater: with nothing new it is a
+    /// comparison, and the ratings are rated on the cache's own thread.
+    pub fn tick_stars(&mut self) {
+        let selected = self.host.screen.selected;
+        let mut on_show = self.host.screen.visible_beatmaps();
+        on_show.sort_unstable();
+        let (mods, changes) = self.mods_now;
+        let seen: StarsSeen = (self.mod_stars.generation(), osu_library::ModsKey::from(&mods), on_show, selected);
+        if self.stars_seen.as_ref() == Some(&seen) {
+            return;
         }
-        let Some((s, d)) = self.host.screen.selected else { return };
-        let r = DifficultyRef { set: SetId(s as usize), index: d as usize };
-        let changes_difficulty = (options.speed - 1.0).abs() > 1e-9 || options.easy || options.hard_rock || options.hidden || options.traceable || options.flashlight || options.ar.is_some() || options.cs.is_some() || options.od.is_some() || options.hp.is_some();
-        let stars = if changes_difficulty {
-            let bits = if options.easy { 2 } else { 0 } | if options.hidden { 8 } else { 0 } | if options.hard_rock { 16 } else { 0 } | if options.flashlight { 1024 } else { 0 };
-            let mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles };
-            self.lib.read_osu(r).ok().and_then(|b| osu_pp::stars(&b, &mods).ok())
+        self.stars_seen = Some(seen.clone());
+        let on_show = seen.2;
+        let mut updates: Vec<(u32, u16, Option<f64>)> = Vec::new();
+        // what left the view goes back to the stored rating (a panel made later starts with it); with mods that change nothing, all of it does
+        let keep: std::collections::HashSet<(u32, u16)> = if changes { on_show.iter().copied().chain(selected).collect() } else { Default::default() };
+        self.stars_shown.retain(|&at| {
+            let stays = keep.contains(&at);
+            if !stays {
+                updates.push((at.0, at.1, None));
+            }
+            stays
+        });
+        if changes {
+            // the selected difficulty first (urgent), then the rest of what is on show
+            let order: Vec<((u32, u16), bool)> = selected.map(|at| (at, true)).into_iter().chain(on_show.iter().filter(|at| Some(**at) != selected).map(|&at| (at, false))).collect();
+            let wanted: Vec<osu_library::Wanted> = order.iter().map(|&((s, d), urgent)| osu_library::Wanted { at: DifficultyRef { set: SetId(s as usize), index: d as usize }, id: self.star_id(s, d), urgent }).collect();
+            self.mod_stars.request(&mods, &wanted, osu_library::DIFFICULTY_CALCULATION_DEBOUNCE);
+            for (w, ((s, d), _)) in wanted.iter().zip(&order) {
+                if let osu_library::Rated::Stars(v) = self.mod_stars.get(&w.id, &mods) {
+                    self.stars_shown.insert((*s, *d));
+                    updates.push((*s, *d, Some(v)));
+                }
+            }
         } else {
-            None
-        };
-        let base = self.lib.difficulty(r).and_then(|(_, diff)| diff.star_rating);
-        let Some(stars) = stars.or(base) else { return };
-        let mut map = self.mods_map();
-        map.stars = stars;
-        self.host.set_mods_map(map);
-        self.host.screen.apply_star_ratings(&[(s, d, stars)]);
-        self.mod_stars = changes_difficulty.then_some((s, d));
+            // nothing on the queue is wanted any more
+            self.mod_stars.request(&mods, &[], osu_library::DIFFICULTY_CALCULATION_DEBOUNCE);
+        }
+        if !updates.is_empty() {
+            self.host.screen.apply_shown_stars(&mut self.host.tree, &updates);
+            // the mod select's footer shows the selected difficulty's rating
+            let map = self.mods_map();
+            self.host.set_mods_map(map);
+        }
     }
 
     /// Opens lazer's mod select with the mods the practice `options` stand for.
@@ -532,6 +582,9 @@ impl LazerSelect {
     pub fn replace_library(&mut self, lib: Arc<Library>) {
         let md5 = self.host.screen.selected.and_then(|(s, d)| self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize })).and_then(|(_, d)| d.md5.clone());
         self.lib = Arc::clone(&lib);
+        self.mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
+        self.stars_shown.clear();
+        self.stars_seen = None;
         self.install_loader();
         self.host.screen.replace_sets(&mut self.host.tree, sets_of(&lib));
         self.bg.shown = None;
@@ -591,6 +644,7 @@ impl LazerSelect {
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
         self.bg.pump_host(host, dt);
         let events = self.host.frame(now);
+        self.tick_stars();
         if let Some(t) = track_ms {
             let m = self.map.borrow();
             if m.of == self.host.screen.selected
@@ -996,5 +1050,28 @@ mod tests {
         o.step_speed(5);
         o.hidden = true;
         assert_eq!(practice_line(&o).as_deref(), Some("Speed 1.25x   HD"));
+    }
+}
+
+#[cfg(test)]
+mod star_tests {
+    use super::pp_mods;
+
+    /// The mods the carousel's stars are rated for are the practice options as osu-pp takes them; options that change nothing are "no change".
+    #[test]
+    fn options_become_osu_pp_mods() {
+        let none = osu_menu::PlayOptions::default();
+        assert_eq!(pp_mods(&none), (osu_pp::Mods::NOMOD, false));
+        let mut o = osu_menu::PlayOptions { hard_rock: true, hidden: true, ..Default::default() };
+        let (m, changes) = pp_mods(&o);
+        assert!(changes);
+        assert_eq!(m.bits, 8 | 16);
+        assert_eq!(m.clock_rate, None);
+        o.speed = 1.5;
+        let (m, changes) = pp_mods(&o);
+        assert!(changes);
+        assert_eq!(m.clock_rate, Some(1.5));
+        let o = osu_menu::PlayOptions { ar: Some(9.5), ..Default::default() };
+        assert!(pp_mods(&o).1);
     }
 }

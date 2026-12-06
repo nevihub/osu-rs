@@ -308,7 +308,7 @@ fn run(jobs: Vec<Job>, mut cache: HashMap<Md5, f64>, dir: &Path, sh: &Shared, tx
 
 /// Background priority for the calling thread (CPU, disk and memory): the menu always wins. Other systems: no-op.
 #[cfg(windows)]
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     unsafe extern "system" {
         fn GetCurrentThread() -> isize;
         fn SetThreadPriority(thread: isize, priority: i32) -> i32;

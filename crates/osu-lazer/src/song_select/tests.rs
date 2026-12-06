@@ -146,3 +146,20 @@ fn function_keys_become_events() {
     assert!(events.contains(&ScreenEvent::OpenOptions));
     assert!(events.contains(&ScreenEvent::Play(100, 0)), "{events:?}");
 }
+
+/// The shown star rating is the mod-adjusted one once it arrived, the stored one before and after; the order keeps the stored one.
+#[test]
+fn shown_stars_follow_the_cache_and_leave_the_stored_rating_alone() {
+    let Some(mut s) = settled_slice() else { return };
+    let on_show = s.screen.visible_beatmaps();
+    assert!(!on_show.is_empty(), "the selected set's difficulties have panels");
+    let (set, d) = on_show[0];
+    let stored = s.screen.model.sets[set as usize].difficulties[d as usize].star_rating;
+    assert_eq!(s.screen.model.shown_stars(set, d), stored, "a panel starts with BeatmapInfo.StarRating");
+    s.screen.apply_shown_stars(&mut s.tree, &[(set, d, Some(stored + 2.0))]);
+    assert_eq!(s.screen.model.shown_stars(set, d), stored + 2.0);
+    assert_eq!(s.screen.model.sets[set as usize].difficulties[d as usize].star_rating, stored, "sorting and grouping keep the stored rating");
+    s.step(2000.0);
+    s.screen.apply_shown_stars(&mut s.tree, &[(set, d, None)]);
+    assert_eq!(s.screen.model.shown_stars(set, d), stored, "back to the stored rating");
+}

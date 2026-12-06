@@ -136,12 +136,12 @@ impl BeatmapPanel {
     }
 
     /// `PrepareForUse` (`computeStarRating` included: the difficulty cache answers at once here).
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, diff: &DifficultyInfo) {
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, diff: &DifficultyInfo, stars: f64) {
         self.core.prepare_for_use(tree, now, depth_layer);
         tree.set_text(self.difficulty_text, &diff.name);
         tree.set_text_fmt(self.author_text, format_args!("mapped by {}", set.creator));
-        self.star_rating.set_current(tree, diff.star_rating, now);
-        self.star_counter.set_current(tree, diff.star_rating as f32);
+        self.star_rating.set_current(tree, stars, now);
+        self.star_counter.set_current(tree, stars as f32);
     }
 
     /// A new star rating for the difficulty on show (the app's background rater finished it).

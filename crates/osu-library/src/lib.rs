@@ -16,6 +16,7 @@ mod lazer_data;
 mod osu_header;
 mod realm;
 mod stable;
+mod mod_stars;
 mod stars;
 
 pub use cache::default_cache_dir;
@@ -23,6 +24,7 @@ pub use error::LibraryError;
 pub use lazer_data::{
     find_lazer_data_dir, lazer_data_dir_in, read_ini_allowlisted, read_lazer_offsets, read_lazer_skins, LazerOffsets, LazerSkin, LazerSkins,
 };
+pub use mod_stars::{ModStarCache, ModsKey, Rated, Wanted, DIFFICULTY_CALCULATION_DEBOUNCE};
 pub use stars::{star_cache_file, StarUpdate, StarWorker};
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 

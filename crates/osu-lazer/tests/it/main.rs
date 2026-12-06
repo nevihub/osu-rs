@@ -10,6 +10,7 @@ mod mod_select;
 mod mods_playfield;
 mod player_loader_slice;
 mod results_slice;
+mod settings_pixels;
 mod settings_slice;
 mod slider_meshes;
 mod song_select_footer;
