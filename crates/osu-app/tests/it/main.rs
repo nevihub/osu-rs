@@ -11,6 +11,7 @@ mod mod_typing_sounds;
 mod play_replay;
 mod practice;
 mod spinner_display;
+mod stable_classic;
 mod stall;
 mod visible;
 mod watch_mode;

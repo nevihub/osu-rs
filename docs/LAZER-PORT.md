@@ -21,6 +21,8 @@ Decided by the user on 2026-12-04: osu-rs becomes a literal one-to-one port of o
 | Skin (playfield and HUD art) | any lazer or legacy skin | the user's lazer skin |
 | Controls (Esc, retry, key bindings) | Lazer, Stable | Lazer |
 
+With Stable, the play also uses stable's rules as lazer models them: the Classic mod (lazer's default settings) is added to the play's mods and the score shows in Classic mode. The "Stable rules" setting (default on, next to Presentation in both settings panels) turns this off.
+
 What was copied from stable so far moves behind Stable: the intro background curve, the results layout and timing, the legacy HUD positions, Esc in song select, and the stable key bindings.
 
 ## Checks (a fixture passes only when all three agree with lazer)

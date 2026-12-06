@@ -268,6 +268,18 @@ pub trait Judging {
     /// `time_ms` with the clock, so a seek back hides later results.
     fn result(&self, index: usize) -> Option<ObjectResult>;
 
+    /// The result of slider `index` itself (not its head): lazer shows it on the tail with the Classic mod's `NoSliderHeadAccuracy`
+    /// (`ClassicSliderBehaviour`). `None` while it has none, and for judges that keep no such result.
+    fn slider_result(&self, _index: usize) -> Option<ObjectResult> {
+        None
+    }
+
+    /// Map time of the latest click that the Classic mod's note lock refused and so shook object `index` (a circle, or a slider
+    /// through its head). `None`: no shake.
+    fn shake_start(&self, _index: usize) -> Option<f64> {
+        None
+    }
+
     /// Result of slider part `k` (an index into `Slider::nested`), where `planned_ms` is the part's own time.
     fn nested(&self, index: usize, k: usize, planned_ms: f64) -> Option<NestedMark>;
 
@@ -368,6 +380,8 @@ pub struct WatchMode {
     events: Vec<f64>,
     /// Times of the hits that have a timing error (circles and slider heads), sorted.
     errors: Vec<f64>,
+    /// End time of each slider (`None` for the other objects): where its own result shows.
+    slider_ends: Vec<Option<f64>>,
 }
 
 impl WatchMode {
@@ -375,6 +389,7 @@ impl WatchMode {
         let mut events: Vec<f64> = Vec::new();
         let mut errors = Vec::new();
         let mut result_times = Vec::with_capacity(map.objects.len());
+        let slider_ends = map.objects.iter().map(|o| matches!(o.kind, HitObjectKind::Slider(_)).then_some(o.end_time)).collect();
         for o in &map.objects {
             match &o.kind {
                 HitObjectKind::Circle => {
@@ -401,7 +416,7 @@ impl WatchMode {
         }
         events.sort_by(f64::total_cmp);
         errors.sort_by(f64::total_cmp);
-        Self { result_times, events, errors }
+        Self { result_times, events, errors, slider_ends }
     }
 }
 
@@ -414,6 +429,10 @@ impl Judging for WatchMode {
 
     fn nested(&self, _index: usize, _k: usize, planned_ms: f64) -> Option<NestedMark> {
         Some(NestedMark { hit: true, time_ms: planned_ms })
+    }
+
+    fn slider_result(&self, index: usize) -> Option<ObjectResult> {
+        self.slider_ends.get(index).copied().flatten().map(|t| ObjectResult { kind: Judgement::Great, time_ms: t, skipped: false })
     }
 
     fn stats(&self, time_ms: f64) -> HudStats {

@@ -199,6 +199,48 @@ pub fn circle_look_fate(t: f64, start: f64, fate: Fate, preempt: f64, fade_in: f
     }
 }
 
+/// The look of a circle (or slider head) with the Classic mod's early fade: one that is not hit fades out over `meh - ok` ms from
+/// `start + ok`, so it is gone when its Meh window ends. A hit circle looks as without the mod.
+/// lazer: OsuModClassic.applyEarlyFading (`ApplyCustomUpdateState` of the hit circle: `dho.Delay(okWindow).FadeOut(mehWindow - okWindow)` from
+/// `StateUpdateTime` = the start time, for every state but Hit; the Miss fade-out that follows starts from alpha 0).
+pub fn classic_circle_look(t: f64, start: f64, fate: Fate, preempt: f64, fade_in: f64, ok: f64, meh: f64) -> Option<CircleLook> {
+    let mut look = circle_look_fate(t, start, fate, preempt, fade_in)?;
+    if !matches!(fate, Fate::Hit(_)) {
+        look.alpha *= (1.0 - progress(t, start + ok, meh - ok)) as f32;
+    }
+    Some(look)
+}
+
+/// The horizontal offset, in playfield pixels, `e` ms after a shake began.
+/// lazer: DrawableExtensions.Shake (`shakeDuration` 30 for a hit circle and a slider, magnitude 8): +8 over half a duration (OutSine), then
+/// -8, +8, -8 over a duration each (InOutSine), then back to 0 over half a duration (InSine).
+pub fn shake_offset(e: f64, duration: f64) -> f32 {
+    const MAGNITUDE: f64 = 8.0;
+    use std::f64::consts::PI;
+    let out_sine = |x: f64| (x * PI / 2.0).sin();
+    let in_out_sine = |x: f64| -((PI * x).cos() - 1.0) / 2.0;
+    let in_sine = |x: f64| 1.0 - (x * PI / 2.0).cos();
+    let half = duration / 2.0;
+    let lerp = |a: f64, b: f64, x: f64| a + (b - a) * x;
+    if e <= 0.0 {
+        return 0.0;
+    }
+    let v = if e < half {
+        lerp(0.0, MAGNITUDE, out_sine(e / half))
+    } else if e < half + duration {
+        lerp(MAGNITUDE, -MAGNITUDE, in_out_sine((e - half) / duration))
+    } else if e < half + 2.0 * duration {
+        lerp(-MAGNITUDE, MAGNITUDE, in_out_sine((e - half - duration) / duration))
+    } else if e < half + 3.0 * duration {
+        lerp(MAGNITUDE, -MAGNITUDE, in_out_sine((e - half - 2.0 * duration) / duration))
+    } else if e < 4.0 * duration {
+        lerp(-MAGNITUDE, 0.0, in_sine((e - half - 3.0 * duration) / half))
+    } else {
+        0.0
+    };
+    v as f32
+}
+
 /// lazer: DrawableHitCircle `ArmedState.Miss`: `FadeOut(100)`.
 pub const MISS_FADE: f64 = 100.0;
 

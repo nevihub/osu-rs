@@ -166,6 +166,7 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             let flow = sub(tree, sx, &mut s, "OsuRsPresentationSettings", "osu-rs");
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Presentation", m.presentation.clone());
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Controls", m.controls.clone());
+            check_box_item_hint(tree, input, sx, flow, "Stable rules", Some("With Presentation Stable: play with the Classic mod and the Classic score."), m.stable_rules.clone());
         }
         out.push(s);
     }

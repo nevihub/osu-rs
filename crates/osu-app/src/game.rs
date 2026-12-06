@@ -89,7 +89,13 @@ fn ui_script() -> Vec<String> {
 fn with_settings(base: &Args) -> Args {
     let mut a = base.clone();
     settings::current().apply_to_args(&mut a);
+    add_stable_rules(&mut a.mods);
     a
+}
+
+/// Adds the Classic mod to a play under Presentation=Stable with "Stable rules" on (see [`settings::with_stable_rules`]).
+fn add_stable_rules(mods: &mut osu_core::Mods) {
+    settings::with_stable_rules(mods, settings::stable_rules());
 }
 
 fn fullscreen_of(mode: DisplayMode, window: &Window) -> Option<Fullscreen> {
@@ -719,6 +725,7 @@ impl Game<'_, '_, '_> {
         // The command line with the settings as they are now (the panel may have changed them since the start).
         let mut a = with_settings(&self.base_args);
         a.mods = launch.mods;
+        add_stable_rules(&mut a.mods);
         a.extras = launch.extras;
         a.rate = Some(launch.rate);
         // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).

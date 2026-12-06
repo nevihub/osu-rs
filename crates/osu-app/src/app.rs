@@ -2187,11 +2187,6 @@ impl App {
             self.assets.ensure(r, self.legacy.is_none());
             self.attach_lazer_hud(kit, r);
             self.attach_lazer_field(kit, r);
-            // The Classic mod's picture (its slider result popup on the slider, hit circles that fade early) is drawn by lazer's playfield
-            // only. The legacy painter would show a play the judge scores differently, so it does not start one.
-            if self.pf.map.mods.classic.is_some() && self.lazer_field.is_none() {
-                return Err("The Classic mod needs lazer's playfield (Presentation Lazer, the Argon or Triangles skin, lazer's assets): the legacy painter does not draw it".to_string());
-            }
             self.attach_legacy_mods();
             let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
             println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);

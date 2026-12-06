@@ -186,6 +186,9 @@ pub struct Settings {
     pub presentation: Presentation,
     /// Lazer or Stable Esc and key bindings (a file without the field: Lazer).
     pub controls: Controls,
+    /// With Presentation=Stable: the play uses stable's rules as lazer models them, the Classic mod (with lazer's default settings) added
+    /// to the play's mods and the Classic score display. Off: Stable draws the play, the rules stay lazer's (default on).
+    pub stable_rules: bool,
     /// Presentation=Lazer: song select hands over to lazer's player loader (holds about 2.3 s) before the play. Off: the play starts as soon
     /// as it is loaded (default on, as lazer). Instant restarts never go through the loader.
     pub show_loader: bool,
@@ -235,6 +238,7 @@ impl Default for Settings {
             lighten_during_breaks: true,
             presentation: Presentation::Lazer,
             controls: Controls::Lazer,
+            stable_rules: true,
             show_loader: true,
             menu_cursor_size: 1.0,
             hold_delay: 200.0,
@@ -281,6 +285,7 @@ impl Settings {
             "lighten_during_breaks": self.lighten_during_breaks,
             "presentation": self.presentation.name(),
             "controls": self.controls.name(),
+            "stable_rules": self.stable_rules,
             "show_player_loader": self.show_loader,
             "menu_cursor_size": self.menu_cursor_size,
             "ui_hold_activation_delay": self.hold_delay,
@@ -356,6 +361,9 @@ impl Settings {
         }
         if let Some(m) = v.get("controls").and_then(Value::as_str).and_then(Controls::from_name) {
             s.controls = m;
+        }
+        if let Some(b) = v.get("stable_rules").and_then(Value::as_bool) {
+            s.stable_rules = b;
         }
         if let Some(b) = v.get("show_player_loader").and_then(Value::as_bool) {
             s.show_loader = b;
@@ -593,6 +601,7 @@ static LIGHTEN: AtomicBool = AtomicBool::new(true);
 /// `Presentation` and `Controls` as bits (0 Lazer, 1 Stable): read every frame and on every key.
 static PRESENTATION: AtomicU8 = AtomicU8::new(0);
 static CONTROLS: AtomicU8 = AtomicU8::new(0);
+static STABLE_RULES: AtomicBool = AtomicBool::new(true);
 /// The menu settings that screens read every frame (or per sound): menu cursor size (f32 bits), hold delay (f64 bits), and the flags.
 static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
@@ -609,6 +618,7 @@ fn publish(s: &Settings) {
     LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
     PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
     CONTROLS.store(s.controls.bits(), Ordering::Relaxed);
+    STABLE_RULES.store(s.stable_rules, Ordering::Relaxed);
     MENU_CURSOR.store(s.menu_cursor_size.to_bits(), Ordering::Relaxed);
     HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
@@ -808,9 +818,25 @@ pub fn true_random() -> bool {
 }
 
 /// lazer: `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic` (read by the HUD, the results screen and the song select scores).
+/// Presentation Stable with "Stable rules" on shows the Classic score, whatever the score display setting says.
 pub fn classic_score() -> bool {
     let _ = cell();
-    CLASSIC_SCORE.load(Ordering::Relaxed)
+    stable_rules() || CLASSIC_SCORE.load(Ordering::Relaxed)
+}
+
+/// Whether the play uses stable's rules: Presentation=Stable and the "Stable rules" setting on (the Classic mod is added to the play's
+/// mods, the score display is Classic).
+pub fn stable_rules() -> bool {
+    let _ = cell();
+    PRESENTATION.load(Ordering::Relaxed) == Presentation::Stable.bits() && STABLE_RULES.load(Ordering::Relaxed)
+}
+
+/// Presentation=Stable with "Stable rules" on (`on`): the play uses stable's rules as lazer models them, so the Classic mod with lazer's
+/// default settings joins the play's mods, unless the play has the mod already (its own settings stay).
+pub fn with_stable_rules(mods: &mut osu_core::Mods, on: bool) {
+    if on && mods.classic.is_none() {
+        mods.classic = Some(osu_core::ClassicMod::default());
+    }
 }
 
 #[cfg(test)]
@@ -869,6 +895,19 @@ mod tests {
         assert_eq!((back.presentation, back.controls), (Presentation::Stable, Controls::Stable));
         assert_eq!(Presentation::from_bits(Presentation::Stable.bits()), Presentation::Stable);
         assert_eq!(Controls::from_bits(0), Controls::Lazer);
+    }
+
+    #[test]
+    fn stable_rules_default_on_and_round_trip() {
+        assert!(Settings::default().stable_rules);
+        let s = Settings { presentation: Presentation::Stable, stable_rules: false, ..Settings::default() };
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert!(!back.stable_rules && back.presentation == Presentation::Stable);
+        // a file without the field (written by an older build) keeps the default, on
+        let old = Settings::from_json(&json!({"presentation": "stable"}), &Settings::default());
+        assert!(old.stable_rules);
+        let on = Settings::from_json(&Settings::default().to_json(), &Settings::default());
+        assert!(on.stable_rules);
     }
 
     #[test]

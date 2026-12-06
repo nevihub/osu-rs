@@ -56,6 +56,10 @@ pub struct PlayMode {
     raised: Vec<Judgement>,
     /// Result of each circle, slider head and spinner.
     heads: Vec<Option<ObjectResult>>,
+    /// The result of each slider itself (the Classic mod shows it on the tail).
+    slider_results: Vec<Option<ObjectResult>>,
+    /// Map time of the latest note-lock shake of each object (a circle, or a slider through its head).
+    shakes: Vec<Option<f64>>,
     /// Results of the ticks, repeats and tail of each slider (empty for other objects).
     parts: Vec<Vec<Option<NestedMark>>>,
     /// What changed the follow circle of each slider, in order.
@@ -166,6 +170,8 @@ impl PlayMode {
             map,
             raised: Vec::with_capacity(64),
             heads: vec![None; n],
+            slider_results: vec![None; n],
+            shakes: vec![None; n],
             parts,
             follow,
             tracked: vec![false; n],
@@ -218,6 +224,8 @@ impl PlayMode {
     /// Everything recorded about results is forgotten.
     fn clear(&mut self) {
         self.heads.iter_mut().for_each(|h| *h = None);
+        self.slider_results.iter_mut().for_each(|h| *h = None);
+        self.shakes.iter_mut().for_each(|h| *h = None);
         self.parts.iter_mut().for_each(|p| p.iter_mut().for_each(|r| *r = None));
         self.follow.iter_mut().for_each(Vec::clear);
         self.tracked.iter_mut().for_each(|t| *t = false);
@@ -252,6 +260,11 @@ impl PlayMode {
         // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
         self.judge.update_stepped(time, cursor, left, right, &mut self.raised);
+        // lazer: DrawableHitCircle.CheckForResult: a click the hit policy answered with `ClickAction.Shake` shakes the circle, or the
+        // slider of a head; the shake begins at the click.
+        for &(i, _) in self.judge.shakes() {
+            self.shakes[i] = Some(time);
+        }
         let mut raised = std::mem::take(&mut self.raised);
         if self.field_feed {
             self.field_pending.extend_from_slice(&raised);
@@ -299,6 +312,11 @@ impl PlayMode {
         let o = &map.objects[j.index];
         match (&o.kind, j.nested) {
             (HitObjectKind::Circle, None) => self.head_result(j, o.start_time),
+            (HitObjectKind::Slider(_), None) => {
+                // lazer: the slider's own result (shown on the tail by `ClassicSliderBehaviour`).
+                let time_ms = o.end_time + j.time_offset;
+                self.slider_results[j.index] = Some(ObjectResult { kind: mark_of(j.result), time_ms, skipped: false });
+            }
             (HitObjectKind::Spinner(_), None) => {
                 let time_ms = o.end_time + j.time_offset;
                 self.heads[j.index] = Some(ObjectResult { kind: mark_of(j.result), time_ms, skipped: false });
@@ -503,6 +521,17 @@ impl Judging for PlayMode {
             return Some(ObjectResult { kind: Mark::Great, time_ms: self.map.objects[index].start_time, skipped: true });
         }
         self.heads.get(index).copied().flatten()
+    }
+
+    fn slider_result(&self, index: usize) -> Option<ObjectResult> {
+        if self.judge.is_skipped(index) {
+            return None;
+        }
+        self.slider_results.get(index).copied().flatten()
+    }
+
+    fn shake_start(&self, index: usize) -> Option<f64> {
+        self.shakes.get(index).copied().flatten()
     }
 
     fn nested(&self, index: usize, k: usize, planned_ms: f64) -> Option<NestedMark> {

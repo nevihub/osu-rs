@@ -80,7 +80,12 @@ struct Item {
     nested_preempt: f64,
     /// Frame number this slider was last drawn in; the renderer keeps its mesh only while it is drawn.
     last_drawn: u64,
+    /// The slider's mesh was last sent shifted by a shake, so the next frame sends the points again.
+    shaken: bool,
 }
+
+/// lazer: `ShakeContainer.ShakeDuration` of a slider (30) and DrawableHitCircle's shake.
+const SHAKE_DURATION: f64 = 30.0;
 
 /// Ids for the renderer's slider meshes are handed out in ranges, one per `Playfield`, so a rebuilt map (an AR or CS
 /// nudge) never finds the meshes of the map it replaced under the same ids.
@@ -157,6 +162,7 @@ impl Playfield {
                         _ => 0.0,
                     },
                     last_drawn: u64::MAX,
+                    shaken: false,
                 }
             })
             .collect();
@@ -380,6 +386,25 @@ impl Playfield {
         if self.map.mods.hidden { hidden::circle_alpha(t, o.start_time, o.time_preempt, o.time_fade_in) } else { 1.0 }
     }
 
+    /// The look of a circle or slider head: with the Classic mod's `FadeHitCircleEarly` one that is not hit fades out before its Meh window ends.
+    /// lazer: OsuModClassic.ApplyToDrawableHitObject (not with Hidden's fading: `usingHiddenFading`).
+    fn circle_look(&self, o: &HitObject, t: f64, fate: Fate, fade_in: f64) -> Option<anim::CircleLook> {
+        match (self.map.mods.classic, o.hit_windows) {
+            (Some(c), Some(w)) if c.fade_hit_circle_early && !self.map.mods.hidden => {
+                anim::classic_circle_look(t, o.start_time, fate, o.time_preempt, fade_in, w.ok, w.meh)
+            }
+            _ => anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, fade_in),
+        }
+    }
+
+    /// The x offset of object `i`'s shake at `t` while one plays; `None` otherwise. lazer: DrawableHitCircle.CheckForResult (`Shake()` on a
+    /// click the Classic note lock refused), DrawableSliderHead.Shake (the head and the slider's other parts, 30 ms shake).
+    fn shake_dx(&self, i: usize, t: f64, ctx: &DrawCtx) -> Option<f32> {
+        let at = ctx.judge.shake_start(i)?;
+        let e = t - at;
+        (e > 0.0 && e < SHAKE_DURATION * 4.0).then(|| anim::shake_offset(e, SHAKE_DURATION))
+    }
+
     /// The fade-in of a slider's head: with Hidden the head's own value (`0.4 * preempt`), else the slider's.
     fn head_fade_in(&self, o: &HitObject, s: &Slider) -> f64 {
         match s.nested.first() {
@@ -443,12 +468,13 @@ impl Playfield {
         if self.traceable_hides(i) {
             return;
         }
-        let Some(look) = anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, o.time_fade_in) else { return };
+        let Some(look) = self.circle_look(o, t, fate, o.time_fade_in) else { return };
         let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t), ..look };
+        let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1]];
         crate::drawlog::object("HitCircle", o.start_time);
         if let Some(l) = ctx.legacy {
             let p = PieceArgs {
-                center: it.pos,
+                center,
                 scale: o.scale,
                 accent: it.colour,
                 dim: look.dim,
@@ -463,7 +489,7 @@ impl Playfield {
             return;
         }
         let piece = CirclePiece {
-            center: it.pos,
+            center,
             scale: o.scale,
             accent: it.colour,
             dim: look.dim,
@@ -518,10 +544,18 @@ impl Playfield {
         );
         // lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)` (no body), `BorderColour = accent` (the combo colour).
         let traceable = self.traceable_hides(i);
+        let shake = self.shake_dx(i, t, ctx);
         let it = &mut self.items[i];
+        // A shaking slider sends its path moved by the shake each frame; the frame after, the real path again.
+        let cached = it.last_drawn.wrapping_add(1) == self.frame && shake.is_none() && !it.shaken;
+        it.shaken = shake.is_some();
+        let shifted: Vec<[f32; 2]> = match shake {
+            Some(dx) => it.points.iter().map(|p| [p[0] + dx, p[1]]).collect(),
+            None => Vec::new(),
+        };
+        let path: &[[f32; 2]] = if shake.is_some() { &shifted } else { &it.points };
         if let Some(l) = ctx.legacy {
-            let cached = it.last_drawn.wrapping_add(1) == self.frame;
-            let points: &[[f32; 2]] = if cached { &[] } else { &it.points };
+            let points: &[[f32; 2]] = if cached { &[] } else { path };
             if crate::drawlog::on() {
                 crate::drawlog::body(crate::drawlog::Body {
                     object: ("Slider", o.start_time),
@@ -543,10 +577,10 @@ impl Playfield {
         }
         let radius = skin::slider_radius(o.scale);
         let id = SliderId(self.slider_id_base + i as u64);
-        if it.last_drawn.wrapping_add(1) == self.frame {
+        if cached {
             scene.slider_body_cached(id, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
         } else {
-            scene.slider_body(id, &it.points, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
+            scene.slider_body(id, path, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
         }
         it.last_drawn = self.frame;
     }
@@ -617,6 +651,7 @@ impl Playfield {
         }
         let scale = o.scale;
         let stack = o.stack_offset();
+        let dx = self.shake_dx(i, t, ctx).unwrap_or(0.0);
         let dim = anim::dim_at(t, o.start_time);
         let completion = self.body_completion(i, s, t, ctx);
         let (snake_a, snake_b) = anim::snake_range(
@@ -644,7 +679,7 @@ impl Playfield {
             match n.kind {
                 NestedKind::Tick => {
                     if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
-                        let p = [n.position.x + stack.x, n.position.y + stack.y];
+                        let p = [n.position.x + stack.x + dx, n.position.y + stack.y];
                         let hd = if self.map.mods.hidden { hidden::tick_alpha(t, n.start_time, n.time_preempt) } else { 1.0 };
                         skin::slider_tick(scene, p, scale, k, it.colour, alpha * out * hd);
                     }
@@ -658,9 +693,9 @@ impl Playfield {
 
         // Head circle: no dark outer fill under a slider head.
         let head_fate = self.head_fate(i, t, ctx);
-        if let Some(look) = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)) {
+        if let Some(look) = self.circle_look(o, t, head_fate, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)) {
             let piece = CirclePiece {
-                center: it.pos,
+                center: [it.pos[0] + dx, it.pos[1]],
                 scale,
                 accent: it.colour,
                 dim: look.dim,
@@ -708,7 +743,8 @@ impl Playfield {
         let upto = s.nested.partition_point(|n| n.start_time <= t);
         let lo = s.nested.partition_point(|n| n.start_time < t - 300.0);
         let hi = s.nested.partition_point(|n| n.start_time <= t + it.nested_preempt).max(lo);
-        let pos_of = |n: &osu_core::SliderNested| [n.position.x + stack.x, n.position.y + stack.y];
+        let dx = self.shake_dx(i, t, ctx).unwrap_or(0.0);
+        let pos_of = |n: &osu_core::SliderNested| [n.position.x + stack.x + dx, n.position.y + stack.y];
 
         for (off, n) in s.nested[lo..hi].iter().enumerate() {
             if n.kind == NestedKind::Tail {
@@ -736,8 +772,8 @@ impl Playfield {
         // The head circle; the overlay layer of it goes in front of the arrows.
         let head_fate = self.head_fate(i, t, ctx);
         // lazer: Traceable hides the head's `CirclePiece` (the circle, overlay and number), not the approach circle nor the arrows.
-        let head = anim::circle_look_fate(t, o.start_time, head_fate, o.time_preempt, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)).map(|look| PieceArgs {
-            center: it.pos,
+        let head = self.circle_look(o, t, head_fate, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)).map(|look| PieceArgs {
+            center: [it.pos[0] + dx, it.pos[1]],
             scale,
             accent: it.colour,
             dim: look.dim,
@@ -912,6 +948,7 @@ impl Playfield {
         let p = s.path.position_at(frac);
         let pos = [it.pos[0] + p.x, it.pos[1] + p.y];
         let angle = self.arrow_angle(it, s, at_end, (a, b), pos);
+        let pos = [pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), pos[1]];
         if let Some(l) = ctx.legacy {
             let hit = if let Fate::Hit(h) = fate { Some(h) } else { None };
             if crate::drawlog::on()
@@ -982,10 +1019,16 @@ impl Playfield {
 
     fn draw_judgement_text(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
+        // lazer: the Classic mod's `NoSliderHeadAccuracy` (`ClassicSliderBehaviour`): the slider's own result shows on its tail; a head that was
+        // missed is a `LargeTickMiss` (the small mark), a head that was hit shows nothing.
+        let classic_slider = matches!(o.kind, HitObjectKind::Slider(_)) && self.map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy);
+        if classic_slider {
+            self.draw_classic_slider_judgement(scene, i, t, ctx);
+            return;
+        }
         if let Some(l) = ctx.legacy {
-            // The popup shows what the judge counted. This painter draws plays without the Classic mod (`App::attach` refuses a
-            // Classic play that lazer's playfield does not draw), so a slider's judgement is its head's (lazer's default slider
-            // behaviour), shown where the head was hit; stable's end-of-slider popup would show a result that is not the one scored.
+            // The popup shows what the judge counted: a slider's judgement is its head's (lazer's default slider behaviour), shown where
+            // the head was hit; stable's end-of-slider popup would show a result that is not the one scored.
             let (kind, time, pos) = match ctx.judge.result(i) {
                 Some(r) if r.time_ms <= t && !r.skipped => (r.kind, r.time_ms, self.judgement_pos(i)),
                 _ => return,
@@ -1010,6 +1053,40 @@ impl Playfield {
         }
     }
 
+    /// A slider's judgements with the Classic mod's `NoSliderHeadAccuracy`: the slider's own result on its tail, and the mark of a missed head.
+    /// lazer: DrawableSlider.DisplayResult / DrawableOsuJudgement.Apply (a slider's judgement sits on its tail circle).
+    fn draw_classic_slider_judgement(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
+        let o = &self.map.objects[i];
+        let HitObjectKind::Slider(s) = &o.kind else { return };
+        let stack = o.stack_offset();
+        if let Some(r) = ctx.judge.slider_result(i).filter(|r| r.time_ms <= t && !r.skipped) {
+            let tail = s.nested.last().expect("a slider has a tail");
+            let pos = [tail.position.x + stack.x, tail.position.y + stack.y];
+            if let Some(l) = ctx.legacy {
+                crate::drawlog::about(o.start_time);
+                if r.kind != Judgement::Miss {
+                    l.lighting(scene, pos, o.scale, self.items[i].colour, t - r.time_ms);
+                }
+                if let Some(set) = l.judgement_set(r.kind) {
+                    l.judgement(scene, set, pos, o.scale, r.kind == Judgement::Miss, false, t - r.time_ms, i as u32);
+                }
+            } else if let Some(j) = skin::judgement_text(pos, o.scale, r.kind, t - r.time_ms) {
+                skin::text_centered(scene, ctx.assets, j.pos, 20.0 * j.scale, 5.0 * j.scale, j.color, r.kind.text());
+            }
+        }
+        // A missed head is a LargeTickMiss, drawn like a missed tick.
+        if let Some(r) = ctx.judge.result(i).filter(|r| r.kind == Judgement::Miss && r.time_ms <= t && !r.skipped) {
+            let pos = self.judgement_pos(i);
+            if let Some(l) = ctx.legacy {
+                if let Some(set) = l.tick_miss.as_ref() {
+                    crate::drawlog::about(o.start_time);
+                    l.judgement(scene, set, pos, o.scale, false, true, t - r.time_ms, (i * 31) as u32);
+                }
+            } else {
+                skin::slider_part_miss(scene, pos, o.scale, false, t - r.time_ms);
+            }
+        }
+    }
 
     /// The small marks of missed ticks, repeats and tails. lazer: OsuArgonSkinTransformer maps `LargeTickMiss`
     /// and `IgnoreMiss` to ArgonJudgementPieceSliderTickMiss; hits of those parts show nothing, and the
