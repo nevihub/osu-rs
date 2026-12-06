@@ -245,7 +245,7 @@ impl Capture {
         tree.set_fonts(fonts());
         let tree_root = tree.root();
         tree.set_size(tree_root, v2(width as f32, height as f32));
-        let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), &playable.objects, skin, pf_assets, 0);
+        let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), Arc::clone(&playable), skin, pf_assets, 0);
         playfield.set_visibility(visibility);
         // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)
         let flashlight_node = codes.contains("FL").then(|| {

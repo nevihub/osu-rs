@@ -27,6 +27,9 @@ pub struct Stage {
     pub approach_proxies: NodeId,
     pub playfield: NodeId,
     pub scaling_container: NodeId,
+    parent: NodeId,
+    content: NodeId,
+    fit: NodeId,
 }
 
 impl Stage {
@@ -87,9 +90,25 @@ impl Stage {
         let judgement_above = layer(tree, "Container");
         let approach_proxies = layer(tree, "ProxyContainer");
 
-        let mut stage = Stage { hit_object_container: hoc, smoke, spinner_proxies, follow_points, judgement_layer, judgement_above, approach_proxies, playfield, scaling_container: scaling };
+        let mut stage = Stage { hit_object_container: hoc, smoke, spinner_proxies, follow_points, judgement_layer, judgement_above, approach_proxies, playfield, scaling_container: scaling, parent, content, fit };
         stage.update_scaling(tree, fit);
         stage
+    }
+
+    /// Rescales the stage in place after the root/parent window size changed, without rebuilding any drawables.
+    ///
+    /// lazer: `DrawSizePreservingFillContainer` + `OsuPlayfieldAdjustmentContainer.ScalingContainer.Update`.
+    pub fn resize(&mut self, tree: &mut Tree) {
+        let parent_size = tree.child_size(self.parent);
+        let ratio = (parent_size.x / 1024.0).min(parent_size.y / 768.0);
+        tree.set_scale(self.content, v2(ratio, ratio));
+        let inv = if ratio == 0.0 { 0.0 } else { 1.0 / ratio };
+        tree.set_size(self.content, v2(inv, inv));
+        let w = tree.child_size(self.fit).x;
+        let scale = w / PLAYFIELD_BASE_SIZE.0;
+        tree.set_scale(self.scaling_container, v2(scale, scale));
+        tree.set_position(self.scaling_container, v2(0.0, 8.0 * scale));
+        tree.set_size(self.scaling_container, v2(1.0 / scale, 1.0 / scale));
     }
 
     /// lazer: OsuPlayfieldAdjustmentContainer.ScalingContainer.Update (`PlayfieldShift` is set by the gameplay screen:

@@ -18,6 +18,7 @@ use crate::visible::VisibleIndex;
 use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider, Spinner};
 use osu_render::{rgb8, Color, Scene, SliderId};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// lazer: ArgonSkin.SetDefaultConfiguration combo colours (used when the map defines none).
 const DEFAULT_COMBO: [[u8; 3]; 6] = [[241, 116, 0], [0, 241, 53], [0, 82, 241], [241, 0, 0], [232, 235, 0], [92, 0, 241]];
@@ -86,7 +87,7 @@ struct Item {
 static NEXT_SLIDER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Playfield {
-    pub map: PlayableBeatmap,
+    pub map: Arc<PlayableBeatmap>,
     /// Last object end (the map does not change during a play), cached.
     end_ms: f64,
     /// The first of this map's slider mesh ids (see [`NEXT_SLIDER_ID`]).
@@ -115,7 +116,8 @@ pub struct Playfield {
 }
 
 impl Playfield {
-    pub fn new(map: PlayableBeatmap) -> Self {
+    pub fn new(map: impl Into<Arc<PlayableBeatmap>>) -> Self {
+        let map = map.into();
         let palette: Vec<Color> = if map.combo_colours.is_empty() {
             DEFAULT_COMBO.iter().map(|c| rgb8(c[0], c[1], c[2])).collect()
         } else {

@@ -13,7 +13,7 @@
 //! that time has.
 
 use crate::input::Judging;
-use osu_core::HitObject;
+use osu_core::PlayableBeatmap;
 use osu_judge::Judgement;
 use osu_lazer::argon::{ArgonSkin, SkinKind};
 use osu_lazer::triangles::TrianglesTextures;
@@ -24,6 +24,7 @@ use osu_render::{FontStore, Scene};
 use osu_ui::icons::{fa, IconStore};
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, ClockId, Easing, EmitOptions, Emitter, Kind, NodeId, Texture, TextureStore, Tree};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// What loads from disk: the Torus fonts and the textures of the playfield. It is `Send`, so a thread can read it while the menu
@@ -74,7 +75,7 @@ impl Parts {
 
 /// What a play gives the field for one frame.
 pub struct FieldView<'a> {
-    pub objects: &'a [HitObject],
+    pub map: &'a Arc<PlayableBeatmap>,
     /// The first mesh id of the map's slider bodies (`Playfield::slider_id_base` of the play's painter): see `osu_lazer::playfield::slider_mesh_id`.
     pub mesh_id_base: u64,
     /// Map time (ms): the gameplay clock.
@@ -288,12 +289,13 @@ impl LazerField {
     pub fn update(&mut self, judge: &mut dyn Judging, v: &FieldView) {
         judge.set_field_feed(true);
         if v.window != self.size {
-            // shortcut: a resized window builds the playfield again (the finished hit animations of the objects in view are lost),
-            // lazer rescales the same drawables; upgrade when a resize in play matters.
+            // lazer: a resize rescales the existing playfield and its live drawables in place without recreating them
             self.size = v.window;
             let root = self.tree.root();
             self.tree.set_size(root, v2(v.window[0], v.window[1]));
-            self.end_play();
+            if let Some(b) = self.built.as_mut() {
+                b.playfield.resize(&mut self.tree);
+            }
         }
         let epoch = judge.hud_epoch();
         if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
@@ -307,7 +309,7 @@ impl LazerField {
         }
         if let (Some(b), Some(j)) = (self.built.as_mut(), judge.field_judge()) {
             // an object that has no drawable (left out, or not yet due) takes no result
-            raised.retain(|r| !b.left_out[r.index] && v.t >= v.objects[r.index].start_time - v.objects[r.index].time_preempt);
+            raised.retain(|r| !b.left_out[r.index] && v.t >= v.map.objects[r.index].start_time - v.map.objects[r.index].time_preempt);
             self.applied += raised.len() as u64;
             b.playfield.set_clock(&mut self.tree, v.t);
             b.playfield.set_trail_clock(self.started.elapsed().as_secs_f64() * 1000.0);
@@ -342,20 +344,7 @@ impl LazerField {
 
     fn build(&mut self, judge: &dyn Judging, v: &FieldView, epoch: u64) {
         let Some(j) = judge.field_judge() else { return };
-        let left_out: Vec<bool> = (0..v.objects.len()).map(|i| j.is_skipped(i) || j.object_result(i).is_some()).collect();
-        let objects: Vec<HitObject> = v
-            .objects
-            .iter()
-            .zip(&left_out)
-            .map(|(o, &out)| {
-                let mut o = o.clone();
-                if out {
-                    // never due: `Playfield::create_due` makes an object when `time >= start_time - time_preempt`
-                    o.start_time = f64::INFINITY;
-                }
-                o
-            })
-            .collect();
+        let left_out: Vec<bool> = (0..v.map.objects.len()).map(|i| j.is_skipped(i) || j.object_result(i).is_some()).collect();
         let root = self.tree.root();
         // FailAnimationContainer: Content (anchored in the centre), the black box under the ruleset, the red flash layer above it
         let content = container(&mut self.tree, root);
@@ -380,7 +369,8 @@ impl LazerField {
             _ => ArgonSkin::new(self.approach_circle.clone()).with_spinner_glow(self.spinner_glow.clone()),
         };
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
-        let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
+        let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), Arc::clone(v.map), skin, assets, v.mesh_id_base);
+        playfield.exclude(&left_out);
         playfield.set_visibility(self.extras.visibility(self.hidden));
         // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)
         let flashlight = self.extras.flashlight.map(|_| {

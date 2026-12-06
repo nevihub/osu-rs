@@ -140,15 +140,15 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
     let skin_name = legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone());
 
-    let map = Arc::new(loaded.map.clone());
+    let map = Arc::new(loaded.map);
     let settings = AudioSettings::default();
-    let plan = Arc::new(make_plan(&loaded.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
+    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
     let mut replay = match &args.replay {
         Some(p) => crate::offscreen::load_replay(p, &map)?,
         None => crate::autoplay::replay(&map),
     };
     let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
-    let mut pf = Playfield::new(loaded.map);
+    let mut pf = Playfield::new(Arc::clone(&map));
     if let Some(l) = &legacy {
         pf.recolour(l);
     }

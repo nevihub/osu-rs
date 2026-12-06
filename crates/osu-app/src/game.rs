@@ -146,6 +146,7 @@ fn hide_now(window: &Window) {
 /// Plays the one map the command line named, in a window of its own.
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
     crate::ui_assets::warm_up();
+    crate::lazer_db::warm_offsets();
     let mut el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
     let mut game: Game = Game {
@@ -192,6 +193,7 @@ pub struct RunPrep {
 /// Opens the sound engine of the whole run (and starts the reads of the lazer HUD and playfield pictures).
 pub fn prepare_run(args: &Args) -> RunPrep {
     crate::ui_assets::warm_up();
+    crate::lazer_db::warm_offsets();
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
     // The sound engine of the whole run: the preview uses it here, and every play after it. Opened once.

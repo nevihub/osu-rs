@@ -101,6 +101,12 @@ impl LazerOffsets {
         crate::lazer_db::lazer_offsets()
     }
 
+    /// Non-blocking cached lookup for song picks on the window thread: returns cached database offsets when present,
+    /// refreshes off-thread if stale or cold, and never blocks on copying/parsing `client.realm`.
+    pub fn load_cached() -> (Self, Option<String>) {
+        crate::lazer_db::lazer_offsets_cached()
+    }
+
     /// Reads `reference/library/offsets.json`; with no such file (or a bad one) there are no offsets, and the second
     /// value says why.
     pub fn load_json() -> (Self, Option<String>) {

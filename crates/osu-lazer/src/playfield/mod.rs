@@ -23,7 +23,7 @@ use crate::argon::circle::HitResult as CircleResult;
 use crate::argon::colour::accent_colour;
 use crate::argon::visibility::{ObjectVisibility, VisibilityMods};
 use crate::argon::{ArgonSkin, DrawableHitCircle, Stage};
-use osu_core::{HitObject, HitObjectKind, NestedKind as CoreNested};
+use osu_core::{HitObject, HitObjectKind, NestedKind as CoreNested, PlayableBeatmap};
 use osu_judge::{HitResult as JResult, Judge, Judgement};
 use osu_render::FontStore;
 use osu_ui::{ClockId, NodeId, Texture, TextureStore, Tree};
@@ -33,6 +33,7 @@ use judgement::{Judged, Judgements};
 use slider::DrawableSlider;
 use spinner::DrawableSpinner;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The pictures the playfield needs beyond the hit circle's: FontAwesome glyphs (`SpriteIcon`s) and lazer's resource textures.
 pub struct PlayfieldAssets {
@@ -95,7 +96,7 @@ pub struct Playfield {
     skin: ArgonSkin,
     assets: PlayfieldAssets,
     clock: ClockId,
-    objects: Vec<HitObject>,
+    map: Arc<PlayableBeatmap>,
     slots: Vec<Slot>,
     /// The indices of the objects not created yet, by the time their drawable is due (`start_time - time_preempt`, then index); the
     /// first `pending_next` are created. An object that is never due (the host left it out) is last.
@@ -176,15 +177,33 @@ pub fn slider_mesh_jobs(objects: &[HitObject], mesh_id_base: u64) -> Vec<MeshJob
 impl Playfield {
     /// `mesh_id_base`: the first of the renderer mesh ids of this playfield's slider bodies (`slider_mesh_id`); give each map its own
     /// range so a map's meshes are never taken for another's.
-    pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, objects: &[HitObject], skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
+    pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, map: Arc<PlayableBeatmap>, skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
+        let objects = &map.objects;
         let stage = Stage::new(tree, parent);
         let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(), skin.is_triangles());
-        let slots = objects.iter().map(|_| Slot::Pending).collect();
+        let slots = (0..objects.len()).map(|_| Slot::Pending).collect();
         let mut pending: Vec<usize> = (0..objects.len()).collect();
         pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
-        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
+        let len = objects.len();
+        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
+    }
+
+    /// Leaves out any object whose index has `excluded[i] == true` (e.g. skipped or already judged before a seek)
+    /// without cloning the beatmap. Call before the first `create_due`.
+    pub fn exclude(&mut self, excluded: &[bool]) {
+        if excluded.is_empty() {
+            return;
+        }
+        self.follow_points.exclude(excluded);
+        self.pending.retain(|&i| !excluded.get(i).copied().unwrap_or(false));
+        self.pending_next = 0;
+    }
+
+    /// Rescales the playfield in place after a window resize without discarding any live drawables or hit animations.
+    pub fn resize(&mut self, tree: &mut Tree) {
+        self.stage.resize(tree);
     }
 
     /// Turns Hidden and Traceable on or off for the objects made from now on (call it before the first `create_due`).
@@ -193,7 +212,7 @@ impl Playfield {
     /// object that is not a spinner gets the increased visibility state when `OsuSetting.IncreaseFirstObjectVisibility` is on).
     pub fn set_visibility(&mut self, mods: VisibilityMods) {
         self.skin.vis = ObjectVisibility { mods, increased: false };
-        self.first_adjustable = if mods.active() { self.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_))) } else { None };
+        self.first_adjustable = if mods.active() { self.map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_))) } else { None };
     }
 
     /// The cursor's node (`OsuCursorContainer`), for a host that draws it over other layers (see [`flashlight::add_node`]).
@@ -206,7 +225,7 @@ impl Playfield {
         out.clear();
         for &i in self.live.iter().rev() {
             if let Slot::Slider(s) = &self.slots[i] {
-                out.push(flashlight::LiveSlider { index: i, start_time: self.objects[i].start_time, tracking: s.tracking() });
+                out.push(flashlight::LiveSlider { index: i, start_time: self.map.objects[i].start_time, tracking: s.tracking() });
             }
         }
     }
@@ -245,7 +264,7 @@ impl Playfield {
     }
 
     pub fn objects(&self) -> &[HitObject] {
-        &self.objects
+        &self.map.objects
     }
 
     /// Whether the last pass or the one before created or removed a hit object or changed a slider's tracking. Such a pass builds transforms, and in the pass after it
@@ -277,7 +296,7 @@ impl Playfield {
         let time = self.time;
         let container = self.stage.hit_object_container;
         while let Some(&i) = self.pending.get(self.pending_next) {
-            let o = &self.objects[i];
+            let o = &self.map.objects[i];
             // the rest are due later
             if time < o.start_time - o.time_preempt {
                 break;
@@ -323,7 +342,7 @@ impl Playfield {
 
     /// Applies one judgement the judge raised in the pass at the current time.
     pub fn apply_judgement(&mut self, tree: &mut Tree, j: &Judgement) {
-        let o = &self.objects[j.index];
+        let o = &self.map.objects[j.index];
         match j.nested {
             None => {
                 let abs = o.end_time + j.time_offset;
@@ -351,7 +370,7 @@ impl Playfield {
 
     /// lazer: OsuPlayfield.onNewResult: the judgement of a displayed result.
     fn show_judgement(&mut self, j: &Judgement) {
-        let o = &self.objects[j.index];
+        let o = &self.map.objects[j.index];
         // judgementPooler.Get returns null for a result without a pool
         if !judgement::is_pooled(j.result) {
             return;
@@ -370,7 +389,7 @@ impl Playfield {
     }
 
     fn is_slider_head(&self, j: &Judgement) -> bool {
-        match (&self.objects[j.index].kind, j.nested_index) {
+        match (&self.map.objects[j.index].kind, j.nested_index) {
             (HitObjectKind::Slider(sl), Some(k)) => sl.nested[k].kind == CoreNested::Head,
             _ => false,
         }
@@ -392,7 +411,7 @@ impl Playfield {
         // A press that hits a circle or a slider head is a result of the input phase, before the frame's update: its judgement is loaded in
         // this very update. Every other result comes from a hit object's `Update`, after the layer's.
         for j in judgements {
-            if j.result != JResult::Miss && (matches!(self.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j)) {
+            if j.result != JResult::Miss && (matches!(self.map.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j)) {
                 self.show_judgement(j);
             }
         }
@@ -400,12 +419,12 @@ impl Playfield {
         self.judgements.start_pending(tree);
         self.create_due(tree);
         // lazer: PooledDrawableWithLifetimeContainer.CheckChildrenLife of the `FollowPointRenderer`, at the start of its update
-        self.follow_points.update(tree, &self.objects, time);
+        self.follow_points.update(tree, &self.map.objects, time);
         // lazer: SliderInputManager.PostProcessHeadJudgement: a head that is hit in the input phase of a pass updates the tracking at
         // once, so the slider's `Update` of this very pass already sees it (a position-driven change only reaches it a pass later).
         for j in judgements {
             let Some(k) = j.nested_index else { continue };
-            if let HitObjectKind::Slider(sl) = &self.objects[j.index].kind
+            if let HitObjectKind::Slider(sl) = &self.map.objects[j.index].kind
                 && sl.nested[k].kind == CoreNested::Head
                 && j.result != JResult::Miss
                 && let Some(t) = judge.slider_tracking(j.index)
@@ -428,7 +447,7 @@ impl Playfield {
                 continue;
             }
             self.apply_judgement(tree, j);
-            let input_phase = j.result != JResult::Miss && (matches!(self.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j));
+            let input_phase = j.result != JResult::Miss && (matches!(self.map.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j));
             if !input_phase {
                 self.show_judgement(j);
             }
@@ -508,7 +527,7 @@ impl Playfield {
         }
         // lazer: a spinner's results come from `CheckForResult` in `UpdateAfterChildren`, after the tree's update
         for j in judgements {
-            if self.objects[j.index].is_spinner() {
+            if self.map.objects[j.index].is_spinner() {
                 self.show_judgement(j);
             }
         }

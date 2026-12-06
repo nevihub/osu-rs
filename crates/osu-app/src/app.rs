@@ -405,14 +405,14 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
     let play = true;
-    let map = Arc::new(loaded.map.clone());
+    let map = Arc::new(loaded.map);
     let mut play_mode = PlayMode::new(Arc::clone(&map));
     let section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
-    let pf = Playfield::new(loaded.map);
+    let pf = Playfield::new(Arc::clone(&map));
     // The rate played is the mods' rate: the one the score multiplier and the labels read too.
     let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
     let lead_in = pf.lead_in_ms();
-    let (lazer_offsets, why_none) = LazerOffsets::load();
+    let (lazer_offsets, why_none) = LazerOffsets::load_cached();
     if let Some(why) = why_none {
         println!("offsets: none from lazer ({why})");
     }
@@ -1070,7 +1070,7 @@ impl App {
         self.judge.set_paused(true);
         self.play_sounds();
         let map = Arc::new(map);
-        let mut pf = Playfield::new((*map).clone());
+        let mut pf = Playfield::new(Arc::clone(&map));
         if let Some(l) = &self.legacy {
             pf.recolour(l);
         }
@@ -1747,7 +1747,7 @@ impl App {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
             let break_time = self.pf.is_break_time(t);
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0));
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }

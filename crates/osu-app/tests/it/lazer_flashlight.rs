@@ -16,8 +16,8 @@ fn load(map: &str) -> Arc<PlayableBeatmap> {
     Arc::new(load_playable(&bytes, &Mods::none()).expect("map"))
 }
 
-fn view(map: &PlayableBeatmap, t: f64, window: [f32; 2], cursor: [f32; 2], in_break: bool) -> FieldView<'_> {
-    FieldView { objects: &map.objects, mesh_id_base: 0, t, window, cursor, left: false, right: false, in_break }
+fn view(map: &Arc<PlayableBeatmap>, t: f64, window: [f32; 2], cursor: [f32; 2], in_break: bool) -> FieldView<'_> {
+    FieldView { map, mesh_id_base: 0, t, window, cursor, left: false, right: false, in_break }
 }
 
 fn field() -> LazerField {
@@ -43,9 +43,13 @@ fn the_light_survives_a_rebuild_and_grows_in_a_break() {
     };
     assert!(pos != [0.0, 0.0] && size == 125.0, "{pos:?} {size}");
     field.update(&mut play, &view(&map, t + 40.0, [1920.0, 1080.0], [300.0, 200.0], false));
-    assert_eq!(field.builds(), 2, "the resize built the field again");
+    assert_eq!(field.builds(), 1, "the resize rescales in place without rebuilding");
     // the cursor is at another window pixel now, so the light moves on from where it was (it is not made again at 0, 0)
     assert!(field.flashlight().is_some_and(|l| l.position()[0] > pos[0] && l.size() == 125.0), "the same light, where it was");
+    play.seek(t + 50.0);
+    field.update(&mut play, &view(&map, t + 50.0, [1920.0, 1080.0], [300.0, 200.0], false));
+    assert_eq!(field.builds(), 2, "a seek rebuilds the field, and the light survives it");
+    assert!(field.flashlight().is_some_and(|l| l.position()[0] > pos[0] && l.size() == 125.0), "the same light after rebuild");
     for k in 0..200 {
         field.update(&mut play, &view(&map, t + 60.0 + 16.0 * f64::from(k), [1920.0, 1080.0], [300.0, 200.0], true));
     }

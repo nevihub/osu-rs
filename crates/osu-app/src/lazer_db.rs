@@ -97,6 +97,131 @@ pub fn offsets_from_database(d: &osu_library::LazerOffsets) -> crate::offsets::L
     }
 }
 
+/// Revision stamp for the files `read_lazer_offsets` reads: `client.realm`, `game.ini`, and `framework.ini`.
+type OffsetsStamp = (Stamp, Stamp, Stamp);
+
+fn offsets_stamp_of(dir: &Path) -> OffsetsStamp {
+    (stamp_of(&dir.join("client.realm")), stamp_of(&dir.join("game.ini")), stamp_of(&dir.join("framework.ini")))
+}
+
+struct OffsetCache {
+    db: Option<(OffsetsStamp, crate::offsets::LazerOffsets)>,
+    refreshing: bool,
+}
+
+static OFFSET_CACHE: Mutex<OffsetCache> = Mutex::new(OffsetCache { db: None, refreshing: false });
+
+fn load_json_cached() -> (crate::offsets::LazerOffsets, Option<String>) {
+    static JSON_CACHE: Mutex<Option<(Stamp, crate::offsets::LazerOffsets)>> = Mutex::new(None);
+    let path = match crate::paths::find("reference/library/offsets.json") {
+        Ok(p) => p,
+        Err(e) => return (crate::offsets::LazerOffsets::default(), Some(e)),
+    };
+    let stamp = stamp_of(&path);
+    {
+        let slot = JSON_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((s, off)) = slot.as_ref()
+            && *s == stamp
+            && stamp.2.is_some()
+        {
+            return (off.clone(), None);
+        }
+    }
+    let (offsets, why) = crate::offsets::LazerOffsets::load_json();
+    if why.is_none() {
+        let mut slot = JSON_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some((stamp, offsets.clone()));
+    }
+    (offsets, why)
+}
+
+/// Spawns a background thread to copy and parse `dir/client.realm` (plus `game.ini` / `framework.ini`) if no refresh
+/// is already running. Never blocks the caller.
+fn spawn_offsets_refresh(dir: std::path::PathBuf, stamp: OffsetsStamp) {
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            let mut cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            cache.refreshing = false;
+        }
+    }
+    if std::thread::Builder::new()
+        .name("lazer-offsets".into())
+        .spawn(move || {
+            let _guard = ResetGuard;
+            if let Ok(d) = osu_library::read_lazer_offsets(&dir) {
+                let parsed = offsets_from_database(&d);
+                let mut cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                cache.db = Some((stamp, parsed));
+            }
+        })
+        .is_err()
+    {
+        let mut cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.refreshing = false;
+    }
+}
+
+/// Starts loading lazer's offsets on a background thread so song picks hit the cache immediately.
+pub fn warm_offsets() {
+    warm_offsets_in(osu_library::find_lazer_data_dir().as_deref());
+}
+
+/// Like [`warm_offsets`] with lazer's data folder given.
+pub fn warm_offsets_in(data_dir: Option<&Path>) {
+    let Some(dir) = data_dir.filter(|d| d.join("client.realm").is_file()) else {
+        return;
+    };
+    let stamp = offsets_stamp_of(dir);
+    let mut cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.refreshing {
+        return;
+    }
+    if let Some((s, _)) = cache.db.as_ref()
+        && *s == stamp
+        && stamp.0.2.is_some()
+    {
+        return;
+    }
+    cache.refreshing = true;
+    drop(cache);
+    spawn_offsets_refresh(dir.to_path_buf(), stamp);
+}
+
+/// Non-blocking offset lookup for song picks on the window thread: returns cached database offsets when present,
+/// refreshes off-thread if `client.realm` / `game.ini` / `framework.ini` changed or the cache is cold, and falls back
+/// to `reference/library/offsets.json` while a cold refresh runs. Never copies `client.realm` or sleeps on the caller.
+pub fn lazer_offsets_cached() -> (crate::offsets::LazerOffsets, Option<String>) {
+    lazer_offsets_cached_in(osu_library::find_lazer_data_dir().as_deref())
+}
+
+/// Like [`lazer_offsets_cached`] with lazer's data folder given.
+pub fn lazer_offsets_cached_in(data_dir: Option<&Path>) -> (crate::offsets::LazerOffsets, Option<String>) {
+    if let Some(dir) = data_dir.filter(|d| d.join("client.realm").is_file()) {
+        let stamp = offsets_stamp_of(dir);
+        let mut cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = match cache.db.as_ref() {
+            Some((s, off)) if *s == stamp && stamp.0.2.is_some() => return (off.clone(), None),
+            Some((s, off)) if s.0.0 == stamp.0.0 => Some(off.clone()),
+            _ => None,
+        };
+        if !cache.refreshing {
+            cache.refreshing = true;
+            drop(cache);
+            spawn_offsets_refresh(dir.to_path_buf(), stamp);
+        } else {
+            drop(cache);
+        }
+        if let Some(off) = cached {
+            return (off, None);
+        }
+        let (fallback, why) = load_json_cached();
+        let note = why.map(|j| format!("lazer offsets loading in background; {j}"));
+        return (fallback, note);
+    }
+    load_json_cached()
+}
+
 /// The offsets of this PC's lazer: its database first, else `reference/library/offsets.json`. The second value says
 /// why there are none (or why the database was not used and the file was).
 pub fn lazer_offsets() -> (crate::offsets::LazerOffsets, Option<String>) {
@@ -107,12 +232,27 @@ pub fn lazer_offsets() -> (crate::offsets::LazerOffsets, Option<String>) {
 pub fn lazer_offsets_in(data_dir: Option<&Path>) -> (crate::offsets::LazerOffsets, Option<String>) {
     let mut why = None;
     if let Some(dir) = data_dir.filter(|d| d.join("client.realm").is_file()) {
+        let stamp = offsets_stamp_of(dir);
+        {
+            let cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((s, off)) = cache.db.as_ref()
+                && *s == stamp
+                && stamp.0.2.is_some()
+            {
+                return (off.clone(), None);
+            }
+        }
         match osu_library::read_lazer_offsets(dir) {
-            Ok(d) => return (offsets_from_database(&d), None),
+            Ok(d) => {
+                let off = offsets_from_database(&d);
+                let mut cache = OFFSET_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                cache.db = Some((stamp, off.clone()));
+                return (off, None);
+            }
             Err(e) => why = Some(format!("cannot read lazer's database: {e}")),
         }
     }
-    let (offsets, json_why) = crate::offsets::LazerOffsets::load_json();
+    let (offsets, json_why) = load_json_cached();
     let note = match (why, json_why) {
         (_, None) => None,
         (Some(w), Some(j)) => Some(format!("{w}; {j}")),
@@ -215,6 +355,18 @@ mod tests {
         let (a, _) = lazer_offsets_in(Some(tmp.path()));
         let (b, _) = lazer_offsets_in(None);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn cached_offsets_never_block_on_an_unreadable_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("client.realm"), vec![7u8; 4096]).unwrap();
+        let t0 = std::time::Instant::now();
+        let (got, _) = lazer_offsets_cached_in(Some(tmp.path()));
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(elapsed_ms < 100.0, "non-blocking lookup took {elapsed_ms:.1} ms");
+        let (files, _) = lazer_offsets_in(None);
+        assert_eq!(got, files);
     }
 }
 

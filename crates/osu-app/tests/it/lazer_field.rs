@@ -52,8 +52,8 @@ fn info(t: f64, window: [f32; 2]) -> HudInfo {
 
 const WINDOW: [f32; 2] = [1280.0, 720.0];
 
-fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &PlayableBeatmap, t: f64) {
-    f.update(play, &FieldView { objects: &map.objects, mesh_id_base: 0, t, window: WINDOW, cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &Arc<PlayableBeatmap>, t: f64) {
+    f.update(play, &FieldView { map, mesh_id_base: 0, t, window: WINDOW, cursor: [256.0, 192.0], left: false, right: false, in_break: false });
 }
 
 /// The hit object subtrees of the field's tree, as the oracle dump has them.
@@ -248,17 +248,51 @@ fn seek_and_retry_give_the_tree_of_a_fresh_play_at_that_time() {
     assert_eq!(field.builds(), 5);
 }
 
-/// A changed window size builds the playfield again at the new size without panicking, and a new play frees the old one.
+/// A changed window size rescales the existing playfield in place (keeping live drawables and hit animations),
+/// and a new play frees the old one.
 #[test]
-fn a_resize_and_a_new_play_build_again() {
+fn a_resize_rescales_in_place_and_a_new_play_frees_the_old_one() {
     let map = load("linear");
     let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
     field.begin_play();
     let mut play = PlayMode::new(Arc::clone(&map));
-    let t = map.objects[0].start_time - 300.0;
-    field.update(&mut play, &FieldView { objects: &map.objects, mesh_id_base: 0, t, window: [1280.0, 720.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
-    field.update(&mut play, &FieldView { objects: &map.objects, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
-    assert_eq!(field.builds(), 2);
+    let mut replay = osu_app::autoplay::replay(&map);
+    let t_hit = map.objects[0].start_time;
+    // Play through the first circle hit so its hit animation is active, then resize mid-animation
+    let mut t = t_hit - 500.0;
+    while t <= t_hit + 40.0 {
+        replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+        field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t, window: [1280.0, 720.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        t += 16.0;
+    }
+    let before_resize = dump(&field);
+    assert!(before_resize.iter().any(|l| l.contains("DrawableHitCircle")), "hit circle animation is visible before resize");
+    field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    assert_eq!(field.builds(), 1, "resize must not rebuild the playfield");
+    let after_resize = dump(&field);
+    assert!(after_resize.iter().any(|l| l.contains("DrawableHitCircle")), "hit circle animation survives resize");
+    // Verify the resized playfield geometry matches a fresh playfield built directly at 1920x1080
+    let mut fresh = LazerField::load(&assets()).expect("fresh");
+    fresh.begin_play();
+    let mut fresh_play = PlayMode::new(Arc::clone(&map));
+    let mut fresh_replay = osu_app::autoplay::replay(&map);
+    let mut ft = t_hit - 500.0;
+    while ft <= t_hit + 40.0 {
+        fresh_replay.advance(ft, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
+        osu_lazer::rng::reseed(ft as i32);
+        fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: ft, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        ft += 16.0;
+    }
+    osu_lazer::rng::reseed((t + 16.0) as i32);
+    fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    // Compare the first DrawableHitCircle quad between resized and fresh-at-1920x1080
+    let circle_quad = |lines: &[String]| -> serde_json::Value {
+        lines.iter().find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            (v["type"] == "DrawableHitCircle").then(|| v["quad"].clone())
+        }).expect("DrawableHitCircle quad")
+    };
+    assert_eq!(circle_quad(&after_resize), circle_quad(&dump(&fresh)), "resized playfield matches fresh 1920x1080 geometry");
     let nodes = field.tree().node_count();
     field.begin_play();
     assert!(!field.is_built());
@@ -310,5 +344,37 @@ fn a_frame_time_a_few_ms_earlier_does_not_stop_the_field() {
             t += 16.0;
         }
         assert_eq!(field.builds(), 1, "{name}: no rebuild was needed");
+    }
+}
+
+#[test]
+fn after_a_backward_frame_the_field_comes_back_to_the_same_tree() {
+    // follow points rebuild their waiting list on a rewind; the forward cursor must start again, or connections never come back
+    for name in ["repeat_sliders", "linear"] {
+        let map = load(name);
+        let end = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 500.0;
+        let run = |back: bool| {
+            let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+            field.begin_play();
+            let mut play = PlayMode::new(Arc::clone(&map));
+            let mut replay = osu_app::autoplay::replay(&map);
+            let mut t = map.objects[0].start_time - 2000.0;
+            let mut n = 0;
+            let mut counts = Vec::new();
+            while t <= end {
+                replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+                field_at(&mut field, &mut play, &map, t);
+                counts.push(field.tree().node_count());
+                n += 1;
+                if back && n % 7 == 0 {
+                    field_at(&mut field, &mut play, &map, t - 5.0);
+                }
+                t += 16.0;
+            }
+            counts
+        };
+        let (plain, with_back) = (run(false), run(true));
+        let differ = plain.iter().zip(&with_back).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{name}: {differ} of {} frames have a different tree after backward frames", plain.len());
     }
 }

@@ -105,7 +105,7 @@ fn steady_state_passes_do_not_allocate() {
     tree.set_fonts(fonts);
     let r = tree.root();
     tree.set_size(r, v2(1920.0, 1080.0));
-    let mut playfield = Playfield::new(&mut tree, r, ClockId(0), &playable.objects, ArgonSkin::new(approach), pf_assets, 0);
+    let mut playfield = Playfield::new(&mut tree, r, ClockId(0), Arc::clone(&playable), ArgonSkin::new(approach), pf_assets, 0);
     let mut gpu = Scene::new();
     let mut emitter = Emitter::new();
     let mut out: Vec<Judgement> = Vec::new();

@@ -53,6 +53,8 @@ pub struct FollowPointRenderer {
     entries: Vec<Entry>,
     /// the entries not yet alive, by `(LifetimeStart, order added)` (`LifetimeEntryManager.futureEntries`)
     future: Vec<usize>,
+    /// index of the first entry in `future` not yet processed
+    future_next: usize,
     /// the alive entries in the order they became alive (`LifetimeEntryManager.activeEntries`)
     active: Vec<usize>,
     last_time: f64,
@@ -80,7 +82,7 @@ impl FollowPointRenderer {
         }
         let mut future: Vec<usize> = (0..entries.len()).collect();
         future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
-        FollowPointRenderer { root, chevron, triangles, entries, future, active: Vec::new(), last_time: f64::MIN }
+        FollowPointRenderer { root, chevron, triangles, entries, future, future_next: 0, active: Vec::new(), last_time: f64::MIN }
     }
 
     /// `CheckChildrenLife` at `time` (`Time.Current` of the playfield's clock): entries that have become alive get a connection
@@ -91,12 +93,12 @@ impl FollowPointRenderer {
         }
         self.last_time = time;
         // newly alive entries as time increases
-        while let Some(&i) = self.future.first() {
+        while let Some(&i) = self.future.get(self.future_next) {
             let state = get_state(&self.entries[i], time);
             if state == State::Future {
                 break;
             }
-            self.future.remove(0);
+            self.future_next += 1;
             self.entries[i].state = state;
             if state == State::Current {
                 let conn = self.build_connection(tree, objects, i, time);
@@ -140,6 +142,7 @@ impl FollowPointRenderer {
         self.future = (0..self.entries.len()).collect();
         let entries = &self.entries;
         self.future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
+        self.future_next = 0;
     }
 
     /// lazer: FollowPointConnection.scheduleRefresh, run in the connection's first update (the scheduler runs before the children's
@@ -260,6 +263,25 @@ impl FollowPointRenderer {
             }
         }
         (fp, None)
+    }
+
+    /// Marks entries whose destination (or sole) object is excluded (skipped/judged before a seek) so they are never created.
+    pub fn exclude(&mut self, excluded: &[bool]) {
+        if excluded.is_empty() {
+            return;
+        }
+        for e in &mut self.entries {
+            let skip = match e.end {
+                Some(end_i) => excluded.get(end_i).copied().unwrap_or(false),
+                None => excluded.get(e.start).copied().unwrap_or(false),
+            };
+            if skip {
+                e.life_start = f64::INFINITY;
+                e.life_end = f64::INFINITY;
+            }
+        }
+        self.future.retain(|&i| self.entries[i].life_start.is_finite());
+        self.future_next = 0;
     }
 }
 

@@ -85,7 +85,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         crate::legacy::Selection::Argon => None,
     };
-    let map = Arc::new(loaded.map.clone());
+    let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
     // without a replay the pictures come from the judge-less `WatchMode`.
     let mut replay = match &args.replay {
@@ -93,9 +93,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         None if args.auto => Some(crate::autoplay::replay(&map)),
         None => None,
     };
-    let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&loaded.map)) };
+    let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&map)) };
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
-    let mut pf = Playfield::new(loaded.map);
+    let mut pf = Playfield::new(Arc::clone(&map));
     if let Some(l) = &legacy {
         pf.recolour(l);
     }
@@ -178,7 +178,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
                     let break_time = pf.is_break_time(f.time);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
                 }
             }
             let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
@@ -200,7 +200,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
                     let break_time = pf.is_break_time(f.time);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
                 }
                 trail.push(f.time, input.cursor);
             });
@@ -250,7 +250,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         if let Some(lf) = lazer_field.as_mut() {
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, t, &input);
             let break_time = pf.is_break_time(t);
-            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
+            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());
