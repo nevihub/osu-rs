@@ -3,7 +3,7 @@
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-2ea44f?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](../../releases)
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-blue)](LICENSE)
-[![Release: 2026.1205.0-beta](https://img.shields.io/badge/Release-2026.1205.0--beta-orange)](../../releases)
+[![Release: 2026.1206.0-beta](https://img.shields.io/badge/Release-2026.1206.0--beta-orange)](../../releases)
 
 osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
@@ -12,17 +12,21 @@ osu-rs is an unofficial practice client for osu!standard. It plays your lazer ma
 ## Performance
 
 <picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
   <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU, launch time, install size" src="docs/bench/bench-light.svg">
 </picture>
 
-| Same map, same PC | osu-rs | osu!lazer |
+| Same map, same PC | osu-rs | lazer |
 |---|---|---|
 | Worst 1 % of frames | 0.69 ms | 2.30 ms |
-| Frame to display | 0.27 ms | about 9 ms |
-| Key press to hit sound | 3.9 ms with exclusive audio, 8.1 ms shared | not measured yet |
-| Memory while playing | 305 MB | 842 MB |
-| CPU while playing | 41 % of one core | 111 % |
+| Frame to display | 0.27 ms | ~9 ms |
+| Key to hit sound | 3.9 ms¹ | not measured |
+| Memory in play | 305 MB | 842 MB |
+| CPU in play | 41 %² | 111 % |
+
+¹ With exclusive audio; 8.1 ms shared. ² Of one core.
 
 These are beta numbers from one PC. Lazer's frame-to-display time includes Windows composing its frames. A fair rerun on a quiet PC, with a script you can run yourself, comes before the 1.0 release.
 
@@ -32,14 +36,16 @@ Lazer already has speed mods, quick retry, Difficulty Adjust and offsets, and os
 
 | Tool | Keys |
 |---|---|
-| Change the speed (pitch kept, or follow with T) | `[` and `]` |
-| Seek back and forward | Left and Right |
-| Loop a section: set A, set B, clear | I, O and P |
-| Change AR or CS | Up and Down for AR, Page Up and Page Down for CS |
+| Speed down, up | `[` `]` |
+| Pitch kept or not | `T` |
+| Seek back, forward | `←` `→` |
+| Loop: set A, set B, clear | `I` `O` `P` |
+| AR down, up | `↓` `↑` |
+| CS down, up | `PgDn` `PgUp` |
 
 Other additions:
 
-- Exclusive audio during play, for lower sound delay (3.9 ms against 8.1 ms shared, see the table above)
+- Exclusive audio during play: 3.9 ms key to sound, against 8.1 ms shared
 - The Ctrl+F11 overlay also shows input and audio latency, which lazer's does not
 
 ## Download
@@ -56,7 +62,7 @@ osu-rs has no login, sends no scores and never talks to osu! servers. It doesn't
 
 ## How we know it matches lazer
 
-A small C# tool runs lazer's own code and saves its answers: object positions and timing, judgements and scores for scripted inputs, and every element of every screen at fixed time steps. Each part of osu-rs is tested against those answers. Two fresh runs must agree before an answer is accepted. More than 500 tests run on every merge.
+A small C# tool runs lazer's own code and saves its answers: object positions and timing, judgements and scores for scripted inputs, and every element of every screen at fixed time steps. Each part of osu-rs is tested against those answers. Two fresh runs must agree before an answer is accepted. More than 1,100 tests run on every merge.
 
 osu-rs is written with AI coding agents and directed by the maintainer. Code only merges when it matches lazer's output.
 
