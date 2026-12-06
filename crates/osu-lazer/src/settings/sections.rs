@@ -363,6 +363,10 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         choice(tree, input, sx, flow, m, "Threading mode", "threading");
         flag(tree, input, sx, flow, m, "Show FPS", "show_fps");
         keywords(sx, &["framerate", "counter"]);
+        // osu-rs: lazer has no such setting; this row exists only with app_extras, so the oracle compares never see it
+        if c.app_extras {
+            check_box_item_hint(tree, input, sx, flow, "Render thread", Some("Needs a restart to take effect."), m.render_thread.clone());
+        }
         let flow = sub(tree, sx, &mut s, "OracleVideoSettings", "Video Playback");
         flag(tree, input, sx, flow, m, "Use hardware acceleration", "hw_video");
         let flow = sub(tree, sx, &mut s, "OracleScreenshotSettings", "Screenshots");

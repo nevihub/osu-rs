@@ -130,6 +130,8 @@ pub enum SettingChange {
     HighPrecisionMouse(bool),
     DisableMouseButtons(bool),
     ExclusiveAudio(bool),
+    // osu-rs: lazer has no such setting
+    RenderThread(bool),
     ShowPlayerLoader(bool),
     /// The index into [`SettingsModel::window_mode`]'s items.
     WindowMode(usize),
@@ -306,6 +308,8 @@ pub struct SettingsModel {
     pub raw_input: Rc<Flag>,
     pub disable_buttons: Rc<Flag>,
     pub exclusive_audio: Rc<Flag>,
+    // osu-rs: lazer has no such setting; needs a restart
+    pub render_thread: Rc<Flag>,
     pub show_loader: Rc<Flag>,
     pub window_mode: Rc<Choice>,
     pub frame_limit: Rc<Choice>,
@@ -399,6 +403,7 @@ impl SettingsModel {
             raw_input: flag(true, SettingChange::HighPrecisionMouse),
             disable_buttons: flag(false, SettingChange::DisableMouseButtons),
             exclusive_audio: flag(false, SettingChange::ExclusiveAudio),
+            render_thread: flag(false, SettingChange::RenderThread),
             show_loader: flag(true, SettingChange::ShowPlayerLoader),
             window_mode: choice(&["Windowed", "Borderless", "Fullscreen"], 0, 0, SettingChange::WindowMode),
             frame_limit: choice(frame_limits, 0, 0, SettingChange::FrameLimit),

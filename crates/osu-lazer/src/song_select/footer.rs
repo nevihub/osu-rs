@@ -59,6 +59,9 @@ pub enum FooterEvent {
     Options,
 }
 
+/// lazer: `OverlayColourScheme.Aquamarine.GetHue()`
+const AQUAMARINE_HUE: i32 = 160;
+
 /// Which `ScreenFooterButton` of `SongSelect.CreateFooterButtons`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ButtonKind {
@@ -79,6 +82,10 @@ struct FooterButton {
     hovered: Rc<Cell<bool>>,
     /// the `hovered` value `UpdateDisplay` last ran for
     shown: bool,
+    /// `OverlayState.Value == Visibility.Visible`: the mods button follows the mod select overlay's state (`ScreenFooterButton.Overlay`)
+    overlay_visible: bool,
+    /// the `overlay_visible` value `UpdateDisplay` last ran for
+    shown_overlay: bool,
     pub root: NodeId,
     /// the mods button's unranked badge, mod display and multiplier
     mods: Option<ModsDisplayNodes>,
@@ -94,6 +101,8 @@ pub struct Footer {
     /// `Left footer buttons`
     flow: NodeId,
     provider: OverlayColourProvider,
+    /// the `background` box of `ScreenFooter`
+    background: NodeId,
     buttons: Vec<FooterButton>,
     back: BackButton,
     events: Rc<RefCell<Vec<FooterEvent>>>,
@@ -247,7 +256,7 @@ impl Footer {
         tree.set_y(root, BUTTON_HEIGHT);
         tree.set_alpha(root, 0.0);
         tree.set_alpha(flow, 0.0);
-        Footer { root, flow, provider: p, buttons, back, events, appear_after: None, overlay_active: false, hidden_left: Vec::new(), restore_at: None }
+        Footer { root, flow, provider: p, background, buttons, back, events, appear_after: None, overlay_active: false, hidden_left: Vec::new(), restore_at: None }
     }
 
     /// `ScreenFooter.PopIn`
@@ -289,6 +298,10 @@ impl Footer {
             self.restore_autosize(tree);
         }
         self.overlay_active = true;
+        // lazer: the Mods button's `OverlayState` is bound to the overlay's `State`, which is Visible from `Show`
+        self.set_mods_overlay_visible(true);
+        // lazer: ScreenFooter.RegisterActiveOverlayContainer: `updateColourScheme(overlay.ColourProvider.Hue)`
+        self.update_colour_scheme(tree, crate::mod_select::overlay::GREEN.hue);
         let target = self.buttons.iter().position(|b| b.kind == ButtonKind::Mods).expect("the mods button");
         self.hidden_left = (target + 1..self.buttons.len()).collect();
         for &i in self.hidden_left.iter().rev() {
@@ -318,6 +331,27 @@ impl Footer {
         }
         self.restore_at = Some(content_end);
         self.overlay_active = false;
+        self.set_mods_overlay_visible(false);
+        // lazer: ScreenFooter.clearActiveOverlayContainer: `updateColourScheme(OverlayColourScheme.Aquamarine.GetHue())` (not back to Blue)
+        self.update_colour_scheme(tree, AQUAMARINE_HUE);
+    }
+
+    /// lazer: ScreenFooter.updateColourScheme
+    fn update_colour_scheme(&mut self, tree: &mut Tree, hue: i32) {
+        self.provider.hue = hue;
+        tree.apply_op(self.background, Op::FadeColour { colour: ColourInfo::from_color4(self.provider.background5()), duration: 150.0, easing: Easing::OutQuint });
+        let p = self.provider;
+        for b in &mut self.buttons {
+            b.shown = b.hovered.get();
+            b.shown_overlay = b.overlay_visible;
+            update_display(tree, b, &p, b.shown, b.shown_overlay);
+        }
+    }
+
+    fn set_mods_overlay_visible(&mut self, visible: bool) {
+        for b in self.buttons.iter_mut().filter(|b| b.kind == ButtonKind::Mods) {
+            b.overlay_visible = visible;
+        }
     }
 
     /// `foreach (var button in leftButtonsFlow) button.BypassAutoSizeAxes = Axes.None`
@@ -343,9 +377,10 @@ impl Footer {
         let p = self.provider;
         for b in &mut self.buttons {
             let hovered = b.hovered.get();
-            if hovered != b.shown {
+            if hovered != b.shown || b.overlay_visible != b.shown_overlay {
                 b.shown = hovered;
-                update_display(tree, b, &p, hovered);
+                b.shown_overlay = b.overlay_visible;
+                update_display(tree, b, &p, hovered, b.overlay_visible);
             }
             if let Some(m) = b.mods.as_mut() {
                 m.update(tree);
@@ -410,8 +445,11 @@ fn lighten(c: Color4, amount: f32) -> Color4 {
     crate::colour::multiply(c, 1.0 + amount)
 }
 
-fn update_display(tree: &mut Tree, b: &FooterButton, p: &OverlayColourProvider, hovered: bool) {
-    let mut background = p.background3();
+// lazer: ScreenFooterButton.UpdateDisplay
+fn update_display(tree: &mut Tree, b: &FooterButton, p: &OverlayColourProvider, hovered: bool, overlay_visible: bool) {
+    let mut background = if overlay_visible { b.accent } else { p.background3() };
+    let text = if overlay_visible { p.background6() } else { p.content1() };
+    let accent = if overlay_visible { p.background6() } else { b.accent };
     if hovered {
         background = lighten(background, 0.2);
     }
@@ -419,9 +457,9 @@ fn update_display(tree: &mut Tree, b: &FooterButton, p: &OverlayColourProvider, 
         tree.apply_op(n, Op::FadeColour { colour: c, duration: 150.0, easing: Easing::OutQuint });
     };
     fade(tree, b.background_box, ColourInfo::from_color4(background));
-    fade(tree, b.text, ColourInfo::from_color4(p.content1()));
-    fade(tree, b.icon, ColourInfo::from_color4(b.accent));
-    fade(tree, b.bar, ColourInfo::from_color4(b.accent));
+    fade(tree, b.text, ColourInfo::from_color4(text));
+    fade(tree, b.icon, ColourInfo::from_color4(accent));
+    fade(tree, b.bar, ColourInfo::from_color4(accent));
     fade(tree, b.glow_box, gradient_v(with_alpha(b.accent, 0.0), with_alpha(b.accent, 0.2)));
 }
 
@@ -505,7 +543,7 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     // hover tracking and the click flash (`Flash`: FadeOutFromOne 800 OutQuint); the hit area is the sheared content
     let hovered = Rc::new(Cell::new(false));
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, root, mods, kind, content, state_hidden: Rc::new(Cell::new(false)) }
+    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, overlay_visible: false, shown_overlay: false, root, mods, kind, content, state_hidden: Rc::new(Cell::new(false)) }
 }
 
 /// `ScreenBackButton` (a `ShearedButton`, 240 x 50, pink).

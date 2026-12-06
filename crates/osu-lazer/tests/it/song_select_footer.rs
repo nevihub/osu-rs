@@ -363,3 +363,43 @@ fn pixels_difficulty_adjust_with_one_setting() {
     regions.extend([("bar", "0.1.0.0.0.1.1"), ("badge", "0.1.0.0.0.1.0")]);
     check_pixels("da1", "DA:CircleSize=6", &regions);
 }
+
+/// The single `colour` of the node at `path` in the footer's dump.
+fn colour_at(s: &FooterSlice, path: &str) -> Vec<f64> {
+    let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+    let n = nodes.iter().find(|n| n["path"].as_str() == Some(path)).unwrap_or_else(|| panic!("no node {path}"));
+    n["colour"].as_array().unwrap_or_else(|| panic!("no single colour at {path}: {}", n["colour"])).iter().map(|v| v.as_f64().unwrap()).collect()
+}
+
+/// STRONG (`ScreenFooterButton.UpdateDisplay`, `ScreenFooter.updateColourScheme`): while the mod select overlay is open the Mods button's
+/// background takes its accent (Lime1, b2ff66) and the footer takes the overlay's hue (Green, 125); on close the hue becomes Aquamarine's
+/// (160), as lazer does. No oracle golden: lazer's harness does not open the overlay.
+#[test]
+fn mods_button_and_footer_follow_the_overlay_state() {
+    use osu_lazer::song_select::theme::from_hsl;
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let mut s = FooterSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, mods: String::new(), map: ORACLE_MAP });
+    s.run(1000.0);
+    let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+    let b = nodes.iter().find(|n| n["type"] == "FooterButtonMods").expect("button")["path"].as_str().unwrap().to_string();
+    let bg = format!("{b}.1.2.0");
+    let footer_bg = format!("{}.0", nodes[0]["path"].as_str().unwrap());
+    let near = |a: Vec<f64>, c: osu_ui::Color4| {
+        let e = [c.r as f64, c.g as f64, c.b as f64];
+        assert!((0..3).all(|i| (a[i] - e[i]).abs() < 0.005), "{a:?} vs {e:?}");
+    };
+    near(colour_at(&s, &bg), from_hsl(200.0 / 360.0, 0.1, 0.25, 1.0));
+    near(colour_at(&s, &footer_bg), from_hsl(200.0 / 360.0, 0.1, 0.15, 1.0));
+    s.footer.register_active_overlay(&mut s.tree);
+    s.run(1300.0);
+    near(colour_at(&s, &bg), osu_ui::Color4::new(0xb2 as f32 / 255.0, 1.0, 0x66 as f32 / 255.0, 1.0));
+    near(colour_at(&s, &footer_bg), from_hsl(125.0 / 360.0, 0.1, 0.15, 1.0));
+    s.footer.clear_active_overlay(&mut s.tree, 1500.0);
+    s.run(1700.0);
+    near(colour_at(&s, &bg), from_hsl(160.0 / 360.0, 0.1, 0.25, 1.0));
+    near(colour_at(&s, &footer_bg), from_hsl(160.0 / 360.0, 0.1, 0.15, 1.0));
+}
