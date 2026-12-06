@@ -9,6 +9,18 @@ An unofficial osu!standard practice client written in Rust: a one-to-one port of
   <img alt="osu-rs vs osu! stable vs osu!lazer: delay to screen, frame times, memory, CPU, launch time" src="docs/bench/bench-light.svg">
 </picture>
 
+**In numbers** (same map and PC, rough beta measurements; details under the chart):
+
+| | osu-rs | osu!lazer | osu-rs vs lazer |
+|---|---|---|---|
+| Frame time, average | 0.50 ms | 1.26 ms | 2.5x faster |
+| Frame time, worst 1 % | 0.69 ms | 2.30 ms | 3.3x faster |
+| Memory while playing | 305 MB | 842 MB | 2.8x less |
+| CPU while playing | 41 % of a core | 111 % | 2.7x less |
+| Launch to first screen | ~1.0 s | ~2.5 s | 2.5x faster |
+| Install size | 104 MB | 296 MB | 2.8x smaller |
+| Key press to hit sound (shared / exclusive audio) | 8.1 / 3.9 ms | not measured | |
+
 | osu-rs only | Time |
 |---|---|
 | Pick a map to first gameplay frame (loader off) | 83-89 ms |
@@ -33,6 +45,23 @@ cargo build --release -p osu-app
 ```
 
 Project rules, layout and checks are in `AGENTS.md` and `docs/LAZER-PORT.md`. Every ported rule is checked against output from lazer's own code (`tools/lazer-oracle`).
+
+## FAQ
+
+**Is it safe? Can I get banned?**
+osu-rs never connects to osu! servers: no login, no score submission, nothing online. It runs on its own, does not touch or inject into osu! or osu!lazer, and only reads your lazer library (read-only).
+
+**Does it use my lazer maps and skins?**
+Yes. It reads the maps and skins of your installed osu!lazer without changing them. In this beta the map list is still built by a developer tool, so the download works only on the PC it was built on; reading the library on first launch is next.
+
+**How is it different from osu!lazer?**
+Same rules and the same look: every ported rule and screen is checked against output from lazer's own code. On top of that it adds practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets) and runs faster. It is osu!standard only, with no online, multiplayer or editor.
+
+**Why Rust?**
+Native code with no garbage collector, so frame times stay flat; the renderer, audio mixer and game loop are built for low latency and no allocations during play.
+
+**Does it look like stable?**
+Not yet. It looks like lazer today; a stable look is planned as a separate switch.
 
 ## Licence
 
