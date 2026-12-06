@@ -72,6 +72,8 @@ struct Slide {
     balance: f32,
     /// Whether the slider is alive, i.e. holds a pooled drawable.
     alive: bool,
+    /// What the slider's `SliderInputManager` held after the last pass (`DrawableSlider.Update` reads it one pass later).
+    seen_tracking: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -240,7 +242,7 @@ impl Director {
             self.judged(time, j, judge, out);
         }
         self.update_spinners(time, dt, judge, raised, out);
-        self.update_sliders(time, judge, out);
+        self.update_sliders(time, judge, raised, out);
         self.last_time = self.last_time.max(time);
     }
 
@@ -289,7 +291,7 @@ impl Director {
         }
     }
 
-    fn update_sliders(&mut self, time: f64, judge: &Judge, out: &mut Vec<TimedSound>) {
+    fn update_sliders(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
         let map = Arc::clone(&self.map);
         let plan = Arc::clone(&self.plan);
         let objs = &map.objects;
@@ -319,14 +321,24 @@ impl Director {
                     self.free_balances.push(self.slides[i].balance);
                 }
             }
+            // lazer: `DrawableSlider.Update` copies `SliderInputManager.Tracking` into `Tracking` before the manager (its child)
+            // updates, so the sample sees what the manager held after the previous pass; a head hit in this pass's input updates the
+            // manager at once (PostProcessHeadJudgement), before that copy.
+            // The judge keeps the last flag of a judged slider; the manager's own drops on the update after the slider is judged
+            // (SliderInputManager.updateTracking: `!allJudged || Time.Current <= EndTime`).
+            let judged_at = judge.object_result(i).map(|(_, t)| t);
+            let manager = judge.slider_tracking(i).unwrap_or(false) && !judged_at.is_some_and(|t| time > t);
+            if raised.iter().any(|j| j.index == i && j.nested == Some(NestedKind::Head) && j.result.is_hit()) {
+                self.slides[i].seen_tracking = manager;
+            }
+            let tracking = std::mem::replace(&mut self.slides[i].seen_tracking, manager);
             if looping.len == 0 || judge.is_skipped(i) {
                 continue;
             }
             let o = &objs[i];
-            // lazer: `Tracking && Time.Current >= StartTime`; the tracking flag drops on the update after the slider
-            // is judged (SliderInputManager.updateTracking: `!allJudged || Time.Current <= EndTime`).
-            let judged_at = judge.object_result(i).map(|(_, t)| t);
-            let want = judge.slider_tracking(i).unwrap_or(false) && time >= o.start_time && !judged_at.is_some_and(|t| time > t);
+            // lazer: `Tracking && Time.Current >= StartTime` (the manager's flag drops once the slider is judged and past its end:
+            // SliderInputManager.updateTracking `!allJudged || Time.Current <= EndTime`, which the judge's flag follows).
+            let want = tracking && time >= o.start_time;
             let st = self.slides[i];
             if want {
                 // lazer: `DrawableSlider.Update` plays the sample, then sets the balance of the ball's position: the play

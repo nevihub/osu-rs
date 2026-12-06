@@ -64,8 +64,10 @@ pub struct PlayMode {
     parts: Vec<Vec<Option<NestedMark>>>,
     /// What changed the follow circle of each slider, in order.
     follow: Vec<Vec<FollowEvent>>,
-    /// Whether the judge said the slider was tracked at the last look.
+    /// Whether the slider's `Tracking` bindable (what the follow circle hears) is on.
     tracked: Vec<bool>,
+    /// What the slider's `SliderInputManager` held after the last pass: `DrawableSlider.Update` copies it into `Tracking` one pass later.
+    seen_tracking: Vec<bool>,
     /// Smoothed 0..1 "is being spun" of each spinner.
     spin: Vec<f32>,
     /// What the spinner's displays need from its updates (lazer: `SpinnerSpmCalculator`, `completedFullSpins`).
@@ -74,6 +76,8 @@ pub struct PlayMode {
     sliders: Vec<u32>,
     spinners: Vec<u32>,
     longest_slider: f64,
+    /// The longest `time_preempt` of a slider: a slider's drawable is alive (and tracked) from `start - time_preempt`.
+    longest_preempt: f64,
     longest_spinner: f64,
     marks: Vec<HitErrorMark>,
     /// Decides the sounds (`None`: no sounds are made).
@@ -143,7 +147,7 @@ impl PlayMode {
         let mut follow = Vec::with_capacity(n);
         let mut sliders = Vec::new();
         let mut spinners = Vec::new();
-        let (mut longest_slider, mut longest_spinner) = (0.0f64, 0.0f64);
+        let (mut longest_slider, mut longest_spinner, mut longest_preempt) = (0.0f64, 0.0f64, 0.0f64);
         for (i, o) in map.objects.iter().enumerate() {
             match &o.kind {
                 HitObjectKind::Slider(s) => {
@@ -151,6 +155,7 @@ impl PlayMode {
                     follow.push(Vec::with_capacity(s.nested.len() + 4));
                     sliders.push(i as u32);
                     longest_slider = longest_slider.max(o.end_time - o.start_time);
+                    longest_preempt = longest_preempt.max(o.time_preempt);
                 }
                 HitObjectKind::Spinner(_) => {
                     parts.push(Vec::new());
@@ -175,11 +180,13 @@ impl PlayMode {
             parts,
             follow,
             tracked: vec![false; n],
+            seen_tracking: vec![false; n],
             spin: vec![0.0; n],
             spinner_state: vec![SpinnerState::default(); n],
             sliders,
             spinners,
             longest_slider,
+            longest_preempt,
             longest_spinner,
             marks: Vec::with_capacity(n),
             director: None,
@@ -229,6 +236,7 @@ impl PlayMode {
         self.parts.iter_mut().for_each(|p| p.iter_mut().for_each(|r| *r = None));
         self.follow.iter_mut().for_each(Vec::clear);
         self.tracked.iter_mut().for_each(|t| *t = false);
+        self.seen_tracking.iter_mut().for_each(|t| *t = false);
         self.spin.iter_mut().for_each(|s| *s = 0.0);
         self.spinner_state.iter_mut().for_each(SpinnerState::reset);
         self.marks.clear();
@@ -281,9 +289,9 @@ impl PlayMode {
         if let Some(d) = self.director.as_mut() {
             d.on_update(time, &self.judge, &raised, &mut self.sound_out);
         }
+        self.after_update(time, &raised);
         raised.clear();
         self.raised = raised;
-        self.after_update(time);
     }
 
     /// lazer: `LegacySpinner.UpdateStateTransforms` / `LegacyNewStyleSpinner.UpdateStateTransforms` act on the hit
@@ -411,19 +419,34 @@ impl PlayMode {
 
     /// Things that follow from the judge's state rather than from one judgement: follow circle presses and
     /// releases, spinner smoothing.
-    fn after_update(&mut self, time: f64) {
+    fn after_update(&mut self, time: f64, raised: &[Judgement]) {
         let objs = &self.map.objects;
-        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time);
+        // lazer: a slider's drawable is alive from `StartTime - TimePreempt`, and its `SliderInputManager` tracks from then on, so a
+        // key held with the cursor on the slider's start before the slider starts turns the follow circle on at the start.
+        let hi = self.sliders.partition_point(|&i| objs[i as usize].start_time <= time + self.longest_preempt);
         let lo = self.sliders.partition_point(|&i| objs[i as usize].start_time < time - self.longest_slider - 100.0);
         for &i in &self.sliders[lo..hi.max(lo)] {
             let i = i as usize;
-            // lazer: FollowCircle ignores tracking changes once the slider is judged.
-            if self.judge.object_result(i).is_some() {
+            if objs[i].start_time - objs[i].time_preempt > time {
                 continue;
             }
-            let now = self.judge.slider_tracking(i).unwrap_or(false);
+            // lazer: SliderInputManager.PostProcessHeadJudgement: a head hit in this pass's input updates the tracking at once, so
+            // the slider's `Update` of this very pass already sees it.
+            let manager = self.judge.slider_tracking(i).unwrap_or(false);
+            if raised.iter().any(|j| j.index == i && j.nested == Some(NestedKind::Head) && j.result.is_hit()) {
+                self.seen_tracking[i] = manager;
+            }
+            // lazer: DrawableSlider.Update: `Tracking.Value = SliderInputManager.Tracking`, a parent's update before its child's, so
+            // it holds what the manager had after the previous pass.
+            let now = std::mem::replace(&mut self.seen_tracking[i], manager);
+            // lazer: FollowCircle ignores tracking changes once the slider is judged. The copy above runs at the start of the pass,
+            // before the slider gets its result in the same pass.
+            if self.judge.object_result(i).is_some() && !raised.iter().any(|j| j.index == i && j.nested.is_none()) {
+                continue;
+            }
             if now != self.tracked[i] {
                 self.tracked[i] = now;
+                // lazer: FollowCircle: `BeginAbsoluteSequence(Math.Max(Time.Current, StartTime))`.
                 let at = time.max(objs[i].start_time);
                 self.follow[i].push(if now { FollowEvent::Press(at) } else { FollowEvent::Release(at) });
             }

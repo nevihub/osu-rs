@@ -419,6 +419,10 @@ pub fn follow_state(events: impl Iterator<Item = FollowEvent>, t: f64, end: f64)
             Seg { t0: f64::NEG_INFINITY, from: v, to: v, dur: 1.0, ease: 0 }
         }
         fn value(&self, t: f64) -> f64 {
+            // a transform with no duration (a press with no time left) is over the moment it starts
+            if self.dur <= 0.0 && t >= self.t0 {
+                return self.to;
+            }
             if t <= self.t0 {
                 return self.from;
             }

@@ -67,7 +67,8 @@ fn judge_trace(map: &Arc<PlayableBeatmap>, inputs: &[ReplayFrame], until: f64) -
         let mut tracking = Vec::new();
         let mut spins = Vec::new();
         for (i, o) in map.objects.iter().enumerate() {
-            if o.start_time > time + 1.0 {
+            // a slider's drawable (and its tracking) is alive from `start - time_preempt`
+            if o.start_time - o.time_preempt > time + 1.0 {
                 break;
             }
             if o.end_time + 1500.0 < time {
@@ -216,6 +217,8 @@ fn expected(map: &PlayableBeatmap, samples: &Value, trace: &[Update], skin: &BTr
     let mut completed: HashMap<usize, i32> = HashMap::new();
     let mut tracked: HashMap<usize, bool> = HashMap::new();
     let mut judged_at: HashMap<usize, f64> = HashMap::new();
+    // lazer: what each slider's SliderInputManager held after the previous pass (DrawableSlider.Update copies it into Tracking).
+    let mut seen: HashMap<usize, bool> = HashMap::new();
     let have = e.have.clone();
     for u in trace {
         for j in &u.raised {
@@ -281,7 +284,13 @@ fn expected(map: &PlayableBeatmap, samples: &Value, trace: &[Update], skin: &BTr
             // lazer: SliderInputManager.updateTracking: `!AllJudged || Time.Current <= EndTime` keeps the flag on only
             // until the update after the slider's judgement, which the judge (that stops updating a judged slider) does
             // not show; DrawableSlider.Update plays the loop while `Tracking && Time.Current >= StartTime`.
-            let want = *on && u.time >= o.start_time && judged_at.get(i).is_none_or(|t| u.time <= *t);
+            let manager = *on && judged_at.get(i).is_none_or(|t| u.time <= *t);
+            // lazer: SliderInputManager.PostProcessHeadJudgement updates the manager at once when the head is hit in this pass's input.
+            if u.raised.iter().any(|j| j.index == *i && j.nested == Some(NestedKind::Head) && j.result.is_hit()) {
+                seen.insert(*i, manager);
+            }
+            let tracking = seen.insert(*i, manager).unwrap_or(false);
+            let want = tracking && u.time >= o.start_time;
             let was = tracked.insert(*i, want).unwrap_or(false);
             if want == was {
                 continue;
