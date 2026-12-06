@@ -30,13 +30,14 @@ Run this before the repo goes public. Goal: hear every criticism before Reddit d
 | "Feels different from lazer" (input, tablet, timing, hit windows) | top players | The oracle proves the rules; testers prove the feel. Fix every report before launch; one timing bug ends trust. |
 | "Only works on your PC" | everyone | Must be fixed before launch: read the lazer library on first launch, with no developer tool needed. |
 | "Windows only, osu!standard only, needs lazer" | Linux and other-mode players | Say so up front, along with what's planned. |
-| "Unsigned exe, antivirus warnings" | everyone | Code signing, or at least a SmartScreen note plus checksums. Source is public and the build is reproducible. |
+| "Unsigned exe, antivirus warnings" | everyone | Sign through SignPath Foundation once public (chosen 2026-12-06); until then a SmartScreen note plus checksums. Source is public and the build is reproducible. |
 | "Will it keep up with lazer updates?" | developers | Lazer version is pinned (`reference/upstream.lock`); updating means re-running the oracle and fixing what it flags. Write this down. |
 | "The code is a mess or impossible to contribute to" | developers | Add a CONTRIBUTING page, an architecture overview (crates and owners from AGENTS.md) and tidy commit history. |
 
 ## Must be done before launch
 
-- [ ] The game reads the lazer library and extracts lazer's resources (including the Torus and Venera fonts, which may not be redistributed) from the player's install on first launch; the release bundles no ppy assets
+- [x] The game reads the lazer library and extracts lazer's resources (including the Torus and Venera fonts, which may not be redistributed) from the player's install on first launch; the release bundles no ppy assets (done 2026-12-06: lazer is optional; without it the first launch downloads ppy's NuGet packages)
+- [ ] Code signing through SignPath Foundation (free for open source; apply once public): CI release build, code signing policy page, attribution line in release notes
 - [ ] Old commits cleaned (screenshots, map data)
 - [ ] Quiet-PC benchmarks with a published script: dropped frames, the slowest 1 % and 0.1 % of frames, click-to-photon, and audio latency against lazer and stable
 - [ ] Low-spec laptop numbers
