@@ -1,0 +1,118 @@
+# Builds a release on GitHub's servers from the tagged source, so every published exe comes from the code in this repo.
+#
+# Push a tag such as 2026.1207.0-beta to build it into a draft release, which a maintainer checks and publishes; the updater
+# never sees a draft. "Run workflow" by hand builds the same files as a workflow artifact only.
+#
+# Code signing (SignPath Foundation, see docs/CODE-SIGNING.md) switches on once the repository variable
+# SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN are set. The exe is signed first, then packed into the zip and
+# the installer, and the installer is signed last.
+name: release
+
+on:
+  push:
+    tags: ["20*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version stamped into the exe (YYYY.MMDD.N-beta)"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+  # .cargo/config.toml is set up for the maintainer's PC (sccache, a V: build folder, rust-lld); these override it.
+  RUSTC_WRAPPER: ""
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $dir = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (-not (Test-Path "$dir\ISCC.exe")) { choco install innosetup -y --no-progress }
+          Add-Content $env:GITHUB_PATH $dir
+
+      - name: Build the exe
+        run: python tools/make-pack.py out/exe --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "${{ env.VERSION }}"
+
+      - name: Upload the unsigned exe
+        if: env.SIGN == 'true'
+        id: unsigned-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: out/exe/osu-rs.exe
+
+      - name: Sign the exe
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: osu-rs
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          output-artifact-directory: out/signed-exe
+
+      - name: Pack the zip and the installer
+        shell: pwsh
+        run: |
+          $exe = if ($env:SIGN -eq 'true') { 'out/signed-exe/osu-rs.exe' } else { 'out/exe/osu-rs.exe' }
+          python tools/make-pack.py out/pack --exe $exe --version "$env:VERSION" --zip out/rel/osu-rs-portable.zip --installer out/rel
+
+      - name: Upload the unsigned installer
+        if: env.SIGN == 'true'
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: out/rel/osu-rs-setup.exe
+
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: osu-rs
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          output-artifact-directory: out/signed-setup
+
+      - name: Collect the release files
+        shell: pwsh
+        run: |
+          if ($env:SIGN -eq 'true') { Copy-Item out/signed-setup/osu-rs-setup.exe out/rel/osu-rs-setup.exe -Force }
+          Get-FileHash out/rel/* -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osu-rs-${{ env.VERSION }}
+          path: |
+            out/rel/osu-rs-setup.exe
+            out/rel/osu-rs-portable.zip
+
+      - name: Draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ env.VERSION }}" out/rel/osu-rs-setup.exe out/rel/osu-rs-portable.zip --draft --title "${{ env.VERSION }}" --generate-notes

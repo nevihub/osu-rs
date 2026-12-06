@@ -7,7 +7,7 @@
 
 osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
-osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It never connects to osu! servers and needs no osu! login. Beatmap downloads are off until you turn them on in the settings: then the beatmap listing searches a third-party beatmap mirror (catboy.best by default) and saves the maps you pick.
+osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It needs no osu! login and never sends anything to osu! servers. Beatmap downloads are off until you turn them on in the settings: then the beatmap listing searches a third-party beatmap mirror (catboy.best by default), shows the maps' pictures from osu!'s public image server, and saves the maps you pick.
 
 ## Performance
 
@@ -58,7 +58,9 @@ The download runs on any 64 bit Windows PC from about 2010 on.
 
 ## Can I get banned?
 
-osu-rs has no login, sends no scores and never talks to osu! servers. It doesn't touch or inject into osu! or osu!lazer. It only reads your lazer maps and skins, and never writes to them.
+osu-rs has no login and sends no scores. The only osu! server it contacts is the public image server, for map pictures in the beatmap listing. It doesn't touch or inject into osu! or osu!lazer. It only reads your lazer maps and skins, and never writes to them.
+
+Every network request osu-rs makes is listed in [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md#privacy).
 
 osu-rs checks GitHub for a newer release when it starts and downloads it in the background. It installs on the next restart, or when you click the notification. That check sends only `osu-rs/<version>`. Switch it off under Settings > General > Updates. With it off, and with lazer installed, osu-rs makes no network request.
 
