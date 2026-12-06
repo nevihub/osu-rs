@@ -3,9 +3,16 @@
 //! lazer: osu.Game/Screens/Select/FilterCriteria.cs FilterCriteria, FilterCriteria.OptionalTextFilter, FilterCriteria.OptionalRange
 //! lazer: osu.Game/Screens/Select/FilterQueryParser.cs FilterQueryParser.ApplyQueries
 //! lazer: osu.Game/Screens/Select/Filter/SortMode.cs, GroupMode.cs
-//!
-//! shortcut: the query keys `lastplayed`, `played`, `ranked`, `created`/`submitted`, `divisor` and `status` are not parsed (they stay
-//! in the search text as words, where lazer would consume them as criteria); upgrade when the library carries the data.
+
+use super::query_dates::{
+    try_parse_bool, try_parse_uint, try_update_date_ago_range, try_update_ranked_date_range, try_update_status_set, update_range_exact, OptionalStatusSet,
+    DATE_MAX, DATE_MIN,
+};
+
+/// `DateTimeOffset.Now` in ms since 1970
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
 
 /// lazer: osu.Game/Screens/Select/Filter/SortMode.cs
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -299,6 +306,12 @@ pub struct FilterCriteria {
     pub overall_difficulty: OptionalRange<f32>,
     pub length: OptionalRange<f64>,
     pub bpm: OptionalRange<f64>,
+    pub beat_divisor: OptionalRange<i32>,
+    pub online_status: OptionalStatusSet,
+    /// dates are milliseconds since 1970 (UTC); `DateTimeOffset.MinValue` is `query_dates::DATE_MIN`
+    pub last_played: OptionalRange<i64>,
+    pub date_ranked: OptionalRange<i64>,
+    pub date_submitted: OptionalRange<i64>,
     pub creator: OptionalTextFilter,
     pub artist: OptionalTextFilter,
     pub title: OptionalTextFilter,
@@ -307,6 +320,8 @@ pub struct FilterCriteria {
     pub user_tags: Vec<OptionalTextFilter>,
     pub search_terms: Vec<OptionalTextFilter>,
     pub search_number: Option<i32>,
+    /// `CollectionBeatmapMD5Hashes`: the difficulties of the chosen collection (`None` = all beatmaps)
+    pub collection_md5: Option<std::rc::Rc<std::collections::HashSet<String>>>,
     search_text: String,
 }
 
@@ -372,6 +387,29 @@ impl FilterCriteria {
             "od" => float_range(&mut self.overall_difficulty, 0.05),
             "bpm" => parse_decimal(value).is_some_and(|v| update_range(&mut self.bpm, op, v, 0.5)),
             "length" => try_update_length_range(&mut self.length, op, value),
+            "lastplayed" => try_update_date_ago_range(&mut self.last_played, op, value, now_ms()),
+            "ranked" => try_update_ranked_date_range(&mut self.date_ranked, op, value),
+            "created" | "submitted" => try_update_ranked_date_range(&mut self.date_submitted, op, value),
+            "played" => {
+                let Some(mut played) = try_parse_bool(value) else { return false };
+                // Unplayed beatmaps are filtered on DateTimeOffset.MinValue.
+                if op == Operator::NotEqual {
+                    played = !played;
+                }
+                if played {
+                    self.last_played.min = Some(DATE_MIN);
+                    self.last_played.max = Some(DATE_MAX);
+                    self.last_played.is_lower_inclusive = false;
+                } else {
+                    self.last_played.min = Some(DATE_MIN);
+                    self.last_played.max = Some(DATE_MIN);
+                    self.last_played.is_lower_inclusive = true;
+                    self.last_played.is_upper_inclusive = true;
+                }
+                true
+            }
+            "divisor" => try_parse_uint(value).is_some_and(|v| update_range_exact(&mut self.beat_divisor, op, v)),
+            "status" => try_update_status_set(&mut self.online_status, op, value),
             "creator" | "author" | "mapper" => update_text(&mut self.creator, op, value),
             "artist" => update_text(&mut self.artist, op, value),
             "title" => update_text(&mut self.title, op, value),
@@ -397,6 +435,12 @@ impl FilterCriteria {
             || self.overall_difficulty.has_filter()
             || self.length.has_filter()
             || self.bpm.has_filter()
+            || self.beat_divisor.has_filter()
+            || self.online_status.is_restricted()
+            || self.last_played.has_filter()
+            || self.date_ranked.has_filter()
+            || self.date_submitted.has_filter()
+            || self.collection_md5.is_some()
             || self.creator.has_filter()
             || self.artist.has_filter()
             || self.title.has_filter()

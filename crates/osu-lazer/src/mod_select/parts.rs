@@ -212,6 +212,8 @@ pub struct PanelInput {
     pub mouse_down: Cell<bool>,
     /// set by a left click, taken by the overlay
     pub clicked: Cell<bool>,
+    /// where a right mouse button went down on the panel (a preset panel's context menu), taken by the overlay
+    pub right_down: Cell<Option<Vec2>>,
 }
 
 /// The colours and widths `UpdateState` aims for.
@@ -225,7 +227,13 @@ pub struct PanelLook {
 
 pub struct ModPanel {
     pub root: NodeId,
-    pub def: &'static ModDef,
+    /// `None` for a preset panel (`ModPresetPanel`)
+    pub def: Option<&'static ModDef>,
+    /// the width of the switch at rest and while active (`IdleSwitchWidth`, `ExpandedSwitchWidth`)
+    idle_w: f32,
+    expanded_w: f32,
+    /// a preset panel's shortcut number (`ModPresetPanel.shortcutKeyText`)
+    shortcut: Option<NodeId>,
     pub input: Rc<PanelInput>,
     content: NodeId,
     background: NodeId,
@@ -233,7 +241,7 @@ pub struct ModPanel {
     main_content: NodeId,
     text_background: NodeId,
     text_flow: NodeId,
-    small: SmallNodes,
+    small: Option<SmallNodes>,
     accent: Color4,
     provider: OverlayColourProvider,
     shown: Option<PanelLook>,
@@ -244,9 +252,35 @@ pub struct ModPanel {
 
 /// `new IncompatibilityDisplayingModPanel(mod)`, loaded, in the idle state.
 pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def: &'static ModDef, env: &PartsEnv) -> ModPanel {
-    let accent = for_mod_type(def.ty);
+    add_panel_with(tree, input, parent, PanelSpec { def: Some(def), type_name: "IncompatibilityDisplayingModPanel", title: def.name, description: def.description, accent: for_mod_type(def.ty), idle_w: 54.0, expanded_w: 70.0, shortcut: None }, env)
+}
+
+/// lazer: OsuColour.Orange1 (the accent of the preset column and its panels)
+pub fn orange1() -> Color4 {
+    from_hex("ffd966")
+}
+
+/// `new ModPresetPanel(preset) { Index = index }`, loaded, in the idle state: orange, a 24 wide switch showing the shortcut number.
+pub fn add_preset_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, title: &str, description: &str, index: Option<usize>, env: &PartsEnv) -> ModPanel {
+    add_panel_with(tree, input, parent, PanelSpec { def: None, type_name: "ModPresetPanel", title, description, accent: orange1(), idle_w: 24.0, expanded_w: 40.0, shortcut: Some(index) }, env)
+}
+
+pub struct PanelSpec<'a> {
+    pub def: Option<&'static ModDef>,
+    pub type_name: &'static str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub accent: Color4,
+    pub idle_w: f32,
+    pub expanded_w: f32,
+    /// a preset panel: `Some(index)` (the number shown, when it has one)
+    pub shortcut: Option<Option<usize>>,
+}
+
+pub fn add_panel_with(tree: &mut Tree, input: &mut InputManager, parent: NodeId, spec: PanelSpec, env: &PartsEnv) -> ModPanel {
+    let PanelSpec { def, type_name, title: title_text, description: desc_text, accent, idle_w, expanded_w, shortcut: shortcut_spec } = spec;
     let p = env.provider;
-    let root = named(tree, parent, "IncompatibilityDisplayingModPanel");
+    let root = named(tree, parent, type_name);
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_width(root, 1.0);
     tree.set_height(root, PANEL_HEIGHT);
@@ -262,15 +296,28 @@ pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def:
     let switch_container = tree.add(content, Kind::Container);
     tree.set_relative_size_axes(switch_container, Axes::Y);
     tree.set_height(switch_container, 1.0);
-    tree.set_width(switch_container, 54.0);
-    let small = add_small(tree, switch_container, def, env, false);
-    tree.set_anchor(small.root, Anchor::CENTRE);
-    tree.set_origin(small.root, Anchor::CENTRE);
-    tree.set_shear(small.root, v2(-SHEAR, 0.0));
-    tree.set_scale(small.root, v2(PANEL_HEIGHT / 60.0, PANEL_HEIGHT / 60.0));
+    tree.set_width(switch_container, idle_w);
+    let small = def.map(|def| {
+        let small = add_small(tree, switch_container, def, env, false);
+        tree.set_anchor(small.root, Anchor::CENTRE);
+        tree.set_origin(small.root, Anchor::CENTRE);
+        tree.set_shear(small.root, v2(-SHEAR, 0.0));
+        tree.set_scale(small.root, v2(PANEL_HEIGHT / 60.0, PANEL_HEIGHT / 60.0));
+        small
+    });
+    // ModPresetPanel: `SwitchContainer.Child = shortcutKeyText` (Heading2, un-sheared, Alpha 0.4 while idle)
+    let shortcut = shortcut_spec.flatten().map(|i| {
+        let t = text(tree, switch_container, &i.to_string(), font(Typeface::TorusAlternate, 18.0, FontWeight::SemiBold));
+        tree.set_anchor(t, Anchor::CENTRE);
+        tree.set_origin(t, Anchor::CENTRE);
+        tree.set_shear(t, v2(-SHEAR, 0.0));
+        tree.set_margin(t, MarginPadding::all(10.0));
+        tree.set_alpha(t, 0.4);
+        t
+    });
     let main_content = tree.add(content, Kind::Container);
     tree.set_relative_size_axes(main_content, Axes::BOTH);
-    tree.set_padding(main_content, pad(0.0, PANEL_CORNER_RADIUS, 0.0, 54.0));
+    tree.set_padding(main_content, pad(0.0, PANEL_CORNER_RADIUS, 0.0, idle_w));
     let inner = tree.add(main_content, Kind::Container);
     tree.set_relative_size_axes(inner, Axes::BOTH);
     tree.set_masking(inner, true);
@@ -280,10 +327,10 @@ pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def:
     tree.set_relative_size_axes(text_flow, Axes::BOTH);
     tree.set_padding(text_flow, pad(4.0, 17.5, 4.0, 17.5));
     tree.set_direction(text_flow, FillDirection::Vertical);
-    let title = text(tree, text_flow, def.name, font(Typeface::TorusAlternate, 18.0, FontWeight::SemiBold));
+    let title = text(tree, text_flow, title_text, font(Typeface::TorusAlternate, 18.0, FontWeight::SemiBold));
     truncating(tree, title);
     tree.set_margin(title, MarginPadding { left: -18.0 * SHEAR, ..MarginPadding::ZERO });
-    let desc = text(tree, text_flow, def.description, font(Typeface::Torus, 12.0, FontWeight::Regular));
+    let desc = text(tree, text_flow, desc_text, font(Typeface::Torus, 12.0, FontWeight::Regular));
     truncating(tree, desc);
     let input_state = Rc::new(PanelInput::default());
     {
@@ -303,6 +350,10 @@ pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def:
                     st.mouse_down.set(true);
                     false
                 }
+                EventKind::MouseDown { button: MouseButton::Right, down_position } => {
+                    st.right_down.set(*down_position);
+                    false
+                }
                 EventKind::MouseUp { .. } => {
                     st.mouse_down.set(false);
                     false
@@ -315,7 +366,7 @@ pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def:
             }),
         );
     }
-    let mut panel = ModPanel { root, def, input: input_state, content, background, switch_container, main_content, text_background, text_flow, small, accent, provider: p, shown: None, visible: true, preselected: false };
+    let mut panel = ModPanel { root, def, idle_w, expanded_w, shortcut, input: input_state, content, background, switch_container, main_content, text_background, text_flow, small, accent, provider: p, shown: None, visible: true, preselected: false };
     panel.apply(tree, PanelLook { active: false, incompatible: false, hovered: false, mouse_down: false }, 0.0);
     panel
 }
@@ -367,7 +418,7 @@ impl ModPanel {
     /// lazer: ModSelectPanel.UpdateState, IncompatibilityDisplayingModPanel.UpdateState
     fn apply(&mut self, tree: &mut Tree, look: PanelLook, duration: f64) {
         let p = self.provider;
-        let (idle_w, expanded_w) = (54.0f32, 70.0f32);
+        let (idle_w, expanded_w) = (self.idle_w, self.expanded_w);
         let mut target_w = if look.active { expanded_w } else { idle_w };
         let mut duration = duration;
         let mut bg = if look.incompatible {
@@ -419,7 +470,13 @@ impl ModPanel {
             fade_colour(tree, self.switch_container, switch, duration);
         }
         if was.map(|w| w.active) != Some(look.active) {
-            self.small.set_active(tree, look.active, if duration == 0.0 { 0.0 } else { 200.0 });
+            if let Some(small) = &self.small {
+                small.set_active(tree, look.active, if duration == 0.0 { 0.0 } else { 200.0 });
+            }
+            // `shortcutKeyText?.FadeTo(active ? 1 : 0.4f, TRANSITION_DURATION, Easing.OutQuint)`
+            if let Some(t) = self.shortcut {
+                tree.apply_op(t, Op::FadeTo { alpha: if look.active { 1.0 } else { 0.4 }, duration: if duration == 0.0 { 0.0 } else { TRANSITION_DURATION }, easing: Easing::OutQuint });
+            }
         }
     }
 }

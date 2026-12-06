@@ -25,6 +25,7 @@ pub mod lazer_db;
 pub mod lazer_field;
 pub mod legacy_flashlight;
 pub mod lazer_flow;
+pub mod mod_presets;
 pub mod lazer_hud;
 pub mod lazer_menu;
 pub mod lazer_mods;

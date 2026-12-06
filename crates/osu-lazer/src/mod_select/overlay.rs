@@ -9,15 +9,19 @@
 //! The context menu: lazer's `ModSelectOverlay` wraps its main area in an `OsuContextMenuContainer` (PROVEN: it is in the oracle's tree,
 //! so it is built, hidden), but the only things that open it are the preset panels (`ModPresetPanel.ContextMenuItems`: Edit, Delete). Mod
 //! panels, the customisation panel and the columns have no context menu (STRONG: `rg ContextMenu osu.Game/Overlays/Mods`), and osu-rs has
-//! no preset column, so the menu never opens. It is kept because the tree compare needs the node.
+//! no preset column in the oracle's overlay, so the menu never opens there. It is kept because the tree compare needs the node (the preset
+//! column builds its own menu).
 //!
 //! shortcut: the `TrianglesV2` of a column header draws no triangles; the enum setting's dropdown has no menu (a click cycles the value) and the
 //! seed's number box is plain (see `choice_item`, `SeedBox`);
-//! the preset column and the select all button do not exist (lazer's `UserModSelectOverlay` has neither offline); the customisation
+//! the select all button does not exist (lazer's `UserModSelectOverlay` has none); the preset column (`ModPresetColumn`, `preset_column.rs`) is built
+//! only when the host calls `enable_presets` (song select does, as lazer's `ShowPresets = true`; the oracle's slice does not); the customisation
 //! panel's slider and checkbox are the player loader's (`player_loader::widgets`), not `SettingsSlider`.
 
 use super::model::*;
 use super::parts::*;
+use super::preset_column::{toggled, PresetAction, PresetColumn};
+use super::presets::{default_name, ModPreset, PresetSource};
 use super::search::SearchBox;
 use crate::report::Reporter;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
@@ -49,13 +53,22 @@ pub enum ModSelectEvent {
     Changed,
     /// The header's close button, or Escape.
     Close,
+    /// The presets osu-rs keeps itself changed (one was added or deleted): the whole list, for the host to save.
+    PresetsChanged(Vec<ModPreset>),
 }
 
 /// The state behind the panels: one `Mod` per definition (its settings survive deselecting, as lazer's `ModState.Mod`) and which are on.
 pub struct Selection {
     pub states: Vec<Mod>,
     pub active: Vec<bool>,
+    /// Changes whenever anything about the selection does (the mods or one of their settings): what the footer shows follows it.
     pub version: u64,
+    /// Changes only when the list of selected mods does (`SelectedMods.Value`): the customisation panel rebuilds its sections and collapses then,
+    /// not when a setting of a selected mod changes (lazer: `ModCustomisationPanel` binds `SelectedMods`, and a setting only changes the mod's bindable).
+    pub list_version: u64,
+    /// Changes when a setting that reshapes the sections (`ExtendedLimits` moves the difficulty sliders' ranges) changes: the sections are
+    /// rebuilt but the panel stays as it is.
+    pub rebuild_version: u64,
     pub events: Vec<ModSelectEvent>,
     /// osu-rs: the Fun mods are greyed out and cannot be switched on (default). The slices that compare the overlay with lazer's own
     /// switch it off, as lazer lets every mod be picked.
@@ -69,7 +82,7 @@ impl Selection {
     }
 
     pub fn new() -> Selection {
-        Selection { states: ModDef::all().iter().map(Mod::new).collect(), active: vec![false; ModDef::all().len()], version: 0, events: Vec::new(), restrict_fun: true }
+        Selection { states: ModDef::all().iter().map(Mod::new).collect(), active: vec![false; ModDef::all().len()], version: 0, list_version: 0, rebuild_version: 0, events: Vec::new(), restrict_fun: true }
     }
 
     /// `SelectedMods.Value`: the active mods in column order.
@@ -96,6 +109,13 @@ impl Selection {
         for (i, m) in self.states.iter().enumerate() {
             self.active[i] = result.iter().any(|r| r.def.acronym == m.def.acronym);
         }
+        self.list_version += 1;
+        self.changed();
+    }
+
+    /// `SelectedMods.Value = mods` by the overlay itself (a preset panel): the same as from outside, and the host hears of it.
+    pub(super) fn set_selected_and_notify(&mut self, mods: &[Mod]) {
+        self.set_selected(mods);
         self.changed();
     }
 
@@ -103,6 +123,7 @@ impl Selection {
     pub fn deselect_all(&mut self) {
         if self.active.iter().any(|a| *a) {
             self.active.iter_mut().for_each(|a| *a = false);
+            self.list_version += 1;
             self.changed();
         }
     }
@@ -121,6 +142,7 @@ impl Selection {
             }
         }
         self.version += 1;
+        self.list_version += 1;
     }
 }
 
@@ -158,17 +180,19 @@ impl ModSelectEnv {
     }
 }
 
-struct Column {
+pub(super) struct Column {
     /// `UserModColumn`
-    node: NodeId,
-    scroll: Scroll,
-    panels: Vec<ModPanel>,
+    pub(super) node: NodeId,
+    pub(super) scroll: Scroll,
+    pub(super) panels: Vec<ModPanel>,
     /// `TopLevelContent`
-    top: NodeId,
+    pub(super) top: NodeId,
     /// `ColumnDimContainer`
-    dim: NodeId,
+    pub(super) dim: NodeId,
     /// `ColumnDimContainer.Active`
-    active: bool,
+    pub(super) active: bool,
+    /// the items flow (`ModSearchContainer`)
+    pub(super) items: NodeId,
 }
 
 enum Control {
@@ -197,6 +221,8 @@ struct Customisation {
     sections: Vec<Section>,
     /// the `Selection::version` the sections were built for
     built_for: u64,
+    /// the `Selection::rebuild_version` the sections were built for
+    built_rebuild: u64,
     leave_ms: f64,
     /// `aboveColumnsContent`: takes the pointer while the panel is expanded
     above: NodeId,
@@ -227,6 +253,13 @@ pub struct ModSelect {
     applied_term: String,
     /// when the focus manager drops the focus of a hidden overlay (`PopOut` has run: 216 ms later in lazer)
     blur_at: Option<f64>,
+    /// `ColumnFlowContainer` and the `OsuContextMenuContainer` (where `enable_presets` puts the preset column and its menu)
+    flow: NodeId,
+    ctx_container: NodeId,
+    /// `ModPresetColumn` (`ShowPresets`): off unless the host asks for it
+    preset: Option<PresetColumn>,
+    /// the preset actions a key asked for, handled by the next `update`
+    pending_presets: Vec<PresetAction>,
 }
 
 fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
@@ -386,7 +419,7 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None }
+        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new() }
     }
 
     /// `ModSelectOverlay.PopIn`: the overlay fades in, the header and the search row slide in, the columns come from above and below one
@@ -403,8 +436,8 @@ impl ModSelect {
         tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
         // lazer: `allFiltered` columns appear at once, the others one after the other, from above and below in turn
         let mut non_filtered = 0usize;
-        for c in self.columns.iter() {
-            let all_filtered = c.panels.iter().all(|p| !p.visible);
+        for c in self.preset.iter().map(|p| &p.col).chain(self.columns.iter()) {
+            let all_filtered = !c.panels.is_empty() && c.panels.iter().all(|p| !p.visible);
             let (col_delay, duration) = if all_filtered { (0.0, 0.0) } else { (non_filtered as f64 * 30.0, FADE_IN) };
             let start_y = if all_filtered { 0.0 } else if non_filtered.is_multiple_of(2) { -DISTANCE } else { DISTANCE };
             tree.set_y(c.top, start_y);
@@ -429,7 +462,7 @@ impl ModSelect {
         tree.set_y(self.header, -HEADER_HEIGHT);
         tree.set_alpha(self.above, 0.0);
         tree.set_y(self.above, -DISTANCE);
-        for (i, c) in self.columns.iter().enumerate() {
+        for (i, c) in self.preset.iter().map(|p| &p.col).chain(self.columns.iter()).enumerate() {
             tree.clear_transforms(c.top, None);
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
@@ -445,8 +478,8 @@ impl ModSelect {
         tree.apply_op(self.above, Op::FadeOut { duration: FADE_OUT / 2.0, easing: Easing::OutQuint });
         tree.apply_op(self.above, Op::MoveToY { y: -DISTANCE, duration: FADE_OUT / 2.0, easing: Easing::OutQuint });
         let mut non_filtered = 0usize;
-        for c in self.columns.iter() {
-            let all_filtered = c.panels.iter().all(|p| !p.visible);
+        for c in self.preset.iter().map(|p| &p.col).chain(self.columns.iter()) {
+            let all_filtered = !c.panels.is_empty() && c.panels.iter().all(|p| !p.visible);
             let duration = if all_filtered { 0.0 } else { FADE_OUT };
             let y = if all_filtered { 0.0 } else if non_filtered.is_multiple_of(2) { -DISTANCE } else { DISTANCE };
             tree.apply_op(c.top, Op::MoveToY { y, duration, easing: Easing::OutQuint });
@@ -472,6 +505,17 @@ impl ModSelect {
         self.column_scroll.scroll_to(tree, 0.0, true);
     }
 
+    /// The middle of the customisation panel's header (what the pointer hovers to open it), in screen space.
+    pub fn customisation_header_point(&self, tree: &Tree) -> Vec2 {
+        let q = tree.screen_space_draw_quad(self.custom.root);
+        v2((q.tl.x + q.tr.x) / 2.0, q.tl.y + 20.0)
+    }
+
+    /// Whether the customisation panel is expanded (`ExpandedState != Collapsed`).
+    pub fn customisation_expanded(&self) -> bool {
+        self.custom.expanded
+    }
+
     /// Changes whenever the selection does.
     pub fn version(&self) -> u64 {
         self.selection.borrow().version
@@ -494,6 +538,71 @@ impl ModSelect {
         e
     }
 
+    /// `ShowPresets`: puts the "Personal Presets" column in front of the mod columns (`ModSelectOverlay.createColumns`). Once.
+    pub fn enable_presets(&mut self, tree: &mut Tree, input: &mut InputManager) {
+        if self.preset.is_none() {
+            let mut col = PresetColumn::build(tree, input, self.flow, self.ctx_container, &self.env);
+            // like the others, the column starts hidden (`StartHidden`)
+            tree.set_alpha(col.col.top, 0.0);
+            tree.set_y(col.col.top, -DISTANCE);
+            col.set_presets(tree, input, Vec::new());
+            self.preset = Some(col);
+        }
+    }
+
+    /// The presets the column lists (lazer's and osu-rs's), in lazer's order: by name (`OrderBy(preset => preset.Name)`).
+    pub fn set_presets(&mut self, tree: &mut Tree, input: &mut InputManager, mut presets: Vec<ModPreset>) {
+        presets.sort_by_cached_key(|p| p.name.to_lowercase());
+        if let Some(col) = self.preset.as_mut() {
+            col.set_presets(tree, input, presets);
+        }
+    }
+
+    /// The presets the column shows now.
+    pub fn presets(&self) -> &[ModPreset] {
+        self.preset.as_ref().map_or(&[], |p| p.presets())
+    }
+
+    fn update_presets(&mut self, tree: &mut Tree, input: &mut InputManager) {
+        let selected = self.selection.borrow().selected();
+        let mut actions = std::mem::take(&mut self.pending_presets);
+        if let Some(col) = self.preset.as_mut() {
+            actions.extend(col.update(tree, input, &selected));
+        }
+        for a in actions {
+            let Some(col) = self.preset.as_mut() else { return };
+            let selected = self.selection.borrow().selected();
+            match a {
+                PresetAction::Toggle(i) => {
+                    if let Some(preset) = col.presets().get(i) {
+                        let mods = toggled(preset, &selected);
+                        self.selection.borrow_mut().set_selected_and_notify(&mods);
+                    }
+                }
+                PresetAction::Add => {
+                    let mut list = col.presets().to_vec();
+                    let name = default_name(&selected, &list);
+                    list.push(ModPreset { name, description: String::new(), mods: selected, source: PresetSource::Own });
+                    self.replace_presets(tree, input, list);
+                }
+                PresetAction::Delete(i) => {
+                    let mut list = col.presets().to_vec();
+                    if list.get(i).is_some_and(|p| p.source == PresetSource::Own) {
+                        list.remove(i);
+                        self.replace_presets(tree, input, list);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A change the user made to the list: shown, and told to the host to save.
+    fn replace_presets(&mut self, tree: &mut Tree, input: &mut InputManager, list: Vec<ModPreset>) {
+        self.set_presets(tree, input, list);
+        let own: Vec<ModPreset> = self.presets().iter().filter(|p| p.source == PresetSource::Own).cloned().collect();
+        self.key_events.borrow_mut().push(ModSelectEvent::PresetsChanged(own));
+    }
+
     /// Deselects everything (the footer's button).
     pub fn deselect_all(&mut self) {
         self.selection.borrow_mut().deselect_all();
@@ -512,7 +621,7 @@ impl ModSelect {
 
     /// `ScrollbarOverlapsContent = false`: the content makes room for a scrollbar while it overflows (a filtered column that fits loses it).
     fn update_scroll_padding(&mut self, tree: &mut Tree) {
-        for c in &mut self.columns {
+        for c in self.columns.iter_mut().chain(self.preset.iter_mut().map(|p| &mut p.col)) {
             let overflow = c.scroll.available_content(tree) > c.scroll.displayable_content(tree) + 1.0;
             tree.set_padding(c.scroll.content, if overflow { pad(0.0, 13.0, 0.0, 0.0) } else { MarginPadding::ZERO });
         }
@@ -542,6 +651,9 @@ impl ModSelect {
                 }
             }
         }
+        if self.preset.is_some() {
+            self.update_presets(tree, input);
+        }
         let (active, selected) = {
             let s = self.selection.borrow();
             (s.active.clone(), s.selected())
@@ -560,7 +672,7 @@ impl ModSelect {
             }
         }
         // the scrolls, with `ScrollbarOverlapsContent = false`
-        for c in &mut self.columns {
+        for c in self.columns.iter_mut().chain(self.preset.iter_mut().map(|p| &mut p.col)) {
             c.scroll.update_after_children(tree, elapsed);
         }
         self.column_scroll.update_after_children(tree, elapsed);
@@ -589,7 +701,7 @@ impl ModSelect {
         if k <= 0.0 {
             return;
         }
-        for c in &mut self.columns {
+        for c in self.columns.iter_mut().chain(self.preset.iter_mut().map(|p| &mut p.col)) {
             let q = tree.screen_space_draw_quad(c.dim);
             let size = tree.draw_size(c.dim);
             let top_left = ((q.tl.x - content_quad.tl.x) / k) as f64;
@@ -613,10 +725,16 @@ impl ModSelect {
         if self.custom.seed_focus.borrow().is_some() && self.search.has_focus() {
             self.set_text_box_focus(tree, false);
         }
-        let version = self.selection.borrow().version;
+        let (list_version, rebuild_version) = {
+            let s = self.selection.borrow();
+            (s.list_version, s.rebuild_version)
+        };
         let c = &mut self.custom;
-        if c.built_for != version {
-            c.built_for = version;
+        // `updateMods` (the list of selected mods changed) rebuilds the sections and collapses the panel; a setting changing leaves the panel as it is
+        let list_changed = c.built_for != list_version;
+        if list_changed || c.built_rebuild != rebuild_version {
+            c.built_for = list_version;
+            c.built_rebuild = rebuild_version;
             // updateCustomisation: enabled when a selected mod has settings; `updateMods` rebuilds the sections and collapses
             let selected = self.selection.borrow().selected();
             let any = selected.iter().any(|m| !m.def.settings.is_empty());
@@ -634,7 +752,9 @@ impl ModSelect {
                     tree.apply_op(c.header_flash, Op::FadeInFromZero { duration: 150.0, easing: Easing::OutQuad });
                 }
             }
-            set_expanded(tree, c, false);
+            if list_changed {
+                set_expanded(tree, c, false);
+            }
             for m in &selected {
                 if let Some(sec) = build_section(tree, input, c.sections_flow, &self.env, m, self.selection.clone(), c.seed_focus.clone()) {
                     c.sections.push(sec);
@@ -713,14 +833,22 @@ fn set_expanded(tree: &mut Tree, c: &mut Customisation, expanded: bool) {
 }
 
 fn build_column(tree: &mut Tree, input: &mut InputManager, flow: NodeId, ty: ModType, env: &ModSelectEnv) -> Column {
+    let mut column = build_column_shell(tree, input, flow, "UserModColumn", ty.title(), for_mod_type(ty));
+    for def in ModDef::of_type(ty) {
+        column.panels.push(add_panel(tree, input, column.items, def, &env.parts));
+    }
+    column
+}
+
+/// A `ModSelectColumn` with its header and the empty scrolling flow of items.
+pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow: NodeId, type_name: &'static str, title: &str, accent: Color4) -> Column {
     let p = GREEN;
-    let accent = for_mod_type(ty);
     // ColumnDimContainer
     let dim = named(tree, flow, "ColumnDimContainer");
     tree.set_relative_size_axes(dim, Axes::Y);
     tree.set_height(dim, 1.0);
     tree.set_auto_size_axes(dim, Axes::X);
-    let column = named(tree, dim, "UserModColumn");
+    let column = named(tree, dim, type_name);
     tree.set_width(column, COLUMN_WIDTH);
     tree.set_relative_size_axes(column, Axes::Y);
     tree.set_height(column, 1.0);
@@ -757,7 +885,6 @@ fn build_column(tree: &mut Tree, input: &mut InputManager, flow: NodeId, ty: Mod
     tree.set_shear(flow_text.outer, v2(-SHEAR, 0.0));
     tree.set_padding(flow_text.outer, pad(0.0, 17.0, PANEL_CORNER_RADIUS, 17.0));
     let hfont = font(Typeface::TorusAlternate, 17.0, FontWeight::Regular);
-    let title = ty.title();
     // `AddText` splits on whitespace; the first word is SemiBold
     let mut words = title.splitn(2, ' ');
     let first = words.next().unwrap_or("");
@@ -805,12 +932,8 @@ fn build_column(tree: &mut Tree, input: &mut InputManager, flow: NodeId, ty: Mod
     tree.set_direction(items, FillDirection::Vertical);
     tree.set_spacing(items, v2(0.0, 7.0));
     tree.set_padding(items, MarginPadding::all(7.0));
-    let mut panels = Vec::new();
-    for def in ModDef::of_type(ty) {
-        panels.push(add_panel(tree, input, items, def, &env.parts));
-    }
     // ModSelectColumn.Active starts true: white
-    Column { node: column, scroll, panels, top, dim, active: true }
+    Column { node: column, scroll, panels: Vec::new(), top, dim, active: true, items }
 }
 
 fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> Customisation {
@@ -894,6 +1017,7 @@ fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId
         expanded: false,
         sections: Vec::new(),
         built_for: 0,
+        built_rebuild: 0,
         leave_ms: 0.0,
         above: parent,
         dimmed: Vec::new(),
@@ -938,9 +1062,14 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
         match (def.kind, value) {
             (SettingKind::Bool { default }, SettingValue::Bool(v)) => {
                 let flag = Flag::new(v, default);
+                // `ExtendedLimits` moves the ranges of the difficulty sliders, which are built from it: they are rebuilt, the panel stays open
+                let reshapes = def.property == "ExtendedLimits";
                 flag.on_change(move |b| {
                     let mut s = sel.borrow_mut();
                     s.states[index].values[si] = SettingValue::Bool(b);
+                    if reshapes {
+                        s.rebuild_version += 1;
+                    }
                     s.changed();
                 });
                 controls.push(Control::Check(CheckItem::new(tree, input, &env.widgets, flow, def.label, flag)));
@@ -975,7 +1104,7 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
             (SettingKind::Difficulty, SettingValue::Difficulty(v)) => {
                 // DifficultyBindable: a number 0..10 whose default is "not overridden"; the slider starts at the map's value, so it
                 // shows 0 until moved. `ExtendedLimits` raises the range to the `ExtendedMinValue` / `ExtendedMaxValue` of the bindable
-                // (the section is rebuilt when the setting changes, `Selection::changed`). shortcut: no "unset" step
+                // (the section is rebuilt when the setting changes, `Selection::rebuild_version`). shortcut: no "unset" step
                 // lazer: OsuModDifficultyAdjust (ApproachRate: ExtendedMinValue -10, ExtendedMaxValue 11; the others 0 and 11)
                 let (lo, hi) = match (m.bool("ExtendedLimits"), def.property) {
                     (false, _) => (0.0, 10.0),
@@ -1491,6 +1620,14 @@ impl ModSelect {
                 return true;
             }
             return false;
+        }
+        // ModPresetColumn.OnKeyDown: the number keys toggle the first ten presets
+        if let Some(col) = &self.preset
+            && let Some(index) = ["Number1", "Number2", "Number3", "Number4", "Number5", "Number6", "Number7", "Number8", "Number9", "Number0"].iter().position(|k| Key::parse(k) == key)
+            && let Some(a) = col.key_action(index)
+        {
+            self.pending_presets.push(a);
+            return true;
         }
         // ModColumn.OnKeyDown: `SequentialModHotkeyHandler`
         for (ci, ty) in ModType::COLUMNS.iter().enumerate() {

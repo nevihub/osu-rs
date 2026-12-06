@@ -6,11 +6,13 @@
 //! - `carousel`: the carousel model (items, Y positions, selection, traversal, scroll, the virtualised display range).
 
 pub mod carousel;
+pub mod context_menu;
 pub mod criteria;
 pub mod data;
 pub mod details;
 pub mod background;
 pub mod filter;
+pub mod query_dates;
 pub mod grouping;
 pub mod footer;
 pub mod footer_mods;
@@ -38,3 +40,6 @@ pub mod widgets;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod query_tests;

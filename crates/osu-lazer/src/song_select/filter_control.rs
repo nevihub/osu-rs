@@ -8,11 +8,12 @@
 //! hidden), no ruleset or mods in the criteria.
 
 use super::criteria::{FilterCriteria, GroupMode, SortMode};
+use super::data::CollectionInfo;
 use super::screen::{Env, SHEAR};
 use super::ui::{black_a, fill_box, font, hex_colour, named, sprite_icon, text, white_a};
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use osu_ui::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// lazer: FilterControl.corner_radius
@@ -216,12 +217,51 @@ pub(super) enum MenuItems<'a> {
     Collection(&'a [&'a str], f32),
 }
 
+/// What a dropdown's pointer interaction leaves for its owner: the menu is open, which row is chosen, whether the user chose one.
+///
+/// lazer: osu-framework Dropdown (header click toggles the menu, a row click selects it, a click elsewhere closes it).
+/// shortcut: no search bar typing, no keyboard navigation and no scrolling of a menu taller than its `MaxHeight` (it is cut off), when a
+/// menu with more than ten rows matters
+#[derive(Default)]
+pub(super) struct DropState {
+    open: Cell<bool>,
+    /// the user opened, hovered or chose something: until then the menu keeps the look the oracle shows for the unopened menu
+    touched: Cell<bool>,
+    selected: Cell<usize>,
+    hovered: Cell<Option<usize>>,
+    changed: Cell<bool>,
+    /// rows greyed out: they show but cannot be chosen
+    disabled: RefCell<Vec<bool>>,
+}
+
+struct RowParts {
+    row: NodeId,
+    highlight: NodeId,
+    text: NodeId,
+}
+
 pub(super) struct Dropdown {
     pub value_text: NodeId,
     label_container: NodeId,
     background: NodeId,
     search_bar: NodeId,
+    menu: NodeId,
+    items: NodeId,
+    scroll_content: NodeId,
+    /// the height the unopened menu's flows keep (see the shortcut in `sheared_dropdown`)
+    closed_flow_height: f32,
+    /// lazer: the menu's `MaxHeight`
+    max_height: f32,
+    rows: Vec<RowParts>,
+    labels: Vec<String>,
+    collection_rows: bool,
+    state: Rc<DropState>,
+    applied_open: Cell<Option<bool>>,
+    shown_text: RefCell<String>,
 }
+
+/// The pixels of one menu row (`ShearedMenuItem`: the content and the foreground's padding).
+const MENU_ROW_HEIGHT: f32 = 20.0;
 
 impl Dropdown {
     /// lazer: ShearedDropdownHeader.Update: the label's width pads the value area and the search bar.
@@ -229,7 +269,128 @@ impl Dropdown {
         let w = tree.draw_size(self.label_container).x;
         tree.set_padding(self.search_bar, MarginPadding { left: w, ..MarginPadding::default() });
         tree.set_padding(self.background, MarginPadding { left: w - BUTTON_CORNER_RADIUS, ..MarginPadding::default() });
+        self.apply_state(tree);
     }
+
+    /// Shows what the pointer did: the menu open or closed, the hovered and the chosen row, the value text.
+    fn apply_state(&self, tree: &mut Tree) {
+        let st = &self.state;
+        if !st.touched.get() {
+            return;
+        }
+        let open = st.open.get();
+        if self.applied_open.get() != Some(open) {
+            self.applied_open.set(Some(open));
+            tree.set_alpha(self.menu, if open { 1.0 } else { 0.0 });
+            if open {
+                let h = (self.rows.len() as f32 * MENU_ROW_HEIGHT + 10.0).min(self.max_height);
+                tree.set_height(self.menu, h);
+                for n in [self.items, self.scroll_content] {
+                    tree.set_auto_size_axes(n, Axes::Y);
+                }
+            } else {
+                tree.set_height(self.menu, 0.0);
+                for n in [self.items, self.scroll_content] {
+                    tree.set_auto_size_axes(n, Axes::NONE);
+                    tree.set_height(n, self.closed_flow_height);
+                }
+            }
+        }
+        let disabled = st.disabled.borrow();
+        for (i, r) in self.rows.iter().enumerate() {
+            let a = if st.hovered.get() == Some(i) && !disabled.get(i).copied().unwrap_or(false) {
+                1.0
+            } else if st.selected.get() == i {
+                0.5
+            } else {
+                0.0
+            };
+            tree.set_alpha(r.highlight, a);
+            tree.set_alpha(r.text, if disabled.get(i).copied().unwrap_or(false) { 0.4 } else { 1.0 });
+        }
+        if let Some(label) = self.labels.get(st.selected.get()) {
+            let mut shown = self.shown_text.borrow_mut();
+            if *shown != *label {
+                tree.set_text(self.value_text, label);
+                shown.clone_from(label);
+            }
+        }
+    }
+
+    /// The row the user chose since the last call.
+    pub(super) fn take_changed(&self) -> Option<usize> {
+        self.state.changed.replace(false).then(|| self.state.selected.get())
+    }
+
+    /// Chooses a row from outside (`Current.Value = ...`): the value text follows, nothing is reported back.
+    pub(super) fn select(&self, tree: &mut Tree, i: usize) {
+        self.state.selected.set(i);
+        if let Some(label) = self.labels.get(i) {
+            tree.set_text(self.value_text, label);
+            *self.shown_text.borrow_mut() = label.clone();
+        }
+    }
+
+    /// Replaces the rows of the menu (`Items = ...` after the first load).
+    pub(super) fn set_rows(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, labels: &[String], disabled: &[bool]) {
+        for r in self.rows.drain(..) {
+            tree.remove(r.row);
+        }
+        self.labels = labels.to_vec();
+        *self.state.disabled.borrow_mut() = disabled.to_vec();
+        let max = labels.len();
+        if self.state.selected.get() >= max {
+            self.state.selected.set(0);
+        }
+        self.rows = build_rows(tree, input, env, self.items, &self.labels, self.collection_rows, &self.state);
+        self.applied_open.set(None);
+        if self.state.touched.get() {
+            self.apply_state(tree);
+        }
+    }
+}
+
+/// The rows of a menu, with their pointer handlers.
+fn build_rows(tree: &mut Tree, input: &mut InputManager, env: &Env, items: NodeId, labels: &[String], collection: bool, state: &Rc<DropState>) -> Vec<RowParts> {
+    let n = labels.len();
+    let mut rows = Vec::with_capacity(n);
+    for (i, label) in labels.iter().enumerate() {
+        let parts = menu_item(tree, input, env, items, label, collection, i == 0, i + 1 == n);
+        tree.set_input(parts.row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let st = state.clone();
+        input.set_handler(
+            parts.row,
+            Box::new(move |_tree, ctx, ev| match &ev.kind {
+                EventKind::Hover => {
+                    st.hovered.set(Some(i));
+                    st.touched.set(true);
+                    false
+                }
+                EventKind::HoverLost => {
+                    if st.hovered.get() == Some(i) {
+                        st.hovered.set(None);
+                    }
+                    false
+                }
+                EventKind::Click { button: MouseButton::Left, .. } => {
+                    if st.disabled.borrow().get(i).copied().unwrap_or(false) {
+                        return true;
+                    }
+                    if st.selected.get() != i {
+                        ctx.report("sample", "UI/select", &[]);
+                    }
+                    st.selected.set(i);
+                    st.changed.set(true);
+                    st.open.set(false);
+                    st.touched.set(true);
+                    true
+                }
+                _ => false,
+            }),
+        );
+        rows.push(parts);
+    }
+    rows
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -307,16 +468,48 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
     let click = named(tree, header, "ClickHandler");
     rel(tree, click, Axes::BOTH);
     add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
+    let state = Rc::new(DropState::default());
+    // the header opens and closes the menu
+    tree.set_input(click, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    {
+        let st = state.clone();
+        input.set_handler(
+            click,
+            Box::new(move |_tree, ctx, ev| match &ev.kind {
+                EventKind::Click { button: MouseButton::Left, .. } => {
+                    st.open.set(!st.open.get());
+                    st.touched.set(true);
+                    ctx.report("sample", "UI/default-select", &[]);
+                    true
+                }
+                _ => false,
+            }),
+        );
+    }
+    // a click elsewhere takes the focus and closes the menu (`Menu.OnFocusLost`)
+    tree.set_input(root, InputProps { handle_positional_input: true, accepts_focus: true, ..InputProps::DEFAULT });
+    {
+        let st = state.clone();
+        input.set_handler(
+            root,
+            Box::new(move |_tree, _ctx, ev| {
+                if matches!(ev.kind, EventKind::FocusLost { .. }) {
+                    st.open.set(false);
+                }
+                false
+            }),
+        );
+    }
 
     // ShearedDropdownMenu: closed
-    let menu = match items {
+    let (menu, menu_items, menu_scroll, rows, labels, closed_flow_height, collection_rows) = match items {
         MenuItems::Sheared(rows, flow_height) | MenuItems::Collection(rows, flow_height) => {
             // lazer: the menu of a dropdown whose items were set before it loaded holds its item rows
             let parts = super::menu::build_menu(tree, flow, "ShearedDropdownMenu", "SearchableItemsFlow", p.background5(), 5.0, false);
             tree.set_padding(parts.items, MarginPadding { left: 5.0, right: 5.0, top: 5.0, bottom: 5.0 });
-            for (i, item) in rows.iter().enumerate() {
-                menu_item(tree, input, env, parts.items, item, matches!(items, MenuItems::Collection(..)), i == 0, i + 1 == rows.len());
-            }
+            let collection = matches!(items, MenuItems::Collection(..));
+            let labels: Vec<String> = rows.iter().map(|s| s.to_string()).collect();
+            let built = build_rows(tree, input, env, parts.items, &labels, collection, &state);
             // The menu is hidden before its first update lays out more than the first row: the flow and its scroll content are one row plus the padding
             // high and the other rows keep the position they were added at.
             // shortcut: fixed heights instead of the layout that the hidden menu never runs, when the menu can open it lays out as usual
@@ -324,7 +517,7 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
                 tree.set_auto_size_axes(n, Axes::NONE);
                 tree.set_height(n, flow_height);
             }
-            parts.menu
+            (parts.menu, parts.items, parts.scroll_content, built, labels, flow_height, collection)
         }
     };
     rel(tree, menu, Axes::X);
@@ -337,13 +530,29 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
     if type_name == "CollectionDropdown" {
         tree.set_type_name(menu, "ShearedCollectionDropdownMenu");
     }
-    Dropdown { value_text, label_container, background, search_bar }
+    Dropdown {
+        value_text,
+        label_container,
+        background,
+        search_bar,
+        menu,
+        items: menu_items,
+        scroll_content: menu_scroll,
+        closed_flow_height,
+        max_height: 200.0,
+        rows,
+        labels,
+        collection_rows,
+        state,
+        applied_open: Cell::new(None),
+        shown_text: RefCell::new(String::new()),
+    }
 }
 
 /// lazer: ShearedDropdownMenu.ShearedMenuItem (a `DrawableOsuDropdownMenuItem` with its foreground sheared back); `collection` is
 /// CollectionDropdown's `DrawableCollectionMenuItem`, which adds the `NoFocusChangeIconButton` (shown on the last row, "Manage collections...").
 #[allow(clippy::too_many_arguments)]
-fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, label: &str, collection: bool, first: bool, last: bool) -> NodeId {
+fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, label: &str, collection: bool, first: bool, last: bool) -> RowParts {
     let p = env.provider;
     let row = named(tree, parent, if collection { "DrawableCollectionMenuItem" } else { "ShearedMenuItem" });
     rel(tree, row, Axes::X);
@@ -398,7 +607,7 @@ fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeI
         let glyph = sprite_icon(tree, chip, None, 18.0);
         centre(tree, glyph);
     }
-    row
+    RowParts { row, highlight: bg, text: t }
 }
 
 /// A grid cell's content whose own row is a relative-axes widget.
@@ -638,6 +847,12 @@ pub struct FilterControl {
     lower: f64,
     upper: f64,
     dirty: bool,
+    env: Env,
+    /// the collections the dropdown lists, ordered by name (rows 1.. of the collection dropdown)
+    collections: Vec<CollectionInfo>,
+    /// the chosen collection (`None` is "All beatmaps")
+    collection_selected: Option<usize>,
+    collection_hashes: Option<Rc<std::collections::HashSet<String>>>,
 }
 
 /// The rows of the sort dropdown, in the order the oracle lists them (the enum's order).
@@ -645,6 +860,41 @@ const SORT_ITEMS: &[&str] = &["Artist", "Author", "BPM", "Date Added", "Date Ran
 const GROUP_ITEMS: &[&str] = &[
     "None", "Artist", "Author", "BPM", "Collections", "Date Added", "Date Ranked", "Difficulty", "Favourites", "Last Played", "Length", "My Maps", "Rank Achieved",
     "Ranked Status", "Source", "Title",
+];
+
+/// The sort mode of each row of `SORT_ITEMS`.
+const SORT_MODES: [SortMode; 11] = [
+    SortMode::Artist,
+    SortMode::Author,
+    SortMode::Bpm,
+    SortMode::DateAdded,
+    SortMode::DateRanked,
+    SortMode::DateSubmitted,
+    SortMode::Difficulty,
+    SortMode::LastPlayed,
+    SortMode::Length,
+    SortMode::Source,
+    SortMode::Title,
+];
+
+/// The group mode of each row of `GROUP_ITEMS`.
+const GROUP_MODES: [GroupMode; 16] = [
+    GroupMode::None,
+    GroupMode::Artist,
+    GroupMode::Author,
+    GroupMode::Bpm,
+    GroupMode::Collections,
+    GroupMode::DateAdded,
+    GroupMode::DateRanked,
+    GroupMode::Difficulty,
+    GroupMode::Favourites,
+    GroupMode::LastPlayed,
+    GroupMode::Length,
+    GroupMode::MyMaps,
+    GroupMode::RankAchieved,
+    GroupMode::RankedStatus,
+    GroupMode::Source,
+    GroupMode::Title,
 ];
 
 pub fn sort_label(m: SortMode) -> &'static str {
@@ -824,6 +1074,10 @@ impl FilterControl {
             sort_text: sort.value_text,
             group_text: group.value_text,
             dropdowns: vec![sort, group, collection],
+            env: env.clone(),
+            collections: Vec::new(),
+            collection_selected: None,
+            collection_hashes: None,
             show_converts: true,
             slider,
             lower: STARS_MINIMUM,
@@ -841,6 +1095,8 @@ impl FilterControl {
         let mut c = FilterCriteria::new();
         c.sort = self.sort;
         c.group = self.group;
+        // lazer: FilterControl.CreateCriteria `CollectionBeatmapMD5Hashes = collectionDropdown.Current.Value.Collection?.PerformRead(c => c.BeatmapMD5Hashes)`
+        c.collection_md5 = self.collection_hashes.clone();
         // shortcut: FilterCriteria has no AllowConvertedBeatmaps; the library lists no converts, upgrade with the library
         if self.lower != STARS_MINIMUM {
             c.star_difficulty.min = Some(self.lower);
@@ -858,6 +1114,9 @@ impl FilterControl {
     }
 
     pub fn set_sort(&mut self, tree: &mut Tree, m: SortMode) {
+        if let Some(i) = SORT_MODES.iter().position(|s| *s == m) {
+            self.dropdowns[0].select(tree, i);
+        }
         if self.sort != m {
             self.sort = m;
             tree.set_text(self.sort_text, sort_label(m));
@@ -866,10 +1125,74 @@ impl FilterControl {
     }
 
     pub fn set_group(&mut self, tree: &mut Tree, m: GroupMode) {
+        if let Some(i) = GROUP_MODES.iter().position(|s| *s == m) {
+            self.dropdowns[1].select(tree, i);
+        }
         if self.group != m {
             self.group = m;
             tree.set_text(self.group_text, group_label(m));
             self.dirty = true;
+        }
+    }
+
+    /// The user's collections as the dropdown lists them: "All beatmaps", the collections by name, "Manage collections...".
+    ///
+    /// lazer: CollectionDropdown.collectionsChanged (`r.All<BeatmapCollection>().OrderBy(c => c.Name)`)
+    /// shortcut: the chosen collection is kept while the session runs, not in `OsuSetting.SongSelectCollectionFilter` (a collection has no
+    /// id in the read-only index, only a name); "Manage collections..." is greyed out (the collections of lazer's database cannot be edited).
+    /// The names sort case-insensitively, then ordinally, as Realm sorts Latin text; other scripts sort by code point.
+    pub fn set_collections(&mut self, tree: &mut Tree, input: &mut InputManager, collections: &[CollectionInfo]) {
+        let chosen = self.collection_selected.and_then(|i| self.collections.get(i)).map(|c| c.name.clone());
+        let mut sorted = collections.to_vec();
+        sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+        self.collections = sorted;
+        let mut labels = vec!["All beatmaps".to_string()];
+        labels.extend(self.collections.iter().map(|c| c.name.clone()));
+        labels.push("Manage collections...".to_string());
+        let mut disabled = vec![false; labels.len()];
+        *disabled.last_mut().expect("the manage row") = true;
+        let env = self.env.clone();
+        self.dropdowns[2].set_rows(tree, input, &env, &labels, &disabled);
+        // `Current.Value = filters.SingleOrDefault(item => ... == configCollectionFilter.Value) ?? allBeatmapsItem`
+        let index = chosen.and_then(|n| self.collections.iter().position(|c| c.name == n));
+        self.choose_collection(tree, index);
+    }
+
+    fn choose_collection(&mut self, tree: &mut Tree, index: Option<usize>) {
+        let hashes = index.map(|i| Rc::new(self.collections[i].md5s.iter().cloned().collect::<std::collections::HashSet<String>>()));
+        let changed = self.collection_selected != index || self.collection_hashes.as_deref() != hashes.as_deref();
+        self.collection_selected = index;
+        self.collection_hashes = hashes;
+        self.dropdowns[2].select(tree, index.map_or(0, |i| i + 1));
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// The chosen collection's name (`None` for "All beatmaps").
+    pub fn selected_collection(&self) -> Option<&str> {
+        self.collection_selected.and_then(|i| self.collections.get(i)).map(|c| c.name.as_str())
+    }
+
+    /// What the user chose in the dropdowns since the last frame.
+    fn apply_dropdown_choices(&mut self, tree: &mut Tree) {
+        if let Some(i) = self.dropdowns[0].take_changed()
+            && let Some(m) = SORT_MODES.get(i)
+        {
+            self.set_sort(tree, *m);
+        }
+        if let Some(i) = self.dropdowns[1].take_changed()
+            && let Some(m) = GROUP_MODES.get(i)
+        {
+            self.set_group(tree, *m);
+        }
+        if let Some(i) = self.dropdowns[2].take_changed() {
+            // row 0 is "All beatmaps"; the last row ("Manage collections...") is greyed out and never chosen
+            if i >= 1 && i <= self.collections.len() {
+                self.choose_collection(tree, Some(i - 1));
+            } else if i == 0 {
+                self.choose_collection(tree, None);
+            }
         }
     }
 
@@ -934,6 +1257,7 @@ impl FilterControl {
         for d in &self.dropdowns {
             d.update(tree);
         }
+        self.apply_dropdown_choices(tree);
         let range_padding = NUB_WIDTH / 2.0;
         let norm = |v: f64| ((v - STARS_MINIMUM) / (STARS_MAXIMUM - STARS_MINIMUM)) as f32;
         let (n_lower, n_upper) = (norm(self.lower), norm(self.upper));
