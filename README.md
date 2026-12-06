@@ -11,20 +11,20 @@ An unofficial osu!standard practice client written in Rust: a one-to-one port of
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-  <img alt="osu-rs vs osu! stable vs osu!lazer: delay to screen, frame times, memory, CPU, launch time" src="docs/bench/bench-light.svg">
+  <img alt="Latency and stability, osu-rs vs osu! stable vs osu!lazer: delay to screen, audio latency, stutter (worst 1% frame time), memory, CPU, launch time, install size" src="docs/bench/bench-light.svg">
 </picture>
 
 **In numbers** (same map and PC, rough beta measurements; details under the chart):
 
-| | osu-rs | osu!lazer | osu-rs vs lazer |
+| | osu-rs | osu!lazer | |
 |---|---|---|---|
-| Frame time, average | 0.50 ms | 1.26 ms | 2.5x faster |
-| Frame time, worst 1 % | 0.69 ms | 2.30 ms | 3.3x faster |
+| Stutter: worst 1 % of frames | 0.69 ms | 2.30 ms | 3.3x steadier |
+| Delay from a finished frame to the display | 0.27 ms | ~9 ms | lazer composed by Windows here |
+| Key press to hit sound (shared / exclusive audio) | 8.1 / 3.9 ms | not measured | |
 | Memory while playing | 305 MB | 842 MB | 2.8x less |
 | CPU while playing | 41 % of a core | 111 % | 2.7x less |
 | Launch to first screen | ~1.0 s | ~2.5 s | 2.5x faster |
 | Install size | 104 MB | 296 MB | 2.8x smaller |
-| Key press to hit sound (shared / exclusive audio) | 8.1 / 3.9 ms | not measured | |
 
 | osu-rs only | Time |
 |---|---|
