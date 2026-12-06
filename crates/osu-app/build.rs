@@ -1,5 +1,6 @@
-//! Embeds `assets/icon.ico` as the exe's icon: compiles a one-line .rc with the Windows SDK's `rc.exe` and links the
-//! .res into the binary. No icon (with a build warning) when rc.exe is not installed.
+//! Embeds `assets/icon.ico` as the exe's icon and a version block (product name, version, licence: what Windows shows
+//! under Properties > Details, and what code signing checks): compiles a small .rc with the Windows SDK's `rc.exe` and
+//! links the .res into the binary. Neither (with a build warning) when rc.exe is not installed.
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -21,6 +22,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=OSU_RS_VERSION");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
@@ -37,10 +39,48 @@ fn main() {
     let ico = manifest.join("assets/icon.ico").to_string_lossy().replace('\\', "/");
     let rc_file = out.join("icon.rc");
     let res = out.join("icon.res");
-    std::fs::write(&rc_file, format!("1 ICON \"{ico}\"\n")).unwrap();
+    std::fs::write(&rc_file, format!("1 ICON \"{ico}\"\n{}", version_block(std::env::var("OSU_RS_VERSION").ok().as_deref()))).unwrap();
     let status = std::process::Command::new(&rc).arg("/nologo").arg("/fo").arg(&res).arg(&rc_file).status().expect("run rc.exe");
     assert!(status.success(), "rc.exe failed");
     println!("cargo:rustc-link-arg-bins={}", res.display());
+}
+
+/// The VERSIONINFO resource. `version` is the release tag (`YYYY.MMDD.N[-beta]`, stamped by tools/make-pack.py); without one
+/// the build is a dev build, numbered 0.0.0.0.
+fn version_block(version: Option<&str>) -> String {
+    let text = version.unwrap_or("dev");
+    let mut nums = [0u16; 4];
+    for (n, part) in nums.iter_mut().zip(text.split('-').next().unwrap_or("").split('.')) {
+        *n = part.parse().unwrap_or(0);
+    }
+    let [a, b, c, d] = nums;
+    format!(
+        "1 VERSIONINFO
+FILEVERSION {a},{b},{c},{d}
+PRODUCTVERSION {a},{b},{c},{d}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+ BLOCK \"StringFileInfo\"
+ BEGIN
+  BLOCK \"040904b0\"
+  BEGIN
+            VALUE \"CompanyName\", \"osu-rs\"
+   VALUE \"FileDescription\", \"osu-rs\"
+   VALUE \"ProductName\", \"osu-rs\"
+            VALUE \"FileVersion\", \"{text}\"
+   VALUE \"ProductVersion\", \"{text}\"
+   VALUE \"OriginalFilename\", \"osu-rs.exe\"
+            VALUE \"LegalCopyright\", \"MIT licence. Unofficial; not affiliated with ppy Pty Ltd.\"
+  END
+ END
+          BLOCK \"VarFileInfo\"
+ BEGIN
+  VALUE \"Translation\", 0x409, 1200
+ END
+END
+"
+    )
 }
 
 fn find_rc() -> Option<PathBuf> {

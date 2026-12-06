@@ -126,6 +126,10 @@ How the code maps onto lazer and osu-framework: [`docs/ARCHITECTURE.md`](docs/AR
 
 </details>
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (pending: releases stay unsigned until SignPath approves the project). Who builds, reviews and approves releases, and every network request osu-rs makes: [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md).
+
 ## Licence
 
 osu-rs is MIT licensed. It ports MIT code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map).
