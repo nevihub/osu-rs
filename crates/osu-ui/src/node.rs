@@ -185,11 +185,23 @@ pub struct SpriteState {
     pub edge_smoothness: Vec2,
     /// A `SpriteIcon`: the texture is scaled to fit the draw rectangle and centred in it (`SpriteIconDrawNode.ApplyState`).
     pub icon: bool,
+    /// framework `Triangle` (a `Sprite` drawn as the triangle top-centre, bottom-left, bottom-right through `IRenderer.DrawTriangle`).
+    pub triangle: bool,
+    /// osu.Game `LogoAnimation.AnimationProgress`: the sprite draws through `sh_LogoAnimation` (`None`: the plain texture shader).
+    pub logo_progress: Option<f32>,
 }
 
 impl Default for SpriteState {
     fn default() -> Self {
-        SpriteState { texture: None, texture_rectangle: RectF::new(0.0, 0.0, 1.0, 1.0), texture_relative_size_axes: Axes::BOTH, edge_smoothness: Vec2::ZERO, icon: false }
+        SpriteState {
+            texture: None,
+            texture_rectangle: RectF::new(0.0, 0.0, 1.0, 1.0),
+            texture_relative_size_axes: Axes::BOTH,
+            edge_smoothness: Vec2::ZERO,
+            icon: false,
+            triangle: false,
+            logo_progress: None,
+        }
     }
 }
 

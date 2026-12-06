@@ -110,6 +110,9 @@ pub enum UiShader {
     },
     /// `sh_ArgonBarPathBackground.fs`: `m_ArgonBarPathBackgroundParameters`.
     ArgonBarBackground { size: [f32; 2] },
+    /// `sh_LogoAnimation.fs` (osu.Game/Graphics/Sprites/LogoAnimation.cs): the texel's red channel is when a pixel appears
+    /// (`current < progress`), its green channel the alpha. `progress` is `m_AnimationData.progress`.
+    LogoAnimation { progress: f32 },
 }
 
 impl UiQuad {
@@ -386,6 +389,7 @@ impl Scene {
                     MaskRecord { rows: [bar_colour, glow_colour, [size[0], size[1], progress_range[0], progress_range[1]]], rect: [path_radius, glow_portion, 0.0, 0.0], ..zero },
                 ),
                 UiShader::ArgonBarBackground { size } => (2, MaskRecord { rows: [[0.0; 4], [0.0; 4], [size[0], size[1], 0.0, 0.0]], ..zero }),
+                UiShader::LogoAnimation { progress } => (3, MaskRecord { rows: [[0.0; 4], [0.0; 4], [progress, 0.0, 0.0, 0.0]], ..zero }),
             };
             self.ui.shaders.push(rec);
             (kind, self.ui.shaders.len() as u32 - 1)

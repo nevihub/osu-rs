@@ -1253,6 +1253,26 @@ impl Tree {
         sp.icon = icon;
         self.inv_geo(id);
     }
+    /// Makes this node a framework `Triangle`: a `Box` drawn as a triangle (`DrawTriangle`).
+    pub fn set_sprite_triangle(&mut self, id: NodeId, triangle: bool) {
+        let sp = self.sprite_mut(id);
+        if sp.triangle == triangle {
+            return;
+        }
+        sp.triangle = triangle;
+        self.inv_geo(id);
+    }
+
+    /// `LogoAnimation.AnimationProgress` (`Invalidate(Invalidation.DrawInfo)`); `None` makes it a plain sprite again.
+    pub fn set_logo_progress(&mut self, id: NodeId, progress: Option<f32>) {
+        let sp = self.sprite_mut(id);
+        if sp.logo_progress == progress {
+            return;
+        }
+        sp.logo_progress = progress;
+        self.inv_geo(id);
+    }
+
     pub fn set_texture_rectangle(&mut self, id: NodeId, r: RectF) {
         let sp = self.sprite_mut(id);
         if sp.texture_rectangle == r {

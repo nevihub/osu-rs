@@ -380,5 +380,7 @@ impl MainMenuScreen {
     /// After the last `Tree::update` of the frame: the live properties lazer reads from the final layout (the button flow's origin, the logo's input flag).
     pub fn finish_frame(&self, tree: &mut Tree) {
         self.0.buttons.finish_frame(tree);
+        // the visualiser's draw node reads the final layout
+        self.0.logo.build_bars(tree);
     }
 }

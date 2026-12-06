@@ -88,6 +88,32 @@ fn tree_check(target: Target, name: &str, width: u32, height: u32, dir: &str) {
     }
 }
 
+/// The logo visualiser's 200 bar amplitudes (`LogoVisualisation.frequencyAmplitudes`, the decay and the 50 ms update) against the oracle,
+/// fed a fixed spectrum. Golden: `reference/golden/ui/mm-vis/main-menu-vis.json`.
+#[test]
+fn visualiser_amplitudes_match_the_oracle() {
+    let golden = root().join("reference/golden/ui/mm-vis/main-menu-vis.json");
+    let Ok(text) = std::fs::read_to_string(&golden) else {
+        eprintln!("SKIPPED: no golden {}", golden.display());
+        return;
+    };
+    let gold: Value = serde_json::from_str(&text).expect("golden json");
+    let times: Vec<f64> = gold["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
+    let Some(mut s) = slice(1920, 1080, Target::MenuVis, &times, Value::Null, false) else { return };
+    s.run(times.iter().cloned().fold(0.0, f64::max));
+    assert_eq!(s.snapshots.len(), times.len());
+    let mut worst = 0.0_f32;
+    for (ours, theirs) in s.snapshots.iter().zip(gold["snapshots"].as_array().expect("snapshots")) {
+        let want: Vec<f32> = theirs["visualiser"].as_array().expect("visualiser").iter().map(|v| v.as_f64().expect("number") as f32).collect();
+        assert_eq!(ours.visualiser.len(), want.len(), "bar count at t={}", ours.time);
+        for (i, (a, b)) in ours.visualiser.iter().zip(&want).enumerate() {
+            worst = worst.max((a - b).abs());
+            assert!((a - b).abs() < 1e-5, "bar {i} at t={}: ours {a}, lazer {b}", ours.time);
+        }
+    }
+    eprintln!("visualiser: {} snapshots x 200 bars, worst difference {worst:e}", times.len());
+}
+
 #[test]
 fn tree_main_menu_1080p() {
     tree_check(Target::Menu, "main-menu", 1920, 1080, "mm-a");

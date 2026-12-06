@@ -13,6 +13,7 @@ use osu_lazer::actions::global_action_bindings;
 use osu_lazer::dialog::{add_dialog_overlay, confirm_exit_content, DialogOverlay};
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::results::accuracy::Fixups;
+use osu_lazer::main_menu::intro::{game_wide_flash, outro_logo, IntroEvent, IntroTriangles};
 use osu_lazer::main_menu::{Amplitudes, Assets, BeatSource, EffectPoint, MainMenuEvent, MainMenuScreen, MenuConfig, OsuLogo, ScreenConfig, TimingPoint};
 use osu_lazer::main_menu::events::Outbox;
 use osu_lazer::report::Pending;
@@ -155,15 +156,28 @@ struct BackgroundFade {
     from: f32,
     to: f32,
     start: f64,
+    /// the fade's length (ms) and whether it eases `OutSine` (else linear)
+    ms: f64,
+    sine: bool,
 }
 
 impl BackgroundFade {
+    /// `OsuLogo`'s fade of the picture (500 ms, `OutSine`).
+    fn dim(from: f32, to: f32, start: f64) -> BackgroundFade {
+        BackgroundFade { from, to, start, ms: 500.0, sine: true }
+    }
+
     fn at(&self, now: f64) -> f32 {
-        let t = ((now - self.start) / 500.0).clamp(0.0, 1.0);
-        let e = Easing::OutSine.apply(t) as f32;
+        let t = ((now - self.start) / self.ms).clamp(0.0, 1.0);
+        let e = if self.sine { Easing::OutSine.apply(t) as f32 } else { t as f32 };
         self.from + (self.to - self.from) * e
     }
 }
+
+/// `IntroScreen.exit_delay`: the game fades to 1 % over this long once the menu is left for good.
+const EXIT_DELAY_MS: f64 = 3000.0;
+/// The menu's intro: the ruleset icons it shows (`RulesetStore.AvailableRulesets` of lazer's standard four).
+const INTRO_ICONS: [&str; 4] = ["RulesetOsu", "RulesetTaiko", "RulesetCatch", "RulesetMania"];
 
 /// What the app does after a frame of the main menu.
 #[derive(Debug, PartialEq)]
@@ -179,6 +193,10 @@ pub enum MenuAction {
     AdjustVolume { delta: f32, precise: bool },
     /// The hold-to-exit overlay dims the audio to this factor.
     HoldVolume(f64),
+    /// The intro's first frame (`IntroScreen`: the welcome sample plays, the track starts a little later).
+    IntroStarted,
+    /// The intro ended and the main menu is entered (the flash, the picture shows).
+    IntroFinished,
 }
 
 pub struct LazerMenu {
@@ -205,6 +223,13 @@ pub struct LazerMenu {
     sink: Rc<RefCell<Vec<TraceEvent>>>,
     /// What the dialog's buttons answered since the last frame: `true` is the Ok button (`onConfirm`).
     answers: Rc<RefCell<Vec<bool>>>,
+    /// lazer's `IntroTriangles` sequence while it runs (the menu screen waits behind it), and the game container it is added to.
+    intro: Option<IntroTriangles>,
+    intro_t0: Option<f64>,
+    scene_node: NodeId,
+    game: NodeId,
+    /// When the goodbye started (ms on this menu's clock): the whole game fades to 1 % over [`EXIT_DELAY_MS`].
+    exit_at: Option<f64>,
 }
 
 impl LazerMenu {
@@ -241,6 +266,9 @@ impl LazerMenu {
         let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut a, &out);
         let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT) };
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
+        // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
+        let intro = IntroTriangles::build(&mut tree, game, &mut a, &INTRO_ICONS);
+        tree.set_alpha(scene, 0.0);
         // lazer: OsuGame adds the `DialogOverlay` to the overlay content above the screen stack
         let dialog = add_dialog_overlay(&mut tree, &mut input, game);
         dialog.load_complete();
@@ -271,7 +299,12 @@ impl LazerMenu {
             mouse: None,
             samples: SampleBank::new(Some(assets.to_path_buf())),
             cursor_visible: true,
-            fade: BackgroundFade { from: 1.0, to: 1.0, start: 0.0 },
+            fade: BackgroundFade::dim(1.0, 1.0, 0.0),
+            intro: Some(intro),
+            intro_t0: None,
+            scene_node: scene,
+            game,
+            exit_at: None,
             assets: assets.to_path_buf(),
             dialog,
             fixups: Fixups::default(),
@@ -351,6 +384,12 @@ impl LazerMenu {
         let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
         self.last_ms = Some(t);
         self.tree.set_clock_time(ClockId(0), t);
+        let mut lead = Vec::new();
+        if let Some(intro) = self.intro.clone()
+            && !self.intro_frame(&intro, t, &mut lead)
+        {
+            return lead;
+        }
         let mut p = Pending::default();
         if !self.entered {
             self.entered = true;
@@ -365,11 +404,7 @@ impl LazerMenu {
         let mouse = Some(self.input.state.mouse_position);
         self.screen.update(&mut self.tree, src, &mut p, mouse, t, dt);
         self.dialog.update(&mut self.tree, &mut self.input, &mut p);
-        if let Some(m) = self.mouse {
-            let local = self.tree.to_local_space(self.content, m);
-            self.tree.set_position(self.cursor, local);
-        }
-        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        self.place_cursor();
         self.tree.update();
         self.fixups.update(&mut self.tree);
         self.tree.update();
@@ -377,13 +412,21 @@ impl LazerMenu {
             self.tree.update();
         }
         self.screen.finish_frame(&mut self.tree);
-        let mut out = Vec::new();
+        let mut out = lead;
         for e in self.screen.take_events() {
             match e {
                 MainMenuEvent::Solo => out.push(MenuAction::Solo),
                 MainMenuEvent::Settings => out.push(MenuAction::Settings),
                 MainMenuEvent::Exit => out.push(MenuAction::Exit),
-                MainMenuEvent::ExitStarted => out.push(MenuAction::ExitStarted),
+                MainMenuEvent::ExitStarted => {
+                    out.push(MenuAction::ExitStarted);
+                    // lazer: `IntroScreen.OnResuming` (the screen below the menu): the picture goes black over 100 ms, "seeya" plays,
+                    // the logo shows and turns away, the game fades to 1 % over `exit_delay`
+                    outro_logo(&mut self.tree, self.screen.logo().node());
+                    self.fade = BackgroundFade { from: self.fade.at(t), to: 0.0, start: t, ms: 100.0, sine: false };
+                    self.exit_at = Some(t);
+                    out.push(MenuAction::Sound(HostSample { name: "Intro/seeya".into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
+                }
                 MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(),
                 MainMenuEvent::Sound(s) => out.push(MenuAction::Sound(HostSample { name: s.name, frequency: s.frequency, volume: s.volume, balance: s.balance })),
                 MainMenuEvent::AdjustVolume { delta, precise } => out.push(MenuAction::AdjustVolume { delta, precise }),
@@ -392,7 +435,7 @@ impl LazerMenu {
                     use osu_lazer::main_menu::ButtonSystemState as S;
                     // MainMenu: `Initial` and `Exit` show the picture as it is, any other state dims it to 80 %
                     let to = if matches!(s, S::Initial | S::Exit) { 1.0 } else { 0.8 };
-                    self.fade = BackgroundFade { from: self.fade.at(t), to, start: t };
+                    self.fade = BackgroundFade::dim(self.fade.at(t), to, t);
                 }
             }
         }
@@ -419,8 +462,69 @@ impl LazerMenu {
         out
     }
 
-    /// The grey level of the picture behind the screen now.
+    /// The frame of the intro (the menu screen waits). `true` when it ended in this frame: the menu goes on in the same frame.
+    ///
+    /// lazer: `IntroTriangles` (the sequence) and `IntroScreen` (the flash, `logo.FadeIn()` and the picture at the sequence's end)
+    fn intro_frame(&mut self, intro: &IntroTriangles, t: f64, lead: &mut Vec<MenuAction>) -> bool {
+        let t0 = match self.intro_t0 {
+            Some(t0) => t0,
+            None => {
+                self.intro_t0 = Some(t);
+                // a different glitch every launch
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as i32 ^ (d.as_secs() as i32));
+                osu_lazer::rng::reseed(seed & i32::MAX);
+                intro.start(&mut self.tree);
+                lead.push(MenuAction::IntroStarted);
+                t
+            }
+        };
+        intro.set_time(&mut self.tree, t - t0);
+        self.place_cursor();
+        self.tree.update();
+        let mut events = Vec::new();
+        if intro.after_update(&mut self.tree, &mut events) {
+            self.tree.update();
+        }
+        if !events.contains(&IntroEvent::Finished) {
+            return false;
+        }
+        // the sequence's end: the menu logo shows, the picture shows, the flash starts, the menu is entered
+        self.tree.remove(intro.node());
+        self.intro = None;
+        self.tree.set_alpha(self.scene_node, 1.0);
+        self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
+        game_wide_flash(&mut self.tree, self.game);
+        lead.push(MenuAction::IntroFinished);
+        true
+    }
+
+    /// The menu cursor at the pointer.
+    fn place_cursor(&mut self) {
+        if let Some(m) = self.mouse {
+            let local = self.tree.to_local_space(self.content, m);
+            self.tree.set_position(self.cursor, local);
+        }
+        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+    }
+
+    /// Whether the intro still plays (nothing of the menu shows; its keys wait).
+    pub fn intro_active(&self) -> bool {
+        self.intro.is_some()
+    }
+
+    /// The black of the whole game's fade after the goodbye started (`Game.FadeTo(0.01, 3000)`): the alpha to draw over everything.
+    pub fn exit_black(&self) -> f32 {
+        match self.exit_at {
+            Some(at) => (((self.now() - at) / EXIT_DELAY_MS).clamp(0.0, 1.0) * 0.99) as f32,
+            None => 0.0,
+        }
+    }
+
+    /// The grey level of the picture behind the screen now (black during the intro).
     pub fn background_level(&self) -> f32 {
+        if self.intro.is_some() {
+            return 0.0;
+        }
         self.fade.at(self.now())
     }
 
@@ -509,7 +613,7 @@ mod tests {
 
     #[test]
     fn the_picture_dims_with_out_sine() {
-        let f = BackgroundFade { from: 1.0, to: 0.8, start: 100.0 };
+        let f = BackgroundFade::dim(1.0, 0.8, 100.0);
         assert_eq!(f.at(100.0), 1.0);
         assert!((f.at(600.0) - 0.8).abs() < 1e-6);
         assert!(f.at(350.0) < 0.9 && f.at(350.0) > 0.8);

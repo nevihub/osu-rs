@@ -116,7 +116,29 @@ struct Job {
     lib: Arc<Library>,
     d: DifficultyRef,
     max_ms: f64,
+    /// Where the track starts: from this far ahead of the preview point (negative: before it), or from 0 (the next track of the menu).
+    start: TrackStart,
 }
+
+/// Where in the song a music job starts (lazer: `WorkingBeatmap.PrepareTrackForPreview` with an offset; `MusicController.NextTrack`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TrackStart {
+    /// the preview point plus this many ms
+    Preview(f64),
+    /// the start of the song
+    Zero,
+}
+
+/// lazer: `IntroScreen.StartTrack`: the track starts 2.6 s ahead of its preview point and fades in over the same time (`InCubic`), 600 ms
+/// after the welcome sample (`IntroCircles.TRACK_START_DELAY`).
+const INTRO_TRACK_LEAD_MS: f64 = 2600.0;
+const INTRO_TRACK_DELAY_MS: u64 = 600;
+/// lazer: `MusicController.NextTrack` (`changeBeatmap`): the next track starts from 0 after 30 ms and fades in over 220 ms.
+const NEXT_TRACK_DELAY_MS: u64 = 30;
+const NEXT_TRACK_FADE_MS: f64 = 220.0;
+
+/// How long a track the menu decodes: the whole song (lazer's `MusicController` plays tracks to their end).
+const FULL_TRACK_MS: f64 = 3_600_000.0;
 
 struct Done {
     id: u64,
@@ -137,7 +159,11 @@ fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(DecodedMusic
         .filter(|t| *t >= 0)
         .map(|t| t as f64)
         .or_else(|| job.lib.read_osu(job.d).ok().and_then(|b| preview_time(&b)));
-    let start_ms = preview.unwrap_or(if diff.length_ms > 0.0 { diff.length_ms * 0.4 } else { 0.0 });
+    let preview_ms = preview.unwrap_or(if diff.length_ms > 0.0 { diff.length_ms * 0.4 } else { 0.0 });
+    let start_ms = match job.start {
+        TrackStart::Preview(offset) => (preview_ms + offset).max(0.0),
+        TrackStart::Zero => 0.0,
+    };
     let read_ms = started.elapsed().as_secs_f64() * 1000.0;
     let music = AudioEngine::decode_music_preview(bytes, true, start_ms, PREVIEW_HEAD_MS, job.max_ms, cancel).map_err(|e| e.to_string())?;
     Ok((music, read_ms))
@@ -183,9 +209,67 @@ struct Preview {
     from_ms: f64,
     delay: Duration,
     lib: Arc<Library>,
+    /// Where the next track starts (the intro starts 2.6 s ahead of the preview point; a next track starts at 0).
+    start: TrackStart,
+    /// The track plays round (song select: from the restart point) or ends and the menu picks the next one (`Track.Looping`).
+    looping: bool,
+    /// The wanted track is not handed to the worker before this time (the intro starts it 600 ms in).
+    not_before: Option<Instant>,
+    /// A fade-in the next installed track gets: its length (ms) and whether it is `InCubic` (the intro's) or linear.
+    pending_fade: Option<(f64, bool)>,
+    /// The running fade-in: the start of the track, length and shape.
+    fade_in: Option<(Instant, f64, bool)>,
+    /// The goodbye: the time it started (the track dims to 3 % in 200 ms, then to 0 over the rest of 3 s, `Easing.In`).
+    outro: Option<Instant>,
+    /// The volume factor the hold-to-exit overlay asks for.
+    hold: f64,
+    /// The factor last given to the engine.
+    applied: f64,
+    /// The track reached its end (looping off): the app starts the next one.
+    ended: bool,
 }
 
 impl Preview {
+    /// The product of every volume factor now (hold-to-exit overlay, the track's fade-in, the goodbye's fade).
+    fn factor(&self) -> f64 {
+        let mut f = self.hold;
+        if let Some((at, ms, cubic)) = self.fade_in {
+            let t = (at.elapsed().as_secs_f64() * 1000.0 / ms).clamp(0.0, 1.0);
+            f *= if cubic { osu_ui::Easing::InCubic.apply(t) } else { t };
+        }
+        if let Some(at) = self.outro {
+            let ms = at.elapsed().as_secs_f64() * 1000.0;
+            f *= if ms < 200.0 {
+                1.0 + (0.03 - 1.0) * ms / 200.0
+            } else {
+                let u = ((ms - 200.0) / 2800.0).clamp(0.0, 1.0);
+                0.03 * (1.0 - u * u)
+            };
+        }
+        f
+    }
+
+    /// Gives the engine the volumes (the one place that sets them while the menu plays): the settings times [`Preview::factor`].
+    fn apply_volumes(&mut self) {
+        let f = self.factor();
+        self.applied = f;
+        if let Some(e) = &self.engine {
+            e.set_volumes(self.settings.master * f as f32, self.settings.music, 1.0);
+        }
+    }
+
+    /// Whether the next track decoded by the worker is wanted from `at`, in this shape.
+    fn plan_next(&mut self, start: TrackStart, not_before: Option<Instant>, fade: Option<(f64, bool)>) {
+        self.start = start;
+        self.not_before = not_before;
+        self.pending_fade = fade;
+    }
+
+    /// The track ended (looping is off) since the last call.
+    fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
+    }
+
     fn new(lib: Arc<Library>, args: &Args, engine: Option<Rc<AudioEngine>>) -> Self {
         let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
         let settings = if args.mute { s.muted() } else { s };
@@ -239,6 +323,15 @@ impl Preview {
             from_ms: 0.0,
             delay: args.preview_delay.unwrap_or(PREVIEW_DELAY),
             lib,
+            start: TrackStart::Preview(0.0),
+            looping: true,
+            not_before: None,
+            pending_fade: None,
+            fade_in: None,
+            outro: None,
+            hold: 1.0,
+            applied: 1.0,
+            ended: false,
         }
     }
 
@@ -306,32 +399,49 @@ impl Preview {
             {
                 self.segment_done = true;
                 self.segment_ms = p.duration_ms;
+                println!("preview: the whole track is decoded, {:.1} s of music from {:.1} s", p.duration_ms / 1000.0, self.from_ms / 1000.0);
             }
             if e.clock().now_ms() >= self.segment_ms - 50.0 {
-                e.seek(0.0);
+                if self.looping {
+                    e.seek(0.0);
+                } else if self.segment_done && !self.ended {
+                    // lazer: `MusicController` plays the next track when the current one ends (`Track.HasCompleted`)
+                    self.ended = true;
+                    self.segment_ms = 0.0;
+                }
             }
+        }
+        // volume factors that move with time (the fades); only a changed factor is sent
+        if self.fade_in.is_some() || self.outro.is_some() || (self.factor() - self.applied).abs() > 1e-6 {
+            self.apply_volumes();
+        }
+        if let Some((at, ms, _)) = self.fade_in
+            && at.elapsed().as_secs_f64() * 1000.0 >= ms
+        {
+            self.fade_in = None;
         }
     }
 
     fn start_wanted(&mut self) {
         let Some((d, at)) = self.want else { return };
-        if at.elapsed() < self.delay || self.engine.is_none() {
+        if at.elapsed() < self.delay || self.engine.is_none() || self.not_before.is_some_and(|t| Instant::now() < t) {
             return;
         }
+        self.not_before = None;
         self.want = None;
         // `selected` already made a new id the latest; the job carries it.
         let id = self.next_id;
         let key = self.key_of(d);
         self.asked = Some(Asked { id, key, changed_at: at, rest_ms: at.elapsed().as_secs_f64() * 1000.0 });
         if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: PREVIEW_MS });
+            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: FULL_TRACK_MS, start: std::mem::replace(&mut self.start, TrackStart::Preview(0.0)) });
         }
     }
 
     fn install_finished(&mut self) {
         while let Ok(done) = self.done.try_recv() {
-            let Some(asked) = self.asked.as_ref().filter(|a| a.id == done.id) else { continue };
-            let Some(engine) = self.engine.as_ref() else { continue };
+            let Some((key, changed_at, rest_ms)) = self.asked.as_ref().filter(|a| a.id == done.id).map(|a| (a.key.clone(), a.changed_at, a.rest_ms)) else { continue };
+            let Some(engine) = self.engine.clone() else { continue };
             let installed = Instant::now();
             let music = match done.music {
                 Ok(m) => m,
@@ -344,17 +454,20 @@ impl Preview {
             if engine.install_music(music).is_err() {
                 continue;
             }
-            engine.set_volumes(self.settings.master, self.settings.music, 1.0);
+            // the track's own fade-in (the intro's `VolumeTo(1, 2600, InCubic)`, a next track's) starts with the track
+            self.fade_in = self.pending_fade.take().map(|(ms, cubic)| (Instant::now(), ms, cubic));
             engine.seek(0.0);
+            self.ended = false;
+            self.apply_volumes();
             engine.play();
-            self.playing = Some(asked.key.clone());
+            self.playing = Some(key);
             self.segment_ms = len_ms;
             self.segment_done = complete;
             self.from_ms = from_ms;
             println!(
                 "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode of the head {:.1}, {:.1} s of music from {:.1} s, install {:.1} ms)",
-                asked.changed_at.elapsed().as_secs_f64() * 1000.0,
-                asked.rest_ms,
+                changed_at.elapsed().as_secs_f64() * 1000.0,
+                rest_ms,
                 done.read_ms,
                 done.decode_ms,
                 len_ms / 1000.0,
@@ -469,6 +582,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     window_active: bool,
     /// The sound engine the flow screens' samples play on after the preview let go of it.
     flow_engine: Option<Rc<AudioEngine>>,
+    /// The sets the menu music played, oldest first (the random permutation).
+    track_history: Vec<usize>,
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
@@ -514,6 +629,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             pending_offset: None,
             window_active: true,
             flow_engine: None,
+            track_history: Vec::new(),
         }
     }
 
@@ -531,6 +647,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     // shortcut: a plain switch after the menu's fade; lazer moves the logo to the song select's corner and fades the screens together.
     fn enter_select(&mut self) {
         self.screen = LazerScreen::Select;
+        // song select loops its track from the restart point (`PrepareTrackForPreview(looping: true)`)
+        self.preview.looping = true;
         if let Some(l) = self.lazer.as_mut() {
             l.host.mouse_move(self.cursor[0], self.cursor[1]);
         }
@@ -540,6 +658,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     fn back_to_main(&mut self) {
         let Some(m) = self.lazer_menu.as_mut() else { return };
         self.screen = LazerScreen::Main;
+        self.preview.looping = false;
         m.resume();
         m.mouse_move(self.cursor[0], self.cursor[1]);
     }
@@ -867,7 +986,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             MenuAction::Settings => self.want_options = true,
-            MenuAction::ExitStarted => {}
+            // lazer: `IntroScreen.OnResuming`: the track no longer loops or changes, and fades out over the goodbye
+            MenuAction::ExitStarted => {
+                self.preview.looping = false;
+                self.preview.ended = false;
+                self.preview.outro = Some(Instant::now());
+                self.preview.apply_volumes();
+            }
             MenuAction::Exit => self.exit = Some(MenuExit::Quit),
             MenuAction::Sound(s) => {
                 if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.as_ref()) {
@@ -882,8 +1007,24 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             MenuAction::HoldVolume(v) => {
                 self.hold_volume = v;
-                if let Some(e) = self.preview.engine.as_ref() {
-                    e.set_volumes(self.preview.settings.master * v as f32, self.preview.settings.music, 1.0);
+                self.preview.hold = v;
+                self.preview.apply_volumes();
+            }
+            // lazer: `IntroScreen` plays "Intro/welcome" and starts the track 600 ms later, 2.6 s ahead of its preview point, fading it in
+            MenuAction::IntroStarted => {
+                if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
+                    m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: "Intro/welcome".into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+                }
+                self.preview.plan_next(TrackStart::Preview(-INTRO_TRACK_LEAD_MS), Some(Instant::now() + Duration::from_millis(INTRO_TRACK_DELAY_MS)), Some((INTRO_TRACK_LEAD_MS, true)));
+            }
+            MenuAction::IntroFinished => {
+                println!("startup: interactive main menu {:.0} ms after process start", crate::hub::since_start_ms());
+                crate::diag::session_set("interactive_menu_ms", serde_json::json!(crate::hub::since_start_ms().round()));
+                // lazer: `MusicController` plays the track to its end; the next one then starts from 0
+                self.preview.looping = false;
+                // the goodbye's sample is read now, so the exit does not stall on it
+                if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
+                    m.samples.preload(&e, "Intro/seeya");
                 }
             }
         }
@@ -905,6 +1046,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     fn main_script_word(&mut self, word: &str) {
         match word.to_ascii_lowercase().as_str() {
             "solo" => self.enter_select(),
+            // test only: the music jumps to 1 s before its end (the menu then plays the next track)
+            "end" => {
+                if let Some(e) = self.preview.engine.as_ref()
+                    && self.preview.segment_done
+                {
+                    e.seek((self.preview.segment_ms - 1000.0).max(0.0));
+                }
+            }
             "hold" => {
                 if let Some(m) = self.lazer_menu.as_mut() {
                     m.key(osu_ui::Key::ESCAPE, true);
@@ -943,6 +1092,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 // the game opens on lazer's main menu (no intro sequence yet)
                 self.lazer_menu = Some(menu);
                 self.screen = LazerScreen::Main;
+                self.preview.looping = false;
                 // lazer: IntroScreen.LoadComplete with MenuMusic on: a random usable set (`RNG.Next`) is the first beatmap, its
                 // picture behind the main menu (background source Beatmap)
                 self.select_random_start();
@@ -961,23 +1111,58 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Moves the old menu's cursor to a random set's first difficulty (a different one each session); the lazer screens follow it.
     fn select_random_start(&mut self) {
+        self.select_random_set();
+    }
+
+    /// lazer: `MusicController.NextTrack` with `RandomPermutation` (`MenuMusic` on): another random set than the ones played lately.
+    /// The menu's cursor moves to it and the lazer screens, the picture and the music follow. `false`: no usable set.
+    fn next_track(&mut self) -> bool {
+        if !self.select_random_set() {
+            return false;
+        }
+        let Some(d) = self.shell.menu.selection() else { return false };
+        println!("menu music: the track ended, next set {}", d.set.0);
+        if let Some(l) = self.lazer.as_mut() {
+            l.select(d.set.0 as u32, d.index as u16);
+        }
+        self.lazer_set = Some(d.set.0 as u32);
+        self.preview.plan_next(TrackStart::Zero, Some(Instant::now() + Duration::from_millis(NEXT_TRACK_DELAY_MS)), Some((NEXT_TRACK_FADE_MS, false)));
+        self.preview.selected(d, true);
+        true
+    }
+
+    /// Moves the old menu's cursor to a random set that was not played lately (and the history to it). `false`: none found.
+    fn select_random_set(&mut self) -> bool {
         let n = self.lib.sets().len();
         if n == 0 {
-            return;
+            return false;
         }
         let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        // a few tries: a set the menu's list hides (no osu!standard difficulty) or without a picture is skipped
-        for _ in 0..64 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            let d = DifficultyRef { set: osu_library::SetId((x % n as u64) as usize), index: 0 };
-            // a set with a picture: the menu shows it (lazer would also take one without, and show its default picture)
-            let has_picture = self.lib.sets().get(d.set.0).is_some_and(|s| s.difficulties.iter().any(|x| !x.background_file.is_empty()));
-            if has_picture && self.shell.menu.select(d) {
-                return;
+        for round in 0..2 {
+            // a few tries: a set the menu's list hides (no osu!standard difficulty) or without a picture is skipped
+            for _ in 0..64 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let d = DifficultyRef { set: osu_library::SetId((x % n as u64) as usize), index: 0 };
+                if self.track_history.contains(&d.set.0) {
+                    continue;
+                }
+                // a set with a picture: the menu shows it (lazer would also take one without, and show its default picture)
+                let has_picture = self.lib.sets().get(d.set.0).is_some_and(|s| s.difficulties.iter().any(|x| !x.background_file.is_empty()));
+                if has_picture && self.shell.menu.select(d) {
+                    self.track_history.push(d.set.0);
+                    return true;
+                }
+            }
+            // every usable set was played: the permutation starts again
+            if round == 0 {
+                let last = self.track_history.last().copied();
+                self.track_history.clear();
+                self.track_history.extend(last);
             }
         }
+        false
     }
 
     /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
@@ -1340,6 +1525,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.after(next);
         }
         self.preview.tick();
+        if self.preview.take_ended() && self.screen == LazerScreen::Main && self.preview.outro.is_none() {
+            self.next_track();
+        }
         self.sync_scores();
         let main_on = self.main_active();
         let flow_on = self.flow_active();
@@ -1371,6 +1559,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             if let (Some(mut l), Some(mut m)) = (self.lazer.take(), self.lazer_menu.take()) {
                 l.draw_menu_picture(&mut self.scene, w as f32, h as f32, m.background_level());
                 m.draw(&mut self.scene);
+                // lazer: `Game.FadeTo(0.01, exit_delay)` after the goodbye started: everything dims to 1 %
+                let black = m.exit_black();
+                if black > 0.0 {
+                    self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, black]);
+                }
                 self.lazer = Some(l);
                 self.lazer_menu = Some(m);
             }
@@ -1639,9 +1832,7 @@ impl Preview {
     fn set_volumes(&mut self, master: f32, music: f32) {
         self.settings.master = master;
         self.settings.music = music;
-        if let Some(e) = &self.engine {
-            e.set_volumes(master, music, 1.0);
-        }
+        self.apply_volumes();
     }
 }
 

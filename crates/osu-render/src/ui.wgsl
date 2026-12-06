@@ -466,6 +466,19 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
     let masking_pos = mp.xy / mp.z;
 
+    // lazer: Shaders/sh_LogoAnimation.fs main (wrap T bit 7): the texel's red channel is the time a pixel appears, its green channel the
+    // alpha; the block's `progress` is the first number of row 2
+    if ((i.ids.w & 128u) != 0u) {
+        let b = masks[u32(i.triangle.x)];
+        let rho = max(length(ddx), length(ddy)) * UI_PAGE_SIZE;
+        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
+        let texel = sample_ui(i.ids.y, i.uv, lod);
+        if (texel.r < b.row2.x) {
+            return vec4<f32>(i.colour.rgb, i.colour.a * texel.g);
+        }
+        return vec4<f32>(0.0);
+    }
+
     // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main (wrap T bits 5 and 6); the block is a record of the mask table
     if ((i.ids.w & 96u) != 0u) {
         let b = masks[u32(i.triangle.x)];

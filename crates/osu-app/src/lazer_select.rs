@@ -312,18 +312,23 @@ impl SampleBank {
         SampleBank { dir, loaded: HashMap::new() }
     }
 
-    pub fn play(&mut self, engine: &AudioEngine, s: &HostSample) {
+    /// Reads and decodes sample `name` now (so its first play costs nothing); a loaded name is left alone.
+    pub fn preload(&mut self, engine: &AudioEngine, name: &str) {
         let Some(dir) = self.dir.as_ref() else { return };
+        if self.loaded.contains_key(name) {
+            return;
+        }
+        let stem = format!("Samples.{}", name.replace('/', "."));
+        let id = ["wav", "mp3"].iter().find_map(|ext| std::fs::read(dir.join(format!("{stem}.{ext}"))).ok()).and_then(|b| engine.load_sample(b).ok());
+        self.loaded.insert(name.to_string(), id);
+    }
+
+    pub fn play(&mut self, engine: &AudioEngine, s: &HostSample) {
         // a name that was seen costs no allocation (the lookup borrows it)
-        let id = match self.loaded.get(s.name.as_str()) {
-            Some(id) => *id,
-            None => {
-                let stem = format!("Samples.{}", s.name.replace('/', "."));
-                let id = ["wav", "mp3"].iter().find_map(|ext| std::fs::read(dir.join(format!("{stem}.{ext}"))).ok()).and_then(|b| engine.load_sample(b).ok());
-                self.loaded.insert(s.name.clone(), id);
-                id
-            }
-        };
+        if !self.loaded.contains_key(s.name.as_str()) {
+            self.preload(engine, &s.name);
+        }
+        let id = self.loaded.get(s.name.as_str()).copied().flatten();
         if let Some(id) = id {
             engine.play_sample_pitched(id, s.volume as f32, s.balance as f32, s.frequency as f32);
         }

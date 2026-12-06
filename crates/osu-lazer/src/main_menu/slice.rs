@@ -40,11 +40,15 @@ pub enum Target {
     Logo,
     /// `main-menu-logo-top`
     LogoTop,
+    /// `main-menu-vis`: `main-menu` with a fixed spectrum (`0.1 + 0.8 * ((i * 37 % 256) / 255)`) as the music's frequency bins; each
+    /// snapshot carries the visualiser's bar amplitudes (`visualiser`)
+    MenuVis,
 }
 
 impl Target {
     pub fn parse(s: &str) -> Option<Target> {
         Some(match s {
+            "main-menu-vis" => Target::MenuVis,
             "main-menu" => Target::Menu,
             "main-menu-top" => Target::MenuTop,
             "main-menu-play" => Target::MenuPlay,
@@ -61,6 +65,7 @@ impl Target {
             Target::MenuPlay => "main-menu-play",
             Target::Logo => "main-menu-logo",
             Target::LogoTop => "main-menu-logo-top",
+            Target::MenuVis => "main-menu-vis",
         }
     }
 
@@ -93,6 +98,8 @@ pub struct SliceConfig {
 pub struct Snapshot {
     pub time: f64,
     pub lines: Vec<String>,
+    /// the logo visualiser's bar amplitudes at the snapshot (the oracle's `visualiser` of `main-menu-vis`)
+    pub visualiser: Vec<f32>,
 }
 
 pub struct MainMenuSlice {
@@ -235,7 +242,11 @@ impl MainMenuSlice {
         self.tree.set_clock_time(ClockId(0), t);
         let mut entries: Vec<Value> = Vec::new();
         let first_frame = !self.started;
-        let src = BeatSource::default();
+        let mut src = BeatSource::default();
+        if self.target == Target::MenuVis {
+            // the oracle's `FixedAmplitudes`
+            src.frequency_amplitudes = (0..256).map(|i| 0.1_f32 + 0.8_f32 * (((i * 37) % 256) as f32 / 255.0_f32)).collect();
+        }
         if !self.started {
             self.started = true;
             // the oracle's frames before time 0 (clock frozen): the logo is present while `LogoArriving` is scheduled on it, and runs it
@@ -307,7 +318,7 @@ impl MainMenuSlice {
             // the dump reads every node's `Size`: the auto sizes of the nodes the update did not reach are computed by that
             self.tree.read_all();
             let lines = self.dump();
-            self.snapshots.push(Snapshot { time: t, lines });
+            self.snapshots.push(Snapshot { time: t, lines, visualiser: self.logo.bars() });
         }
     }
 
@@ -592,7 +603,11 @@ impl MainMenuSlice {
             .iter()
             .map(|s| {
                 let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "png": format!("{png_stem}.t{}.png", s.time), "node_count": nodes.len(), "nodes": nodes })
+                let mut snap = json!({ "time": s.time, "host_time": s.time, "png": format!("{png_stem}.t{}.png", s.time), "node_count": nodes.len(), "nodes": nodes });
+                if self.target == Target::MenuVis {
+                    snap["visualiser"] = json!(s.visualiser);
+                }
+                snap
             })
             .collect();
         json!({

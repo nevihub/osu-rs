@@ -323,7 +323,23 @@ pub(crate) fn sprite_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColour
     }
     let (blend, approximated) = blend_of(&ci.blending, strict, &n.name);
     *approx |= approximated;
+    if sp.triangle {
+        // framework: Triangle.TriangleDrawNode.Blit through `RendererExtensions.DrawTriangle`: the triangle (top-centre, bottom-left,
+        // bottom-right) is a quad whose top corners are its apex; the apex takes the mean of the two top colours
+        let qc = quad_corners(&quad);
+        let apex = [(qc.tl[0] + qc.tr[0]) / 2.0, (qc.tl[1] + qc.tr[1]) / 2.0];
+        let c = corners(&ci.colour);
+        let top = [(c.tl[0] + c.tr[0]) / 2.0, (c.tl[1] + c.tr[1]) / 2.0, (c.tl[2] + c.tr[2]) / 2.0, (c.tl[3] + c.tr[3]) / 2.0];
+        let mut q = UiQuad::new(texture, Corners { tl: apex, tr: apex, bl: qc.bl, br: qc.br }, Corners { tl: top, tr: top, bl: c.bl, br: c.br });
+        q.texture_coords = if white && coords == RectF::new(0.0, 0.0, 1.0, 1.0) { None } else { Some([coords.x, coords.y, coords.w, coords.h]) };
+        q.inflation_percentage = [inflation.x / draw_rect.w, inflation.y / draw_rect.h];
+        q.blend = blend;
+        return Rec::Quad(q);
+    }
     let mut q = UiQuad::new(texture, quad_corners(&quad), corners(&ci.colour));
+    if let Some(progress) = sp.logo_progress {
+        q.shader = Some(osu_render::UiShader::LogoAnimation { progress });
+    }
     q.texture_coords = if white && coords == RectF::new(0.0, 0.0, 1.0, 1.0) { None } else { Some([coords.x, coords.y, coords.w, coords.h]) };
     q.inflation_percentage = [inflation.x / draw_rect.w, inflation.y / draw_rect.h];
     q.blend = blend;

@@ -17,14 +17,19 @@
 //! The screen is entered with `screen.enter(tree, t)` (`LogoArriving` is scheduled on the logo, as lazer does, and runs in the logo's
 //! first update; the oracle's frames before time 0 are `screen.preroll`).
 //!
-//! Not ported (listed in the report): the intro sequence, the song ticker, the kiai fountains, the tips and the online banner (its
-//! visibility is reported), the supporter display, the seasonal lighting, `ConfirmExitDialog` (an event), the login overlay, the mobile
-//! disclaimer, the logo's visualiser bars (not drawn), the icon shadow, `PresentBeatmap`, the toolbar.
+//! The intro (`intro`: `IntroTriangles`, checked by `intro_slice`) runs before the screen is entered; the logo's visualiser bars are drawn
+//! (`OsuLogo::build_bars`, amplitudes checked against the oracle in `main_menu_slice`).
+//!
+//! Not ported (listed in the report): the song ticker, the kiai fountains, the tips and the online banner (its visibility is reported),
+//! the supporter display, the seasonal lighting, `ConfirmExitDialog` (an event), the login overlay, the mobile disclaimer, the icon
+//! shadow, `PresentBeatmap`, the toolbar.
 
 pub mod beat;
 pub mod button;
 pub mod button_system;
 pub mod events;
+pub mod intro;
+pub mod intro_slice;
 pub mod logo;
 pub mod misc;
 pub mod screen;

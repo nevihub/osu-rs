@@ -21,7 +21,7 @@ namespace LazerOracle
               decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
               atlas-mip-probe -o <out.json>   (what Direct3D11 GenerateMips makes of random RGBA8: the mip filter of lazer's texture atlas pages)
               ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--hud-only] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] -o <out.json>
-                            targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results, song-select, pause, fail, main-menu, main-menu-top, main-menu-play, main-menu-logo, main-menu-logo-top (lazer's drawable tree; --pixels also saves <out>.<time>.png from a real GPU window)
+                            targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results, song-select, pause, fail, main-menu, main-menu-top, main-menu-play, main-menu-logo, main-menu-logo-top, main-menu-vis (the logo visualiser on a fixed spectrum), intro (IntroTriangles's sequence) (lazer's drawable tree; --pixels also saves <out>.<time>.png from a real GPU window)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
             Profiles: timing, aim, sliders, spinners, notelock, mixed. Exit code 3: the profile can do nothing on that map.

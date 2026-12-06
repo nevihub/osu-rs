@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "dialog", "mod-select", "settings" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -196,6 +196,7 @@ namespace LazerOracle
                 if (s.GameplayTime != null) sb.Append(", \"gameplay_time\": ").Append(JsonSerializer.Serialize(s.GameplayTime.Value));
                 if (s.Png != null) sb.Append(", \"png\": ").Append(JsonOut.Str(s.Png));
                 sb.Append(", \"node_count\": ").Append(s.Nodes.Count);
+                if (s.Extra != null) sb.Append(", ").Append(s.Extra);
                 sb.Append(", \"nodes\": [");
 
                 for (int j = 0; j < s.Nodes.Count; j++)
@@ -243,6 +244,32 @@ namespace LazerOracle
             public double? GameplayTime;
             public string? Png;
             public List<string> Nodes = new List<string>();
+            /// <summary>Raw JSON members (without braces) a target adds next to the nodes, e.g. <c>"visualiser": [...]</c>.</summary>
+            public string? Extra;
+        }
+
+        /// <summary>A fixed spectrum for LogoVisualisation.AddAmplitudeSource: bin i is 0.1 + 0.8 * ((i * 37) % 256) / 255 (float maths, as the Rust side computes it).</summary>
+        private sealed class FixedAmplitudes : osu.Framework.Audio.IHasAmplitudes
+        {
+            public osu.Framework.Audio.Track.ChannelAmplitudes CurrentAmplitudes { get; }
+
+            public FixedAmplitudes()
+            {
+                var f = new float[osu.Framework.Audio.Track.ChannelAmplitudes.AMPLITUDES_SIZE];
+                for (int i = 0; i < f.Length; i++)
+                    f[i] = 0.1f + 0.8f * (((i * 37) % 256) / 255f);
+                CurrentAmplitudes = new osu.Framework.Audio.Track.ChannelAmplitudes(0, 0, f);
+            }
+        }
+
+        /// <summary>An IClock that reads a function (the intro sequence's clock: milliseconds since the dump started).</summary>
+        private sealed class FuncClock : osu.Framework.Timing.IClock
+        {
+            private readonly Func<double> now;
+            public FuncClock(Func<double> now) { this.now = now; }
+            public double CurrentTime => now();
+            public double Rate => 1;
+            public bool IsRunning => true;
         }
 
         /// <summary>A headless host whose game clock moves by exactly one fixed step per update frame, and whose window has the requested size.</summary>
@@ -350,6 +377,7 @@ namespace LazerOracle
             private Func<bool> ready = () => true;
             private Action? onStart;
             private Func<double?> gameplayTime = () => null;
+            private Func<string?>? snapshotExtra;
 
             private OsuScreenStack? stack;
             private osu.Game.Overlays.Mods.ModSelectOverlay? modOverlay;
@@ -680,6 +708,7 @@ namespace LazerOracle
                     case "main-menu-play":
                     case "main-menu-logo":
                     case "main-menu-logo-top":
+                    case "main-menu-vis":
                     {
                         // lazer's MainMenu screen (ButtonSystem, logo, tips, side flashes) in the game base, with the pieces OsuGame would provide
                         var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
@@ -727,7 +756,46 @@ namespace LazerOracle
                             RootDescription = target == "main-menu-logo" ? "OsuLogo with the MainMenu screen in its first state (logo alone, centred)" : "OsuLogo with ButtonSystem set to TopLevel at t=0 (the logo tracks the button row)";
                         }
 
+                        if (target == "main-menu-vis")
+                        {
+                            // the logo's visualiser (MenuLogoVisualisation, bars around the logo) fed with a fixed spectrum, as the music would feed it;
+                            // each snapshot lists the bar amplitudes (LogoVisualisation.frequencyAmplitudes, the first 200 of 256)
+                            RootDescription = "MainMenu screen with a fixed spectrum on the logo's visualiser (extra: visualiser amplitudes)";
+                            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+                            osu.Game.Screens.Menu.LogoVisualisation? vis = null;
+                            onStart = () =>
+                            {
+                                vis = (osu.Game.Screens.Menu.LogoVisualisation)typeof(osu.Game.Screens.Menu.OsuLogo).GetField("visualizer", any)!.GetValue(logo)!;
+                                vis.AddAmplitudeSource(new FixedAmplitudes());
+                            };
+                            snapshotExtra = () =>
+                            {
+                                if (vis == null) return null;
+                                var f = (float[])typeof(osu.Game.Screens.Menu.LogoVisualisation).GetField("frequencyAmplitudes", any)!.GetValue(vis)!;
+                                return "\"visualiser\": [" + string.Join(", ", f.Take(200).Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture))) + "]";
+                            };
+                        }
+
                         deferredPush = () => stack.Push(screen);
+                        break;
+                    }
+
+                    case "intro":
+                    {
+                        // lazer's default intro (IntroTriangles): its TrianglesIntroSequence on a clock that starts with the dump (the screen around it
+                        // runs on the audio track's clock in the real game); the sequence is the dump root. GameWideFlash is added to the game.
+                        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+                        var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
+                        var type = typeof(osu.Game.Screens.Menu.IntroTriangles).GetNestedType("TrianglesIntroSequence", System.Reflection.BindingFlags.NonPublic)
+                                   ?? throw new InvalidOperationException("IntroTriangles.TrianglesIntroSequence not found");
+                        var seq = (Drawable)Activator.CreateInstance(type, logo, (Action)(() => { }))!;
+                        seq.RelativeSizeAxes = Axes.Both;
+                        type.GetField("LoadMenu")!.SetValue(seq, (Action)(() => { }));
+                        seq.Clock = new osu.Framework.Timing.FramedClock(new FuncClock(() => startHostTime == null ? 0 : Clock.CurrentTime - startHostTime.Value));
+                        Add(root = seq);
+                        ready = () => seq.LoadState >= LoadState.Loaded && settled(seq);
+                        RootDescription = "IntroTriangles' TrianglesIntroSequence (clock = ms since the dump started); the RNG is re-seeded at t=0";
+                        onStart = () => SeedFrameworkRng(20261204);
                         break;
                     }
 
@@ -1016,7 +1084,7 @@ namespace LazerOracle
                 Drawable dumpRootNow = dumpRoot?.Invoke() ?? root!;
 
                 rebuildTextureNames();
-                var snap = new Snapshot { Time = t, HostTime = Clock.CurrentTime, GameplayTime = gameplayTime() };
+                var snap = new Snapshot { Time = t, HostTime = Clock.CurrentTime, GameplayTime = gameplayTime(), Extra = snapshotExtra?.Invoke() };
                 UiTreeDump.Dump(dumpRootNow, maxDepth, onlyPresent, snap.Nodes);
                 Snapshots.Add(snap);
 
