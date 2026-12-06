@@ -38,6 +38,40 @@ An unofficial osu!standard practice client written in Rust: a one-to-one port of
 
 Get the latest build from [Releases](../../releases): `osu-rs-setup.exe` installs it (no admin needed, adds Start menu and desktop shortcuts), `osu-rs-portable.zip` runs from any folder.
 
+## What it is, and what it isn't
+
+- **It is** a practice client for osu!standard: you keep playing ranked in osu! (stable or lazer) and practise here with steadier frames, low input and audio latency, and practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets).
+- **It is** offline: no login, no score or replay submission, no connection to osu! servers.
+- **It isn't** a replacement for osu!lazer or a competing fork. It needs lazer installed and uses your lazer maps and skins.
+- **It isn't** official. It is not made or endorsed by ppy.
+
+Today it is Windows only and osu!standard only, with lazer's look and rules.
+
+## How it's verified
+
+"One-to-one with lazer" is checked, not eyeballed:
+
+- **Lazer is the oracle.** `tools/lazer-oracle` runs lazer's own code (its NuGet packages) headless and writes its answers to files: hit object positions and timing, judgements and scores for scripted inputs, and the full drawable tree of each screen (position, size, alpha, colour, text) at fixed time steps.
+- **Every port is compared to those answers.** Game rules match on 16 test maps (object shapes and hit sounds), with and without EZ, HR, DT and HT. Screens match node by node at 1080p and 720p (main menu, song select, mod select, settings, player loader, gameplay HUD and playfield, pause, fail, results); gameplay pixels are compared to lazer's own frames.
+- **The answers repeat.** Two fresh oracle runs must give identical output before a reference file is accepted, and reference files only change by rerunning the oracle.
+- 500+ tests and a clean `clippy -D warnings` on every merge. Speed claims come with the command that measured them.
+
+## AI-assisted development
+
+osu-rs is written with AI coding agents (Claude), directed and reviewed by the maintainer. That is why the checks above exist: agent-written code is only merged when it matches lazer's own output, so correctness doesn't rest on trust in the author.
+
+## Roadmap
+
+Done: lazer's main menu, song select, mod select, settings, player loader, gameplay (Argon and Triangles), HUD, pause, fail, results; practice tools; exclusive audio during play.
+
+Next:
+- Hidden, Flashlight and Traceable drawn as lazer does; No Fail, Sudden Death, Perfect
+- Lazer's intro, full-song menu music, menu visualiser, exit animation
+- Speed: first frame under 0.8 s, worst 1 % frame time under 0.5 ms
+- Works on any PC: read the lazer library and resources on first launch
+- Fair quiet-PC benchmarks with a public script (dropped frames, click-to-photon, audio latency against lazer and stable)
+- A stable look and rules, as a switch
+
 ## Needs
 
 - Windows, Rust (stable), a GPU that wgpu supports.
@@ -67,6 +101,23 @@ Native code with no garbage collector, so frame times stay flat; the renderer, a
 
 **Does it look like stable?**
 Not yet. It looks like lazer today; a stable look is planned as a separate switch.
+
+## Project layout
+
+| Crate | Job |
+|---|---|
+| `osu-core` | Game rules, headless |
+| `osu-judge` | Hit judging, combo, accuracy |
+| `osu-audio` | Sound output and the game clock |
+| `osu-stretch` | Speed change that keeps pitch |
+| `osu-render` | wgpu renderer for a list of shapes |
+| `osu-ui` | Port of osu-framework's drawables, layout, transforms and input |
+| `osu-lazer` | Lazer's screens and gameplay drawables on `osu-ui` |
+| `osu-library`, `osu-skin` | Reading the lazer library, `.osz` files and skins |
+| `osu-menu` | The older song picker |
+| `osu-app` | The window, joining everything |
+
+Rules for contributors (porting from lazer's source, oracle checks, no game content in git) are in `AGENTS.md`.
 
 ## Licence
 
