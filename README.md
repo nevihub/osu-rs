@@ -28,13 +28,19 @@ These are beta numbers from one PC. Lazer's frame-to-display time includes Windo
 
 ## Practice tools
 
-- Speed from 0.5x to 2.0x, with pitch kept
-- Section loop and seek
-- Instant restart
-- AR, CS, OD and HP overrides
-- Global and per-map offsets
-- Exclusive audio during play only
-- A stats overlay with frame time and input and audio latency, on Ctrl+F11
+Lazer already has speed mods, quick retry, Difficulty Adjust and offsets, and osu-rs keeps them as lazer has them. What osu-rs adds works during a play, without going back to the menu:
+
+| Tool | Keys |
+|---|---|
+| Change the speed (pitch kept, or follow with T) | `[` and `]` |
+| Seek back and forward | Left and Right |
+| Loop a section: set A, set B, clear | I, O and P |
+| Change AR or CS | Up and Down for AR, Page Up and Page Down for CS |
+
+Other additions:
+
+- Exclusive audio during play, for lower sound delay (3.9 ms against 8.1 ms shared, see the table above)
+- The Ctrl+F11 overlay also shows input and audio latency, which lazer's does not
 
 ## Download
 
