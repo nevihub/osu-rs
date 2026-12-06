@@ -131,6 +131,11 @@ fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
 /// Reads the skin's pictures on a helper thread, so that it overlaps with the window and GPU start-up (the first
 /// caller of [`skin_pictures`] would otherwise do it on the window thread).
 pub fn warm_up() {
+    warm_up_with_backend(osu_render::RenderConfig::default().backend);
+}
+
+/// Like [`warm_up`], prewarming the GPU instance and adapter for the chosen `backend`.
+pub fn warm_up_with_backend(backend: osu_render::BackendPreference) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if ONCE.is_completed() {
         return;
@@ -139,8 +144,7 @@ pub fn warm_up() {
     std::thread::Builder::new().name("skin-pictures".into()).spawn(|| {
         skin_pictures();
     }).ok();
-    // The GPU instance and adapter are made now too (the backend preference is the default one: the game passes no other).
-    osu_render::Renderer::prewarm(osu_render::RenderConfig::default().backend);
+    osu_render::Renderer::prewarm(backend);
     // The four Torus fonts decode (PNG and the smaller pictures) one thread each, ready when the renderer is.
     for name in FONT_NAMES {
         std::thread::Builder::new().name("torus-decode".into()).spawn(move || {

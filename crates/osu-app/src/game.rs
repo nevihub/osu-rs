@@ -152,7 +152,7 @@ fn hide_now(window: &Window) {
 
 /// Plays the one map the command line named, in a window of its own.
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
-    crate::ui_assets::warm_up();
+    crate::ui_assets::warm_up_with_backend(args.backend);
     crate::lazer_db::warm_offsets();
     let mut el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
@@ -199,7 +199,7 @@ pub struct RunPrep {
 
 /// Opens the sound engine of the whole run (and starts the reads of the lazer HUD and playfield pictures).
 pub fn prepare_run(args: &Args) -> RunPrep {
-    crate::ui_assets::warm_up();
+    crate::ui_assets::warm_up_with_backend(args.backend);
     crate::lazer_db::warm_offsets();
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
@@ -780,7 +780,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
         // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
         let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
-        let cfg = RenderConfig { present, background, ..Default::default() };
+        let cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
         let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
             Ok(r) => r,
             Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),

@@ -57,7 +57,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
     }
     if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.
-        osu_app::ui_assets::warm_up();
+        osu_app::ui_assets::warm_up_with_backend(args.backend);
         return shell::run(args);
     }
     let offscreen_run = args.offscreen() || args.sound_report;

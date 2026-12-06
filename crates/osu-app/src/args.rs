@@ -10,7 +10,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
-               [--windowed] [--render-thread] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -101,6 +101,8 @@ pub struct Args {
     pub windowed: bool,
     /// `--render-thread`: run GPU submit and present on a second thread (restart-level choice; adds ~1 frame of visual latency).
     pub render_thread: bool,
+    /// `--backend <auto|dx12|vulkan>`: graphics backend preference (overridden by `WGPU_BACKEND`).
+    pub backend: osu_render::BackendPreference,
 }
 
 impl Args {
@@ -191,6 +193,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         play_keys: Vec::new(),
         windowed: false,
         render_thread: false,
+        backend: osu_render::BackendPreference::Auto,
         fixture: None,
         fixture_name: None,
         fixture_times: Vec::new(),
@@ -237,6 +240,16 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--mute" => a.mute = true,
             "--windowed" => a.windowed = true,
             "--render-thread" => a.render_thread = true,
+            "--backend" => {
+                let v = value(&mut it, "--backend")?;
+                a.backend = match v.to_ascii_lowercase().as_str() {
+                    "auto" => osu_render::BackendPreference::Auto,
+                    "dx12" | "d3d12" => osu_render::BackendPreference::Dx12,
+                    "vulkan" | "vk" => osu_render::BackendPreference::Vulkan,
+                    "any" => osu_render::BackendPreference::Any,
+                    _ => return Err(format!("--backend: expected auto, dx12, or vulkan, got {v:?}")),
+                };
+            }
             "--no-hitsounds" => a.no_hitsounds = true,
             "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
             "--music-volume" => a.music_volume = Some(fraction(&mut it, "--music-volume")?),
@@ -369,5 +382,14 @@ mod tests {
         }
         assert!(parse_words("song --offset NaN").is_err());
         assert!(parse_words("song --start-at inf").is_err());
+    }
+
+    #[test]
+    fn backend_flag_selects_preference() {
+        assert_eq!(parse_words("song").unwrap().backend, osu_render::BackendPreference::Auto);
+        assert_eq!(parse_words("song --backend dx12").unwrap().backend, osu_render::BackendPreference::Dx12);
+        assert_eq!(parse_words("song --backend vulkan").unwrap().backend, osu_render::BackendPreference::Vulkan);
+        assert_eq!(parse_words("song --backend auto").unwrap().backend, osu_render::BackendPreference::Auto);
+        assert!(parse_words("song --backend metal").is_err());
     }
 }

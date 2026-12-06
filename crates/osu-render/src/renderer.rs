@@ -226,24 +226,28 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
 }
 
 /// Backends to try in order. `WGPU_BACKEND` (for example `vulkan`, `dx12`, `vulkan,dx12`) overrides: then only that
-/// set is tried. Otherwise the preference's first choice (on Windows `Auto` is DX12: its flip-model swap chain has a
-/// frame-latency waitable object and tearing for `Immediate`), then every backend when that gives no adapter.
+/// set is tried. Otherwise the preference's first choice (on Windows `Auto` is Vulkan, see the shortcut below; `Dx12`
+/// gives DXGI's `FLIP_DISCARD` swap chain with a frame-latency waitable object and `ALLOW_TEARING` for `Immediate`),
+/// then every backend when that gives no adapter.
 fn backend_attempts(pref: BackendPreference) -> Vec<wgpu::Backends> {
     if let Some(b) = wgpu::Backends::from_env() {
         return vec![b];
     }
-    let first = match pref {
-        // shortcut: DX12 first did not measure better (start-up equal, +30 MiB, mixed frame times); Auto keeps wgpu's own choice until a quiet PresentMon run decides.
-        // wgpu's own choice on the dev PC (RTX 2060) is Vulkan, so asking for Vulkan first changes nothing but start-up:
-        // an instance and adapter of Vulkan alone take ~140 ms instead of ~420 ms for all backends (DXGI and GL are skipped).
-        // Without a Vulkan adapter the next attempt (every backend) runs as before.
-        BackendPreference::Auto if cfg!(windows) => Some(wgpu::Backends::VULKAN),
-        BackendPreference::Auto => None,
-        BackendPreference::Dx12 => Some(wgpu::Backends::DX12),
-        BackendPreference::Vulkan => Some(wgpu::Backends::VULKAN),
-        _ => None,
-    };
-    first.into_iter().chain([wgpu::Backends::all()]).collect()
+    backend_attempts_for(pref)
+}
+
+fn backend_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
+    match pref {
+        // shortcut: Auto stays Vulkan-first. DX12 gets a flip-model swap chain (PresentMon: Composed: Flip, where Vulkan
+        // borderless shows Composed: Copy with GPU GDI), but its present-to-display was only measured with the monitor
+        // asleep (NA) and an earlier run found start-up equal, +30 MiB and mixed frame times. Switch once a PresentMon
+        // run with the monitor on (tools/bench, `--backend dx12` vs `vulkan`) shows DX12 ahead.
+        // Vulkan alone also starts faster: ~140 ms for its instance and adapter instead of ~420 ms for all backends.
+        BackendPreference::Auto if cfg!(windows) => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],
+        BackendPreference::Auto | BackendPreference::Any => vec![wgpu::Backends::all()],
+        BackendPreference::Dx12 => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
+        BackendPreference::Vulkan => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],
+    }
 }
 
 /// Phase timer for start-up: prints `render-init: <phase> <ms>` lines when `OSU_RENDER_TRACE` is set.
@@ -282,6 +286,9 @@ fn take_warm() -> Option<Warm> {
 fn make_instance(backends: wgpu::Backends) -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
+    // Defaults to DxgiFromHwnd + Dx12Compiler::Auto (dynamic DXC with built-in FXC fallback, no extra DLLs)
+    // + Wait on the frame-latency waitable object, while honoring WGPU_DX12_* overrides when set.
+    desc.backend_options = wgpu::BackendOptions::from_env_or_default();
     wgpu::Instance::new(desc)
 }
 
@@ -1943,5 +1950,17 @@ mod tests {
         assert_eq!(pick_present_mode(PresentPreference::Immediate, &[Fifo, Mailbox]), Mailbox);
         assert_eq!(pick_present_mode(PresentPreference::Mailbox, &[Fifo, Immediate]), Fifo);
         assert_eq!(pick_present_mode(PresentPreference::LowestLatency, &[]), Fifo);
+    }
+
+    #[test]
+    fn backend_preference_falls_back_through_backends() {
+        if cfg!(windows) {
+            assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![wgpu::Backends::VULKAN, wgpu::Backends::all()]);
+        } else {
+            assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![wgpu::Backends::all()]);
+        }
+        assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![wgpu::Backends::DX12, wgpu::Backends::all()]);
+        assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![wgpu::Backends::VULKAN, wgpu::Backends::all()]);
+        assert_eq!(backend_attempts_for(BackendPreference::Any), vec![wgpu::Backends::all()]);
     }
 }
