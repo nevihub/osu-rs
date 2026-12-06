@@ -127,5 +127,5 @@ fn missing_element_without_classic_names_it_and_the_command() {
         Err(e) => e,
     };
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(e.contains("approachcircle") && e.contains("extract-lazer-assets"), "{e}");
+    assert!(e.contains("approachcircle") && e.contains("lazer-resources"), "{e}");
 }

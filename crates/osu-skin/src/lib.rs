@@ -21,6 +21,7 @@ pub mod elements;
 mod files;
 mod index;
 mod ini;
+pub mod lazer_resources;
 mod skin;
 mod sound;
 mod stack;

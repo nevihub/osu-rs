@@ -17,24 +17,19 @@ pub enum Selection {
     Legacy(Box<Legacy>),
 }
 
-/// The command that creates the classic fall-back folder.
-const EXTRACT_COMMAND: &str = ".tools/dotnet/dotnet.exe run --project crates/osu-app/tools/extract-lazer-assets -- <osu.Game.Resources.dll> .assets/lazer";
+/// How the classic fall-back folder comes to exist, for the message when it is missing.
+const EXTRACT_COMMAND: &str = "start the program with osu!lazer installed: it copies lazer's resources to %LOCALAPPDATA%\\osu-rs\\lazer-resources on launch";
 
-/// Where lazer's classic skin files are: `$OSU_RS_CLASSIC`, else `.assets/lazer-classic` next to the working
-/// directory, the executable or the source tree.
+/// Where lazer's classic skin files are: `$OSU_RS_CLASSIC`, else the `lazer-classic` folder that
+/// [`crate::skin::prepare_assets`] extracts from the player's lazer, else `.assets/lazer-classic` of a development checkout.
 pub fn classic_dir() -> Option<PathBuf> {
-    let mut cands: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("OSU_RS_CLASSIC") {
-        cands.push(p.into());
-    }
-    cands.push(".assets/lazer-classic".into());
-    if let Ok(exe) = std::env::current_exe() {
-        for a in exe.ancestors().skip(1).take(6) {
-            cands.push(a.join(".assets/lazer-classic"));
+        let p = PathBuf::from(p);
+        if p.is_dir() {
+            return Some(p);
         }
     }
-    cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer-classic"));
-    cands.into_iter().find(|p| p.is_dir())
+    crate::skin::cache_classic_dir().or_else(|| crate::skin::dev_dir("lazer-classic"))
 }
 
 /// The largest side of a picture uploaded as it is (an image page is 4096 px and a picture keeps a border pixel each side).
@@ -105,7 +100,7 @@ impl Uploader<'_> {
             format!("skin {:?} and the classic fall-back both lack the element {what}", self.skin)
         } else {
             format!(
-                "skin {:?} has no {what} and the classic fall-back skin is not installed; create it with: {EXTRACT_COMMAND}",
+                "skin {:?} has no {what} and the classic fall-back skin is not installed; {EXTRACT_COMMAND}",
                 self.skin
             )
         }
@@ -250,7 +245,7 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     let (user, fallback) = if entry.class.ends_with("DefaultLegacySkin") {
         // lazer's own classic skin selected: its files are the user layer.
         let dir = classic_path.clone().ok_or_else(|| {
-            format!("the selected skin is lazer's classic skin, which needs the folder .assets/lazer-classic; create it with: {EXTRACT_COMMAND}")
+            format!("the selected skin is lazer's classic skin, which needs lazer's resources; {EXTRACT_COMMAND}")
         })?;
         (Skin::from_folder(&dir, classic_opts).map_err(err)?, None)
     } else if entry.is_file_skin() {

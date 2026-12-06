@@ -90,21 +90,107 @@ impl CounterFont {
     }
 }
 
-/// Where the extracted lazer files live: `$OSU_RS_ASSETS`, else `.assets/lazer` next to the working
-/// directory, the executable or the source tree.
+/// Where the extracted lazer files live: `$OSU_RS_ASSETS`, else the folder [`prepare_assets`] fills from the player's
+/// lazer install (`%LOCALAPPDATA%\osu-rs\lazer-resources\lazer`), else `.assets/lazer` next to the working
+/// directory, the executable or the source tree (development).
 pub fn asset_dir() -> Option<PathBuf> {
-    let mut cands: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("OSU_RS_ASSETS") {
-        cands.push(p.into());
-    }
-    cands.push(".assets/lazer".into());
-    if let Ok(exe) = std::env::current_exe() {
-        for a in exe.ancestors().skip(1).take(6) {
-            cands.push(a.join(".assets/lazer"));
+        let p = PathBuf::from(p);
+        if p.is_dir() {
+            return Some(p);
         }
     }
-    cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer"));
+    if let Some(c) = cache_lazer_dir() {
+        return Some(c);
+    }
+    dev_dir("lazer")
+}
+
+/// The extracted folder `name` (`lazer` or `lazer-classic`) of the cache, when an extraction finished there.
+fn cache_dir_named(name: &str) -> Option<PathBuf> {
+    let root = osu_skin::lazer_resources::default_resources_dir()?;
+    (root.join("stamp.txt").is_file() && root.join(name).is_dir()).then(|| root.join(name))
+}
+
+fn cache_lazer_dir() -> Option<PathBuf> {
+    cache_dir_named("lazer")
+}
+
+/// The extracted classic skin folder (`lazer-classic`), when an extraction finished.
+pub fn cache_classic_dir() -> Option<PathBuf> {
+    cache_dir_named("lazer-classic")
+}
+
+/// `.assets/<name>` as a development checkout has it: next to the working directory, the executable or the source tree.
+pub fn dev_dir(name: &str) -> Option<PathBuf> {
+    let rel = format!(".assets/{name}");
+    let mut cands: Vec<PathBuf> = vec![PathBuf::from(&rel)];
+    if let Ok(exe) = std::env::current_exe() {
+        for a in exe.ancestors().skip(1).take(6) {
+            cands.push(a.join(&rel));
+        }
+    }
+    cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(&rel));
     cands.into_iter().find(|p| p.is_dir())
+}
+
+/// Where [`prepare_assets`] found the files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetSource {
+    /// `$OSU_RS_ASSETS`.
+    Env(PathBuf),
+    /// Extracted from the player's lazer into the cache this run (`extracted_now`) or an earlier one.
+    Lazer { dir: PathBuf, extracted_now: bool },
+    /// Left over from an earlier extraction while lazer itself cannot be found.
+    OldCache(PathBuf),
+    /// The repository's `.assets/lazer`, for development.
+    Dev(PathBuf),
+}
+
+/// Makes lazer's resources available before the first screen: extracts them from the player's lazer install into
+/// `%LOCALAPPDATA%\osu-rs\lazer-resources` when that cache is missing or older than the install (the first launch
+/// takes about a second, later ones a few stat calls). Falls back to an earlier extraction, then to `.assets/lazer`
+/// of a development checkout. The error says what to do when none of these exists. lazer's folder is only read.
+pub fn prepare_assets() -> Result<AssetSource, String> {
+    use osu_skin::lazer_resources as lr;
+    if let Ok(p) = std::env::var("OSU_RS_ASSETS")
+        && PathBuf::from(&p).is_dir()
+    {
+        return Ok(AssetSource::Env(p.into()));
+    }
+    let root = lr::default_resources_dir();
+    let why = match (lr::find_lazer_install(), &root) {
+        (Ok(install), Some(root)) => {
+            let t = std::time::Instant::now();
+            match lr::ensure_extracted(&install, root) {
+                Ok(ex) => {
+                    if let Some(rep) = &ex.report {
+                        eprintln!(
+                            "lazer resources: extracted {} files and {} classic skin files ({:.1} MB) from {} to {} in {:.0} ms",
+                            rep.lazer_files,
+                            rep.classic_files,
+                            rep.bytes as f64 / 1e6,
+                            install.dir.display(),
+                            root.display(),
+                            t.elapsed().as_secs_f64() * 1e3
+                        );
+                    }
+                    return Ok(AssetSource::Lazer { dir: ex.lazer_dir, extracted_now: ex.report.is_some() });
+                }
+                Err(e) => format!("cannot extract lazer's resources from {}: {e}", install.dir.display()),
+            }
+        }
+        (Ok(_), None) => "cannot extract lazer's resources: LOCALAPPDATA is not set".to_string(),
+        (Err(e), _) => e.to_string(),
+    };
+    if let Some(c) = cache_lazer_dir() {
+        eprintln!("lazer resources: {why}; using the earlier extraction in {}", c.display());
+        return Ok(AssetSource::OldCache(c));
+    }
+    if let Some(d) = dev_dir("lazer") {
+        return Ok(AssetSource::Dev(d));
+    }
+    Err(why)
 }
 
 fn load_sprite(r: &mut Renderer, dir: &std::path::Path, file: &str, keep_color: bool) -> Option<Sprite> {

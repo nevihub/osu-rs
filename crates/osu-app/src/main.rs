@@ -33,6 +33,14 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: args::Args) -> Result<(), String> {
+    // lazer's fonts, pictures, sounds and shaders come from the player's own lazer install (nothing of ppy's is
+    // bundled): copied to a cache folder on the first launch and after a lazer update. A run that opens no window
+    // goes on without them (its screens say what is missing); a window needs them.
+    match osu_app::skin::prepare_assets() {
+        Ok(src) => eprintln!("lazer resources: {src:?}"),
+        Err(msg) if args.list_only || args.offscreen() || args.sound_report => osu_app::diag_warn!("{msg}"),
+        Err(msg) => return Err(msg),
+    }
     // `.osz` files dropped on the exe (or named alone): import them into the songs folder, then open the song menu.
     let dropped = !args.words.is_empty()
         && args.words.iter().all(|w| {
