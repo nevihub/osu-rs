@@ -6,7 +6,7 @@
 //!
 //! Every control lazer's offline sections show is here. One osu-rs has no feature for is shown disabled (the model's `FLAGS`, `NUMS` and
 //! `CHOICES` say which: `available: false`), as lazer draws a bindable that cannot change. Left out: the Online, Account and
-//! multiplayer sections, the update and quick-action subsections of General, `HintText` icons, the hint notes of the mouse and
+//! multiplayer sections, the update and quick-action subsections of General, the `HintText` icon of every item but "Hit animations" (its tooltip is not shown), the hint notes of the mouse and
 //! installation items other than the installation one, and the sections of the other rulesets.
 
 use super::dropdown::{dropdown_item, settings_button, settings_button_ex, settings_note, ButtonOpts};
@@ -319,7 +319,8 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         let flow = sub(tree, sx, &mut s, "OsuSettingsSubsection", "");
         flag(tree, input, sx, flow, m, "Snaking in sliders", "snaking_in");
         flag(tree, input, sx, flow, m, "Snaking out sliders", "snaking_out");
-        flag(tree, input, sx, flow, m, "Hit animations", "hit_animations");
+        // lazer: RulesetSettingsStrings.HitAnimationsOsuTooltip, the `HintText` of the check box
+        check_box_item_hint(tree, input, sx, flow, "Hit animations", Some("When enabled, hit circles will play an animation when hit. When disabled, they will disappear almost immediately."), m.flag("hit_animations"));
         flag(tree, input, sx, flow, m, "Cursor trail", "cursor_trail");
         flag(tree, input, sx, flow, m, "Cursor ripples", "cursor_ripples");
         choice(tree, input, sx, flow, m, "Playfield border style", "playfield_border");

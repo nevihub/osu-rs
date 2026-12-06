@@ -392,6 +392,11 @@ impl ModsDisplayNodes {
         self.pending = Some(self.pending.unwrap_or(false) || instant);
     }
 
+    /// `ScreenFooterButton.LoadComplete` has run (its `FinishTransforms(true)`): transforms added now are not cut short.
+    pub fn loaded(&self) -> bool {
+        self.pending != Some(true)
+    }
+
     /// `FooterButtonMods.Update`, and `updateDisplay` once the layout has given the badge its width.
     pub fn update(&mut self, tree: &mut Tree) {
         if let Some(instant) = self.pending

@@ -268,18 +268,21 @@ impl SongSelectHost {
             let layer = ModsLayer::build(&mut self.tree, &mut self.input, self.mods_node, self.footer.root, env, map);
             self.mods = Some(layer);
         }
+        // lazer: ShearedOverlayContainer.PopIn -> ScreenFooter.RegisterActiveOverlayContainer (the buttons after Mods slide away)
+        let footer_delay = self.footer.register_active_overlay(&mut self.tree);
         if let Some(m) = self.mods.as_mut() {
-            m.open(&mut self.tree, mods, map);
+            m.open(&mut self.tree, mods, map, footer_delay);
         }
-        self.footer.set_buttons_hidden(&mut self.tree, true);
     }
 
     /// Closes it.
     pub fn close_mods(&mut self) {
         if let Some(m) = self.mods.as_mut() {
             m.close(&mut self.tree);
+            // lazer: ShearedOverlayContainer.PopOut -> the registration's disposal -> ScreenFooter.clearActiveOverlayContainer
+            let content_end = self.tree.latest_transform_end_time(m.footer_content());
+            self.footer.clear_active_overlay(&mut self.tree, content_end);
         }
-        self.footer.set_buttons_hidden(&mut self.tree, false);
     }
 
     pub fn mods_open(&self) -> bool {

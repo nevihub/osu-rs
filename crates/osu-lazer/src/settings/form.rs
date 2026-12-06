@@ -14,7 +14,7 @@ use crate::player_loader::widgets::{Flag, Num};
 use crate::song_select::filter_control::osu_text_box;
 use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::*;
-use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
+use crate::text::{add_osu_text_flow, init_osu_sprite_text, osu_text_flow_add_text};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -30,6 +30,7 @@ pub struct SettingsGlyphs {
     pub search: Option<Texture>,
     pub osu_logo: Option<Texture>,
     pub times: Option<Texture>,
+    pub question_circle: Option<Texture>,
     // the sidebar: lazer's `OsuIcon` of each section (`Icons/<description>`)
     pub general: Option<Texture>,
     pub skin: Option<Texture>,
@@ -51,6 +52,8 @@ impl SettingsGlyphs {
             search: store.solid('\u{f002}'),
             osu_logo: store.osu_icon("Logo"),
             times: store.solid(icons::fa::TIMES),
+            // lazer: FontAwesome.Solid.QuestionCircle (the hint icon of a `FormFieldCaption`)
+            question_circle: store.solid('\u{f059}'),
             // lazer: OsuIcon.Settings, SkinB, Input, UserInterface, GameplayC, Audio, Graphics, Maintenance; OsuRuleset.CreateIcon = RulesetOsu
             general: store.osu_icon("settings"),
             skin: store.osu_icon("skin-b"),
@@ -205,6 +208,14 @@ pub fn form_control_background(tree: &mut Tree, input: &mut InputManager, sx: &S
 
 /// A `FormFieldCaption`: the caption text in a text flow, coloured as a whole. Returns the caption's node.
 pub fn form_field_caption(tree: &mut Tree, parent: NodeId, text: &str) -> NodeId {
+    form_field_caption_hint(tree, parent, text, None, None)
+}
+
+/// A `FormFieldCaption` with `TooltipText` (the `HintText` of its control): the question-circle icon `updateDisplay` appends. The
+/// tooltip itself is not shown.
+// shortcut: lazer shows `TooltipText` in an `OsuTooltipContainer` after the hover delay; osu-rs has no tooltip layer in the settings
+// panel, so only the icon is drawn and the text is searchable (`FilterTerms`). Upgrade when a tooltip layer is ported.
+pub fn form_field_caption_hint(tree: &mut Tree, parent: NodeId, text: &str, hint: Option<&str>, question_circle: Option<Texture>) -> NodeId {
     let root = named(tree, parent, "FormFieldCaption");
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_width(root, 1.0);
@@ -214,6 +225,21 @@ pub fn form_field_caption(tree: &mut Tree, parent: NodeId, text: &str) -> NodeId
     tree.set_relative_size_axes(flow.outer, Axes::X);
     tree.set_width(flow.outer, 1.0);
     osu_text_flow_add_text(tree, flow, text, &style_caption1(), None);
+    if hint.is_some() {
+        // lazer: FormFieldCaption.updateDisplay
+        // Use a space to pad the icon drawable, so that it does not have an awkward left margin if it gets pushed to a new line.
+        let font = style_caption1();
+        tree.text_flow_add_text(flow, "OsuSpriteText", " ", &mut |tree, t| {
+            init_osu_sprite_text(tree, t);
+            tree.set_font(t, font.clone());
+            tree.set_width(t, 5.0);
+        });
+        let wrapper = tree.text_flow_add_arbitrary_drawable(flow);
+        let icon = osu_ui::icons::add_sprite_icon(tree, wrapper, question_circle);
+        anchor_origin(tree, icon, Anchor::BOTTOM_LEFT);
+        tree.set_size(icon, v2(10.0, 10.0));
+        tree.set_y(icon, 1.0);
+    }
     root
 }
 
@@ -416,6 +442,11 @@ pub fn settings_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent:
 
 /// lazer: FormCheckBox in a SettingsItemV2.
 pub fn check_box_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, caption: &str, flag: Rc<Flag>) -> NodeId {
+    check_box_item_hint(tree, input, sx, parent, caption, None, flag)
+}
+
+/// A `FormCheckBox` with `HintText`: the caption shows the hint icon and the item's search terms include the hint (`FilterTerms`).
+pub fn check_box_item_hint(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, caption: &str, hint: Option<&str>, flag: Rc<Flag>) -> NodeId {
     let (f1, f2, f3, f4) = (flag.clone(), flag.clone(), flag.clone(), flag.clone());
     let parts = settings_item(
         tree,
@@ -426,7 +457,12 @@ pub fn check_box_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             f2.set_default();
         }), height: 34.0 },
     );
-    sx.terms.borrow_mut().push((parts.item, caption.to_lowercase()));
+    let mut terms = caption.to_lowercase();
+    if let Some(h) = hint {
+        terms.push(' ');
+        terms.push_str(&h.to_lowercase());
+    }
+    sx.terms.borrow_mut().push((parts.item, terms));
     let root = named(tree, parts.control_holder, "FormCheckBox");
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_width(root, 1.0);
@@ -443,8 +479,8 @@ pub fn check_box_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
     tree.set_width(holder, 1.0);
     tree.set_auto_size_axes(holder, Axes::Y);
     tree.set_padding(holder, pad(0.0, 61.0, 0.0, 0.0));
-    let cap = form_field_caption(tree, holder, caption);
-    let sw = Rc::new(Switch::new(tree, sx, content, flag.get()));
+    let cap = form_field_caption_hint(tree, holder, caption, hint, sx.glyphs.question_circle.clone());
+    let sw =Rc::new(Switch::new(tree, sx, content, flag.get()));
     anchor_origin(tree, sw.root, Anchor::CENTRE_RIGHT);
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     let hovered = Rc::new(Cell::new(false));

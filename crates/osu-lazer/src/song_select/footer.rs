@@ -9,8 +9,11 @@
 //! Checked against the oracle's `song-select-footer` target (`tests/it/song_select_footer.rs`): the tree of the footer with several sets of
 //! selected mods. The mods button's display is in `footer_mods.rs`.
 //!
-//! shortcut: the buttons are at rest from the first frame (`AppearFromLeft` is not ported); the options popover
-//! (`FooterButtonOptions.Popover`) is not ported.
+//! The buttons' own transforms are ported (`AppearFromBottom` with its `index * 30` ms stagger when the footer shows, and while an
+//! overlay such as the mod select is open `DisappearToBottom` / `AppearFromBottom` of the buttons after the overlay's own button).
+//! `AppearFromLeft` / `DisappearToRight` (a screen change with `Direction.Horizontal`) are not ported: the song select never uses them.
+//!
+//! shortcut: the options popover (`FooterButtonOptions.Popover`) is not ported.
 
 use super::footer_mods::{ModIconEnv, ModsDisplayNodes};
 use super::screen::{Env, SHEAR};
@@ -34,6 +37,10 @@ pub const BUTTON_HEIGHT: f32 = 75.0;
 pub const BUTTON_WIDTH: f32 = 116.0;
 /// lazer: ScreenFooter.transition_duration
 const TRANSITION_DURATION: f64 = 500.0;
+/// lazer: ScreenFooter.delay_per_button
+const DELAY_PER_BUTTON: f64 = 30.0;
+/// lazer: `this.Delay(60).Schedule(() => content?.Show())` of ScreenFooter.RegisterActiveOverlayContainer
+const OVERLAY_CONTENT_DELAY: f64 = 60.0;
 /// lazer: ScreenBackButton.BUTTON_WIDTH
 pub const BACK_BUTTON_WIDTH: f32 = 240.0;
 /// lazer: ScreenFooter `padding`
@@ -75,6 +82,11 @@ struct FooterButton {
     pub root: NodeId,
     /// the mods button's unranked badge, mod display and multiplier
     mods: Option<ModsDisplayNodes>,
+    kind: ButtonKind,
+    /// `OsuClickableContainer.Content`: what the `Appear...` and `Disappear...` transforms move
+    content: NodeId,
+    /// `ScreenFooterButton.State == Visibility.Hidden`: its action is ignored
+    state_hidden: Rc<Cell<bool>>,
 }
 
 pub struct Footer {
@@ -85,6 +97,14 @@ pub struct Footer {
     buttons: Vec<FooterButton>,
     back: BackButton,
     events: Rc<RefCell<Vec<FooterEvent>>>,
+    /// the time `show` ran: the buttons' `OnLoadComplete` (their `AppearFromBottom`) comes with the next frame
+    appear_after: Option<f64>,
+    /// `ScreenFooter.ActiveOverlay != null`
+    overlay_active: bool,
+    /// `temporarilyHiddenLeftButtons`
+    hidden_left: Vec<usize>,
+    /// `autosizeRestoreDelegate`: when the buttons take their space in the flow again
+    restore_at: Option<f64>,
 }
 
 pub(crate) struct BackButton {
@@ -181,7 +201,7 @@ impl Footer {
         for (kind, type_name, label, icon, accent) in spec {
             let b = footer_button(tree, input, flow, env, kind, type_name, label, icon, accent, &icons);
             let events = events.clone();
-            let (hovered, flash, tx) = (b.hovered.clone(), b.flash, b.root);
+            let (hovered, flash, tx, hidden) = (b.hovered.clone(), b.flash, b.root, b.state_hidden.clone());
             // OsuClickableContainer.OnClick (left), ScreenFooterButton.OnHover (UpdateDisplay), the random button's right-button `OnMouseUp` (rewind)
             input.set_handler(
                 tx,
@@ -197,6 +217,10 @@ impl Footer {
                     EventKind::Click { button: MouseButton::Left, .. } => {
                         // ScreenFooterButton.OnClick: Flash()
                         button_flash(tree, flash);
+                        // ScreenFooterButton.Action: `if (State.Value != Visibility.Hidden) value.Invoke()`
+                        if hidden.get() {
+                            return true;
+                        }
                         events.borrow_mut().push(match kind {
                             ButtonKind::Mods => FooterEvent::Mods,
                             ButtonKind::Random => FooterEvent::Random,
@@ -223,7 +247,7 @@ impl Footer {
         tree.set_y(root, BUTTON_HEIGHT);
         tree.set_alpha(root, 0.0);
         tree.set_alpha(flow, 0.0);
-        Footer { root, flow, provider: p, buttons, back, events }
+        Footer { root, flow, provider: p, buttons, back, events, appear_after: None, overlay_active: false, hidden_left: Vec::new(), restore_at: None }
     }
 
     /// `ScreenFooter.PopIn`
@@ -231,6 +255,8 @@ impl Footer {
         tree.apply_op(self.flow, Op::FadeIn { duration: TRANSITION_DURATION / 4.0, easing: Easing::OutQuint });
         tree.apply_op(self.root, Op::MoveToY { y: 0.0, duration: TRANSITION_DURATION, easing: Easing::OutQuint });
         tree.apply_op(self.root, Op::FadeIn { duration: 0.0, easing: Easing::None });
+        // ScreenFooter.SetButtons (direction vertical): `makeButtonAppearFromBottom(button, index)` once the button has loaded
+        self.appear_after = Some(tree.time_of(self.root));
     }
 
     /// The selected mods (and the numbers of the selected difficulty) the Mods button shows (`FooterButtonMods.Mods`, `beatmap`).
@@ -251,10 +277,54 @@ impl Footer {
         }
     }
 
-    /// `ScreenFooter.SetButtons` while an overlay shows its own content: the screen's buttons leave (hidden) or come back.
-    // shortcut: the buttons fade (200 ms) instead of lazer's slide down with the staggered `FooterButton` transitions
-    pub fn set_buttons_hidden(&mut self, tree: &mut Tree, hidden: bool) {
-        tree.apply_op(self.flow, Op::FadeTo { alpha: if hidden { 0.0 } else { 1.0 }, duration: 200.0, easing: Easing::OutQuint });
+    /// `ScreenFooter.RegisterActiveOverlayContainer`, the part about the buttons: the left buttons after the one that owns the overlay (the
+    /// Mods button) are hidden, leave the flow's layout and slide down, all at once (`makeButtonDisappearToBottom(button, 0, 0, false)`).
+    /// Returns the delay of the overlay's footer content (`this.Delay(60).Schedule(content.Show)` when any button was hidden).
+    pub fn register_active_overlay(&mut self, tree: &mut Tree) -> f64 {
+        if self.overlay_active {
+            return 0.0;
+        }
+        // an autosize restore of the previous overlay is run at once, not cancelled
+        if self.restore_at.take().is_some() {
+            self.restore_autosize(tree);
+        }
+        self.overlay_active = true;
+        let target = self.buttons.iter().position(|b| b.kind == ButtonKind::Mods).expect("the mods button");
+        self.hidden_left = (target + 1..self.buttons.len()).collect();
+        for &i in self.hidden_left.iter().rev() {
+            let b = &self.buttons[i];
+            b.state_hidden.set(true);
+            // `BypassAutoSizeAxes = Axes.X`: the button takes no room in the flow while the overlay's content is there
+            tree.set_bypass_auto_size_axes(b.root, Axes::X);
+            disappear_to_bottom(tree, b.content, 0.0);
+        }
+        if self.hidden_left.is_empty() {
+            0.0
+        } else {
+            OVERLAY_CONTENT_DELAY
+        }
+    }
+
+    /// `ScreenFooter.clearActiveOverlayContainer`, the part about the buttons: they come back from the bottom, and their room in the flow
+    /// returns when the overlay's content is gone (`content_end`: its `LatestTransformEndTime`, a time of the tree's clock).
+    pub fn clear_active_overlay(&mut self, tree: &mut Tree, content_end: f64) {
+        if !self.overlay_active {
+            return;
+        }
+        for i in std::mem::take(&mut self.hidden_left) {
+            let b = &self.buttons[i];
+            b.state_hidden.set(false);
+            appear_from_bottom(tree, b.content, 0.0);
+        }
+        self.restore_at = Some(content_end);
+        self.overlay_active = false;
+    }
+
+    /// `foreach (var button in leftButtonsFlow) button.BypassAutoSizeAxes = Axes.None`
+    fn restore_autosize(&mut self, tree: &mut Tree) {
+        for b in &self.buttons {
+            tree.set_bypass_auto_size_axes(b.root, Axes::NONE);
+        }
     }
 
     /// The clicks since the last call.
@@ -265,6 +335,11 @@ impl Footer {
     /// The hover colours (`UpdateDisplay`, `ShearedButton.updateState`): run when a button's hover state changed. Also the mods button's
     /// `Update`.
     pub fn update(&mut self, tree: &mut Tree) {
+        let now = tree.time_of(self.root);
+        if self.restore_at.is_some_and(|t| now >= t) {
+            self.restore_at = None;
+            self.restore_autosize(tree);
+        }
         let p = self.provider;
         for b in &mut self.buttons {
             let hovered = b.hovered.get();
@@ -274,6 +349,13 @@ impl Footer {
             }
             if let Some(m) = b.mods.as_mut() {
                 m.update(tree);
+            }
+        }
+        // `OnLoadComplete` of each button: after `ScreenFooterButton.LoadComplete` (which finishes the transforms, so these must come later)
+        if self.appear_after.is_some_and(|t| now > t) && self.buttons.iter().all(|b| b.mods.as_ref().is_none_or(ModsDisplayNodes::loaded)) {
+            self.appear_after = None;
+            for (i, b) in self.buttons.iter().enumerate() {
+                appear_from_bottom(tree, b.content, i as f64 * DELAY_PER_BUTTON);
             }
         }
         let hovered = self.back.hovered.get();
@@ -303,6 +385,24 @@ impl Footer {
     pub fn flash_random_text(&self, _tree: &mut Tree, _rewind: bool) {
         // shortcut: `FooterButtonRandom.updateText` (the shift-held "Rewind" text) is not ported
     }
+}
+
+/// lazer: ScreenFooterButton.AppearFromBottom
+fn appear_from_bottom(tree: &mut Tree, content: NodeId, delay: f64) {
+    tree.finish_transforms(content, None);
+    let s = tree.apply_op(content, Op::MoveToY { y: 100.0, duration: 0.0, easing: Easing::None });
+    let s = tree.seq_append_op(s, Op::FadeOut { duration: 0.0, easing: Easing::None });
+    let s = tree.seq_delay(s, delay);
+    let s = tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: 240.0, easing: Easing::OutCubic });
+    tree.seq_append_op(s, Op::FadeIn { duration: 240.0, easing: Easing::OutCubic });
+}
+
+/// lazer: ScreenFooterButton.DisappearToBottom (without `expire`: the buttons of an overlay come back)
+fn disappear_to_bottom(tree: &mut Tree, content: NodeId, delay: f64) {
+    tree.finish_transforms(content, None);
+    let s = tree.delay(content, delay);
+    let s = tree.seq_append_op(s, Op::FadeOut { duration: 240.0, easing: Easing::InOutCubic });
+    tree.seq_append_op(s, Op::MoveToY { y: 100.0, duration: 240.0, easing: Easing::InOutCubic });
 }
 
 /// framework: Color4Extensions.Lighten
@@ -405,7 +505,7 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     // hover tracking and the click flash (`Flash`: FadeOutFromOne 800 OutQuint); the hit area is the sheared content
     let hovered = Rc::new(Cell::new(false));
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, root, mods }
+    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, root, mods, kind, content, state_hidden: Rc::new(Cell::new(false)) }
 }
 
 /// `ScreenBackButton` (a `ShearedButton`, 240 x 50, pink).
@@ -498,4 +598,72 @@ pub(crate) fn back_button(tree: &mut Tree, input: &mut InputManager, parent: Nod
 /// the click handler there also does the hover work through this).
 pub fn button_flash(tree: &mut Tree, flash: NodeId) {
     tree.apply_op(flash, Op::FadeOutFromOne { duration: 800.0, easing: Easing::OutQuint });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Easing.OutCubic` and `Easing.InOutCubic` of the framework, at `p` in 0..1.
+    fn out_cubic(p: f64) -> f64 {
+        let q = p - 1.0;
+        q * q * q + 1.0
+    }
+    fn in_out_cubic(p: f64) -> f64 {
+        if p < 0.5 {
+            4.0 * p * p * p
+        } else {
+            let q = p - 1.0;
+            1.0 + 4.0 * q * q * q
+        }
+    }
+
+    fn setup() -> (Tree, NodeId) {
+        let mut t = Tree::new();
+        let root = t.root();
+        let n = t.add(root, Kind::Container);
+        t.set_clock_time(ClockId(0), 1000.0);
+        t.update();
+        (t, n)
+    }
+
+    fn at(t: &mut Tree, time: f64) {
+        t.set_clock_time(ClockId(0), time);
+        t.update();
+    }
+
+    /// PROVEN for the song select's entry (oracle `nm-appear` golden): `AppearFromBottom(delay)`: the content jumps to y 100 and alpha 0 at
+    /// once, waits `delay`, then moves to 0 and fades in over 240 ms with OutCubic. With no delay too: the instant start values come first.
+    #[test]
+    fn appear_from_bottom_waits_then_slides_up_with_out_cubic() {
+        for delay in [0.0, 30.0, 60.0] {
+            let (mut t, n) = setup();
+            appear_from_bottom(&mut t, n, delay);
+            at(&mut t, 1000.0);
+            assert_eq!((t.node(n).position.y, t.node(n).alpha), (100.0, 0.0), "delay {delay}: at the start");
+            for dt in [delay, delay + 12.0, delay + 100.0, delay + 240.0] {
+                at(&mut t, 1000.0 + dt);
+                let p = ((dt - delay) / 240.0).clamp(0.0, 1.0);
+                let e = out_cubic(p);
+                assert!((t.node(n).position.y as f64 - 100.0 * (1.0 - e)).abs() < 1e-3, "delay {delay} y at +{dt}: {}", t.node(n).position.y);
+                assert!((t.node(n).alpha as f64 - e).abs() < 1e-3, "delay {delay} alpha at +{dt}: {}", t.node(n).alpha);
+            }
+        }
+    }
+
+    /// STRONG (ScreenFooterButton.DisappearToBottom): after `delay` the content fades out and moves down 100 together over 240 ms,
+    /// InOutCubic; before that nothing moves.
+    #[test]
+    fn disappear_to_bottom_fades_and_moves_down_with_in_out_cubic() {
+        let (mut t, n) = setup();
+        disappear_to_bottom(&mut t, n, 60.0);
+        at(&mut t, 1050.0);
+        assert_eq!((t.node(n).position.y, t.node(n).alpha), (0.0, 1.0));
+        for dt in [60.0, 100.0, 180.0, 300.0, 500.0] {
+            at(&mut t, 1000.0 + dt);
+            let e = in_out_cubic(((dt - 60.0) / 240.0).clamp(0.0, 1.0));
+            assert!((t.node(n).position.y as f64 - 100.0 * e).abs() < 1e-3, "y at +{dt}: {}", t.node(n).position.y);
+            assert!((t.node(n).alpha as f64 - (1.0 - e)).abs() < 1e-3, "alpha at +{dt}: {}", t.node(n).alpha);
+        }
+    }
 }

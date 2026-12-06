@@ -56,6 +56,11 @@ impl ModsLayer {
         ModsLayer { overlay, footer, open: false, map, footer_version: u64::MAX, scroll_pending: false, mods: Vec::new(), now: 0.0, pending: Default::default() }
     }
 
+    /// The footer content's node: its `LatestTransformEndTime` says when the screen footer's buttons may take their space again.
+    pub fn footer_content(&self) -> osu_ui::NodeId {
+        self.footer.root
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -64,15 +69,17 @@ impl ModsLayer {
         &self.mods
     }
 
-    /// Opens the overlay (`ModSelectOverlay.Show`) with `mods` selected and the numbers of the selected difficulty.
-    pub fn open(&mut self, tree: &mut Tree, mods: &[Mod], map: MapInfo) {
+    /// Opens the overlay (`ModSelectOverlay.Show`) with `mods` selected and the numbers of the selected difficulty. `footer_delay` is
+    /// the wait before the footer content shows: 60 ms while the screen footer's buttons slide away, else 0
+    /// (lazer: ScreenFooter.RegisterActiveOverlayContainer, `this.Delay(60).Schedule(() => content?.Show())`).
+    pub fn open(&mut self, tree: &mut Tree, mods: &[Mod], map: MapInfo, footer_delay: f64) {
         self.map = map;
         self.mods = mods.to_vec();
         self.overlay.set_selected(mods);
         self.footer_version = u64::MAX;
         self.open = true;
         self.overlay.show(tree, 0.0);
-        self.footer.show(tree, 0.0);
+        self.footer.show(tree, footer_delay);
         self.scroll_pending = true;
     }
 

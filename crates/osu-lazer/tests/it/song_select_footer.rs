@@ -67,6 +67,124 @@ fn check_case(case: &str, mods: &str) {
     assert_eq!(checked, 4, "{case}: the frames from 300 ms on:\n{text}");
 }
 
+/// PROVEN: the buttons come in as lazer does (`ScreenFooter.SetButtons`: `AppearFromBottom(index * 30)` of each button's content, starting the
+/// frame after the footer shows): the alpha and the Y of each button's content, and of the footer itself, match the oracle at every frame of
+/// the first 300 ms. The golden is the oracle's own: `ui-tree song-select-footer --map reference/maps/linear.osu --size 1920x1080 --times
+/// 0,16,32,48,64,80,96,128,160,200,240,280,300` (`nm-appear.json`). (The whole tree is not compared before 300 ms: lazer's async-loaded
+/// pieces of the Random button are `Ready` there.)
+#[test]
+fn buttons_appear_from_the_bottom_one_after_another() {
+    let golden = root().join("reference/golden/ui/song-select-footer/nm-appear.json");
+    let assets = root().join(".assets/lazer");
+    if !golden.exists() || !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!("{} or .assets/lazer is missing", golden.display());
+        return;
+    }
+    let times = [0.0, 16.0, 32.0, 48.0, 64.0, 80.0, 96.0, 128.0, 160.0, 200.0, 240.0, 280.0, 300.0];
+    let mut s = FooterSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: times.to_vec(), assets, mods: String::new(), map: ORACLE_MAP });
+    s.run(300.0);
+    let g: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&golden).expect("golden")).expect("golden json");
+    assert_eq!(s.snapshots.len(), times.len());
+    // `(type, alpha, y)` of the footer, of each button and of the button's first container child (its `Content`)
+    let rows = |nodes: &[serde_json::Value]| -> Vec<(String, f64, f64)> {
+        let mut out = Vec::new();
+        for (i, n) in nodes.iter().enumerate() {
+            let t = n["type"].as_str().unwrap_or("");
+            let path = n["path"].as_str().unwrap_or("");
+            if i == 0 || t.starts_with("FooterButton") {
+                out.push((t.to_string(), n["alpha"].as_f64().unwrap(), n["position"][1].as_f64().unwrap()));
+                if i != 0 {
+                    let c = nodes.iter().find(|m| m["path"].as_str() == Some(&format!("{path}.1"))).expect("content");
+                    out.push((format!("{t} content"), c["alpha"].as_f64().unwrap(), c["position"][1].as_f64().unwrap()));
+                }
+            }
+        }
+        out
+    };
+    for (k, snap) in s.snapshots.iter().enumerate() {
+        let ours: Vec<serde_json::Value> = snap.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+        let theirs = g["snapshots"][k]["nodes"].as_array().expect("nodes");
+        let (a, b) = (rows(&ours), rows(theirs));
+        assert_eq!(a.len(), 7, "the footer, three buttons and their contents");
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.0, y.0);
+            assert!((x.1 - y.1).abs() < 0.002 && (x.2 - y.2).abs() < 0.02, "t={}: {} alpha {} y {} vs the oracle's alpha {} y {}", snap.time, x.0, x.1, x.2, y.1, y.2);
+        }
+    }
+}
+
+/// The width of the `Left footer buttons` flow (a bypassed button does not count in it).
+fn flow_width(s: &FooterSlice) -> f64 {
+    let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+    nodes.iter().find(|n| n["name"] == "Left footer buttons").expect("flow")["size"][0].as_f64().unwrap()
+}
+
+/// `(alpha, x, y)` of the content of the footer button of type `ty` (the dump's first child of the button, `.1`) and the button's own x.
+fn button_state(s: &FooterSlice, ty: &str) -> (f64, f64, f64, f64) {
+    let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+    let b = nodes.iter().find(|n| n["type"] == ty).expect("button");
+    let path = format!("{}.1", b["path"].as_str().unwrap());
+    let c = nodes.iter().find(|n| n["path"].as_str() == Some(path.as_str())).expect("content");
+    (c["alpha"].as_f64().unwrap(), c["position"][0].as_f64().unwrap(), c["position"][1].as_f64().unwrap(), b["position"][0].as_f64().unwrap())
+}
+
+/// STRONG (`ScreenFooter.RegisterActiveOverlayContainer` / `clearActiveOverlayContainer`, `ScreenFooterButton.DisappearToBottom` /
+/// `AppearFromBottom`): while an overlay is open the buttons after Mods fade out and slide down 100 over 240 ms (InOutCubic, no stagger) and
+/// leave the flow; the Mods button stays; the overlay's footer content waits 60 ms. On close they come back (OutCubic, 240 ms) and take their
+/// room again when the overlay's content is gone. No oracle golden: lazer's harness does not open the overlay from a click.
+#[test]
+fn buttons_after_mods_slide_down_while_the_overlay_is_open() {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let mut s = FooterSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, mods: String::new(), map: ORACLE_MAP });
+    s.run(1000.0);
+    assert_eq!(button_state(&s, "FooterButtonRandom"), (1.0, 0.0, 0.0, 123.0));
+    let delay = s.footer.register_active_overlay(&mut s.tree);
+    assert_eq!(delay, 60.0, "the overlay's footer content waits while buttons slide away");
+    let ease_io = |p: f64| if p < 0.5 { 4.0 * p * p * p } else { 1.0 + 4.0 * (p - 1.0).powi(3) };
+    let ease_out = |p: f64| (p - 1.0).powi(3) + 1.0;
+    // the transforms start at the clock's time of the call (1000)
+    for t in (1004..=1300).step_by(4) {
+        s.step(t as f64);
+        if t == 1120 {
+            let e = ease_io(120.0 / 240.0);
+            let (a, _, y, _) = button_state(&s, "FooterButtonOptions");
+            assert!((a - (1.0 - e)).abs() < 0.01 && (y - 100.0 * e).abs() < 0.5, "halfway down: alpha {a} y {y}");
+        }
+    }
+    for ty in ["FooterButtonRandom", "FooterButtonOptions"] {
+        let (a, _, y, _) = button_state(&s, ty);
+        assert_eq!((a, y), (0.0, 100.0), "{ty} is gone");
+    }
+    assert_eq!(button_state(&s, "FooterButtonMods"), (1.0, 0.0, 0.0, 0.0), "the Mods button stays");
+    // `BypassAutoSizeAxes = Axes.X`: the flow is only as wide as the Mods button, so the overlay's content sits next to it
+    assert_eq!(flow_width(&s), 116.0);
+    // closing at 1300, the content of the overlay ends at 1500
+    s.footer.clear_active_overlay(&mut s.tree, 1500.0);
+    for t in (1304..=1420).step_by(4) {
+        s.step(t as f64);
+    }
+    let (a, _, y, x) = button_state(&s, "FooterButtonRandom");
+    // 1420 is 120 ms into the 240 ms of OutCubic (started with the clock at 1300)
+    let e = ease_out(120.0 / 240.0);
+    assert!((a - e).abs() < 0.01 && (y - 100.0 * (1.0 - e)).abs() < 1.0, "coming back: alpha {a} y {y} expected {e}");
+    let _ = x;
+    assert_eq!(flow_width(&s), 116.0, "still bypassed until the overlay content is gone");
+    for t in (1424..=1496).step_by(4) {
+        s.step(t as f64);
+    }
+    assert_eq!(flow_width(&s), 116.0, "the content of the overlay is still leaving");
+    for t in (1500..=1544).step_by(4) {
+        s.step(t as f64);
+    }
+    assert_eq!(button_state(&s, "FooterButtonRandom"), (1.0, 0.0, 0.0, 123.0), "back in place and in the flow");
+    assert_eq!(button_state(&s, "FooterButtonOptions"), (1.0, 0.0, 0.0, 246.0));
+    assert_eq!(flow_width(&s), 362.0, "the buttons count in the flow again");
+}
+
 #[test]
 fn no_mods() {
     check_case("nm", "");

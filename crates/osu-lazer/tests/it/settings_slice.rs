@@ -64,14 +64,11 @@ fn differences(oracle: &[Node], rust: &[Node], prefix: &str) -> Diff {
 }
 
 /// What differs, and why (each is known, none is a rule of the panel):
-/// - the oracle's "Hit animations" item has a hint text icon (`ArbitraryDrawableWrapper`) that `osu-ui` cannot draw: 3 nodes only the oracle has.
+/// - nothing is only in the oracle: the hint icon of "Hit animations" (`ArbitraryDrawableWrapper`) is drawn too.
 /// - sections the oracle never scrolled to are frozen in their first frame (their animations never advance), so a `SettingsRevertToDefaultButton`
 ///   that should have faded in is not present there: its nodes are only here. A scripted dump of the section (below) has none of these.
 fn assert_only_known(only_oracle: &[(String, String)], only_rust: &[(String, String)], reverts: &[String], what: &str) {
-    for (p, t) in only_oracle {
-        assert!(["OsuSpriteText", "ArbitraryDrawableWrapper", "SpriteIcon"].contains(&t.as_str()), "{what}: only the oracle has {p} ({t})");
-    }
-    assert!(only_oracle.len() <= 3, "{what}: {} nodes only the oracle has", only_oracle.len());
+    assert!(only_oracle.is_empty(), "{what}: nodes only the oracle has: {only_oracle:?}");
     for (p, t) in only_rust {
         assert!(reverts.iter().any(|r| p == r || p.starts_with(&format!("{r}."))), "{what}: only this panel has {p} ({t})");
     }

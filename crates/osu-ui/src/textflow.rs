@@ -10,6 +10,9 @@ use crate::math::*;
 use crate::node::*;
 use crate::tree::Tree;
 
+/// The class name of the wrapper `OsuTextFlowContainer.AddArbitraryDrawable` makes.
+pub const ARBITRARY_DRAWABLE_WRAPPER: &str = "ArbitraryDrawableWrapper";
+
 /// `TextFlowContainer.InnerFlow`'s own properties.
 #[derive(Clone, Copy, Debug)]
 pub struct TextFlowState {
@@ -118,6 +121,16 @@ impl Tree {
             first = false;
         }
         out
+    }
+
+    /// `OsuTextFlowContainer.AddArbitraryDrawable(drawable)`: the drawable is wrapped in an `ArbitraryDrawableWrapper` (a container
+    /// with `AutoSizeAxes = Both`) that is one part of the flow. Returns the wrapper; the caller adds the drawable to it.
+    /// lazer: OsuTextFlowContainer.AddArbitraryDrawable
+    pub fn text_flow_add_arbitrary_drawable(&mut self, f: TextFlow) -> NodeId {
+        let w = self.add(f.inner, Kind::Container);
+        self.set_type_name(w, ARBITRARY_DRAWABLE_WRAPPER);
+        self.set_auto_size_axes(w, Axes::BOTH);
+        w
     }
 
     /// `TextFlowContainer.NewLine()` / `NewParagraph()`
@@ -246,6 +259,11 @@ impl Tree {
 
     /// `(c as IHasLineBaseHeight)?.LineBaseHeight`: a `SpriteText` has one (the framework throws for more than one line).
     fn text_line_base_height(&self, c: NodeId) -> Option<f32> {
+        // lazer: OsuTextFlowContainer.ArbitraryDrawableWrapper.LineBaseHeight (`lineBaseHeightSource?.LineBaseHeight ?? DrawHeight`; the
+        // wrapped drawables used here, `SpriteIcon`, have no `IHasLineBaseHeight`)
+        if self.node(c).type_name == Some(ARBITRARY_DRAWABLE_WRAPPER) {
+            return Some(self.draw_size(c).y);
+        }
         let t = self.node(c).text.as_deref()?;
         Some(t.line_base_height.expect("Cannot return a LineBaseHeight from a text with more than one line."))
     }
