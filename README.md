@@ -26,9 +26,9 @@ osu-rs is an unofficial practice client for osu!standard. It plays your lazer ma
 | Memory in play | 305 MB | 842 MB |
 | CPU in play | 41 %² | 111 % |
 
-¹ With exclusive audio; 8.1 ms shared. ² Of one core.
+<sub><i>¹ With exclusive audio; 8.1 ms shared. ² Of one core.</i></sub>
 
-These are beta numbers from one PC. Lazer's frame-to-display time includes Windows composing its frames. A fair rerun on a quiet PC, with a script you can run yourself, comes before the 1.0 release.
+<sub><i>These are beta numbers from one PC. Lazer's frame-to-display time includes Windows composing its frames. A fair rerun on a quiet PC, with a script you can run yourself, comes before the 1.0 release.</i></sub>
 
 ## Practice tools
 
@@ -105,8 +105,10 @@ Contributor rules are in `AGENTS.md`. The lazer answer tool is `tools/lazer-orac
 
 ## Licence
 
-osu-rs is MIT licensed. It ports MIT code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map). Their notices are in `LICENSES/`, and ported code is marked with `// lazer:` comments.
+osu-rs is MIT licensed. It ports MIT code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map).
 
-Lazer's game resources are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not in this repo.
+<sub><i>Their notices are in <code>LICENSES/</code>, and ported code is marked with <code>// lazer:</code> comments.</i></sub>
 
-osu-rs is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.
+<sub><i>Lazer's game resources are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not in this repo.</i></sub>
+
+<sub><i>osu-rs is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.</i></sub>
