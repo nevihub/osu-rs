@@ -12,6 +12,7 @@ pub mod capture;
 pub mod cursor;
 pub mod cursor_trail;
 pub mod dho;
+pub mod flashlight;
 pub mod follow_points;
 pub mod judgement;
 pub mod nested;
@@ -20,6 +21,7 @@ pub mod spinner;
 
 use crate::argon::circle::HitResult as CircleResult;
 use crate::argon::colour::accent_colour;
+use crate::argon::visibility::{ObjectVisibility, VisibilityMods};
 use crate::argon::{ArgonSkin, DrawableHitCircle, Stage};
 use osu_core::{HitObject, HitObjectKind, NestedKind as CoreNested};
 use osu_judge::{HitResult as JResult, Judge, Judgement};
@@ -127,6 +129,8 @@ pub struct Playfield {
     trail_clock: Option<f64>,
     /// the renderer's slider mesh ids of this playfield's sliders are `mesh_id_base + index + 1` (see [`slider_mesh_id`])
     mesh_id_base: u64,
+    /// lazer: `ModWithVisibilityAdjustment.FirstObject` (the first object that is not a spinner), when a visibility mod is on
+    first_adjustable: Option<usize>,
 }
 
 /// The renderer's mesh id (before the window layout is mixed in, see [`renderer_mesh_id`]) of the body of the slider `index`, for a
@@ -180,7 +184,42 @@ impl Playfield {
         pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
-        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base }
+        Playfield { stage, follow_points, skin, assets, clock, objects: objects.to_vec(), slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; objects.len()], free_sliders: 0, pass: 0, born: vec![u64::MAX; objects.len()], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; objects.len()], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
+    }
+
+    /// Turns Hidden and Traceable on or off for the objects made from now on (call it before the first `create_due`).
+    ///
+    /// lazer: `OsuModHidden` / `OsuModTraceable` (`ApplyToDrawableHitObject`), `ModWithVisibilityAdjustment.ApplyToBeatmap` (the first
+    /// object that is not a spinner gets the increased visibility state when `OsuSetting.IncreaseFirstObjectVisibility` is on).
+    pub fn set_visibility(&mut self, mods: VisibilityMods) {
+        self.skin.vis = ObjectVisibility { mods, increased: false };
+        self.first_adjustable = if mods.active() { self.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_))) } else { None };
+    }
+
+    /// The cursor's node (`OsuCursorContainer`), for a host that draws it over other layers (see [`flashlight::add_node`]).
+    pub fn cursor_node(&self) -> NodeId {
+        self.cursor.root
+    }
+
+    /// The sliders that are on the playfield (created, not gone), later objects first: what `OsuFlashlight.OnSliderUpdate` sees. Fills `out`.
+    pub fn live_sliders(&self, out: &mut Vec<flashlight::LiveSlider>) {
+        out.clear();
+        for &i in self.live.iter().rev() {
+            if let Slot::Slider(s) = &self.slots[i] {
+                out.push(flashlight::LiveSlider { index: i, start_time: self.objects[i].start_time, tracking: s.tracking() });
+            }
+        }
+    }
+
+    /// The window pixels of one osu! pixel of the playfield (`OsuPlayfieldAdjustmentContainer`: 80 % of the window, 4:3, fit).
+    pub fn pixels_per_osu_pixel(window: [f32; 2]) -> f32 {
+        0.8 * (window[0] / 512.0).min(window[1] / 384.0)
+    }
+
+    /// The window position of a point of the playfield (osu! pixels). The playfield sits 8 scaled pixels below the centre (`ScalingContainer`).
+    pub fn to_window(window: [f32; 2], x: f32, y: f32) -> [f32; 2] {
+        let s = Self::pixels_per_osu_pixel(window);
+        [window[0] / 2.0 + (x - 256.0) * s, window[1] / 2.0 + (y - 192.0) * s + 8.0 * s]
     }
 
     /// The replay's input of the pass (the cursor's position and keys), at the clock's time: the input phase of the frame.
@@ -245,6 +284,7 @@ impl Playfield {
             }
             self.pending_next += 1;
             let slot = &mut self.slots[i];
+            self.skin.vis.increased = self.skin.vis.mods.increase_first_object_visibility && self.first_adjustable == Some(i);
             {
                 {
                     // HitObjectContainer.Compare: later hit objects are earlier in the list (drawn behind)

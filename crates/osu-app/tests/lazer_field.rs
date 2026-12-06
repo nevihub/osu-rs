@@ -73,11 +73,10 @@ fn autoplay(map: &Arc<PlayableBeatmap>, play: &mut PlayMode, field: &mut LazerFi
 
 #[test]
 fn the_skin_the_presentation_and_hidden_choose_the_playfield() {
-    assert!(choose(Presentation::Lazer, false, Some("argon"), false));
-    assert!(!choose(Presentation::Stable, false, Some("argon"), false), "Stable keeps the legacy painter");
-    assert!(!choose(Presentation::Lazer, true, Some("argon"), false), "a loaded file skin keeps the legacy painter");
-    assert!(!choose(Presentation::Lazer, false, Some("argon"), true), "Hidden is not ported");
-    assert!(!choose(Presentation::Lazer, true, Some("triangles"), false), "a loaded file skin keeps the legacy painter");
+    assert!(choose(Presentation::Lazer, false, Some("argon")));
+    assert!(!choose(Presentation::Stable, false, Some("argon")), "Stable keeps the legacy painter");
+    assert!(!choose(Presentation::Lazer, true, Some("argon")), "a loaded file skin keeps the legacy painter");
+    assert!(!choose(Presentation::Lazer, true, Some("triangles")), "a loaded file skin keeps the legacy painter");
 }
 
 /// The Triangles skin builds lazer's playfield with the Triangles pieces: its tree is not the Argon one.

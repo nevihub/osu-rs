@@ -479,6 +479,21 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
+    // lazer: Shaders/sh_CircularFlashlight.fs getColourAt and sh_Flashlight.h main (wrap T bit 8): the block is a record of the mask table
+    // (row0: position (window pixels), radius = length(flashlightSize), dim; row1.x: smoothness)
+    if ((i.ids.w & 256u) != 0u) {
+        let b = masks[u32(i.triangle.x)];
+        let radius = b.row0.z;
+        let smoothness = b.row1.x;
+        let dist = length(b.row0.xy - frag.xy);
+        var cover = 1.0;
+        if (radius > 0.0) {
+            cover = smoothstep(radius, radius * smoothness, dist);
+        }
+        let col = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
+        return mix(col * vec4<f32>(1.0, 1.0, 1.0, cover), vec4<f32>(0.0, 0.0, 0.0, col.a), b.row0.w);
+    }
+
     // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main (wrap T bits 5 and 6); the block is a record of the mask table
     if ((i.ids.w & 96u) != 0u) {
         let b = masks[u32(i.triangle.x)];

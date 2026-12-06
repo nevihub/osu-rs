@@ -49,7 +49,7 @@ namespace LazerOracle
     public sealed class LoadedMap
     {
         /// <summary>Mod codes this tool accepts.</summary>
-        public static readonly string[] SUPPORTED_MODS = { "HR", "EZ", "DT", "HT", "HD" };
+        public static readonly string[] SUPPORTED_MODS = { "HR", "EZ", "DT", "HT", "HD", "FL", "TC", "NF", "SD", "PF" };
 
         public required string Md5 { get; init; }
         public required FileWorkingBeatmap Working { get; init; }

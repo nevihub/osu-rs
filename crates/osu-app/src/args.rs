@@ -21,6 +21,8 @@ pub struct Args {
     /// 1-based number of the match to play.
     pub pick: usize,
     pub mods: Mods,
+    /// The mods osu-core's `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect).
+    pub extras: crate::mod_extras::ModExtras,
     pub rate: Option<f64>,
     pub index: Option<PathBuf>,
     pub osz: Option<PathBuf>,
@@ -105,6 +107,11 @@ impl Args {
         if self.fps_cap_cli { self.fps_cap } else { from_settings }
     }
 
+    /// Whether the play really ends when it fails (`--fail`, Sudden Death, Perfect; never with No Fail).
+    pub fn enforce_fail(&self) -> bool {
+        self.extras.enforce_fail(self.fail)
+    }
+
     pub fn offscreen(&self) -> bool {
         self.png.is_some() || self.png_dir.is_some() || self.fixture.is_some()
     }
@@ -141,6 +148,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         words: Vec::new(),
         pick: 1,
         mods: Mods::none(),
+        extras: crate::mod_extras::ModExtras::default(),
         rate: None,
         index: None,
         osz: None,
@@ -194,7 +202,11 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                 }
                 a.pick = n as usize;
             }
-            "--mods" => a.mods = Mods::from_codes(&value(&mut it, "--mods")?).map_err(|e| e.to_string())?,
+            "--mods" => {
+                let (core, extras) = crate::mod_extras::ModExtras::split_codes(&value(&mut it, "--mods")?)?;
+                a.mods = Mods::from_codes(&core).map_err(|e| e.to_string())?;
+                a.extras = extras;
+            }
             "--rate" => a.rate = Some(number(&mut it, "--rate")?),
             "--index" => a.index = Some(value(&mut it, "--index")?.into()),
             "--osz" => a.osz = Some(value(&mut it, "--osz")?.into()),

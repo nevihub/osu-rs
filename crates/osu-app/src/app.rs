@@ -108,7 +108,7 @@ enum Screen {
 /// (another difficulty) never finds the meshes of the one before under its ids.
 fn start_prewarm(pf: &Playfield, args: &Args) -> crate::prewarm::Prewarm {
     // the skin is not loaded yet: a file skin makes `choose` false by `builtin_hud`, as the attach has it from `legacy`
-    if crate::lazer_field::choose(crate::settings::presentation(), false, args.skin.as_deref(), pf.map.mods.hidden) {
+    if crate::lazer_field::choose(crate::settings::presentation(), false, args.skin.as_deref()) {
         crate::prewarm::Prewarm::start_lazer(osu_lazer::playfield::slider_mesh_jobs(&pf.map.objects, pf.slider_id_base()))
     } else {
         crate::prewarm::Prewarm::start(pf.slider_jobs())
@@ -116,12 +116,12 @@ fn start_prewarm(pf: &Playfield, args: &Args) -> crate::prewarm::Prewarm {
 }
 
 /// The mods the HUD lists: Auto first, then the play's own.
-fn hud_mod_list(auto: bool, mods: &Mods) -> crate::legacy::overlay::ModList {
+fn hud_mod_list(auto: bool, mods: &Mods, extras: &crate::mod_extras::ModExtras) -> crate::legacy::overlay::ModList {
     let mut list = crate::legacy::overlay::ModList::default();
     if auto {
         list.push("AT");
     }
-    for c in mods.codes() {
+    for c in mods.codes().into_iter().chain(extras.codes()) {
         list.push(c);
     }
     list
@@ -483,12 +483,13 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         Some(p) => Some(load_replay(p, &map)?),
         None => None,
     };
-    play_mode.set_enforce_fail(args.fail);
+    play_mode.set_enforce_fail(args.enforce_fail());
+    play_mode.set_fail_conditions(args.extras.fail_conditions());
     play_mode.set_section(section.range());
     let scorable = !args.auto && replay.is_none() && first <= lead_in && section.range().is_none();
     // --no-mouse-buttons, or lazer's "Disable mouse buttons during gameplay" setting (F10 flips and saves it)
     let (mods, mouse_buttons) = (args.mods, !(args.no_mouse_buttons || crate::settings::current().disable_mouse_buttons));
-    let mod_list = hud_mod_list(args.auto, &mods);
+    let mod_list = hud_mod_list(args.auto, &mods, &args.extras);
     let mut judge: Box<dyn Judging> = Box::new(play_mode);
     audio.set_rate(rate);
     judge.set_rate(rate);
@@ -873,7 +874,7 @@ impl App {
     }
 
     fn score_record(&self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
-        let mut mods: Vec<String> = self.mods.codes().into_iter().map(str::to_string).collect();
+        let mut mods: Vec<String> = self.mods.codes().into_iter().chain(self.args.extras.codes()).map(str::to_string).collect();
         for (name, v) in [("CS", self.mods.overrides.cs), ("AR", self.mods.overrides.ar), ("OD", self.mods.overrides.od), ("HP", self.mods.overrides.hp)] {
             if let Some(v) = v {
                 mods.push(format!("{name}{v:.1}"));
@@ -1029,7 +1030,7 @@ impl App {
         if let Some(l) = &self.legacy {
             pf.recolour(l);
         }
-        let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, self.args.fail, self.section.range());
+        let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, self.args.enforce_fail(), self.args.extras.fail_conditions(), self.section.range());
         self.drain_input();
         self.judge = Box::new(play);
         self.feeder.reset();
@@ -1043,7 +1044,7 @@ impl App {
         }
         self.prewarm = Some(start_prewarm(&pf, &self.args));
         self.pf = pf;
-        self.mod_list = hud_mod_list(self.args.auto, &mods);
+        self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;
         self.trail.clear();
         self.result_shown = false;
@@ -1061,7 +1062,7 @@ impl App {
             pitch_kept: self.pitch_kept,
             show_ur: self.show_ur,
             failed: self.fail_at,
-            fail_on: self.args.fail,
+            fail_on: self.args.enforce_fail(),
             mouse_buttons: self.mouse_buttons,
         }
     }
@@ -1583,7 +1584,7 @@ impl App {
         }
         self.play_sounds();
         // `--fail`: the play stops where lazer's health runs out.
-        if self.args.fail && self.fail_at.is_none() && self.judge.is_failed() {
+        if self.args.enforce_fail() && self.fail_at.is_none() && self.judge.is_failed() {
             let at = self.judge.would_fail().map_or(t, |f| f.time);
             self.fail_at = Some(at);
             self.audio.pause();
@@ -1735,7 +1736,7 @@ impl App {
                     "hardrock" => codes.contains(&"HR"),
                     "doubletime" => codes.contains(&"DT"),
                     "hidden" => codes.contains(&"HD"),
-                    "nofail" => !self.args.fail && sm.would_fail_ms.is_some(),
+                    "nofail" => self.args.extras.no_fail || (!self.args.enforce_fail() && sm.would_fail_ms.is_some()),
                     "autoplay" => self.args.auto,
                     _ => false,
                 };
@@ -2163,13 +2164,16 @@ impl App {
         self.lazer_hud = Some(hud);
     }
 
-    /// Presentation=Lazer with the Argon or Triangles skin (and no Hidden): this play draws lazer's playfield. Its fonts and textures are loaded on
+    /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on
     /// the first such play of the run and kept in `kit`; each play builds only its playfield.
-    // shortcut: a file skin and Hidden keep the legacy painter; upgrade when lazer's legacy skin
-    // playfields and OsuModHidden are ported.
+    // shortcut: a file skin keeps the legacy painter; upgrade when lazer's legacy skin playfields are ported.
     fn attach_lazer_field(&mut self, kit: &mut Kit) {
         self.lazer_field = None;
-        if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref(), self.pf.map.mods.hidden) {
+        if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
+            if self.args.extras.draws() {
+                // shortcut: the legacy painter has no Traceable or Flashlight; upgrade when lazer's legacy skin playfields are ported.
+                crate::diag_warn!("osu-app: Traceable and Flashlight are drawn only by lazer's playfield (Presentation Lazer, Argon or Triangles skin); this play shows neither");
+            }
             return;
         }
         let mut field = match kit.lazer_field.take() {
@@ -2198,6 +2202,7 @@ impl App {
             }
         };
         field.set_skin(crate::lazer_field::skin_kind(self.args.skin.as_deref()));
+        field.set_mods(self.pf.map.mods.hidden, self.args.extras);
         field.begin_play();
         self.lazer_field = Some(field);
     }

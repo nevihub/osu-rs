@@ -389,6 +389,12 @@ impl Judge {
         self.st.health.set_enforce_fail(enforce);
     }
 
+    /// The fail conditions of Sudden Death and Perfect (lazer: `HealthProcessor.FailConditions`); they count like an empty health bar.
+    /// Survives `reset` and `seek`.
+    pub fn set_fail_conditions(&mut self, c: crate::health::FailConditions) {
+        self.st.health.set_conditions(c);
+    }
+
     /// lazer: `ModEasyWithExtraLives.Retries`: how many times reaching the fail condition refills health to the maximum
     /// instead of failing. Starts as 2 with the Easy mod and 0 without. Survives `reset` and `seek`, which restore it
     /// (a fresh play has all its lives again).

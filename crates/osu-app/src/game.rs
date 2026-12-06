@@ -716,6 +716,7 @@ impl Game<'_, '_, '_> {
         // The command line with the settings as they are now (the panel may have changed them since the start).
         let mut a = with_settings(&self.base_args);
         a.mods = launch.mods;
+        a.extras = launch.extras;
         a.rate = Some(launch.rate);
         // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
         a.auto |= launch.auto;

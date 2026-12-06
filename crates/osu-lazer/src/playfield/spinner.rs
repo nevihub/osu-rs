@@ -218,6 +218,8 @@ pub struct DrawableSpinner {
     prev_view: SpinnerView,
     /// `ApplyCustomUpdateState` is subscribed by the disc's `LoadComplete`, after the first `UpdateState`
     custom_enabled: bool,
+    /// Hidden
+    vis: crate::argon::visibility::ObjectVisibility,
 }
 
 fn spinner_of(obj: &HitObject) -> &Spinner {
@@ -314,6 +316,7 @@ impl DrawableSpinner {
                 rotation: 0.0,
             },
             custom_enabled: false,
+            vis: skin.vis,
         };
         // nested hit objects (`CreateNestedHitObject`, `AddNestedHitObject`: `ticks.Add(tick)`)
         for k in 0..sp.ticks.len() {
@@ -548,6 +551,10 @@ impl StateHooks for DrawableSpinner {
 
     fn commit(&mut self, tree: &mut Tree, state: ArmedState) {
         self.state = state;
+        // `DrawableHitObject.IsPresent` (see `DrawableHitCircle::update_state`)
+        if self.vis.mods.active() {
+            tree.set_always_present(self.root, state == ArmedState::Idle);
+        }
         tree.set_hit_object(self.root, Some(self.info()));
     }
 
@@ -556,5 +563,7 @@ impl StateHooks for DrawableSpinner {
             let offset = self.abs_time.map_or(0.0, |t| t - self.end_time);
             self.piece.update_state_transforms(tree, state, offset, self.time_completed);
         }
+        // the mods' `ApplyCustomUpdateState` (subscribed when the drawable is added: before the first `UpdateState`)
+        self.vis.apply_spinner(tree, self.root, self.end_time, self.timing.time_preempt);
     }
 }

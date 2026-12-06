@@ -87,6 +87,6 @@ fn speed_reaches_the_judge_and_the_unstable_rate() {
     assert_eq!(b.judge().rate(), 1.5);
     b.set_rate(0.75);
     assert_eq!(b.judge().rate(), 0.75);
-    let p = practice::fresh_play(Arc::clone(&map), None, 0.0, 0.8, false, None);
+    let p = practice::fresh_play(Arc::clone(&map), None, 0.0, 0.8, false, Default::default(), None);
     assert_eq!(p.judge().rate(), 0.8);
 }

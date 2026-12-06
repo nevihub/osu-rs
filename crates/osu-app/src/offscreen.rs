@@ -102,7 +102,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let lead_in = pf.lead_in_ms();
     let mut section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
     judge.set_section(section.range());
-    judge.set_enforce_fail(args.fail);
+    judge.set_enforce_fail(args.enforce_fail());
+    judge.set_fail_conditions(args.extras.fail_conditions());
     // Presentation=Lazer with an Argon or Triangles skin: lazer's HUD, as in the window.
     let mut lazer_hud = match crate::lazer_hud::choose(crate::settings::presentation(), legacy.is_some(), args.skin.as_deref()) {
         Some(skin) => {
@@ -116,11 +117,12 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     // Presentation=Lazer with the Argon skin: lazer's playfield, as in the window. It sees every pass of the replay (a picture at
     // `t` is the end of the play so far); without a replay the judge-less watch mode has none and the legacy painter draws.
     // shortcut: a picture far into a long map runs every pass up to it through the field; upgrade with a seek that builds it there.
-    let mut lazer_field = match crate::lazer_field::choose(crate::settings::presentation(), legacy.is_some(), args.skin.as_deref(), map.mods.hidden) {
+    let mut lazer_field = match crate::lazer_field::choose(crate::settings::presentation(), legacy.is_some(), args.skin.as_deref()) {
         true if replay.is_some() => {
             let dir = crate::skin::asset_dir().ok_or("lazer's playfield needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut f = crate::lazer_field::LazerField::load(&dir)?;
             f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref()));
+            f.set_mods(map.mods.hidden, args.extras);
             f.begin_play();
             Some(f)
         }
@@ -215,7 +217,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 pitch_kept: true,
                 show_ur: true,
                 failed: None,
-                fail_on: args.fail,
+                fail_on: args.enforce_fail(),
                 mouse_buttons: true,
             },
             keys,

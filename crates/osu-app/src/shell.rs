@@ -31,6 +31,7 @@ pub enum Next {
 pub struct Launch {
     pub difficulty: DifficultyRef,
     pub mods: Mods,
+    pub extras: crate::mod_extras::ModExtras,
     pub rate: f64,
     /// The Auto mod was picked: the game plays itself (watch mode).
     pub auto: bool,
@@ -54,7 +55,7 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
         mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
     }
-    Launch { difficulty: req.difficulty, mods, rate: mods.rate, auto: o.auto }
+    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto }
 }
 
 /// The menu and the screen on show.

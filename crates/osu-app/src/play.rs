@@ -595,6 +595,10 @@ impl Judging for PlayMode {
         self.judge.set_enforce_fail(enforce);
     }
 
+    fn set_fail_conditions(&mut self, c: osu_judge::FailConditions) {
+        self.judge.set_fail_conditions(c);
+    }
+
     fn would_fail(&self) -> Option<FailInfo> {
         self.judge.would_have_failed()
     }

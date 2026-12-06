@@ -16,6 +16,7 @@ use crate::argon::main_circle_piece::{GRADIENT_THICKNESS, OUTER_GRADIENT_SIZE};
 use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars, OBJECT_DIMENSIONS, OBJECT_RADIUS};
 use crate::argon::samples::add_samples;
 use crate::argon::skin::ArgonSkin;
+use crate::argon::visibility::ObjectVisibility;
 use crate::argon::{ArmedState, CircleInit, DrawableHitCircle, HitResult};
 use osu_core::{HitObject, HitObjectKind, NestedKind, Slider};
 use osu_judge::HitResult as JResult;
@@ -104,6 +105,8 @@ pub struct DrawableSlider {
     combo_index: i32,
     index_in_combo: i32,
     hit_animations: bool,
+    /// Hidden and Traceable
+    vis: ObjectVisibility,
     state: ArmedState,
     pub result: Option<JResult>,
     abs_time: Option<f64>,
@@ -278,7 +281,7 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, d);
+            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, skin.vis, d);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -344,6 +347,7 @@ impl DrawableSlider {
             combo_index: obj.combo_index,
             index_in_combo: obj.index_in_combo,
             hit_animations: skin.hit_animations,
+            vis: skin.vis,
             state: ArmedState::Idle,
             result: None,
             abs_time: None,
@@ -498,6 +502,11 @@ impl DrawableSlider {
 
     pub fn start_time(&self) -> f64 {
         self.start_time
+    }
+
+    /// `DrawableSlider.Tracking`
+    pub fn tracking(&self) -> bool {
+        self.ball.tracking
     }
 
     pub fn state(&self) -> ArmedState {
@@ -877,10 +886,38 @@ impl StateHooks for DrawableSlider {
 
     fn commit(&mut self, tree: &mut Tree, state: ArmedState) {
         self.state = state;
+        // `DrawableHitObject.IsPresent` (see `DrawableHitCircle::update_state`)
+        if self.vis.mods.active() {
+            tree.set_always_present(self.root, state == ArmedState::Idle);
+        }
         tree.set_hit_object(self.root, Some(self.info()));
     }
 
     fn custom(&mut self, tree: &mut Tree, hit_time: f64, state: ArmedState) {
+        self.custom_ball(tree, hit_time, state);
+        // the mods' `ApplyCustomUpdateState`
+        self.vis.apply_slider(tree, self.root, self.body.skin_node, self.start_time, self.time_preempt, self.time_fade_in, self.end_time);
+        if self.vis.traceable_body() {
+            self.traceable_body(tree);
+        }
+    }
+}
+
+impl DrawableSlider {
+    /// lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)`, `BorderColour = accent`: only the outline shows.
+    fn traceable_body(&mut self, tree: &mut Tree) {
+        let accent = self.accent;
+        if self.triangles {
+            // DefaultDrawableSliderPath.ColourAt: the body's alpha is `... * AccentColour.A`
+            tree.set_path_gradient(self.body.path, accent, opacity(accent, 0.0), opacity(accent, 0.0), BORDER_PORTION);
+        } else {
+            // ArgonSliderBody: the body is `AccentColour.Darken(4)`
+            let border_portion = (GRADIENT_THICKNESS / (OUTER_GRADIENT_SIZE / 2.0) / BORDER_PORTION) * BORDER_PORTION;
+            tree.set_path_colours(self.body.path, accent, opacity(darken(accent, 4.0), 0.0), border_portion);
+        }
+    }
+
+    fn custom_ball(&mut self, tree: &mut Tree, hit_time: f64, state: ArmedState) {
         if self.triangles {
             // DefaultSliderBall.updateStateTransforms, the `HitStateUpdateTime` block
             const FADE_DURATION: f64 = 450.0;

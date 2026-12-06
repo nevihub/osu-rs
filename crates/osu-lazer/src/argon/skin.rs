@@ -4,6 +4,7 @@
 
 use super::colour::{argon_combo_colours, triangles_combo_colours};
 use crate::triangles::TrianglesTextures;
+use super::visibility::ObjectVisibility;
 use osu_ui::{Color4, Texture};
 
 /// Which of lazer's built-in skins the playfield draws with.
@@ -30,16 +31,18 @@ pub struct ArgonSkin {
     pub combo_colour_normalisation: f32,
     /// The Triangles skin's pictures (`Some` for `SkinKind::Triangles`).
     pub triangles: Option<TrianglesTextures>,
+    /// What Hidden and Traceable do to the object about to be made (the playfield sets `increased` before each one).
+    pub vis: ObjectVisibility,
 }
 
 impl ArgonSkin {
     pub fn new(approach_circle: Texture) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None }
+        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None, vis: ObjectVisibility::default() }
     }
 
     /// The Triangles (default) skin with lazer's default settings (what the oracle's `--skin triangles` run has).
     pub fn triangles(approach_circle: Texture, textures: TrianglesTextures) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures) }
+        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures), vis: ObjectVisibility::default() }
     }
 
     pub fn is_triangles(&self) -> bool {

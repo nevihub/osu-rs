@@ -178,13 +178,14 @@ pub fn build_map(osu_bytes: &[u8], mods: &Mods) -> Result<PlayableBeatmap, Strin
 
 /// A fresh judge over `map` for a play that goes on at map time `at` (earlier objects are skipped, as after a seek),
 /// with the sounds, rate and practice settings of the play it replaces.
-pub fn fresh_play(map: Arc<PlayableBeatmap>, plan: Option<Arc<SoundPlan>>, at: f64, rate: f64, enforce_fail: bool, section: Option<(f64, f64)>) -> PlayMode {
+pub fn fresh_play(map: Arc<PlayableBeatmap>, plan: Option<Arc<SoundPlan>>, at: f64, rate: f64, enforce_fail: bool, conditions: osu_judge::FailConditions, section: Option<(f64, f64)>) -> PlayMode {
     let mut play = PlayMode::new(map);
     if let Some(p) = plan {
         play = play.with_sounds(p);
     }
     play.set_rate(rate);
     play.set_enforce_fail(enforce_fail);
+    play.set_fail_conditions(conditions);
     play.set_section(section);
     play.seek(at);
     play

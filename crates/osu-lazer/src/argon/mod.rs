@@ -9,6 +9,7 @@ pub mod samples;
 pub mod scene;
 pub mod spinner;
 pub mod skin;
+pub mod visibility;
 
 pub use circle::{CircleInit, DrawableHitCircle, HitResult};
 pub use main_circle_piece::ArmedState;

@@ -16,6 +16,7 @@ use super::main_circle_piece::{ArgonMainCirclePiece, ArmedState};
 use super::pieces::{add_default_approach_circle, update_circulars, OBJECT_DIMENSIONS};
 use super::samples::add_samples;
 use super::skin::ArgonSkin;
+use super::visibility::ObjectVisibility;
 use crate::triangles::main_circle_piece::MainCirclePiece as TrianglesMainCirclePiece;
 use osu_core::{HitObject, HitObjectKind, HitWindows};
 use osu_ui::node::HitObjectInfo;
@@ -150,6 +151,8 @@ pub struct DrawableHitCircle {
     index_in_combo: i32,
     windows: Option<HitWindows>,
     hit_animations: bool,
+    /// Hidden and Traceable (`ApplyCustomUpdateState` of the mods)
+    vis: ObjectVisibility,
 
     kind: &'static str,
     state: ArmedState,
@@ -289,6 +292,7 @@ impl DrawableHitCircle {
             index_in_combo: obj.index_in_combo,
             windows: obj.windows,
             hit_animations: skin.hit_animations,
+            vis: skin.vis,
             kind: obj.kind,
             state: ArmedState::Idle,
             result: HitResult::None,
@@ -357,6 +361,11 @@ impl DrawableHitCircle {
         tree.end_absolute_sequence(seq);
 
         self.state = new_state;
+        // DrawableHitObject.IsPresent: an Idle object counts as present once its lifetime has begun, even at alpha 0 (Hidden fades it out
+        // before its time). shortcut: written only when Hidden or Traceable is on (it never changes what is drawn).
+        if self.vis.mods.active() {
+            tree.set_always_present(self.root, new_state == ArmedState::Idle);
+        }
         self.write_hit_object_info(tree);
 
         if tree.node(self.root).lifetime_end == f64::MAX && (new_state != ArmedState::Idle || self.windows.is_none()) {
@@ -368,6 +377,8 @@ impl DrawableHitCircle {
 
         // ApplyCustomUpdateState: the piece's `updateStateTransforms`
         self.piece.update_state_transforms(tree, self.start_time, hit_time, new_state);
+        // the mods' `ApplyCustomUpdateState`, subscribed after the piece's
+        self.vis.apply_circle(tree, self.root, self.circle_piece, self.approach_circle, self.start_time, self.time_preempt, self.time_fade_in);
     }
 
     fn write_hit_object_info(&self, tree: &mut Tree) {

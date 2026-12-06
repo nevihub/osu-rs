@@ -17,6 +17,8 @@ use osu_core::HitObject;
 use osu_judge::Judgement;
 use osu_lazer::argon::{ArgonSkin, SkinKind};
 use osu_lazer::triangles::TrianglesTextures;
+use crate::mod_extras::ModExtras;
+use osu_lazer::playfield::flashlight::{self, Flashlight, LiveSlider};
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene};
 use osu_ui::icons::{fa, IconStore};
@@ -89,13 +91,12 @@ impl FieldView<'_> {
     }
 }
 
-/// Whether a play draws lazer's playfield: Presentation=Lazer, the Argon skin and no file skin loaded, and no Hidden (not ported).
-pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, skin_choice: Option<&str>, hidden: bool) -> bool {
+/// Whether a play draws lazer's playfield: Presentation=Lazer, the Argon skin and no file skin loaded.
+pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, skin_choice: Option<&str>) -> bool {
     // OSU_RS_LEGACY_PLAYFIELD (any value) keeps the legacy painter, to measure one against the other.
     presentation == crate::settings::Presentation::Lazer
         && std::env::var_os("OSU_RS_LEGACY_PLAYFIELD").is_none()
         && !legacy_skin
-        && !hidden
         && matches!(crate::legacy::builtin_hud(skin_choice), Some(crate::legacy::BuiltinHud::Argon | crate::legacy::BuiltinHud::Triangles))
 }
 
@@ -114,6 +115,8 @@ struct Built {
     black: NodeId,
     flash: NodeId,
     playfield: Playfield,
+    /// Flashlight: the light, its node and the sliders it looks at (`OsuFlashlight`).
+    flashlight: Option<(Flashlight, NodeId)>,
     epoch: u64,
     /// Objects left out of this field (skipped or judged before it was built): they never get a drawable.
     left_out: Vec<bool>,
@@ -144,6 +147,11 @@ pub struct LazerField {
     started: Instant,
     /// The fail animation's effects are on the playfield (see [`LazerField::set_fail_progress`]).
     fail_active: bool,
+    /// Hidden of the play, and the other visibility and light mods (see [`LazerField::set_mods`]).
+    hidden: bool,
+    extras: ModExtras,
+    /// Reused each frame: the sliders the flashlight looks at.
+    live: Vec<LiveSlider>,
 }
 
 impl LazerField {
@@ -160,12 +168,19 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), live: Vec::new() }
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
     pub fn set_skin(&mut self, skin: SkinKind) {
         self.skin = skin;
+    }
+
+    /// The mods of the play the next playfield is built with: Hidden (the play's), Traceable and Flashlight (lazer: `OsuModHidden`,
+    /// `OsuModTraceable`, `OsuModFlashlight`).
+    pub fn set_mods(&mut self, hidden: bool, extras: ModExtras) {
+        self.hidden = hidden;
+        self.extras = extras;
     }
 
     /// A new play: the playfield of the last play goes, the next `update` builds this play's.
@@ -215,6 +230,9 @@ impl LazerField {
     /// The play is over: the playfield's nodes are freed.
     pub fn end_play(&mut self) {
         if let Some(b) = self.built.take() {
+            if let Some((_, node)) = b.flashlight {
+                self.emitter.shaders.set(node, None);
+            }
             self.tree.remove(b.host);
             self.tree.remove(b.flash);
         }
@@ -274,6 +292,14 @@ impl LazerField {
             b.playfield.set_trail_clock(self.started.elapsed().as_secs_f64() * 1000.0);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
             b.playfield.begin_frame(&mut self.tree, j, &raised);
+            if let Some((light, node)) = b.flashlight.as_mut() {
+                // OsuFlashlight: follows the mouse, sizes by combo, dims while a slider is tracked
+                b.playfield.live_sliders(&mut self.live);
+                let at = Playfield::to_window(v.window, v.cursor[0], v.cursor[1]);
+                // shortcut: breaks do not enlarge the light (`in_break` stays false); upgrade with the play's break times.
+                light.update(v.t, at, j.score().combo as i32, false, &self.live);
+                light.apply(&mut self.emitter.shaders, *node, Playfield::pixels_per_osu_pixel(v.window));
+            }
             b.playfield.finish_frame(&mut self.tree);
         }
         raised.clear();
@@ -330,9 +356,17 @@ impl LazerField {
             _ => ArgonSkin::new(self.approach_circle.clone()),
         };
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
-        let playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
+        let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), &objects, skin, assets, v.mesh_id_base);
+        playfield.set_visibility(self.extras.visibility(self.hidden));
+        // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)
+        let flashlight = self.extras.flashlight.map(|settings| {
+            let node = flashlight::add_node(&mut self.tree, content);
+            let layer = self.tree.add(content, Kind::Container);
+            self.tree.create_proxy(layer, playfield.cursor_node());
+            (Flashlight::new(settings), node)
+        });
         self.builds += 1;
-        self.built = Some(Built { host: content, black, flash, playfield, epoch, left_out });
+        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out });
     }
 }
 

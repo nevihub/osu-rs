@@ -176,6 +176,7 @@ namespace LazerOracle
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 
                 case "ui-tree":
+                    UiTreeCommand.ExtraMods = mods();
                 {
                     var inv = System.Globalization.CultureInfo.InvariantCulture;
                     string sizeText = options.GetValueOrDefault("--size") ?? "1920x1080";

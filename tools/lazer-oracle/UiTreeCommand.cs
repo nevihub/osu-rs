@@ -61,6 +61,9 @@ namespace LazerOracle
         /// <summary>--playfield-only (pixel compare of the playfield): the background and the HUD are not drawn, so a pixel compare sees the ruleset's playfield (hit objects, cursor and trail) over black.</summary>
         public static bool PlayfieldOnly;
 
+        /// <summary>--mods HD+FL (player targets): mods played together with the autoplay (lazer's gameplay mods of the replay).</summary>
+        public static string? ExtraMods;
+
         public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
             if (!SKINS.Contains(skin))
@@ -491,7 +494,8 @@ namespace LazerOracle
                     case "player":
                     case "player-loader":
                     {
-                        SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() };
+                        var extraMods = LoadedMap.ParseModCodes(ExtraMods).Select(code => new OsuRuleset().CreateModFromAcronym(code) ?? throw new ArgumentException($"lazer's osu! ruleset has no mod with acronym {code}")).ToArray();
+                        SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() }.Concat(extraMods).ToArray();
                         Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
                         if (HudOnly || PlayfieldOnly)
                         {
@@ -503,7 +507,7 @@ namespace LazerOracle
 
                         // the autoplay score is made here (not inside the player) so its date, shown by the replay overlay ("Played on ..."), is fixed
                         var autoplay = new OsuModAutoplay();
-                        var score = osu.Game.Rulesets.Mods.ModExtensions.CreateScoreFromReplayData(autoplay, map!.Working.GetPlayableBeatmap(map.Ruleset.RulesetInfo, new osu.Game.Rulesets.Mods.Mod[] { autoplay }), new osu.Game.Rulesets.Mods.Mod[] { autoplay });
+                        var score = osu.Game.Rulesets.Mods.ModExtensions.CreateScoreFromReplayData(autoplay, map!.Working.GetPlayableBeatmap(map.Ruleset.RulesetInfo, new osu.Game.Rulesets.Mods.Mod[] { autoplay }.Concat(extraMods).ToArray()), new osu.Game.Rulesets.Mods.Mod[] { autoplay }.Concat(extraMods).ToArray());
                         score.ScoreInfo.Date = FIXED_DATE;
                         var player = new TestReplayPlayer(score, allowPause: true, showResults: false);
                         player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);

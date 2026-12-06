@@ -81,6 +81,27 @@ pub struct HealthSetup {
     pub no_drain_periods: Vec<(f64, f64)>,
 }
 
+/// The fail conditions the mods add on top of an empty health bar (lazer: `ModFailCondition.FailCondition`, subscribed to
+/// `HealthProcessor.FailConditions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FailConditions {
+    /// lazer: ModSuddenDeath: `result.Type.AffectsCombo() && !result.IsHit`. (`OsuModSuddenDeath.FailOnSliderTail` stays off, its default.)
+    pub sudden_death: bool,
+    /// lazer: ModPerfect: a result that is not the judgement's maximum, for every judgement that has to do with combo or accuracy.
+    pub perfect: bool,
+}
+
+impl FailConditions {
+    /// Whether `result` (of a judgement whose best result is `max_result`) meets one of the conditions.
+    pub fn met_by(&self, result: HitResult, max_result: HitResult) -> bool {
+        if self.sudden_death && result.affects_combo() && !result.is_hit() {
+            return true;
+        }
+        let relevant = |r: HitResult| r.affects_accuracy() || r.affects_combo();
+        self.perfect && (relevant(max_result.min_result()) || relevant(max_result) || relevant(result)) && result != max_result
+    }
+}
+
 /// The first moment health reached the fail condition (lazer: `HealthProcessor.TriggerFailure`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FailInfo {
@@ -198,6 +219,7 @@ pub(crate) struct HealthState {
     judged: usize,
     would_fail: Option<FailInfo>,
     enforce_fail: bool,
+    conditions: FailConditions,
     /// lazer: `ModEasyWithExtraLives.Retries` as set at the start of the play (`ApplyToPlayer`), and what is left of it.
     start_lives: u32,
     lives: u32,
@@ -280,7 +302,7 @@ impl HealthState {
         // lazer: ModEasyWithExtraLives.Retries default (2); only the Easy mod has them.
         let lives = if map.mods.easy { DEFAULT_EXTRA_LIVES } else { 0 };
 
-        HealthState { setup, value: 1.0, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, start_lives: lives, lives, failed: false }
+        HealthState { setup, value: 1.0, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, conditions: FailConditions::default(), start_lives: lives, lives, failed: false }
     }
 
     pub(crate) fn setup(&self) -> &HealthSetup {
@@ -301,6 +323,10 @@ impl HealthState {
 
     pub(crate) fn set_enforce_fail(&mut self, on: bool) {
         self.enforce_fail = on;
+    }
+
+    pub(crate) fn set_conditions(&mut self, c: FailConditions) {
+        self.conditions = c;
     }
 
     pub(crate) fn set_extra_lives(&mut self, lives: u32) {
@@ -416,7 +442,7 @@ impl HealthState {
         self.value = (before + change).clamp(0.0, 1.0);
 
         // lazer: the default fail condition, except for bonus results and IgnoreHit.
-        let meets = !(max_result.is_bonus() || result == HitResult::IgnoreHit) && 0.0 > self.value - DOUBLE_EPSILON;
+        let meets = (!(max_result.is_bonus() || result == HitResult::IgnoreHit) && 0.0 > self.value - DOUBLE_EPSILON) || self.conditions.met_by(result, max_result);
 
         if meets && self.lives > 0 {
             // lazer: ModEasyWithExtraLives.PerformFail (IApplicableFailOverride): with retries left the play goes on, health is
@@ -434,5 +460,35 @@ impl HealthState {
         }
 
         (before, change, self.value)
+    }
+}
+
+#[cfg(test)]
+mod fail_condition_tests {
+    use super::*;
+
+    #[test]
+    fn sudden_death_fails_on_a_combo_break_only() {
+        let sd = FailConditions { sudden_death: true, perfect: false };
+        assert!(sd.met_by(HitResult::Miss, HitResult::Great));
+        assert!(!sd.met_by(HitResult::Meh, HitResult::Great));
+        assert!(!sd.met_by(HitResult::Ok, HitResult::Great));
+        assert!(!sd.met_by(HitResult::Great, HitResult::Great));
+        assert!(!sd.met_by(HitResult::SmallTickMiss, HitResult::SmallTickHit));
+    }
+
+    #[test]
+    fn perfect_fails_on_anything_below_the_maximum() {
+        let pf = FailConditions { sudden_death: false, perfect: true };
+        assert!(pf.met_by(HitResult::Ok, HitResult::Great));
+        assert!(pf.met_by(HitResult::Miss, HitResult::Great));
+        assert!(pf.met_by(HitResult::LargeTickMiss, HitResult::LargeTickHit));
+        assert!(!pf.met_by(HitResult::Great, HitResult::Great));
+        assert!(!pf.met_by(HitResult::LargeTickHit, HitResult::LargeTickHit));
+    }
+
+    #[test]
+    fn no_mod_no_condition() {
+        assert!(!FailConditions::default().met_by(HitResult::Miss, HitResult::Great));
     }
 }

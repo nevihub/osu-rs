@@ -12,6 +12,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// How many mouse events lazer's flashlight sees per 4 ms step of the oracle's replay (PROVEN by fit: the light of `ui-tree player --mods
+/// FL` trails the cursor by about half of what one event per step gives, linear.osu at 5600 ms).
+pub const FLASHLIGHT_EVENTS_PER_PASS: u32 = 2;
+
 /// The oracle's frame step (`--step-ms 4`).
 pub const STEP_MS: f64 = 4.0;
 
@@ -168,6 +172,13 @@ pub struct Capture {
     pub driver: ReplayPasses,
     pub out: Vec<Judgement>,
     pub passes: u64,
+    /// The Flashlight mod (`--mods FL`): updated by every pass; the caller draws it with `Flashlight::draw`.
+    pub flashlight: Option<crate::playfield::flashlight::Flashlight>,
+    /// The flashlight's node and the shaders the emit walk reads (`Emitter::shaders`): the caller copies them to its emitter.
+    pub flashlight_node: Option<NodeId>,
+    pub shaders: QuadShaders,
+    window: [f32; 2],
+    live: Vec<crate::playfield::flashlight::LiveSlider>,
     stale: HashMap<String, serde_json::Value>,
 }
 
@@ -179,9 +190,19 @@ impl Capture {
 
     /// `new` with the skin of the oracle's `--skin` (`argon` or `triangles`).
     pub fn with_skin(map: &str, width: u32, height: u32, kind: SkinKind) -> Capture {
+        Self::with_mods(map, width, height, kind, "")
+    }
+
+    /// `with_skin` with the oracle's `--mods` (`HD`, `TC`, `HD+TC`, ...: the mods that change what the objects look like). The replay
+    /// is the autoplay of the map without mods (the same frames: Hidden changes no timing).
+    pub fn with_mods(map: &str, width: u32, height: u32, kind: SkinKind, codes: &str) -> Capture {
         let root = root();
+        // (osu-core knows the difficulty and rate mods; the others change what is drawn only)
+        let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(*c, "HR" | "EZ" | "DT" | "HT" | "HD")).collect();
+        let mods = Mods::from_codes(&core_codes.join("+")).expect("mod codes");
+        let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: true };
         let map_bytes = std::fs::read(root.join(format!("reference/maps/{map}.osu"))).expect("reference map");
-        let playable = Arc::new(load_playable(&map_bytes, &Mods::none()).expect("map"));
+        let playable = Arc::new(load_playable(&map_bytes, &mods).expect("map"));
         let frames_doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(format!("reference/golden/{map}.NM.autoplay.json"))).expect("autoplay golden")).expect("autoplay json");
         let frames = golden::parse_frames(&frames_doc).expect("autoplay frames").frames;
         let judge = Judge::new(Arc::clone(&playable));
@@ -221,8 +242,17 @@ impl Capture {
         tree.set_fonts(fonts());
         let tree_root = tree.root();
         tree.set_size(tree_root, v2(width as f32, height as f32));
-        let playfield = Playfield::new(&mut tree, tree_root, ClockId(0), &playable.objects, skin, pf_assets, 0);
-        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, stale: HashMap::new() }
+        let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), &playable.objects, skin, pf_assets, 0);
+        playfield.set_visibility(visibility);
+        // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)
+        let flashlight_node = codes.contains("FL").then(|| {
+            let node = crate::playfield::flashlight::add_node(&mut tree, tree_root);
+            let layer = tree.add(tree_root, Kind::Container);
+            tree.create_proxy(layer, playfield.cursor_node());
+            node
+        });
+        let flashlight = codes.contains("FL").then(|| crate::playfield::flashlight::Flashlight::new(crate::playfield::flashlight::FlashlightSettings::default()));
+        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, flashlight, flashlight_node, shaders: QuadShaders::default(), window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new() }
     }
 
     /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
@@ -233,6 +263,23 @@ impl Capture {
         self.playfield.set_clock(&mut self.tree, pass.time);
         self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
+        if let Some(f) = self.flashlight.as_mut() {
+            self.playfield.live_sliders(&mut self.live);
+            let at = Playfield::to_window(self.window, pass.input.x, pass.input.y);
+            if self.passes == 0 {
+                // lazer's gameplay clock runs from 0 and the light has been following the replay's cursor since its first mouse event
+                // (4 ms steps): start it where that has led by the first pass.
+                let mut t = 0.0;
+                while t < pass.time - 4.0 {
+                    f.update_with_events(t, at, 0, false, &[], FLASHLIGHT_EVENTS_PER_PASS);
+                    t += 4.0;
+                }
+            }
+            f.update_with_events(pass.time, at, self.judge.score().combo as i32, false, &self.live, FLASHLIGHT_EVENTS_PER_PASS);
+            if let Some(node) = self.flashlight_node {
+                f.apply(&mut self.shaders, node, Playfield::pixels_per_osu_pixel(self.window));
+            }
+        }
         self.passes += 1;
         pass.time
     }

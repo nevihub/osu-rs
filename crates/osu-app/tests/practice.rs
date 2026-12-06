@@ -101,7 +101,7 @@ fn a_difficulty_change_keeps_the_song_position_and_builds_the_same_objects() {
     assert_eq!(ar.overrides.ar, Some(((now_ar + 0.1) * 10.0).round() / 10.0));
     let both = practice::nudged(&ar, &map, Knob::Cs, 0.1).unwrap();
     let rebuilt = Arc::new(practice::build_map(&bytes, &both).unwrap());
-    let fresh = practice::fresh_play(Arc::clone(&rebuilt), None, at, 1.0, false, None);
+    let fresh = practice::fresh_play(Arc::clone(&rebuilt), None, at, 1.0, false, Default::default(), None);
 
     // Same song position: the new judge goes on at `at`, with every object before it counted as not played.
     assert_eq!(fresh.judge().now(), at);

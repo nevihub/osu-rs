@@ -6,7 +6,9 @@
 //! | mod | becomes |
 //! |---|---|
 //! | Double Time, Nightcore, Half Time, Daycore | `speed` (the mod's Speed change, 0.5 to 2.0) |
-//! | Easy, Hard Rock, Hidden | `easy`, `hard_rock`, `hidden` |
+//! | Easy, Hard Rock, Hidden | `easy`, `hard_rock`, `hidden` (+ `only_fade_approach_circles`) |
+//! | Traceable, Flashlight | `traceable`, `flashlight` (+ its size, combo-based size and follow delay) |
+//! | No Fail, Sudden Death, Perfect | `no_fail`, `sudden_death`, `perfect` |
 //! | Autoplay | `auto` |
 //! | Difficulty Adjust | `ar`, `cs`, `od`, `hp` (the values set; each clamped to 0 to 10) |
 //!
@@ -21,7 +23,7 @@ const SPEED_MIN: f64 = 0.5;
 const SPEED_MAX: f64 = 2.0;
 
 /// The acronyms of the mods the game applies.
-pub const WIRED: [&str; 9] = ["EZ", "HR", "HD", "DT", "NC", "HT", "DC", "DA", "AT"];
+pub const WIRED: [&str; 14] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT"];
 
 /// The options the selected `mods` stand for.
 // shortcut: Nightcore's hit sounds, Daycore/Half Time/Double Time's "Adjust pitch" and Difficulty Adjust's "Extended limits" are not
@@ -35,6 +37,17 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
     o.easy = has("EZ");
     o.hard_rock = has("HR");
     o.hidden = has("HD");
+    o.only_fade_approach_circles = mods.iter().any(|m| m.def.acronym == "HD" && m.bool("OnlyFadeApproachCircles"));
+    o.traceable = has("TC");
+    o.no_fail = has("NF");
+    o.sudden_death = has("SD");
+    o.perfect = has("PF");
+    if let Some(fl) = mods.iter().find(|m| m.def.acronym == "FL") {
+        o.flashlight = true;
+        o.flashlight_size = fl.double("SizeMultiplier") as f32;
+        o.flashlight_combo_size = fl.bool("ComboBasedSize");
+        o.flashlight_follow_delay = fl.double("FollowDelay");
+    }
     o.auto = has("AT");
     if let Some(da) = mods.iter().find(|m| m.def.acronym == "DA") {
         for (property, which) in [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)] {
@@ -65,7 +78,22 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
         mods[i].set_setting("SpeedChange", SettingValue::Double(rate));
     }
     if o.hidden {
-        add(&mut mods, "HD");
+        let i = add(&mut mods, "HD");
+        mods[i].set_setting("OnlyFadeApproachCircles", SettingValue::Bool(o.only_fade_approach_circles));
+    }
+    if o.traceable {
+        add(&mut mods, "TC");
+    }
+    if o.flashlight {
+        let i = add(&mut mods, "FL");
+        mods[i].set_setting("SizeMultiplier", SettingValue::Float(o.flashlight_size));
+        mods[i].set_setting("ComboBasedSize", SettingValue::Bool(o.flashlight_combo_size));
+        mods[i].set_setting("FollowDelay", SettingValue::Double(o.flashlight_follow_delay));
+    }
+    for (on, acronym) in [(o.no_fail, "NF"), (o.sudden_death, "SD"), (o.perfect, "PF")] {
+        if on {
+            add(&mut mods, acronym);
+        }
     }
     let overrides = [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)];
     if overrides.iter().any(|(_, w)| o.get(*w).is_some()) {
@@ -123,7 +151,24 @@ mod tests {
     }
 
     #[test]
+    fn the_visibility_and_fail_mods_become_options() {
+        let mut hd = m("HD");
+        hd.set_setting("OnlyFadeApproachCircles", SettingValue::Bool(true));
+        let mut fl = m("FL");
+        fl.set_setting("SizeMultiplier", SettingValue::Float(1.5));
+        fl.set_setting("ComboBasedSize", SettingValue::Bool(false));
+        fl.set_setting("FollowDelay", SettingValue::Double(360.0));
+        let o = options_from_mods(&[hd, fl, m("SD")]);
+        assert!(o.hidden && o.only_fade_approach_circles && o.flashlight && o.sudden_death && !o.perfect && !o.no_fail && !o.traceable);
+        assert_eq!((o.flashlight_size, o.flashlight_combo_size, o.flashlight_follow_delay), (1.5, false, 360.0));
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+        let o = options_from_mods(&[m("TC"), m("NF")]);
+        assert!(o.traceable && o.no_fail && !o.flashlight);
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+    }
+
+    #[test]
     fn the_mods_the_game_ignores_are_named() {
-        assert_eq!(unwired(&[m("DT"), m("FL"), m("NF"), m("RX")]), vec!["Flashlight", "No Fail", "Relax"]);
+        assert_eq!(unwired(&[m("DT"), m("FL"), m("NF"), m("RX"), m("SD")]), vec!["Relax"]);
     }
 }

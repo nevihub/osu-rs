@@ -7,6 +7,7 @@
 
 use super::dho::{apply_dim, apply_repeat_fade_in, base_initial, result_name, run_update_state, StateHooks, Timing};
 use super::PlayfieldAssets;
+use crate::argon::visibility::{HeadFade, ObjectVisibility};
 use crate::argon::colour::darken;
 use crate::argon::fx::{fade_out, scale_to};
 use crate::argon::main_circle_piece::OUTER_GRADIENT_SIZE;
@@ -49,6 +50,9 @@ pub struct Nested {
     /// the slider's `TimePreempt` (`ApplyRepeatFadeIn` delays by a third of it)
     slider_preempt: f64,
     hit_animations: bool,
+    /// Hidden and Traceable, and the numbers of the slider's head they fade by
+    vis: ObjectVisibility,
+    head_fade: HeadFade,
     combo_index: i32,
     index_in_combo: i32,
     pub state: ArmedState,
@@ -83,6 +87,7 @@ impl Nested {
         hit_animations: bool,
         assets: &PlayfieldAssets,
         triangles: bool,
+        vis: ObjectVisibility,
         depth: f32,
     ) -> Nested {
         let type_name = match n.kind {
@@ -122,6 +127,8 @@ impl Nested {
             span_duration: slider.span_duration,
             slider_preempt,
             hit_animations,
+            vis,
+            head_fade: slider.nested.iter().find(|h| h.kind == NestedKind::Head).map_or(HeadFade { start_time: n.start_time, time_preempt: n.time_preempt, time_fade_in: n.time_fade_in }, |h| HeadFade { start_time: h.start_time, time_preempt: h.time_preempt, time_fade_in: h.time_fade_in }),
             combo_index,
             index_in_combo,
             state: ArmedState::Idle,
@@ -549,10 +556,18 @@ impl StateHooks for Nested {
         tree.set_hit_object(self.root, Some(self.info()));
     }
 
-    fn custom(&mut self, tree: &mut Tree, _hit_time: f64, _state: ArmedState) {
+    fn custom(&mut self, tree: &mut Tree, hit_time: f64, _state: ArmedState) {
         // DrawableSlider.DimmablePieces holds the tail (a DHO): `applyDimToDrawableHitObject` runs after each of its state updates
         if self.kind == NestedKind::Tail {
             apply_dim(tree, self.root, self.slider_preempt);
+        }
+        // the mods' `ApplyCustomUpdateState`
+        let (start, preempt) = (self.nested.start_time, self.nested.time_preempt);
+        match self.kind {
+            NestedKind::Tail => self.vis.apply_tail(tree, self.root, self.head_fade, start, preempt),
+            NestedKind::Repeat => self.vis.apply_repeat(tree, self.root, self.circle_piece.unwrap(), self.head_fade, start, preempt, hit_time),
+            NestedKind::Tick => self.vis.apply_tick(tree, self.root, start, preempt),
+            NestedKind::Head => unreachable!(),
         }
     }
 }

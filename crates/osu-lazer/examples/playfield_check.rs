@@ -39,6 +39,10 @@ struct Args {
     no_trail: bool,
     /// `--skin triangles` (default argon)
     triangles: bool,
+    /// `--mods HD+TC+FL` (the visibility mods and the flashlight)
+    mods: String,
+    /// `--prefix <name>`: the output files are `<name>.json` / `<name>.t<time>.png` (default: the map)
+    prefix: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -49,12 +53,16 @@ fn parse_args() -> Args {
     let mut bench_from = 0.0;
     let mut no_trail = false;
     let mut triangles = false;
+    let mut mods = String::new();
+    let mut prefix = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-trail" => no_trail = true,
             "--skin" => triangles = it.next().expect("--skin argon|triangles") == "triangles",
             "--map" => map = it.next().expect("--map <name>"),
+            "--mods" => mods = it.next().expect("--mods HD+TC+FL"),
+            "--prefix" => prefix = Some(it.next().expect("--prefix <name>")),
             "--oracle" => oracle = Some(PathBuf::from(it.next().expect("--oracle <json>"))),
             "--bench-from" => bench_from = it.next().expect("--bench-from <ms>").parse().expect("ms"),
             "--bench" => bench = Some(it.next().expect("--bench <frames>").parse().expect("frames")),
@@ -62,14 +70,15 @@ fn parse_args() -> Args {
         }
     }
     assert!(positional.len() == 3 && (oracle.is_some() || bench.is_some()), "usage: playfield_check <out dir> <width> <height> --map <name> [--oracle <dump.json>] [--bench <frames> [--bench-from <ms>]] (--oracle may be left out with --bench)");
-    Args { out: PathBuf::from(&positional[0]), width: positional[1].parse().expect("width"), height: positional[2].parse().expect("height"), map, oracle, bench, bench_from, no_trail, triangles }
+    Args { out: PathBuf::from(&positional[0]), width: positional[1].parse().expect("width"), height: positional[2].parse().expect("height"), map, oracle, bench, bench_from, no_trail, triangles, mods, prefix }
 }
 
 fn main() {
     let args = parse_args();
     std::fs::create_dir_all(&args.out).expect("create the out dir");
     let snaps = args.oracle.as_deref().map(oracle_snaps).unwrap_or_default();
-    let mut cap = Capture::with_skin(&args.map, args.width, args.height, if args.triangles { osu_lazer::argon::SkinKind::Triangles } else { osu_lazer::argon::SkinKind::Argon });
+    let mut cap = Capture::with_mods(&args.map, args.width, args.height, if args.triangles { osu_lazer::argon::SkinKind::Triangles } else { osu_lazer::argon::SkinKind::Argon }, &args.mods);
+    let name = args.prefix.clone().unwrap_or_else(|| args.map.clone());
     cap.playfield.set_trail_enabled(!args.no_trail);
 
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
@@ -80,9 +89,11 @@ fn main() {
     let mut json = String::new();
     for (i, s) in snaps.iter().enumerate() {
         let lines = cap.advance_to(s.gameplay);
-        let png = format!("{}.t{}.png", args.map, s.time);
+        let png = format!("{name}.t{}.png", s.time);
         gpu_scene.clear();
+        emitter.shaders = cap.shaders.clone();
         emitter.emit(&cap.tree, &mut gpu_scene, EmitOptions { strict: true });
+
         renderer.render(&gpu_scene).expect("render");
         renderer.read_pixels().expect("read pixels").save(args.out.join(&png)).expect("save png");
         json.push_str(&snapshot_json(&args.map, args.width, args.height, s, &png, &lines, i == 0));
@@ -90,7 +101,7 @@ fn main() {
     }
     if !snaps.is_empty() {
         json.push_str("]}");
-        let outp = args.out.join(format!("{}.json", args.map));
+        let outp = args.out.join(format!("{name}.json"));
         std::fs::write(&outp, json).expect("write json");
         println!("wrote {}", outp.display());
     }

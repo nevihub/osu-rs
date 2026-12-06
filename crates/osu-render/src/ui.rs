@@ -113,6 +113,10 @@ pub enum UiShader {
     /// `sh_LogoAnimation.fs` (osu.Game/Graphics/Sprites/LogoAnimation.cs): the texel's red channel is when a pixel appears
     /// (`current < progress`), its green channel the alpha. `progress` is `m_AnimationData.progress`.
     LogoAnimation { progress: f32 },
+    /// `sh_CircularFlashlight.fs` with `sh_Flashlight.h` (`ModFlashlight.Flashlight`'s `m_FlashlightParameters` block): the quad's colour
+    /// has an alpha of `smoothstep(radius, radius * smoothness, distance to position)`, mixed with its full alpha by `dim`. `position`
+    /// and `radius` are in window pixels (the shader's screen space).
+    Flashlight { position: [f32; 2], radius: f32, dim: f32, smoothness: f32 },
 }
 
 impl UiQuad {
@@ -388,6 +392,7 @@ impl Scene {
                     1,
                     MaskRecord { rows: [bar_colour, glow_colour, [size[0], size[1], progress_range[0], progress_range[1]]], rect: [path_radius, glow_portion, 0.0, 0.0], ..zero },
                 ),
+                UiShader::Flashlight { position, radius, dim, smoothness } => (4, MaskRecord { rows: [[position[0], position[1], radius, dim], [smoothness, 0.0, 0.0, 0.0], [0.0; 4]], ..zero }),
                 UiShader::ArgonBarBackground { size } => (2, MaskRecord { rows: [[0.0; 4], [0.0; 4], [size[0], size[1], 0.0, 0.0]], ..zero }),
                 UiShader::LogoAnimation { progress } => (3, MaskRecord { rows: [[0.0; 4], [0.0; 4], [progress, 0.0, 0.0, 0.0]], ..zero }),
             };

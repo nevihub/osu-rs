@@ -335,6 +335,9 @@ pub trait Judging {
     /// [`Judging::is_failed`]); by default it only notes the moment ([`Judging::would_fail`]).
     fn set_enforce_fail(&mut self, _enforce: bool) {}
 
+    /// The fail conditions of Sudden Death and Perfect (they count like an empty health bar).
+    fn set_fail_conditions(&mut self, _c: osu_judge::FailConditions) {}
+
     /// The first moment lazer's health reached the fail condition, if it has.
     fn would_fail(&self) -> Option<osu_judge::FailInfo> {
         None

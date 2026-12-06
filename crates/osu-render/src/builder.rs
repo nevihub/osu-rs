@@ -677,12 +677,12 @@ impl FrameBuilder {
                 (None, Some((_, k))) => [blend_range[0], blend_range[1], (self.shader_base + k) as f32, 0.0],
                 _ => [blend_range[0], blend_range[1], 0.0, 0.0],
             },
-            // wrap T bit 4: the TriangleBorder shader; bits 5 and 6: the Argon bar and its background; bit 7: the LogoAnimation shader
+            // wrap T bit 4: the TriangleBorder shader; bits 5 and 6: the Argon bar and its background; bit 7: the LogoAnimation shader; bit 8: the flashlight
             ids: [
                 u.mask,
                 slot,
                 u.wrap[0] as u32,
-                u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 } | match u.shader { Some((1, _)) => 32, Some((2, _)) => 64, Some((3, _)) => 128, _ => 0 },
+                u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 } | match u.shader { Some((1, _)) => 32, Some((2, _)) => 64, Some((3, _)) => 128, Some((4, _)) => 256, _ => 0 },
             ],
         });
     }
