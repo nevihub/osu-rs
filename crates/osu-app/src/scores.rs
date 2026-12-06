@@ -67,12 +67,20 @@ pub struct ScoreRecord {
 /// The grade of a play.
 ///
 /// lazer: ScoreProcessor.RankFromScore (cutoffs 1 / .95 / .9 / .8 / .7), OsuScoreProcessor.RankFromScore (a miss caps S at A)
-/// and ModHidden.AdjustRank (silver X and S); a failed play is `ScoreProcessor.FailScore`'s F.
-pub fn grade(accuracy: f64, misses: u32, hidden: bool, failed: bool) -> &'static str {
+/// and the `AdjustRank` of the mods (`silver`, see [`silver_mods`]: silver X and S); a failed play is `ScoreProcessor.FailScore`'s F.
+pub fn grade(accuracy: f64, misses: u32, silver: bool, failed: bool) -> &'static str {
     if failed {
         return "F";
     }
-    crate::screens::rank_of(accuracy, misses, hidden)
+    crate::screens::rank_of(accuracy, misses, silver)
+}
+
+/// Whether a mod of `codes` turns X and S into XH and SH. lazer: ScoreProcessor.rank calls `Mod.AdjustRank` of every mod; the ones that
+/// change the rank are `ModHidden` and `ModFlashlight` (X to XH, S to SH), and the mods that implement it with `=> rank` (Blinds,
+/// Bloom, Bubbles, Muted, NoScope, AccuracyChallenge) keep it. Traceable derives from neither.
+// lazer: ModHidden.cs AdjustRank, ModFlashlight.cs AdjustRank
+pub fn silver_mods<S: AsRef<str>>(codes: &[S]) -> bool {
+    codes.iter().any(|c| matches!(c.as_ref(), "HD" | "FL"))
 }
 
 /// CRC-32 (the zip one) of `data`.
@@ -467,6 +475,18 @@ mod tests {
     }
 
     // lazer: ScoreProcessor.RankFromScore, OsuScoreProcessor.RankFromScore, ModHidden.AdjustRank, ScoreProcessor.FailScore.
+    #[test]
+    fn hidden_and_flashlight_turn_x_and_s_silver() {
+        for (codes, silver) in [(vec!["HD"], true), (vec!["FL"], true), (vec!["NF", "FL", "DT"], true), (vec!["TC"], false), (vec!["DT", "NF"], false), (vec![], false)] {
+            assert_eq!(silver_mods(&codes), silver, "{codes:?}");
+        }
+        assert_eq!(grade(1.0, 0, silver_mods(&["FL"]), false), "XH");
+        assert_eq!(grade(0.97, 0, silver_mods(&["FL"]), false), "SH");
+        assert_eq!(grade(0.97, 1, silver_mods(&["FL"]), false), "A");
+        assert_eq!(grade(0.97, 0, silver_mods(&["TC"]), false), "S");
+        assert_eq!(grade(1.0, 0, silver_mods(&["HD"]), true), "F");
+    }
+
     #[test]
     fn grades_follow_lazers_cutoffs() {
         let g = |acc, miss, hd| grade(acc, miss, hd, false);

@@ -318,8 +318,7 @@ impl LazerHud {
     fn build(&mut self, v: &PlayView, epoch: u64) {
         let pf = v.pf;
         let objects: Vec<(f64, f64)> = pf.map.objects.iter().map(|o| (o.start_time, o.end_time)).collect();
-        let mut mods = v.mods.codes();
-        mods.extend(self.extras.codes());
+        let mut mods = self.extras.play_codes(v.mods);
         if v.auto {
             mods.push("AT");
         }

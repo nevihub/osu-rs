@@ -138,6 +138,20 @@ fn read_ini_keys(path: &Path, keys: &[&str]) -> Result<std::collections::BTreeMa
     Ok(out)
 }
 
+/// The text of the ini file at `path` reduced to the lines of `keys` (`Key = value`, in key order). For callers that parse the
+/// values themselves: `game.ini` holds a login token, so the file is streamed line by line and only the wanted keys ever enter
+/// memory (see `read_ini_keys`); a missing or unreadable file is no text. Nothing is logged.
+pub fn read_ini_allowlisted(path: &Path, keys: &[&str]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    if let Ok(values) = read_ini_keys(path, keys) {
+        for (k, v) in values {
+            let _ = writeln!(text, "{k} = {v}");
+        }
+    }
+    text
+}
+
 /// One skin of lazer's database.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazerSkin {
@@ -428,6 +442,17 @@ mod tests {
         assert_eq!(got["AudioOffset"], "4", "the later of two equal keys wins");
         assert_eq!(got["Skin"], "abc");
         assert!(read_ini_keys(&tmp.path().join("none.ini"), &["Skin"]).unwrap().is_empty(), "a missing file is no values");
+    }
+
+    #[test]
+    fn the_allowlisted_text_has_the_wanted_lines_and_never_the_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("game.ini");
+        std::fs::write(&p, "Token = SECRET-VALUE\r\nHitsoundVolume = 0.5\r\nTokenExpiry=SECRET\nVersion=2026.1203.0-lazer\n").unwrap();
+        let text = read_ini_allowlisted(&p, &["HitsoundVolume", "Version"]);
+        assert_eq!(text, "HitsoundVolume = 0.5\nVersion = 2026.1203.0-lazer\n");
+        assert!(!text.contains("SECRET"));
+        assert_eq!(read_ini_allowlisted(&tmp.path().join("none.ini"), &["Skin"]), "");
     }
 
     #[test]

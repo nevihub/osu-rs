@@ -1988,6 +1988,14 @@ mod tests {
     }
 
     #[test]
+    fn pitch_shifted_mode_gives_the_pitch_at_any_speed_and_the_chosen_clock() {
+        // lazer's Nightcore: pitch 1.5 at speeds 1.2 and 1.8, Daycore: pitch 0.75 at 0.6
+        pitch_case(1.2, SpeedMode::pitch_shifted(1.5), 1500.0);
+        pitch_case(1.8, SpeedMode::pitch_shifted(1.5), 1500.0);
+        pitch_case(0.6, SpeedMode::pitch_shifted(0.75), 750.0);
+    }
+
+    #[test]
     fn preserve_pitch_is_the_default() {
         assert_eq!(AudioConfig::default().speed_mode, SpeedMode::PreservePitch);
     }

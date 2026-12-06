@@ -60,9 +60,19 @@ pub struct LazerOffsets {
     pub global_ms: f64,
     pub platform_ms: f64,
     pub beatmaps: BTreeMap<String, f64>,
+    /// The beatmap set's `OnlineOffset` by the MD5 of each of its difficulties (non-zero only).
+    pub online: BTreeMap<String, f64>,
 }
 
 impl LazerOffsets {
+    /// lazer: FramedBeatmapClock `onlineOffsetClock.Offset = -beatmapInfo?.BeatmapSet?.OnlineOffset ?? 0`: the minus sign is there
+    /// because stable's `AudioEngine` does the same (see the comment in the lazer source); this is the value that is added to the
+    /// fixed (rate-scaled) offset, 0 for a map with none.
+    // lazer: FramedBeatmapClock.cs (the beatmap offset subscription in LoadComplete)
+    pub fn online_clock_offset(&self, md5: &str) -> f64 {
+        -self.online.get(&md5.to_ascii_lowercase()).copied().unwrap_or(0.0)
+    }
+
     pub fn from_json(doc: &serde_json::Value) -> Result<Self, String> {
         let num = |k: &str| doc.get(k).and_then(serde_json::Value::as_f64).ok_or_else(|| format!("offsets file: no number {k:?}"));
         let mut beatmaps = BTreeMap::new();
@@ -73,7 +83,15 @@ impl LazerOffsets {
                 }
             }
         }
-        Ok(Self { global_ms: num("global_audio_offset_ms")?, platform_ms: num("platform_offset_ms_windows")?, beatmaps })
+        let mut online = BTreeMap::new();
+        if let Some(m) = doc.get("set_online_offsets_ms").and_then(serde_json::Value::as_object) {
+            for (md5, v) in m {
+                if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
+                    online.insert(md5.to_ascii_lowercase(), v);
+                }
+            }
+        }
+        Ok(Self { global_ms: num("global_audio_offset_ms")?, platform_ms: num("platform_offset_ms_windows")?, beatmaps, online })
     }
 
     /// The offsets of this PC's lazer, read from its database (`client.realm`, a temporary copy, read only) and, with
@@ -114,10 +132,16 @@ pub struct OffsetStore {
     offsets: BTreeMap<String, f64>,
     /// When the in-memory values last changed without being saved (a key held down changes them every repeat).
     dirty_since: Option<std::time::Instant>,
+    /// Failed saves in a row, and when the next try may be (the dirty flag stays set until a save succeeds).
+    failed_saves: u32,
+    retry_at: Option<std::time::Instant>,
 }
 
 /// How long the offsets sit unchanged before the file is written.
 pub const SAVE_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The longest wait between two tries to save offsets that could not be written.
+pub const MAX_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Moves a file that cannot be parsed to `<name>.bad` (`.bad-2`, ... when that exists) so a later save does not
 /// destroy it. Returns where it went.
@@ -169,7 +193,7 @@ impl OffsetStore {
                 },
             }
         }
-        Self { path, offsets, dirty_since: None }
+        Self { path, offsets, dirty_since: None, failed_saves: 0, retry_at: None }
     }
 
     pub fn get(&self, md5: &str) -> Option<f64> {
@@ -191,18 +215,41 @@ impl OffsetStore {
 
     /// Writes the file when values changed and `idle` has passed since the last change.
     pub fn flush_if_idle(&mut self, idle: std::time::Duration) {
-        if self.dirty_since.is_some_and(|t| t.elapsed() >= idle) {
+        if self.dirty_since.is_some_and(|t| t.elapsed() >= idle) && self.retry_at.is_none_or(|t| std::time::Instant::now() >= t) {
             self.flush();
         }
     }
 
-    /// Writes the file now if values changed since the last write.
+    /// Writes the file now if values changed since the last write. The values count as unsaved until the write succeeds: a failed
+    /// write is tried again later (`flush_if_idle` waits longer after each failure, up to [`MAX_RETRY_BACKOFF`]).
     pub fn flush(&mut self) {
-        if self.dirty_since.take().is_some()
-            && let Err(e) = self.save()
-        {
-            crate::diag_warn!("offsets: not saved: {e}");
+        if self.dirty_since.is_none() {
+            return;
         }
+        if self.path.is_none() {
+            // nowhere to save: retrying cannot help
+            self.dirty_since = None;
+            crate::diag_warn!("offsets: not saved: no place to save offsets (APPDATA is not set)");
+            return;
+        }
+        match self.save() {
+            Ok(()) => {
+                self.dirty_since = None;
+                self.failed_saves = 0;
+                self.retry_at = None;
+            }
+            Err(e) => {
+                self.failed_saves = self.failed_saves.saturating_add(1);
+                let wait = SAVE_IDLE.saturating_mul(1u32 << self.failed_saves.min(16)).min(MAX_RETRY_BACKOFF);
+                self.retry_at = Some(std::time::Instant::now() + wait);
+                crate::diag_warn!("offsets: not saved ({e}); trying again in {:.1} s", wait.as_secs_f32());
+            }
+        }
+    }
+
+    /// Whether values are waiting for a successful save.
+    pub fn unsaved(&self) -> bool {
+        self.dirty_since.is_some()
     }
 
     fn save(&self) -> Result<(), String> {
@@ -259,6 +306,23 @@ mod tests {
     }
 
     #[test]
+    fn the_sets_online_offset_is_applied_with_lazers_minus_sign() {
+        let mut l = lazer();
+        let md5 = "22e758c998dfd69050b54e4bbefcbdca";
+        assert_eq!(l.online_clock_offset(md5), 0.0);
+        l.online.insert(md5.to_string(), 7.0);
+        assert_eq!(l.online_clock_offset(md5), -7.0);
+        assert_eq!(l.online_clock_offset("22E758C998DFD69050B54E4BBEFCBDCA"), -7.0);
+        assert_eq!(l.online_clock_offset("0000"), 0.0);
+        let doc = serde_json::json!({ "global_audio_offset_ms": 0, "platform_offset_ms_windows": -10, "set_online_offsets_ms": { "AB": 12 } });
+        assert_eq!(LazerOffsets::from_json(&doc).unwrap().online_clock_offset("ab"), -12.0);
+        // gameplay time = audio + (platform + global + online clock offset) * rate + beatmap offset
+        let o = Offsets { fixed_ms: l.platform_ms + l.global_ms + l.online_clock_offset(md5), beatmap_ms: 0.0, extra_ms: 0.0 };
+        assert_eq!(o.map_time(1000.0, 1.0), 1000.0 - 10.0 - 7.0);
+        assert_eq!(o.map_time(1000.0, 1.5), 1000.0 + 1.5 * -17.0);
+    }
+
+    #[test]
     fn lazers_offsets_are_read_by_md5_and_ours_win() {
         let l = lazer();
         assert_eq!(l.fixed_ms(), -10.0);
@@ -291,6 +355,30 @@ mod tests {
         let _ = OffsetStore::open(Some(path));
         assert!(dir.path().join("beatmap-offsets.json.bad-2").exists());
         assert_eq!(std::fs::read_to_string(dir.path().join("beatmap-offsets.json.bad")).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_failed_save_stays_unsaved_and_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // the folder of the file cannot be made: a file stands where the folder should be
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, "x").unwrap();
+        let path = blocker.join("o.json");
+        let mut store = OffsetStore::open(Some(path.clone()));
+        store.set_deferred("aa", 4.0);
+        store.flush();
+        assert!(store.unsaved(), "a failed write keeps the values unsaved");
+        // backed off: an idle check right after does not try again
+        let retry = store.retry_at.expect("a retry time");
+        assert!(retry > std::time::Instant::now());
+        // the problem goes away and the retry time passes: the next idle check writes the file
+        std::fs::remove_file(&blocker).unwrap();
+        store.flush_if_idle(std::time::Duration::ZERO);
+        assert!(store.unsaved(), "still backed off");
+        store.retry_at = Some(std::time::Instant::now());
+        store.flush_if_idle(std::time::Duration::ZERO);
+        assert!(!store.unsaved());
+        assert_eq!(OffsetStore::open(Some(path)).get("aa"), Some(4.0));
     }
 
     #[test]

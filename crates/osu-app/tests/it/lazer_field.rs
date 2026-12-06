@@ -285,3 +285,30 @@ fn the_circles_on_show_are_round() {
     }
     assert!(shown > 3, "circle pieces are on show ({shown})");
 }
+
+/// Lowering the beatmap offset in a play moves map time back by a few ms with no rebuild (Minus, `nudge_beatmap_offset`): every
+/// drawable of lazer's playfield (follow points, sliders, spinners) must take the earlier frame time instead of stopping.
+#[test]
+fn a_frame_time_a_few_ms_earlier_does_not_stop_the_field() {
+    for name in ["repeat_sliders", "linear", "spinner_heavy"] {
+        let map = load(name);
+        let end = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 500.0;
+        let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+        field.begin_play();
+        let mut play = PlayMode::new(Arc::clone(&map));
+        let mut replay = osu_app::autoplay::replay(&map);
+        let mut t = map.objects[0].start_time - 2000.0;
+        let mut n = 0;
+        while t <= end {
+            replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+            field_at(&mut field, &mut play, &map, t);
+            n += 1;
+            if n % 7 == 0 {
+                // the key press: the map time of the next frame is 5 ms earlier than this one
+                field_at(&mut field, &mut play, &map, t - 5.0);
+            }
+            t += 16.0;
+        }
+        assert_eq!(field.builds(), 1, "{name}: no rebuild was needed");
+    }
+}

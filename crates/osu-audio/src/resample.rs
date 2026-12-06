@@ -23,6 +23,16 @@ pub enum SpeedMode {
     /// Pitch-preserving WSOLA time stretch (like lazer's Double Time / Half Time).
     #[default]
     PreservePitch,
+    /// The pitch is that of the music played `permille / 1000` times as fast, whatever the speed (lazer's Nightcore and Daycore:
+    /// pitch 1.5 or 0.75, speed as chosen). The stretcher changes the tempo by `speed / pitch` on music read `pitch` times as fast.
+    PitchShifted(u16),
+}
+
+impl SpeedMode {
+    /// [`SpeedMode::PitchShifted`] for a pitch factor (`0.25..=4.0`, rounded to 0.001).
+    pub fn pitch_shifted(pitch: f64) -> SpeedMode {
+        SpeedMode::PitchShifted((pitch.clamp(0.25, 4.0) * 1000.0).round() as u16)
+    }
 }
 
 /// Real-time safe music reader/speed processor invoked inside the audio callback.
@@ -234,6 +244,8 @@ pub(crate) struct StretchSpeedProcessor {
     stretcher: Stretcher,
     /// Raw music position of input frame 0 of the current stretcher stream.
     start_raw_ms: f64,
+    /// Music read per input frame, in device frames: 1.0 keeps the pitch of the music, more raises it.
+    pitch: f64,
     /// Next input frame (device rate, since `restart`) to hand the stretcher.
     in_next: u64,
     /// Output frames rendered by the stretcher since its last reset.
@@ -258,6 +270,7 @@ impl StretchSpeedProcessor {
         Self {
             stretcher: Stretcher::new(device_rate, 2),
             start_raw_ms: 0.0,
+            pitch: 1.0,
             in_next: 0,
             out_total: 0,
             direct_enabled: true,
@@ -267,6 +280,12 @@ impl StretchSpeedProcessor {
             direct_frames: 0,
             exact_run: 0,
         }
+    }
+
+    /// The pitch factor of the output (see [`SpeedMode::PitchShifted`]); set before the stream starts.
+    pub fn with_pitch(mut self, pitch: f64) -> Self {
+        self.pitch = pitch;
+        self
     }
 
     /// Frames at an exact 1.0 after which nothing the stretcher held from an earlier speed is left to play.
@@ -308,7 +327,8 @@ impl StretchSpeedProcessor {
 
     /// Runs the stretcher for `out` (whole frames) at the speed `rate`.
     fn render_stretched(&mut self, music: &MusicBuffer, device_rate: u32, rate: f64, out: &mut [f32]) {
-        let ms_per_in = 1000.0 / f64::from(device_rate);
+        let pitch = self.pitch;
+        let ms_per_in = 1000.0 / f64::from(device_rate) * pitch;
         let start = self.start_raw_ms;
         let in_next = &mut self.in_next;
         // Always hands over full buffers: silence before the track and past its
@@ -324,7 +344,7 @@ impl StretchSpeedProcessor {
             *in_next += n as u64;
             n
         };
-        self.stretcher.set_rate(rate);
+        self.stretcher.set_rate(rate / pitch);
         self.stretcher.process(&mut read, out);
         self.out_total += (out.len() / 2) as u64;
     }
@@ -363,7 +383,7 @@ impl SpeedProcessor for StretchSpeedProcessor {
         _first_frame: u64,
         out: &mut [f32],
     ) {
-        let exact = (rate - 1.0).abs() < 1e-9;
+        let exact = (rate - 1.0).abs() < 1e-9 && self.pitch == 1.0;
         let direct_ok = self.direct_enabled && exact && music.sample_rate() == device_rate;
         if direct_ok && !self.direct
             && let Some(raw_ms) = self.direct_entry(device_rate)
@@ -404,9 +424,9 @@ impl SpeedProcessor for StretchSpeedProcessor {
         let pos = if self.out_total == 0 {
             0.0
         } else {
-            self.stretcher.straight_position() + rate
+            self.stretcher.straight_position() + rate / self.pitch
         };
-        self.start_raw_ms + (pos / f64::from(device_rate)) * 1000.0
+        self.start_raw_ms + (pos * self.pitch / f64::from(device_rate)) * 1000.0
     }
 }
 
@@ -415,6 +435,7 @@ pub(crate) fn make_speed_processor(mode: SpeedMode, device_rate: u32) -> Box<dyn
     match mode {
         SpeedMode::Resample => Box::new(ResamplingSpeedProcessor::new()),
         SpeedMode::PreservePitch => Box::new(StretchSpeedProcessor::new(device_rate)),
+        SpeedMode::PitchShifted(permille) => Box::new(StretchSpeedProcessor::new(device_rate).with_pitch(f64::from(permille) / 1000.0)),
     }
 }
 

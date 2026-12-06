@@ -40,6 +40,11 @@ pub const SPEED_STEP: f64 = 0.05;
 pub struct PlayOptions {
     /// Playback rate, 0.5 to 2.0 in steps of 0.05.
     pub speed: f64,
+    /// lazer: Nightcore (speed above 1) or Daycore (speed below 1) instead of Double Time or Half Time. Same speed; the pitch
+    /// follows `ModNightcore` / `ModDaycore` (it rises or falls by the mod's default speed change, 1.5 or 0.75).
+    pub nightcore: bool,
+    /// lazer: ModDoubleTime / ModHalfTime `AdjustPitch` (the pitch follows the speed)
+    pub adjust_pitch: bool,
     pub easy: bool,
     pub hard_rock: bool,
     pub hidden: bool,
@@ -69,6 +74,8 @@ impl Default for PlayOptions {
     fn default() -> Self {
         Self {
             speed: 1.0,
+            nightcore: false,
+            adjust_pitch: false,
             easy: false,
             hard_rock: false,
             hidden: false,

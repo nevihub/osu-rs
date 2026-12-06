@@ -5,7 +5,7 @@
 //!
 //! | mod | becomes |
 //! |---|---|
-//! | Double Time, Nightcore, Half Time, Daycore | `speed` (the mod's Speed change, 0.5 to 2.0) |
+//! | Double Time, Nightcore, Half Time, Daycore | `speed` (the mod's Speed change, 0.5 to 2.0), `nightcore` (NC and DC) and `adjust_pitch` (DT and HT) |
 //! | Easy, Hard Rock, Hidden | `easy`, `hard_rock`, `hidden` (+ `only_fade_approach_circles`) |
 //! | Traceable, Flashlight | `traceable`, `flashlight` (+ its size, combo-based size and follow delay) |
 //! | No Fail, Sudden Death, Perfect | `no_fail`, `sudden_death`, `perfect` |
@@ -26,14 +26,17 @@ const SPEED_MAX: f64 = 2.0;
 pub const WIRED: [&str; 14] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT"];
 
 /// The options the selected `mods` stand for.
-// shortcut: Nightcore's hit sounds, Daycore/Half Time/Double Time's "Adjust pitch" and Difficulty Adjust's "Extended limits" are not
-// applied (the speed change always keeps the pitch; overrides stay within 0 to 10); upgrade with the game's audio and difficulty rules.
+// shortcut: Nightcore's hit sounds and Difficulty Adjust's "Extended limits" are not applied (overrides stay within 0 to 10); upgrade with
+// the game's audio and difficulty rules. Nightcore, Daycore and "Adjust pitch" are kept in `PlayOptions` and change the music's pitch.
 pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
     let mut o = PlayOptions::default();
     let has = |a: &str| mods.iter().any(|m| m.def.acronym == a);
     if let Some(rate) = rate_of(mods) {
         o.speed = rate.clamp(SPEED_MIN, SPEED_MAX);
     }
+    // the chosen speed mod and its setting stay, not only the speed they make
+    o.nightcore = has("NC") || has("DC");
+    o.adjust_pitch = mods.iter().any(|m| matches!(m.def.acronym, "DT" | "HT") && m.bool("AdjustPitch"));
     o.easy = has("EZ");
     o.hard_rock = has("HR");
     o.hidden = has("HD");
@@ -73,9 +76,17 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
         add(&mut mods, "HR");
     }
     if (o.speed - 1.0).abs() >= 0.005 {
-        let (acronym, rate) = if o.speed > 1.0 { ("DT", o.speed.clamp(1.01, 2.0)) } else { ("HT", o.speed.clamp(0.5, 0.99)) };
+        let (acronym, rate) = match (o.speed > 1.0, o.nightcore) {
+            (true, false) => ("DT", o.speed.clamp(1.01, 2.0)),
+            (true, true) => ("NC", o.speed.clamp(1.01, 2.0)),
+            (false, false) => ("HT", o.speed.clamp(0.5, 0.99)),
+            (false, true) => ("DC", o.speed.clamp(0.5, 0.99)),
+        };
         let i = add(&mut mods, acronym);
         mods[i].set_setting("SpeedChange", SettingValue::Double(rate));
+        if !o.nightcore {
+            mods[i].set_setting("AdjustPitch", SettingValue::Bool(o.adjust_pitch));
+        }
     }
     if o.hidden {
         let i = add(&mut mods, "HD");
@@ -165,6 +176,30 @@ mod tests {
         let o = options_from_mods(&[m("TC"), m("NF")]);
         assert!(o.traceable && o.no_fail && !o.flashlight);
         assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+    }
+
+    #[test]
+    fn nightcore_daycore_and_adjust_pitch_stay_the_chosen_mods() {
+        let mut nc = m("NC");
+        nc.set_setting("SpeedChange", SettingValue::Double(1.3));
+        let o = options_from_mods(&[nc]);
+        assert!(o.nightcore && o.speed == 1.3);
+        let back = mods_from_options(&o);
+        assert_eq!(back.iter().map(|m| m.def.acronym).collect::<Vec<_>>(), vec!["NC"]);
+        assert_eq!(back[0].double("SpeedChange"), 1.3);
+        assert_eq!(options_from_mods(&back), o);
+        let o = options_from_mods(&[m("DC")]);
+        assert!(o.nightcore && o.speed == 0.75);
+        assert_eq!(mods_from_options(&o)[0].def.acronym, "DC");
+        let mut dt = m("DT");
+        dt.set_setting("AdjustPitch", SettingValue::Bool(true));
+        let o = options_from_mods(&[dt]);
+        assert!(o.adjust_pitch && !o.nightcore);
+        let back = mods_from_options(&o);
+        assert!(back[0].def.acronym == "DT" && back[0].bool("AdjustPitch"));
+        // a speed that no longer fits the mod (set by the stable keys) falls back to the plain mod
+        let o = PlayOptions { speed: 0.8, nightcore: true, ..PlayOptions::default() };
+        assert_eq!(mods_from_options(&o)[0].def.acronym, "DC");
     }
 
     #[test]

@@ -16,6 +16,10 @@ pub struct ModExtras {
     pub no_fail: bool,
     pub sudden_death: bool,
     pub perfect: bool,
+    /// Nightcore (speed above 1) or Daycore (below 1) instead of Double Time or Half Time: the speed is in `Mods::rate`
+    pub nightcore: bool,
+    /// lazer: ModDoubleTime / ModHalfTime `AdjustPitch`
+    pub adjust_pitch: bool,
 }
 
 impl ModExtras {
@@ -31,7 +35,42 @@ impl ModExtras {
             no_fail: o.no_fail,
             sudden_death: o.sudden_death,
             perfect: o.perfect,
+            nightcore: o.nightcore,
+            adjust_pitch: o.adjust_pitch,
         }
+    }
+
+    /// How the music plays at `rate`. lazer: `ModNightcore` / `ModDaycore` `ApplyToTrack` add Frequency = the mod's default speed
+    /// change (1.5 / 0.75) and Tempo = rate / default, so the pitch is always that of the default and the speed is the chosen one;
+    /// `RateAdjustModHelper.HandleAudioAdjustments`: DT and HT with `AdjustPitch` scale the frequency by the rate (pitch follows the
+    /// speed), without it the tempo (pitch kept).
+    // lazer: ModNightcore.cs ModNightcore(), RateAdjustModHelper.cs HandleAudioAdjustments
+    pub fn speed_mode(&self, rate: f64) -> osu_audio::SpeedMode {
+        use osu_audio::SpeedMode;
+        if (rate - 1.0).abs() < 1e-9 {
+            SpeedMode::PreservePitch
+        } else if self.nightcore {
+            SpeedMode::pitch_shifted(if rate > 1.0 { 1.5 } else { 0.75 })
+        } else if self.adjust_pitch {
+            SpeedMode::Resample
+        } else {
+            SpeedMode::PreservePitch
+        }
+    }
+
+    /// The mod codes of a play: osu-core's (Nightcore and Daycore stand where Double Time and Half Time would), then the extras'.
+    pub fn play_codes(&self, mods: &osu_core::Mods) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = mods
+            .codes()
+            .into_iter()
+            .map(|c| match c {
+                "DT" if self.nightcore => "NC",
+                "HT" if self.nightcore => "DC",
+                c => c,
+            })
+            .collect();
+        v.extend(self.codes());
+        v
     }
 
     /// Splits `--mods` codes (`HD+FL+NF`): the codes osu-core knows stay in the returned string, the others fill the extras (with
@@ -106,6 +145,21 @@ mod tests {
         assert!(ModExtras::split_codes("HD+TC").is_err());
         assert!(ModExtras::split_codes("SD+PF").is_err());
         assert!(ModExtras::split_codes("NF+SD").is_err());
+    }
+
+    #[test]
+    fn nightcore_changes_the_pitch_and_names_the_play() {
+        use osu_audio::SpeedMode;
+        let nc = ModExtras { nightcore: true, ..ModExtras::default() };
+        let mut mods = osu_core::Mods::none();
+        mods.rate = 1.3;
+        assert_eq!(nc.play_codes(&mods), vec!["NC"]);
+        assert_eq!(nc.speed_mode(1.3), SpeedMode::pitch_shifted(1.5));
+        assert_eq!(nc.speed_mode(0.8), SpeedMode::pitch_shifted(0.75));
+        assert_eq!(nc.speed_mode(1.0), SpeedMode::PreservePitch);
+        assert_eq!(ModExtras::default().play_codes(&mods), vec!["DT"]);
+        assert_eq!(ModExtras::default().speed_mode(1.3), SpeedMode::PreservePitch);
+        assert_eq!(ModExtras { adjust_pitch: true, ..ModExtras::default() }.speed_mode(1.3), SpeedMode::Resample);
     }
 
     #[test]

@@ -93,6 +93,7 @@ pub fn offsets_from_database(d: &osu_library::LazerOffsets) -> crate::offsets::L
         global_ms: d.global_audio_offset_ms,
         platform_ms: d.platform_offset_ms_windows,
         beatmaps: d.beatmap_user_offsets_ms.iter().map(|(md5, v)| (md5.to_ascii_lowercase(), *v)).collect(),
+        online: d.set_online_offsets_ms.iter().map(|(md5, v)| (md5.to_ascii_lowercase(), *v)).collect(),
     }
 }
 
@@ -214,5 +215,31 @@ mod tests {
         let (a, _) = lazer_offsets_in(Some(tmp.path()));
         let (b, _) = lazer_offsets_in(None);
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod online_offset_tests {
+    use super::*;
+
+    /// A set's `OnlineOffset` (a synthetic value: lazer 2026.1203.0's database has no such column) reaches the clock's fixed offset.
+    #[test]
+    fn the_online_offset_of_a_set_is_carried_into_the_clock() {
+        let mut d = osu_library::LazerOffsets {
+            global_audio_offset_ms: 0.0,
+            global_audio_offset_in_game_ini: false,
+            adjust_beatmap_offset_automatically: false,
+            audio_use_experimental_wasapi: true,
+            platform_offset_ms_windows: -10.0,
+            beatmap_count: 1,
+            beatmaps_with_user_settings: 0,
+            online_offset_available: true,
+            beatmap_user_offsets_ms: Default::default(),
+            set_online_offsets_ms: Default::default(),
+        };
+        d.set_online_offsets_ms.insert("ABCDEF".into(), 6.0);
+        let o = offsets_from_database(&d);
+        assert_eq!(o.online_clock_offset("abcdef"), -6.0);
+        assert_eq!(o.online_clock_offset("other"), 0.0);
     }
 }

@@ -700,7 +700,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if launch.auto {
             mods.push("AT".into());
         }
-        mods.extend(launch.mods.codes().into_iter().map(str::to_string));
+        mods.extend(launch.extras.play_codes(&launch.mods).into_iter().map(str::to_string));
         let beatmap = osu_lazer::player_loader::LoaderBeatmap {
             title: set.title.clone(),
             artist: set.artist.clone(),

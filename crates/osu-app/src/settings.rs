@@ -427,8 +427,13 @@ fn lazer_skin_name(dir: &Path) -> Option<String> {
 /// `VolumeEffect`, `HitsoundVolume` (through [`AudioSettings`]), `FrameSync`, `WindowMode` (framework.ini),
 /// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting`, `LightenDuringBreaks` (game.ini) and the selected skin's name.
 pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-    let (framework, game) = (read("framework.ini"), read("game.ini"));
+    // game.ini holds a login token: only the keys below are streamed out of it (osu-library's allowlisted reader), never the file
+    let mut framework_keys = AudioSettings::FRAMEWORK_KEYS.to_vec();
+    framework_keys.extend(["FrameSync", "WindowMode"]);
+    let mut game_keys = AudioSettings::GAME_KEYS.to_vec();
+    game_keys.extend(["AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks"]);
+    let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
+    let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
     let mut s = Settings { master: a.master, music: a.music, effects: a.hitsound, skin, ..Settings::default() };
     let num = |t: &str, k: &str| ini_value(t, k).and_then(|v| v.parse::<f64>().ok());

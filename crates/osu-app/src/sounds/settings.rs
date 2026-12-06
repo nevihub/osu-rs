@@ -86,10 +86,17 @@ impl AudioSettings {
         }
     }
 
-    /// Reads `<dir>/framework.ini` and `<dir>/game.ini`. Missing files give lazer's defaults.
+    /// The `framework.ini` keys this reads.
+    pub const FRAMEWORK_KEYS: [&'static str; 3] = ["VolumeUniversal", "VolumeMusic", "VolumeEffect"];
+    /// The `game.ini` keys this reads (the file holds a login token: nothing else is taken from it); `Version` is for the hitsound
+    /// volume's migration check.
+    pub const GAME_KEYS: [&'static str; 5] = ["HitsoundVolume", "PositionalHitsoundsLevel", "BeatmapHitsounds", "AlwaysPlayFirstComboBreak", "Version"];
+
+    /// Reads `<dir>/framework.ini` and `<dir>/game.ini`, only the keys above. Missing files give lazer's defaults.
     pub fn from_dir(dir: &Path) -> Self {
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-        Self::from_text(&read("framework.ini"), &read("game.ini"))
+        let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &Self::FRAMEWORK_KEYS);
+        let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &Self::GAME_KEYS);
+        Self::from_text(&framework, &game)
     }
 
     /// `%APPDATA%\osu`, where the user's lazer keeps its settings.

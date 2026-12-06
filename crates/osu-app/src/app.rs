@@ -115,13 +115,24 @@ fn start_prewarm(pf: &Playfield, args: &Args) -> crate::prewarm::Prewarm {
     }
 }
 
+/// The QPC stamps of a key press for the audio latency breakdown. With winit's events (raw input not started) the stamp is made in the
+/// event handler, a moment before the game takes the event, so it is no reading of when the key went down: the input and game parts and
+/// the total are unavailable (zero stamps, "not known") on that path.
+fn hit_stamps(path: probe::Path, input_qpc: i64, seen_qpc: i64) -> osu_audio::HitStamps {
+    if path == probe::Path::Raw {
+        osu_audio::HitStamps { input_qpc, seen_qpc }
+    } else {
+        osu_audio::HitStamps::default()
+    }
+}
+
 /// The mods the HUD lists: Auto first, then the play's own.
 fn hud_mod_list(auto: bool, mods: &Mods, extras: &crate::mod_extras::ModExtras) -> crate::legacy::overlay::ModList {
     let mut list = crate::legacy::overlay::ModList::default();
     if auto {
         list.push("AT");
     }
-    for c in mods.codes().into_iter().chain(extras.codes()) {
+    for c in extras.play_codes(mods) {
         list.push(c);
     }
     list
@@ -146,6 +157,8 @@ pub(crate) struct App {
     notice: Option<(std::sync::Arc<str>, Instant)>,
     /// Music speed keeps the pitch (osu-audio's `SpeedMode::PreservePitch`) or changes it with the speed.
     pitch_kept: bool,
+    /// T was pressed in this play: the mods no longer choose the pitch mode.
+    pitch_manual: bool,
     /// The streamed music load and the clock's wait for it (a seek into a part not decoded yet).
     gate: MusicGate,
     /// When the music load started, for the line printed when the rest is decoded.
@@ -173,7 +186,7 @@ pub(crate) struct App {
     trail: Trail,
     /// The offsets between the audio and gameplay time (see [`crate::offsets`]).
     offsets: Offsets,
-    /// lazer's platform offset (kept so a new global offset from the options panel can be applied live).
+    /// lazer's platform offset plus the set's negated online offset (kept so a new global offset from the options panel can be applied live).
     platform_offset_ms: f64,
     offset_changed: Option<Instant>,
     /// MD5 of the map's `.osu` file: the key of the saved beatmap offset.
@@ -406,10 +419,12 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let offset_store = OffsetStore::open(OffsetStore::default_path());
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
     let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
-    let offsets = Offsets { fixed_ms: lazer_offsets.platform_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
+    // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
+    let platform_offset_ms = lazer_offsets.platform_ms + lazer_offsets.online_clock_offset(&md5);
+    let offsets = Offsets { fixed_ms: platform_offset_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
     println!(
-        "offsets: platform {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
-        lazer_offsets.platform_ms,
+        "offsets: platform and online {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
+        platform_offset_ms,
         global_ms,
         offsets.beatmap_ms,
         offsets.extra_ms,
@@ -493,6 +508,15 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let mod_list = hud_mod_list(args.auto, &mods, &args.extras);
     let mut judge: Box<dyn Judging> = Box::new(play_mode);
     audio.set_rate(rate);
+    // lazer: Nightcore and Daycore change the pitch, Double Time and Half Time with "Adjust pitch" follow the speed
+    let music_mode = args.extras.speed_mode(rate);
+    let pitch_kept = match audio.set_speed_mode(music_mode) {
+        Ok(()) => music_mode == SpeedMode::PreservePitch,
+        Err(e) => {
+            crate::diag_warn!("osu-app: the music pitch mode {music_mode:?} was not set: {e}");
+            audio.speed_mode() == SpeedMode::PreservePitch
+        }
+    };
     judge.set_rate(rate);
     audio.seek(audio_first);
     if first > lead_in {
@@ -543,7 +567,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         plan: plan_used,
         section,
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
-        pitch_kept: true,
+        pitch_kept,
+        pitch_manual: false,
         gate: MusicGate::new(info.complete, audio_first.max(0.0)),
         music_load_started,
         pick_at: kit.pick_at.take(),
@@ -560,7 +585,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         debug: false,
         trail: Trail::new(),
         offsets,
-        platform_offset_ms: lazer_offsets.platform_ms,
+        platform_offset_ms,
         offset_changed: None,
         md5,
         key_overlay: crate::legacy::overlay::KeyOverlay::new(),
@@ -677,7 +702,7 @@ impl App {
             if let InputKind::Button { button, down } = ev.kind {
                 let seen = rawinput::qpc_now();
                 if down {
-                    stamps = osu_audio::HitStamps { input_qpc: ev.stamp_qpc, seen_qpc: seen };
+                    stamps = hit_stamps(path, ev.stamp_qpc, seen);
                 }
                 if path == probe::Path::Raw {
                     let d = qpc.ms_between(ev.stamp_qpc, seen);
@@ -688,7 +713,10 @@ impl App {
                     // hook (options/overlay): the stats overlay's input delay
                     crate::hub::feed_input_delay(d);
                 }
-                stats.pending_stamp.get_or_insert(ev.stamp_qpc);
+                // the end-to-end latency (input to presented frame) is known only from the raw-input thread's own stamp
+                if path == probe::Path::Raw {
+                    stats.pending_stamp.get_or_insert(ev.stamp_qpc);
+                }
                 if probing {
                     probe::record(probe::Record { path, button, down, stamp_qpc: ev.stamp_qpc, seen_qpc: seen, map_ms: t });
                 }
@@ -883,7 +911,7 @@ impl App {
     }
 
     fn score_record(&self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
-        let mut mods: Vec<String> = self.mods.codes().into_iter().chain(self.args.extras.codes()).map(str::to_string).collect();
+        let mut mods: Vec<String> = self.args.extras.play_codes(&self.mods).into_iter().map(str::to_string).collect();
         for (name, v) in [("CS", self.mods.overrides.cs), ("AR", self.mods.overrides.ar), ("OD", self.mods.overrides.od), ("HP", self.mods.overrides.hp)] {
             if let Some(v) = v {
                 mods.push(format!("{name}{v:.1}"));
@@ -892,7 +920,7 @@ impl App {
         if !failed && sm.would_fail_ms.is_some() {
             mods.push("NF".to_string());
         }
-        let hidden = self.mods.hidden;
+        let silver = crate::scores::silver_mods(&mods);
         crate::scores::ScoreRecord {
             md5: self.md5.clone(),
             set_id: self.set_id,
@@ -916,7 +944,7 @@ impl App {
             offset_beatmap_ms: self.offsets.beatmap_ms,
             offset_extra_ms: self.offsets.extra_ms,
             passed: !failed,
-            rank: crate::scores::grade(sm.accuracy, sm.miss, hidden, failed).to_string(),
+            rank: crate::scores::grade(sm.accuracy, sm.miss, silver, failed).to_string(),
             unstable_rate: sm.unstable_rate,
             hit_errors: sm.hit_errors.iter().map(|h| (h.time_ms.round() as i64, h.error_ms)).collect(),
         }
@@ -932,6 +960,12 @@ impl App {
         self.rate = (self.rate * 100.0).round() / 100.0;
         self.scorable = false;
         self.audio.set_rate(self.rate);
+        if !self.pitch_manual {
+            let mode = self.args.extras.speed_mode(self.rate);
+            if self.audio.set_speed_mode(mode).is_ok() {
+                self.pitch_kept = mode == SpeedMode::PreservePitch;
+            }
+        }
         self.judge.set_rate(self.rate);
         self.stats.expect_jump = true;
         self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.pitch_kept { "kept" } else { "follows speed" }));
@@ -946,6 +980,7 @@ impl App {
         match self.audio.set_speed_mode(mode) {
             Ok(()) => {
                 self.pitch_kept = keep;
+                self.pitch_manual = true;
                 self.stats.pitch_switches += 1;
                 self.stats.expect_jump = true;
                 self.notify(format!("pitch {}   rate {:.2}x", if keep { "kept" } else { "follows speed" }, self.rate));
@@ -1737,15 +1772,14 @@ impl App {
                 let text = (kind == crate::screens::PauseKind::Fail).then(|| format!("Failed at {:.1} s", self.fail_at.unwrap_or(t) / 1000.0));
                 crate::screens::draw_pause(&mut self.scene, ui, &v, kind, hover, text.as_deref());
             } else if let Some(sm) = &self.result {
-                let hd = self.mods.codes().contains(&"HD");
-                let rank = crate::screens::rank_of(sm.accuracy, sm.miss, hd);
-                let codes = self.mods.codes();
+                let codes = self.args.extras.play_codes(&self.mods);
+                let rank = crate::screens::rank_of(sm.accuracy, sm.miss, crate::scores::silver_mods(&codes));
                 // Autoplay and the NoFail a play gets without `--fail` (see `score_record`) show as stable shows them.
                 let has = |name: &str| match name {
                     "easy" => codes.contains(&"EZ"),
-                    "halftime" => codes.contains(&"HT"),
+                    "halftime" => codes.contains(&"HT") || codes.contains(&"DC"),
                     "hardrock" => codes.contains(&"HR"),
-                    "doubletime" => codes.contains(&"DT"),
+                    "doubletime" => codes.contains(&"DT") || codes.contains(&"NC"),
                     "hidden" => codes.contains(&"HD"),
                     "nofail" => self.args.extras.no_fail || (!self.args.enforce_fail() && sm.would_fail_ms.is_some()),
                     "autoplay" => self.args.auto,
@@ -1926,7 +1960,7 @@ impl App {
         let mut m = self.stats.d.to_json();
         m.insert("outcome".into(), json!(outcome));
         m.insert("map".into(), json!({ "title": self.title, "difficulty": self.diff_name, "set_id": self.set_id, "md5": self.md5 }));
-        m.insert("mods".into(), json!(self.mods.codes().join("+")));
+        m.insert("mods".into(), json!(self.args.extras.play_codes(&self.mods).join("+")));
         m.insert("rate".into(), json!(self.rate));
         m.insert("start_rate".into(), json!(self.start_rate));
         m.insert("scorable".into(), json!(self.scorable));
@@ -2491,6 +2525,16 @@ mod restart_tests {
     use super::{overlay_retry_key, results_due, results_key, scorable_after_restart, skin_reusable, ResultsKey, RESULTS_OPEN_MS};
     use crate::settings::Controls;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn winit_stamps_are_no_input_reading_so_the_latency_parts_are_unavailable() {
+        use crate::probe::Path;
+        use osu_audio::HitStamps;
+        assert_eq!(super::hit_stamps(Path::Raw, 1_000, 2_000), HitStamps { input_qpc: 1_000, seen_qpc: 2_000 });
+        let w = super::hit_stamps(Path::Winit, 1_000, 2_000);
+        // zero stamps are "not known" to the recorder (osu-audio: a_hit_without_stamps_has_no_input_game_or_total)
+        assert_eq!(w, HitStamps::default());
+    }
 
     #[test]
     fn stable_controls_keep_todays_results_and_overlay_keys() {

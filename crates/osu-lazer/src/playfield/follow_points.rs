@@ -7,8 +7,7 @@
 //! `LifetimeStart <= time < LifetimeEnd`; entries that become alive in one update do so in `(LifetimeStart, order added)` order);
 //! osu.Game.Rulesets.Osu/Skinning/Argon/ArgonFollowPoint.cs.
 //!
-//! Unfinished, each with `todo!` where it matters: the clock going backwards (`RemoveRewoundEntry` is false for this renderer, and a
-//! rewound entry would have to come back from the past set), editing a hit object's start time or position (`onStartTimeChanged`,
+//! Unfinished, each with `todo!` where it matters: editing a hit object's start time or position (`onStartTimeChanged`,
 //! `PositionBindable`), the pools (a dead connection's node is freed, and the next one is built new: nothing drawn differs).
 //!
 //! shortcut: the entries are all in the manager's "new" list at the first update in lazer, which processes them in the order they
@@ -88,7 +87,7 @@ impl FollowPointRenderer {
     /// (`GetDrawable` + `AddInternal`), entries that are dead lose it (`RemoveInternal`).
     pub fn update(&mut self, tree: &mut Tree, objects: &[HitObject], time: f64) {
         if time < self.last_time {
-            todo!("follow points: the clock going backwards (a rewound entry comes back from the past set)");
+            self.rewind(tree);
         }
         self.last_time = time;
         // newly alive entries as time increases
@@ -121,6 +120,26 @@ impl FollowPointRenderer {
                 k += 1;
             }
         }
+    }
+
+    /// The clock went backwards (a beatmap offset change, a seek). lazer's `LifetimeEntryManager.checkEntry` moves entries back
+    /// between the past, current and future sets, and the pooled connection of a rewound entry is fetched again when it is alive;
+    /// here every connection is dropped and the sets are rebuilt from the lifetimes, so the next forward pass births exactly the
+    /// entries that are alive at the new time.
+    // lazer: LifetimeEntryManager.cs checkEntry (rewind), PooledDrawableWithLifetimeContainer
+    fn rewind(&mut self, tree: &mut Tree) {
+        for e in &mut self.entries {
+            if let Some(conn) = e.connection.take() {
+                tree.remove(conn);
+            }
+            e.circulars.clear();
+            e.state = State::Future;
+            e.born_time = f64::MIN;
+        }
+        self.active.clear();
+        self.future = (0..self.entries.len()).collect();
+        let entries = &self.entries;
+        self.future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
     }
 
     /// lazer: FollowPointConnection.scheduleRefresh, run in the connection's first update (the scheduler runs before the children's
