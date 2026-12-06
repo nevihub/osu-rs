@@ -1,0 +1,132 @@
+//! The mod select overlay as a layer of a window's tree: built on first use, opened and closed by the host, its footer content in the
+//! screen footer. `song_select::host` owns one; the oracle's headless harness is `slice.rs`.
+//!
+//! lazer: osu.Game/Screens/Footer/ScreenFooter.cs (SetOverlayContent), osu.Game/Overlays/Mods/ModSelectOverlay.cs (PopIn / PopOut)
+
+use super::footer::{MapInfo, ModFooter};
+use super::model::Mod;
+use super::overlay::{ModSelect, ModSelectEnv, ModSelectEvent};
+use super::parts::pad;
+use osu_ui::*;
+
+/// What the layer tells the host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModsEvent {
+    /// `SelectedMods.Value` changed
+    Changed(Vec<Mod>),
+    /// the overlay closed itself (the header's close button)
+    Closed,
+}
+
+pub struct ModsLayer {
+    overlay: ModSelect,
+    footer: ModFooter,
+    open: bool,
+    map: MapInfo,
+    footer_version: u64,
+    /// `ScheduleAfterChildren` of `PopIn`: the columns scroll in once the first layout is done
+    scroll_pending: bool,
+    mods: Vec<Mod>,
+}
+
+fn rel(tree: &mut Tree, n: NodeId, axes: Axes) {
+    tree.set_relative_size_axes(n, axes);
+    tree.set_width(n, 1.0);
+    tree.set_height(n, 1.0);
+}
+
+impl ModsLayer {
+    /// Builds the overlay under `layer` (a node of the window's content, below the screen footer) and its footer content under
+    /// `footer_root` (the screen footer).
+    pub fn build(tree: &mut Tree, input: &mut InputManager, layer: NodeId, footer_root: NodeId, env: ModSelectEnv, map: MapInfo) -> ModsLayer {
+        // the grid cell of `ScreenFooter` that takes an overlay's content: `Padding = Left 312 (back button), Right 12`, `Y = -12`
+        let cell = tree.add(footer_root, Kind::Container);
+        tree.set_name(cell, "Overlay-provided content");
+        rel(tree, cell, Axes::BOTH);
+        tree.set_padding(cell, pad(0.0, 12.0, 0.0, 312.0));
+        let slot = tree.add(cell, Kind::Container);
+        rel(tree, slot, Axes::BOTH);
+        tree.set_y(slot, -12.0);
+        let footer = ModFooter::new(tree, input, slot, &env, &map);
+        let overlay = ModSelect::new(tree, input, layer, env);
+        ModsLayer { overlay, footer, open: false, map, footer_version: u64::MAX, scroll_pending: false, mods: Vec::new() }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn selected(&self) -> &[Mod] {
+        &self.mods
+    }
+
+    /// Opens the overlay (`ModSelectOverlay.Show`) with `mods` selected and the numbers of the selected difficulty.
+    pub fn open(&mut self, tree: &mut Tree, mods: &[Mod], map: MapInfo) {
+        self.map = map;
+        self.mods = mods.to_vec();
+        self.overlay.set_selected(mods);
+        self.footer_version = u64::MAX;
+        self.open = true;
+        self.overlay.show(tree, 0.0);
+        self.footer.show(tree, 0.0);
+        self.scroll_pending = true;
+    }
+
+    /// Closes it (`Hide`).
+    pub fn close(&mut self, tree: &mut Tree) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        self.overlay.hide(tree);
+        self.footer.hide(tree);
+    }
+
+    /// The numbers of the difficulty changed while the overlay is on screen.
+    pub fn set_map(&mut self, map: MapInfo) {
+        self.map = map;
+        self.footer_version = u64::MAX;
+    }
+
+    /// Replaces the selection from outside (`SelectedMods.Value = mods`).
+    pub fn set_selected(&mut self, mods: &[Mod]) {
+        self.mods = mods.to_vec();
+        self.overlay.set_selected(mods);
+        self.footer_version = u64::MAX;
+    }
+
+    /// One frame while open: the overlay's panels and scrolls, the footer's numbers. `dt` is ms since the last frame.
+    pub fn frame(&mut self, tree: &mut Tree, input: &mut InputManager, dt: f64, now: f64) -> Vec<ModsEvent> {
+        let mut out = Vec::new();
+        if !self.open {
+            return out;
+        }
+        if self.scroll_pending {
+            // the first layout of the opened overlay is done by the update that ran after `show`
+            self.scroll_pending = false;
+            tree.update();
+            self.overlay.scroll_in(tree);
+        }
+        self.overlay.update(tree, input, dt, now);
+        for e in self.overlay.take_events() {
+            match e {
+                ModSelectEvent::Changed => {
+                    self.mods = self.overlay.selected();
+                    out.push(ModsEvent::Changed(self.mods.clone()));
+                }
+                ModSelectEvent::Close => out.push(ModsEvent::Closed),
+            }
+        }
+        let version = self.overlay.version();
+        if self.footer_version != version {
+            self.footer_version = version;
+            let mods = self.overlay.selected();
+            self.footer.set_state(tree, &self.map, &mods, now);
+        }
+        self.footer.update(tree, now);
+        if self.footer.take_deselect() {
+            self.overlay.deselect_all();
+        }
+        out
+    }
+}

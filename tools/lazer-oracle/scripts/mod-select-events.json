@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "note": "mod select at 1920x1080 (target mod-select): click Double Time, open the customisation panel and click the rate slider, click Hidden, click Double Time again. Coordinates are from the settled tree dump (panel centres, the 'Customise' header, the middle of the rate slider's bar at 75 percent).",
+  "events": [
+    { "t": 4000, "type": "move", "x": 864, "y": 523, "note": "over the Double Time panel" },
+    { "t": 4100, "type": "click", "button": "left", "note": "select Double Time" },
+    { "t": 4900, "type": "move", "x": 1498, "y": 168, "note": "over the Customise header" },
+    { "t": 5000, "type": "click", "button": "left", "note": "expand the customisation panel" },
+    { "t": 6000, "type": "move", "x": 1627, "y": 312, "note": "over the rate slider" },
+    { "t": 6100, "type": "click", "button": "left", "note": "set the rate by clicking the bar" },
+    { "t": 7000, "type": "move", "x": 837, "y": 661, "note": "over the Hidden panel" },
+    { "t": 7100, "type": "click", "button": "left", "note": "add Hidden" },
+    { "t": 8000, "type": "move", "x": 864, "y": 523 },
+    { "t": 8100, "type": "click", "button": "left", "note": "deselect Double Time" }
+  ]
+}

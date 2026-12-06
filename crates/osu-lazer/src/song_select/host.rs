@@ -12,6 +12,10 @@ use super::footer::{Footer, FooterEvent};
 use super::screen::{Env, ScreenEvent, ScreenKey, SongSelectScreen};
 use super::theme::OverlayColourProvider;
 use super::ui::{Circulars, Glyphs};
+use crate::mod_select::footer::MapInfo;
+use crate::mod_select::layer::{ModsEvent, ModsLayer};
+use crate::mod_select::model::Mod;
+use crate::mod_select::overlay::ModSelectEnv;
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
 use std::cell::RefCell;
@@ -36,6 +40,10 @@ pub enum HostEvent {
     Screen(ScreenEvent),
     Footer(FooterEvent),
     Sample(HostSample),
+    /// the mod select's `SelectedMods` changed
+    ModsChanged(Vec<Mod>),
+    /// the mod select closed (its back button, close button, Escape, F1 or Enter)
+    ModsClosed,
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -148,6 +156,13 @@ pub struct SongSelectHost {
     pub mouse: Option<Vec2>,
     /// The menu cursor is drawn (off while another layer draws its own cursor over the screen).
     pub cursor_visible: bool,
+    /// where the mod select goes (between the screen and the footer)
+    mods_node: NodeId,
+    assets: std::path::PathBuf,
+    playback: crate::hover::LastHoverPlayback,
+    /// built on the first `open_mods`
+    mods: Option<ModsLayer>,
+    mods_close: bool,
 }
 
 impl SongSelectHost {
@@ -178,6 +193,8 @@ impl SongSelectHost {
         tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
         let screen = SongSelectScreen::build(&mut tree, &mut input, global, &env, sets);
         let (actions, scrolls) = install_handlers(&mut tree, &mut input, &screen);
+        // the mod select overlay (registered at the game level: above the screens, below the footer)
+        let mods_node = container(&mut tree, content, "ModSelectLayer");
         // the footer is above the screen (`ScreenFooter` is a child of the game's screen stack container, after the screens)
         let footer = Footer::build(&mut tree, &mut input, content, &env);
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
@@ -210,6 +227,11 @@ impl SongSelectHost {
             shift: false,
             mouse: None,
             cursor_visible: true,
+            mods_node,
+            assets: assets.to_path_buf(),
+            playback: env.hover_playback.clone(),
+            mods: None,
+            mods_close: false,
         }
     }
 
@@ -226,6 +248,42 @@ impl SongSelectHost {
         let root = self.tree.root();
         self.tree.set_size(root, size);
         set_scaling(&mut self.tree, self.content, size);
+    }
+
+    // ---- the mod select ----
+
+    /// Opens lazer's mod select with `mods` selected; `map` gives the footer's numbers. Built on the first call.
+    // shortcut: the overlay (1300 nodes) is built when first opened, which costs one frame of a few tens of ms; build it at start-up
+    // in the background when that hitch matters
+    pub fn open_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        if self.mods.is_none() {
+            let env = ModSelectEnv::load(&self.assets, self.playback.clone(), self.circulars.clone());
+            let layer = ModsLayer::build(&mut self.tree, &mut self.input, self.mods_node, self.footer.root, env, map);
+            self.mods = Some(layer);
+        }
+        if let Some(m) = self.mods.as_mut() {
+            m.open(&mut self.tree, mods, map);
+        }
+        self.footer.set_buttons_hidden(&mut self.tree, true);
+    }
+
+    /// Closes it.
+    pub fn close_mods(&mut self) {
+        if let Some(m) = self.mods.as_mut() {
+            m.close(&mut self.tree);
+        }
+        self.footer.set_buttons_hidden(&mut self.tree, false);
+    }
+
+    pub fn mods_open(&self) -> bool {
+        self.mods.as_ref().is_some_and(ModsLayer::is_open)
+    }
+
+    /// The numbers of the selected difficulty, for the open overlay's footer.
+    pub fn set_mods_map(&mut self, map: MapInfo) {
+        if let Some(m) = self.mods.as_mut() {
+            m.set_map(map);
+        }
     }
 
     // ---- input ----
@@ -246,10 +304,17 @@ impl SongSelectHost {
 
     /// Typed text goes to the search box (`HoldFocus`).
     pub fn type_text(&mut self, s: &str) {
+        // shortcut: the mod search box takes no text; the song select's search does not get it while the overlay is open
+        if self.mods_open() {
+            return;
+        }
         self.screen.type_text(&mut self.tree, s);
     }
 
     pub fn backspace(&mut self) {
+        if self.mods_open() {
+            return;
+        }
         self.screen.backspace(&mut self.tree);
     }
 
@@ -261,6 +326,13 @@ impl SongSelectHost {
     /// A key press or release. Navigation keys go through the framework's key bindings (`GlobalActionContainer`); the keys without a
     /// framework name (page, home, end) and the screen's own keys act directly.
     pub fn key(&mut self, key: HostKey, down: bool) {
+        if self.mods_open() {
+            // `ModSelectOverlay.OnPressed`: Back, the mod selection key (F1) and Select (with no search) hide it; the screen under it gets nothing
+            if down && matches!(key, HostKey::Escape | HostKey::F(1) | HostKey::Enter) {
+                self.mods_close = true;
+            }
+            return;
+        }
         if key == HostKey::Shift {
             self.shift = down;
             self.inputs.push(Input::Key(Key::LSHIFT, down));
@@ -333,6 +405,10 @@ impl SongSelectHost {
         let held = self.key_held();
         let screen_events = self.screen.update(&mut self.tree, dt, held);
         self.footer.update(&mut self.tree);
+        let mut mod_events = Vec::new();
+        if let Some(m) = self.mods.as_mut() {
+            mod_events = m.frame(&mut self.tree, &mut self.input, dt, now);
+        }
         // the cursor follows the pointer (in the scaled content's units)
         if let Some(m) = self.mouse {
             let local = self.tree.to_local_space(self.content, m);
@@ -348,8 +424,18 @@ impl SongSelectHost {
                 out.push(HostEvent::Screen(e));
             }
         }
+        for e in mod_events {
+            match e {
+                ModsEvent::Changed(v) => out.push(HostEvent::ModsChanged(v)),
+                ModsEvent::Closed => self.mods_close = true,
+            }
+        }
+        let was_open = self.mods_open();
         for f in self.footer.take_events() {
             match f {
+                // the footer's back button hides the overlay it is under (`ScreenFooter.BackButton` -> `OnBackButton`)
+                FooterEvent::Back if was_open => self.mods_close = true,
+                _ if was_open => {}
                 FooterEvent::Random => {
                     self.screen.key(&mut self.tree, ScreenKey::F2);
                 }
@@ -358,6 +444,10 @@ impl SongSelectHost {
                 }
                 other => out.push(HostEvent::Footer(other)),
             }
+        }
+        if std::mem::take(&mut self.mods_close) && self.mods_open() {
+            self.close_mods();
+            out.push(HostEvent::ModsClosed);
         }
         out.extend(std::mem::take(&mut *self.samples.borrow_mut()).into_iter().map(HostEvent::Sample));
         out

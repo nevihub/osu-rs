@@ -1092,6 +1092,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
                 if let Some(l) = self.lazer.as_mut() {
                     l.beatmap_changed(sel);
+                    if l.host.mods_open() {
+                        let map = l.mods_map();
+                        l.host.set_mods_map(map);
+                    }
                 }
             }
             // Enter, a click on the selected panel, a double activation: the same start as the stable menu's Enter
@@ -1100,7 +1104,21 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 let next = self.shell.play_request(osu_menu::PlayRequest { difficulty, options: *self.shell.menu.options() });
                 self.after(next);
             }
-            HostEvent::Screen(ScreenEvent::OpenMods) | HostEvent::Footer(FooterEvent::Mods) => self.shell.menu.set_overlay(true),
+            // lazer's mod select (the stable overlay is kept for Presentation=Stable); its mods become the practice options
+            HostEvent::Screen(ScreenEvent::OpenMods) | HostEvent::Footer(FooterEvent::Mods) => {
+                let options = *self.shell.menu.options();
+                if let Some(l) = self.lazer.as_mut() {
+                    l.open_mods(&options);
+                }
+            }
+            HostEvent::ModsChanged(mods) => {
+                self.shell.menu.set_options(crate::lazer_mods::options_from_mods(&mods));
+                let ignored = crate::lazer_mods::unwired(&mods);
+                if !ignored.is_empty() {
+                    self.shell.notice = Some(crate::notice::Notice::new(format!("Not applied in this game: {}", ignored.join(", "))));
+                }
+            }
+            HostEvent::ModsClosed => {}
             HostEvent::Screen(ScreenEvent::OpenOptions) | HostEvent::Footer(FooterEvent::Options) => self.want_options = true,
             HostEvent::Screen(ScreenEvent::Exit) | HostEvent::Footer(FooterEvent::Back) => {
                 if self.lazer_menu.is_some() {
@@ -1137,6 +1155,22 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// A `--menu-script` word on lazer's screen: a key, or text for the search box.
     fn lazer_script_word(&mut self, word: &str) {
+        // test only: `move:fx;fy` puts the pointer at that fraction of the window, `click` presses and releases the left button
+        if word == "click" || word.starts_with("move:") {
+            let at = word.strip_prefix("move:").and_then(|xy| xy.split_once(';')).and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)));
+            let size = self.renderer.as_ref().map(|r| r.size());
+            if let (Some(l), Some((w, h))) = (self.lazer.as_mut(), size) {
+                if let Some((fx, fy)) = at {
+                    self.cursor = [fx * w as f32, fy * h as f32];
+                    l.host.mouse = Some(osu_ui::v2(self.cursor[0], self.cursor[1]));
+                    l.host.mouse_move(self.cursor[0], self.cursor[1]);
+                } else {
+                    l.host.mouse_button(osu_ui::MouseButton::Left, true);
+                    l.host.mouse_button(osu_ui::MouseButton::Left, false);
+                }
+            }
+            return;
+        }
         let Some(k) = script_key(word) else {
             if let Some(l) = self.lazer.as_mut() {
                 l.host.type_text(word);
@@ -1347,7 +1381,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 self.shell.menu.draw_backdrop = false;
                 self.shell.menu.build(&mut self.scene, w, h);
             }
-            if let Some(line) = lazer_select::practice_line(self.shell.menu.options()) {
+            if let Some(line) = lazer_select::practice_line(self.shell.menu.options()).filter(|_| !l.host.mods_open()) {
                 lazer_select::draw_practice_line(&mut self.scene, &line, w as f32, h as f32);
             }
             self.lazer = Some(l);

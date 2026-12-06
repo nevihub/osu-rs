@@ -1,0 +1,129 @@
+//! lazer's mod select (`osu_lazer::mod_select`) on the game's practice options: which selected mods the game plays, and the mods a set of
+//! options stands for.
+//!
+//! The game takes `osu_menu::PlayOptions` (speed, Easy, Hard Rock, Hidden, Auto, AR/CS/OD/HP). Wired mods:
+//!
+//! | mod | becomes |
+//! |---|---|
+//! | Double Time, Nightcore, Half Time, Daycore | `speed` (the mod's Speed change, 0.5 to 2.0) |
+//! | Easy, Hard Rock, Hidden | `easy`, `hard_rock`, `hidden` |
+//! | Autoplay | `auto` |
+//! | Difficulty Adjust | `ar`, `cs`, `od`, `hp` (the values set; each clamped to 0 to 10) |
+//!
+//! Every other mod can be selected and counts in the score multiplier shown, but changes nothing in the game ([`unwired`] lists them so
+//! the app can say so).
+
+use osu_lazer::mod_select::model::{rate_of, Mod, ModDef, SettingValue};
+use osu_menu::{Override, PlayOptions};
+
+// `osu_menu::options::SPEED_MIN/MAX` (not exported by osu-menu)
+const SPEED_MIN: f64 = 0.5;
+const SPEED_MAX: f64 = 2.0;
+
+/// The acronyms of the mods the game applies.
+pub const WIRED: [&str; 9] = ["EZ", "HR", "HD", "DT", "NC", "HT", "DC", "DA", "AT"];
+
+/// The options the selected `mods` stand for.
+// shortcut: Nightcore's hit sounds, Daycore/Half Time/Double Time's "Adjust pitch" and Difficulty Adjust's "Extended limits" are not
+// applied (the speed change always keeps the pitch; overrides stay within 0 to 10); upgrade with the game's audio and difficulty rules.
+pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
+    let mut o = PlayOptions::default();
+    let has = |a: &str| mods.iter().any(|m| m.def.acronym == a);
+    if let Some(rate) = rate_of(mods) {
+        o.speed = rate.clamp(SPEED_MIN, SPEED_MAX);
+    }
+    o.easy = has("EZ");
+    o.hard_rock = has("HR");
+    o.hidden = has("HD");
+    o.auto = has("AT");
+    if let Some(da) = mods.iter().find(|m| m.def.acronym == "DA") {
+        for (property, which) in [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)] {
+            if let Some(SettingValue::Difficulty(Some(v))) = da.setting(property) {
+                o.set(which, Some(v));
+            }
+        }
+    }
+    o
+}
+
+/// The mods that stand for `o`, in the overlay's selection order (the order of the table).
+pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
+    let mut mods: Vec<Mod> = Vec::new();
+    fn add(mods: &mut Vec<Mod>, acronym: &str) -> usize {
+        mods.push(Mod::new(ModDef::find(acronym).expect("a mod of the table")));
+        mods.len() - 1
+    }
+    if o.easy {
+        add(&mut mods, "EZ");
+    }
+    if o.hard_rock {
+        add(&mut mods, "HR");
+    }
+    if (o.speed - 1.0).abs() >= 0.005 {
+        let (acronym, rate) = if o.speed > 1.0 { ("DT", o.speed.clamp(1.01, 2.0)) } else { ("HT", o.speed.clamp(0.5, 0.99)) };
+        let i = add(&mut mods, acronym);
+        mods[i].set_setting("SpeedChange", SettingValue::Double(rate));
+    }
+    if o.hidden {
+        add(&mut mods, "HD");
+    }
+    let overrides = [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)];
+    if overrides.iter().any(|(_, w)| o.get(*w).is_some()) {
+        let i = add(&mut mods, "DA");
+        for (property, which) in overrides {
+            if let Some(v) = o.get(which) {
+                mods[i].set_setting(property, SettingValue::Difficulty(Some(v)));
+            }
+        }
+    }
+    if o.auto {
+        add(&mut mods, "AT");
+    }
+    mods
+}
+
+/// The selected mods the game does not apply, by name, in selection order.
+pub fn unwired(mods: &[Mod]) -> Vec<&'static str> {
+    mods.iter().filter(|m| !WIRED.contains(&m.def.acronym)).map(|m| m.def.name).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(a: &str) -> Mod {
+        Mod::new(ModDef::find(a).expect("mod"))
+    }
+
+    #[test]
+    fn the_mods_become_options() {
+        let mut dt = m("DT");
+        dt.set_setting("SpeedChange", SettingValue::Double(1.25));
+        let o = options_from_mods(&[dt, m("HD"), m("AT")]);
+        assert_eq!((o.speed, o.hidden, o.auto, o.easy, o.hard_rock), (1.25, true, true, false, false));
+        let mut da = m("DA");
+        da.set_setting("ApproachRate", SettingValue::Difficulty(Some(9.5)));
+        da.set_setting("CircleSize", SettingValue::Difficulty(Some(3.0)));
+        let o = options_from_mods(&[da]);
+        assert_eq!((o.ar, o.cs, o.od, o.hp), (Some(9.5), Some(3.0), None, None));
+        let o = options_from_mods(&[m("EZ"), m("HT")]);
+        assert_eq!((o.easy, o.speed), (true, 0.75));
+        assert_eq!(options_from_mods(&[]), PlayOptions::default());
+    }
+
+    #[test]
+    fn options_round_trip_through_the_mods() {
+        let o = PlayOptions { speed: 1.5, hard_rock: true, hidden: true, ..PlayOptions::default() };
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+        let mut o = PlayOptions { speed: 0.8, ..PlayOptions::default() };
+        o.set(Override::Ar, Some(7.0));
+        o.set(Override::Hp, Some(2.5));
+        assert_eq!(options_from_mods(&mods_from_options(&o)), o);
+        assert!(mods_from_options(&PlayOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn the_mods_the_game_ignores_are_named() {
+        assert_eq!(unwired(&[m("DT"), m("FL"), m("NF"), m("RX")]), vec!["Flashlight", "No Fail", "Relax"]);
+    }
+}

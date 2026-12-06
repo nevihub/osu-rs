@@ -62,13 +62,15 @@ struct FooterButton {
 
 pub struct Footer {
     pub root: NodeId,
+    /// the screen's buttons (Mods, Random, Options)
+    flow: NodeId,
     provider: OverlayColourProvider,
     buttons: Vec<FooterButton>,
     back: BackButton,
     events: Rc<RefCell<Vec<FooterEvent>>>,
 }
 
-struct BackButton {
+pub(crate) struct BackButton {
     background: NodeId,
     border: NodeId,
     button_content: NodeId,
@@ -142,7 +144,13 @@ impl Footer {
             buttons.push(b);
         }
         let back = back_button(tree, input, root, env, events.clone());
-        Footer { root, provider: p, buttons, back, events }
+        Footer { root, flow, provider: p, buttons, back, events }
+    }
+
+    /// `ScreenFooter.SetButtons` while an overlay shows its own content: the screen's buttons leave (hidden) or come back.
+    // shortcut: the buttons fade (200 ms) instead of lazer's slide down with the staggered `FooterButton` transitions
+    pub fn set_buttons_hidden(&mut self, tree: &mut Tree, hidden: bool) {
+        tree.apply_op(self.flow, Op::FadeTo { alpha: if hidden { 0.0 } else { 1.0 }, duration: 200.0, easing: Easing::OutQuint });
     }
 
     /// The clicks since the last call.
@@ -268,7 +276,7 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
 }
 
 /// `ScreenBackButton` (a `ShearedButton`, 240 x 50, pink).
-fn back_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, events: Rc<RefCell<Vec<FooterEvent>>>) -> BackButton {
+pub(crate) fn back_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, events: Rc<RefCell<Vec<FooterEvent>>>) -> BackButton {
     let root = named(tree, parent, "ScreenBackButton");
     tree.set_size(root, v2(BACK_BUTTON_WIDTH, HEIGHT));
     tree.set_anchor(root, Anchor::BOTTOM_LEFT);

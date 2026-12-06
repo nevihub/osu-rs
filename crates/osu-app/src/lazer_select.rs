@@ -141,6 +141,8 @@ impl BeatTracker {
 struct MapRead {
     timing: Vec<Timing>,
     of: Option<(u32, u16)>,
+    /// AR, CS, OD and HP of `of`
+    numbers: Option<MapNumbers>,
 }
 
 struct BgJob {
@@ -352,7 +354,7 @@ impl LazerSelect {
             bg: Background::new(background::PREPARED_SIZE, true),
             menu_bg: Background::new(MENU_PICTURE_SIZE, false),
             beat: BeatTracker::default(),
-            map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None })),
+            map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None })),
             samples: SampleBank::new(Some(assets.clone())),
             assets,
             last_frame: None,
@@ -373,8 +375,37 @@ impl LazerSelect {
             let mut m = map.borrow_mut();
             m.timing = parse_timing(&bytes);
             m.of = Some((s, d));
-            Some(MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners })
+            let numbers = MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners };
+            m.numbers = Some(numbers);
+            Some(numbers)
         }));
+    }
+
+    /// The numbers the mod select's footer shows for the selected difficulty (its star rating and BPM from the library, AR, CS, OD and
+    /// HP from its file).
+    // shortcut: the star rating is the library's (lazer's stored one, or the background rater's), not recomputed for the selected mods
+    pub fn mods_map(&self) -> osu_lazer::mod_select::footer::MapInfo {
+        let mut info = osu_lazer::mod_select::footer::MapInfo { stars: 0.0, bpm: 0.0, cs: 5.0, ar: 5.0, od: 5.0, hp: 5.0 };
+        if let Some((s, d)) = self.host.screen.selected {
+            if let Some((_, diff)) = self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }) {
+                info.stars = diff.star_rating.unwrap_or(0.0);
+                info.bpm = diff.bpm;
+            }
+            let m = self.map.borrow();
+            if m.of == Some((s, d))
+                && let Some(n) = m.numbers
+            {
+                (info.cs, info.ar, info.od, info.hp) = (n.circle_size, n.approach_rate, n.overall_difficulty, n.drain_rate);
+            }
+        }
+        info
+    }
+
+    /// Opens lazer's mod select with the mods the practice `options` stand for.
+    pub fn open_mods(&mut self, options: &osu_menu::PlayOptions) {
+        let mods = crate::lazer_mods::mods_from_options(options);
+        let map = self.mods_map();
+        self.host.open_mods(&mods, map);
     }
 
     pub fn assets(&self) -> &Path {

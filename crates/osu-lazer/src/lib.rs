@@ -19,6 +19,7 @@ pub mod dialog_slice;
 pub mod hover;
 pub mod hud;
 pub mod main_menu;
+pub mod mod_select;
 pub mod overlay;
 pub mod player_loader;
 pub mod playfield;

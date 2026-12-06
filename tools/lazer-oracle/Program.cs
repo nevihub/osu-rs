@@ -171,6 +171,8 @@ namespace LazerOracle
 
                 case "atlas-mip-probe": UiAtlasLog.RunMipProbe(outPath()); return 0;
 
+                case "mods": ModsCommand.Run(outPath()); return 0;
+
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 
                 case "ui-tree":

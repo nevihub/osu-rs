@@ -249,9 +249,31 @@ namespace LazerOracle
                     });
                 }
 
+                if (modOverlay != null)
+                {
+                    // the selected mod set, with the settings that differ from the default (SettingDescription): "DT(Speed change: 1.5x),HD"; the list changes when a panel
+                    // is clicked, the text changes when a setting of a selected mod does (ModSettingChangeTracker)
+                    var modsOverlay = modOverlay;
+                    osu.Game.Configuration.ModSettingChangeTracker? tracker = null;
+
+                    string describe() => string.Join(",", modsOverlay.SelectedMods.Value.Select(m =>
+                    {
+                        string d = string.Join(";", m.SettingDescription.Select(x => $"{x.setting}={x.value}"));
+                        return d.Length > 0 ? $"{m.Acronym}({d})" : m.Acronym;
+                    }));
+
+                    modsOverlay.SelectedMods.BindValueChanged(v =>
+                    {
+                        tracker?.Dispose();
+                        tracker = new osu.Game.Configuration.ModSettingChangeTracker(modsOverlay.SelectedMods.Value);
+                        tracker.SettingChanged += _ => UiTrace.State("selected_mods", modsOverlay, describe());
+                        UiTrace.State("selected_mods", modsOverlay, describe());
+                    }, true);
+                }
+
                 if (gameplayPaused != null)
                 {
-                    // 1 while the gameplay clock is stopped: the pause, and the resume once the overlay's Continue has run through its (delayed) resume
+                    // 1 while the gameplay clock is stopped: the pause, and the resume once the modsOverlay's Continue has run through its (delayed) resume
                     var paused = gameplayPaused;
                     pollProbesList.Add(new PollProbe { Name = "gameplay_paused", Owner = null, Get = () => paused() ? 1 : 0 });
                 }

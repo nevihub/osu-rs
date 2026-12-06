@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "dialog" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "dialog", "mod-select" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -69,7 +69,7 @@ namespace LazerOracle
             if (!TARGETS.Contains(target))
                 throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
 
-            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause" or "pause-menu" or "fail";
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "pause" or "pause-menu" or "fail" or "mod-select";
 
             if (needsMap && mapPath == null)
                 throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
@@ -352,6 +352,7 @@ namespace LazerOracle
             private Func<double?> gameplayTime = () => null;
 
             private OsuScreenStack? stack;
+            private osu.Game.Overlays.Mods.ModSelectOverlay? modOverlay;
             private double? startHostTime;
             private int next;
             private bool exiting;
@@ -584,6 +585,38 @@ namespace LazerOracle
                         ready = () => dialogs.LoadState >= LoadState.Loaded && settled(dialogs);
                         onStart = () => dialogs.Push(new osu.Game.Screens.Menu.ConfirmExitDialog(() => { }, () => { }));
                         RootDescription = "DialogOverlay with a ConfirmExitDialog pushed at t=0";
+                        break;
+                    }
+
+                    case "mod-select":
+                    {
+                        // lazer's UserModSelectOverlay (the one the song select owns) with the ScreenFooter it registers its footer content in, over a plain game:
+                        // the overlay is shown while the clock is still frozen (deferredPush), so the column panels have loaded when time 0 starts
+                        var footer = new osu.Game.Screens.Footer.ScreenFooter();
+                        var overlay = new osu.Game.Overlays.Mods.UserModSelectOverlay();
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        var host = new Container { RelativeSizeAxes = Axes.Both, Children = new Drawable[] { overlay, footer } };
+                        var wrapper = new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Screens.Footer.ScreenFooter), footer),
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                            },
+                            Children = new Drawable[] { notifications, host },
+                        };
+                        Add(wrapper);
+                        overlay.Beatmap.BindTo(Beatmap);
+                        overlay.Ruleset.BindTo(Ruleset);
+                        overlay.SelectedMods.Disabled = false;
+                        overlay.SelectedMods.BindTo(SelectedMods);
+                        modOverlay = overlay;
+                        root = wrapper;
+                        dumpRoot = () => host;
+                        ready = () => overlay.LoadState >= LoadState.Loaded && footer.LoadState >= LoadState.Loaded && overlay.State.Value == Visibility.Visible && settled(wrapper);
+                        deferredPush = () => overlay.Show();
+                        RootDescription = "UserModSelectOverlay (the song select's mod overlay) shown over a ScreenFooter, the map's beatmap bound, no mods selected";
                         break;
                     }
 

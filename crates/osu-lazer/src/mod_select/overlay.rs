@@ -1,0 +1,1051 @@
+//! `UserModSelectOverlay` on `osu-ui`: the header, the five mod columns, the search box and the customisation panel.
+//!
+//! lazer: osu.Game/Overlays/Mods/ModSelectOverlay.cs ModSelectOverlay, UserModSelectOverlay.cs, ModColumn.cs, ModSelectColumn.cs,
+//! ModCustomisationPanel.cs, ModCustomisationHeader.cs, ModCustomisationSection.cs, osu.Game/Graphics/Containers/ShearedOverlayContainer.cs,
+//! ShearedOverlayHeader.cs, osu.Game/Graphics/UserInterfaceV2/ShearedSearchTextBox.cs
+//!
+//! shortcut: the search box is drawn but takes no text (no column filtering); the context menu is built hidden and never opens; the
+//! `TrianglesV2` of a column header draws no triangles; enum and seed settings of a mod have no control (they stay at their default);
+//! the preset column and the select all button do not exist (lazer's `UserModSelectOverlay` has neither offline); the customisation
+//! panel's slider and checkbox are the player loader's (`player_loader::widgets`), not `SettingsSlider`.
+
+use super::model::*;
+use super::parts::*;
+use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
+use crate::player_loader::widgets::{Env as WidgetEnv, Flag, IconButton, LoaderGlyphs, Num};
+use crate::player_loader::settings::{CheckItem, SliderItem};
+use crate::player_loader::Outbox;
+use crate::results::scroll::Scroll;
+use crate::song_select::theme::OverlayColourProvider;
+use crate::song_select::ui::*;
+use osu_ui::icons::IconStore;
+use osu_ui::*;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+
+/// lazer: `OverlayColourScheme.Green`
+pub const GREEN: OverlayColourProvider = OverlayColourProvider { hue: 125 };
+/// lazer: ShearedOverlayContainer.PADDING, ModSelectOverlay's header and footer heights
+const HEADER_HEIGHT: f32 = 84.0;
+const COLUMN_WIDTH: f32 = 320.0;
+const COLUMN_HEADER_HEIGHT: f32 = 42.0;
+/// lazer: ModSelectOverlay.distance
+const DISTANCE: f32 = 700.0;
+
+/// What the overlay tells its host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModSelectEvent {
+    /// The set of selected mods or one of their settings changed.
+    Changed,
+    /// The header's close button, or Escape.
+    Close,
+}
+
+/// The state behind the panels: one `Mod` per definition (its settings survive deselecting, as lazer's `ModState.Mod`) and which are on.
+pub struct Selection {
+    pub states: Vec<Mod>,
+    pub active: Vec<bool>,
+    pub version: u64,
+    pub events: Vec<ModSelectEvent>,
+}
+
+impl Selection {
+    pub fn new() -> Selection {
+        Selection { states: ModDef::all().iter().map(Mod::new).collect(), active: vec![false; ModDef::all().len()], version: 0, events: Vec::new() }
+    }
+
+    /// `SelectedMods.Value`: the active mods in column order.
+    pub fn selected(&self) -> Vec<Mod> {
+        self.states.iter().zip(&self.active).filter(|(_, a)| **a).map(|(m, _)| m.clone()).collect()
+    }
+
+    fn changed(&mut self) {
+        self.version += 1;
+        self.events.push(ModSelectEvent::Changed);
+    }
+
+    /// `ModSelectOverlay.updateFromInternalSelection` for a panel that was switched: `active[index] = on`, then
+    /// `UserModSelectOverlay.ComputeNewModsFromSelection` removes what the new mod is incompatible with.
+    pub fn set_active(&mut self, index: usize, on: bool) {
+        if self.active[index] == on {
+            return;
+        }
+        let old = self.selected();
+        self.active[index] = on;
+        let candidate = self.selected();
+        let result = compute_new_mods_from_selection(&old, &candidate);
+        for (i, m) in self.states.iter().enumerate() {
+            self.active[i] = result.iter().any(|r| r.def.acronym == m.def.acronym);
+        }
+        self.changed();
+    }
+
+    /// `ModSelectOverlay.DeselectAll`
+    pub fn deselect_all(&mut self) {
+        if self.active.iter().any(|a| *a) {
+            self.active.iter_mut().for_each(|a| *a = false);
+            self.changed();
+        }
+    }
+
+    /// `SelectedMods.Value = mods` from outside (`updateFromExternalSelection`): the settings are copied, the rest reset.
+    pub fn set_selected(&mut self, mods: &[Mod]) {
+        for (i, m) in self.states.iter_mut().enumerate() {
+            if let Some(s) = mods.iter().find(|s| s.def.acronym == m.def.acronym) {
+                *m = s.clone();
+                self.active[i] = true;
+            } else {
+                m.reset();
+                self.active[i] = false;
+            }
+        }
+        self.version += 1;
+    }
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Selection::new()
+    }
+}
+
+/// The textures and sample state the overlay needs.
+#[derive(Clone)]
+pub struct ModSelectEnv {
+    pub parts: PartsEnv,
+    pub widgets: WidgetEnv,
+    pub chevron_down: Option<Texture>,
+    pub times: Option<Texture>,
+    pub search: Option<Texture>,
+    pub glyphs: Glyphs,
+}
+
+impl ModSelectEnv {
+    /// Loads the glyphs from the extracted resources in `assets` (`.assets/lazer`).
+    pub fn load(assets: &Path, playback: LastHoverPlayback, circulars: Circulars) -> ModSelectEnv {
+        let mut textures = TextureStore::new(assets, "resources", 2.0);
+        let mod_icon = textures.get("Icons/BeatmapDetails/mod-icon");
+        let mut store = IconStore::load(assets).ok();
+        let mod_glyphs: Vec<Option<Texture>> = ModDef::all().iter().map(|d| store.as_mut().and_then(|s| s.osu_icon(d.icon))).collect();
+        let (chevron_down, times, search) = match store.as_mut() {
+            Some(s) => (s.solid('\u{f078}'), s.solid(osu_ui::icons::fa::TIMES), s.solid('\u{f002}')),
+            None => (None, None, None),
+        };
+        let provider = GREEN;
+        let widgets = WidgetEnv { circulars: circulars.clone(), glyphs: LoaderGlyphs::load(assets), playback: playback.clone(), out: Outbox::default(), provider };
+        ModSelectEnv { parts: PartsEnv { provider, circulars, playback, mod_icon, mod_glyphs: Rc::new(mod_glyphs) }, widgets, chevron_down, times, search, glyphs: Glyphs::load(assets) }
+    }
+}
+
+struct Column {
+    scroll: Scroll,
+    panels: Vec<ModPanel>,
+    /// `TopLevelContent`
+    top: NodeId,
+    /// `ColumnDimContainer`
+    dim: NodeId,
+    /// `ColumnDimContainer.Active`
+    active: bool,
+}
+
+enum Control {
+    Slider(SliderItem),
+    Check(CheckItem),
+}
+
+struct Section {
+    root: NodeId,
+    controls: Vec<Control>,
+}
+
+/// `ModCustomisationPanel` with its header.
+struct Customisation {
+    root: NodeId,
+    content: NodeId,
+    scroll: Scroll,
+    sections_flow: NodeId,
+    header_background: NodeId,
+    header_hover: NodeId,
+    header_flash: NodeId,
+    header_icon: NodeId,
+    hovered: Rc<Cell<bool>>,
+    enabled: bool,
+    expanded: bool,
+    sections: Vec<Section>,
+    /// the `Selection::version` the sections were built for
+    built_for: u64,
+    leave_ms: f64,
+    /// `aboveColumnsContent`: takes the pointer while the panel is expanded
+    above: NodeId,
+    /// the column scroll and the search box: grey while the panel is expanded (`updateCustomisationVisualState`)
+    dimmed: Vec<NodeId>,
+    /// a click on the blocking layer (`ModCustomisationPanel.OnClick`)
+    collapse_request: Rc<Cell<bool>>,
+}
+
+pub struct ModSelect {
+    pub root: NodeId,
+    pub selection: Rc<RefCell<Selection>>,
+    env: ModSelectEnv,
+    columns: Vec<Column>,
+    column_scroll: Scroll,
+    header: NodeId,
+    above: NodeId,
+    close: IconButton,
+    custom: Customisation,
+    /// `ModSpeedHotkeyHandler`
+    pub hotkeys: NodeId,
+    key_events: Rc<RefCell<Vec<ModSelectEvent>>>,
+}
+
+fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
+    tree.set_relative_size_axes(n, axes);
+    if axes.has(Axes::X) {
+        tree.set_width(n, 1.0);
+    }
+    if axes.has(Axes::Y) {
+        tree.set_height(n, 1.0);
+    }
+    n
+}
+
+fn at(tree: &mut Tree, n: NodeId, a: Anchor) -> NodeId {
+    tree.set_anchor(n, a);
+    tree.set_origin(n, a);
+    n
+}
+
+fn col(c: Color4) -> ColourInfo {
+    ColourInfo::from_color4(c)
+}
+
+/// framework: `Colour4.ToHSV` and `FromHSV` (as written there)
+fn hsv_of(c: Color4) -> (f32, f32, f32) {
+    let (r, g, b) = (c.r, c.g, c.b);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let v = max;
+    let s = if max == 0.0 { 0.0 } else { d / max };
+    let mut h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d) % 6.0
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+    if h < 0.0 {
+        h += 1.0;
+    }
+    (h, s, v)
+}
+
+fn from_hsv(h: f32, s: f32, v: f32) -> Color4 {
+    let h6 = h * 6.0;
+    let i = h6.floor();
+    let f = h6 - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    let (r, g, b) = match (i as i32).rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    Color4::new(r, g, b, 1.0)
+}
+
+impl ModSelect {
+    /// `new UserModSelectOverlay` under `parent`, loaded and shown (the oracle's frame 0 pushes it).
+    pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: ModSelectEnv) -> ModSelect {
+        let p = GREEN;
+        let selection = Rc::new(RefCell::new(Selection::new()));
+        let root = named(tree, parent, "UserModSelectOverlay");
+        rel(tree, root, Axes::BOTH);
+        let inner = tree.add(root, Kind::Container);
+        rel(tree, inner, Axes::BOTH);
+        // ShearedOverlayContainer: the dim behind
+        let bg = fill_box(tree, inner);
+        tree.set_colour(bg, col(Color4::new(p.background6().r, p.background6().g, p.background6().b, 0.75)));
+        // the overlay takes the pointer: what is under it (the song select) gets nothing while it is open
+        tree.set_input(bg, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        input.set_handler(bg, Box::new(|_, _, ev| matches!(ev.kind, EventKind::Hover | EventKind::MouseDown { .. } | EventKind::Click { .. } | EventKind::Scroll { .. } | EventKind::DoubleClick { .. })));
+        // MainAreaContent: `Padding = new MarginPadding { Top = header.Height + PADDING, Bottom = footer + PADDING }`
+        let main = tree.add(inner, Kind::Container);
+        rel(tree, main, Axes::BOTH);
+        tree.set_padding(main, pad(HEADER_HEIGHT + 14.0, 0.0, 64.0, 0.0));
+        let ctx_menu = named(tree, main, "OsuContextMenuContainer");
+        rel(tree, ctx_menu, Axes::BOTH);
+        let ctx_content = tree.add(ctx_menu, Kind::Container);
+        rel(tree, ctx_content, Axes::BOTH);
+        let popover = named(tree, ctx_content, "PopoverContainer");
+        rel(tree, popover, Axes::BOTH);
+        let popover_content = tree.add(popover, Kind::Container);
+        rel(tree, popover_content, Axes::BOTH);
+
+        // the columns
+        let columns_holder = tree.add(popover_content, Kind::Container);
+        rel(tree, columns_holder, Axes::BOTH);
+        tree.set_relative_position_axes(columns_holder, Axes::BOTH);
+        // lazer: `Top = RankingInformationDisplay.HEIGHT + PADDING (50 + 6), Bottom = PADDING (14)`
+        tree.set_padding(columns_holder, pad(56.0, 0.0, 14.0, 0.0));
+        let mut column_scroll = Scroll::new(tree, input, columns_holder, "ColumnScrollContainer", true);
+        rel(tree, column_scroll.root, Axes::BOTH);
+        tree.set_masking(column_scroll.root, false);
+        let flow = tree.add(column_scroll.content, Kind::FillFlow);
+        tree.set_type_name(flow, "ColumnFlowContainer");
+        tree.set_anchor(flow, Anchor::BOTTOM_LEFT);
+        tree.set_origin(flow, Anchor::BOTTOM_LEFT);
+        tree.set_direction(flow, FillDirection::Horizontal);
+        tree.set_shear(flow, v2(SHEAR, 0.0));
+        tree.set_relative_size_axes(flow, Axes::Y);
+        tree.set_height(flow, 1.0);
+        tree.set_auto_size_axes(flow, Axes::X);
+        tree.set_margin(flow, MarginPadding { left: 70.0, right: 70.0, ..MarginPadding::ZERO });
+        tree.set_padding(flow, pad(0.0, 0.0, 10.0, 0.0));
+        let mut columns = Vec::new();
+        for ty in ModType::COLUMNS {
+            columns.push(build_column(tree, input, flow, ty, &env));
+        }
+        column_scroll.set_scrollbar_visible(true);
+
+        // aboveColumnsContent
+        let above = tree.add(popover_content, Kind::Container);
+        rel(tree, above, Axes::BOTH);
+        tree.set_padding(above, pad(0.0, 100.0, 15.0, 100.0));
+        let search = build_search_box(tree, above, &env, p);
+        let mut custom = build_customisation(tree, input, above, &env, p);
+        // `ModCustomisationPanel.ReceivePositionalInputAt => true` while `HandlePositionalInput` (expanded): the panel is a blocking layer over
+        // the whole overlay, and a click on it collapses the panel. `aboveColumnsContent` stands in for it (the same area, in front of the columns).
+        custom.above = above;
+        custom.dimmed = vec![column_scroll.root, search];
+        {
+            let collapse = custom.collapse_request.clone();
+            input.set_handler(
+                above,
+                Box::new(move |_, _, ev| match &ev.kind {
+                    EventKind::Click { .. } => {
+                        collapse.set(true);
+                        true
+                    }
+                    EventKind::Hover | EventKind::MouseDown { .. } | EventKind::Scroll { .. } | EventKind::DoubleClick { .. } => true,
+                    _ => false,
+                }),
+            );
+        }
+        let dismiss = named(tree, popover, "DismissOnMouseDownContainer");
+        rel(tree, dismiss, Axes::BOTH);
+        build_context_menu(tree, input, ctx_menu, p);
+
+        // ShearedOverlayHeader (depth MinValue: after the main area)
+        let (header, close) = build_header(tree, input, inner, &env, p);
+        let key_events: Rc<RefCell<Vec<ModSelectEvent>>> = Rc::default();
+        let hotkeys = named(tree, root, "ModSpeedHotkeyHandler");
+
+        // StartHidden: `PopOut` has run and finished
+        tree.set_alpha(root, 0.0);
+        tree.set_y(header, -HEADER_HEIGHT);
+        tree.set_alpha(above, 0.0);
+        tree.set_y(above, -DISTANCE);
+        for (i, c) in columns.iter().enumerate() {
+            tree.set_alpha(c.top, 0.0);
+            tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
+        }
+        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events }
+    }
+
+    /// `ModSelectOverlay.PopIn`: the overlay fades in, the header and the search row slide in, the columns come from above and below one
+    /// after the other. `delay` is added to every start (the frame the oracle's `Show()` ran at has a fractional start).
+    pub fn show(&mut self, tree: &mut Tree, delay: f64) {
+        const FADE_IN: f64 = 400.0;
+        self.reset_hidden(tree);
+        let s = tree.delay(self.root, delay);
+        tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
+        let s = tree.delay(self.header, delay);
+        tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
+        let s = tree.delay(self.above, delay);
+        tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
+        tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
+        for (i, c) in self.columns.iter().enumerate() {
+            let s = tree.delay(c.top, delay + i as f64 * 30.0);
+            tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
+            tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
+        }
+    }
+
+    /// The state `PopOut` leaves (and the one the overlay is built in): invisible, the parts off to their start places.
+    fn reset_hidden(&mut self, tree: &mut Tree) {
+        for n in [self.root, self.header, self.above] {
+            tree.clear_transforms(n, None);
+        }
+        tree.set_alpha(self.root, 0.0);
+        tree.set_y(self.header, -HEADER_HEIGHT);
+        tree.set_alpha(self.above, 0.0);
+        tree.set_y(self.above, -DISTANCE);
+        for (i, c) in self.columns.iter().enumerate() {
+            tree.clear_transforms(c.top, None);
+            tree.set_alpha(c.top, 0.0);
+            tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
+        }
+    }
+
+    /// `ModSelectOverlay.PopOut`: the overlay fades out.
+    // shortcut: lazer also moves the columns away (MoveToY(+-distance, 200, InQuint)) and fades the header; here only the whole overlay
+    // fades (200 ms OutQuint), when the leaving motion matters
+    pub fn hide(&mut self, tree: &mut Tree) {
+        tree.apply_op(self.root, Op::FadeTo { alpha: 0.0, duration: 200.0, easing: Easing::OutQuint });
+    }
+
+    /// `ScheduleAfterChildren(() => { columnScroll.ScrollToEnd(false); columnScroll.ScrollTo(0); })`: the columns scroll in from the right.
+    pub fn scroll_in(&mut self, tree: &Tree) {
+        let end = self.column_scroll.scrollable_extent(tree);
+        self.column_scroll.scroll_to(tree, end, false);
+        self.column_scroll.scroll_to(tree, 0.0, true);
+    }
+
+    /// Changes whenever the selection does.
+    pub fn version(&self) -> u64 {
+        self.selection.borrow().version
+    }
+
+    /// `SelectedMods.Value`.
+    pub fn selected(&self) -> Vec<Mod> {
+        self.selection.borrow().selected()
+    }
+
+    /// Sets the selection from outside (`SelectedMods.Value = mods`).
+    pub fn set_selected(&mut self, mods: &[Mod]) {
+        self.selection.borrow_mut().set_selected(mods);
+    }
+
+    /// The events since the last call.
+    pub fn take_events(&mut self) -> Vec<ModSelectEvent> {
+        let mut e = std::mem::take(&mut self.selection.borrow_mut().events);
+        e.append(&mut self.key_events.borrow_mut());
+        e
+    }
+
+    /// Deselects everything (the footer's button).
+    pub fn deselect_all(&mut self) {
+        self.selection.borrow_mut().deselect_all();
+    }
+
+    /// One frame: panel clicks, panel states, the scrolls and the customisation panel. `elapsed` is ms since the last frame.
+    pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
+        // the close button
+        if self.close.clicked.replace(false) {
+            self.key_events.borrow_mut().push(ModSelectEvent::Close);
+        }
+        // panel clicks: `ModSelectPanel.Action`
+        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
+            for (pi, def) in defs.iter().enumerate() {
+                if self.columns[ci].panels[pi].input.clicked.replace(false) {
+                    let idx = def.index();
+                    let mut s = self.selection.borrow_mut();
+                    let on = !s.active[idx];
+                    s.set_active(idx, on);
+                }
+            }
+        }
+        let (active, selected) = {
+            let s = self.selection.borrow();
+            (s.active.clone(), s.selected())
+        };
+        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            for (pi, def) in ModDef::of_type(*ty).enumerate() {
+                let idx = def.index();
+                // IncompatibilityDisplayingModPanel.updateIncompatibility
+                let incompatible = !selected.is_empty() && selected.iter().all(|m| m.def.acronym != def.acronym) && {
+                    let mut with: Vec<Mod> = selected.clone();
+                    with.push(self.selection.borrow().states[idx].clone());
+                    !is_compatible_set(&with)
+                };
+                self.columns[ci].panels[pi].update(tree, active[idx], incompatible);
+            }
+        }
+        // the scrolls, with `ScrollbarOverlapsContent = false`
+        for c in &mut self.columns {
+            c.scroll.update_after_children(tree, elapsed);
+            let overflow = c.scroll.available_content(tree) > c.scroll.displayable_content(tree) + 1.0;
+            tree.set_padding(c.scroll.content, if overflow { pad(0.0, 13.0, 0.0, 0.0) } else { MarginPadding::ZERO });
+        }
+        self.column_scroll.update_after_children(tree, elapsed);
+        let overflow = self.column_scroll.available_content(tree) > self.column_scroll.displayable_content(tree) + 1.0;
+        tree.set_padding(self.column_scroll.content, if overflow { pad(0.0, 0.0, 13.0, 0.0) } else { MarginPadding::ZERO });
+        self.update_column_activity(tree);
+        self.update_customisation(tree, input, elapsed, now);
+    }
+
+    /// `ColumnScrollContainer.Update`: the columns fully on screen (or being scrolled to) are active, the others fade to Gray8.
+    // shortcut: the hover colour of an inactive column (GrayC) is not applied, when hover on columns matters
+    fn update_column_activity(&mut self, tree: &mut Tree) {
+        // lazer: ModSelectOverlay.cs ColumnScrollContainer.Update
+        let scroll = &self.column_scroll;
+        let extent = scroll.scrollable_extent(tree);
+        let width = tree.draw_size(scroll.root).x as f64;
+        let left_visible = scroll.current.clamp(0.0, extent.max(0.0));
+        let right_visible = left_visible + width;
+        let left_move = scroll.current.min(scroll.target);
+        let right_move = scroll.current.max(scroll.target) + width;
+        let content_quad = tree.screen_space_draw_quad(scroll.content);
+        let content_w = tree.draw_size(scroll.content).x;
+        if content_w <= 0.0 {
+            return;
+        }
+        let k = (content_quad.tr.x - content_quad.tl.x) / content_w;
+        if k <= 0.0 {
+            return;
+        }
+        for c in &mut self.columns {
+            let q = tree.screen_space_draw_quad(c.dim);
+            let size = tree.draw_size(c.dim);
+            let top_left = ((q.tl.x - content_quad.tl.x) / k) as f64;
+            // local (DrawWidth - DrawHeight * SHEAR.X, 0) stays on the top edge: its x is the top-left plus that length
+            let bottom_right = top_left + (size.x - size.y * SHEAR) as f64;
+            let almost_bigger = |a: f64, b: f64| a - b > -1e-3;
+            let definitely_bigger = |a: f64, b: f64| a - b > 1e-3;
+            let visible = almost_bigger(top_left, left_visible) && definitely_bigger(right_visible, bottom_right);
+            let moving = almost_bigger(top_left, left_move) && definitely_bigger(right_move, bottom_right);
+            let active = visible || moving;
+            if active != c.active {
+                c.active = active;
+                let target = if active { Color4::WHITE } else { Color4::new(0.533_333_36, 0.533_333_36, 0.533_333_36, 1.0) };
+                tree.apply_op(c.dim, Op::FadeColour { colour: ColourInfo::from_color4(target), duration: 800.0, easing: Easing::OutQuint });
+            }
+        }
+    }
+
+    fn update_customisation(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
+        let version = self.selection.borrow().version;
+        let c = &mut self.custom;
+        if c.built_for != version {
+            c.built_for = version;
+            // updateCustomisation: enabled when a selected mod has settings; `updateMods` rebuilds the sections and collapses
+            let selected = self.selection.borrow().selected();
+            let any = selected.iter().any(|m| !m.def.settings.is_empty());
+            for s in c.sections.drain(..) {
+                tree.remove(s.root);
+            }
+            if c.enabled != any {
+                c.enabled = any;
+                let col = if any { Color4::WHITE } else { Color4::new(0.6, 0.6, 0.6, 1.0) };
+                tree.apply_op(c.root, Op::FadeColour { colour: ColourInfo::from_color4(col), duration: 300.0, easing: Easing::OutQuint });
+                if any {
+                    tree.apply_op(c.header_flash, Op::FadeInFromZero { duration: 150.0, easing: Easing::OutQuad });
+                }
+            }
+            set_expanded(tree, c, false);
+            for m in &selected {
+                if let Some(sec) = build_section(tree, input, c.sections_flow, &self.env, m, self.selection.clone()) {
+                    c.sections.push(sec);
+                }
+            }
+        }
+        // the header hover opens the panel; leaving it (and the content) for the grace time closes it
+        if c.collapse_request.replace(false) && c.expanded {
+            set_expanded(tree, c, false);
+        }
+        let hovered = input.hovered().iter().any(|n| is_under(tree, *n, c.root));
+        if hovered && c.enabled && !c.expanded {
+            set_expanded(tree, c, true);
+        }
+        if c.expanded {
+            if hovered {
+                c.leave_ms = 180.0;
+            } else {
+                if c.leave_ms <= 0.0 {
+                    set_expanded(tree, c, false);
+                }
+                c.leave_ms -= elapsed;
+            }
+        }
+        let _ = c.hovered.get();
+        // `scrollContainer.Height = Math.Min(AvailableContent, DrawHeight - header_height)`
+        let avail = c.scroll.available_content(tree);
+        let panel_h = tree.draw_size(c.root).y;
+        tree.set_height(c.scroll.root, avail.min(panel_h - 42.0).max(0.0));
+        c.scroll.update_after_children(tree, elapsed);
+        for s in &c.sections {
+            for ctl in &s.controls {
+                match ctl {
+                    Control::Slider(i) => {
+                        i.update(tree, now);
+                        i.update_after_children(tree);
+                    }
+                    Control::Check(i) => i.update(tree, now),
+                }
+            }
+        }
+    }
+}
+
+fn set_expanded(tree: &mut Tree, c: &mut Customisation, expanded: bool) {
+    if c.expanded == expanded {
+        return;
+    }
+    c.expanded = expanded;
+    // updateDisplay
+    tree.clear_transforms(c.content, None);
+    if expanded {
+        tree.set_auto_size_duration(c.content, 400.0);
+        tree.set_auto_size_easing(c.content, Easing::OutQuint);
+        tree.set_auto_size_axes(c.content, Axes::Y);
+        tree.apply_op(c.content, Op::FadeIn { duration: 120.0, easing: Easing::OutQuint });
+    } else {
+        tree.set_auto_size_axes(c.content, Axes::NONE);
+        tree.apply_op(c.content, Op::ResizeHeightTo { height: 42.0, duration: 400.0, easing: Easing::OutQuint });
+        tree.apply_op(c.content, Op::FadeOut { duration: 400.0, easing: Easing::OutSine });
+    }
+    // the blocking layer is on while expanded; the columns and the search box go grey (`ModSelectOverlay.updateCustomisationVisualState`)
+    tree.set_input(c.above, InputProps { handle_positional_input: expanded, ..InputProps::DEFAULT });
+    let grey = if expanded { Color4::new(0.5, 0.5, 0.5, 1.0) } else { Color4::WHITE };
+    for n in &c.dimmed {
+        tree.apply_op(*n, Op::FadeColour { colour: ColourInfo::from_color4(grey), duration: 400.0, easing: Easing::OutQuint });
+    }
+    // ModCustomisationHeader: the chevron flips and the background colour follows
+    tree.apply_op(c.header_icon, Op::ScaleTo { scale: if expanded { v2(1.0, -1.0) } else { v2(1.0, 1.0) }, duration: 300.0, easing: Easing::OutQuint });
+    let colour = if expanded { GREEN.light4() } else { GREEN.dark3() };
+    tree.apply_op(c.header_background, Op::FadeColour { colour: col(colour), duration: 500.0, easing: Easing::OutQuint });
+    let _ = c.header_hover;
+}
+
+fn build_column(tree: &mut Tree, input: &mut InputManager, flow: NodeId, ty: ModType, env: &ModSelectEnv) -> Column {
+    let p = GREEN;
+    let accent = for_mod_type(ty);
+    // ColumnDimContainer
+    let dim = named(tree, flow, "ColumnDimContainer");
+    tree.set_relative_size_axes(dim, Axes::Y);
+    tree.set_height(dim, 1.0);
+    tree.set_auto_size_axes(dim, Axes::X);
+    let column = named(tree, dim, "UserModColumn");
+    tree.set_width(column, COLUMN_WIDTH);
+    tree.set_relative_size_axes(column, Axes::Y);
+    tree.set_height(column, 1.0);
+    tree.set_margin(column, MarginPadding { right: 10.0, ..MarginPadding::ZERO });
+    let top = tree.add(column, Kind::Container);
+    rel(tree, top, Axes::BOTH);
+    tree.set_corner_radius(top, PANEL_CORNER_RADIUS);
+    tree.set_masking(top, true);
+    // header
+    let header = tree.add(top, Kind::Container);
+    tree.set_relative_size_axes(header, Axes::X);
+    tree.set_width(header, 1.0);
+    tree.set_height(header, COLUMN_HEADER_HEIGHT + PANEL_CORNER_RADIUS);
+    let hb = tree.add(header, Kind::Box);
+    tree.set_relative_size_axes(hb, Axes::X);
+    tree.set_width(hb, 1.0);
+    tree.set_height(hb, COLUMN_HEADER_HEIGHT + PANEL_CORNER_RADIUS);
+    tree.set_colour(hb, col(accent));
+    let tri = named(tree, header, "TrianglesV2");
+    tree.set_relative_size_axes(tri, Axes::X);
+    tree.set_width(tri, 1.0);
+    tree.set_height(tri, COLUMN_HEADER_HEIGHT);
+    tree.set_shear(tri, v2(-SHEAR, 0.0));
+    let (h, s, v) = hsv_of(accent);
+    let tri_colour = from_hsv(h, s + 0.2, v - 0.1);
+    tree.set_colour(tri, ColourInfo::gradient_vertical(SrgbColour(tri_colour), SrgbColour(accent)));
+    // headerText: the first word SemiBold
+    let flow_text = crate::text::add_osu_text_flow(tree, header);
+    tree.set_type_name(flow_text.outer, "OsuTextFlowContainer");
+    tree.set_relative_size_axes(flow_text.outer, Axes::X);
+    tree.set_width(flow_text.outer, 1.0);
+    tree.set_text_flow_auto_size_axes(flow_text, Axes::Y);
+    at(tree, flow_text.outer, Anchor::CENTRE_LEFT);
+    tree.set_shear(flow_text.outer, v2(-SHEAR, 0.0));
+    tree.set_padding(flow_text.outer, pad(0.0, 17.0, PANEL_CORNER_RADIUS, 17.0));
+    let hfont = font(Typeface::TorusAlternate, 17.0, FontWeight::Regular);
+    let title = ty.title();
+    // `AddText` splits on whitespace; the first word is SemiBold
+    let mut words = title.splitn(2, ' ');
+    let first = words.next().unwrap_or("");
+    let rest = words.next();
+    let first_text = if rest.is_some() { format!("{first} ") } else { first.to_string() };
+    for n in crate::text::osu_text_flow_add_text(tree, flow_text, &first_text, &hfont, Some(FontWeight::SemiBold)) {
+        tree.set_shadow(n, false);
+        tree.set_colour(n, col(Color4::BLACK));
+    }
+    if let Some(r) = rest {
+        for n in crate::text::osu_text_flow_add_text(tree, flow_text, r, &hfont, None) {
+            tree.set_shadow(n, false);
+            tree.set_colour(n, col(Color4::BLACK));
+        }
+    }
+    // content
+    let wrap = tree.add(top, Kind::Container);
+    rel(tree, wrap, Axes::BOTH);
+    tree.set_padding(wrap, pad(COLUMN_HEADER_HEIGHT, 0.0, 0.0, 0.0));
+    let content = tree.add(wrap, Kind::Container);
+    rel(tree, content, Axes::BOTH);
+    tree.set_masking(content, true);
+    tree.set_corner_radius(content, PANEL_CORNER_RADIUS);
+    tree.set_border_thickness(content, 3.0);
+    tree.set_border_colour(content, ColourInfo::gradient_vertical(SrgbColour(p.background4()), SrgbColour(p.background3())));
+    let cb = fill_box(tree, content);
+    tree.set_colour(cb, col(p.background4()));
+    let grid = tree.add(content, Kind::Grid);
+    rel(tree, grid, Axes::BOTH);
+    tree.set_padding(grid, pad(1.0, 0.0, 3.0, 0.0));
+    tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED], &[]);
+    let control = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+    tree.set_relative_size_axes(control, Axes::X);
+    tree.set_width(control, 1.0);
+    tree.set_padding(control, pad(0.0, 14.0, 0.0, 14.0));
+    let cell = tree.add_grid_cell(grid, 1, 0, Kind::Container);
+    tree.set_type_name(cell, "OsuScrollContainer");
+    rel(tree, cell, Axes::BOTH);
+    let scroll = Scroll::on(tree, input, cell, false);
+    let items = tree.add(scroll.content, Kind::FillFlow);
+    tree.set_type_name(items, "ModSearchContainer");
+    tree.set_relative_size_axes(items, Axes::X);
+    tree.set_width(items, 1.0);
+    tree.set_auto_size_axes(items, Axes::Y);
+    tree.set_direction(items, FillDirection::Vertical);
+    tree.set_spacing(items, v2(0.0, 7.0));
+    tree.set_padding(items, MarginPadding::all(7.0));
+    let mut panels = Vec::new();
+    for def in ModDef::of_type(ty) {
+        panels.push(add_panel(tree, input, items, def, &env.parts));
+    }
+    // ModSelectColumn.Active starts true: white
+    Column { scroll, panels, top, dim, active: true }
+}
+
+fn build_search_box(tree: &mut Tree, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> NodeId {
+    // ShearedSearchTextBox: Width 300, `HEIGHT = 42`, `Shear = SHEAR`
+    let root = named(tree, parent, "ShearedSearchTextBox");
+    tree.set_shear(root, v2(SHEAR, 0.0));
+    tree.set_size(root, v2(300.0, 42.0));
+    tree.set_masking(root, true);
+    tree.set_corner_radius(root, PANEL_CORNER_RADIUS);
+    let bg = fill_box(tree, root);
+    tree.set_colour(bg, col(p.background3()));
+    let grid = tree.add(root, Kind::Grid);
+    rel(tree, grid, Axes::BOTH);
+    tree.set_grid_dimensions(grid, &[], &[Dimension::DISTRIBUTED, Dimension::with_mode(GridSizeMode::Absolute, 50.0)]);
+    let text_box = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+    tree.set_type_name(text_box, "InnerSearchTextBox");
+    rel(tree, text_box, Axes::BOTH);
+    at(tree, text_box, Anchor::CENTRE_LEFT);
+    tree.set_masking(text_box, true);
+    tree.set_corner_radius(text_box, PANEL_CORNER_RADIUS);
+    let tb = fill_box(tree, text_box);
+    tree.set_colour(tb, col(p.background4()));
+    let tc = tree.add(text_box, Kind::Container);
+    tree.set_relative_size_axes(tc, Axes::Y);
+    tree.set_auto_size_axes(tc, Axes::X);
+    tree.set_height(tc, 0.5);
+    at(tree, tc, Anchor::CENTRE_LEFT);
+    tree.set_position(tc, v2(10.0, 0.0));
+    tree.set_shear(tc, v2(-SHEAR, 0.0));
+    let placeholder = text(tree, tc, "search...", font(Typeface::Torus, 21.0, FontWeight::SemiBold));
+    tree.set_type_name(placeholder, "SearchPlaceholder");
+    at(tree, placeholder, Anchor::CENTRE_LEFT);
+    tree.set_colour(placeholder, col(p.foreground1()));
+    tree.set_shadow(placeholder, false);
+    let caret = named(tree, tc, "OsuCaret");
+    at(tree, caret, Anchor::CENTRE_LEFT);
+    tree.set_size(caret, v2(3.0, 21.0));
+    tree.set_position(caret, v2(-1.5, 0.0));
+    let beat = named(tree, caret, "CaretBeatSyncedContainer");
+    rel(tree, beat, Axes::BOTH);
+    tree.set_height(beat, 0.9);
+    at(tree, beat, Anchor::CENTRE_LEFT);
+    tree.set_masking(beat, true);
+    tree.set_corner_radius(beat, 1.0);
+    tree.set_alpha(beat, 0.7);
+    let _ = fill_box(tree, beat);
+    let tf = tree.add(tc, Kind::FillFlow);
+    at(tree, tf, Anchor::CENTRE_LEFT);
+    tree.set_direction(tf, FillDirection::Horizontal);
+    tree.set_auto_size_axes(tf, Axes::BOTH);
+    let icon = tree.add_grid_cell(grid, 0, 1, Kind::Sprite);
+    osu_ui::icons::init_sprite_icon(tree, icon, env.search.clone());
+    tree.set_size(icon, v2(16.0, 16.0));
+    at(tree, icon, Anchor::CENTRE);
+    tree.set_shear(icon, v2(-SHEAR, 0.0));
+    root
+}
+
+fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> Customisation {
+    let root = named(tree, parent, "ModCustomisationPanel");
+    at(tree, root, Anchor::TOP_RIGHT);
+    tree.set_width(root, 400.0);
+    tree.set_relative_size_axes(root, Axes::Y);
+    tree.set_height(root, 1.0);
+    // Enabled = false: `FadeColour(Gray(0.6))`, finished
+    tree.set_colour(root, col(Color4::new(0.6, 0.6, 0.6, 1.0)));
+    // content (FocusGrabbingContainer), first child: the header has depth MinValue
+    let content = named(tree, root, "FocusGrabbingContainer");
+    tree.set_relative_size_axes(content, Axes::X);
+    tree.set_width(content, 1.0);
+    tree.set_height(content, 42.0);
+    tree.set_border_colour(content, col(p.dark3()));
+    tree.set_border_thickness(content, 2.0);
+    tree.set_corner_radius(content, 10.0);
+    tree.set_masking(content, true);
+    tree.set_edge_effect(content, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 20.0, roundness: 5.0, offset: v2(0.0, 5.0), colour: black_a(0.25), hollow: false });
+    tree.set_alpha(content, 0.0);
+    let cb = fill_box(tree, content);
+    tree.set_colour(cb, col(p.dark4()));
+    let scroll = Scroll::new(tree, input, content, "OsuScrollContainer", false);
+    tree.set_relative_size_axes(scroll.root, Axes::X);
+    tree.set_width(scroll.root, 1.0);
+    tree.set_margin(scroll.root, MarginPadding { top: 44.0, bottom: 2.0, ..MarginPadding::ZERO });
+    let sections_flow = tree.add(scroll.content, Kind::FillFlow);
+    tree.set_relative_size_axes(sections_flow, Axes::X);
+    tree.set_width(sections_flow, 1.0);
+    tree.set_auto_size_axes(sections_flow, Axes::Y);
+    tree.set_direction(sections_flow, FillDirection::Vertical);
+    tree.set_spacing(sections_flow, v2(0.0, 40.0));
+    tree.set_margin(sections_flow, MarginPadding { top: 20.0, bottom: 25.0, ..MarginPadding::ZERO });
+    // the header
+    let header = named(tree, root, "ModCustomisationHeader");
+    tree.set_relative_size_axes(header, Axes::X);
+    tree.set_width(header, 1.0);
+    tree.set_height(header, 42.0);
+    tree.set_corner_radius(header, 10.0);
+    tree.set_masking(header, true);
+    add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.parts.playback.clone(), Rc::new(Cell::new(true)));
+    // a clickable that does nothing: the click is used up here and does not reach the panel's own `OnClick` (collapse)
+    tree.set_input(header, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    input.set_handler(header, Box::new(|_, _, ev| matches!(ev.kind, EventKind::MouseDown { .. } | EventKind::Click { .. } | EventKind::DoubleClick { .. })));
+    let hc = tree.add(header, Kind::Container);
+    rel(tree, hc, Axes::BOTH);
+    let background = fill_box(tree, hc);
+    tree.set_colour(background, col(p.dark3()));
+    let hover = fill_box(tree, hc);
+    tree.set_colour(hover, col(Color4::new(50.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0, 1.0)));
+    tree.set_blending(hover, BlendingParameters::ADDITIVE);
+    tree.set_alpha(hover, 0.0);
+    let flash = fill_box(tree, hc);
+    tree.set_colour(flash, col(white_a(0.4)));
+    tree.set_blending(flash, BlendingParameters::ADDITIVE);
+    tree.set_alpha(flash, 0.0);
+    let label = text(tree, hc, "Customise", font(Typeface::Torus, 20.0, FontWeight::SemiBold));
+    at(tree, label, Anchor::CENTRE_LEFT);
+    tree.set_use_full_glyph_height(label, false);
+    tree.set_margin(label, MarginPadding { left: 20.0, ..MarginPadding::ZERO });
+    let icon_box = tree.add(hc, Kind::Container);
+    at(tree, icon_box, Anchor::CENTRE_RIGHT);
+    tree.set_size(icon_box, v2(16.0, 16.0));
+    tree.set_margin(icon_box, MarginPadding { right: 20.0, ..MarginPadding::ZERO });
+    let icon = osu_ui::icons::add_sprite_icon(tree, icon_box, env.chevron_down.clone());
+    at(tree, icon, Anchor::CENTRE);
+    tree.set_relative_size_axes(icon, Axes::BOTH);
+    tree.set_size(icon, v2(1.0, 1.0));
+    Customisation {
+        root,
+        content,
+        scroll,
+        sections_flow,
+        header_background: background,
+        header_hover: hover,
+        header_flash: flash,
+        header_icon: icon,
+        hovered: Rc::default(),
+        enabled: false,
+        expanded: false,
+        sections: Vec::new(),
+        built_for: 0,
+        leave_ms: 0.0,
+        above: parent,
+        dimmed: Vec::new(),
+        collapse_request: Rc::default(),
+    }
+}
+
+/// `new ModCustomisationSection(mod, settings)`
+fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, m: &Mod, selection: Rc<RefCell<Selection>>) -> Option<Section> {
+    if m.def.settings.is_empty() {
+        return None;
+    }
+    let p = GREEN;
+    let root = named(tree, parent, "ModCustomisationSection");
+    tree.set_relative_size_axes(root, Axes::X);
+    tree.set_width(root, 1.0);
+    tree.set_auto_size_axes(root, Axes::Y);
+    let flow = tree.add(root, Kind::FillFlow);
+    tree.set_relative_size_axes(flow, Axes::X);
+    tree.set_width(flow, 1.0);
+    tree.set_auto_size_axes(flow, Axes::Y);
+    tree.set_direction(flow, FillDirection::Vertical);
+    tree.set_spacing(flow, v2(0.0, 8.0));
+    tree.set_padding(flow, pad(0.0, 0.0, 0.0, 7.0));
+    let title_row = tree.add(flow, Kind::Container);
+    tree.set_relative_size_axes(title_row, Axes::X);
+    tree.set_width(title_row, 1.0);
+    tree.set_auto_size_axes(title_row, Axes::Y);
+    tree.set_padding(title_row, pad(0.0, 27.0, 0.0, 20.0));
+    tree.set_margin(title_row, MarginPadding { bottom: 4.0, ..MarginPadding::ZERO });
+    let name = text(tree, title_row, m.def.name, font(Typeface::TorusAlternate, 20.0, FontWeight::SemiBold));
+    at(tree, name, Anchor::CENTRE_LEFT);
+    let tiny = add_tiny(tree, title_row, m.def, &env.parts, true);
+    at(tree, tiny.root, Anchor::CENTRE_RIGHT);
+    tree.set_scale(tiny.root, v2(0.5, 0.5));
+    let index = m.def.index();
+    let mut controls = Vec::new();
+    for (si, def) in m.def.settings.iter().enumerate() {
+        let sel = selection.clone();
+        let value = m.values[si];
+        match (def.kind, value) {
+            (SettingKind::Bool { default }, SettingValue::Bool(v)) => {
+                let flag = Flag::new(v, default);
+                flag.on_change(move |b| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Bool(b);
+                    s.changed();
+                });
+                controls.push(Control::Check(CheckItem::new(tree, input, &env.widgets, flow, def.label, flag)));
+            }
+            (SettingKind::Int { default, min, max, precision }, SettingValue::Int(v)) => {
+                let num = Num::new(v as f64, default as f64, min as f64, max as f64, precision as f64, false);
+                num.on_change(move |x| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Int(x.round() as i32);
+                    s.changed();
+                });
+                controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
+            }
+            (SettingKind::Float { default, min, max, precision }, SettingValue::Float(v)) => {
+                let num = Num::new(v as f64, default as f64, min as f64, max as f64, precision as f64, true);
+                num.on_change(move |x| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Float(x as f32);
+                    s.changed();
+                });
+                controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
+            }
+            (SettingKind::Double { default, min, max, precision }, SettingValue::Double(v)) => {
+                let num = Num::new(v, default, min, max, precision, false);
+                num.on_change(move |x| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Double(x);
+                    s.changed();
+                });
+                controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
+            }
+            (SettingKind::Difficulty, SettingValue::Difficulty(v)) => {
+                // DifficultyBindable: a number 0..10 whose default is "not overridden"; the slider starts at the map's value, so it
+                // shows 0 until moved. shortcut: no `ExtendedLimits` and no "unset" step
+                let num = Num::new(v.unwrap_or(5.0) as f64, 5.0, 0.0, 10.0, 0.1, true);
+                num.on_change(move |x| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Difficulty(Some(x as f32));
+                    s.changed();
+                });
+                controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
+            }
+            // shortcut: enum (dropdown) and seed (text box) settings have no control, they stay at their default; upgrade with ported dropdown
+            _ => {}
+        }
+    }
+    let _ = p;
+    Some(Section { root, controls })
+}
+
+fn build_context_menu(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: OverlayColourProvider) {
+    let _ = p;
+    // OsuContextMenu: hidden, `Alpha = 0`, closed
+    let menu = named(tree, parent, "OsuContextMenu");
+    tree.set_alpha(menu, 0.0);
+    let contents = tree.add(menu, Kind::Container);
+    tree.set_name(contents, "Our contents");
+    rel(tree, contents, Axes::BOTH);
+    tree.set_masking(contents, true);
+    tree.set_corner_radius(contents, 5.0);
+    tree.set_edge_effect(contents, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 4.0, roundness: 0.0, offset: Vec2::ZERO, colour: black_a(0.1), hollow: false });
+    let b = fill_box(tree, contents);
+    tree.set_colour(b, col(from_hsl_dark()));
+    let scroll = Scroll::new(tree, input, contents, "OsuScrollContainer", false);
+    rel(tree, scroll.root, Axes::BOTH);
+    tree.set_masking(scroll.root, false);
+    let items = tree.add(scroll.content, Kind::FillFlow);
+    tree.set_type_name(items, "ItemsFlow");
+    tree.set_relative_size_axes(items, Axes::X);
+    tree.set_width(items, 1.0);
+    tree.set_auto_size_axes(items, Axes::Y);
+    tree.set_direction(items, FillDirection::Vertical);
+    tree.set_padding(items, pad(4.0, 0.0, 4.0, 0.0));
+    // shortcut: the closed menu's scrollbar is shown at its minimum size (lazer never hides it before the first layout)
+    tree.set_alpha(scroll.scrollbar, 1.0);
+    let sub = tree.add(menu, Kind::Container);
+    tree.set_name(sub, "Sub menu container");
+}
+
+/// `ThemeColours.ContextMenuBackground` of the oracle's dump (0.133, 0.188, 0.204)
+fn from_hsl_dark() -> Color4 {
+    Color4::new(0.133, 0.188, 0.204, 1.0)
+}
+
+fn build_header(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> (NodeId, IconButton) {
+    let root = named(tree, parent, "ShearedOverlayHeader");
+    at(tree, root, Anchor::TOP_CENTRE);
+    tree.set_relative_size_axes(root, Axes::X);
+    tree.set_width(root, 1.0);
+    tree.set_height(root, HEADER_HEIGHT);
+    let outer = tree.add(root, Kind::Container);
+    tree.set_relative_size_axes(outer, Axes::X);
+    tree.set_width(outer, 1.0);
+    tree.set_height(outer, HEADER_HEIGHT);
+    tree.set_padding(outer, pad(-14.0, 70.0, 0.0, 70.0));
+    let blocking = named(tree, outer, "InputBlockingContainer");
+    tree.set_relative_size_axes(blocking, Axes::X);
+    tree.set_width(blocking, 1.0);
+    tree.set_height(blocking, HEADER_HEIGHT + 14.0);
+    tree.set_masking(blocking, true);
+    tree.set_corner_radius(blocking, 14.0);
+    tree.set_border_thickness(blocking, 2.0);
+    tree.set_border_colour(blocking, ColourInfo::gradient_vertical(SrgbColour(Color4::BLACK), SrgbColour(p.dark4())));
+    let bb = fill_box(tree, blocking);
+    tree.set_colour(bb, col(p.dark4()));
+    let content = tree.add(outer, Kind::Container);
+    tree.set_relative_size_axes(content, Axes::X);
+    tree.set_width(content, 1.0);
+    tree.set_height(content, HEADER_HEIGHT);
+    tree.set_masking(content, true);
+    tree.set_corner_radius(content, 14.0);
+    tree.set_border_thickness(content, 2.0);
+    tree.set_border_colour(content, ColourInfo::gradient_vertical(SrgbColour(p.dark3()), SrgbColour(p.dark1())));
+    tree.set_edge_effect(content, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 3.0, roundness: 0.0, offset: v2(0.0, 1.0), colour: black_a(0.1), hollow: false });
+    let cb = fill_box(tree, content);
+    tree.set_colour(cb, col(p.dark3()));
+    let flow = tree.add(content, Kind::FillFlow);
+    at(tree, flow, Anchor::CENTRE_LEFT);
+    tree.set_relative_size_axes(flow, Axes::X);
+    tree.set_width(flow, 1.0);
+    tree.set_auto_size_axes(flow, Axes::Y);
+    tree.set_margin(flow, MarginPadding { top: 14.0, ..MarginPadding::ZERO });
+    tree.set_padding(flow, pad(0.0, 100.0, 0.0, 100.0));
+    tree.set_direction(flow, FillDirection::Vertical);
+    text(tree, flow, "Mod Select", font(Typeface::TorusAlternate, 20.0, FontWeight::Regular));
+    let desc = crate::text::add_osu_text_flow(tree, flow);
+    tree.set_relative_size_axes(desc.outer, Axes::X);
+    tree.set_width(desc.outer, 1.0);
+    tree.set_text_flow_auto_size_axes(desc, Axes::Y);
+    let dfont = font(Typeface::Torus, 12.0, FontWeight::Regular);
+    crate::text::osu_text_flow_add_text(tree, desc, "Mods provide different ways to enjoy gameplay. Some have an effect on the score you can achieve during ranked play. Others are just for fun.", &dfont, None);
+    let close = IconButton::new(tree, input, &env.widgets, content, env.times.clone());
+    at(tree, close.root, Anchor::CENTRE_RIGHT);
+    tree.set_scale(close.root, v2(0.6, 0.6));
+    tree.set_margin(close.root, MarginPadding { right: 21.0, top: 14.0, ..MarginPadding::ZERO });
+    (root, close)
+}
+
+/// Whether `n` is `ancestor` or below it.
+fn is_under(tree: &Tree, mut n: NodeId, ancestor: NodeId) -> bool {
+    loop {
+        if n == ancestor {
+            return true;
+        }
+        match tree.node(n).parent {
+            Some(p) => n = p,
+            None => return false,
+        }
+    }
+}
