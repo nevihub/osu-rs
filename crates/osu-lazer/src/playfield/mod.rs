@@ -228,7 +228,7 @@ impl Playfield {
     /// lazer: `OsuModHidden` / `OsuModTraceable` (`ApplyToDrawableHitObject`), `ModWithVisibilityAdjustment.ApplyToBeatmap` (the first
     /// object that is not a spinner gets the increased visibility state when `OsuSetting.IncreaseFirstObjectVisibility` is on).
     pub fn set_visibility(&mut self, mods: VisibilityMods) {
-        self.skin.vis = ObjectVisibility { mods, increased: false };
+        self.skin.vis = ObjectVisibility { mods, increased: false, classic_early_fade: false };
         self.first_adjustable = if mods.active() { self.map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_))) } else { None };
     }
 
@@ -333,6 +333,9 @@ impl Playfield {
             self.pending_next += 1;
             let slot = &mut self.slots[i];
             self.skin.vis.increased = self.skin.vis.mods.increase_first_object_visibility && self.first_adjustable == Some(i);
+            // lazer: OsuModClassic.usingHiddenFading is Hidden without `OnlyFadeApproachCircles`
+            let using_hidden_fading = self.skin.vis.mods.hidden && !self.skin.vis.mods.only_fade_approach_circles;
+            self.skin.vis.classic_early_fade = self.map.mods.classic.is_some_and(|c| c.fade_hit_circle_early) && !using_hidden_fading;
             {
                 {
                     // HitObjectContainer.Compare: later hit objects are earlier in the list (drawn behind)
@@ -426,7 +429,11 @@ impl Playfield {
             return;
         }
         let (position, time) = match (&o.kind, j.nested_index) {
-            // DrawableSlider.DisplayResult is `ClassicSliderBehaviour`
+            // DrawableSlider.DisplayResult is `ClassicSliderBehaviour`; DrawableOsuJudgement.Apply puts a slider's judgement on its tail circle
+            (HitObjectKind::Slider(sl), None) if self.map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy) => {
+                let tail = sl.nested.last().expect("a slider has a tail");
+                (tail.position + o.stack_offset(), o.end_time + j.time_offset)
+            }
             (HitObjectKind::Slider(_), None) => return,
             // DrawableSpinnerTick.DisplayResult is false
             (HitObjectKind::Spinner(_), Some(_)) => return,
@@ -461,7 +468,7 @@ impl Playfield {
         // A press that hits a circle or a slider head is a result of the input phase, before the frame's update: its judgement is loaded in
         // this very update. Every other result comes from a hit object's `Update`, after the layer's.
         for j in judgements {
-            if j.result != JResult::Miss && (matches!(self.map.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j)) {
+            if j.result.is_hit() && (matches!(self.map.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j)) {
                 self.show_judgement(j);
             }
         }
@@ -476,7 +483,7 @@ impl Playfield {
             let Some(k) = j.nested_index else { continue };
             if let HitObjectKind::Slider(sl) = &self.map.objects[j.index].kind
                 && sl.nested[k].kind == CoreNested::Head
-                && j.result != JResult::Miss
+                && j.result.is_hit()
                 && let Some(t) = judge.slider_tracking(j.index)
             {
                 self.seen_tracking[j.index] = t;
@@ -497,7 +504,7 @@ impl Playfield {
                 continue;
             }
             self.apply_judgement(tree, j);
-            let input_phase = j.result != JResult::Miss && (matches!(self.map.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j));
+            let input_phase = j.result.is_hit() && (matches!(self.map.objects[j.index].kind, HitObjectKind::Circle) && j.nested.is_none() || self.is_slider_head(j));
             if !input_phase {
                 self.show_judgement(j);
             }

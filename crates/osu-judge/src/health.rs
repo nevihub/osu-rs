@@ -2,9 +2,11 @@
 //!
 //! lazer: osu.Game/Rulesets/Scoring/HealthProcessor.cs, DrainingHealthProcessor.cs,
 //! osu.Game.Rulesets.Osu/Scoring/OsuHealthProcessor.cs (the osu! ruleset's `CreateHealthProcessor`),
+//! osu.Game.Rulesets.Osu/Scoring/OsuLegacyHealthProcessor.cs and osu.Game/Rulesets/Scoring/LegacyDrainingHealthProcessor.cs
+//! (the Classic mod's `ClassicHealth`),
 //! osu.Game/Rulesets/Judgements/Judgement.cs `HealthIncreaseFor`, osu.Game/Utils/PeriodTracker.cs.
 
-use osu_core::{difficulty_range, HitObjectKind, NestedKind as CoreNested, PlayableBeatmap};
+use osu_core::{difficulty_range, HitObject, HitObjectKind, NestedKind as CoreNested, PlayableBeatmap};
 
 use crate::result::HitResult;
 
@@ -79,6 +81,9 @@ pub struct HealthSetup {
     /// The periods without drain `(start, end)`, sorted by start (lazer: `noDrainPeriodTracker`'s periods): from the
     /// end of the last object before a break to the start of the first object after it.
     pub no_drain_periods: Vec<(f64, f64)>,
+    /// lazer: `LegacyDrainingHealthProcessor.HpMultiplierNormal` after the drain-rate search. `None` for the default
+    /// health processor, which has none.
+    pub hp_multiplier_normal: Option<f64>,
 }
 
 /// The fail conditions the mods add on top of an empty health bar (lazer: `ModFailCondition.FailCondition`, subscribed to
@@ -150,6 +155,170 @@ fn osu_health_increase(hp: f64, result: HitResult, class: HealthClass) -> f64 {
     }
 }
 
+/// lazer: OsuLegacyHealthProcessor.GetHealthIncreaseFor, with `hp_multiplier_normal` as `HpMultiplierNormal`.
+fn legacy_health_increase(hp: f64, hp_multiplier_normal: f64, result: HitResult, class: HealthClass) -> f64 {
+    let increase = match result {
+        HitResult::SmallTickMiss | HitResult::LargeTickMiss => return difficulty_range(hp, -0.02, -0.075, -0.14),
+        HitResult::Miss => return difficulty_range(hp, -0.03, -0.125, -0.2),
+        // This result always comes from the slider tail, which is judged the same as a repeat.
+        HitResult::SmallTickHit => 0.02,
+        // This result comes from either a slider tick or repeat.
+        HitResult::SliderTailHit | HitResult::LargeTickHit => {
+            if class == HealthClass::SliderTick {
+                0.015
+            } else {
+                0.02
+            }
+        }
+        HitResult::Meh => 0.002,
+        HitResult::Ok => 0.011,
+        HitResult::Great => 0.03,
+        HitResult::SmallBonus => 0.0085,
+        HitResult::LargeBonus => 0.01,
+        _ => 0.0,
+    };
+
+    hp_multiplier_normal * increase
+}
+
+/// The nested judged things of `o` in lazer's `NestedHitObjects` order, with their max result, health class and time
+/// (`classic_sliders` is `Slider.ClassicSliderBehaviour`). Spinner ticks are all there, bonus ticks too (`bonus`).
+fn nested_maxes(o: &HitObject, classic_sliders: bool) -> Vec<(f64, HitResult, HealthClass, bool)> {
+    match &o.kind {
+        HitObjectKind::Circle => Vec::new(),
+        HitObjectKind::Slider(s) => s
+            .nested
+            .iter()
+            .map(|n| {
+                let result = match n.kind {
+                    CoreNested::Head if classic_sliders => HitResult::LargeTickHit,
+                    CoreNested::Head => HitResult::Great,
+                    CoreNested::Tick | CoreNested::Repeat => HitResult::LargeTickHit,
+                    CoreNested::Tail if classic_sliders => HitResult::SmallTickHit,
+                    CoreNested::Tail => HitResult::SliderTailHit,
+                };
+                (n.start_time, result, HealthClass::of_nested(n.kind), false)
+            })
+            .collect(),
+        HitObjectKind::Spinner(sp) => sp
+            .ticks
+            .iter()
+            .map(|t| (t.start_time, if t.bonus { HitResult::LargeBonus } else { HitResult::SmallBonus }, HealthClass::SpinnerTick, t.bonus))
+            .collect(),
+    }
+}
+
+/// The max result and health class of the object `o` itself.
+fn top_max(o: &HitObject, classic_sliders: bool) -> (HitResult, HealthClass) {
+    match &o.kind {
+        HitObjectKind::Circle => (HitResult::Great, HealthClass::Circle),
+        HitObjectKind::Slider(_) => (if classic_sliders { HitResult::Great } else { HitResult::IgnoreHit }, HealthClass::Slider),
+        HitObjectKind::Spinner(_) => (HitResult::Great, HealthClass::Spinner),
+    }
+}
+
+/// lazer: LegacyDrainingHealthProcessor.ComputeDrainRate. Returns the drain rate and the final `HpMultiplierNormal`.
+fn compute_legacy_drain_rate(map: &PlayableBeatmap, hp: f64, drain_start_time: f64, classic_sliders: bool) -> (f64, f64) {
+    let lowest_hp_ever = difficulty_range(hp, 0.975, 0.8, 0.3);
+    let lowest_hp_end = difficulty_range(hp, 0.99, 0.9, 0.4);
+    let hp_recovery_available = difficulty_range(hp, 0.04, 0.02, 0.0);
+
+    // lazer: Reset sets HpMultiplierNormal to 1 before the search.
+    let mut hp_multiplier_normal = 1.0_f64;
+    let mut test_drop = 0.00025_f64;
+
+    loop {
+        let mut current_hp = 1.0_f64;
+        let mut current_hp_uncapped = 1.0_f64;
+        let mut lowest_hp = current_hp;
+        let mut last_time = drain_start_time;
+        let mut current_break = 0usize;
+        let mut fail = false;
+        let mut top_level_object_count = 0i32;
+
+        for h in &map.objects {
+            top_level_object_count += 1;
+
+            while current_break < map.breaks.len() && map.breaks[current_break].end_time <= h.start_time {
+                // If two hitobjects are separated by a break period, there is no drain for the full duration between the hitobjects.
+                last_time = h.start_time;
+                current_break += 1;
+            }
+
+            let amount = test_drop * (h.start_time - last_time);
+            current_hp_uncapped = (current_hp_uncapped - amount).max(0.0);
+            current_hp = (current_hp - amount).max(0.0);
+
+            last_time = h.end_time;
+
+            if current_hp < lowest_hp {
+                lowest_hp = current_hp;
+            }
+
+            if current_hp <= lowest_hp_ever {
+                fail = true;
+                test_drop *= 0.96;
+                break;
+            }
+
+            let hp_reduction = test_drop * (h.end_time - h.start_time);
+            let hp_overkill = (hp_reduction - current_hp).max(0.0);
+            current_hp_uncapped = (current_hp_uncapped - hp_reduction).max(0.0);
+            current_hp = (current_hp - hp_reduction).max(0.0);
+
+            // lazer: OsuLegacyHealthProcessor.EnumerateNestedHitObjects: a spinner's bonus ticks are left out.
+            for (_, result, class, bonus) in nested_maxes(h, classic_sliders) {
+                if bonus {
+                    continue;
+                }
+                let amount = legacy_health_increase(hp, hp_multiplier_normal, result, class);
+                current_hp_uncapped += amount;
+                current_hp = (current_hp + amount).clamp(0.0, 1.0);
+            }
+
+            // Note: Because HP is capped during the above increases, long sliders (with many ticks) or spinners
+            // will appear to overkill at lower drain levels than they should.
+            if hp_overkill > 0.0 && current_hp - hp_overkill <= lowest_hp_ever {
+                fail = true;
+                test_drop *= 0.96;
+                break;
+            }
+
+            let (result, class) = top_max(h, classic_sliders);
+            let amount = legacy_health_increase(hp, hp_multiplier_normal, result, class);
+            current_hp_uncapped += amount;
+            current_hp = (current_hp + amount).clamp(0.0, 1.0);
+        }
+
+        if top_level_object_count == 0 {
+            return (test_drop, hp_multiplier_normal);
+        }
+
+        if !fail && current_hp < lowest_hp_end {
+            fail = true;
+            test_drop *= 0.94;
+            hp_multiplier_normal *= 1.01;
+        }
+
+        let recovery = (current_hp_uncapped - 1.0) / f64::from(top_level_object_count.max(1));
+
+        if !fail && recovery < hp_recovery_available {
+            fail = true;
+            test_drop *= 0.96;
+            hp_multiplier_normal *= 1.01;
+        }
+
+        if !fail && hp_multiplier_normal.is_infinite() {
+            // Drain computation algorithm diverged to infinity. PASSING with zero drop, resetting HP multiplier to 1.
+            return (0.0, 1.0);
+        }
+
+        if !fail {
+            return (test_drop, hp_multiplier_normal);
+        }
+    }
+}
+
 /// lazer: DrainingHealthProcessor.ComputeDrainRate. `increases` are `(time, amount)` in simulation order.
 fn compute_drain_rate(map: &PlayableBeatmap, increases: &[(f64, f64)], drain_start_time: f64, target_minimum_health: f64) -> f64 {
     if increases.len() <= 1 {
@@ -212,6 +381,10 @@ fn compute_drain_rate(map: &PlayableBeatmap, increases: &[(f64, f64)], drain_sta
 pub(crate) struct HealthState {
     setup: HealthSetup,
     value: f64,
+    /// The Classic mod's `ClassicHealth`: lazer's `OsuLegacyHealthProcessor` instead of `OsuHealthProcessor`.
+    legacy: bool,
+    /// lazer: `LegacyDrainingHealthProcessor.HpMultiplierNormal` (1 for the default processor).
+    hp_multiplier_normal: f64,
     /// lazer: `PeriodTracker.nearestIndex`.
     nearest: usize,
     combo_result: ComboResult,
@@ -254,30 +427,30 @@ impl HealthState {
         target = target.clamp(0.0, 1.0);
 
         // lazer: JudgementProcessor.SimulateAutoplay, with the health increases `DrainingHealthProcessor.ApplyResultInternal`
-        // keeps: every result but a bonus, at `GetEndTime() + TimeOffset` (the offset is 0 in the simulation).
+        // keeps: every result but a bonus, at `GetEndTime() + TimeOffset` (the offset is 0 in the simulation). The simulation
+        // runs with `HpMultiplierNormal` at 1.
+        let classic_sliders = map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy);
+        let legacy = map.mods.classic.is_some_and(|c| c.classic_health);
+        let increase_of = |result: HitResult, class: HealthClass| if legacy { legacy_health_increase(hp, 1.0, result, class) } else { osu_health_increase(hp, result, class) };
         let mut increases: Vec<(f64, f64)> = Vec::new();
 
         for o in &map.objects {
-            match &o.kind {
-                HitObjectKind::Circle => increases.push((o.end_time + 0.0, osu_health_increase(hp, HitResult::Great, HealthClass::Circle))),
-                HitObjectKind::Slider(s) => {
-                    for n in &s.nested {
-                        let (result, class) = match n.kind {
-                            CoreNested::Head => (HitResult::Great, HealthClass::SliderHead),
-                            CoreNested::Tick => (HitResult::LargeTickHit, HealthClass::SliderTick),
-                            CoreNested::Repeat => (HitResult::LargeTickHit, HealthClass::SliderRepeat),
-                            CoreNested::Tail => (HitResult::SliderTailHit, HealthClass::SliderTail),
-                        };
-                        increases.push((n.start_time + 0.0, osu_health_increase(hp, result, class)));
-                    }
-                    increases.push((o.end_time + 0.0, osu_health_increase(hp, HitResult::IgnoreHit, HealthClass::Slider)));
+            for (time, result, class, _) in nested_maxes(o, classic_sliders) {
+                if !result.is_bonus() {
+                    increases.push((time + 0.0, increase_of(result, class)));
                 }
-                // The spinner's ticks are bonus results; only the spinner itself is kept.
-                HitObjectKind::Spinner(_) => increases.push((o.end_time + 0.0, osu_health_increase(hp, HitResult::Great, HealthClass::Spinner))),
             }
+
+            let (result, class) = top_max(o, classic_sliders);
+            increases.push((o.end_time + 0.0, increase_of(result, class)));
         }
 
-        let drain_rate = compute_drain_rate(map, &increases, drain_start_time, target);
+        let (drain_rate, hp_multiplier_normal) = if legacy {
+            let (rate, multiplier) = compute_legacy_drain_rate(map, hp, drain_start_time, classic_sliders);
+            (rate, multiplier)
+        } else {
+            (compute_drain_rate(map, &increases, drain_start_time, target), 1.0)
+        };
 
         let mut increase_sum = 0.0;
         for &(_, a) in &increases {
@@ -297,12 +470,13 @@ impl HealthState {
             last_increase_time: increases.last().map_or(0.0, |i| i.0),
             breaks: map.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
             no_drain_periods: periods,
+            hp_multiplier_normal: legacy.then_some(hp_multiplier_normal),
         };
 
         // lazer: ModEasyWithExtraLives.Retries default (2); only the Easy mod has them.
         let lives = if map.mods.easy { DEFAULT_EXTRA_LIVES } else { 0 };
 
-        HealthState { setup, value: 1.0, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, conditions: FailConditions::default(), start_lives: lives, lives, failed: false }
+        HealthState { setup, value: 1.0, legacy, hp_multiplier_normal, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, conditions: FailConditions::default(), start_lives: lives, lives, failed: false }
     }
 
     pub(crate) fn setup(&self) -> &HealthSetup {
@@ -399,6 +573,11 @@ impl HealthState {
 
     /// lazer: OsuHealthProcessor.GetHealthIncreaseFor (not simulating): the combo bonus on the last result of a combo.
     fn increase_for(&mut self, result: HitResult, class: HealthClass, new_combo: bool, last_in_combo: bool) -> f64 {
+        // lazer: LegacyDrainingHealthProcessor.GetHealthIncreaseFor(JudgementResult) is sealed: no combo bonus.
+        if self.legacy {
+            return legacy_health_increase(self.setup.hp, self.hp_multiplier_normal, result, class);
+        }
+
         let base = osu_health_increase(self.setup.hp, result, class);
 
         if new_combo {

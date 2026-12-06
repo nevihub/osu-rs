@@ -205,6 +205,6 @@ fn max_combo(beatmap: &PlayableBeatmap) -> u32 {
 
 /// The playable beatmap of `osu` for the difficulty-changing mods in `mods` (lazer: `WorkingBeatmap.GetPlayableBeatmap`).
 pub fn playable(osu: &[u8], mods: &DiffMods) -> Result<PlayableBeatmap, osu_core::Error> {
-    let core_mods = osu_core::Mods { hard_rock: mods.hard_rock, easy: mods.easy, hidden: mods.hidden, rate: 1.0, overrides: mods.overrides };
+    let core_mods = osu_core::Mods { hard_rock: mods.hard_rock, easy: mods.easy, hidden: mods.hidden, rate: 1.0, overrides: mods.overrides, classic: None };
     osu_core::load_playable(osu, &core_mods)
 }

@@ -983,9 +983,9 @@ impl Playfield {
     fn draw_judgement_text(&self, scene: &mut Scene, i: usize, t: f64, ctx: &DrawCtx) {
         let o = &self.map.objects[i];
         if let Some(l) = ctx.legacy {
-            // The popup shows what the judge counted. osu-rs has no Classic mod, so a slider's judgement is its head's
-            // (lazer's default slider behaviour), shown where the head was hit; stable's end-of-slider popup would show a
-            // result that is not the one scored.
+            // The popup shows what the judge counted. This painter draws plays without the Classic mod (`App::attach` refuses a
+            // Classic play that lazer's playfield does not draw), so a slider's judgement is its head's (lazer's default slider
+            // behaviour), shown where the head was hit; stable's end-of-slider popup would show a result that is not the one scored.
             let (kind, time, pos) = match ctx.judge.result(i) {
                 Some(r) if r.time_ms <= t && !r.skipped => (r.kind, r.time_ms, self.judgement_pos(i)),
                 _ => return,

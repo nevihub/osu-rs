@@ -259,9 +259,11 @@ impl Director {
                 }
             }
             (HitObjectKind::Slider(s), None) if hit => {
-                // lazer: DrawableSlider.PlaySamples: only when the tail circle was hit too.
+                // lazer: DrawableSlider.PlaySamples: `!TailCircle.SamplePlaysOnlyOnHit || TailCircle.IsHit`. The tail plays only on a hit,
+                // unless the Classic mod's AlwaysPlayTailSample is on (OsuModClassic: `tail.SamplePlaysOnlyOnHit = !AlwaysPlayTailSample`).
                 let tail_hit = judge.slider_nested_result(j.index, s.nested.len() - 1).is_some_and(|(r, _)| r.is_hit());
-                if tail_hit {
+                let always = self.map.mods.classic.is_some_and(|c| c.always_play_tail_sample);
+                if tail_hit || always {
                     self.shot(cues.tail, time, out);
                 }
             }

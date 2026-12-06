@@ -21,7 +21,7 @@ namespace LazerOracle
               decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
               decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
               atlas-mip-probe -o <out.json>   (what Direct3D11 GenerateMips makes of random RGBA8: the mip filter of lazer's texture atlas pages)
-              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--hud-only] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] -o <out.json>
+              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--replay <frames.json>][--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--hud-only] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] -o <out.json>
                             targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results, song-select, pause, fail, main-menu, main-menu-top, main-menu-play, main-menu-logo, main-menu-logo-top, main-menu-vis (the logo visualiser on a fixed spectrum), intro (IntroTriangles's sequence) (lazer's drawable tree; --pixels also saves <out>.<time>.png from a real GPU window)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
@@ -68,7 +68,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -180,6 +180,7 @@ namespace LazerOracle
 
                 case "ui-tree":
                     UiTreeCommand.ExtraMods = mods();
+                    UiTreeCommand.ReplayFile = options.GetValueOrDefault("--replay");
                 {
                     var inv = System.Globalization.CultureInfo.InvariantCulture;
                     string sizeText = options.GetValueOrDefault("--size") ?? "1920x1080";

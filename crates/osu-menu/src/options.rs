@@ -35,6 +35,24 @@ pub const SPEED_MIN: f64 = 0.5;
 pub const SPEED_MAX: f64 = 2.0;
 pub const SPEED_STEP: f64 = 0.05;
 
+/// The Classic mod's settings (lazer's OsuModClassic: `NoSliderHeadAccuracy`, `ClassicNoteLock`, `AlwaysPlayTailSample`,
+/// `FadeHitCircleEarly`, `ClassicHealth`). Plain data; the game decides what each means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassicOptions {
+    pub no_slider_head_accuracy: bool,
+    pub classic_note_lock: bool,
+    pub always_play_tail_sample: bool,
+    pub fade_hit_circle_early: bool,
+    pub classic_health: bool,
+}
+
+impl Default for ClassicOptions {
+    /// lazer's defaults: every setting on.
+    fn default() -> Self {
+        Self { no_slider_head_accuracy: true, classic_note_lock: true, always_play_tail_sample: true, fade_hit_circle_early: true, classic_health: true }
+    }
+}
+
 /// Plain data; the game decides what each field means for its rules.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayOptions {
@@ -68,6 +86,8 @@ pub struct PlayOptions {
     pub cs: Option<f32>,
     pub od: Option<f32>,
     pub hp: Option<f32>,
+    /// The Classic mod, with its settings, when it is on.
+    pub classic: Option<ClassicOptions>,
 }
 
 impl Default for PlayOptions {
@@ -93,6 +113,7 @@ impl Default for PlayOptions {
             cs: None,
             od: None,
             hp: None,
+            classic: None,
         }
     }
 }

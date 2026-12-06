@@ -30,6 +30,9 @@ pub enum HitResult {
     Meh,
     Ok,
     Great,
+    /// A slider head with the Classic mod's `NoSliderHeadAccuracy` (lazer: `SliderHeadCircle` judged as a `SliderTick`).
+    LargeTickMiss,
+    LargeTickHit,
 }
 
 impl HitResult {
@@ -40,12 +43,14 @@ impl HitResult {
             HitResult::Meh => "Meh",
             HitResult::Ok => "Ok",
             HitResult::Great => "Great",
+            HitResult::LargeTickMiss => "LargeTickMiss",
+            HitResult::LargeTickHit => "LargeTickHit",
         }
     }
 
     /// lazer: HitResultExtensions.IsHit
     pub fn is_hit(self) -> bool {
-        matches!(self, HitResult::Meh | HitResult::Ok | HitResult::Great)
+        matches!(self, HitResult::Meh | HitResult::Ok | HitResult::Great | HitResult::LargeTickHit)
     }
 }
 
@@ -393,6 +398,10 @@ impl DrawableHitCircle {
         self.piece.update_state_transforms(tree, self.start_time, hit_time, new_state);
         // the mods' `ApplyCustomUpdateState`, subscribed after the piece's
         self.vis.apply_circle(tree, self.root, self.circle_piece, self.approach_circle, self.start_time, self.time_preempt, self.time_fade_in);
+        // the Classic mod's callback, subscribed after the visibility mods'
+        if let Some(w) = self.windows {
+            self.vis.apply_classic_early_fade(tree, self.root, new_state == ArmedState::Hit, self.start_time, w.ok, w.meh);
+        }
     }
 
     fn write_hit_object_info(&self, tree: &mut Tree) {

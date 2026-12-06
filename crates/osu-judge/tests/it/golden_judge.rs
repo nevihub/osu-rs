@@ -232,6 +232,7 @@ fn compare_score_health(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, v: &
     setup(v, "last_increase_time", lh.last_increase_time == oh.last_increase_time, lh.last_increase_time.to_string(), oh.last_increase_time.to_string());
     setup(v, "breaks", lh.breaks == oh.breaks, format!("{:?}", lh.breaks), format!("{:?}", oh.breaks));
     setup(v, "no_drain_periods", lh.no_drain_periods == oh.no_drain_periods, format!("{:?}", lh.no_drain_periods), format!("{:?}", oh.no_drain_periods));
+    setup(v, "hp_multiplier_normal", lh.hp_multiplier_normal == oh.hp_multiplier_normal, format!("{:?}", lh.hp_multiplier_normal), format!("{:?}", oh.hp_multiplier_normal));
 
     // the fail moment
     let same_fail = match (sh.would_fail, ours.would_fail) {

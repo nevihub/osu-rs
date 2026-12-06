@@ -31,7 +31,7 @@ pub use difficulty::{
 };
 pub use error::Error;
 pub use legacy::BreakPeriod;
-pub use mods::{DifficultyOverrides, Mods};
+pub use mods::{ClassicMod, DifficultyOverrides, Mods};
 pub use path::{approximate_segment, PathControlPoint, PathType, SliderPath};
 pub use samples::{Bank, HitSample, LookupName, LookupNames, SampleClass, SampleName, SamplePoint};
 pub use stacking::STACK_DISTANCE;

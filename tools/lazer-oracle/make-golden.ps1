@@ -2,10 +2,12 @@
 #   -Stage base   (default) objects for six mod sets and autoplay for NM, per map. Judge files are never touched.
 #   -Stage samples  hit-sound files (`samples`, no mods: sounds do not depend on mods) per map. Never touches another kind of file.
 #   -Stage stars  `stars` (star rating and skill ratings for a fixed list of mod sets) per map. Never touches another kind of file.
+#   -Stage classic  the Classic mod (CL) on dense maps: its own autoplay, frames and judge files, with each setting off in turn.
+#                 Never touches a file of another mod set. Needs the base stage's NM autoplay files.
 #   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
 #                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
-param([ValidateSet('base', 'judge', 'samples', 'stars')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'classic', 'samples', 'stars')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -18,6 +20,7 @@ if (-not (Test-Path $dll)) { throw "Build the tool first: $dll is missing." }
 # ---------------------------------------------------------------------------------------------------------------------
 # judge stage
 # ---------------------------------------------------------------------------------------------------------------------
+$script:classicAutoDone = @()
 function Invoke-JudgeStage {
     $seed = 1
     $parallel = 3         # judge runs at once; the PC is shared with other builds
@@ -36,17 +39,48 @@ function Invoke-JudgeStage {
     $jobs += ,@('stacks', 'HR', 'mixed')
     $jobs += ,@('repeat_sliders', 'EZ', 'mixed')
 
+    if ($Stage -eq 'classic') {
+        # (map, mods as the oracle takes them, profile, file tag). Tags: CL = defaults; each setting off in turn; all three rule settings
+        # off; the two settings that change no rule off (the judge must not notice); Classic with Hard Rock.
+        $jobs = @()
+        $sets = @(
+            @('CL', 'CL'),
+            @('CL-sliders0', 'CL:NoSliderHeadAccuracy=false'),
+            @('CL-lock0', 'CL:ClassicNoteLock=false'),
+            @('CL-health0', 'CL:ClassicHealth=false'),
+            @('CL-rules0', 'CL:NoSliderHeadAccuracy=false;ClassicNoteLock=false;ClassicHealth=false'),
+            @('CL-extras0', 'CL:AlwaysPlayTailSample=false;FadeHitCircleEarly=false')
+        )
+        foreach ($m in @('stacks', 'repeat_sliders')) {
+            foreach ($p in @('auto', 'timing', 'aim', 'sliders', 'notelock', 'mixed')) { $jobs += ,@($m, 'CL', $p, 'CL') }
+            foreach ($set in $sets[1..5]) { foreach ($p in @('auto', 'sliders', 'notelock', 'mixed')) { $jobs += ,@($m, $set[1], $p, $set[0]) } }
+        }
+        foreach ($m in @('old_v5', 'catmull', 'spinner_heavy', 'linear', 'multi_bpm')) {
+            foreach ($p in @('auto', 'notelock', 'mixed')) { $jobs += ,@($m, 'CL', $p, 'CL') }
+        }
+        $jobs += ,@('stacks', 'CL+HR', 'mixed', 'CL+HR')
+    }
+
     # 1. inputs: autoplay frames (golden for NM, a scratch copy for other mods) and perturbed frames. Quick, run one by one.
     $ready = @()
     $skipped = @()
     $failedPerturb = @()
     foreach ($j in $jobs) {
-        $name, $mods, $prof = $j
+        $name, $mods, $prof, $tagOverride = $j
         $mapFile = Join-Path $maps "$name.osu"
-        $tag = (($mods -split '\+') | Sort-Object) -join '+'
+        $tag = if ($tagOverride) { $tagOverride } else { (($mods -split '\+') | Sort-Object) -join '+' }
         $judgeOut = Join-Path $golden "$name.$tag.$prof.judge.json"
 
         if ($mods -eq 'NM') { $auto = Join-Path $golden "$name.NM.autoplay.json" }
+        elseif ($Stage -eq 'classic') {
+            # the Classic files are goldens of their own: an autoplay file per tag, written here
+            $auto = Join-Path $golden "$name.$tag.autoplay.json"
+            if (-not (Test-Path $auto) -or $script:classicAutoDone -notcontains $auto) {
+                & $dotnet $dll autoplay $mapFile --mods $mods -o $auto | Out-Null
+                if ($LASTEXITCODE -ne 0) { $failedPerturb += "$name.$tag autoplay"; continue }
+                $script:classicAutoDone += $auto
+            }
+        }
         else {
             $auto = Join-Path $scratch "$name.$tag.autoplay.json"
             & $dotnet $dll autoplay $mapFile --mods $mods -o $auto | Out-Null
@@ -105,7 +139,7 @@ function Invoke-JudgeStage {
     if ($failed.Count) { exit 1 }
 }
 
-if ($Stage -eq 'judge') { Invoke-JudgeStage; exit 0 }
+if ($Stage -eq 'judge' -or $Stage -eq 'classic') { Invoke-JudgeStage; exit 0 }
 
 # ---------------------------------------------------------------------------------------------------------------------
 # samples stage: which hit sounds lazer plays, per map (NM only; the sounds do not depend on mods)

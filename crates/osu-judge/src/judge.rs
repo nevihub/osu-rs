@@ -32,6 +32,16 @@ enum Btn {
     Right,
 }
 
+/// lazer: `Slider.ClassicSliderBehaviour` as `OsuModClassic.ApplyToHitObject` sets it.
+fn classic_sliders(m: &PlayableBeatmap) -> bool {
+    m.mods.classic.is_some_and(|c| c.no_slider_head_accuracy)
+}
+
+/// Whether `OsuModClassic` put a `LegacyHitPolicy` on the playfield (`ClassicNoteLock`).
+fn classic_note_lock(m: &PlayableBeatmap) -> bool {
+    m.mods.classic.is_some_and(|c| c.classic_note_lock)
+}
+
 impl Btn {
     fn index(self) -> usize {
         match self {
@@ -97,6 +107,8 @@ struct TgtInfo {
 enum ClickAction {
     Hit,
     Shake,
+    /// lazer: ClickAction.Ignore. Nothing is judged and nothing shakes.
+    Ignore,
 }
 
 /// lazer: SpinnerSpinHistory.
@@ -739,7 +751,14 @@ impl State {
             };
 
             // CanBeHit: !AllJudged. A head or circle has no nested objects, so this is "not judged".
-            if self.result_of(target).is_some() {
+            // lazer: OsuModClassic.blockInputToObjectsUnderSliderHead (ClassicNoteLock): a slider head can be hit (and so
+            // takes the press) until the whole slider is judged, and a slider is judged when its own result is in.
+            let can_be_hit = match target {
+                Tgt::Nest(i, _) if classic_note_lock(m) => self.objs[i].res.is_none(),
+                _ => self.result_of(target).is_none(),
+            };
+
+            if !can_be_hit {
                 continue;
             }
 
@@ -867,11 +886,20 @@ impl State {
         if !user_triggered {
             // lazer: HitWindows.CanBeHit: `timeOffset <= WindowFor(LowestSuccessfulHitResult())`, the meh window.
             if offset > Self::windows(o).meh {
-                self.apply_result(m, target, HitResult::Miss, out);
+                // lazer: r.Judgement.MinResult (Miss, or LargeTickMiss for a classic slider head).
+                let ty = self.info(m, target).max_result.min_result();
+                self.apply_result(m, target, ty, out);
             }
         } else {
-            let result = Self::result_for(o, offset);
-            let action = self.check_hittable(m, o.start_time, self.now, result);
+            let mut result = Self::result_for(o, offset);
+
+            // lazer: DrawableSliderHead.ResultFor with ClassicSliderBehaviour: a head in the largest window is a LargeTickHit,
+            // anything else (even no result at all) a LargeTickMiss.
+            if is_head && classic_sliders(m) {
+                result = Some(if result.is_some_and(|r| r.is_hit()) { HitResult::LargeTickHit } else { HitResult::LargeTickMiss });
+            }
+
+            let action = self.check_hittable(m, i, is_head, o.start_time, self.now, result);
 
             // A shaken click, or one outside every window, does not judge anything.
             if let (Some(result), ClickAction::Hit) = (result, action) {
@@ -884,8 +912,75 @@ impl State {
         }
     }
 
+    /// The hit policy of the playfield: lazer's `LegacyHitPolicy` with the Classic mod's note lock, else `StartTimeOrderedHitPolicy`.
+    /// `index` is the object (a slider head is judged as part of its slider, `is_head`).
+    fn check_hittable(&self, m: &PlayableBeatmap, index: usize, is_head: bool, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
+        if classic_note_lock(m) {
+            self.check_hittable_legacy(m, index, is_head, target_start, time, result)
+        } else {
+            self.check_hittable_start_time_ordered(m, target_start, time, result)
+        }
+    }
+
+    /// Whether lazer's `DrawableHitObject.AllJudged` is true for object `i`: its own result is in (a slider gets its own
+    /// result last, after every nested object).
+    fn all_judged(&self, i: usize) -> bool {
+        self.objs[i].res.is_some()
+    }
+
+    /// The object before `i` in lazer's `HitObjectContainer.AliveObjects` (ordered by start time, then by index): the
+    /// nearest earlier one that still holds a drawable, judged and fading ones included.
+    ///
+    /// shortcut: a judged spinner leaves the list at once (`Obj::expire` is negative infinity), lazer keeps it while it fades
+    /// out; upgrade if a stacked circle right after a spinner ever shows a difference.
+    fn previous_alive_object(&self, i: usize) -> Option<usize> {
+        (0..i).rev().find(|&j| {
+            let o = &self.objs[j];
+            o.phase == Phase::Alive && (o.res.is_none() || self.now < o.expire)
+        })
+    }
+
+    /// lazer: LegacyHitPolicy.CheckHittable (the Classic mod's note lock), with `hittableRange` = `OsuHitWindows.MISS_WINDOW`.
+    fn check_hittable_legacy(&self, m: &PlayableBeatmap, index: usize, is_head: bool, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
+        // A slider head is not in the container's list (only its slider is), so `IndexOf` finds nothing for it.
+        if !is_head
+            && let Some(p) = self.previous_alive_object(index)
+            && m.objects[p].stack_height > 0
+            && !self.all_judged(p)
+        {
+            return ClickAction::Ignore;
+        }
+
+        if result.is_none() {
+            return ClickAction::Shake;
+        }
+
+        for &j in &self.alive {
+            if self.all_judged(j) {
+                continue;
+            }
+
+            // if we found the object being checked, we can move on to the final timing test.
+            if !is_head && j == index {
+                break;
+            }
+
+            // for all other objects, we check for validity and block the hit if any are still valid.
+            // 3ms of extra leniency to account for slightly unsnapped objects.
+            if m.objects[j].end_time + 3.0 < target_start {
+                return ClickAction::Shake;
+            }
+        }
+
+        if (target_start - time).abs() < MISS_WINDOW {
+            ClickAction::Hit
+        } else {
+            ClickAction::Shake
+        }
+    }
+
     /// lazer: StartTimeOrderedHitPolicy.CheckHittable.
-    fn check_hittable(&self, m: &PlayableBeatmap, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
+    fn check_hittable_start_time_ordered(&self, m: &PlayableBeatmap, target_start: f64, time: f64, result: Option<HitResult>) -> ClickAction {
         // The last hit circle (or slider head) that starts before the target blocks it until its start time.
         let mut blocking: Option<(bool, f64, usize)> = None;
 
@@ -994,7 +1089,9 @@ impl State {
                 }
                 HitObjectKind::Slider(s) => {
                     if s.nested[0].start_time < target_start && self.result_of(Tgt::Nest(i, 0)).is_none() {
-                        self.apply_result(m, Tgt::Nest(i, 0), HitResult::Miss, out);
+                        // lazer: DrawableOsuHitObject.MissForcefully applies the judgement's MinResult.
+                        let ty = self.info(m, Tgt::Nest(i, 0)).max_result.min_result();
+                        self.apply_result(m, Tgt::Nest(i, 0), ty, out);
                     }
                 }
                 HitObjectKind::Spinner(_) => {}
@@ -1038,7 +1135,8 @@ impl State {
                 let (max_result, max_offset, health_class) = match &o.kind {
                     HitObjectKind::Circle => (HitResult::Great, Self::windows(o).miss, HealthClass::Circle),
                     // lazer: Slider.CreateHitWindows is HitWindows.Empty, so MaximumJudgementOffset is 0.
-                    HitObjectKind::Slider(_) => (HitResult::IgnoreHit, 0.0, HealthClass::Slider),
+                    // lazer: Slider.CreateJudgement: OsuJudgement (Great) with ClassicSliderBehaviour, else OsuIgnoreJudgement.
+                    HitObjectKind::Slider(_) => (if classic_sliders(m) { HitResult::Great } else { HitResult::IgnoreHit }, 0.0, HealthClass::Slider),
                     HitObjectKind::Spinner(_) => (HitResult::Great, 0.0, HealthClass::Spinner),
                 };
                 TgtInfo {
@@ -1057,10 +1155,13 @@ impl State {
             Tgt::Nest(i, k) => {
                 let HitObjectKind::Slider(s) = &m.objects[i].kind else { unreachable!() };
                 let n = &s.nested[k];
+                let classic = classic_sliders(m);
                 let (max_result, max_offset) = match n.kind {
-                    osu_core::NestedKind::Head => (HitResult::Great, Self::windows(&m.objects[i]).miss),
+                    // lazer: SliderHeadCircle.CreateJudgement: SliderTickJudgement (LargeTickHit) with ClassicSliderBehaviour.
+                    osu_core::NestedKind::Head => (if classic { HitResult::LargeTickHit } else { HitResult::Great }, Self::windows(&m.objects[i]).miss),
                     osu_core::NestedKind::Tick | osu_core::NestedKind::Repeat => (HitResult::LargeTickHit, 0.0),
-                    osu_core::NestedKind::Tail => (HitResult::SliderTailHit, 0.0),
+                    // lazer: SliderTailCircle.CreateJudgement: LegacyTailJudgement (SmallTickHit) with ClassicSliderBehaviour.
+                    osu_core::NestedKind::Tail => (if classic { HitResult::SmallTickHit } else { HitResult::SliderTailHit }, 0.0),
                 };
                 TgtInfo {
                     index: i,
@@ -1104,7 +1205,8 @@ impl State {
 
         self.set_result(target, Res { ty, raw: self.now });
 
-        if Self::is_blocker(m, target) {
+        // lazer: LegacyHitPolicy.HandleHit does nothing; StartTimeOrderedHitPolicy.HandleHit misses the earlier objects.
+        if Self::is_blocker(m, target) && !classic_note_lock(m) {
             self.handle_hit(m, target, out);
         }
 
@@ -1227,7 +1329,7 @@ impl State {
         }
     }
 
-    /// lazer: DrawableSlider.CheckForResult (non-classic behaviour).
+    /// lazer: DrawableSlider.CheckForResult.
     fn check_slider_result(&mut self, m: &PlayableBeatmap, i: usize, s: &Slider, out: &mut Vec<Judgement>) {
         if self.objs[i].res.is_some() {
             return;
@@ -1240,8 +1342,25 @@ impl State {
         }
 
         let d = self.objs[i].slider.as_ref().expect("slider");
-        let any_hit = d.nested.iter().any(|r| r.is_some_and(|r| r.ty.is_hit()));
-        let ty = if any_hit { HitResult::IgnoreHit } else { HitResult::IgnoreMiss };
+
+        let ty = if classic_sliders(m) {
+            // Classic behaviour means a slider is judged proportionally to the number of nested hitobjects hit.
+            let total = d.nested.len();
+            let hit = d.nested.iter().filter(|r| r.is_some_and(|r| r.ty.is_hit())).count();
+
+            if hit == total {
+                HitResult::Great
+            } else if hit == 0 {
+                HitResult::Miss
+            } else if hit as f64 / total as f64 >= 0.5 {
+                HitResult::Ok
+            } else {
+                HitResult::Meh
+            }
+        } else {
+            let any_hit = d.nested.iter().any(|r| r.is_some_and(|r| r.ty.is_hit()));
+            if any_hit { HitResult::IgnoreHit } else { HitResult::IgnoreMiss }
+        };
 
         self.apply_result(m, Tgt::Top(i), ty, out);
     }

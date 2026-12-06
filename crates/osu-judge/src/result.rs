@@ -276,7 +276,7 @@ impl ScoreSetup {
 
         for o in &map.objects {
             // lazer: JudgementProcessor.EnumerateHitObjects: nested objects first, then the object.
-            for max in max_results_of(o) {
+            for max in max_results_of(o, map.mods.classic.is_some_and(|c| c.no_slider_head_accuracy)) {
                 sim.apply(max, max);
             }
         }
@@ -294,8 +294,9 @@ impl ScoreSetup {
     }
 }
 
-/// The max result of everything lazer judges on `o`, nested objects first, in lazer's order.
-fn max_results_of(o: &HitObject) -> Vec<HitResult> {
+/// The max result of everything lazer judges on `o`, nested objects first, in lazer's order. `classic_sliders` is
+/// `Slider.ClassicSliderBehaviour` (the Classic mod's `NoSliderHeadAccuracy`).
+pub(crate) fn max_results_of(o: &HitObject, classic_sliders: bool) -> Vec<HitResult> {
     let mut v = Vec::new();
 
     match &o.kind {
@@ -303,12 +304,16 @@ fn max_results_of(o: &HitObject) -> Vec<HitResult> {
         HitObjectKind::Slider(s) => {
             for n in &s.nested {
                 v.push(match n.kind {
+                    // lazer: SliderHeadCircle / SliderTailCircle.CreateJudgement with ClassicSliderBehaviour.
+                    CoreNested::Head if classic_sliders => HitResult::LargeTickHit,
                     CoreNested::Head => HitResult::Great,
                     CoreNested::Tick | CoreNested::Repeat => HitResult::LargeTickHit,
+                    CoreNested::Tail if classic_sliders => HitResult::SmallTickHit,
                     CoreNested::Tail => HitResult::SliderTailHit,
                 });
             }
-            v.push(HitResult::IgnoreHit);
+            // lazer: Slider.CreateJudgement.
+            v.push(if classic_sliders { HitResult::Great } else { HitResult::IgnoreHit });
         }
         HitObjectKind::Spinner(s) => {
             for t in &s.ticks {
@@ -329,6 +334,11 @@ fn max_results_of(o: &HitObject) -> Vec<HitResult> {
 /// `hiddenMultiplier`, `difficultyAdjustMultiplier`.
 pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
     let mut result = 1.0;
+
+    // lazer: OsuScoreMultiplierCalculatorV2 `Single<OsuModClassic>`.
+    if let Some(classic) = mods.classic {
+        result *= if classic.classic_note_lock { 0.985 } else { 0.96 };
+    }
 
     if mods.easy {
         // 0.8x base multiplier, reduced by 0.1x per extra life above the default two (we use the default)

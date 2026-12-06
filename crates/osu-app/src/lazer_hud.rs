@@ -114,6 +114,8 @@ impl PpFeed {
 /// The play's mods as `osu-pp` takes them (legacy bits, the rate, the overrides, Traceable).
 // lazer: OsuPerformanceCalculator reads NF (the miss multiplier), HD, TC and FL (the bonuses) from `score.Mods`, and the difficulty calculator
 // HD, TC and FL for the ratings; Sudden Death and Perfect change nothing in either, so they are not passed. rosu-pp ports both.
+// shortcut: rosu-pp 4.0.1 has no Classic NoSliderHeadAccuracy (lazer's usingClassicSliderAccuracy in OsuPerformanceCalculator), so the live pp of a
+// Classic play rates sliders as non-classic; upgrade when osu-pp can pass the flag.
 fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
     let mut bits = 0;
     if extras.no_fail {

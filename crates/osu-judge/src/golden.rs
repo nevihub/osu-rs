@@ -230,6 +230,10 @@ fn parse_score_health(doc: &Value) -> Result<Option<ScoreHealthFile>, String> {
         last_increase_time: num(h, "last_increase_time")?,
         breaks: pairs(h, "breaks")?,
         no_drain_periods: pairs(h, "no_drain_periods")?,
+        hp_multiplier_normal: match h.get("hp_multiplier_normal") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_f64().ok_or("hp_multiplier_normal is not a number")?),
+        },
     };
 
     let would_fail = match doc.get("would_fail") {

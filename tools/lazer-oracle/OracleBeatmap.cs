@@ -49,7 +49,7 @@ namespace LazerOracle
     public sealed class LoadedMap
     {
         /// <summary>Mod codes this tool accepts.</summary>
-        public static readonly string[] SUPPORTED_MODS = { "HR", "EZ", "DT", "HT", "HD", "FL", "TC", "NF", "SD", "PF" };
+        public static readonly string[] SUPPORTED_MODS = { "HR", "EZ", "DT", "HT", "HD", "FL", "TC", "NF", "SD", "PF", "CL" };
 
         public required string Md5 { get; init; }
         public required FileWorkingBeatmap Working { get; init; }
@@ -104,8 +104,7 @@ namespace LazerOracle
             beatmap.BeatmapInfo.MD5Hash = md5;
 
             string[] codes = ParseModCodes(modsArgument);
-            Mod[] mods = codes.Select(code => ruleset.CreateModFromAcronym(code)
-                                              ?? throw new ArgumentException($"lazer's osu! ruleset has no mod with acronym {code}")).ToArray();
+            Mod[] mods = codes.Select(code => CreateModWithSettings(ruleset, code)).ToArray();
 
             if (!ModUtils.CheckCompatibleSet(mods, out var invalid))
                 throw new ArgumentException($"lazer rejects this mod combination: {string.Join("+", invalid.Select(m => m.Acronym))}");
@@ -124,7 +123,28 @@ namespace LazerOracle
         public static string[] ParseAnyModCodes(string? argument)
             => string.IsNullOrWhiteSpace(argument) ? Array.Empty<string>() : argument.Split('+', ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(c => c.Contains(':') ? c.Substring(0, c.IndexOf(':')).ToUpperInvariant() + c.Substring(c.IndexOf(':')) : c.ToUpperInvariant()).Where(c => c != "NM").ToArray();
 
-        /// <summary>"HR+DT" → ["DT", "HR"]. "NM", "" or null → [].</summary>
+        /// <summary>"CL" or "CL:ClassicNoteLock=false;ClassicHealth=false": a mod of lazer's osu! ruleset with settings (by property name) set.</summary>
+        public static Mod CreateModWithSettings(OsuRuleset ruleset, string spec)
+        {
+            string[] parts = spec.Split(':', 2);
+            var mod = ruleset.CreateModFromAcronym(parts[0]) ?? throw new ArgumentException($"lazer's osu! ruleset has no mod with acronym {parts[0]}");
+
+            if (parts.Length == 2)
+            {
+                foreach (string assignment in parts[1].Split(';', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] kv = assignment.Split('=', 2);
+                    var bindable = mod.GetType().GetProperty(kv[0])?.GetValue(mod) ?? throw new ArgumentException($"mod {parts[0]} has no setting {kv[0]}");
+                    var valueProperty = bindable.GetType().GetProperty("Value")!;
+                    var type = Nullable.GetUnderlyingType(valueProperty.PropertyType) ?? valueProperty.PropertyType;
+                    valueProperty.SetValue(bindable, type == typeof(bool) ? bool.Parse(kv[1]) : Convert.ChangeType(kv[1], type, System.Globalization.CultureInfo.InvariantCulture));
+                }
+            }
+
+            return mod;
+        }
+
+        /// <summary>"HR+DT" → ["DT", "HR"]. "NM", "" or null → []. A code may carry settings: "CL:ClassicNoteLock=false;ClassicHealth=false" (kept as given, upper-case acronym).</summary>
         public static string[] ParseModCodes(string? argument)
         {
             if (string.IsNullOrWhiteSpace(argument))
@@ -134,16 +154,21 @@ namespace LazerOracle
 
             foreach (string raw in argument.Split('+', ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                string code = raw.ToUpperInvariant();
+                int colon = raw.IndexOf(':');
+                string acronym = (colon < 0 ? raw : raw.Substring(0, colon)).ToUpperInvariant();
+                string code = colon < 0 ? acronym : acronym + raw.Substring(colon);
 
-                if (code == "NM")
+                if (acronym == "NM")
                     continue;
 
-                if (!SUPPORTED_MODS.Contains(code))
+                if (!SUPPORTED_MODS.Contains(acronym))
                     throw new ArgumentException($"Mod {raw} is not supported by this tool. Supported: NM, {string.Join(", ", SUPPORTED_MODS)}.");
 
-                if (codes.Contains(code))
-                    throw new ArgumentException($"Mod {code} given twice.");
+                if (colon >= 0 && acronym != "CL")
+                    throw new ArgumentException($"Mod {acronym}: settings are only supported for CL.");
+
+                if (codes.Any(c => c.Split(':')[0] == acronym))
+                    throw new ArgumentException($"Mod {acronym} given twice.");
 
                 codes.Add(code);
             }

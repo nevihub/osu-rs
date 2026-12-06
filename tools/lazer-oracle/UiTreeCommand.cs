@@ -64,6 +64,28 @@ namespace LazerOracle
         /// <summary>--mods HD+FL (player targets): mods played together with the autoplay (lazer's gameplay mods of the replay).</summary>
         public static string? ExtraMods;
 
+        /// <summary>--replay frames.json (player targets): the play is these frames (a `perturb` or `autoplay` file) instead of the autoplay's own, so objects can be missed.</summary>
+        public static string? ReplayFile;
+
+        /// <summary>The frames of a `perturb` or `autoplay` file as a replay (as the `judge` command reads them).</summary>
+        private static osu.Game.Replays.Replay readReplay(string path)
+        {
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path));
+            var replay = new osu.Game.Replays.Replay();
+
+            foreach (JsonElement f in doc.RootElement.GetProperty("frames").EnumerateArray())
+            {
+                var actions = new List<osu.Game.Rulesets.Osu.OsuAction>();
+                if (f.GetProperty("left").GetBoolean()) actions.Add(osu.Game.Rulesets.Osu.OsuAction.LeftButton);
+                if (f.GetProperty("right").GetBoolean()) actions.Add(osu.Game.Rulesets.Osu.OsuAction.RightButton);
+
+                replay.Frames.Add(new osu.Game.Rulesets.Osu.Replays.OsuReplayFrame(f.GetProperty("time").GetDouble(),
+                    new Vector2(f.GetProperty("x").GetSingle(), f.GetProperty("y").GetSingle()), actions.ToArray()));
+            }
+
+            return replay;
+        }
+
         public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
             if (!SKINS.Contains(skin))
@@ -494,7 +516,7 @@ namespace LazerOracle
                     case "player":
                     case "player-loader":
                     {
-                        var extraMods = LoadedMap.ParseModCodes(ExtraMods).Select(code => new OsuRuleset().CreateModFromAcronym(code) ?? throw new ArgumentException($"lazer's osu! ruleset has no mod with acronym {code}")).ToArray();
+                        var extraMods = LoadedMap.ParseModCodes(ExtraMods).Select(code => LoadedMap.CreateModWithSettings(new OsuRuleset(), code)).ToArray();
                         SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() }.Concat(extraMods).ToArray();
                         Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
                         if (HudOnly || PlayfieldOnly)
@@ -509,6 +531,7 @@ namespace LazerOracle
                         var autoplay = new OsuModAutoplay();
                         var score = osu.Game.Rulesets.Mods.ModExtensions.CreateScoreFromReplayData(autoplay, map!.Working.GetPlayableBeatmap(map.Ruleset.RulesetInfo, new osu.Game.Rulesets.Mods.Mod[] { autoplay }.Concat(extraMods).ToArray()), new osu.Game.Rulesets.Mods.Mod[] { autoplay }.Concat(extraMods).ToArray());
                         score.ScoreInfo.Date = FIXED_DATE;
+                        if (ReplayFile != null) score.Replay = readReplay(ReplayFile);
                         var player = new TestReplayPlayer(score, allowPause: true, showResults: false);
                         player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);
                         if (HudOnly)

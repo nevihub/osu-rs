@@ -49,6 +49,16 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     mods.overrides.cs = o.cs.or(mods.overrides.cs);
     mods.overrides.od = o.od.or(mods.overrides.od);
     mods.overrides.hp = o.hp.or(mods.overrides.hp);
+    // the Classic mod from the menu (a `--mods CL` on the command line stays, and the menu's settings win over its defaults)
+    if let Some(c) = o.classic {
+        mods.classic = Some(osu_core::ClassicMod {
+            no_slider_head_accuracy: c.no_slider_head_accuracy,
+            classic_note_lock: c.classic_note_lock,
+            always_play_tail_sample: c.always_play_tail_sample,
+            fade_hit_circle_early: c.fade_hit_circle_early,
+            classic_health: c.classic_health,
+        });
+    }
     // One source of truth for the speed: `mods.rate`. The menu's speed, when it is not 1, is the play's speed; at 1
     // the command line's `--rate`, DT or HT stays. The score multiplier reads `mods.rate`, so what is played, scored
     // and labelled is one number.

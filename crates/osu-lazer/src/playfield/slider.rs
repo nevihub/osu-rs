@@ -659,6 +659,9 @@ impl DrawableSlider {
                     JResult::Ok => HitResult::Ok,
                     JResult::Meh => HitResult::Meh,
                     JResult::Miss => HitResult::Miss,
+                    // the Classic mod's NoSliderHeadAccuracy: the head is judged like a slider tick
+                    JResult::LargeTickHit => HitResult::LargeTickHit,
+                    JResult::LargeTickMiss => HitResult::LargeTickMiss,
                     other => panic!("a slider head with the result {}", other.name()),
                 };
                 self.head.apply_result(tree, r, abs_time);

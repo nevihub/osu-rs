@@ -22,6 +22,49 @@ impl DifficultyOverrides {
     }
 }
 
+/// The settings of the Classic mod (`CL`). Every default is on, like lazer's.
+///
+/// lazer: OsuModClassic.cs (`NoSliderHeadAccuracy`, `ClassicNoteLock`, `AlwaysPlayTailSample`, `FadeHitCircleEarly`, `ClassicHealth`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClassicMod {
+    /// Scores sliders proportionally to the number of ticks hit (`Slider.ClassicSliderBehaviour`).
+    pub no_slider_head_accuracy: bool,
+    /// Applies note lock to the full hit window (`LegacyHitPolicy`) and keeps a hit slider head blocking input.
+    pub classic_note_lock: bool,
+    /// Always plays a slider's tail sample (`DrawableSliderTail.SamplePlaysOnlyOnHit` off).
+    pub always_play_tail_sample: bool,
+    /// Fade hit circles out into a miss, rather than after it.
+    pub fade_hit_circle_early: bool,
+    /// `OsuLegacyHealthProcessor` instead of `OsuHealthProcessor`.
+    pub classic_health: bool,
+}
+
+impl Default for ClassicMod {
+    fn default() -> Self {
+        Self { no_slider_head_accuracy: true, classic_note_lock: true, always_play_tail_sample: true, fade_hit_circle_early: true, classic_health: true }
+    }
+}
+
+impl ClassicMod {
+    /// Sets the setting named like lazer's property (`NoSliderHeadAccuracy`, ...) from `"true"` or `"false"`.
+    pub fn set(&mut self, property: &str, value: &str) -> Result<(), Error> {
+        let v = match value.to_ascii_lowercase().as_str() {
+            "true" => true,
+            "false" => false,
+            other => return Err(Error::InvalidMods(format!("Classic setting {property} needs true or false, got {other:?}"))),
+        };
+        match property {
+            "NoSliderHeadAccuracy" => self.no_slider_head_accuracy = v,
+            "ClassicNoteLock" => self.classic_note_lock = v,
+            "AlwaysPlayTailSample" => self.always_play_tail_sample = v,
+            "FadeHitCircleEarly" => self.fade_hit_circle_early = v,
+            "ClassicHealth" => self.classic_health = v,
+            other => return Err(Error::InvalidMods(format!("the Classic mod has no setting {other:?}"))),
+        }
+        Ok(())
+    }
+}
+
 /// A set of mods. `rate` is 1.0 normally, 1.5 for double time and 0.75 for half time.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Mods {
@@ -30,6 +73,8 @@ pub struct Mods {
     pub hidden: bool,
     pub rate: f64,
     pub overrides: DifficultyOverrides,
+    /// The Classic mod, with its settings, when it is on.
+    pub classic: Option<ClassicMod>,
 }
 
 impl Default for Mods {
@@ -47,15 +92,30 @@ impl Mods {
             hidden: false,
             rate: 1.0,
             overrides: DifficultyOverrides { cs: None, ar: None, od: None, hp: None },
+            classic: None,
         }
     }
 
-    /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, DT, HT.
+    /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, DT, HT, CL. `CL` takes settings:
+    /// `CL:ClassicNoteLock=false;ClassicHealth=false` (lazer's property names; no `+`, `,` or space inside).
     pub fn from_codes(codes: &str) -> Result<Self, Error> {
         let mut m = Mods::none();
         for code in codes.split(|c: char| c == '+' || c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+            if let Some((acronym, settings)) = code.split_once(':') {
+                if !acronym.eq_ignore_ascii_case("CL") {
+                    return Err(Error::InvalidMods(format!("mod {acronym:?} has no settings here")));
+                }
+                let mut c = ClassicMod::default();
+                for assignment in settings.split(';').filter(|s| !s.is_empty()) {
+                    let (k, v) = assignment.split_once('=').ok_or_else(|| Error::InvalidMods(format!("setting {assignment:?} is not name=value")))?;
+                    c.set(k, v)?;
+                }
+                m.classic = Some(c);
+                continue;
+            }
             match code.to_ascii_uppercase().as_str() {
                 "NM" => {}
+                "CL" => m.classic = Some(ClassicMod::default()),
                 "HR" => m.hard_rock = true,
                 "EZ" => m.easy = true,
                 "HD" => m.hidden = true,
@@ -71,6 +131,9 @@ impl Mods {
     /// Mod codes in alphabetical order, as used in golden file names. Empty for no mods.
     pub fn codes(&self) -> Vec<&'static str> {
         let mut v = Vec::new();
+        if self.classic.is_some() {
+            v.push("CL");
+        }
         if self.rate > 1.0 {
             v.push("DT");
         }
@@ -146,6 +209,17 @@ mod tests {
 
     fn base() -> Difficulty {
         Difficulty { cs: 4.0, ar: 9.0, od: 8.0, hp: 5.0, slider_multiplier: 1.4, slider_tick_rate: 1.0 }
+    }
+
+    #[test]
+    fn classic_parses_with_lazer_defaults_and_settings() {
+        let c = Mods::from_codes("CL").unwrap().classic.expect("classic");
+        assert!(c.no_slider_head_accuracy && c.classic_note_lock && c.always_play_tail_sample && c.fade_hit_circle_early && c.classic_health);
+        let c = Mods::from_codes("CL:ClassicNoteLock=false;ClassicHealth=false").unwrap().classic.expect("classic");
+        assert!(!c.classic_note_lock && !c.classic_health && c.no_slider_head_accuracy);
+        assert!(Mods::from_codes("CL:Nope=true").is_err());
+        assert!(Mods::from_codes("HR:ClassicNoteLock=false").is_err());
+        assert!(Mods::from_codes("NM").unwrap().classic.is_none());
     }
 
     #[test]

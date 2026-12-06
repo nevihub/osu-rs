@@ -38,6 +38,9 @@ pub struct ObjectVisibility {
     pub mods: VisibilityMods,
     /// The object is, or is nested in, the first adjustable object (`ApplyIncreasedVisibilityState`).
     pub increased: bool,
+    /// The Classic mod's `FadeHitCircleEarly` is on and Hidden's own fading is not (lazer: `OsuModClassic.applyEarlyFading` is applied to hit
+    /// circles and slider heads when `FadeHitCircleEarly.Value && !usingHiddenFading`).
+    pub classic_early_fade: bool,
 }
 
 /// The head circle's numbers, which the tail and the repeats of a slider use for their fade (`getFadeOutParameters`).
@@ -63,6 +66,23 @@ fn absolute(tree: &mut Tree, scope: NodeId, t: f64, f: impl FnOnce(&mut Tree)) {
 }
 
 impl ObjectVisibility {
+    /// The Classic mod's early fade of a hit circle or slider head (`ApplyCustomUpdateState`): a circle that is not hit fades out between
+    /// its Ok window and its Meh window (the late miss), rather than after the miss.
+    ///
+    /// lazer: OsuModClassic.applyEarlyFading. `ok_window` and `meh_window` are `HitWindows.WindowFor(Ok)` and `WindowFor(Meh)`.
+    // shortcut: runs after the Hidden and Traceable callbacks; lazer runs the mods' callbacks in the order of the mod list. They fade the same
+    // node, so with Traceable or Hidden-only-approach-circles and Classic the transforms could be added in another order; upgrade when a compare shows it.
+    pub fn apply_classic_early_fade(&self, tree: &mut Tree, root: NodeId, state_is_hit: bool, start_time: f64, ok_window: f64, meh_window: f64) {
+        if !self.classic_early_fade || state_is_hit {
+            return;
+        }
+        let late_miss_fade_time = meh_window - ok_window;
+        // dho.BeginAbsoluteSequence(StateUpdateTime): dho.Delay(okWindow).FadeOut(lateMissFadeTime)
+        absolute(tree, root, start_time + ok_window, |t| {
+            fade_out(t, root, late_miss_fade_time, Easing::None);
+        });
+    }
+
     /// A hit circle or a slider head (`DrawableHitCircle`).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_circle(&self, tree: &mut Tree, root: NodeId, circle_piece: NodeId, approach_circle: NodeId, start_time: f64, time_preempt: f64, time_fade_in: f64) {

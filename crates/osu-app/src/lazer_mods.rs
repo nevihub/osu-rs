@@ -9,6 +9,7 @@
 //! | Easy, Hard Rock, Hidden | `easy`, `hard_rock`, `hidden` (+ `only_fade_approach_circles`) |
 //! | Traceable, Flashlight | `traceable`, `flashlight` (+ its size, combo-based size and follow delay) |
 //! | No Fail, Sudden Death, Perfect | `no_fail`, `sudden_death`, `perfect` |
+//! | Classic | `classic` (with its five settings) |
 //! | Autoplay | `auto` |
 //! | Difficulty Adjust | `ar`, `cs`, `od`, `hp` (the values set; each clamped to 0 to 10) |
 //!
@@ -23,7 +24,7 @@ const SPEED_MIN: f64 = 0.5;
 const SPEED_MAX: f64 = 2.0;
 
 /// The acronyms of the mods the game applies.
-pub const WIRED: [&str; 14] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT"];
+pub const WIRED: [&str; 15] = ["EZ", "HR", "HD", "TC", "FL", "NF", "SD", "PF", "DT", "NC", "HT", "DC", "DA", "AT", "CL"];
 
 /// The options the selected `mods` stand for.
 // shortcut: Nightcore's hit sounds and Difficulty Adjust's "Extended limits" are not applied (overrides stay within 0 to 10); upgrade with
@@ -52,6 +53,15 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
         o.flashlight_follow_delay = fl.double("FollowDelay");
     }
     o.auto = has("AT");
+    if let Some(cl) = mods.iter().find(|m| m.def.acronym == "CL") {
+        o.classic = Some(osu_menu::ClassicOptions {
+            no_slider_head_accuracy: cl.bool("NoSliderHeadAccuracy"),
+            classic_note_lock: cl.bool("ClassicNoteLock"),
+            always_play_tail_sample: cl.bool("AlwaysPlayTailSample"),
+            fade_hit_circle_early: cl.bool("FadeHitCircleEarly"),
+            classic_health: cl.bool("ClassicHealth"),
+        });
+    }
     if let Some(da) = mods.iter().find(|m| m.def.acronym == "DA") {
         for (property, which) in [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)] {
             if let Some(SettingValue::Difficulty(Some(v))) = da.setting(property) {
@@ -113,6 +123,18 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
             if let Some(v) = o.get(which) {
                 mods[i].set_setting(property, SettingValue::Difficulty(Some(v)));
             }
+        }
+    }
+    if let Some(c) = o.classic {
+        let i = add(&mut mods, "CL");
+        for (property, on) in [
+            ("NoSliderHeadAccuracy", c.no_slider_head_accuracy),
+            ("ClassicNoteLock", c.classic_note_lock),
+            ("AlwaysPlayTailSample", c.always_play_tail_sample),
+            ("FadeHitCircleEarly", c.fade_hit_circle_early),
+            ("ClassicHealth", c.classic_health),
+        ] {
+            mods[i].set_setting(property, SettingValue::Bool(on));
         }
     }
     if o.auto {

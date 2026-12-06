@@ -26,6 +26,11 @@ fn run(py: &str, args: &[&Path]) -> Result<String, String> {
 
 /// `mods`: the mod codes; `golden`: the oracle dump's folder under `reference/golden/ui`.
 fn check(map: &str, golden: &str, mods: &str) {
+    check_with(map, golden, mods, None);
+}
+
+/// `check` with the replay of a golden frames file (`reference/golden/<name>`) instead of the autoplay.
+fn check_with(map: &str, golden: &str, mods: &str, replay: Option<&str>) {
     let dump = root().join(format!("reference/golden/ui/{golden}/{map}.json"));
     let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     let Some(py) = python().filter(|_| ok) else {
@@ -37,7 +42,15 @@ fn check(map: &str, golden: &str, mods: &str) {
     run(py, &[&root().join("crates/osu-lazer/check/subset_objects.py"), &dump, &subset]).expect("subset of the golden");
 
     let snaps = oracle_snaps(&dump);
-    let mut cap = Capture::with_mods(map, 1920, 1080, osu_lazer::argon::SkinKind::Argon, mods);
+    let mut cap = match replay {
+        None => Capture::with_mods(map, 1920, 1080, osu_lazer::argon::SkinKind::Argon, mods),
+        Some(name) => {
+            let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root().join("reference/golden").join(name)).expect("frames golden")).expect("frames json");
+            let frames = osu_judge::golden::parse_frames(&doc).expect("frames").frames;
+            let bytes = std::fs::read(root().join(format!("reference/maps/{map}.osu"))).expect("reference map");
+            Capture::from_parts(map, &bytes, frames, 1920, 1080, osu_lazer::argon::SkinKind::Argon, mods)
+        }
+    };
     let mut json = String::new();
     for (i, s) in snaps.iter().enumerate() {
         let lines = cap.advance_to(s.gameplay);
@@ -119,6 +132,26 @@ fn flashlight_in_a_break_matches_lazer() {
 #[test]
 fn hidden_matches_lazer() {
     check("linear", "mods-hd", "HD");
+}
+
+/// The Classic mod (default settings) on a perturbed replay: FadeHitCircleEarly's fade of missed circles and the slider head judged as a tick
+/// (oracle `ui-tree player --mods CL --replay linear.CL.mixed.frames.json`, golden `reference/golden/ui/mods-cl`).
+#[test]
+fn classic_matches_lazer() {
+    if !root().join("reference/golden/linear.CL.mixed.frames.json").exists() {
+        skipped!("the Classic frames golden is missing");
+        return;
+    }
+    check_with("linear", "mods-cl", "CL", Some("linear.CL.mixed.frames.json"));
+}
+
+/// The pass in which Classic's slider result (a Great on the slider tail) is shown, 6588 to 6612 ms (oracle `--times 6588,...,6612`, golden `mods-cl-slider`).
+/// UNFINISHED: the ring particles of the tail's SmallTickHit judgement (`pf.4.3`) differ by up to 10 px: the framework RNG draws of the judgement
+/// rings are in another order than the oracle's in the pass the slider's own judgement is added. Run with `--ignored` to see it.
+#[test]
+#[ignore = "UNFINISHED: ring particle RNG order around the Classic slider result differs from lazer (see the doc comment)"]
+fn classic_slider_result_matches_lazer() {
+    check_with("linear", "mods-cl-slider", "CL", Some("linear.CL.mixed.frames.json"));
 }
 
 #[test]

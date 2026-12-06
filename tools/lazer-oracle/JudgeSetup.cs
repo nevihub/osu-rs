@@ -33,6 +33,17 @@ namespace LazerOracle
             w.WriteEndObject();
         });
 
+        private static void capture(object processor, List<(double time, double amount)> into)
+        {
+            var list = (IEnumerable)field<object>(processor, typeof(DrainingHealthProcessor), "healthIncreases");
+
+            foreach (object item in list)
+            {
+                Type t = item.GetType();
+                into.Add(((double)t.GetProperty("Time")!.GetValue(item)!, (double)t.GetProperty("Amount")!.GetValue(item)!));
+            }
+        }
+
         /// <summary>An OsuHealthProcessor that keeps the health increases its drain-rate search ran over (lazer clears them right after).</summary>
         private sealed class ProbeHealthProcessor : OsuHealthProcessor
         {
@@ -45,16 +56,28 @@ namespace LazerOracle
 
             protected override double ComputeDrainRate()
             {
-                var list = (IEnumerable)field<object>(this, typeof(DrainingHealthProcessor), "healthIncreases");
-
-                foreach (object item in list)
-                {
-                    Type t = item.GetType();
-                    Increases.Add(((double)t.GetProperty("Time")!.GetValue(item)!, (double)t.GetProperty("Amount")!.GetValue(item)!));
-                }
-
+                capture(this, Increases);
                 return base.ComputeDrainRate();
             }
+        }
+
+        /// <summary>The same for the Classic mod's OsuLegacyHealthProcessor.</summary>
+        private sealed class ProbeLegacyHealthProcessor : OsuLegacyHealthProcessor
+        {
+            public readonly List<(double time, double amount)> Increases = new List<(double, double)>();
+
+            public ProbeLegacyHealthProcessor(double drainStartTime)
+                : base(drainStartTime)
+            {
+            }
+
+            protected override double ComputeDrainRate()
+            {
+                capture(this, Increases);
+                return base.ComputeDrainRate();
+            }
+
+            public double Multiplier => (double)typeof(LegacyDrainingHealthProcessor).GetProperty("HpMultiplierNormal", any)!.GetValue(this)!;
         }
 
         public static string Health(HealthProcessor hp, IBeatmap beatmap)
@@ -66,14 +89,35 @@ namespace LazerOracle
                 throw new InvalidOperationException("judge: the health processor's drain start is not the first object's start time");
 
             // The same simulation again on a processor of ours, to see the increases the real one threw away.
-            var probe = new ProbeHealthProcessor(drainStart);
-            probe.ApplyBeatmap(beatmap);
+            DrainingHealthProcessor probe;
+            List<(double time, double amount)> increases;
+            double? multiplier = null;
+
+            if (hp is LegacyDrainingHealthProcessor)
+            {
+                var legacy = new ProbeLegacyHealthProcessor(drainStart);
+                legacy.ApplyBeatmap(beatmap);
+                probe = legacy;
+                increases = legacy.Increases;
+                multiplier = legacy.Multiplier;
+
+                double real = (double)typeof(LegacyDrainingHealthProcessor).GetProperty("HpMultiplierNormal", any)!.GetValue(hp)!;
+                if (real != multiplier)
+                    throw new InvalidOperationException($"judge: probe HpMultiplierNormal {multiplier} differs from the real one {real}");
+            }
+            else
+            {
+                var normal = new ProbeHealthProcessor(drainStart);
+                normal.ApplyBeatmap(beatmap);
+                probe = normal;
+                increases = normal.Increases;
+            }
 
             if (probe.DrainRate != draining.DrainRate)
                 throw new InvalidOperationException($"judge: probe drain rate {probe.DrainRate} differs from the real one {draining.DrainRate}");
 
             double sum = 0;
-            foreach (var (_, amount) in probe.Increases) sum += amount;
+            foreach (var (_, amount) in increases) sum += amount;
 
             var tracker = field<PeriodTracker>(hp, typeof(DrainingHealthProcessor), "noDrainPeriodTracker");
             var periods = (IEnumerable)field<object>(tracker, typeof(PeriodTracker), "periods");
@@ -87,10 +131,12 @@ namespace LazerOracle
                 w.Double("target_minimum_health", field<double>(hp, typeof(DrainingHealthProcessor), "targetMinimumHealth"));
                 w.Double("drain_rate", draining.DrainRate);
                 w.Double("gameplay_end_time", field<double>(hp, typeof(DrainingHealthProcessor), "gameplayEndTime"));
-                w.Int("increase_count", probe.Increases.Count);
+                w.Int("increase_count", increases.Count);
                 w.Double("increase_sum", sum);
-                w.Double("first_increase_time", probe.Increases.Count > 0 ? probe.Increases[0].time : 0);
-                w.Double("last_increase_time", probe.Increases.Count > 0 ? probe.Increases[^1].time : 0);
+                w.Double("first_increase_time", increases.Count > 0 ? increases[0].time : 0);
+                w.Double("last_increase_time", increases.Count > 0 ? increases[^1].time : 0);
+
+                if (multiplier != null) w.Double("hp_multiplier_normal", multiplier.Value);
 
                 w.WriteStartArray("breaks");
                 foreach (var b in beatmap.Breaks)
