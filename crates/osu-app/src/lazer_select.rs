@@ -611,6 +611,7 @@ impl LazerSelect {
             .iter()
             .map(|r| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms })
             .collect();
+        self.host.screen.details.classic_score = crate::settings::classic_score();
         self.host.screen.details.set_scores(&mut self.host.tree, &list);
     }
 

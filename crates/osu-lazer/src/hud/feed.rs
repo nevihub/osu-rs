@@ -25,6 +25,8 @@ pub struct KeyState {
 pub struct HudState {
     /// `ScoreProcessor.TotalScore` (standardised: what the HUD shows with `ScoringMode.Standardised`, lazer's default).
     pub total_score: i64,
+    /// `ScoreInfoExtensions.GetDisplayScore(ScoringMode.Classic)` of the same processor: what the HUD shows with `ScoringMode.Classic`.
+    pub classic_score: i64,
     /// `ScoreProcessor.Accuracy`, 0..1.
     pub accuracy: f64,
     /// `ScoreProcessor.Combo`
@@ -44,7 +46,7 @@ pub struct HudState {
 
 impl Default for HudState {
     fn default() -> Self {
-        HudState { total_score: 0, accuracy: 1.0, combo: 0, health: 1.0, performance_points: None, miss_count: 0, keys: [KeyState::default(); 3] }
+        HudState { total_score: 0, classic_score: 0, accuracy: 1.0, combo: 0, health: 1.0, performance_points: None, miss_count: 0, keys: [KeyState::default(); 3] }
     }
 }
 
@@ -52,7 +54,7 @@ impl HudState {
     /// The score, accuracy, combo and health of an `osu-judge` judge (keys and performance points are the host's).
     pub fn from_judge(judge: &Judge) -> HudState {
         let s = judge.score();
-        HudState { total_score: s.total_score(), accuracy: s.accuracy(), combo: s.combo as i32, health: judge.health(), miss_count: s.count(HitResult::Miss), ..HudState::default() }
+        HudState { total_score: s.total_score(), classic_score: s.classic_score(), accuracy: s.accuracy(), combo: s.combo as i32, health: judge.health(), miss_count: s.count(HitResult::Miss), ..HudState::default() }
     }
 
     /// The state at the frame `to` when the judge last ran a pass at `from`: lazer's `DrainingHealthProcessor` is a component that

@@ -197,3 +197,22 @@ fn score_multipliers_of_the_mods() {
     assert!((m("HT") - 0.55).abs() < 1e-12);
     assert_eq!(m("HR+DT"), 1.09 * 1.23);
 }
+
+#[test]
+fn the_classic_score_comes_from_the_basic_judgement_count() {
+    // lazer: ScoreInfoExtensions.convertStandardisedToClassic (ruleset 0): (count^2 * 32.57 + 100000) * score / 1e6, rounded half to even.
+    // Two circles and a slider: the circles and the slider head are basic (Great), the tail and the slider itself are not.
+    let mut j = judge_for(5.0, "256,192,1000,1,0\n256,192,2000,1,0\n256,192,3000,2,0,L|300:192,1,100");
+    assert_eq!(j.score_setup().max_basic_judgements, 3);
+    assert_eq!(j.score().classic_score(), 0);
+    assert_eq!(osu_judge::classic_score(1_000_000, 3), 100_293); // 9 * 32.57 + 100000 = 100293.13
+    assert_eq!(osu_judge::classic_score(0, 3), 0);
+    // Math.Round rounds half to even: 100000 * 5 / 1e6 = 0.5 -> 0, 100000 * 15 / 1e6 = 1.5 -> 2
+    assert_eq!(osu_judge::classic_score(5, 0), 0);
+    assert_eq!(osu_judge::classic_score(15, 0), 2);
+    step(&mut j, 500.0, false);
+    step(&mut j, 1000.0, true);
+    assert_eq!(j.score().classic_score(), osu_judge::classic_score(j.score().total_score(), 3));
+    assert_eq!(j.score().display_score(false), j.score().total_score());
+    assert_eq!(j.score().display_score(true), j.score().classic_score());
+}

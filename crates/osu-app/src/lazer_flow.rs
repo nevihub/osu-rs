@@ -710,7 +710,9 @@ pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &Bea
     ResultsScore {
         id: rec.date_ms.max(0) as u64,
         username: "osu-rs".into(),
-        total_score: rec.score as i64,
+        // lazer: ScoreManager.GetBindableTotalScore: the score in the display mode of the settings
+        // shortcut: read once when the screen is built, lazer's bindable also follows a change made while the results show
+        total_score: rec.display_score(crate::settings::classic_score()) as i64,
         accuracy: rec.accuracy,
         max_combo: n(rec.max_combo),
         rank,
@@ -781,6 +783,7 @@ mod tests {
             tick_miss: 2,
             tail_hit: 20,
             tail_miss: 1,
+            max_basic: 0,
             mods: vec!["HD".into()],
             rate: 1.0,
             offset_fixed_ms: 0.0,

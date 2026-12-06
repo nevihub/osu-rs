@@ -324,6 +324,8 @@ impl LazerHud {
         let p = layout.to_screen(at);
         self.tree.set_clock_time(self.clock, v.t);
         let Some(b) = self.built.as_mut() else { return };
+        // lazer: GameplayScoreCounter's scoreDisplayMode binding (the setting can change under the open settings overlay)
+        b.hud.set_score_display_classic(&mut self.tree, crate::settings::classic_score());
         b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
     }
 

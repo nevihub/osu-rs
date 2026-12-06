@@ -117,6 +117,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         SettingChange::Choice(key, i) => match *key {
             // lazer: RandomSelectAlgorithm: RandomPermutation (never repeat), Random
             "random_algorithm" => s.true_random = *i == 1,
+            // lazer: ScoringMode: Standardised, Classic
+            "score_display" => s.classic_score = *i == 1,
             other => debug_assert!(false, "no setting behind the dropdown {other}"),
         },
     }
@@ -174,6 +176,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.num("hold_delay").set_silent(s.hold_delay);
     m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
     m.choice("random_algorithm").set_silent(usize::from(s.true_random));
+    m.choice("score_display").set_silent(usize::from(s.classic_score));
 }
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
@@ -722,11 +725,12 @@ mod tests {
         combo.set(!combo_was);
         hits.set(!hits_was);
         m.choice("random_algorithm").set(1);
+        m.choice("score_display").set(1);
         for c in m.take_changes() {
             assert!(apply_change(&mut s, &c, &skins, &frames), "{c:?}");
         }
         assert_eq!((s.menu_cursor_size, s.hold_delay, s.positional), (1.5, 450.0, Some(0.7)));
-        assert!(!s.menu_voice && !s.song_select_blur && s.true_random);
+        assert!(!s.menu_voice && !s.song_select_blur && s.true_random && s.classic_score);
         assert_eq!((s.first_combo_break, s.beatmap_hitsounds), (Some(!combo_was), Some(!hits_was)));
         // the model shows them again after a reload
         let (m2, ..) = model_for(&s);
@@ -734,6 +738,7 @@ mod tests {
         assert!(!m2.flag("menu_voice").get() && !m2.flag("song_select_blur").get());
         assert_eq!((m2.flag("always_first_combo_break").get(), m2.flag("beatmap_hitsounds").get()), (!combo_was, !hits_was));
         assert_eq!(m2.choice("random_algorithm").get(), 1);
+        assert_eq!(m2.choice("score_display").get(), 1);
         assert!(m2.take_changes().is_empty());
     }
 
@@ -751,6 +756,7 @@ mod tests {
         assert!(m.take_changes().is_empty());
         // the ones that are wired are enabled
         assert!(!m.flag("menu_voice").disabled.get() && !m.num("hold_delay").disabled.get() && !m.choice("random_algorithm").disabled.get());
+        assert!(!m.choice("score_display").disabled.get());
     }
 
     /// The overlay's pop in and pop out sounds are handed to the host, panned left as lazer's `SettingsPanel` does (skipped without `.assets/lazer`).

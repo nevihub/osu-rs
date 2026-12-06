@@ -199,6 +199,8 @@ pub struct Settings {
     pub song_select_blur: bool,
     /// The random button picks any beatmap, repeats allowed (lazer: `RandomSelectAlgorithm.Random`); off: never repeats until all were picked.
     pub true_random: bool,
+    /// Scores show as stable's classic score (lazer: `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`); off: `Standardised`, lazer's default.
+    pub classic_score: bool,
     /// The left-right spread of hit sounds (lazer: `PositionalHitsoundsLevel`); `None`: the value in lazer's own `game.ini`.
     pub positional: Option<f32>,
     /// The map's own hit sound files take part (lazer: `BeatmapHitsounds`); `None`: lazer's `game.ini`.
@@ -239,6 +241,7 @@ impl Default for Settings {
             menu_voice: true,
             song_select_blur: true,
             true_random: false,
+            classic_score: false,
             positional: None,
             beatmap_hitsounds: None,
             first_combo_break: None,
@@ -284,6 +287,8 @@ impl Settings {
             "menu_voice": self.menu_voice,
             "song_select_background_blur": self.song_select_blur,
             "random_select_true_random": self.true_random,
+            // lazer: game.ini's ScoreDisplayMode, the `ScoringMode` name
+            "score_display_mode": if self.classic_score { "Classic" } else { "Standardised" },
             "positional_hitsounds_level": self.positional,
             "beatmap_hitsounds": self.beatmap_hitsounds,
             "always_play_first_combo_break": self.first_combo_break,
@@ -370,6 +375,9 @@ impl Settings {
         }
         if let Some(b) = flag("random_select_true_random") {
             s.true_random = b;
+        }
+        if let Some(m) = v.get("score_display_mode").and_then(Value::as_str) {
+            s.classic_score = m.eq_ignore_ascii_case("Classic");
         }
         if v.get("positional_hitsounds_level").is_some() {
             s.positional = f("positional_hitsounds_level").map(|x| clamp(x, 0.0, 1.0) as f32);
@@ -591,6 +599,7 @@ static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
+static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
 
 /// Copies the values the lock-free readers use.
 fn publish(s: &Settings) {
@@ -605,6 +614,7 @@ fn publish(s: &Settings) {
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
+    CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
 }
 
 fn cell() -> &'static Mutex<Settings> {
@@ -797,6 +807,12 @@ pub fn true_random() -> bool {
     TRUE_RANDOM.load(Ordering::Relaxed)
 }
 
+/// lazer: `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic` (read by the HUD, the results screen and the song select scores).
+pub fn classic_score() -> bool {
+    let _ = cell();
+    CLASSIC_SCORE.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,6 +825,7 @@ mod tests {
             menu_voice: false,
             song_select_blur: false,
             true_random: true,
+            classic_score: true,
             positional: Some(0.6),
             beatmap_hitsounds: Some(false),
             first_combo_break: Some(false),
@@ -816,11 +833,13 @@ mod tests {
         };
         let back = Settings::from_json(&s.to_json(), &Settings::default());
         assert_eq!((back.menu_cursor_size, back.hold_delay, back.positional), (1.8, 350.0, Some(0.6)));
-        assert!(!back.menu_voice && !back.song_select_blur && back.true_random);
+        assert!(!back.menu_voice && !back.song_select_blur && back.true_random && back.classic_score);
+        assert_eq!(s.to_json()["score_display_mode"], "Classic");
         assert_eq!((back.beatmap_hitsounds, back.first_combo_break), (Some(false), Some(false)));
         // a file without them (written by an older build) keeps the defaults; `null` means lazer's value
         let old = Settings::from_json(&serde_json::json!({"volume_master": 0.5}), &Settings::default());
         assert_eq!((old.menu_cursor_size, old.hold_delay, old.positional, old.menu_voice), (1.0, 200.0, None, true));
+        assert!(!old.classic_score, "lazer's default is Standardised");
         // out-of-range values are clamped
         let wild = Settings::from_json(&serde_json::json!({"menu_cursor_size": 9.0, "ui_hold_activation_delay": -5.0}), &Settings::default());
         assert_eq!((wild.menu_cursor_size, wild.hold_delay), (2.0, 0.0));

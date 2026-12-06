@@ -153,6 +153,11 @@ fn compare_score_health(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, v: &
         bad(v, format!("final total score: lazer {}, ours {}", lazer.total_score, ours.score.total_score()));
     }
 
+    // lazer: GetDisplayScore(Classic), from the setup's basic judgement count
+    if lazer.classic_score != ours.score.classic_score() {
+        bad(v, format!("final classic score: lazer {}, ours {}", lazer.classic_score, ours.score.classic_score()));
+    }
+
     let Some(sh) = &lazer.score_health else {
         bad(v, "the judge file has no score and health fields; regenerate it with the current oracle".to_string());
         return;
@@ -168,6 +173,10 @@ fn compare_score_health(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, v: &
     for (pos, ((l, rec), o)) in lazer.judgements.iter().zip(&sh.records).zip(&ours.judgements).enumerate() {
         if rec.total_score != o.total_score {
             bad(v, format!("position {pos}: total score after {}: lazer {}, ours {}", describe(l), rec.total_score, o.total_score));
+        }
+        let classic = osu_judge::classic_score(o.total_score, ours.score.setup().max_basic_judgements);
+        if rec.classic_score != classic {
+            bad(v, format!("position {pos}: classic score after {}: lazer {}, ours {}", describe(l), rec.classic_score, classic));
         }
         if rec.combo != o.combo {
             bad(v, format!("position {pos}: combo after {}: lazer {}, ours {}", describe(l), rec.combo, o.combo));
@@ -216,6 +225,7 @@ fn compare_score_health(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, v: &
     );
     setup(v, "maximum_combo_portion", ls.maximum_combo_portion == os.maximum_combo_portion, ls.maximum_combo_portion.to_string(), os.maximum_combo_portion.to_string());
     setup(v, "maximum_total_score", ls.maximum_total_score == os.maximum_total_score, ls.maximum_total_score.to_string(), os.maximum_total_score.to_string());
+    setup(v, "max_basic_judgements", ls.max_basic_judgements == os.max_basic_judgements, ls.max_basic_judgements.to_string(), os.max_basic_judgements.to_string());
     setup(v, "maximum_combo", ls.maximum_combo == os.maximum_combo, ls.maximum_combo.to_string(), os.maximum_combo.to_string());
 
     let (lh, oh) = (&sh.health_setup, &ours.health_setup);

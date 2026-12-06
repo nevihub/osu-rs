@@ -101,7 +101,7 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
   "map_md5": "…",
   "mods": [],
   "profile": "auto",
-  "final": { "combo": 0, "max_combo": 0, "accuracy": 1.0, "total_score": 0 },
+  "final": { "combo": 0, "max_combo": 0, "accuracy": 1.0, "total_score": 0, "classic_score": 0 },
   // The fixed step of the headless host in ms, and every gameplay-clock time at which lazer ran an
   // update pass of the playfield, in order. Lazer judges slider tails, spinner ticks and misses-by-time
   // on these passes, so a replay of the same frames at the same pass times must give the same verdicts.
@@ -117,7 +117,8 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
     "maximum_accuracy_judgement_count": 0,  // maximumAccuracyJudgementCount
     "maximum_combo_portion": 0.0,           // maximumComboPortion
     "maximum_total_score": 0,               // MaximumTotalScore (a perfect play, spinner bonus included)
-    "maximum_combo": 0                      // MaximumCombo
+    "maximum_combo": 0,                     // MaximumCombo
+    "max_basic_judgements": 0               // the basic results (not tick, not bonus) among MaximumStatistics: what the classic score needs
   },
   // What the health processor (OsuHealthProcessor) settled on before play (DrainingHealthProcessor.ApplyBeatmap).
   "health_setup": {
@@ -149,6 +150,7 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
       "max_result": "Great",
       "pass": 0,             // index into `passes` of the pass that raised it
       "total_score": 0,      // ScoreProcessor.TotalScore right after this judgement was applied
+      "classic_score": 0,    // ScoreInfoExtensions.GetDisplayScore(ScoringMode.Classic) of the same processor at the same moment
       "combo": 0,            // ScoreProcessor.Combo right after it
       "health_before": 1.0,  // HealthProcessor.Health just before it (after that pass's drain)
       "health_change": 0.0,  // the processor's own increase for this result (GetHealthIncreaseFor), before clamping to 0..1
@@ -158,7 +160,7 @@ File names: `<map>.<mods>.<profile>.frames.json` and `<map>.<mods>.<profile>.jud
 }
 ```
 
-The fields `pass`, `total_score`, `combo`, `health_before`, `health_change`, `health`, `pass_health`, `score_setup`, `health_setup` and `would_fail` were added after the first version of the file; everything else is unchanged (readers of the old fields keep working). All numbers are lazer's own, read from its processors in the same run (doubles as the shortest text that reads back exactly). `health_change` is read by calling the health processor's own `GetHealthIncreaseFor` for the result once more (it is idempotent: the combo state only takes minimums), and the oracle stops with an error if `clamp(health_before + health_change)` is not exactly `health`. The oracle also stops if its pass recorder ran before a judgement of the same pass, which would put that judgement's health in the next pass's value. `increase_count` and `increase_sum` come from a second `OsuHealthProcessor` of the oracle's, run over the same map, whose drain rate must equal the real one exactly. Rust readers: parse with serde_json's `float_roundtrip` feature (the default float parser is off by up to 2 ulp, enough to move a slider tail one pass).
+The fields `pass`, `total_score`, `combo`, `health_before`, `health_change`, `health`, `pass_health`, `score_setup`, `health_setup` and `would_fail` were added after the first version of the file; everything else is unchanged (readers of the old fields keep working). `classic_score` (per judgement and in `final`) and `score_setup.max_basic_judgements` were added later, for the classic score display mode. All numbers are lazer's own, read from its processors in the same run (doubles as the shortest text that reads back exactly). `health_change` is read by calling the health processor's own `GetHealthIncreaseFor` for the result once more (it is idempotent: the combo state only takes minimums), and the oracle stops with an error if `clamp(health_before + health_change)` is not exactly `health`. The oracle also stops if its pass recorder ran before a judgement of the same pass, which would put that judgement's health in the next pass's value. `increase_count` and `increase_sum` come from a second `OsuHealthProcessor` of the oracle's, run over the same map, whose drain rate must equal the real one exactly. Rust readers: parse with serde_json's `float_roundtrip` feature (the default float parser is off by up to 2 ulp, enough to move a slider tail one pass).
 
 ## `samples`
 

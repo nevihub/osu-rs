@@ -183,6 +183,7 @@ fn changing_values(skin: HudSkin) {
         let k = |n: u32| osu_lazer::hud::KeyState { count: (i / (2 * n)) as i32, down: (i / n) % 2 == 1 };
         HudState {
             total_score: i64::from(i) * 1237 % 1_000_000_000,
+            classic_score: i64::from(i) * 1237 % 1_000_000_000 * 3,
             combo: (i % 1200) as i32,
             accuracy: 0.5 + f64::from(i % 500) / 1000.0,
             health: f64::from(i % 100) / 100.0,

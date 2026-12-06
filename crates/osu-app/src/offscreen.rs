@@ -140,7 +140,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let mut trail = Trail::new();
     let mut keys = crate::legacy::overlay::KeyOverlay::new();
     // The scoreboard: the saved plays of this map (the user's own score file), as the window shows it.
-    let board: Option<Arc<[(u64, u32)]>> = Some(crate::scores::rows_for(&md5).iter().map(|r| (r.score, r.combo)).collect());
+    let board: Option<Arc<[(u64, u32)]>> = Some(crate::scores::board_for(&md5).into());
     let mut mod_list = crate::legacy::overlay::ModList::default();
     if args.auto {
         mod_list.push("AT");

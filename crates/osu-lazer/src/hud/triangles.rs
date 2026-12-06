@@ -33,6 +33,8 @@ pub struct DefaultScoreCounter {
     text: NodeId,
     rolling: Rolling,
     shown: i64,
+    /// `RequiredDisplayDigits`: 6 for `ScoringMode.Standardised`, 8 for `Classic`.
+    width: usize,
 }
 
 impl DefaultScoreCounter {
@@ -41,7 +43,15 @@ impl DefaultScoreCounter {
         let text = osu_text(tree, root, "000000", numeric(40.0, true));
         tree.set_anchor(root, Anchor::TOP_CENTRE);
         tree.set_origin(root, Anchor::TOP_CENTRE);
-        DefaultScoreCounter { root, text, rolling: Rolling::new(0.0, true), shown: 0 }
+        DefaultScoreCounter { root, text, rolling: Rolling::new(0.0, true), shown: 0, width: 6 }
+    }
+
+    /// `GameplayScoreCounter`'s `scoreDisplayMode` handler (`ScoreCounter.displayDigitsChanged`: the format string is that many zeros).
+    pub fn set_required_digits(&mut self, tree: &mut Tree, count: usize) {
+        if self.width != count {
+            self.width = count;
+            tree.set_text_fmt(self.text, format_args!("{:0w$}", self.shown, w = self.width));
+        }
     }
 
     pub fn update(&mut self, tree: &mut Tree, now: f64, at: f64, total_score: i64) {
@@ -49,7 +59,7 @@ impl DefaultScoreCounter {
         let v = self.rolling.displayed(now) as i64;
         if v != self.shown {
             self.shown = v;
-            tree.set_text_fmt(self.text, format_args!("{v:06}"));
+            tree.set_text_fmt(self.text, format_args!("{v:0w$}", w = self.width));
         }
     }
 }

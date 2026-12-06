@@ -122,6 +122,16 @@ impl HitResult {
         matches!(self, HitResult::SmallBonus | HitResult::LargeBonus)
     }
 
+    /// lazer: `HitResultExtensions.IsTick`.
+    pub fn is_tick(self) -> bool {
+        matches!(self, HitResult::LargeTickHit | HitResult::LargeTickMiss | HitResult::SmallTickHit | HitResult::SmallTickMiss | HitResult::SliderTailHit)
+    }
+
+    /// lazer: `HitResultExtensions.IsBasic`: a scorable result that is neither a tick nor a bonus (`ComboBreak` is none of these).
+    pub fn is_basic(self) -> bool {
+        self != HitResult::ComboBreak && self.is_scorable() && !self.is_tick() && !self.is_bonus()
+    }
+
     /// lazer: `HitResultExtensions.IsScorable`. lazer compares the enum numbers
     /// (`result >= Miss && result < IgnoreMiss`), which in declaration order is Miss up to LargeBonus.
     pub fn is_scorable(self) -> bool {
@@ -260,12 +270,15 @@ pub struct ScoreSetup {
     pub maximum_total_score: i64,
     /// lazer: `MaximumCombo`.
     pub maximum_combo: u32,
+    /// lazer: the sum of `MaximumStatistics` over the basic results (`ScoreInfoExtensions.getDisplayScore`'s `maxBasicJudgements`):
+    /// what the classic score conversion needs.
+    pub max_basic_judgements: u32,
 }
 
 impl ScoreSetup {
     /// No map: nothing to normalise by (progress is 1 until a result counts), multiplier 1.
     pub const NONE: ScoreSetup =
-        ScoreSetup { multiplier: 1.0, maximum_base_score: 0.0, maximum_accuracy_judgement_count: 0, maximum_combo_portion: 0.0, maximum_total_score: 0, maximum_combo: 0 };
+        ScoreSetup { multiplier: 1.0, maximum_base_score: 0.0, maximum_accuracy_judgement_count: 0, maximum_combo_portion: 0.0, maximum_total_score: 0, maximum_combo: 0, max_basic_judgements: 0 };
 
     /// The simulated perfect play of `map`.
     pub fn simulate(map: &PlayableBeatmap) -> ScoreSetup {
@@ -290,6 +303,7 @@ impl ScoreSetup {
             maximum_combo_portion: sim.current_combo_portion,
             maximum_total_score: sim.total_score,
             maximum_combo: sim.max_combo,
+            max_basic_judgements: (0..HitResult::COUNT).filter(|&i| HitResult::ALL[i].is_basic()).map(|i| sim.counts[i]).sum(),
         }
     }
 }
@@ -401,6 +415,17 @@ fn double_time_multiplier(rate: f64) -> f64 {
     (value - 1.0) * 0.46 + 1.0 - penalty
 }
 
+/// lazer: `ScoreProcessor.MAX_SCORE`.
+pub const MAX_SCORE: f64 = 1_000_000.0;
+
+/// lazer: `ScoreInfoExtensions.convertStandardisedToClassic` for osu! (ruleset 0): a ballpark stable-style score from the standardised
+/// one and the number of basic judgements of a perfect play. The classic mode of `GetDisplayScore`.
+pub fn classic_score(standardised_total_score: i64, max_basic_judgements: u32) -> i64 {
+    let object_count = f64::from(max_basic_judgements);
+    // lazer: Math.Pow(objectCount, 2) is exact for these integers, Math.Round rounds half to even
+    ((object_count.powi(2) * 32.57 + 100000.0) * standardised_total_score as f64 / MAX_SCORE).round_ties_even() as i64
+}
+
 /// Combo, accuracy, total score and result counts (lazer: `ScoreProcessor`, without health).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreState {
@@ -468,6 +493,21 @@ impl ScoreState {
     /// lazer: `ScoreProcessor.TotalScore` (standardised score, with the mod multiplier): 0 until the first result.
     pub fn total_score(&self) -> i64 {
         self.total_score
+    }
+
+    /// lazer: `ScoreInfoExtensions.GetDisplayScore(ScoringMode.Classic)` for osu! (ruleset 0): `convertStandardisedToClassic`
+    /// of `total_score` with the map's basic judgement count.
+    pub fn classic_score(&self) -> i64 {
+        classic_score(self.total_score, self.setup.max_basic_judgements)
+    }
+
+    /// lazer: `ScoreInfoExtensions.GetDisplayScore(mode)`.
+    pub fn display_score(&self, classic: bool) -> i64 {
+        if classic {
+            self.classic_score()
+        } else {
+            self.total_score
+        }
     }
 
     /// lazer: `ScoreProcessor.TotalScoreWithoutMods`.

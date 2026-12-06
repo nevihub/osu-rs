@@ -117,6 +117,8 @@ pub struct Hud {
     layout_applied: bool,
     last_time: Option<f64>,
     show_hud: bool,
+    /// `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic` (the score counters and the gameplay leaderboard show `HudState::classic_score`).
+    classic_score: bool,
     /// The components of each `SkinnableContainer` (`Components`), for `HUDOverlay.Update`.
     main_list: Vec<NodeId>,
     ruleset_list: Vec<NodeId>,
@@ -274,6 +276,7 @@ impl Hud {
             skip: None,
             parent,
             skip_built: false,
+            classic_score: false,
             cursor: Vec2::ZERO,
             clock: cfg.clock,
             mod_display,
@@ -313,9 +316,11 @@ impl Hud {
         if let Some(skip) = &mut self.skip {
             skip.pre_update(tree, now, elapsed);
         }
+        // lazer: GameplayScoreCounter.updateDisplayScore: `scoreProcessor.GetDisplayScore(scoreDisplayMode.Value)`
+        let shown_score = if self.classic_score { s.classic_score } else { s.total_score };
         match &mut self.parts {
             Parts::Argon(a) => {
-                a.score.update(tree, now, at, s.total_score);
+                a.score.update(tree, now, at, shown_score);
                 a.accuracy.update(tree, now, at, s.accuracy);
                 a.combo.update(tree, now, at, s.combo);
                 a.pp.update(tree, now, s.performance_points);
@@ -324,14 +329,14 @@ impl Hud {
             }
             Parts::Triangles(t) => {
                 t.combo.update(tree, now, at, s.combo);
-                t.score.update(tree, now, at, s.total_score);
+                t.score.update(tree, now, at, shown_score);
                 t.accuracy.update(tree, now, at, s.accuracy);
                 t.health.update(tree, frame);
                 t.key_counter.update(tree, &s.keys);
                 t.pp.update(tree, now, s.performance_points);
             }
         }
-        self.gameplay_leaderboard.update(tree, s.total_score, s.accuracy, s.combo);
+        self.gameplay_leaderboard.update(tree, shown_score, s.accuracy, s.combo);
         for m in &mut self.hit_errors {
             m.update(tree, now, frame.judgements);
         }
@@ -549,6 +554,18 @@ impl Hud {
             _ => 0.0,
         };
         tree.set_y(self.bottom_right, y);
+    }
+
+    /// `OsuSetting.ScoreDisplayMode` changed (or is set at load): lazer's `GameplayScoreCounter` scoreDisplayMode handler sets
+    /// `RequiredDisplayDigits` to 6 for `Standardised` and 8 for `Classic` and shows the matching display score.
+    // lazer: GameplayScoreCounter.load
+    pub fn set_score_display_classic(&mut self, tree: &mut Tree, classic: bool) {
+        self.classic_score = classic;
+        let count = if classic { 8 } else { 6 };
+        match &mut self.parts {
+            Parts::Argon(a) => a.score.set_required_digits(tree, count),
+            Parts::Triangles(t) => t.score.set_required_digits(tree, count),
+        }
     }
 
     /// `ShowHud.Value`

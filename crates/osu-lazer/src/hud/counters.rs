@@ -54,6 +54,16 @@ impl ScoreCounter {
         ScoreCounter { root, text, rolling: Rolling::new(0.0, true), shown: 0, required_digits }
     }
 
+    /// `GameplayScoreCounter`'s `scoreDisplayMode` handler: `RequiredDisplayDigits` is 6 for `Standardised`, 8 for `Classic`.
+    pub fn set_required_digits(&mut self, tree: &mut Tree, count: usize) {
+        if self.required_digits != count {
+            self.required_digits = count;
+            // ArgonScoreCounter.updateWireframe (the RequiredDisplayDigits handler)
+            let n = self.required_digits.max(digits(self.shown));
+            self.text.set_wireframe_len(tree, n);
+        }
+    }
+
     /// One frame: `Current.Value` (the processor's display score) and the clock's time.
     pub fn update(&mut self, tree: &mut Tree, now: f64, at: f64, total_score: i64) {
         // lazer: ScoreCounter: RollingEasing = Easing.Out, RollingDuration 250 (ArgonScoreCounter)

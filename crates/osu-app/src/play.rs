@@ -656,6 +656,7 @@ impl Judging for PlayMode {
             tail_hit: s.count(HitResult::SliderTailHit),
             // Only the slider tails: the result `IgnoreMiss` also stands for other ignored misses.
             tail_miss: self.tail_misses,
+            max_basic: self.judge.score_setup().max_basic_judgements,
             mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),
             total_score: s.total_score().max(0) as u64,

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using osu.Game.Beatmaps;
 using osu.Game.Rulesets.Objects;
@@ -30,6 +31,8 @@ namespace LazerOracle
             w.Double("maximum_combo_portion", field<double>(sp, typeof(ScoreProcessor), "maximumComboPortion"));
             w.WriteNumber("maximum_total_score", sp.MaximumTotalScore);
             w.Int("maximum_combo", sp.MaximumCombo);
+            // lazer: ScoreInfoExtensions.getDisplayScore: the maximum results that are basic (not tick, not bonus)
+            w.Int("max_basic_judgements", sp.MaximumStatistics.Where(k => k.Key.IsBasic()).Select(k => k.Value).DefaultIfEmpty(0).Sum());
             w.WriteEndObject();
         });
 

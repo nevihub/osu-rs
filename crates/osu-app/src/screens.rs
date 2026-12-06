@@ -848,6 +848,7 @@ mod tests {
             tick_miss: 0,
             tail_hit: 0,
             tail_miss: 0,
+            max_basic: 0,
             mean_error_ms: Some(-1.0),
             unstable_rate: Some(41.6),
             total_score: 1,

@@ -8,8 +8,6 @@
 //!
 //! lazer saves a score on a pass and on a fail; stable's local ranking lists only passes. Both are stored here
 //! (`passed`), the song select shows the passes.
-// shortcut: no classic (stable-style) score: lazer derives it from the standardised score and the map's object counts
-// (`ScoreProcessor.ComputeScore` with the classic mode), which the judge does not expose. Add it when a screen needs it.
 
 use osu_menu::ScoreRow;
 use serde_json::{json, Value};
@@ -47,6 +45,9 @@ pub struct ScoreRecord {
     pub tick_miss: u32,
     pub tail_hit: u32,
     pub tail_miss: u32,
+    /// lazer: the number of basic results of a perfect play (`MaximumStatistics` summed over the basic results): what the classic score
+    /// conversion needs. 0: not recorded (a line written before this field existed), see [`ScoreRecord::max_basic_judgements`].
+    pub max_basic: u32,
     /// Mod codes (`HD`, `DT`...), the speed mods included.
     pub mods: Vec<String>,
     /// The play speed.
@@ -116,6 +117,7 @@ impl ScoreRecord {
             "great": self.great, "ok": self.ok, "meh": self.meh, "miss": self.miss,
             "tick_hit": self.tick_hit, "tick_miss": self.tick_miss,
             "tail_hit": self.tail_hit, "tail_miss": self.tail_miss,
+            "max_basic": self.max_basic,
             "mods": self.mods,
             "rate": self.rate,
             "offset_fixed_ms": self.offset_fixed_ms,
@@ -169,6 +171,7 @@ impl ScoreRecord {
             tick_miss: n("tick_miss")?,
             tail_hit: n("tail_hit")?,
             tail_miss: n("tail_miss")?,
+            max_basic: n("max_basic").unwrap_or(0),
             mods: d.get("mods")?.as_array()?.iter().map(|m| m.as_str().map(str::to_string)).collect::<Option<_>>()?,
             rate: f("rate")?,
             offset_fixed_ms: f("offset_fixed_ms")?,
@@ -186,12 +189,32 @@ impl ScoreRecord {
         self.mods.concat()
     }
 
-    /// The row the song select shows for this play.
+    /// The basic results of a perfect play on the map.
+    // shortcut: a play saved before `max_basic` existed (or a failed one) falls back to the judged count (great + ok + meh + miss), which
+    // is the map's count only for a play that ran to the end; upgrade by re-reading the map's object counts when a screen needs them exact.
+    pub fn max_basic_judgements(&self) -> u32 {
+        if self.max_basic > 0 {
+            self.max_basic
+        } else {
+            self.great + self.ok + self.meh + self.miss
+        }
+    }
+
+    /// lazer: `ScoreInfoExtensions.GetDisplayScore(mode)`: the standardised score, or the classic conversion of it.
+    pub fn display_score(&self, classic: bool) -> u64 {
+        if classic {
+            osu_judge::classic_score(self.score as i64, self.max_basic_judgements()).max(0) as u64
+        } else {
+            self.score
+        }
+    }
+
+    /// The row the song select shows for this play (its score in the display mode of the settings).
     pub fn row(&self) -> ScoreRow {
         ScoreRow {
             rank: self.rank.clone(),
             name: PLAYER.to_string(),
-            score: self.score,
+            score: self.display_score(crate::settings::classic_score()),
             combo: self.max_combo,
             accuracy: self.accuracy,
             mods: self.mods_label(),
@@ -311,9 +334,10 @@ fn store() -> &'static Mutex<ScoreStore> {
     STORE.get_or_init(|| Mutex::new(ScoreStore::open(ScoreStore::default_path())))
 }
 
-/// Changes whenever a play is saved: a screen showing scores reloads them when it differs from what it has.
+/// Changes whenever a play is saved or the score display mode changes: a screen showing scores reloads them when it differs from what
+/// it has.
 pub fn version() -> u64 {
-    VERSION.load(Ordering::Acquire)
+    VERSION.load(Ordering::Acquire) * 2 + u64::from(crate::settings::classic_score())
 }
 
 /// Saves a play. An error is returned for the caller to tell the player; the play stays in memory either way.
@@ -332,6 +356,12 @@ pub fn best_score(md5: &str) -> Option<u64> {
 /// The rows the song select lists for a difficulty (passes only), best first.
 pub fn rows_for(md5: &str) -> Vec<ScoreRow> {
     store().lock().map(|g| g.for_map(md5, true).into_iter().map(ScoreRecord::row).collect()).unwrap_or_default()
+}
+
+/// The saved scores of a difficulty as the in-play scoreboard compares them: `(standardised score, combo)`, best first. The scoreboard
+/// ranks the play's own standardised score against them, whatever the display mode.
+pub fn board_for(md5: &str) -> Vec<(u64, u32)> {
+    store().lock().map(|g| g.for_map(md5, true).into_iter().map(|r| (r.score, r.max_combo)).collect()).unwrap_or_default()
 }
 
 /// The passed plays of a difficulty, best first (the results screen's other panels).
@@ -366,6 +396,7 @@ mod tests {
             tick_miss: 2,
             tail_hit: 20,
             tail_miss: 1,
+            max_basic: 357,
             mods: vec!["HD".into(), "DT".into()],
             rate: 1.5,
             offset_fixed_ms: -10.0,

@@ -28,6 +28,8 @@ pub struct JudgeFile {
     pub accuracy: f64,
     /// lazer's `ScoreProcessor.TotalScore` at the end.
     pub total_score: i64,
+    /// lazer's classic display score at the end.
+    pub classic_score: i64,
     pub judgements: Vec<Judgement>,
     /// `Time.Current` of every pass of lazer's playfield, when the file records them (optional `passes` array).
     pub passes: Option<Vec<f64>>,
@@ -42,6 +44,8 @@ pub struct JudgeRecord {
     /// Index into `passes` of the pass that raised the judgement.
     pub pass: usize,
     pub total_score: i64,
+    /// lazer: `GetDisplayScore(ScoringMode.Classic)` at the same moment.
+    pub classic_score: i64,
     pub combo: u32,
     pub health_before: f64,
     pub health_change: f64,
@@ -145,6 +149,7 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
         max_combo: fin.get("max_combo").and_then(Value::as_u64).ok_or("final without max_combo")? as u32,
         accuracy: fin.get("accuracy").and_then(Value::as_f64).ok_or("final without accuracy")?,
         total_score: fin.get("total_score").and_then(Value::as_i64).ok_or("final without total_score")?,
+        classic_score: fin.get("classic_score").and_then(Value::as_i64).ok_or("final without classic_score")?,
         judgements,
         passes: match doc.get("passes") {
             None | Some(Value::Null) => None,
@@ -198,6 +203,7 @@ fn parse_score_health(doc: &Value) -> Result<Option<ScoreHealthFile>, String> {
             Ok(JudgeRecord {
                 pass: j.get("pass").and_then(Value::as_u64).ok_or_else(|| bad("no pass"))? as usize,
                 total_score: j.get("total_score").and_then(Value::as_i64).ok_or_else(|| bad("no total_score"))?,
+                classic_score: j.get("classic_score").and_then(Value::as_i64).ok_or_else(|| bad("no classic_score"))?,
                 combo: j.get("combo").and_then(Value::as_u64).ok_or_else(|| bad("no combo"))? as u32,
                 health_before: num(j, "health_before").map_err(|e| bad(&e))?,
                 health_change: num(j, "health_change").map_err(|e| bad(&e))?,
@@ -214,6 +220,7 @@ fn parse_score_health(doc: &Value) -> Result<Option<ScoreHealthFile>, String> {
         maximum_combo_portion: num(s, "maximum_combo_portion")?,
         maximum_total_score: s.get("maximum_total_score").and_then(Value::as_i64).ok_or("no maximum_total_score")?,
         maximum_combo: s.get("maximum_combo").and_then(Value::as_u64).ok_or("no maximum_combo")? as u32,
+        max_basic_judgements: s.get("max_basic_judgements").and_then(Value::as_u64).ok_or("no max_basic_judgements")? as u32,
     };
 
     let h = doc.get("health_setup").ok_or("no `health_setup`")?;

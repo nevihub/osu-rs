@@ -265,7 +265,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormEnumDropdown<ScoringMode>
                 {
                     Caption = GameplaySettingsStrings.ScoreDisplayMode,
-                    Current = Oracle.Off(config.GetBindable<ScoringMode>(OsuSetting.ScoreDisplayMode)),
+                    Current = config.GetBindable<ScoringMode>(OsuSetting.ScoreDisplayMode),
                 })
                 {
                     Keywords = new[] { "scoring" },

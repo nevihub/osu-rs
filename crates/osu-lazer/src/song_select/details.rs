@@ -43,6 +43,9 @@ pub struct DetailsArea {
     placeholder: NodeId,
     rows: Vec<NodeId>,
     provider: super::theme::OverlayColourProvider,
+    /// `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`: the rows' right content is 200 wide instead of 170 (`BeatmapLeaderboardScore`
+    /// `scoringMode`). The scores handed to `set_scores` are already the display scores.
+    pub classic_score: bool,
 }
 
 /// One saved play as the leaderboard lists it (the fields of `ScoreInfo` the panel shows).
@@ -82,20 +85,20 @@ impl DetailsArea {
         rel(tree, content, Axes::BOTH);
         let (scores, placeholder) = build_leaderboard_wedge(tree, content, env);
 
-        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns, scores, placeholder, rows: Vec::new(), provider: env.provider }
+        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns, scores, placeholder, rows: Vec::new(), provider: env.provider, classic_score: false }
     }
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
-    // shortcut: no avatar, flag, mod icons, score sort, personal best bar, row fade-in or context menu; the row is laid out for the
-    // Standardised score display (170 wide right content). Upgrade with the user's avatar (offline guest) and ModIcon.
+    // shortcut: no avatar, flag, mod icons, score sort, personal best bar, row fade-in or context menu. Upgrade with the user's avatar
+    // (offline guest) and ModIcon.
     pub fn set_scores(&mut self, tree: &mut Tree, scores: &[LeaderboardScore]) {
         for r in self.rows.drain(..) {
             tree.remove(r);
         }
         tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
         for (i, sc) in scores.iter().enumerate() {
-            let row = build_score_row(tree, self.scores, &self.provider, i + 1, sc);
+            let row = build_score_row(tree, self.scores, &self.provider, i + 1, sc, self.classic_score);
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
             self.rows.push(row);
         }
@@ -311,15 +314,16 @@ fn placed(tree: &mut Tree, t: NodeId, a: Anchor) {
     tree.set_origin(t, a);
 }
 
-/// lazer: BeatmapLeaderboardScore.load (sheared, Standardised score display).
-fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore) -> NodeId {
+/// lazer: BeatmapLeaderboardScore.load (sheared); `classic` is `ScoringMode.Classic` (200 wide right content instead of 170).
+fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore, classic: bool) -> NodeId {
     use super::grouping::ScoreRank;
     use super::panel_group::{rank_colour, rank_letter_colour};
     use super::ui::{fill_box, gradient_h};
     use crate::colour::darken;
     const CORNER: f32 = 10.0;
     const GRADE_WIDTH: f32 = 35.0;
-    const RIGHT_WIDTH: f32 = 170.0;
+    // lazer: BeatmapLeaderboardScore scoringMode.BindValueChanged: Standardised 170, Classic expanded_right_content_width
+    let right_width: f32 = if classic { 200.0 } else { 170.0 };
     const RANK_LABEL_WIDTH: f32 = 40.0;
     let rank = ScoreRank::from_code(&sc.rank).unwrap_or(ScoreRank::D);
     let rc = rank_colour(rank);
@@ -353,7 +357,7 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     // centre content, left of the right content
     let centre_c = tree.add(body, Kind::Container);
     rel(tree, centre_c, Axes::BOTH);
-    tree.set_padding(centre_c, MarginPadding { left: RANK_LABEL_WIDTH - CORNER, right: RIGHT_WIDTH - CORNER, ..MarginPadding::default() });
+    tree.set_padding(centre_c, MarginPadding { left: RANK_LABEL_WIDTH - CORNER, right: right_width - CORNER, ..MarginPadding::default() });
     let inner = tree.add(centre_c, Kind::Container);
     rel(tree, inner, Axes::BOTH);
     tree.set_masking(inner, true);
@@ -398,7 +402,7 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     placed(tree, right, Anchor::TOP_RIGHT);
     tree.set_relative_size_axes(right, Axes::Y);
     tree.set_height(right, 1.0);
-    tree.set_width(right, RIGHT_WIDTH);
+    tree.set_width(right, right_width);
     let g = tree.add(right, Kind::Container);
     rel(tree, g, Axes::BOTH);
     tree.set_padding(g, MarginPadding { right: GRADE_WIDTH, ..MarginPadding::default() });

@@ -184,6 +184,8 @@ pub struct Summary {
     pub tick_miss: u32,
     pub tail_hit: u32,
     pub tail_miss: u32,
+    /// lazer: the number of basic results of a perfect play (`MaximumStatistics`), what the classic score needs; 0: not known.
+    pub max_basic: u32,
     /// Mean timing error of the hits in ms (negative: early). `None` without hits.
     pub mean_error_ms: Option<f64>,
     /// lazer: 10 x the standard deviation of the hit errors divided by the play rate. `None` without hits.

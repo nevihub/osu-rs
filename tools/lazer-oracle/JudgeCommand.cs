@@ -18,6 +18,7 @@ using osu.Game.Rulesets.Osu.Beatmaps;
 using osu.Game.Rulesets.Osu.Replays;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
+using osu.Game.Scoring.Legacy;
 using osu.Game.Screens;
 using osu.Game.Screens.Play;
 using osuTK;
@@ -187,6 +188,7 @@ namespace LazerOracle
                     w.Int("max_combo", game.FinalMaxCombo);
                     w.Double("accuracy", game.FinalAccuracy);
                     w.WriteNumber("total_score", game.FinalTotalScore);
+                    w.WriteNumber("classic_score", game.FinalClassicScore);
                     w.WriteEndObject();
                 })),
                 // health after each pass's update (drain, then the judgements of the pass), parallel to `passes`
@@ -229,6 +231,8 @@ namespace LazerOracle
                     // after this judgement was applied; `pass` indexes `passes`, `health_change` is the processor's own (unclamped) increase
                     w.Int("pass", rec.Pass);
                     w.WriteNumber("total_score", rec.TotalScore);
+                    // lazer: ScoreInfoExtensions.GetDisplayScore(ScoringMode.Classic) of the same processor, same moment
+                    w.WriteNumber("classic_score", rec.ClassicScore);
                     w.Int("combo", rec.Combo);
                     w.Double("health_before", rec.HealthBefore);
                     w.Double("health_change", rec.HealthChange);
@@ -248,7 +252,7 @@ namespace LazerOracle
         private sealed class JudgementRecord
         {
             public int Pass;
-            public long TotalScore;
+            public long TotalScore, ClassicScore;
             public int Combo;
             public double HealthBefore, HealthChange, Health;
         }
@@ -455,7 +459,7 @@ namespace LazerOracle
             public double? WouldHaveFailedAt;
             public int FinalCombo, FinalMaxCombo;
             public double FinalAccuracy;
-            public long FinalTotalScore;
+            public long FinalTotalScore, FinalClassicScore;
 
             public JudgeGame(LoadedMap map, Replay replay)
             {
@@ -538,6 +542,7 @@ namespace LazerOracle
                         {
                             Pass = Passes?.Times.Count ?? 0,
                             TotalScore = scoreProcessor.TotalScore.Value,
+                            ClassicScore = scoreProcessor.GetDisplayScore(ScoringMode.Classic),
                             Combo = scoreProcessor.Combo.Value,
                             HealthBefore = r.HealthAtJudgement,
                             HealthChange = change,
@@ -608,6 +613,7 @@ namespace LazerOracle
                     FinalMaxCombo = sp.HighestCombo.Value;
                     FinalAccuracy = sp.Accuracy.Value;
                     FinalTotalScore = sp.TotalScore.Value;
+                    FinalClassicScore = sp.GetDisplayScore(ScoringMode.Classic);
                     WouldHaveFailedAt = player.FirstFailTime;
                     ScoreSetupJson = Setup.Score(sp);
                     HealthSetupJson = Setup.Health(player.GameplayState.HealthProcessor, PlayableBeatmap!);

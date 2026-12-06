@@ -132,6 +132,7 @@ fn main() {
         tick_miss: 3,
         tail_hit: 40,
         tail_miss: 2,
+        max_basic: 0,
         mean_error_ms: Some(-2.4),
         unstable_rate: Some(83.7),
         total_score: 1_284_330,

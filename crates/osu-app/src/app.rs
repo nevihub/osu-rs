@@ -939,6 +939,7 @@ impl App {
             tick_miss: sm.tick_miss,
             tail_hit: sm.tail_hit,
             tail_miss: sm.tail_miss,
+            max_basic: sm.max_basic,
             mods,
             rate: self.rate,
             offset_fixed_ms: self.offsets.fixed_ms,
@@ -1722,7 +1723,7 @@ impl App {
         }
         if self.board_ver != crate::scores::version() {
             self.board_ver = crate::scores::version();
-            self.board_scores = crate::scores::rows_for(&self.md5).iter().map(|r| (r.score, r.combo)).collect();
+            self.board_scores = crate::scores::board_for(&self.md5).into();
         }
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
