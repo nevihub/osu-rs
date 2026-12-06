@@ -10,6 +10,8 @@
 
 use super::events::{LoaderConfig, LoaderSettings, Outbox, PlayerLoaderEvent};
 use super::widgets::*;
+use crate::results::data::HitEvent;
+use crate::results::stat_items::{average_hit_error_item, count_affecting_unstable_rate, median_hit_error, unstable_rate, TimingGraph};
 use crate::song_select::ui::*;
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::*;
@@ -198,8 +200,8 @@ pub fn compute_suggested_offset(median: f64, unstable_rate: f64, current_offset:
     current_offset - offset_adjustment
 }
 
-/// The result of the last play of this beatmap (`ScoreInfo.HitEvents` reduced to what the control reads).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The result of the last play of this beatmap (`ScoreInfo.HitEvents` and what the control reads of them).
+#[derive(Clone, Debug, PartialEq)]
 pub struct ReferenceScore {
     /// `hitEvents.CalculateMedianHitError()` (ms)
     pub median_hit_error: f64,
@@ -207,6 +209,20 @@ pub struct ReferenceScore {
     pub unstable_rate: f64,
     /// `hitEvents.Count(AffectsUnstableRate)`
     pub timed_hit_events: usize,
+    /// `ScoreInfo.HitEvents` (the events of objects with hit windows: what the graph and the average hit error read)
+    pub hit_events: Vec<HitEvent>,
+}
+
+impl ReferenceScore {
+    /// `scoreChanged`'s reads of `ScoreInfo.HitEvents`: `None` when there is no median or no unstable rate (the score is then ignored).
+    /// The caller has checked the score's beatmap and mods (`score.Mods.Any(m => !m.UserPlayable || m is IHasNoTimedInputs)`).
+    pub fn from_events(hit_events: &[HitEvent]) -> Option<ReferenceScore> {
+        // lazer: BeatmapOffsetControl.scoreChanged
+        let timed: Vec<HitEvent> = hit_events.iter().copied().filter(|e| e.timed).collect();
+        let median_hit_error = median_hit_error(&timed)?;
+        let unstable_rate = unstable_rate(&timed)?;
+        Some(ReferenceScore { median_hit_error, unstable_rate, timed_hit_events: count_affecting_unstable_rate(&timed), hit_events: timed })
+    }
 }
 
 /// lazer: BeatmapOffsetControl
@@ -221,6 +237,12 @@ pub struct OffsetControl {
     calibrate: Option<NodeId>,
     calibrate_clicked: Rc<Cell<bool>>,
     auto_adjust: bool,
+    /// `lastPlayGraph`
+    graph: Option<TimingGraph>,
+    /// `lastValidScore != null`
+    has_valid_score: bool,
+    /// the value `currentChanged` last saw
+    seen_current: f64,
 }
 
 /// lazer: `BeatmapOffsetControl.GetOffsetExplanatoryText`
@@ -255,7 +277,7 @@ impl OffsetControl {
         tree.set_auto_size_axes(reference_container, Axes::Y);
         // `Current.Disabled = !allowOffsetAdjust` (the first `Update`)
         current.disabled.set(!allow_adjust);
-        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust }
+        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0 }
     }
 
     pub fn set_allow_adjust(&self, v: bool) {
@@ -270,17 +292,27 @@ impl OffsetControl {
         true
     }
 
-    /// `scoreChanged`: the "Previous play" part. shortcut: the hit-event timing graph and the average-hit-error text
-    /// (`HitEventTimingDistributionGraph`, `AverageHitError`) are not ported; the label, the calibrate button and its logic are.
+    /// lazer: BeatmapOffsetControl.scoreChanged, the "Previous play" part: the label, the hit-event timing graph, the average hit error,
+    /// the calibrate button.
+    // shortcut: the `LinkFlowContainer` below the button ("You can also adjust the global offset based off this play." and the
+    // "Beatmap offset was adjusted to ..." line) is not built; the settings overlay it links to is not part of this client. Upgrade
+    // with the lazer settings overlay.
     pub fn set_reference_score(&mut self, tree: &mut Tree, env: &Env, score: Option<ReferenceScore>) {
         let Some(score) = score else { return };
+        // `lastValidScore != null && !hasEnoughUsableEvents`: keep displaying the old one
+        let enough = score.timed_hit_events >= 50;
+        if self.has_valid_score && !enough {
+            return;
+        }
         let mut kids = tree.node(self.reference_container).children.clone();
         for k in kids.drain(..) {
             env.circulars.forget_subtree(tree, k);
             tree.remove(k);
         }
+        self.graph = None;
+        self.calibrate = None;
         text(tree, self.reference_container, "Previous play", style_body());
-        if score.timed_hit_events < 50 {
+        if !enough {
             let flow = add_osu_text_flow(tree, self.reference_container);
             tree.set_text_flow_auto_size_axes(flow, Axes::Y);
             tree.set_relative_size_axes(flow.outer, Axes::X);
@@ -289,7 +321,13 @@ impl OffsetControl {
             osu_text_flow_add_text(tree, flow, "Previous play too short to use for calibration", &style_body(), None);
             return;
         }
+        self.has_valid_score = true;
         self.last_play = Some((score.median_hit_error, score.unstable_rate, self.current.get()));
+        // `new HitEventTimingDistributionGraph(hitEvents) { RelativeSizeAxes = X, Height = 50 }`
+        let circulars = env.circulars.clone();
+        self.graph = TimingGraph::new(tree, Rc::new(move |n| circulars.add(n)), self.reference_container, &score.hit_events, 50.0);
+        // `new AverageHitError(hitEvents) { FontSize = OsuFont.Style.Caption1.Size }`
+        average_hit_error_item(tree, self.reference_container, &score.hit_events, style_caption1().size);
         // SettingsButton "Calibrate using last play"
         let button = named(tree, self.reference_container, "SettingsButton");
         tree.set_relative_size_axes(button, Axes::X);
@@ -303,13 +341,25 @@ impl OffsetControl {
         tree.set_anchor(label, Anchor::CENTRE);
         tree.set_origin(label, Anchor::CENTRE);
         tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        let clicked = self.calibrate_clicked.clone();
         // the handler is set by the caller through `wire_calibrate` (it needs the input manager)
         self.calibrate = Some(button);
-        let _ = clicked;
+        self.seen_current = self.current.get();
         if self.auto_adjust && !self.current.disabled.get() {
             self.apply_suggested();
+            // `currentChanged` ran inside `applySuggestedOffset` (the graph follows the new offset), then the button is hidden
+            self.current_changed();
             tree.set_alpha(button, 0.0);
+        }
+    }
+
+    /// lazer: BeatmapOffsetControl.currentChanged (the parts that touch the display).
+    fn current_changed(&mut self) {
+        self.seen_current = self.current.get();
+        if let Some((_, _, at)) = self.last_play
+            && let Some(g) = self.graph.as_mut()
+        {
+            // negative is applied here because the play graph is considering a hit offset, not track; `adjustmentSinceLastPlay`
+            g.update_offset(-(at - self.current.get()));
         }
     }
 
@@ -342,6 +392,17 @@ impl OffsetControl {
         self.current.disabled.set(!self.allow_adjust.get());
         if self.calibrate_clicked.replace(false) && !self.current.disabled.get() {
             self.apply_suggested();
+        }
+        if self.current.get() != self.seen_current {
+            self.current_changed();
+            // "Calibration button may be hidden due to automatic offset adjustment, but it should be visible when the user manually
+            // adjusts their offset away from the applied suggestion": `calibrateFromLastPlayButton?.Show()`
+            if let Some(b) = self.calibrate {
+                tree.set_alpha(b, 1.0);
+            }
+        }
+        if let Some(g) = self.graph.as_mut() {
+            g.update(tree);
         }
         self.item.update(tree, now);
     }

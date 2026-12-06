@@ -263,6 +263,11 @@ impl LoaderRun {
         self.screen.player_loaded(&mut self.stage.tree);
     }
 
+    /// `BeatmapOffsetControl.ReferenceScore`: the graph, the average hit error and the calibrate button of the last play.
+    pub fn set_reference_score(&mut self, score: Option<osu_lazer::player_loader::settings::ReferenceScore>) {
+        self.screen.set_reference_score(&mut self.stage.tree, &mut self.stage.input, score);
+    }
+
     pub fn resize(&mut self, w: f32, h: f32) {
         self.stage.resize(w, h);
     }

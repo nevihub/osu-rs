@@ -18,6 +18,7 @@ use crate::hud::util::{colour_for_hit_result, rgba};
 use osu_judge::HitResult;
 use osu_ui::grid::Dimension;
 use osu_ui::*;
+use std::rc::Rc;
 
 /// `StatisticItem.FONT_SIZE`
 pub const FONT_SIZE: f32 = 13.0;
@@ -62,7 +63,8 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         let inner = self::flow(tree, content, FillDirection::Full, Axes::Y);
         tree.set_relative_size_axes(inner, Axes::X);
         tree.set_spacing(inner, v2(15.0, 15.0));
-        graph = TimingGraph::new(tree, env, inner, &timed);
+        let circulars = env.circulars.clone();
+        graph = TimingGraph::new(tree, Rc::new(move |n| circulars.add(n)), inner, &timed, 150.0);
         simple_table(tree, inner, &timed);
         let content = item_container(tree, flow, "Accuracy Heatmap", false);
         heatmap = Some(super::heatmap::build(tree, content, score));
@@ -227,6 +229,28 @@ fn unstable_rate_text(v: Option<f64>) -> String {
     v.map_or_else(|| "(not available)".to_string(), n2)
 }
 
+/// lazer: `new AverageHitError(hitEvents) { FontSize = size }` (the offset control's line below its graph). `events` are all the play's.
+pub fn average_hit_error_item(tree: &mut Tree, parent: NodeId, events: &[HitEvent], size: f32) -> NodeId {
+    simple_item_sized(tree, parent, "AverageHitError", "Average Hit Error", &average_hit_error_text(average_hit_error(events)), size)
+}
+
+/// lazer: HitEventExtensions.CalculateMedianHitError
+pub fn median_hit_error(events: &[HitEvent]) -> Option<f64> {
+    let mut offsets: Vec<f64> = events.iter().filter(|e| affects_unstable_rate(e)).map(|e| e.time_offset).collect();
+    if offsets.is_empty() {
+        return None;
+    }
+    offsets.sort_by(f64::total_cmp);
+    let centre = offsets.len() / 2;
+    // the average of the 2 central values if the length is even
+    Some(if offsets.len().is_multiple_of(2) { (offsets[centre - 1] + offsets[centre]) / 2.0 } else { offsets[centre] })
+}
+
+/// lazer: `hitEvents.Count(HitEventExtensions.AffectsUnstableRate)`
+pub fn count_affecting_unstable_rate(events: &[HitEvent]) -> usize {
+    events.iter().filter(|e| affects_unstable_rate(e)).count()
+}
+
 /// `SimpleStatisticTable(1, [AverageHitError, UnstableRate])`
 fn simple_table(tree: &mut Tree, parent: NodeId, timed: &[HitEvent]) -> NodeId {
     let root = class(tree, parent, "SimpleStatisticTable");
@@ -247,12 +271,17 @@ fn simple_table(tree: &mut Tree, parent: NodeId, timed: &[HitEvent]) -> NodeId {
 
 /// `SimpleStatisticItem`: a name on the left and the value on the right.
 fn simple_item(tree: &mut Tree, parent: NodeId, class_name: &'static str, name: &str, value: &str) -> NodeId {
+    simple_item_sized(tree, parent, class_name, name, value, FONT_SIZE)
+}
+
+/// `SimpleStatisticItem` with its `FontSize` set.
+fn simple_item_sized(tree: &mut Tree, parent: NodeId, class_name: &'static str, name: &str, value: &str, size: f32) -> NodeId {
     let item = class(tree, parent, class_name);
     tree.set_relative_size_axes(item, Axes::X);
     tree.set_auto_size_axes(item, Axes::Y);
-    let n = text(tree, item, name, default_font(FONT_SIZE, FontWeight::Medium));
+    let n = text(tree, item, name, default_font(size, FontWeight::Medium));
     anchor_origin(tree, n, Anchor::CENTRE_LEFT);
-    let v = text(tree, item, value, default_font(FONT_SIZE, FontWeight::Bold));
+    let v = text(tree, item, value, default_font(size, FontWeight::Bold));
     anchor_origin(tree, v, Anchor::CENTRE_RIGHT);
     item
 }
@@ -285,22 +314,34 @@ fn display_index(r: HitResult) -> u8 {
 /// The bins of `updateDisplay` (with `hitOffset = 0`) and the bin size. `None` without events that count.
 pub fn distribution(events: &[HitEvent]) -> Option<Distribution> {
     // lazer: HitEventTimingDistributionGraph..ctor, `e.Result.IsBasic() && e.Result.IsHit()`
-    let events: Vec<&HitEvent> = events.iter().filter(|e| is_basic_result(e.result) && e.result.is_hit()).collect();
+    let events: Vec<HitEvent> = events.iter().filter(|e| is_basic_result(e.result) && e.result.is_hit()).copied().collect();
+    let bin_size = bin_size_of(&events)?;
+    Some((bin_size, bins_at(&events, bin_size, 0.0)))
+}
+
+/// lazer: HitEventTimingDistributionGraph.load, the bin size (`None` without events).
+fn bin_size_of(events: &[HitEvent]) -> Option<f64> {
     if events.is_empty() {
         return None;
     }
     let max = events.iter().map(|e| e.time_offset.abs()).fold(0.0f64, f64::max);
-    let bin_size = (max / BINS as f64).ceil().max(1.0);
+    Some((max / BINS as f64).ceil().max(1.0))
+}
+
+/// lazer: HitEventTimingDistributionGraph.updateDisplay, the bins for a `hit_offset`.
+fn bins_at(events: &[HitEvent], bin_size: f64, hit_offset: f64) -> Vec<Vec<(HitResult, i32)>> {
     let mut bins: Vec<Vec<(HitResult, i32)>> = vec![Vec::new(); TOTAL_BINS];
     let mut round_up = true;
     for e in events {
-        let mut bin_offset = e.time_offset / bin_size;
+        let time = e.time_offset + hit_offset;
+        let mut bin_offset = time / bin_size;
         // .NET's midpoint handling is replaced by cycling between downwards and upwards rounding
         if (bin_offset - bin_offset.trunc()).abs() == 0.5 {
             bin_offset = bin_offset.trunc() + bin_offset.signum() * if round_up { 1.0 } else { 0.0 };
             round_up = !round_up;
         }
         let index = CENTRE_BIN as i64 + bin_offset.round() as i64;
+        // may be out of range when applying an offset: such results are dropped
         if index >= 0 && (index as usize) < TOTAL_BINS {
             let bin = &mut bins[index as usize];
             match bin.iter_mut().find(|(r, _)| *r == e.result) {
@@ -312,8 +353,11 @@ pub fn distribution(events: &[HitEvent]) -> Option<Distribution> {
     for b in bins.iter_mut() {
         b.sort_by_key(|(r, _)| display_index(*r));
     }
-    Some((bin_size, bins))
+    bins
 }
+
+/// What registers a `CircularContainer` of the graph with the screen's per-frame fixups.
+pub type AddCircular = Rc<dyn Fn(NodeId)>;
 
 struct Bar {
     node: NodeId,
@@ -321,6 +365,10 @@ struct Bar {
     boxes: Vec<(NodeId, i32)>,
     /// `lastDrawHeight`
     last_height: Option<f32>,
+    /// `offsetAdjustment`, `hasHitOffset` and `boxAdjustment`
+    offset_adjustment: f32,
+    has_hit_offset: bool,
+    box_adjustment: Option<NodeId>,
 }
 
 /// `HitEventTimingDistributionGraph`: 101 stacked bars and an axis below.
@@ -328,15 +376,23 @@ pub struct TimingGraph {
     pub root: NodeId,
     bars: Vec<Bar>,
     max_count: f32,
+    /// the events that count and `binSize`
+    events: Vec<HitEvent>,
+    bin_size: f64,
+    /// `UpdateOffset`'s scheduled `updateDisplay`: runs on the next `update`
+    pending_offset: Option<f64>,
+    add_circular: AddCircular,
 }
 
 impl TimingGraph {
     /// Builds the graph under `parent`; `None` when no event counts (the graph then has no content, as in lazer: `load` returns early).
-    fn new(tree: &mut Tree, env: &mut Env, parent: NodeId, events: &[HitEvent]) -> Option<TimingGraph> {
+    pub fn new(tree: &mut Tree, add_circular: AddCircular, parent: NodeId, events: &[HitEvent], height: f32) -> Option<TimingGraph> {
         let root = class(tree, parent, "HitEventTimingDistributionGraph");
         tree.set_relative_size_axes(root, Axes::X);
-        tree.set_height(root, 150.0);
-        let (bin_size, bins) = distribution(events)?;
+        tree.set_height(root, height);
+        let events: Vec<HitEvent> = events.iter().filter(|e| is_basic_result(e.result) && e.result.is_hit()).copied().collect();
+        let bin_size = bin_size_of(&events)?;
+        let bins = bins_at(&events, bin_size, 0.0);
         let max_count = bins.iter().map(|b| b.iter().map(|(_, n)| *n).sum::<i32>()).max().unwrap_or(0) as f32;
 
         tree.set_padding(root, MarginPadding { left: 5.0, right: 5.0, ..MarginPadding::ZERO });
@@ -353,7 +409,7 @@ impl TimingGraph {
             let node = tree.add_grid_cell(bar_grid, 0, i, Kind::Container);
             tree.set_type_name(node, "Bar");
             rel_both(tree, node);
-            bars.push(Bar::load(tree, env, node, values, i == CENTRE_BIN));
+            bars.push(Bar::load(tree, &*add_circular, node, values, i == CENTRE_BIN));
         }
 
         let axis = tree.add_grid_cell(grid, 1, 0, Kind::Container);
@@ -378,7 +434,7 @@ impl TimingGraph {
                 tree.set_alpha(t, alpha);
             }
         }
-        Some(TimingGraph { root, bars, max_count })
+        Some(TimingGraph { root, bars, max_count, events, bin_size, pending_offset: None, add_circular })
     }
 
     /// Once per frame: a bar animates to its values when it first has a height (`LoadComplete`), and jumps to them when its height
@@ -402,6 +458,32 @@ impl TimingGraph {
                 _ => {}
             }
         }
+        if let Some(offset) = self.pending_offset
+            && self.bars.iter().all(|b| b.last_height.is_some())
+        {
+            self.pending_offset = None;
+            self.update_display(tree, offset);
+        }
+    }
+
+    /// lazer: HitEventTimingDistributionGraph.UpdateOffset (the display is redone on the next `update`).
+    pub fn update_offset(&mut self, hit_offset: f64) {
+        self.pending_offset = Some(hit_offset);
+    }
+
+    /// lazer: HitEventTimingDistributionGraph.updateDisplay, once the bars exist: each bar shows the shifted count in red.
+    fn update_display(&mut self, tree: &mut Tree, hit_offset: f64) {
+        let bins = bins_at(&self.events, self.bin_size, hit_offset);
+        let max = self.max_count;
+        // `!Precision.AlmostEquals(hitOffset, 0)`
+        let has_hit_offset = hit_offset.abs() > 1e-3;
+        for (bar, bin) in self.bars.iter_mut().zip(bins) {
+            let adjustment = bin.iter().map(|(_, n)| *n).sum::<i32>() as f32;
+            bar.update_offset(tree, &*self.add_circular, adjustment, has_hit_offset);
+            let height = bar.last_height.unwrap_or(0.0);
+            bar.update_metrics(tree, max, height, true);
+            bar.last_height = Some(tree.draw_size(bar.node).y);
+        }
     }
 }
 
@@ -411,7 +493,7 @@ fn pink() -> Color4 {
 
 impl Bar {
     /// `Bar.load`
-    fn load(tree: &mut Tree, env: &mut Env, node: NodeId, values: &[(HitResult, i32)], is_centre: bool) -> Bar {
+    fn load(tree: &mut Tree, add_circular: &dyn Fn(NodeId), node: NodeId, values: &[(HitResult, i32)], is_centre: bool) -> Bar {
         let mut circles = Vec::new();
         let mut boxes = Vec::new();
         let mut make = |tree: &mut Tree, colour: Color4, value: i32| {
@@ -450,9 +532,29 @@ impl Bar {
             tree.set_size(line, v2(1.0, 4.0));
         }
         for c in circles {
-            env.circulars.add(c);
+            add_circular(c);
         }
-        Bar { node, boxes, last_height: None }
+        Bar { node, boxes, last_height: None, offset_adjustment: values.iter().map(|(_, n)| *n).sum::<i32>() as f32, has_hit_offset: false, box_adjustment: None }
+    }
+
+    /// lazer: HitEventTimingDistributionGraph.Bar.UpdateOffset
+    fn update_offset(&mut self, tree: &mut Tree, add_circular: &dyn Fn(NodeId), adjustment: f32, has_hit_offset: bool) {
+        if self.box_adjustment.is_none() {
+            let mut circles = Vec::new();
+            let c = add_circle(tree, self.node, &mut circles);
+            rel_both(tree, c);
+            anchor_origin(tree, c, Anchor::BOTTOM_CENTRE);
+            tree.set_colour(c, col(Color4::new(1.0, 0.0, 0.0, 1.0)));
+            tree.set_blending(c, BlendingParameters::ADDITIVE);
+            tree.set_alpha(c, 0.6);
+            tree.set_height(c, 0.0);
+            for c in circles {
+                add_circular(c);
+            }
+            self.box_adjustment = Some(c);
+        }
+        self.offset_adjustment = adjustment;
+        self.has_hit_offset = has_hit_offset;
     }
 
     /// `Bar.updateMetrics`
@@ -463,9 +565,17 @@ impl Bar {
             tree.apply_op(b, Op::ResizeHeightTo { height: height_for_value(max, value as f32), duration: BAR_DURATION, easing: Easing::OutQuint });
             offset_value -= value as f32;
         }
+        if let Some(adj) = self.box_adjustment {
+            // drawAdjustmentBar
+            tree.apply_op(adj, Op::ResizeHeightTo { height: height_for_value(max, self.offset_adjustment), duration: BAR_DURATION, easing: Easing::OutQuint });
+            tree.apply_op(adj, Op::FadeTo { alpha: if self.has_hit_offset { 1.0 } else { 0.0 }, duration: BAR_DURATION, easing: Easing::OutQuint });
+        }
         if !animate {
             for &(b, _) in &self.boxes {
                 tree.finish_transforms(b, None);
+            }
+            if let Some(adj) = self.box_adjustment {
+                tree.finish_transforms(adj, None);
             }
         }
     }

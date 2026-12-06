@@ -592,6 +592,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     flow_launch: Option<Launch>,
     /// The md5 of the difficulty the results screen shows (its scores are looked up by it).
     results_md5: String,
+    /// lazer's `SessionStatics.LastLocalUserScore` as the offset control reads it: the beatmap's md5 and the hit events of the last play
+    last_play: Option<(String, Vec<osu_lazer::results::data::HitEvent>)>,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
     pub(crate) pending_offset: Option<f64>,
     /// Whether the window has the focus (the loader waits for it before the play starts).
@@ -649,6 +651,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
             flow_launch: None,
             results_md5: String::new(),
+            last_play: None,
             pending_offset: None,
             window_active: true,
             flow_engine: None,
@@ -777,6 +780,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             run.set_window_active(self.window_active);
             run.mouse_move(self.cursor[0], self.cursor[1]);
+            // `BeatmapOffsetControl.ReferenceScore`: the last play of this beatmap in this session
+            if let Some((_, events)) = self.last_play.as_ref().filter(|(m, _)| *m == md5) {
+                run.set_reference_score(osu_lazer::player_loader::settings::ReferenceScore::from_events(events));
+            }
         }
         self.flow.results = None;
         self.flow_engine = self.preview.engine.clone();
@@ -862,6 +869,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             s
         };
+        // lazer: `PlayerLoader` gives the offset control the last local score; replays and bot plays are not local user scores
+        if !handoff.auto && launch.replay.is_none() {
+            self.last_play = Some((rec.md5.clone(), played_events.clone()));
+        }
         let played = with_breakdown(lazer_flow::results_score(rec, played_events, &beatmap, handoff.auto, handoff.auto), rec);
         let records = crate::scores::records_for(&rec.md5);
         let others: Vec<_> = records

@@ -230,3 +230,80 @@ fn the_offset_does_not_move_when_it_is_disabled() {
     s.step(1004.0);
     assert!(!s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::OffsetChanged(_))), "{:?}", s.events);
 }
+
+// ---- BeatmapOffsetControl's reference score (no oracle capture: `// shortcut`, see below) ----
+
+fn timed_event(offset: f64) -> osu_lazer::results::data::HitEvent {
+    osu_lazer::results::data::HitEvent { time_offset: offset, result: osu_judge::HitResult::Great, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
+}
+
+/// 60 hits, 5 ms late on average: the median is 5.
+fn reference_events() -> Vec<osu_lazer::results::data::HitEvent> {
+    (0..60).map(|i| timed_event(5.0 + (i % 7) as f64 - 3.0)).collect()
+}
+
+fn nodes_of(s: &PlayerLoaderSlice, type_name: &str) -> Vec<serde_json::Value> {
+    s.dump().iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["type"] == type_name).collect()
+}
+
+fn texts_of(s: &PlayerLoaderSlice) -> Vec<String> {
+    s.dump().iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|v| v["text"].as_str().map(str::to_string)).collect()
+}
+
+// shortcut: no oracle capture of `BeatmapOffsetControl` with a reference score (the ui-tree host would need a ScoreInfo with hit
+// events in `SessionStatics.LastLocalUserScore`); the layout is checked against lazer's source: graph 50 high, then the average hit
+// error, then the calibrate button. Upgrade with an oracle `player-loader --reference-score` capture.
+#[test]
+fn reference_score_shows_the_graph_the_average_error_and_the_button() {
+    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
+    s.run(1000.0);
+    assert!(nodes_of(&s, "HitEventTimingDistributionGraph").is_empty());
+    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&reference_events());
+    assert_eq!(score.as_ref().map(|r| r.median_hit_error), Some(5.0));
+    s.screen.set_reference_score(&mut s.tree, &mut s.input, score);
+    for i in 1..=60 {
+        s.step(1000.0 + i as f64 * 4.0);
+    }
+    let graph = nodes_of(&s, "HitEventTimingDistributionGraph");
+    assert_eq!(graph.len(), 1);
+    assert_eq!(graph[0]["draw_size"][1].as_f64(), Some(50.0), "{}", graph[0]);
+    assert_eq!(nodes_of(&s, "AverageHitError").len(), 1);
+    assert_eq!(nodes_of(&s, "SettingsButton").len(), 1);
+    // the mean offset is 5 ms late
+    let texts = texts_of(&s);
+    assert!(texts.iter().any(|t| t.ends_with("ms late")), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Previous play"));
+}
+
+#[test]
+fn reference_score_graph_follows_the_offset() {
+    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
+    s.run(1000.0);
+    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&reference_events());
+    s.screen.set_reference_score(&mut s.tree, &mut s.input, score);
+    for i in 1..=60 {
+        s.step(1000.0 + i as f64 * 4.0);
+    }
+    let circles_before = nodes_of(&s, "Circle").len();
+    // the offset moves: a red adjustment bar is added to each of the 101 bars (`Bar.UpdateOffset`)
+    s.screen.adjust_offset(1.0);
+    for i in 1..=120 {
+        s.step(1300.0 + i as f64 * 4.0);
+    }
+    assert_eq!(nodes_of(&s, "Circle").len(), circles_before + 101);
+}
+
+#[test]
+fn a_short_play_shows_the_too_short_notice_and_no_graph() {
+    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
+    s.run(1000.0);
+    let few: Vec<_> = (0..10).map(|i| timed_event(i as f64)).collect();
+    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&few);
+    s.screen.set_reference_score(&mut s.tree, &mut s.input, score);
+    s.step(1004.0);
+    s.step(1008.0);
+    assert!(nodes_of(&s, "HitEventTimingDistributionGraph").is_empty());
+    assert!(nodes_of(&s, "SettingsButton").is_empty());
+    let texts = texts_of(&s).join(" ");
+    assert!(texts.contains("too  short"), "{texts}");
+}
