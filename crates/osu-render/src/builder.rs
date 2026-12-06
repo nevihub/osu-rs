@@ -35,28 +35,51 @@ pub(crate) struct ShapeInst {
 }
 
 /// One `DrawQuad` call of the UI path (see `ui.wgsl`): corners, colours and texture coordinates as the framework's vertices
-/// carry them.
+/// carry them (116 bytes: 4x Unorm16x4 colours and a packed `ids` word).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct UiInst {
     /// Bottom left, bottom right; top right, top left (window pixels).
     pub pa: [f32; 4],
     pub pb: [f32; 4],
-    /// Vertex colours: bottom left, bottom right, top right, top left.
-    pub colours: [[f32; 4]; 4],
+    /// Vertex colours packed as Unorm16x4: bottom left, bottom right, top right, top left.
+    pub colours: [[u32; 2]; 4],
     /// Left, top, right, bottom of the (inflated) texture coordinates in page units.
     pub coord: [f32; 4],
     /// Left, top, right, bottom of the texture rectangle in page units.
     pub tex_rect: [f32; 4],
-    /// Blend range x, y; the triangle border's thickness and texel size.
+    /// Blend range x, y; the triangle border's thickness and texel size (or shader block index).
     pub misc: [f32; 4],
-    /// Mask index, page slot (255: the white pixel), wrap S, wrap T.
-    pub ids: [u32; 4],
+    /// Packed: bits 0..16 mask index, bits 16..20 page slot (15: white pixel), bits 20..22 wrap S,
+    /// bits 22..24 wrap T, bits 24..31 shader flags.
+    pub ids: u32,
+}
+
+#[inline]
+#[allow(clippy::manual_clamp)]
+fn u16_norm(x: f32) -> u32 {
+    // min/max avoids f32::clamp's NaN branch; cast via i32 avoids saturating u32 float-to-int checks.
+    (x.max(0.0).min(1.0) * 65535.0 + 0.5) as i32 as u32
+}
+
+#[inline]
+fn pack_unorm16x4(c: [f32; 4]) -> [u32; 2] {
+    [u16_norm(c[0]) | (u16_norm(c[1]) << 16), u16_norm(c[2]) | (u16_norm(c[3]) << 16)]
+}
+
+#[inline]
+fn pack_colours(c: [[f32; 4]; 4]) -> [[u32; 2]; 4] {
+    let c0 = pack_unorm16x4(c[0]);
+    if c[0] == c[1] && c[0] == c[2] && c[0] == c[3] {
+        [c0; 4]
+    } else {
+        [c0, pack_unorm16x4(c[1]), pack_unorm16x4(c[2]), pack_unorm16x4(c[3])]
+    }
 }
 
 /// The pass a UI quad is drawn in (`ui.wgsl` `PassParams`): the window, or a buffered container's frame buffer.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct PassParams {
     /// the window position of the target's top-left corner
     pub origin: [f32; 2],
@@ -583,12 +606,13 @@ impl FrameBuilder {
         for u in &self.ui[start..] {
             h.fs(&[u.pa[0] - ox, u.pa[1] - oy, u.pa[2] - ox, u.pa[3] - oy, u.pb[0] - ox, u.pb[1] - oy, u.pb[2] - ox, u.pb[3] - oy]);
             for c in &u.colours {
-                h.fs(c);
+                h.word(c[0]);
+                h.word(c[1]);
             }
             h.fs(&u.coord);
             h.fs(&u.tex_rect);
             h.fs(&u.misc[..2]);
-            if u.ids[3] & 96 != 0 {
+            if (u.ids >> 24) & 6 != 0 {
                 // an Argon bar: the block is a record of the mask table
                 if let Some(b) = self.masks.get(u.misc[2] as usize) {
                     h.fs(&b.rows[0]);
@@ -600,10 +624,8 @@ impl FrameBuilder {
                 h.f(u.misc[2]);
             }
             h.f(u.misc[3]);
-            mask_hash(&mut h, u.ids[0]);
-            h.word(u.ids[1]);
-            h.word(u.ids[2]);
-            h.word(u.ids[3]);
+            mask_hash(&mut h, u.ids & 0xFFFF);
+            h.word(u.ids >> 16);
         }
         h.0
     }
@@ -654,13 +676,31 @@ impl FrameBuilder {
         }
         let template = self.ui[before];
         self.ui.reserve(parts.len() - 1);
-        for p in &parts[1..] {
-            let [bl, br, tr, tl] = r.geom.corners(p);
-            let mut inst = template;
-            inst.pa = [bl[0], bl[1], br[0], br[1]];
-            inst.pb = [tr[0], tr[1], tl[0], tl[1]];
-            inst.colours = r.geom.colours(p);
-            self.ui.push(inst);
+        let gc = r.geom.colours;
+        let uniform_col = gc[0] == gc[1] && gc[0] == gc[2] && gc[0] == gc[3];
+        if uniform_col {
+            // Fast path for cursor trail: RGB is constant across the whole run, only alpha * fade varies.
+            let rg = u16_norm(gc[0][0]) | (u16_norm(gc[0][1]) << 16);
+            let b = u16_norm(gc[0][2]);
+            let base_a = gc[0][3];
+            for p in &parts[1..] {
+                let [bl, br, tr, tl] = r.geom.corners(p);
+                let mut inst = template;
+                inst.pa = [bl[0], bl[1], br[0], br[1]];
+                inst.pb = [tr[0], tr[1], tl[0], tl[1]];
+                let c = [rg, b | (u16_norm(base_a * p.fade) << 16)];
+                inst.colours = [c; 4];
+                self.ui.push(inst);
+            }
+        } else {
+            for p in &parts[1..] {
+                let [bl, br, tr, tl] = r.geom.corners(p);
+                let mut inst = template;
+                inst.pa = [bl[0], bl[1], br[0], br[1]];
+                inst.pb = [tr[0], tr[1], tl[0], tl[1]];
+                inst.colours = pack_colours(r.geom.colours(p));
+                self.ui.push(inst);
+            }
         }
     }
 
@@ -671,7 +711,7 @@ impl FrameBuilder {
         let (rect, size, page, slot) = match (u.texture, u.fb) {
             // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
             (_, Some(_)) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 0u32),
-            (UiTexture::White, None) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 255u32),
+            (UiTexture::White, None) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 15u32),
             // a picture of its own: the whole texture, in slot 0 of a bind group of its own
             (UiTexture::Picture(p), None) => {
                 self.pic_log.push((p.0, self.picture_versions.get(p.0 as usize).copied().unwrap_or(0)));
@@ -717,11 +757,23 @@ impl FrameBuilder {
             self.ui_run_set = set;
             self.ui_run_add = u.additive;
         }
+        debug_assert!(u.mask <= 0xFFFF, "mask index {} exceeds u16", u.mask);
+        let flags = if u.triangle.is_some() { 1u32 << 24 } else { 0 }
+            | match u.shader {
+                Some((1, _)) => 1u32 << 25,
+                Some((2, _)) => 1u32 << 26,
+                Some((3, _)) => 1u32 << 27,
+                Some((4, _)) => 1u32 << 28,
+                Some((5, _)) => 1u32 << 29,
+                Some((6, _)) => 1u32 << 30,
+                _ => 0,
+            };
+        let ids = (u.mask & 0xFFFF) | ((slot & 0xF) << 16) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
         let c = &u.corners;
         self.ui.push(UiInst {
             pa: [c[0][0], c[0][1], c[1][0], c[1][1]],
             pb: [c[2][0], c[2][1], c[3][0], c[3][1]],
-            colours: u.colours,
+            colours: pack_colours(u.colours),
             coord,
             tex_rect,
             misc: match (u.triangle, u.shader) {
@@ -729,13 +781,7 @@ impl FrameBuilder {
                 (None, Some((_, k))) => [blend_range[0], blend_range[1], (self.shader_base + k) as f32, 0.0],
                 _ => [blend_range[0], blend_range[1], 0.0, 0.0],
             },
-            // wrap T bit 4: the TriangleBorder shader; bits 5 and 6: the Argon bar and its background; bit 7: the LogoAnimation shader; bit 8: the flashlight; bit 9: CircularProgress; bit 10: the spinner glow
-            ids: [
-                u.mask,
-                slot,
-                u.wrap[0] as u32,
-                u.wrap[1] as u32 | if u.triangle.is_some() { 16 } else { 0 } | match u.shader { Some((1, _)) => 32, Some((2, _)) => 64, Some((3, _)) => 128, Some((4, _)) => 256, Some((5, _)) => 512, Some((6, _)) => 1024, _ => 0 },
-            ],
+            ids,
         });
     }
 

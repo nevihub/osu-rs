@@ -59,27 +59,26 @@ impl Tree {
     /// Does the next frame's `UpdateSubTree` update the children of `id` (`IsPresent && RequiresChildrenUpdate`)? A composite masked away at
     /// the last masking pass does not (unless its children's size dependencies went stale, or it is a flow with a stale layout).
     pub fn updates_children(&self, id: NodeId) -> bool {
-        self.hot[id.0 as usize].present && self.requires_children_update(id)
+        self.hot[id.0 as usize].present() && self.requires_children_update(id)
     }
 
     /// Does the next frame's `UpdateSubTree` reach `id` (its `Update` runs)? Every ancestor updates its children, so none of them is
     /// masked away at the last masking pass (and the node itself is alive and present).
     pub fn is_updated(&self, id: NodeId) -> bool {
-        let mut cur = id;
+        let mut cur = id.0;
         loop {
-            let n = &self.nodes[cur.0 as usize];
-            if !n.is_alive || !self.hot[cur.0 as usize].present {
+            let h = self.hot[cur as usize];
+            if !h.alive() || !h.present() {
                 return false;
             }
-            match n.parent {
-                None => return true,
-                Some(p) => {
-                    if !self.updates_children(p) {
-                        return false;
-                    }
-                    cur = p;
-                }
+            if h.parent == crate::cache::NO_PARENT {
+                return true;
             }
+            let p = NodeId(h.parent);
+            if !self.updates_children(p) {
+                return false;
+            }
+            cur = h.parent;
         }
     }
 
@@ -131,7 +130,7 @@ impl Tree {
 
     /// The screen-space axis-aligned bounds of `id` (`ScreenSpaceDrawQuad.AABBFloat`); `di` is up to date for a node the pass reaches.
     fn own_aabb(&self, id: NodeId) -> RectF {
-        self.screen_space_draw_quad_with(id, &self.nodes[id.0 as usize].di).aabb_float()
+        self.screen_space_draw_quad_with(id, &self.draw_cache[id.0 as usize].di).aabb_float()
     }
 
     /// framework: Drawable.ComputeMaskingBounds
@@ -180,7 +179,7 @@ impl Tree {
 
     /// framework: Drawable.UpdateSubTreeMasking / CompositeDrawable.UpdateSubTreeMasking for the composites below a reached node.
     fn mask_visit(&mut self, id: NodeId) {
-        if !self.hot[id.0 as usize].present {
+        if !self.hot[id.0 as usize].present() {
             return;
         }
         let bounds = self.compute_masking_bounds(id);
@@ -211,30 +210,28 @@ impl Tree {
     /// Would `Root.UpdateSubTreeMasking()` get to `id`: it is alive and present and so is every ancestor, none of them masked away
     /// (or still updating its children)?
     fn mask_reachable(&self, id: NodeId) -> bool {
-        let mut cur = id;
+        let mut cur = id.0;
         loop {
-            let n = &self.nodes[cur.0 as usize];
-            if (cur != NodeId(0) && !n.is_alive) || !self.hot[cur.0 as usize].present {
+            let h = self.hot[cur as usize];
+            if (cur != 0 && !h.alive()) || !h.present() {
                 return false;
             }
-            match n.parent {
-                None => return true,
-                Some(p) => {
-                    if !self.requires_children_update(p) {
-                        return false;
-                    }
-                    cur = p;
-                }
+            if h.parent == crate::cache::NO_PARENT {
+                return true;
             }
+            if !self.requires_children_update(NodeId(h.parent)) {
+                return false;
+            }
+            cur = h.parent;
         }
     }
 
     fn depth_of(&self, id: NodeId) -> u32 {
         let mut d = 0;
-        let mut cur = id;
-        while let Some(p) = self.nodes[cur.0 as usize].parent {
+        let mut cur = id.0;
+        while self.hot[cur as usize].parent != crate::cache::NO_PARENT {
             d += 1;
-            cur = p;
+            cur = self.hot[cur as usize].parent;
         }
         d
     }

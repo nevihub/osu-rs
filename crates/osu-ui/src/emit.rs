@@ -538,7 +538,7 @@ fn emit_segments(tree: &Tree, sink: &mut impl Sink, id: NodeId, parent: (&DrawIn
     });
 }
 
-fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
+fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
     match rec {
         Rec::None => {}
         Rec::Quad(q) => {
@@ -554,10 +554,10 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
         }
         Rec::Text(t) => {
             stats.texts += 1;
-            sink.text(&node.parts, t.colour, t.shadow, t.blend);
+            sink.text(&tree.node(id).parts, t.colour, t.shadow, t.blend);
         }
         Rec::Path(r) => {
-            if let Some(p) = node.path.as_deref() {
+            if let Some(p) = tree.node(id).path.as_deref() {
                 let Some(full) = p.full.as_deref() else { return };
                 if full.is_empty() {
                     return;
@@ -580,6 +580,7 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
             }
         }
         Rec::Progress(r) => {
+            let node = tree.node(id);
             if let Some(c) = node.circular {
                 stats.quads += 1;
                 let glow = node.progress_glow.as_deref().map(|g| ProgressGlowDraw {
@@ -591,6 +592,7 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
             }
         }
         Rec::Quads => {
+            let node = tree.node(id);
             for q in &node.quads {
                 stats.quads += 1;
                 sink.quad(q);
@@ -601,7 +603,7 @@ fn put(sink: &mut impl Sink, id: NodeId, node: &Node, rec: &Rec, stats: &mut Emi
             }
         }
         Rec::Triangles => {
-            if let Some(st) = node.triangles.as_deref() {
+            if let Some(st) = tree.node(id).triangles.as_deref() {
                 for q in &st.quads {
                     stats.quads += 1;
                     sink.quad(q);
@@ -660,7 +662,7 @@ impl Emitter {
     pub fn emit_cached_to<S: Sink>(&mut self, tree: &Tree, sink: &mut S) -> EmitStats {
         let mut stats = EmitStats::default();
         let root = tree.root();
-        if tree.hot[root.0 as usize].present {
+        if tree.hot[root.0 as usize].present() {
             walk_cached(tree, sink, root, &mut stats, layout_of(tree), &self.shaders);
         }
         self.stats = stats;
@@ -764,49 +766,59 @@ impl Emitter {
                 self.stats.texts += 1;
                 sink.text(&scratch, t.colour, t.shadow, t.blend);
             }
-            other => put(sink, c, child, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
+            other => put(sink, tree, c, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
         }
     }
 }
 
 fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
     stats.containers_visited += 1;
-    let masking = tree.hot[id.0 as usize].cflags & CF_MASKING != 0;
-    let node = tree.node(id);
-    if node.buffered.is_some() {
-        let (pdi, pci) = match node.parent {
-            Some(p) => (tree.node(p).di, tree.node(p).ci),
-            None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+    let ch = tree.hot[id.0 as usize];
+    let cflags = ch.cflags;
+    let masking = cflags & CF_MASKING != 0;
+    let buffered = cflags & CF_BUFFERED != 0;
+    let segmented = cflags & CF_SEGMENTED != 0;
+    if buffered {
+        let (pdi, pci) = match ch.parent {
+            NO_PARENT => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+            p => {
+                let dc = tree.draw_cache[p as usize];
+                (dc.di, dc.ci)
+            }
         };
         let mut approx = false;
-        let b = buffered_begin_of(tree, id, &pdi, &pci, &node.di, false, &mut approx);
+        let b = buffered_begin_of(tree, id, &pdi, &pci, &tree.draw_cache[id.0 as usize].di, false, &mut approx);
         stats.blend_approximated += approx as u32;
         stats.buffered += 1;
         sink.begin_buffered(&b);
     }
-    if node.segmented.is_some() {
-        let (pdi, pci) = match node.parent {
-            Some(p) => (tree.node(p).di, tree.node(p).ci),
-            None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+    if segmented {
+        let (pdi, pci) = match ch.parent {
+            NO_PARENT => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+            p => {
+                let dc = tree.draw_cache[p as usize];
+                (dc.di, dc.ci)
+            }
         };
-        emit_segments(tree, sink, id, (&pdi, &pci), &node.di, false, stats);
+        emit_segments(tree, sink, id, (&pdi, &pci), &tree.draw_cache[id.0 as usize].di, false, stats);
     }
+    let node = tree.node(id);
     if masking {
         let m = node.cmask.as_deref().expect("a drawn masking composite has its masking record");
         stats.masks += 1;
         stats.edge_effects += (m.edge_effect.kind != EdgeEffectKind::None) as u32;
         sink.begin_masking(m);
     }
-    for c in &node.alive {
-        let h = &tree.hot[c.0 as usize];
+    for &c in &node.alive {
+        let h = tree.hot[c.0 as usize];
         if h.cflags & CF_PROXY != 0 {
             // lazer: ProxyDrawNode draws the original's draw node here (see `proxy.rs`)
-            if let Some(original) = tree.node(*c).proxy_of
+            if let Some(original) = tree.node(c).proxy_of
                 && tree.proxy_original_drawn(original)
             {
-                let oh = &tree.hot[original.0 as usize];
-                if oh.leaf {
-                    put(sink, original, tree.node(original), &oh.rec, stats, layout, shaders);
+                let oh = tree.hot[original.0 as usize];
+                if oh.leaf() {
+                    put(sink, tree, original, &tree.recs[original.0 as usize], stats, layout, shaders);
                     stats.blend_approximated += oh.approx as u32;
                 } else {
                     walk_cached(tree, sink, original, stats, layout, shaders);
@@ -814,20 +826,20 @@ fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitS
             }
             continue;
         }
-        if !h.present || h.cflags & CF_PROXIED != 0 {
+        if !h.present() || h.cflags & CF_PROXIED != 0 {
             continue;
         }
-        if h.leaf {
-            put(sink, *c, tree.node(*c), &h.rec, stats, layout, shaders);
+        if h.leaf() {
+            put(sink, tree, c, &tree.recs[c.0 as usize], stats, layout, shaders);
             stats.blend_approximated += h.approx as u32;
         } else {
-            walk_cached(tree, sink, *c, stats, layout, shaders);
+            walk_cached(tree, sink, c, stats, layout, shaders);
         }
     }
     if masking {
         sink.end_masking();
     }
-    if node.buffered.is_some() {
+    if buffered {
         sink.end_buffered();
     }
 }

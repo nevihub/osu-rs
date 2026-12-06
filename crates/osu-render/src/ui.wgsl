@@ -70,8 +70,8 @@ struct VIn {
     @location(5) c_tl: vec4<f32>,
     @location(6) coord: vec4<f32>,   // left, top, right, bottom of the (inflated) texture coordinates
     @location(7) tex_rect: vec4<f32>,// left, top, right, bottom of the texture in its page
-    @location(8) misc: vec4<f32>,    // blend range xy, unused
-    @location(9) ids: vec4<u32>,     // mask index, page slot (255: white pixel), wrap S, wrap T
+    @location(8) misc: vec4<f32>,    // blend range xy, triangle/shader block
+    @location(9) ids: u32,           // bits 0..16 mask, 16..20 slot (15: white), 20..22 wrap S, 22..24 wrap T, 24..31 shader flags
 };
 
 struct VOut {
@@ -80,7 +80,7 @@ struct VOut {
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) tex_rect: vec4<f32>,
     @location(3) @interpolate(flat) blend_range: vec2<f32>,
-    @location(4) @interpolate(flat) ids: vec4<u32>,
+    @location(4) @interpolate(flat) ids: u32,
     @location(5) @interpolate(flat) triangle: vec2<f32>,
 };
 
@@ -511,7 +511,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let ddx = dpdx(i.uv);
     let ddy = dpdy(i.uv);
 
-    let m = masks[i.ids.x];
+    let mask_idx = i.ids & 0xFFFFu;
+    let slot = (i.ids >> 16u) & 0xFu;
+    let flags = i.ids >> 24u;
+    let m = masks[mask_idx];
 
     // The scissor of the masking stack, as the hardware scissor of the framework (whole pixels).
     let px = floor(frag.xy);
@@ -523,8 +526,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
     let masking_pos = mp.xy / mp.z;
 
-    // lazer: Shaders/sh_SpinnerGlow.fs main (wrap T bit 10); the block's row 0 is (innerRadius, progress, texelSize, glowSize)
-    if ((i.ids.w & 1024u) != 0u) {
+    // lazer: Shaders/sh_SpinnerGlow.fs main (flag bit 6 = 64); the block's row 0 is (innerRadius, progress, texelSize, glowSize)
+    if ((flags & 64u) != 0u) {
         let b = masks[u32(i.triangle.x)];
         let inner_radius = b.row0.x;
         let glow_size = b.row0.w;
@@ -543,26 +546,26 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let per_pixel = max(length(ddx / resolution), length(ddy / resolution)) * (1.0 + glow_size * 2.0);
         let rho = resolution.y * UI_PAGE_SIZE * per_pixel / relative_texture_height;
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        let texel = sample_ui(i.ids.y, coord, lod);
+        let texel = sample_ui(slot, coord, lod);
         return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
     }
 
-    // lazer: Shaders/sh_LogoAnimation.fs main (wrap T bit 7): the texel's red channel is the time a pixel appears, its green channel the
+    // lazer: Shaders/sh_LogoAnimation.fs main (flag bit 3 = 8): the texel's red channel is the time a pixel appears, its green channel the
     // alpha; the block's `progress` is the first number of row 2
-    if ((i.ids.w & 128u) != 0u) {
+    if ((flags & 8u) != 0u) {
         let b = masks[u32(i.triangle.x)];
         let rho = max(length(ddx), length(ddy)) * UI_PAGE_SIZE;
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        let texel = sample_ui(i.ids.y, i.uv, lod);
+        let texel = sample_ui(slot, i.uv, lod);
         if (texel.r < b.row2.x) {
             return vec4<f32>(i.colour.rgb, i.colour.a * texel.g);
         }
         return vec4<f32>(0.0);
     }
 
-    // lazer: Shaders/sh_CircularFlashlight.fs getColourAt and sh_Flashlight.h main (wrap T bit 8): the block is a record of the mask table
+    // lazer: Shaders/sh_CircularFlashlight.fs getColourAt and sh_Flashlight.h main (flag bit 4 = 16): the block is a record of the mask table
     // (row0: position (window pixels), radius = length(flashlightSize), dim; row1.x: smoothness)
-    if ((i.ids.w & 256u) != 0u) {
+    if ((flags & 16u) != 0u) {
         let b = masks[u32(i.triangle.x)];
         let radius = b.row0.z;
         let smoothness = b.row1.x;
@@ -575,14 +578,14 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return mix(col * vec4<f32>(1.0, 1.0, 1.0, cover), vec4<f32>(0.0, 0.0, 0.0, col.a), b.row0.w);
     }
 
-    // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main (wrap T bits 5 and 6); the block is a record of the mask table
-    if ((i.ids.w & 96u) != 0u) {
+    // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main (flag bits 1 and 2 = 6); the block is a record of the mask table
+    if ((flags & 6u) != 0u) {
         let b = masks[u32(i.triangle.x)];
         let resolution = i.tex_rect.zw - i.tex_rect.xy;
         let pixel_pos = (i.uv - i.tex_rect.xy) / resolution;
         let size = b.row2.xy;
         var texel: vec4<f32>;
-        if ((i.ids.w & 32u) != 0u) {
+        if ((flags & 2u) != 0u) {
             let tex_pos = get_bar_texture_position(size, b.row2.zw, b.rect.x, size * pixel_pos);
             texel = argon_bar_colour(b.row0, b.row1, b.rect.x, b.rect.y, tex_pos);
         } else {
@@ -592,8 +595,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
     }
 
-    // lazer: Shaders/sh_TriangleBorder.fs main (wrap T bit 4 selects it)
-    if ((i.ids.w & 16u) != 0u) {
+    // lazer: Shaders/sh_TriangleBorder.fs main (flag bit 0 = 1 selects it)
+    if ((flags & 1u) != 0u) {
         let thickness = i.triangle.x;
         let texel_size = i.triangle.y;
         var pixel_pos = i.uv / (i.tex_rect.zw - i.tex_rect.xy);
@@ -614,10 +617,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(col.rgb, col.a * alpha);
     }
 
-    // framework: sh_CircularProgress.fs main (wrap T bit 9): the texel as drawn, its alpha times the progress' coverage of the quad's own position
-    let circular = (i.ids.w & 512u) != 0u;
-    let wrap_s = i.ids.z;
-    let wrap_t = i.ids.w & 15u;
+    // framework: sh_CircularProgress.fs main (flag bit 5 = 32): the texel as drawn, its alpha times the progress' coverage of the quad's own position
+    let circular = (flags & 32u) != 0u;
+    let wrap_s = (i.ids >> 20u) & 3u;
+    let wrap_t = (i.ids >> 22u) & 3u;
     let wrapped = vec2<f32>(
         wrap1(i.uv.x, wrap_s, i.tex_rect.x, i.tex_rect.z),
         wrap1(i.uv.y, wrap_t, i.tex_rect.y, i.tex_rect.w));
@@ -628,7 +631,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     if (!outside_border) {
         let rho = max(length(ddx), length(ddy)) * UI_PAGE_SIZE;
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        texel = sample_ui(i.ids.y, wrapped, lod);
+        texel = sample_ui(slot, wrapped, lod);
     }
     var out = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
     if (circular) {

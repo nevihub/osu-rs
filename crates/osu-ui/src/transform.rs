@@ -1172,8 +1172,11 @@ impl Tree {
         let mut live = std::mem::take(&mut self.seq_live);
         live.clear();
         live.resize(self.seqs.len(), false);
-        for n in &self.nodes {
-            for tr in &n.trackers {
+        for (idx, h) in self.hot.iter().enumerate() {
+            if !h.own_busy() {
+                continue;
+            }
+            for tr in &self.nodes[idx].trackers {
                 for t in &tr.transforms {
                     for s in [t.abort, t.completion].into_iter().flatten() {
                         live[s.0 as usize] = true;

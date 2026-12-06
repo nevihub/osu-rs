@@ -120,23 +120,27 @@ pub enum ScaleMode {
 /// from the parent's cached draw info (the work is a 2x2 inverse each).
 #[derive(Default)]
 pub struct Uprights {
-    list: Vec<(NodeId, ScaleMode, f32)>,
+    list: Vec<(NodeId, ScaleMode, f32, Option<Matrix3>)>,
 }
 
 impl Uprights {
     /// `new UprightAspectMaintainingContainer { Scaling = scaling, ScalingFactor = factor }` (auto size and anchors are the caller's).
     pub fn add(&mut self, tree: &mut Tree, parent: NodeId, scaling: ScaleMode, factor: f32) -> NodeId {
         let n = composite(tree, parent, "UprightAspectMaintainingContainer");
-        self.list.push((n, scaling, factor));
+        self.list.push((n, scaling, factor, None));
         n
     }
 
     /// Recomputes every container (after the frame's transforms and layout); returns whether anything changed.
-    pub fn update(&self, tree: &mut Tree) -> bool {
+    pub fn update(&mut self, tree: &mut Tree) -> bool {
         let mut changed = false;
-        for &(n, scaling, factor) in &self.list {
+        for &mut (n, scaling, factor, ref mut last) in &mut self.list {
             let Some(parent) = tree.node(n).parent else { continue };
             let di = tree.draw_info(parent);
+            if *last == Some(di.matrix) {
+                continue;
+            }
+            *last = Some(di.matrix);
             changed |= keep_upright_and_unstretched(tree, n, &di, scaling, factor);
         }
         changed
@@ -211,11 +215,17 @@ impl SizePreservingText {
     }
 
     /// `Update`: `Width = max(max, text.Width)`, same for the height (reads the text's size, so the layout of text comes first).
-    pub fn update(&mut self, tree: &mut Tree) {
+    /// Returns whether the node's size changed.
+    pub fn update(&mut self, tree: &mut Tree) -> bool {
         tree.flush_text();
         let size = tree.node(self.text).size;
-        self.max = v2(self.max.x.max(size.x), self.max.y.max(size.y));
+        let next = v2(self.max.x.max(size.x), self.max.y.max(size.y));
+        if next == self.max {
+            return false;
+        }
+        self.max = next;
         tree.set_size(self.node, self.max);
+        true
     }
 }
 

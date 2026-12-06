@@ -19,7 +19,7 @@
 //! which tests compare against.
 
 use crate::colour::DrawColourInfo;
-use crate::emit::{composite_masking, leaf_rec, text_parts_into, Rec};
+use crate::emit::{composite_masking, leaf_rec, text_parts_into};
 use crate::math::*;
 use crate::node::*;
 use crate::tree::Tree;
@@ -37,25 +37,85 @@ pub(crate) const CF_MASKING: u8 = 1;
 pub(crate) const CF_PROXIED: u8 = 2;
 /// `Hot::cflags` of any node: it is a `ProxyDrawable` (`Node::proxy_of`).
 pub(crate) const CF_PROXY: u8 = 4;
+/// `Hot::cflags` of a container: it is a `BufferedContainer` (`Node::buffered.is_some()`).
+pub(crate) const CF_BUFFERED: u8 = 8;
+/// `Hot::cflags` of a container: it is a `SegmentedGraph` (`Node::segmented.is_some()`).
+pub(crate) const CF_SEGMENTED: u8 = 16;
 
-/// The per-node data the frame loops read, kept apart from the big `Node` so the loops walk dense memory.
+/// `Hot::flags` bits.
+pub(crate) const HF_PRESENT: u8 = 1;
+pub(crate) const HF_LEAF: u8 = 2;
+pub(crate) const HF_ALIVE: u8 = 4;
+pub(crate) const HF_OWN_BUSY: u8 = 8;
+
+pub(crate) const NO_PARENT: u32 = u32::MAX;
+
+/// The per-node data the frame loops read, kept apart from the big `Node` and `Rec` so the loops walk dense memory (12 bytes/node).
 #[derive(Clone, Copy)]
 pub(crate) struct Hot {
     /// Nodes with per-frame work in this subtree, itself included.
     pub busy: u32,
-    /// `Drawable.IsPresent`, kept in step by the setters.
-    pub present: bool,
-    pub leaf: bool,
+    /// Parent node index, or `NO_PARENT`.
+    pub parent: u32,
+    /// `INV_*` bits: which cached values are stale.
+    pub inv: u8,
     pub cflags: u8,
+    pub flags: u8,
     /// The leaf's blending could not be drawn exactly (see `EmitStats::blend_approximated`).
     pub approx: bool,
-    pub rec: Rec,
 }
 
 impl Hot {
     pub fn new(leaf: bool) -> Hot {
-        Hot { busy: 0, present: true, leaf, cflags: 0, approx: false, rec: Rec::None }
+        Hot {
+            busy: 0,
+            parent: NO_PARENT,
+            inv: INV_ALL,
+            cflags: 0,
+            flags: HF_PRESENT | if leaf { HF_LEAF } else { 0 },
+            approx: false,
+        }
     }
+
+    #[inline]
+    pub fn present(self) -> bool {
+        self.flags & HF_PRESENT != 0
+    }
+    #[inline]
+    pub fn set_present(&mut self, v: bool) {
+        if v { self.flags |= HF_PRESENT } else { self.flags &= !HF_PRESENT }
+    }
+    #[inline]
+    pub fn leaf(self) -> bool {
+        self.flags & HF_LEAF != 0
+    }
+    #[inline]
+    pub fn alive(self) -> bool {
+        self.flags & HF_ALIVE != 0
+    }
+    #[inline]
+    pub fn set_alive(&mut self, v: bool) {
+        if v { self.flags |= HF_ALIVE } else { self.flags &= !HF_ALIVE }
+    }
+    #[inline]
+    pub fn own_busy(self) -> bool {
+        self.flags & HF_OWN_BUSY != 0
+    }
+    #[inline]
+    pub fn set_own_busy(&mut self, v: bool) {
+        if v { self.flags |= HF_OWN_BUSY } else { self.flags &= !HF_OWN_BUSY }
+    }
+}
+
+/// Cached `DrawInfo` and `DrawColourInfo` per node, kept out of `Node` and `Hot`.
+#[derive(Clone, Copy)]
+pub(crate) struct CachedDraw {
+    pub di: DrawInfo,
+    pub ci: DrawColourInfo,
+}
+
+impl CachedDraw {
+    pub const INITIAL: CachedDraw = CachedDraw { di: DrawInfo::IDENTITY, ci: DrawColourInfo::ROOT };
 }
 
 impl Tree {
@@ -65,37 +125,41 @@ impl Tree {
     pub(crate) fn inv_di(&mut self, id: NodeId) {
         // maskingBacking / childMaskingBoundsBacking: DrawInfo
         self.inv_mask(id);
-        let n = &mut self.nodes[id.0 as usize];
-        if n.inv & INV_DI != 0 {
+        let h = &mut self.hot[id.0 as usize];
+        if h.inv & INV_DI != 0 {
             return;
         }
-        let was = n.inv;
-        n.inv |= INV_DI;
+        let was = h.inv;
+        h.inv |= INV_DI;
         if was == 0 {
             self.dirty_roots.push(id);
         }
-        self.inv_children(id, INV_DI);
+        if !h.leaf() {
+            self.inv_children(id, INV_DI);
+        }
     }
 
     /// `Drawable.DrawColourInfo` of `id` and of every alive descendant is stale.
     pub(crate) fn inv_ci(&mut self, id: NodeId) {
-        let n = &mut self.nodes[id.0 as usize];
-        if n.inv & INV_CI != 0 {
+        let h = &mut self.hot[id.0 as usize];
+        if h.inv & INV_CI != 0 {
             return;
         }
-        let was = n.inv;
-        n.inv |= INV_CI;
+        let was = h.inv;
+        h.inv |= INV_CI;
         if was == 0 {
             self.dirty_roots.push(id);
         }
-        self.inv_children(id, INV_CI);
+        if !h.leaf() {
+            self.inv_children(id, INV_CI);
+        }
     }
 
     /// A leaf's drawn geometry (size, text, font size) changed.
     pub(crate) fn inv_geo(&mut self, id: NodeId) {
-        let n = &mut self.nodes[id.0 as usize];
-        let was = n.inv;
-        n.inv |= INV_GEO;
+        let h = &mut self.hot[id.0 as usize];
+        let was = h.inv;
+        h.inv |= INV_GEO;
         if was == 0 {
             self.dirty_roots.push(id);
         }
@@ -106,14 +170,18 @@ impl Tree {
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
             i += 1;
-            let n = &mut self.nodes[c.0 as usize];
-            if n.inv & bit == 0 {
-                n.inv |= bit;
+            let h = &mut self.hot[c.0 as usize];
+            if h.inv & bit == 0 {
+                h.inv |= bit;
+                let leaf = h.leaf();
                 if bit == INV_DI {
+                    let n = &mut self.nodes[c.0 as usize];
                     n.mask_valid = false;
                     n.child_mask_bounds = None;
                 }
-                self.inv_children(c, bit);
+                if !leaf {
+                    self.inv_children(c, bit);
+                }
             }
         }
     }
@@ -121,9 +189,13 @@ impl Tree {
     /// Flags everything of `id` and its alive subtree (the node comes back to life or to presence, and nothing about its
     /// cached values can be trusted).
     pub(crate) fn force_inv(&mut self, id: NodeId) {
-        self.nodes[id.0 as usize].inv = INV_ALL;
+        let h = &mut self.hot[id.0 as usize];
+        h.inv = INV_ALL;
+        let leaf = h.leaf();
         self.dirty_roots.push(id);
-        self.force_inv_children(id);
+        if !leaf {
+            self.force_inv_children(id);
+        }
     }
 
     fn force_inv_children(&mut self, id: NodeId) {
@@ -131,8 +203,11 @@ impl Tree {
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
             i += 1;
-            self.nodes[c.0 as usize].inv = INV_ALL;
-            self.force_inv_children(c);
+            let h = &mut self.hot[c.0 as usize];
+            h.inv = INV_ALL;
+            if !h.leaf() {
+                self.force_inv_children(c);
+            }
         }
     }
 
@@ -232,10 +307,10 @@ impl Tree {
     /// `Invalidation.Presence`: after anything that can change `IsPresent`.
     pub(crate) fn sync_present(&mut self, id: NodeId) {
         let now = self.nodes[id.0 as usize].is_present();
-        if now == self.hot[id.0 as usize].present {
+        if now == self.hot[id.0 as usize].present() {
             return;
         }
-        self.hot[id.0 as usize].present = now;
+        self.hot[id.0 as usize].set_present(now);
         // Invalidation.Presence
         self.inv_mask(id);
         if now {
@@ -249,7 +324,11 @@ impl Tree {
     /// Keeps `Hot::cflags` (what the walk counts for a container) in step.
     pub(crate) fn sync_cflags(&mut self, id: NodeId) {
         let n = &self.nodes[id.0 as usize];
-        let f = (if n.masking { CF_MASKING } else { 0 }) | (if n.proxied { CF_PROXIED } else { 0 }) | (if n.proxy_of.is_some() { CF_PROXY } else { 0 });
+        let f = (if n.masking { CF_MASKING } else { 0 })
+            | (if n.proxied { CF_PROXIED } else { 0 })
+            | (if n.proxy_of.is_some() { CF_PROXY } else { 0 })
+            | (if n.buffered.is_some() { CF_BUFFERED } else { 0 })
+            | (if n.segmented.is_some() { CF_SEGMENTED } else { 0 });
         self.hot[id.0 as usize].cflags = f;
     }
 
@@ -265,20 +344,20 @@ impl Tree {
 
     /// Recomputes whether `id` itself has per-frame work and, if that changed, adjusts the counts up the chain.
     pub(crate) fn sync_busy(&mut self, id: NodeId) {
-        let n = &self.nodes[id.0 as usize];
-        let want = Self::wants_busy(n);
-        if want != n.own_busy {
-            self.nodes[id.0 as usize].own_busy = want;
+        let want = Self::wants_busy(&self.nodes[id.0 as usize]);
+        let h = &mut self.hot[id.0 as usize];
+        if want != h.own_busy() {
+            h.set_own_busy(want);
             self.busy_adjust(id, if want { 1 } else { -1 });
         }
     }
 
     pub(crate) fn busy_adjust(&mut self, id: NodeId, delta: i32) {
-        let mut cur = Some(id);
-        while let Some(c) = cur {
-            let h = &mut self.hot[c.0 as usize];
+        let mut cur = id.0;
+        while cur != NO_PARENT {
+            let h = &mut self.hot[cur as usize];
             h.busy = h.busy.wrapping_add(delta as u32);
-            cur = self.nodes[c.0 as usize].parent;
+            cur = h.parent;
         }
     }
 
@@ -306,66 +385,73 @@ impl Tree {
     }
 
     fn refresh_root(&mut self, id: NodeId) {
-        if self.nodes[id.0 as usize].inv == 0 {
+        if self.hot[id.0 as usize].inv == 0 {
             return;
         }
         // Only nodes that are drawn are computed: all ancestors alive and present, none of them flagged (a flagged ancestor is a
-        // root of its own and computes this subtree).
-        let mut cur = id;
+        // root of its own and computes this subtree). Walk dense `hot` only!
+        let mut cur = id.0;
         loop {
-            let n = &self.nodes[cur.0 as usize];
-            if !n.is_alive || !self.hot[cur.0 as usize].present {
+            let h = self.hot[cur as usize];
+            if !h.alive() || !h.present() {
                 return;
             }
-            match n.parent {
-                None => break,
-                Some(p) => {
-                    if self.nodes[p.0 as usize].inv & (INV_DI | INV_CI) != 0 {
-                        return;
-                    }
-                    cur = p;
-                }
+            if h.parent == NO_PARENT {
+                break;
             }
+            let p = h.parent;
+            if self.hot[p as usize].inv & (INV_DI | INV_CI) != 0 {
+                return;
+            }
+            cur = p;
         }
-        let (pdi, pci) = match self.nodes[id.0 as usize].parent {
-            Some(p) => (self.nodes[p.0 as usize].di, self.nodes[p.0 as usize].ci),
-            None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+        let (pdi, pci) = match self.hot[id.0 as usize].parent {
+            NO_PARENT => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
+            p => {
+                let dc = self.draw_cache[p as usize];
+                (dc.di, dc.ci)
+            }
         };
         self.compute(id, &pdi, &pci);
     }
 
     fn compute(&mut self, id: NodeId, pdi: &DrawInfo, pci: &DrawColourInfo) {
-        let inv = self.nodes[id.0 as usize].inv;
+        let h = self.hot[id.0 as usize];
+        let inv = h.inv;
         let di_stale = inv & INV_DI != 0;
         let di = if di_stale {
             let di = self.child_draw_info(id, pdi);
-            self.nodes[id.0 as usize].di = di;
+            self.draw_cache[id.0 as usize].di = di;
             di
         } else {
-            self.nodes[id.0 as usize].di
+            self.draw_cache[id.0 as usize].di
         };
         // a gradient parent colour is interpolated over the child's quad, so it depends on the DrawInfo too
         let ci_stale = inv & INV_CI != 0 || (di_stale && !pci.colour.has_single_colour);
         let ci = if ci_stale {
             let ci = self.child_draw_colour_info(id, pci, pdi, &di);
-            self.nodes[id.0 as usize].ci = ci;
+            self.draw_cache[id.0 as usize].ci = ci;
             ci
         } else {
-            self.nodes[id.0 as usize].ci
+            self.draw_cache[id.0 as usize].ci
         };
-        self.nodes[id.0 as usize].inv = 0;
-        if self.hot[id.0 as usize].leaf {
+        self.hot[id.0 as usize].inv = 0;
+        if h.leaf() {
             if di_stale || ci_stale || inv & INV_GEO != 0 {
                 self.refresh_leaf(id, &di, &ci, di_stale || inv & INV_GEO != 0);
             }
         } else {
             if di_stale || ci_stale || inv & INV_GEO != 0 {
-                let m = composite_masking(self, id, &di, &ci);
-                let slot = &mut self.nodes[id.0 as usize].cmask;
-                match (m, slot.as_deref_mut()) {
-                    (Some(m), Some(old)) => *old = m,
-                    (Some(m), None) => *slot = Some(Box::new(m)),
-                    (None, _) => *slot = None,
+                if h.cflags & CF_MASKING != 0 {
+                    let m = composite_masking(self, id, &di, &ci);
+                    let slot = &mut self.nodes[id.0 as usize].cmask;
+                    match (m, slot.as_deref_mut()) {
+                        (Some(m), Some(old)) => *old = m,
+                        (Some(m), None) => *slot = Some(Box::new(m)),
+                        (None, _) => *slot = None,
+                    }
+                } else {
+                    self.nodes[id.0 as usize].cmask = None;
                 }
             }
             if di_stale || ci_stale {
@@ -373,7 +459,7 @@ impl Tree {
                 while i < self.nodes[id.0 as usize].alive.len() {
                     let c = self.nodes[id.0 as usize].alive[i];
                     i += 1;
-                    if self.hot[c.0 as usize].present {
+                    if self.hot[c.0 as usize].present() {
                         self.compute(c, &di, &ci);
                     }
                 }
@@ -395,7 +481,7 @@ impl Tree {
             self.nodes[id.0 as usize].triangles.as_deref_mut().expect("triangles state").quads = quads;
         }
         let rec = leaf_rec(self, id, di, ci, false, &mut approx);
-        self.hot[id.0 as usize].rec = rec;
+        self.recs[id.0 as usize] = rec;
         self.hot[id.0 as usize].approx = approx;
     }
 
@@ -418,8 +504,8 @@ impl Tree {
     /// (it, or an ancestor, is not alive or not present) and whose auto size is stale, children first. The nodes the update did reach
     /// keep what it computed (in the framework they are valid, here a text laid out at the end of the frame can leave them marked).
     fn settle_sizes(&mut self, id: NodeId, parent_maintained: bool) {
-        let n = &self.nodes[id.0 as usize];
-        let maintained = parent_maintained && n.is_alive && self.hot[id.0 as usize].present;
+        let h = self.hot[id.0 as usize];
+        let maintained = parent_maintained && h.alive() && h.present();
         let mut i = 0;
         while i < self.nodes[id.0 as usize].children.len() {
             let c = self.nodes[id.0 as usize].children[i];
@@ -434,25 +520,25 @@ impl Tree {
     }
 
     fn read_geometry(&mut self, id: NodeId, pdi: DrawInfo, pci: DrawColourInfo) {
-        let inv = self.nodes[id.0 as usize].inv;
+        let inv = self.hot[id.0 as usize].inv;
         let di_stale = inv & INV_DI != 0;
         let di = if di_stale {
             let di = self.child_draw_info(id, &pdi);
-            self.nodes[id.0 as usize].di = di;
+            self.draw_cache[id.0 as usize].di = di;
             di
         } else {
-            self.nodes[id.0 as usize].di
+            self.draw_cache[id.0 as usize].di
         };
         let ci_stale = inv & INV_CI != 0 || (di_stale && !pci.colour.has_single_colour);
         let ci = if ci_stale {
             let ci = self.child_draw_colour_info(id, &pci, &pdi, &di);
-            self.nodes[id.0 as usize].ci = ci;
+            self.draw_cache[id.0 as usize].ci = ci;
             ci
         } else {
-            self.nodes[id.0 as usize].ci
+            self.draw_cache[id.0 as usize].ci
         };
         // the leaf record and the glyph quads (INV_GEO) are not part of what a dump reads, and are left to `refresh`
-        self.nodes[id.0 as usize].inv &= !(INV_DI | INV_CI);
+        self.hot[id.0 as usize].inv &= !(INV_DI | INV_CI);
         let mut i = 0;
         while i < self.nodes[id.0 as usize].children.len() {
             let c = self.nodes[id.0 as usize].children[i];
@@ -468,7 +554,7 @@ impl Tree {
             return Err("refresh is pending".into());
         }
         self.check_busy(NodeId(0))?;
-        if !self.hot[0].present {
+        if !self.hot[0].present() {
             // nothing is drawn, and nothing below is kept up to date
             return Ok(());
         }
@@ -478,45 +564,48 @@ impl Tree {
     /// `Hot::busy` is the node's own work plus its children's, and the own work is what `sync_busy` would decide.
     fn check_busy(&self, id: NodeId) -> Result<u32, String> {
         let n = &self.nodes[id.0 as usize];
+        let h = self.hot[id.0 as usize];
         let want = Self::wants_busy(n);
-        if want != n.own_busy {
-            return Err(format!("node {id:?} {:?}: own work is {want}, but own_busy is {}", n.name, n.own_busy));
+        if want != h.own_busy() {
+            return Err(format!("node {id:?} {:?}: own work is {want}, but own_busy is {}", n.name, h.own_busy()));
         }
         let timed = n.children.iter().filter(|c| self.nodes[c.0 as usize].lifetime_start != f64::MIN || self.nodes[c.0 as usize].lifetime_end != f64::MAX).count() as u32;
         if timed != n.timed_children {
             return Err(format!("node {id:?} {:?}: {timed} children have a lifetime, timed_children is {}", n.name, n.timed_children));
         }
-        let mut sum = n.own_busy as u32;
+        let mut sum = h.own_busy() as u32;
         for c in &n.children {
             sum += self.check_busy(*c)?;
         }
-        if sum != self.hot[id.0 as usize].busy {
-            return Err(format!("node {id:?} {:?}: busy is {}, the subtree has {sum}", n.name, self.hot[id.0 as usize].busy));
+        if sum != h.busy {
+            return Err(format!("node {id:?} {:?}: busy is {}, the subtree has {sum}", n.name, h.busy));
         }
         Ok(sum)
     }
 
     fn check_node(&self, id: NodeId, pdi: &DrawInfo, pci: &DrawColourInfo) -> Result<(), String> {
         let n = &self.nodes[id.0 as usize];
-        if n.inv != 0 {
-            return Err(format!("node {id:?} {:?} is still flagged ({})", n.name, n.inv));
+        let h = self.hot[id.0 as usize];
+        let dc = self.draw_cache[id.0 as usize];
+        if h.inv != 0 {
+            return Err(format!("node {id:?} {:?} is still flagged ({})", n.name, h.inv));
         }
         let di = self.child_draw_info(id, pdi);
         let ci = self.child_draw_colour_info(id, pci, pdi, &di);
-        if format!("{di:?}") != format!("{:?}", n.di) {
-            return Err(format!("node {id:?} {:?}: cached DrawInfo {:?} != {:?}", n.name, n.di, di));
+        if format!("{di:?}") != format!("{:?}", dc.di) {
+            return Err(format!("node {id:?} {:?}: cached DrawInfo {:?} != {:?}", n.name, dc.di, di));
         }
-        if format!("{ci:?}") != format!("{:?}", n.ci) {
-            return Err(format!("node {id:?} {:?}: cached DrawColourInfo {:?} != {:?}", n.name, n.ci, ci));
+        if format!("{ci:?}") != format!("{:?}", dc.ci) {
+            return Err(format!("node {id:?} {:?}: cached DrawColourInfo {:?} != {:?}", n.name, dc.ci, ci));
         }
-        if n.is_present() != self.hot[id.0 as usize].present {
+        if n.is_present() != h.present() {
             return Err(format!("node {id:?} {:?}: cached presence is wrong", n.name));
         }
-        if self.hot[id.0 as usize].leaf {
+        if h.leaf() {
             let mut approx = false;
             let rec = leaf_rec(self, id, &di, &ci, false, &mut approx);
-            if format!("{rec:?}") != format!("{:?}", self.hot[id.0 as usize].rec) || approx != self.hot[id.0 as usize].approx {
-                return Err(format!("node {id:?} {:?}: cached record {:?} != {:?}", n.name, self.hot[id.0 as usize].rec, rec));
+            if format!("{rec:?}") != format!("{:?}", self.recs[id.0 as usize]) || approx != h.approx {
+                return Err(format!("node {id:?} {:?}: cached record {:?} != {:?}", n.name, self.recs[id.0 as usize], rec));
             }
             if n.kind == Kind::Triangles {
                 let mut quads = Vec::new();

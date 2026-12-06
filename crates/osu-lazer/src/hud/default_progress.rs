@@ -208,9 +208,9 @@ impl DefaultSongProgress {
         tree.set_x(self.handle_base, new_x);
     }
 
-    /// After the layout of the frame.
-    pub fn post_update(&mut self, tree: &mut Tree) {
-        self.info.post_update(tree);
+    /// After the layout of the frame. Returns whether any size changed.
+    pub fn post_update(&mut self, tree: &mut Tree) -> bool {
+        self.info.post_update(tree)
     }
 
     // lazer: SquareGraph.RecreateGraph and the load callback (recalculateValues, redrawFilled, redrawProgress)

@@ -50,6 +50,7 @@ struct LeaderboardScore {
     last_score: Option<i64>,
     last_accuracy: Option<f64>,
     last_combo: Option<i32>,
+    last_root_width: Option<f32>,
 }
 
 fn torus(size: f32, weight: FontWeight) -> FontUsage {
@@ -107,8 +108,9 @@ impl GameplayLeaderboard {
     }
 
     /// After `Tree::update`: `DrawableGameplayLeaderboardScore.Update` (the right layer's width follows the drawn width).
-    pub fn post_update(&mut self, tree: &mut Tree) {
-        self.score.post_update(tree);
+    /// Returns whether any property changed.
+    pub fn post_update(&mut self, tree: &mut Tree) -> bool {
+        self.score.post_update(tree)
     }
 }
 
@@ -221,6 +223,7 @@ impl LeaderboardScore {
             last_score: None,
             last_accuracy: None,
             last_combo: None,
+            last_root_width: None,
         };
         me.set_values(tree, 0, 1.0, 0);
         me
@@ -242,10 +245,15 @@ impl LeaderboardScore {
     }
 
     // lazer: DrawableGameplayLeaderboardScore.Update
-    fn post_update(&mut self, tree: &mut Tree) {
+    fn post_update(&mut self, tree: &mut Tree) -> bool {
+        let root_w = tree.draw_size(self.root).x;
+        if self.last_root_width == Some(root_w) {
+            return false;
+        }
+        self.last_root_width = Some(root_w);
         if self.expanded {
             // computeRightLayerWidth: `Math.Max(0, DrawWidth - extended_left_panel_width - avatar_size / 2)`
-            let w = (tree.draw_size(self.root).x - EXTENDED_LEFT_PANEL_WIDTH - AVATAR_SIZE / 2.0).max(0.0);
+            let w = (root_w - EXTENDED_LEFT_PANEL_WIDTH - AVATAR_SIZE / 2.0).max(0.0);
             tree.set_width(self.right_layer, w);
         }
         let width = tree.node(self.right_layer).size.x;
@@ -255,6 +263,7 @@ impl LeaderboardScore {
         let show_username_and_score = width >= USERNAME_SCORE_WIDTH_CUTOFF;
         tree.set_alpha(self.username, if show_username_and_score { 1.0 } else { 0.0 });
         tree.set_alpha(self.score_text, if show_username_and_score { 1.0 } else { 0.0 });
+        true
     }
 }
 

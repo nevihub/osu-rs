@@ -77,6 +77,7 @@ pub struct AccuracyCounter {
     pub percent: CounterText,
     rolling: Rolling,
     shown: f64,
+    shown_parts: Option<(&'static str, i64, i64)>,
 }
 
 impl AccuracyCounter {
@@ -101,17 +102,22 @@ impl AccuracyCounter {
         let show_label = true;
         tree.set_margin(fraction.root, MarginPadding { top: if show_label { 12.0 * 2.0 + 4.0 } else { 4.0 }, ..MarginPadding::ZERO });
         tree.set_margin(percent.root, MarginPadding { top: if show_label { 12.0 } else { 0.0 }, ..MarginPadding::ZERO });
-        let mut me = AccuracyCounter { root, whole, fraction, percent, rolling: Rolling::new(1.0, false), shown: f64::NAN };
+        let mut me = AccuracyCounter { root, whole, fraction, percent, rolling: Rolling::new(1.0, false), shown: f64::NAN, shown_parts: None };
         me.write(tree, 1.0);
         me
     }
 
     fn write(&mut self, tree: &mut Tree, v: f64) {
         // ArgonAccuracyTextComponent.Text: "100.00%" -> "100" and ".00"
-        let (sign, whole, frac) = accuracy_parts(v);
+        self.shown = v;
+        let parts = accuracy_parts(v);
+        if self.shown_parts == Some(parts) {
+            return;
+        }
+        self.shown_parts = Some(parts);
+        let (sign, whole, frac) = parts;
         self.whole.set_text_fmt(tree, format_args!("{sign}{whole}"));
         self.fraction.set_text_fmt(tree, format_args!(".{frac:02}"));
-        self.shown = v;
     }
 
     pub fn update(&mut self, tree: &mut Tree, now: f64, at: f64, accuracy: f64) {

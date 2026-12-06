@@ -360,13 +360,16 @@ impl Hud {
             }
             tree.update();
         }
-        match &mut self.parts {
+        let sp_changed = match &mut self.parts {
             Parts::Argon(a) => a.song_progress.post_update(tree),
             Parts::Triangles(t) => t.song_progress.post_update(tree),
+        };
+        if sp_changed {
+            tree.update();
         }
-        tree.update();
-        self.gameplay_leaderboard.post_update(tree);
-        tree.update();
+        if self.gameplay_leaderboard.post_update(tree) {
+            tree.update();
+        }
         if self.uprights.update(tree) {
             tree.update();
         }
@@ -375,20 +378,27 @@ impl Hud {
             let d = tree.draw_size(a.health_line);
             tree.set_corner_radius(a.health_line, 0.5 * d.x.min(d.y));
         }
-        self.break_overlay.post_update(tree, self.cursor);
+        let mut mid_changed = self.break_overlay.post_update(tree, self.cursor);
         if let Some(skip) = &mut self.skip {
-            skip.post_update(tree);
+            mid_changed |= skip.post_update(tree);
         }
-        tree.update();
+        if mid_changed || !tree.is_refreshed() {
+            tree.update();
+        }
         update_circulars(tree, &self.circulars);
         for m in &mut self.hit_errors {
             m.post_update(tree);
         }
+        let mut health_resized = false;
         if let Parts::Argon(a) = &mut self.parts {
-            a.health.post_update(tree);
+            health_resized = a.health.post_update(tree);
         }
         self.update_positions(tree);
-        tree.update();
+        if health_resized {
+            tree.update();
+        } else if !tree.is_refreshed() {
+            tree.refresh();
+        }
     }
 
     /// One whole frame for a host that owns the tree.

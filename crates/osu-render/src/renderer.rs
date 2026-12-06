@@ -1395,12 +1395,18 @@ impl Renderer {
                     ui.masks_replaced();
                 }
                 put(&ui.mask_buf.buf, 0, masks);
-                // the pass slots (the window and every buffered container's frame buffer)
-                if ui.pass_buf.reserve(&self.device, self.builder.passes.len() as u64 * PASS_STRIDE) {
+                // the pass slots (the window and every buffered container's frame buffer); skip upload when unchanged
+                let pass_replaced = ui.pass_buf.reserve(&self.device, self.builder.passes.len() as u64 * PASS_STRIDE);
+                if pass_replaced {
                     ui.pass_replaced();
+                    ui.last_passes.clear();
                 }
-                for (k, p) in self.builder.passes.iter().enumerate() {
-                    put(&ui.pass_buf.buf, k as u64 * PASS_STRIDE, bytemuck::bytes_of(p));
+                if ui.last_passes != self.builder.passes {
+                    for (k, p) in self.builder.passes.iter().enumerate() {
+                        put(&ui.pass_buf.buf, k as u64 * PASS_STRIDE, bytemuck::bytes_of(p));
+                    }
+                    ui.last_passes.clear();
+                    ui.last_passes.extend_from_slice(&self.builder.passes);
                 }
             }
         }

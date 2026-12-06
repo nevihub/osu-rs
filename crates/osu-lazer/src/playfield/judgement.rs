@@ -43,13 +43,13 @@ fn is_tick(result: HitResult) -> bool {
     matches!(result, HitResult::LargeTickHit | HitResult::SliderTailHit | HitResult::LargeTickMiss)
 }
 
-/// lazer: HitResult.GetDescription (the results that get a text piece)
-fn description(result: HitResult) -> &'static str {
+/// lazer: HitResult.GetDescription().ToUpper() (the results that get a text piece)
+fn description_upper(result: HitResult) -> &'static str {
     match result {
-        HitResult::Miss => "Miss",
-        HitResult::Meh => "Meh",
+        HitResult::Miss => "MISS",
+        HitResult::Meh => "MEH",
         HitResult::Ok => "OK",
-        HitResult::Great => "Great",
+        HitResult::Great => "GREAT",
         other => panic!("no text judgement piece for {}", other.name()),
     }
 }
@@ -157,7 +157,7 @@ impl Judgements {
                 tree.set_font(text, OsuFont::get_font(Typeface::Venera, 20.0, FontWeight::Bold, false, false));
                 tree.set_scale(text, v2(0.85, 1.0));
                 tree.set_colour(text, ColourInfo::from_color4(colour_for_hit_result(result)));
-                tree.set_text(text, &description(result).to_uppercase());
+                tree.set_text(text, description_upper(result));
                 Body::Default { piece, text }
             }
             _ => {
@@ -173,7 +173,7 @@ impl Judgements {
                 tree.set_spacing(text, v2(5.0, 0.0));
                 tree.set_font(text, OsuFont::get_font(Typeface::Torus, 20.0, FontWeight::Bold, false, false));
                 tree.set_colour(text, ColourInfo::from_color4(colour));
-                tree.set_text(text, &description(result).to_uppercase());
+                tree.set_text(text, description_upper(result));
                 let ring = if is_hit(result) { Some(add_ring_explosion(tree, piece, result, colour, &mut circulars)) } else { None };
                 Body::Text { piece, text, ring }
             }
@@ -391,8 +391,11 @@ fn ring_travel(result: HitResult) -> f32 {
 fn play_ring_explosion(tree: &mut Tree, ring: NodeId, result: HitResult) {
     const START_POSITION_RATIO: f32 = 0.3;
     let travel = ring_travel(result);
-    let children: Vec<NodeId> = tree.node(ring).children.clone();
-    for c in children {
+    let mut children = [NodeId(0); 8];
+    let slice = &tree.node(ring).children;
+    let len = slice.len().min(children.len());
+    children[..len].copy_from_slice(&slice[..len]);
+    for &c in &children[..len] {
         // RNG.NextSingle(0, 360), RNG.NextSingle(travel / 2, travel)
         let direction = 0.0f32 + crate::rng::next_single() * (360.0f32 - 0.0f32);
         let distance = travel / 2.0 + crate::rng::next_single() * (travel - travel / 2.0);

@@ -55,7 +55,10 @@ pub fn dump_node(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<Stri
 /// nodes the update never reached are what they were when last read. Call `read_all` first.
 pub fn dump_node_cached(tree: &Tree, root: NodeId, state: StateFn, lines: &mut Vec<String>) {
     let (di, ci) = match tree.node(root).parent {
-        Some(p) => (tree.node(p).di, tree.node(p).ci),
+        Some(p) => {
+            let dc = tree.draw_cache[p.0 as usize];
+            (dc.di, dc.ci)
+        }
         None => (DrawInfo::IDENTITY, DrawColourInfo::ROOT),
     };
     walk(tree, root, "0".to_string(), 0, &di, &ci, state, true, lines);
@@ -64,9 +67,11 @@ pub fn dump_node_cached(tree: &Tree, root: NodeId, state: StateFn, lines: &mut V
 #[allow(clippy::too_many_arguments)]
 fn walk(tree: &Tree, id: NodeId, path: String, depth: usize, parent_di: &DrawInfo, parent_ci: &DrawColourInfo, state: StateFn, cached: bool, lines: &mut Vec<String>) {
     let n = tree.node(id);
+    let inv = tree.hot[id.0 as usize].inv;
+    let dc = tree.draw_cache[id.0 as usize];
     // what the tree has cached is what the framework would answer (see `Tree::read_all`); a node whose cache is stale computes it
-    let di = if cached && n.inv & crate::cache::INV_DI == 0 { n.di } else { tree.child_draw_info(id, parent_di) };
-    let ci = if cached && n.inv & crate::cache::INV_CI == 0 { n.ci } else { tree.child_draw_colour_info(id, parent_ci, parent_di, &di) };
+    let di = if cached && inv & crate::cache::INV_DI == 0 { dc.di } else { tree.child_draw_info(id, parent_di) };
+    let ci = if cached && inv & crate::cache::INV_CI == 0 { dc.ci } else { tree.child_draw_colour_info(id, parent_ci, parent_di, &di) };
     let mut s = String::with_capacity(512);
     node_json(tree, id, &path, depth, &di, &ci, state(id), &mut s);
     lines.push(s);

@@ -74,6 +74,7 @@ impl Tree {
     pub fn set_segmented_graph(&mut self, id: NodeId, tier_colours: &[crate::colour::SrgbColour], values: &[i32]) {
         let st = SegmentedState { tier_colours: tier_colours.iter().map(|&c| ColourInfo::single(c)).collect(), segments: segments_of(values, tier_colours.len()) };
         self.nodes[id.0 as usize].segmented = Some(Box::new(st));
+        self.sync_cflags(id);
     }
 }
 

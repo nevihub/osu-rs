@@ -289,12 +289,14 @@ impl HealthDisplay {
         self.update_path_progress();
     }
 
-    /// After the layout: `drawSizeLayout` invalid -> `updateContentSize`.
-    pub fn post_update(&mut self, tree: &mut Tree) {
+    /// After the layout: `drawSizeLayout` invalid -> `updateContentSize`. Returns whether width changed.
+    pub fn post_update(&mut self, tree: &mut Tree) -> bool {
         let w = tree.draw_size(self.root).x;
         if w != self.content_width {
             self.update_content_size(tree, w);
+            return true;
         }
+        false
     }
 
     // lazer: ArgonHealthDisplay.HealthChanged

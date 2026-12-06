@@ -44,8 +44,12 @@ pub struct Tree {
     hit_fns: Vec<HitFn>,
     /// Object pools (`pool.rs`).
     pub(crate) pools: Vec<crate::pool::PoolData>,
-    /// The hot, dense per-node data (`cache.rs`), indexed like `nodes`.
+    /// The hot, dense per-node data (`cache.rs`, 12 bytes/node), indexed like `nodes`.
     pub(crate) hot: Vec<Hot>,
+    /// Cached `DrawInfo` and `DrawColourInfo` per node (`cache.rs`), indexed like `nodes`.
+    pub(crate) draw_cache: Vec<CachedDraw>,
+    /// Cached leaf draw records (`emit.rs`), indexed like `nodes`.
+    pub(crate) recs: Vec<crate::emit::Rec>,
     /// Flagged nodes whose parent was clean when they were flagged: where `refresh` starts.
     pub(crate) dirty_roots: Vec<NodeId>,
     /// Nodes whose `IsMaskedAway` went stale (`mask.rs`): where the masking pass starts.
@@ -92,9 +96,13 @@ impl Tree {
         let mut root = Node::new(Kind::Container);
         root.is_alive = true;
         root.ever_alive = true;
+        let mut root_hot = Hot::new(false);
+        root_hot.set_alive(true);
         Tree {
             nodes: vec![root],
-            hot: vec![Hot::new(false)],
+            hot: vec![root_hot],
+            draw_cache: vec![CachedDraw::INITIAL],
+            recs: vec![crate::emit::Rec::None],
             dirty_roots: vec![NodeId(0)],
             mask_roots: vec![NodeId(0)],
             mask_scratch: Vec::new(),
@@ -231,10 +239,14 @@ impl Tree {
         if let Some(i) = self.free.pop() {
             self.nodes[i as usize] = node;
             self.hot[i as usize] = hot;
+            self.draw_cache[i as usize] = CachedDraw::INITIAL;
+            self.recs[i as usize] = crate::emit::Rec::None;
             NodeId(i)
         } else {
             self.nodes.push(node);
             self.hot.push(hot);
+            self.draw_cache.push(CachedDraw::INITIAL);
+            self.recs.push(crate::emit::Rec::None);
             NodeId(self.nodes.len() as u32 - 1)
         }
     }
@@ -260,7 +272,7 @@ impl Tree {
         let kind = self.nodes[id.0 as usize].kind;
         if kind == Kind::Text {
             // SpriteText.IsPresent: not while the text is empty
-            self.hot[id.0 as usize].present = false;
+            self.hot[id.0 as usize].set_present(false);
             self.mark_text(id);
         }
         if kind == Kind::Triangles {
@@ -282,6 +294,7 @@ impl Tree {
         let c = &mut self.nodes[child.0 as usize];
         c.child_id = child_id;
         c.parent = Some(parent);
+        self.hot[child.0 as usize].parent = parent.0;
         self.size_epoch += 1;
         if !c.remove_completed_overridden {
             c.remove_completed_transforms = parent_rct;
@@ -321,6 +334,9 @@ impl Tree {
         c.parent = None;
         c.child_id = 0;
         c.is_alive = false;
+        let ch = &mut self.hot[child.0 as usize];
+        ch.parent = NO_PARENT;
+        ch.set_alive(false);
         if timed {
             self.nodes[parent.0 as usize].timed_children -= 1;
             self.sync_busy(parent);
@@ -337,8 +353,10 @@ impl Tree {
         }
         self.nodes[id.0 as usize] = Node::new(Kind::Container);
         let mut h = Hot::new(false);
-        h.present = false;
+        h.set_present(false);
         self.hot[id.0 as usize] = h;
+        self.draw_cache[id.0 as usize] = CachedDraw::INITIAL;
+        self.recs[id.0 as usize] = crate::emit::Rec::None;
         self.free.push(id.0);
     }
 
@@ -813,7 +831,8 @@ impl Tree {
     }
     /// Makes the node a `BufferedContainer` (with its default effect parameters), or an ordinary container again.
     pub fn set_buffered(&mut self, id: NodeId, b: Option<Buffered>) {
-        self.n(id).buffered = b;
+        self.n(id).buffered = b.map(Box::new);
+        self.sync_cflags(id);
     }
     pub fn set_relative_child_size(&mut self, id: NodeId, v: Vec2) {
         assert!(v.is_finite() && v.x != 0.0 && v.y != 0.0, "RelativeChildSize must be finite and non-zero, but is {v:?}.");
@@ -1586,6 +1605,21 @@ impl Tree {
 
     /// framework: Drawable.DrawInfo
     pub fn draw_info(&self, id: NodeId) -> DrawInfo {
+        if !self.reference {
+            let mut cur = id.0;
+            let mut valid = true;
+            while cur != NO_PARENT {
+                let h = self.hot[cur as usize];
+                if !h.alive() || h.inv & INV_DI != 0 {
+                    valid = false;
+                    break;
+                }
+                cur = h.parent;
+            }
+            if valid {
+                return self.draw_cache[id.0 as usize].di;
+            }
+        }
         let parent = match self.nodes[id.0 as usize].parent {
             Some(p) => self.draw_info(p),
             None => DrawInfo::IDENTITY,
@@ -1625,6 +1659,21 @@ impl Tree {
 
     /// framework: Drawable.DrawColourInfo
     pub fn draw_colour_info(&self, id: NodeId) -> DrawColourInfo {
+        if !self.reference {
+            let mut cur = id.0;
+            let mut valid = true;
+            while cur != NO_PARENT {
+                let h = self.hot[cur as usize];
+                if !h.alive() || h.inv & (INV_DI | INV_CI) != 0 {
+                    valid = false;
+                    break;
+                }
+                cur = h.parent;
+            }
+            if valid {
+                return self.draw_cache[id.0 as usize].ci;
+            }
+        }
         let mut chain = [NodeId(0); 64];
         let mut len = 0;
         let mut cur = Some(id);
@@ -1653,7 +1702,7 @@ impl Tree {
     pub fn screen_space_draw_quad_with(&self, id: NodeId, di: &DrawInfo) -> Quad {
         let rect = self.draw_rectangle(id);
         // lazer: GlowingDrawable.ComputeScreenSpaceDrawQuad: `base.ComputeScreenSpaceDrawQuad().AABBFloat.Inflate(KernelSize(BlurSigma))`
-        if let Some(b) = self.nodes[id.0 as usize].buffered.filter(|b| b.glow) {
+        if let Some(b) = self.nodes[id.0 as usize].buffered.as_deref().filter(|b| b.glow) {
             let aabb = Quad::from_rect(rect).mul(&di.matrix).aabb_float();
             return Quad::from_rect(aabb.inflate(v2(blur_kernel_size(b.blur_sigma.x) as f32, blur_kernel_size(b.blur_sigma.y) as f32)));
         }
@@ -1946,12 +1995,15 @@ impl Tree {
             return;
         }
 
-        let mut i = 0;
-        while i < self.nodes[id.0 as usize].alive.len() {
-            let c = self.nodes[id.0 as usize].alive[i];
-            i += 1;
-            if self.reference || self.hot[c.0 as usize].busy > 0 {
-                self.update_subtree(c, clock);
+        let h = self.hot[id.0 as usize];
+        if self.reference || h.busy > u32::from(h.own_busy()) {
+            let mut i = 0;
+            while i < self.nodes[id.0 as usize].alive.len() {
+                let c = self.nodes[id.0 as usize].alive[i];
+                i += 1;
+                if self.reference || self.hot[c.0 as usize].busy > 0 {
+                    self.update_subtree(c, clock);
+                }
             }
         }
 
@@ -1993,6 +2045,7 @@ impl Tree {
                     let first_time = !child.ever_alive;
                     self.nodes[c.0 as usize].is_alive = true;
                     self.nodes[c.0 as usize].ever_alive = true;
+                    self.hot[c.0 as usize].set_alive(true);
                     self.load_dirty = true;
                     self.insert_alive(id, c);
                     // nothing cached about the subtree can be trusted: it was not kept in step while it was not alive
@@ -2011,6 +2064,7 @@ impl Tree {
                 if child.is_alive || remove_when_not_alive {
                     self.nodes[id.0 as usize].alive.retain(|a| *a != c);
                     self.nodes[c.0 as usize].is_alive = false;
+                    self.hot[c.0 as usize].set_alive(false);
                     changed = true;
                     if remove_when_not_alive {
                         self.nodes[id.0 as usize].children.remove(i);

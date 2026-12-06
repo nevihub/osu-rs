@@ -2,7 +2,7 @@
 //! bind groups, and the instance and mask buffers. Made the first time a frame draws a UI quad, so a program that
 //! never draws one pays nothing (no shader, no pipeline, no memory).
 
-use crate::builder::{UiInst, UiRect};
+use crate::builder::{PassParams, UiInst, UiRect};
 use crate::renderer::GrowBuf;
 use crate::ui_atlas::{UiAtlas, MIP_LEVELS, PAGES_PER_SET};
 
@@ -20,6 +20,8 @@ pub(crate) struct UiGpu {
     /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
     pub pass_buf: GrowBuf,
     pass_bg: Option<wgpu::BindGroup>,
+    /// Last uploaded pass params; when equal to `builder.passes` we skip re-uploading `pass_buf`.
+    pub last_passes: Vec<PassParams>,
     sets: Vec<Option<wgpu::BindGroup>>,
     pub inst_buf: GrowBuf,
     pub mask_buf: GrowBuf,
@@ -74,7 +76,7 @@ impl UiGpu {
             label: Some("ui"),
             source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()),
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Unorm16x4, 4 => Unorm16x4, 5 => Unorm16x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32];
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<UiInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })];
         // framework: BlendingParameters.Mixture and .Additive (source alpha; the alpha channel adds up).
         let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
@@ -138,6 +140,7 @@ impl UiGpu {
             pass_bgl,
             pass_buf: GrowBuf::new(device, "ui pass params", wgpu::BufferUsages::UNIFORM),
             pass_bg: None,
+            last_passes: Vec::new(),
             sets: Vec::new(),
             inst_buf: GrowBuf::new(device, "ui instances", wgpu::BufferUsages::VERTEX),
             mask_buf: GrowBuf::new(device, "ui masks", wgpu::BufferUsages::STORAGE),

@@ -157,9 +157,13 @@ impl SkipOverlay {
         }
     }
 
-    /// `AspectContainer.Update`: `Width = DrawHeight`, after `Tree::update`.
-    pub fn post_update(&mut self, tree: &mut Tree) {
+    /// `AspectContainer.Update`: `Width = DrawHeight`, after `Tree::update`. Returns whether width changed.
+    pub fn post_update(&mut self, tree: &mut Tree) -> bool {
         let h = tree.draw_size(self.aspect).y;
+        if tree.node(self.aspect).size.x == h {
+            return false;
+        }
         tree.set_width(self.aspect, h);
+        true
     }
 }

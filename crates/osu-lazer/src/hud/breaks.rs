@@ -276,23 +276,35 @@ impl BreakOverlay {
     }
 
     /// After `Tree::update`: `BreakOverlay.Update` and the `ParallaxContainer`s' `Update` (which run while the display is present).
-    pub fn post_update(&mut self, tree: &mut Tree, cursor: Vec2) {
+    /// Returns whether any property changed.
+    pub fn post_update(&mut self, tree: &mut Tree, cursor: Vec2) -> bool {
         // lazer: BreakOverlay.Update
         let target = match self.current {
             None => 0.0,
             // remainingTimeForCurrentPeriod: `(float)Math.Max(0, (End - Time.Current - BREAK_FADE_DURATION) / Duration)`
             Some((start, end)) => f64::from(((end - self.now - BREAK_FADE_DURATION) / (end - start)).max(0.0) as f32),
         };
-        let w = f64::from(tree.node(self.remaining_box).size.x);
-        tree.set_width(self.remaining_box, damp_continuously(w, target, 40.0, self.elapsed.abs()) as f32);
+        let mut changed = false;
+        let cur_w = tree.node(self.remaining_box).size.x;
+        let next_w = damp_continuously(f64::from(cur_w), target, 40.0, self.elapsed.abs()) as f32;
+        if next_w != cur_w {
+            tree.set_width(self.remaining_box, next_w);
+            changed = true;
+        }
         let dw = tree.draw_size(self.remaining_box).x;
-        tree.set_height(self.remaining_box, dw.min(8.0));
+        let next_h = dw.min(8.0);
+        if tree.node(self.remaining_box).size.y != next_h {
+            tree.set_height(self.remaining_box, next_h);
+            changed = true;
+        }
 
         if tree.node(self.fade).is_present() {
             for p in &self.arrows.parallax {
                 parallax_update(tree, p, cursor, self.elapsed);
             }
+            changed = true;
         }
+        changed
     }
 
     // lazer: BreakOverlay.updateDisplay

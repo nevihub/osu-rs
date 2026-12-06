@@ -130,11 +130,13 @@ impl SongInfo {
         }
     }
 
-    /// After the layout of the frame: the three `SizePreservingSpriteText.Update`s.
-    pub fn post_update(&mut self, tree: &mut Tree) {
-        self.time_current.update(tree);
-        self.progress_text.update(tree);
-        self.time_left.update(tree);
+    /// After the layout of the frame: the three `SizePreservingSpriteText.Update`s. Returns whether any size changed.
+    pub fn post_update(&mut self, tree: &mut Tree) -> bool {
+        let mut changed = false;
+        changed |= self.time_current.update(tree);
+        changed |= self.progress_text.update(tree);
+        changed |= self.time_left.update(tree);
+        changed
     }
 }
 
@@ -282,9 +284,9 @@ impl SongProgress {
         tree.set_colour(self.audio_bar.fill, col(c));
     }
 
-    /// After the layout of the frame: the three `SizePreservingSpriteText.Update`s.
-    pub fn post_update(&mut self, tree: &mut Tree) {
-        self.info_texts.post_update(tree);
+    /// After the layout of the frame: the three `SizePreservingSpriteText.Update`s. Returns whether any size changed.
+    pub fn post_update(&mut self, tree: &mut Tree) -> bool {
+        self.info_texts.post_update(tree)
     }
 }
 
