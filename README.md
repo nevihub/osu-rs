@@ -40,7 +40,9 @@ These are beta numbers from one PC. Lazer's frame-to-display time includes Windo
 
 Get `osu-rs-setup.exe` or `osu-rs-portable.zip` from [Releases](../../releases). The installer needs no admin rights.
 
-The beta only works on the PC it was built on, because its map list points at that PC's lazer files. Reading your lazer library on first launch is next on the roadmap.
+osu!lazer must be installed on the same PC and started once, so it has made its library. osu-rs reads your maps and skins from lazer. On the first launch it copies lazer's fonts, pictures and sounds from your lazer install into `%LOCALAPPDATA%\osu-rs`. None of lazer's files are in the download. If lazer is somewhere else, set `OSU_RS_LAZER_DIR` to the folder that holds `osu.Game.Resources.dll`.
+
+The download runs on any 64 bit Windows PC from about 2010 on.
 
 ## Can I get banned?
 
@@ -54,7 +56,6 @@ osu-rs is written with AI coding agents and directed by the maintainer. Code onl
 
 ## Roadmap
 
-- Reads your lazer library and lazer's files on first launch, so it works on any PC
 - Mod select search, the remaining settings sections and menu sounds
 - Worst 1 % of frames under 0.5 ms
 - Public benchmark script, with click-to-photon and audio latency for osu-rs, lazer and stable
@@ -70,6 +71,8 @@ Needs Windows, stable Rust and osu!lazer installed. Lazer's fonts, textures and 
 ```sh
 cargo build --release -p osu-app
 ```
+
+That build is tuned for your own processor (`target-cpu=native` in `.cargo/config.toml`), so its exe may not run on another PC. To make an exe you can share, run `python tools/make-pack.py <folder>`. It builds for any x86-64 PC from about 2010 on and packs the exe with the licences, without `.assets`, `reference` or any of lazer's files.
 
 | Crate | Job |
 |---|---|

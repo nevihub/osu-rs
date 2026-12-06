@@ -1,6 +1,7 @@
 ; Inno Setup script for the osu-rs installer. Build:
 ;   ISCC.exe /DSrc=<package folder> /DAppVer=<version> /O<out dir> tools\installer\osu-rs.iss
-; <package folder> holds osu-rs.exe, .assets\ and reference\ (the same files as the portable zip).
+; <package folder> is the output of tools/make-pack.py: osu-rs.exe, README.txt and the licences. Nothing of ppy's is
+; packaged: the game extracts lazer's resources from the player's own lazer install on first launch.
 ; Installs per user (no admin) into %LOCALAPPDATA%\Programs\osu-rs.
 
 #ifndef AppVer
@@ -31,8 +32,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#Src}\osu-rs.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Src}\.assets\*"; DestDir: "{app}\.assets"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Src}\reference\*"; DestDir: "{app}\reference"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Src}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Src}\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Src}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

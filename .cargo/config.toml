@@ -3,6 +3,7 @@
 target-dir = "V:/cargo-target/osu-rs"
 # Build for this PC's processor (Zen 3: AVX2, FMA, BMI2). Rust does not fuse float maths on its own, so results stay
 # identical; the golden tests are re-run with this on. A copy of the exe only runs on processors with these features.
+# Release packages do not use this: tools/make-pack.py sets RUSTFLAGS (which overrides this line) to x86-64-v2.
 # A string, not a list: Cargo joins lists from nested configs, so a worktree in .claude/worktrees would pass the flag
 # twice and miss the sccache entries the main checkout made.
 rustflags = "-C target-cpu=native"
