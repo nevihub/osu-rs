@@ -87,12 +87,21 @@ fn a_circle_nobody_hits_is_missed_when_it_can_no_longer_be_hit() {
     assert!((end - (miss_time + 101.0)).abs() < 1e-6, "lifetime end {end}, expected {}", miss_time + 101.0);
 }
 
+/// `DrawableExtensions.Shake` with `ShakeDuration = 30` (the circle's `ShakeContainer`): +8 after 15 ms, -8 after 45, +8 after 75, -8
+/// after 105, back to 0 after 120 (the oracle's `mods-cl-slider` dump shows -8 at its second step).
 #[test]
-#[should_panic(expected = "ShakeContainer.Shake")]
-fn shake_stops_loudly() {
-    let Some((mut tree, mut scene)) = rig() else { panic!("ShakeContainer.Shake (skipped: no assets)") };
+fn shake_moves_the_container_like_lazer() {
+    let Some((mut tree, mut scene)) = rig() else {
+        skipped!("no assets");
+        return;
+    };
     scene.set_time(&mut tree, 6000.0);
     let idx = scene.index_of(6410.0).expect("circle 6410");
-    // reaches the todo!: note lock is not ported
-    scene.circle_mut(idx).expect("alive").shake();
+    let node = scene.circle_mut(idx).expect("alive").shake_container;
+    scene.circle_mut(idx).expect("alive").shake(&mut tree);
+    for (dt, want) in [(15.0, 8.0), (45.0, -8.0), (75.0, 8.0), (105.0, -8.0), (120.0, 0.0)] {
+        scene.set_time(&mut tree, 6000.0 + dt);
+        let x = tree.node(node).position.x;
+        assert!((x - want).abs() < 1e-3, "{dt} ms after the shake: x {x}, want {want}");
+    }
 }

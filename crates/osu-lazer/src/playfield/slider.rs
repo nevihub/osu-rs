@@ -4,11 +4,11 @@
 //! osu.Game.Rulesets.Osu/Skinning/SnakingSliderBody.cs, SliderBody.cs, Default/PlaySliderBody.cs, Default/DrawableSliderPath.cs,
 //! FollowCircle.cs, Argon/ArgonSliderBody.cs, ArgonSliderBall.cs, ArgonFollowCircle.cs.
 //!
-//! Not ported (each stops with `todo!` where it would matter): `Shake` (note lock), the sliding sample, `SliderInputManager` (the
+//! Not ported (each stops with `todo!` where it would matter): the sliding sample, `SliderInputManager` (the
 //! judge in osu-judge is the input manager: `Tracking` and the nested results come from it), the editor's `SuppressHitAnimations`.
 
 use super::dho::{apply_dim, base_initial, result_name, run_update_state, StateHooks, Timing};
-use super::nested::Nested;
+use super::nested::{Nested, NestedPool};
 use super::PlayfieldAssets;
 use crate::argon::colour::{accent_colour, darken, opacity};
 use crate::argon::fx::{fade_colour, fade_in_from_zero, fade_out, scale_to};
@@ -130,7 +130,7 @@ impl DrawableSlider {
     /// `FadeInFromZero` at its start. PROVEN: oracle repeat_sliders.osu at 1700 ms has no `ArgonSliderBall` under the not yet started
     /// slider at 2282 (a reused drawable), while the not yet started sliders of the first use have it at alpha 1.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, assets: &PlayfieldAssets, depth: f32, mesh_id: u64, recycled: bool) -> DrawableSlider {
+    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, assets: &PlayfieldAssets, depth: f32, mesh_id: u64, recycled: bool, pool: &mut NestedPool) -> DrawableSlider {
         let HitObjectKind::Slider(slider) = &obj.kind else { panic!("DrawableSlider is for sliders") };
         let centre = |tree: &mut Tree, n: NodeId| {
             tree.set_anchor(n, Anchor::CENTRE);
@@ -281,7 +281,7 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, skin.vis, d);
+            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, skin.vis, d, pool);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -712,6 +712,12 @@ impl DrawableSlider {
     /// `Clock.ElapsedFrameTime`.
     pub fn update_after_children(&mut self, tree: &mut Tree, now: f64, elapsed: f64) {
         let completion = ((now - self.start_time) / self.slider.duration()).clamp(0.0, 1.0);
+        // ArgonSliderBall.Update runs with its children, before this slider's UpdateAfterChildren turns the ball: the fill undoes the
+        // rotation of the previous frame (PROVEN: oracle linear.osu at 7992 ms, ball fill 178.28 against a parent rotation of -173.98)
+        if !self.triangles {
+            let applied = tree.node(self.ball.ball_skin).rotation;
+            tree.set_rotation(self.ball.ball_fill, -applied);
+        }
         // Ball.UpdateProgress
         let pos = self.slider.curve_position_at(completion);
         tree.set_position(self.ball.root, v2(pos.x, pos.y));
@@ -724,11 +730,6 @@ impl DrawableSlider {
         if (diff.x * diff.x + diff.y * diff.y).sqrt() >= 0.01 {
             let rot = -90.0 + (-(diff.x as f64).atan2(diff.y as f64) * 180.0 / std::f64::consts::PI) as f32;
             tree.set_rotation(self.ball.ball_skin, rot);
-        }
-        // the ball's fill undoes the rotation of its parent (ArgonSliderBall.Update)
-        if !self.triangles {
-            let applied = tree.node(self.ball.ball_skin).rotation;
-            tree.set_rotation(self.ball.ball_fill, -applied);
         }
 
         // SliderBody?.UpdateProgress(HeadCircle.IsHit ? completionProgress : 0)
@@ -781,8 +782,9 @@ impl DrawableSlider {
         }
     }
 
-    pub fn shake(&mut self) {
-        todo!("DrawableSlider.Shake (note lock): ShakeContainer transforms are not ported")
+    /// lazer: DrawableSlider.Shake (`shakeContainer.Shake()`, `ShakeDuration = 30`). A slider head's `Shake` adds the head circle's own.
+    pub fn shake(&mut self, tree: &mut Tree) {
+        super::dho::shake(tree, self.shake, 30.0);
     }
 
     /// The nodes the slider created, for the owner to check whether the tree freed them.

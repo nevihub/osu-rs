@@ -508,8 +508,9 @@ impl DrawableHitCircle {
     }
 
     /// lazer: DrawableHitCircle.Shake (note lock).
-    pub fn shake(&mut self) {
-        todo!("ShakeContainer.Shake (note lock): Shake transforms of the ShakeContainer are not ported")
+    pub fn shake(&mut self, tree: &mut Tree) {
+        // `shakeContainer = new ShakeContainer { ShakeDuration = 30, ... }`
+        crate::playfield::dho::shake(tree, self.shake_container, 30.0);
     }
 
     /// lazer: ArgonMainCirclePiece.FlashPiece.Update (after the frame's transforms).

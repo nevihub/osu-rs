@@ -53,12 +53,17 @@ impl SubtreeSnapshot {
 impl Tree {
     /// Records the properties of `root` and every node below it (pre-order).
     pub fn snapshot_subtree(&self, root: NodeId) -> SubtreeSnapshot {
+        self.snapshot_subtree_skipping(root, None)
+    }
+
+    /// `snapshot_subtree` leaving out everything below `skip` (the node itself is recorded).
+    pub fn snapshot_subtree_skipping(&self, root: NodeId, skip: Option<NodeId>) -> SubtreeSnapshot {
         let mut nodes = Vec::new();
-        self.snapshot_into(root, &mut nodes);
+        self.snapshot_into(root, skip, &mut nodes);
         SubtreeSnapshot { nodes }
     }
 
-    fn snapshot_into(&self, id: NodeId, out: &mut Vec<NodeProps>) {
+    fn snapshot_into(&self, id: NodeId, skip: Option<NodeId>, out: &mut Vec<NodeProps>) {
         let n = &self.nodes[id.0 as usize];
         out.push(NodeProps {
             id,
@@ -79,16 +84,46 @@ impl Tree {
             transform_delay: n.transform_delay,
             last_update_transforms_time: n.last_update_transforms_time,
         });
+        if skip == Some(id) {
+            return;
+        }
         for &c in &n.children {
-            self.snapshot_into(c, out);
+            self.snapshot_into(c, skip, out);
         }
     }
 
     /// Clears every transform of the snapshot's nodes and writes their recorded properties back, through the setters (so caches and
     /// invalidation see the change).
     pub fn restore_subtree(&mut self, snap: &SubtreeSnapshot) {
-        for p in &snap.nodes {
-            let id = p.id;
+        let ids: Vec<NodeId> = snap.nodes.iter().map(|p| p.id).collect();
+        self.restore_nodes(snap, &ids, true);
+    }
+
+    /// `restore_subtree` onto another subtree of the same shape: the i-th node (pre-order) below `root` takes the i-th recorded node's
+    /// properties (nothing below `skip`), the colours left out when `colour` is false. This is a pooled drawable coming back with what its last use left in
+    /// the values no new transform has reached. Returns false, writing nothing, when the shapes differ in node count.
+    pub fn restore_subtree_onto(&mut self, snap: &SubtreeSnapshot, root: NodeId, skip: Option<NodeId>, colour: bool) -> bool {
+        let mut ids = Vec::with_capacity(snap.nodes.len());
+        self.collect_preorder(root, skip, &mut ids);
+        if ids.len() != snap.nodes.len() {
+            return false;
+        }
+        self.restore_nodes(snap, &ids, colour);
+        true
+    }
+
+    fn collect_preorder(&self, id: NodeId, skip: Option<NodeId>, out: &mut Vec<NodeId>) {
+        out.push(id);
+        if skip == Some(id) {
+            return;
+        }
+        for &c in &self.nodes[id.0 as usize].children {
+            self.collect_preorder(c, skip, out);
+        }
+    }
+
+    fn restore_nodes(&mut self, snap: &SubtreeSnapshot, ids: &[NodeId], colour: bool) {
+        for (p, &id) in snap.nodes.iter().zip(ids) {
             self.clear_transforms(id, None);
             {
                 let n = &mut self.nodes[id.0 as usize];
@@ -107,7 +142,9 @@ impl Tree {
             self.set_scale(id, p.scale);
             self.set_shear(id, p.shear);
             self.set_rotation(id, p.rotation);
-            self.set_colour(id, p.colour);
+            if colour {
+                self.set_colour(id, p.colour);
+            }
             self.set_alpha(id, p.alpha);
             self.set_always_present(id, p.always_present);
             self.set_blending(id, p.blending);

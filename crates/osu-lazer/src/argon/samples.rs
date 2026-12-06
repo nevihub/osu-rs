@@ -26,7 +26,7 @@ pub fn add_sound_chain(tree: &mut Tree, parent: NodeId) -> NodeId {
 }
 
 /// The container the `PoolableSkinnableSample`s of a sound chain hang in.
-fn sample_holder(tree: &Tree, sound: NodeId) -> NodeId {
+pub fn sample_holder(tree: &Tree, sound: NodeId) -> NodeId {
     let audio = tree.node(sound).children[0];
     tree.node(audio).children[0]
 }

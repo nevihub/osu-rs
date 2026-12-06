@@ -111,6 +111,8 @@ pub struct Playfield {
     seen_tracking: Vec<bool>,
     /// finished `DrawableSlider`s waiting in the pool (the next slider created reuses one)
     free_sliders: usize,
+    /// lazer: the pools of the slider's tail, repeat and tick drawables
+    nested_pool: nested::NestedPool,
     /// lazer: `DrawablePool<DrawableSpinner>`: finished spinners (detached, back to what a new one is) with the proxy of each; the next
     /// spinner created takes one
     spinner_pool: Vec<(Box<DrawableSpinner>, NodeId)>,
@@ -195,7 +197,7 @@ impl Playfield {
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
         let len = objects.len();
-        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
+        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -353,7 +355,7 @@ impl Playfield {
                             // DrawablePool<DrawableSlider>.Get: a finished slider's drawable is reused when there is one
                             let recycled = self.free_sliders > 0;
                             self.free_sliders = self.free_sliders.saturating_sub(1);
-                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled);
+                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled, &mut self.nested_pool);
                             // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
                             self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, s.head.approach_circle));
                             Slot::Slider(Box::new(s))
@@ -464,6 +466,18 @@ impl Playfield {
     pub fn begin_frame(&mut self, tree: &mut Tree, judge: &Judge, judgements: &[Judgement]) {
         let time = self.time;
         let elapsed = if self.last_time == f64::MIN { 0.0 } else { time - self.last_time };
+        // lazer: DrawableHitCircle.CheckForResult (input phase): a click the hit policy answered with `ClickAction.Shake` shakes the
+        // circle, a slider head shakes itself (`DrawableSliderHead.Shake`: `base.Shake()`) and its slider
+        for &(i, is_head) in judge.shakes() {
+            match &mut self.slots[i] {
+                Slot::Circle(c) if !is_head => c.shake(tree),
+                Slot::Slider(s) if is_head => {
+                    s.head.shake(tree);
+                    s.shake(tree);
+                }
+                _ => {}
+            }
+        }
         // lazer: the judgement layer's update, which loads the judgements added in the pass before, comes before the hit objects'
         // A press that hits a circle or a slider head is a result of the input phase, before the frame's update: its judgement is loaded in
         // this very update. Every other result comes from a hit object's `Update`, after the layer's.
@@ -548,6 +562,7 @@ impl Playfield {
                         }
                         self.dead_rebuilds += s.path_rebuilds();
                         s.head.piece.release(&self.skin);
+                        self.nested_pool.put_slider(&mut s.tail, &mut s.repeats, &mut s.ticks);
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
                         self.free_sliders += 1;

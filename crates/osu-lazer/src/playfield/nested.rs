@@ -12,11 +12,12 @@ use crate::argon::colour::darken;
 use crate::argon::fx::{fade_out, scale_to};
 use crate::argon::main_circle_piece::OUTER_GRADIENT_SIZE;
 use crate::argon::pieces::{add_circle, add_circular_container, update_circulars, OBJECT_DIMENSIONS};
-use crate::argon::samples::add_samples;
+use crate::argon::samples::{add_sound_chain, fill_samples, sample_holder};
 use crate::argon::ArmedState;
 use osu_core::{HitSample, NestedKind, Slider, SliderNested};
 use osu_judge::HitResult as JResult;
 use osu_ui::node::HitObjectInfo;
+use osu_ui::snapshot::SubtreeSnapshot;
 use osu_ui::{v2, Anchor, Axes, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree};
 
 /// `DrawableSliderTick.ANIM_DURATION`
@@ -66,6 +67,49 @@ pub struct Nested {
     animation_start: f64,
     /// `LoadComplete` has not run yet: the object was not alive when it was created (`Drawable.UpdateSubTree` loads an alive child)
     pending_load: bool,
+    /// `LoadComplete` has run, now or in an earlier use of this pooled drawable
+    loaded: bool,
+    /// the `PausableSkinnableSound` chain, and the samples `DrawableHitObject.Update` adds to it on its first run
+    sound: NodeId,
+    /// where the samples hang (`snapshot` and `restore` leave them out: they come with the first update)
+    holder: NodeId,
+    samples: Vec<HitSample>,
+    samples_loaded: bool,
+    /// the values this drawable's tree was left with once it died (what the pool hands the next user)
+    final_state: Option<SubtreeSnapshot>,
+}
+
+/// lazer: the `DrawablePool`s of the slider's tails, repeats and ticks (`OsuPlayfield.RegisterPool`). A drawable returned by a finished
+/// slider keeps `LoadState.Loaded`; `Get` pops the most recently returned one (a stack), a new one is `Ready` until it is first alive.
+/// PROVEN: oracle linear.osu, no mods: the second repeat (8976 ms) and the tail (9075 ms) of the slider at 8384 ms say `Loaded` while not
+/// alive; in spinner_heavy.osu the first slider's tail is `Ready` until alive.
+#[derive(Default)]
+pub struct NestedPool {
+    /// per kind (tail, repeat, tick): whether each free drawable was loaded, the last one being on top
+    free: [Vec<(bool, Option<SubtreeSnapshot>)>; 3],
+}
+
+impl NestedPool {
+    fn slot(kind: NestedKind) -> usize {
+        match kind {
+            NestedKind::Tail => 0,
+            NestedKind::Repeat => 1,
+            NestedKind::Tick => 2,
+            NestedKind::Head => unreachable!("the head is a DrawableHitCircle"),
+        }
+    }
+
+    /// `DrawablePool.Get`: whether the drawable popped was loaded and the values it was left with (None: the pool is empty, a new one is made).
+    pub fn get(&mut self, kind: NestedKind) -> Option<(bool, Option<SubtreeSnapshot>)> {
+        self.free[Self::slot(kind)].pop()
+    }
+
+    /// `DrawablePool.Return` of every nested drawable of a finished slider, in the order of its nested objects.
+    pub fn put_slider(&mut self, tail: &mut Nested, repeats: &mut [Nested], ticks: &mut [Nested]) {
+        for n in std::iter::once(tail).chain(repeats).chain(ticks) {
+            self.free[Self::slot(n.kind)].push((n.loaded, n.final_state.take()));
+        }
+    }
 }
 
 impl Nested {
@@ -89,6 +133,7 @@ impl Nested {
         triangles: bool,
         vis: ObjectVisibility,
         depth: f32,
+        pool: &mut NestedPool,
     ) -> Nested {
         let type_name = match n.kind {
             NestedKind::Tail => "DrawableSliderTail",
@@ -103,7 +148,9 @@ impl Nested {
         let root = tree.add_with_depth(parent, Kind::Container, depth);
         tree.set_type_name(root, type_name);
         tree.set_remove_completed_transforms(root, false);
-        add_samples(tree, root, samples);
+        // DrawableHitObject.Update loads the samples the first time it runs (`samplesLoaded`), see `load_complete`
+        let sound = add_sound_chain(tree, root);
+        let holder = sample_holder(tree, sound);
         // DrawableOsuHitObject.load
         tree.set_alpha(root, 0.0);
         tree.set_origin(root, Anchor::CENTRE);
@@ -139,6 +186,12 @@ impl Nested {
             timing: Timing { start_time: n.start_time, time_preempt: n.time_preempt, empty_windows: false, sample_length: 0.0 },
             animation_start: n.start_time - n.time_preempt,
             pending_load: false,
+            loaded: false,
+            sound,
+            holder,
+            samples: samples.to_vec(),
+            samples_loaded: false,
+            final_state: None,
         };
 
         match n.kind {
@@ -242,6 +295,16 @@ impl Nested {
         }
         me.circulars = circulars;
 
+        // DrawablePool.Get: a drawable an earlier slider used keeps `Loaded` and the values its last use left (what no transform of this
+        // use has reached yet); the colours follow the accent colour
+        if let Some((true, left)) = pool.get(n.kind) {
+            tree.mark_ever_alive(root);
+            me.loaded = true;
+            if let Some(left) = left {
+                tree.restore_subtree_onto(&left, root, Some(holder), false);
+            }
+        }
+
         // ScaleBindable -> scaleContainer.Scale
         tree.set_scale(me.scale_container, v2(scale, scale));
 
@@ -261,7 +324,13 @@ impl Nested {
         me.update_state(tree, ArmedState::Idle, true);
         // A child that is not alive is not loaded yet: its `LoadComplete` (`updateStateFromResult`) runs in the first update that finds it
         // alive, see `load_complete`.
-        me.pending_load = n.start_time - n.time_preempt > tree.time_of(root);
+        // DrawablePool.Get: a drawable an earlier slider used is loaded already, and its OnApply ran the state update just above
+        if !me.loaded {
+            me.pending_load = n.start_time - n.time_preempt > tree.time_of(root);
+            me.loaded = !me.pending_load;
+        } else {
+            me.pending_load = false;
+        }
         me
     }
 
@@ -269,13 +338,27 @@ impl Nested {
     /// PROVEN (oracle spinner_heavy.osu, the tail at 5913.8 ms keeps the dim of the tail's `applyDimToDrawableHitObject` at 5756 ms: it
     /// ran when the tail came alive, not when the slider was created). Called before the tree's update of the pass.
     pub fn load_complete(&mut self, tree: &mut Tree) {
-        if !self.pending_load {
-            return;
-        }
         let now = tree.time_of(self.root);
         let n = tree.node(self.root);
-        if now >= n.lifetime_start && now < n.lifetime_end {
+        // What the pool keeps of this drawable: its values once it is done (its lifetime ended in this pass's update, before the slider's
+        // own end frees the tree), taken here because the tree frees the nodes in that update.
+        if self.final_state.is_none() && n.ever_alive && now >= n.lifetime_end {
+            self.final_state = Some(tree.snapshot_subtree_skipping(self.root, Some(self.holder)));
+        }
+        if !self.pending_load && self.samples_loaded {
+            return;
+        }
+        let n = tree.node(self.root);
+        let alive = now >= n.lifetime_start && now < n.lifetime_end;
+        // lazer: DrawableHitObject.Update: `if (!samplesLoaded) { samplesLoaded = true; LoadSamples(); }`, in the first update that
+        // reaches the object, loaded before or not (PROVEN: oracle linear.osu, the repeat at 8976 ms holds no sample until it is alive)
+        if alive && !self.samples_loaded {
+            self.samples_loaded = true;
+            fill_samples(tree, self.sound, &self.samples);
+        }
+        if self.pending_load && alive {
             self.pending_load = false;
+            self.loaded = true;
             let state = match self.result {
                 None => ArmedState::Idle,
                 Some(r) if r.is_hit() => ArmedState::Hit,
@@ -366,8 +449,11 @@ impl Nested {
                 break;
             }
             let mut aim_rotation = (aim.y - pos.y).atan2(aim.x - pos.x).to_degrees();
-            while (aim_rotation - self.arrow_rotation).abs() > 180.0 {
-                aim_rotation += if aim_rotation < self.arrow_rotation { 360.0 } else { -360.0 };
+            // `Arrow.Rotation`: the property itself, which a pooled drawable keeps from its last use (PROVEN: oracle linear.osu, no mods,
+            // the repeat at 8976 ms says -277.0 before it is alive, the angle of its first frame wrapped around the old one)
+            let current = if self.arrow_exists(tree) { tree.node(self.arrow.expect("repeat arrow")).rotation } else { self.arrow_rotation };
+            while (aim_rotation - current).abs() > 180.0 {
+                aim_rotation += if aim_rotation < current { 360.0 } else { -360.0 };
             }
             if !self.has_rotation {
                 self.arrow_rotation = aim_rotation;
@@ -376,14 +462,17 @@ impl Nested {
                 // Interpolation.ValueAt(Math.Clamp(ElapsedFrameTime, 0, 100), Rotation, aimRotation, 0, 50, Easing.OutQuint)
                 let e = elapsed.clamp(0.0, 100.0);
                 let t = Easing::OutQuint.apply(((e - 0.0) / 50.0).clamp(-1e300, 1e300));
-                let r = self.arrow_rotation;
+                let r = current;
                 self.arrow_rotation = (r as f64 + (aim_rotation as f64 - r as f64) * t) as f32;
             }
             if self.arrow_exists(tree) {
                 tree.set_rotation(self.arrow.expect("repeat arrow"), self.arrow_rotation);
             }
         }
-        self.update_arrow(tree, now);
+        // ArgonReverseArrow.Update only runs while the repeat is alive and present: before that the arrow keeps what the last use left
+        if tree.node(self.root).is_alive {
+            self.update_arrow(tree, now);
+        }
     }
 
     /// Whether the reverse arrow's nodes are still in the tree. The tree frees a node whose lifetime has ended, and its id is then

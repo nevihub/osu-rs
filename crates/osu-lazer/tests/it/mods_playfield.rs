@@ -145,11 +145,10 @@ fn classic_matches_lazer() {
     check_with("linear", "mods-cl", "CL", Some("linear.CL.mixed.frames.json"));
 }
 
-/// The pass in which Classic's slider result (a Great on the slider tail) is shown, 6588 to 6612 ms (oracle `--times 6588,...,6612`, golden `mods-cl-slider`).
-/// UNFINISHED: the ring particles of the tail's SmallTickHit judgement (`pf.4.3`) differ by up to 10 px: the framework RNG draws of the judgement
-/// rings are in another order than the oracle's in the pass the slider's own judgement is added. Run with `--ignored` to see it.
+/// The pass in which Classic's slider result (a Great on the slider tail) is shown, 6588 to 6612 ms (oracle `--times 6588,...,6612`, golden
+/// `reference/golden/ui/mods-cl-slider`). The replay clicks circle 6410 too early: the hit policy answers `ClickAction.Shake` and the
+/// circle's `ShakeContainer` moves (`DrawableExtensions.Shake`), which the compare caught as a 10 px difference of the whole circle.
 #[test]
-#[ignore = "UNFINISHED: ring particle RNG order around the Classic slider result differs from lazer (see the doc comment)"]
 fn classic_slider_result_matches_lazer() {
     check_with("linear", "mods-cl-slider", "CL", Some("linear.CL.mixed.frames.json"));
 }
@@ -257,4 +256,11 @@ fn flashlight_pixels_across_a_break_match_lazer() {
         }
         Err(e) => panic!("pixel check against {} failed (ours kept in {}):\n{e}", dump.display(), dir.display()),
     }
+}
+
+/// No mods, autoplay, around the slider's end and the circle after it (oracle `ui-tree player --map linear.osu --times 7992,8800,...,9400`,
+/// golden `reference/golden/ui/nm-slider`).
+#[test]
+fn no_mod_slider_matches_lazer() {
+    check("linear", "nm-slider", "");
 }

@@ -148,6 +148,16 @@ impl Tree {
         &self.nodes[id.0 as usize]
     }
 
+    /// A subtree that stands for a pooled drawable which an earlier use already loaded (`LoadState.Loaded` stays through
+    /// `DrawablePool.Return` and `Get`): its nodes count as having been alive, so they say `Loaded` before their parent makes them alive.
+    pub fn mark_ever_alive(&mut self, id: NodeId) {
+        self.nodes[id.0 as usize].ever_alive = true;
+        for i in 0..self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            self.mark_ever_alive(c);
+        }
+    }
+
     pub(crate) fn n(&mut self, id: NodeId) -> &mut Node {
         &mut self.nodes[id.0 as usize]
     }

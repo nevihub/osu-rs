@@ -11,7 +11,7 @@ use crate::argon::fx::{fade_colour, fade_in_from_zero, fade_out};
 use crate::argon::ArmedState;
 use osu_core::HitWindows;
 use osu_judge::HitResult as JResult;
-use osu_ui::{Color4, ColourInfo, Easing, NodeId, Tree};
+use osu_ui::{Color4, ColourInfo, Easing, NodeId, Op, Tree};
 
 /// What the state machine reads of a hit object.
 #[derive(Clone, Copy, Debug)]
@@ -124,4 +124,20 @@ pub fn result_name(r: Option<JResult>) -> &'static str {
         None => "None",
         Some(r) => r.name(),
     }
+}
+
+/// lazer: osu.Game/Extensions/DrawableExtensions.cs `Shake(shakeDuration, shakeMagnitude = 8, maximumLength = null)`, as
+/// `ShakeContainer.Shake()` calls it: the transforms start at the current time of the container's clock.
+pub fn shake(tree: &mut Tree, target: NodeId, shake_duration: f64) {
+    const MAGNITUDE: f32 = 8.0;
+    let s = tree.apply_op(target, Op::MoveToX { x: MAGNITUDE, duration: shake_duration / 2.0, easing: Easing::OutSine });
+    let s = tree.seq_then(s, 0.0);
+    let s = tree.seq_append_op(s, Op::MoveToX { x: -MAGNITUDE, duration: shake_duration, easing: Easing::InOutSine });
+    let s = tree.seq_then(s, 0.0);
+    // the maximum length is not set: the second shake is always played
+    let s = tree.seq_append_op(s, Op::MoveToX { x: MAGNITUDE, duration: shake_duration, easing: Easing::InOutSine });
+    let s = tree.seq_then(s, 0.0);
+    let s = tree.seq_append_op(s, Op::MoveToX { x: -MAGNITUDE, duration: shake_duration, easing: Easing::InOutSine });
+    let s = tree.seq_then(s, 0.0);
+    tree.seq_append_op(s, Op::MoveToX { x: 0.0, duration: shake_duration / 2.0, easing: Easing::InSine });
 }

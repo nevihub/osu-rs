@@ -252,6 +252,9 @@ pub struct Judge {
 }
 
 struct State {
+    /// The hit circles and slider heads (object index, is a head) the hit policy told to shake (`ClickAction.Shake`) since the last
+    /// `Judge::update`: lazer's `DrawableHitCircle.CheckForResult` calls `Shake()` for them.
+    shakes: Vec<(usize, bool)>,
     objs: Vec<Obj>,
     /// Alive objects that are not judged yet, ascending by (start time, index): lazer's
     /// `HitObjectContainer.AliveObjects` without the judged ones that are still fading out (see `Obj::expire` and
@@ -353,13 +356,19 @@ impl Judge {
         let rate = map.mods.rate;
         let gameplay_start = map.objects.first().map_or(f64::NEG_INFINITY, |o| o.start_time - 2000.0);
 
-        let st = State { objs, alive, next_spawn: 0, now: f64::NEG_INFINITY, cursor: Vec2::ZERO, have_cursor: false, pressed: [false; 2], score, health, rate, gameplay_start };
+        let st = State { shakes: Vec::with_capacity(64), objs, alive, next_spawn: 0, now: f64::NEG_INFINITY, cursor: Vec2::ZERO, have_cursor: false, pressed: [false; 2], score, health, rate, gameplay_start };
 
         Judge { map, st }
     }
 
     pub fn map(&self) -> &Arc<PlayableBeatmap> {
         &self.map
+    }
+
+    /// The hit circles and slider heads (object index, is a head) that shook in the last `update` or `update_stepped`: a click the hit
+    /// policy answered with `ClickAction.Shake` (too early, or note-locked behind an earlier object).
+    pub fn shakes(&self) -> &[(usize, bool)] {
+        &self.st.shakes
     }
 
     pub fn score(&self) -> &ScoreState {
@@ -544,6 +553,7 @@ impl Judge {
     /// the next calls, with the offsets of a pass at `time` (not what lazer would have said step by step).
     /// Does not allocate once `out` has room and the stepping stayed within lazer's frame stability.
     pub fn update(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
+        self.st.shakes.clear();
         let m: &PlayableBeatmap = &self.map;
         self.st.update(m, time, cursor, left, right, out);
     }
@@ -566,6 +576,7 @@ impl Judge {
     /// lazer: FrameStabilityContainer.updateClock / applyFrameStability. lazer also stops the catch-up loop after 10 ms
     /// of real time and goes on in the next host frame; here it always finishes, which gives the same judgements.
     pub fn update_stepped(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) -> usize {
+        self.st.shakes.clear();
         let m: &PlayableBeatmap = &self.map;
         let mut passes = 0;
 
@@ -900,6 +911,10 @@ impl State {
             }
 
             let action = self.check_hittable(m, i, is_head, o.start_time, self.now, result);
+            // lazer: DrawableHitCircle.CheckForResult: `if (clickAction == ClickAction.Shake) Shake();`
+            if action == ClickAction::Shake {
+                self.shakes.push((i, is_head));
+            }
 
             // A shaken click, or one outside every window, does not judge anything.
             if let (Some(result), ClickAction::Hit) = (result, action) {
