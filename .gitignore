@@ -19,3 +19,5 @@
 /crates/osu-app/proof/stable-options/
 __pycache__/
 /osu-rs-new.exe
+/crates/*/proof/**/*.png
+/crates/*/proof/*.png
