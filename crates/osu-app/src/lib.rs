@@ -78,4 +78,5 @@ pub mod sounds;
 pub mod textbuf;
 pub mod timed;
 pub mod ui_assets;
+pub mod updater;
 pub mod visible;

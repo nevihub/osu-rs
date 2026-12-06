@@ -80,6 +80,7 @@ pub enum Field {
     LightenBreaks,
     ShowLoader,
     StableRules,
+    CheckUpdates,
     OpenFolder,
     ClearCache,
     ExportDiagnostics,
@@ -104,7 +105,16 @@ type SectionDef = (&'static str, usize, &'static [GroupDef]);
 const SECTIONS: &[SectionDef] = &[
     // Stable's General holds sign-in, language and updates; the one thing osu-rs has of it is the "Open osu! folder"
     // button, here for the program's own folder.
-    ("GENERAL", 0, &[("FOLDER", &[(Field::OpenFolder, Kind::Button, "Open osu-rs folder", "")])]),
+    (
+        "GENERAL",
+        0,
+        &[
+            ("FOLDER", &[(Field::OpenFolder, Kind::Button, "Open osu-rs folder", "")]),
+            // osu-rs's own switch: on, it looks for a newer release when it starts and downloads it in the background (src/updater.rs); off, it
+            // makes no network request at all
+            ("UPDATES", &[(Field::CheckUpdates, Kind::Check, "Check for updates at start", "")]),
+        ],
+    ),
     (
         "GRAPHICS",
         1,
@@ -667,6 +677,7 @@ impl Options {
                         Field::DisableMouse => settings::update(|s| s.disable_mouse_buttons = !s.disable_mouse_buttons),
                         Field::ShowLoader => settings::update(|s| s.show_loader = !s.show_loader),
                         Field::StableRules => settings::update(|s| s.stable_rules = !s.stable_rules),
+                        Field::CheckUpdates => settings::update(|s| s.check_updates = !s.check_updates),
                         _ => settings::update(|s| s.raw_input = !s.raw_input),
                     };
                 }
@@ -950,6 +961,7 @@ impl Options {
                     Field::DisableMouse => set.disable_mouse_buttons,
                     Field::ShowLoader => set.show_loader,
                     Field::StableRules => set.stable_rules,
+                    Field::CheckUpdates => set.check_updates,
                     _ => set.raw_input,
                 };
                 let fill = if on { PINK } else { [0.0; 4] };
@@ -1061,7 +1073,7 @@ mod tests {
         for w in lay.items.windows(2) {
             assert!(w[0].y + w[0].h <= w[1].y + 1e-3, "{:?} overlaps {:?}", w[0].field, w[1].field);
         }
-        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::DisableMouse, Field::HitLighting, Field::LightenBreaks, Field::ShowLoader, Field::StableRules, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
+        for f in [Field::Master, Field::Music, Field::Effects, Field::Offset, Field::Exclusive, Field::FrameLimit, Field::Display, Field::Presentation, Field::Controls, Field::Dim, Field::CursorSize, Field::Skin, Field::KeyLeft, Field::KeyRight, Field::RawInput, Field::DisableMouse, Field::HitLighting, Field::LightenBreaks, Field::ShowLoader, Field::StableRules, Field::CheckUpdates, Field::OpenFolder, Field::ClearCache, Field::ExportDiagnostics] {
             assert!(lay.items.iter().any(|r| r.field == f), "{f:?}");
         }
     }

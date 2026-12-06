@@ -202,6 +202,8 @@ pub const FLAGS: &[FlagSpec] = &[
     // `OsuSetting.Prefer24HourTime` (the toolbar clock). lazer's second default follows the system culture; osu-rs starts with 24 hours (shortcut: no culture lookup).
     flag_spec("show_unicode", false, true),
     flag_spec("prefer_24_hour", true, true),
+    // osu-rs: the update check at start (lazer checks whenever it is a deployed build; there is no switch)
+    flag_spec("check_updates", true, true),
     // menu cursor: only its tap sound is ported
     flag_spec("cursor_rotation", true, false),
     // MenuTipDisplay is not ported
@@ -284,6 +286,8 @@ pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("background_source", &["Skin", "Beatmap", "Beatmap (with storyboard / video)"], 0, false),
     choice_spec("seasonal", &["Always", "Sometimes", "Never"], 1, false),
     // BeatmapCarousel.NextRandom
+    // General > Updates. lazer: `ReleaseStream` (Lazer, Tachyon); osu-rs's releases are the stable ones, or those and the betas
+    choice_spec("release_stream", &["Release", "Beta"], 1, true),
     choice_spec("random_algorithm", &["Never repeat", "True random"], 0, true),
     choice_spec("hotkey_style", &["Sequential", "Classic"], 0, false),
     choice_spec("score_display", &["Standardised", "Classic"], 0, true),

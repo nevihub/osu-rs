@@ -1,4 +1,4 @@
-//! The one HTTP client of this program: `ureq` 3 with rustls (`default-features = false, features = ["rustls"]`).
+//! The one HTTP client of this program: `ureq` 3 with rustls on `ring`, set up by `osu_update::ring_tls`.
 //! It implements [`osu_skin::nuget::Downloader`], so tests swap it for a fake and never touch the network.
 
 use osu_skin::nuget::Downloader;
@@ -21,7 +21,8 @@ impl Http {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_per_read(Some(Duration::from_secs(30)))
-            .user_agent("osu-rs")
+            .user_agent(osu_update::user_agent())
+            .tls_config(osu_update::ring_tls())
             .build();
         Self { agent: config.into() }
     }

@@ -68,6 +68,7 @@ fn gpu_timing_env() -> bool {
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
     crate::lazer_settings::paint(scene, r.size());
     crate::lazer_toolbar::paint(scene, r.size());
+    crate::updater::paint(scene, r.size());
     // A frame whose screen did not call `feed_tablet` is read here, a little after it read input.
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
@@ -96,6 +97,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost
     let size = host.size();
     crate::lazer_settings::paint(scene, size);
     crate::lazer_toolbar::paint(scene, size);
+    crate::updater::paint(scene, size);
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
             h.feed_tablet(crate::rawinput::qpc_now());
@@ -124,6 +126,7 @@ pub fn feed_gpu(t: Option<std::time::Duration>) {
 
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
     crate::lazer_toolbar::play_samples(audio);
+    crate::updater::play_samples(audio);
     with(|h| {
         // the settings overlay's hover, click and toggle sounds
         if let Some(l) = h.lazer_options.as_mut() {

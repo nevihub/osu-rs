@@ -345,6 +345,8 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPre
     game.window = None;
     drop(game);
     println!("timing: window and sound released at {:.0} ms of the run", hub::since_start_ms());
+    // lazer applies a downloaded update when the game exits; a click on the ready notification also starts the new version
+    crate::updater::finish();
     failed.map_or(Ok(()), Err)
 }
 
@@ -447,6 +449,10 @@ impl Game<'_, '_, '_> {
     }
 
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
+        // the update notifications sit above everything: a press on a toast is theirs
+        if crate::updater::route(event) {
+            return true;
+        }
         // lazer's toolbar sits above the settings overlay: its bar takes the presses over it
         if crate::lazer_toolbar::route(event) {
             return true;
@@ -767,9 +773,25 @@ impl Game<'_, '_, '_> {
         }
     }
 
+    /// Updates: the check starts once the menu is up; the notifications follow the worker (not during a play); a click on "Update ready
+    /// to install" quits through the normal path, and `updater::finish` puts the update in place after the window is gone.
+    fn sync_updater(&mut self, el: &ActiveEventLoop) {
+        let Some(w) = &self.window else { return };
+        // a few seconds in: the start-up animations and the library are done, and the worker thread competes with nothing
+        if self.menu.is_some() && self.started && hub::since_start_ms() > 3000.0 {
+            crate::updater::maybe_start();
+        }
+        let s = w.inner_size();
+        let in_gameplay = self.play.is_some() || self.pending.is_some();
+        if crate::updater::frame(in_gameplay, [s.width as f32, s.height as f32]) {
+            self.quit(el);
+        }
+    }
+
     /// Acts on what the screen that just handled an event decided: a play ended, or the menu chose.
     fn settle(&mut self, el: &ActiveEventLoop) {
         self.sync_toolbar();
+        self.sync_updater(el);
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
             let Some(gfx) = self.take_gfx() else { return self.quit(el) };
             let mut play = self.play.take().expect("a play that just ended");

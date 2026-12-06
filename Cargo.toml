@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/osu-core", "crates/osu-audio", "crates/osu-render", "crates/osu-app", "crates/osu-stretch", "crates/osu-library", "crates/osu-judge", "crates/osu-skin", "crates/osu-menu", "crates/osu-ui", "crates/osu-lazer", "crates/osu-pp", "crates/osu-replay"]
+members = ["crates/osu-core", "crates/osu-audio", "crates/osu-render", "crates/osu-app", "crates/osu-stretch", "crates/osu-library", "crates/osu-judge", "crates/osu-skin", "crates/osu-menu", "crates/osu-ui", "crates/osu-lazer", "crates/osu-pp", "crates/osu-replay", "crates/osu-update"]
 
 [workspace.dependencies]
 fontdue = "0.9.5"

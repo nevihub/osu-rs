@@ -236,6 +236,11 @@ pub struct Settings {
     pub render_thread: bool,
     /// Titles, artists and the like show in their original (unicode) language (lazer: framework `ShowUnicode`, default off).
     pub show_unicode: bool,
+    /// Look for a newer release when osu-rs starts, and download it in the background (lazer: always, for a deployed build; the
+    /// switch is osu-rs's). Off: no web request at all. Default on.
+    pub check_updates: bool,
+    /// The release stream (lazer: `OsuSetting.ReleaseStream`): `true` also offers the `-beta` releases, `false` only the others.
+    pub release_beta: bool,
     /// The toolbar clock shows 24-hour time (lazer: `Prefer24HourTime`, whose default follows the system culture; osu-rs starts with 24 hours).
     pub prefer_24_hour: bool,
     /// The toolbar clock's look: the `ToolbarClockDisplayMode` name (lazer: `ToolbarClockDisplayMode`, default `Full`).
@@ -280,6 +285,8 @@ impl Default for Settings {
             render_thread: false,
             show_unicode: false,
             prefer_24_hour: true,
+            check_updates: true,
+            release_beta: true,
             clock_mode: "Full".into(),
         }
     }
@@ -331,6 +338,8 @@ impl Settings {
             "render_thread": self.render_thread,
             "show_unicode": self.show_unicode,
             "prefer_24_hour_time": self.prefer_24_hour,
+            "check_for_updates": self.check_updates,
+            "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "toolbar_clock_display_mode": self.clock_mode,
         })
     }
@@ -444,6 +453,12 @@ impl Settings {
         }
         if let Some(b) = flag("render_thread") {
             s.render_thread = b;
+        }
+        if let Some(b) = flag("check_for_updates") {
+            s.check_updates = b;
+        }
+        if let Some(r) = v.get("release_stream").and_then(Value::as_str) {
+            s.release_beta = !r.eq_ignore_ascii_case("release");
         }
         s
     }

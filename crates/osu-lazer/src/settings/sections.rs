@@ -6,7 +6,7 @@
 //!
 //! Every control lazer's offline sections show is here. One osu-rs has no feature for is shown disabled (the model's `FLAGS`, `NUMS` and
 //! `CHOICES` say which: `available: false`), as lazer draws a bindable that cannot change. Left out: the Online, Account and
-//! multiplayer sections, the update and quick-action subsections of General, the `HintText` of every item but "Hit animations" (its icon and tooltip are shown), the hint notes of the mouse and
+//! multiplayer sections, the quick-action subsections of General (the update subsection is there with the app's extras), the `HintText` of every item but "Hit animations" (its icon and tooltip are shown), the hint notes of the mouse and
 //! installation items other than the installation one, and the sections of the other rulesets.
 
 use super::dropdown::{dropdown_item, settings_button, settings_button_ex, settings_note, ButtonOpts};
@@ -107,6 +107,8 @@ pub struct SectionCtx<'a> {
     pub open_keys: Rc<dyn Fn()>,
     /// the "Open osu! folder" button
     pub open_folder: Rc<dyn Fn()>,
+    /// the "Check for updates" button
+    pub check_updates: Rc<dyn Fn()>,
 }
 
 fn flag(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, m: &SettingsModel, caption: &str, key: &str) {
@@ -164,6 +166,17 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         dropdown_item(tree, input, sx, flow, "FormEnumDropdown", "Language", m.language.clone());
         flag(tree, input, sx, flow, m, "Prefer metadata in original language", "show_unicode");
         flag(tree, input, sx, flow, m, "Prefer 24-hour time display", "prefer_24_hour");
+        // lazer: UpdateSettings (between the language and the installation): the release stream and the check button. The check box is osu-rs's:
+        // it switches the check at start off, and with it off osu-rs makes no web request at all. Only with the app's own extras: the oracle's
+        // panel is an offline build with no update manager.
+        if c.app_extras {
+            let flow = sub(tree, sx, &mut s, "UpdateSettings", "Updates");
+            choice(tree, input, sx, flow, m, "Release stream", "release_stream");
+            keywords(sx, &["version"]);
+            flag(tree, input, sx, flow, m, "Check for updates when osu-rs starts", "check_updates");
+            let check = c.check_updates.clone();
+            settings_button_ex(tree, input, sx, flow, "Check for updates", ButtonOpts::NORMAL, Box::new(move || check()));
+        }
         // lazer: InstallationSettings. "Change folder location" would move the library: osu-rs only reads lazer's, so it stays disabled.
         let flow = sub(tree, sx, &mut s, "OracleInstallationSettings", "Installation");
         let open = c.open_folder.clone();

@@ -23,6 +23,7 @@ pub mod hud;
 pub mod main_menu;
 pub mod mod_select;
 pub mod overlay;
+pub mod notification;
 pub mod number_format;
 pub mod popover;
 pub mod player_loader;

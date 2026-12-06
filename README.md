@@ -60,6 +60,8 @@ The download runs on any 64 bit Windows PC from about 2010 on.
 
 osu-rs has no login, sends no scores and never talks to osu! servers. It doesn't touch or inject into osu! or osu!lazer. It only reads your lazer maps and skins, and never writes to them.
 
+osu-rs checks GitHub for a newer release when it starts and downloads it in the background. It installs on the next restart, or when you click the notification. That check sends only `osu-rs/<version>`. Switch it off under Settings > General > Updates. With it off, and with lazer installed, osu-rs makes no network request.
+
 ## How we know it matches lazer
 
 osu-rs doesn't copy lazer's behaviour by eye. [`tools/lazer-oracle`](tools/lazer-oracle) is a C# program that loads lazer's own DLLs, runs them on a test case and writes down every answer as JSON. The Rust tests then check osu-rs against those files:

@@ -106,6 +106,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "song_select_blur" => s.song_select_blur = *v,
             "show_unicode" => s.show_unicode = *v,
             "prefer_24_hour" => s.prefer_24_hour = *v,
+            "check_updates" => s.check_updates = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
             // a control of a feature osu-rs does not have is disabled and never reports a change
@@ -122,6 +123,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "random_algorithm" => s.true_random = *i == 1,
             // lazer: ScoringMode: Standardised, Classic
             "score_display" => s.classic_score = *i == 1,
+            // lazer: ReleaseStream: Release, Beta
+            "release_stream" => s.release_beta = *i == 1,
             other => debug_assert!(false, "no setting behind the dropdown {other}"),
         },
     }
@@ -176,6 +179,8 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("song_select_blur").set_silent(s.song_select_blur);
     m.flag("show_unicode").set_silent(s.show_unicode);
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
+    m.flag("check_updates").set_silent(s.check_updates);
+    m.choice("release_stream").set_silent(usize::from(s.release_beta));
     m.flag("always_first_combo_break").set_silent(s.first_combo_break.unwrap_or(base.always_play_first_combo_break));
     m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
     m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);
@@ -454,6 +459,7 @@ impl LazerSettings {
                         crate::diag_warn!("settings: {e}");
                     }
                 }
+                PanelEvent::CheckForUpdates => crate::updater::check_now(),
                 PanelEvent::CloseRequested => self.close(),
             }
         }
