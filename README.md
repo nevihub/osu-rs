@@ -7,7 +7,7 @@
 
 osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
-osu-rs is an unofficial practice client for osu!standard. It plays your lazer maps and skins with lazer's rules and look, and it adds practice tools. It runs offline and never connects to osu! servers.
+osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It runs offline and never connects to osu! servers.
 
 ## Performance
 
@@ -52,7 +52,7 @@ Other additions:
 
 Get `osu-rs-setup.exe` or `osu-rs-portable.zip` from [Releases](../../releases). The installer needs no admin rights.
 
-osu!lazer must be installed on the same PC and started once, so it has made its library. osu-rs reads your maps and skins from lazer. On the first launch it copies lazer's fonts, pictures and sounds from your lazer install into `%LOCALAPPDATA%\osu-rs`. None of lazer's files are in the download. If lazer is somewhere else, set `OSU_RS_LAZER_DIR` to the folder that holds `osu.Game.Resources.dll`.
+osu!lazer doesn't need to be installed. If it is, osu-rs reads your lazer maps and skins and copies lazer's fonts, pictures and sounds from your install. If it isn't, the first launch downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks them against a pinned SHA-256. Either way they go to `%LOCALAPPDATA%\osu-rs`, and none of lazer's files are in the download. osu-rs also finds osu! stable's Songs folder, and you can drop `.osz` maps and `.osk` skins on the window to import them. If lazer is somewhere else, set `OSU_RS_LAZER_DIR` to the folder that holds `osu.Game.Resources.dll`.
 
 The download runs on any 64 bit Windows PC from about 2010 on.
 
@@ -95,7 +95,7 @@ osu-rs is Windows only and osu!standard only. It isn't a replacement for lazer: 
 <details>
 <summary>Building and project layout</summary>
 
-Needs Windows, stable Rust and osu!lazer installed. Lazer's fonts, textures and sounds are extracted from its `ppy.osu.Game.Resources` package into `.assets/`, which is not in this repo.
+Needs Windows and stable Rust. Lazer's fonts, textures and sounds are extracted from the `ppy.osu.Game.Resources` package (from a lazer install or nuget.org) into `.assets/`, which is not in this repo.
 
 Also not in this repo, because they hold other people's content or are made per PC: `.tools/dotnet` (.NET 10, for the oracle), `reference/upstream` (lazer and osu-framework source, versions in `reference/upstream.lock`), `reference/maps` (test maps) and `reference/golden/*.json` (the oracle's answers).
 

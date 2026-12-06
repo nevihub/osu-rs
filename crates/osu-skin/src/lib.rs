@@ -22,6 +22,7 @@ mod files;
 mod index;
 mod ini;
 pub mod lazer_resources;
+pub mod nuget;
 mod skin;
 mod sound;
 mod stack;

@@ -28,6 +28,8 @@ pollster = { workspace = true }
 serde_json = { workspace = true }
 rtrb = { workspace = true }
 winit = { workspace = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

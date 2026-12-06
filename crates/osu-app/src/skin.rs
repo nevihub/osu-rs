@@ -125,6 +125,9 @@ pub fn cache_classic_dir() -> Option<PathBuf> {
 
 /// `.assets/<name>` as a development checkout has it: next to the working directory, the executable or the source tree.
 pub fn dev_dir(name: &str) -> Option<PathBuf> {
+    if osu_skin::lazer_resources::lazer_hidden() {
+        return None;
+    }
     let rel = format!(".assets/{name}");
     let mut cands: Vec<PathBuf> = vec![PathBuf::from(&rel)];
     if let Ok(exe) = std::env::current_exe() {
@@ -145,14 +148,17 @@ pub enum AssetSource {
     Lazer { dir: PathBuf, extracted_now: bool },
     /// Left over from an earlier extraction while lazer itself cannot be found.
     OldCache(PathBuf),
+    /// Downloaded from ppy's public NuGet packages on this or an earlier launch (no lazer on this PC).
+    Nuget(PathBuf),
     /// The repository's `.assets/lazer`, for development.
     Dev(PathBuf),
 }
 
 /// Makes lazer's resources available before the first screen: extracts them from the player's lazer install into
 /// `%LOCALAPPDATA%\osu-rs\lazer-resources` when that cache is missing or older than the install (the first launch
-/// takes about a second, later ones a few stat calls). Falls back to an earlier extraction, then to `.assets/lazer`
-/// of a development checkout. The error says what to do when none of these exists. lazer's folder is only read.
+/// takes about a second, later ones a few stat calls). Falls back to an earlier extraction (also one downloaded from
+/// NuGet, see [`osu_skin::nuget`]), then to `.assets/lazer` of a development checkout. The `Err` of a PC with none of
+/// these is the cue for [`crate::firstrun`] to download the resources. lazer's folder is only read.
 pub fn prepare_assets() -> Result<AssetSource, String> {
     use osu_skin::lazer_resources as lr;
     if let Ok(p) = std::env::var("OSU_RS_ASSETS")
@@ -186,6 +192,11 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
         (Err(e), _) => e.to_string(),
     };
     if let Some(c) = cache_lazer_dir() {
+        if let Some(root) = lr::default_resources_dir()
+            && osu_skin::nuget::cache_is_from_nuget(&root)
+        {
+            return Ok(AssetSource::Nuget(c));
+        }
         eprintln!("lazer resources: {why}; using the earlier extraction in {}", c.display());
         return Ok(AssetSource::OldCache(c));
     }

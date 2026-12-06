@@ -46,20 +46,28 @@ fn run(mut args: args::Args) -> Result<(), String> {
     // goes on without them (its screens say what is missing); a window needs them.
     match osu_app::skin::prepare_assets() {
         Ok(src) => eprintln!("lazer resources: {src:?}"),
-        Err(msg) if args.list_only || args.offscreen() || args.sound_report => osu_app::diag_warn!("{msg}"),
-        Err(msg) => return Err(msg),
+        Err(msg) if args.list_only || args.offscreen() || args.sound_report => osu_app::diag_warn!("{}", osu_app::firstrun::describe_missing(&msg)),
+        // No lazer and no earlier download: a first-launch screen downloads ppy's public resources package (once).
+        Err(msg) => {
+            if !osu_app::firstrun::run(&msg, &args)? {
+                return Ok(());
+            }
+            let src = osu_app::skin::prepare_assets().map_err(|e| format!("the download finished but the resources are not usable: {e}"))?;
+            eprintln!("lazer resources: {src:?}");
+        }
     }
-    // `.osz` files dropped on the exe (or named alone): import them into the songs folder, then open the song menu.
+    // `.osz` and `.osk` files dropped on the exe (or named alone): import them (sets into the songs folder, skins into
+    // the skins folder), then open the song menu.
     let dropped = !args.words.is_empty()
         && args.words.iter().all(|w| {
             let p = std::path::Path::new(w);
-            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osz")) && p.is_file()
+            osu_app::dropped::kind_of(p) != osu_app::dropped::Kind::Other && p.is_file()
         });
     if dropped && args.osz.is_none() && args.osu.is_none() {
-        let mut lib = loader::open_library(&args)?;
-        for w in std::mem::take(&mut args.words) {
-            lib.import_osz(std::path::Path::new(&w)).map_err(|e| format!("cannot import {w}: {e}"))?;
-        }
+        let words = std::mem::take(&mut args.words);
+        let files: Vec<std::path::PathBuf> = words.iter().map(std::path::PathBuf::from).collect();
+        let out = osu_app::dropped::import_all(&files, || loader::open_library(&args), osu_app::own_skins::dir().as_deref());
+        eprintln!("import: {}", out.message);
     }
     if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.

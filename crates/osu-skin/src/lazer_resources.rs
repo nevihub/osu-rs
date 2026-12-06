@@ -33,7 +33,7 @@ pub const GAME_DLL: &str = "osu.Game.Resources.dll";
 /// File name of the framework dll inside the install folder.
 pub const FRAMEWORK_DLL: &str = "osu.Framework.dll";
 /// Bump when the choice of files or their names changes, so old caches are rebuilt.
-const EXTRACTOR_VERSION: u32 = 1;
+pub(crate) const EXTRACTOR_VERSION: u32 = 1;
 
 
 #[derive(Debug, thiserror::Error)]
@@ -43,8 +43,8 @@ pub enum ResourceError {
     #[error("not a .NET assembly: {0}")]
     Format(String),
     #[error(
-        "osu!lazer was not found. Install it, start it once, then start this program again (looked in {looked})\n\
-         Set OSU_RS_LAZER_DIR to the folder that holds osu.Game.Resources.dll if lazer lives somewhere else."
+        "osu!lazer was not found (looked in {looked}). It is optional: without it, the game downloads ppy's public resources package once.\n\
+         Or set OSU_RS_LAZER_DIR to the folder that holds osu.Game.Resources.dll if lazer lives somewhere else."
     )]
     NotInstalled { looked: String },
 }
@@ -439,9 +439,18 @@ pub fn install_candidates(env_dir: Option<PathBuf>, local: Option<&Path>) -> Vec
 /// Finds the player's lazer. `OSU_RS_LAZER_DIR` wins when set; it is also searched one level down (`lib/app`,
 /// `current`) so a folder holding an unpacked release works too. `Err` lists where it looked.
 pub fn find_lazer_install() -> Result<LazerInstall, ResourceError> {
+    if lazer_hidden() {
+        return Err(ResourceError::NotInstalled { looked: "nowhere: OSU_RS_NO_LAZER is set".to_string() });
+    }
     let env_dir = std::env::var_os("OSU_RS_LAZER_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     find_lazer_in(&install_candidates(env_dir, local.as_deref()))
+}
+
+/// `OSU_RS_NO_LAZER=1` makes this program behave as on a PC that never had osu!lazer: no install, no lazer data folder,
+/// no development copy of the resources. For tests and for trying the first launch.
+pub fn lazer_hidden() -> bool {
+    std::env::var_os("OSU_RS_NO_LAZER").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// [`find_lazer_install`] over an explicit candidate list.
@@ -581,6 +590,13 @@ pub struct Extracted {
 /// scratch folder next to `root` and moved in, so a crash never leaves a half cache that looks complete.
 pub fn ensure_extracted(install: &LazerInstall, root: &Path) -> Result<Extracted, ResourceError> {
     let stamp = stamp_of(install)?;
+    replace_cache(root, &stamp, |scratch| extract(install, scratch))
+}
+
+/// The shared tail of [`ensure_extracted`] and the NuGet path: when `<root>/stamp.txt` equals `stamp` and the folder
+/// exists nothing is done; otherwise `fill` writes `lazer` and `lazer-classic` into a scratch folder next to `root`,
+/// which replaces the old folders, and the stamp is written last.
+pub(crate) fn replace_cache<E: From<ResourceError>>(root: &Path, stamp: &str, fill: impl FnOnce(&Path) -> Result<ExtractReport, E>) -> Result<Extracted, E> {
     let stamp_file = root.join("stamp.txt");
     let lazer_dir = root.join("lazer");
     let classic_dir = root.join("lazer-classic");
@@ -592,7 +608,7 @@ pub fn ensure_extracted(install: &LazerInstall, root: &Path) -> Result<Extracted
     let scratch = parent.join(format!(".extract-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| ResourceError::io(&scratch, e))?;
-    let rep = match extract(install, &scratch) {
+    let rep = match fill(&scratch) {
         Ok(r) => r,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&scratch);
@@ -600,6 +616,8 @@ pub fn ensure_extracted(install: &LazerInstall, root: &Path) -> Result<Extracted
         }
     };
     std::fs::create_dir_all(root).map_err(|e| ResourceError::io(root, e))?;
+    // The stamp goes first: a crash between the moves leaves a cache that no stamp vouches for.
+    let _ = std::fs::remove_file(&stamp_file);
     for name in ["lazer", "lazer-classic"] {
         let to = root.join(name);
         if to.exists() {
@@ -668,4 +686,4 @@ pub fn compare_dirs(got: &Path, want: &Path) -> Result<Comparison, ResourceError
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

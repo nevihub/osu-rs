@@ -39,11 +39,17 @@ pub fn find(rel: &str) -> Result<PathBuf, String> {
 
 /// `reference/library/index.json`.
 pub fn library_index() -> Result<PathBuf, String> {
+    if osu_skin::lazer_resources::lazer_hidden() {
+        return Err("OSU_RS_NO_LAZER is set: no lazer library".into());
+    }
     find("reference/library/index.json")
 }
 
 /// `reference/library/skins.json`.
 pub fn skin_index() -> Result<PathBuf, String> {
+    if osu_skin::lazer_resources::lazer_hidden() {
+        return Err("OSU_RS_NO_LAZER is set: no lazer skins".into());
+    }
     find("reference/library/skins.json")
 }
 

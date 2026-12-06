@@ -423,6 +423,10 @@ pub fn lazer_data_dir_in(default_dir: &Path) -> Option<PathBuf> {
 /// The folder of this PC's lazer data (`client.realm` and `files/`): a custom location from `storage.ini` or the
 /// default one. `None` when lazer has not been run here. Nothing is opened but `storage.ini` and the folder listing.
 pub fn find_lazer_data_dir() -> Option<PathBuf> {
+    // `OSU_RS_NO_LAZER=1`: act as on a PC that never had lazer (tests, trying the first launch).
+    if std::env::var_os("OSU_RS_NO_LAZER").is_some_and(|v| !v.is_empty() && v != "0") {
+        return None;
+    }
     lazer_data_dir_in(&default_data_dir()?)
 }
 

@@ -10,6 +10,35 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+/// The skins every lazer starts with, for a PC without lazer's database: lazer's own three look-alikes. Argon and
+/// Triangles have no files here (their drawing is ported); Classic's files are the resources' `lazer-classic` folder.
+/// Nothing is selected (the Argon look is drawn), and lazer's gameplay settings are empty (their defaults apply).
+// lazer: SkinInfo.ARGON_SKIN / TRIANGLES_SKIN / CLASSIC_SKIN and the CreateInfo of ArgonSkin, TrianglesSkin, DefaultLegacySkin
+pub fn builtin_index() -> SkinIndex {
+    let entry = |id: &str, name: &str, class: &str| SkinEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        creator: "team osu!".to_string(),
+        protected: true,
+        delete_pending: false,
+        selected: false,
+        class: class.to_string(),
+        files: SkinFiles::default(),
+    };
+    SkinIndex {
+        lazer_version: String::new(),
+        files_root: std::path::PathBuf::new(),
+        selected_skin_id: None,
+        selected_skin_found: false,
+        settings: Default::default(),
+        skins: vec![
+            entry("cffa69de-b3e3-4dee-8563-3c4f425c05d0", "osu! \"argon\" (2022)", "osu.Game.Skinning.ArgonSkin"),
+            entry("2991cfd8-2140-469a-bcb9-2ec23fbce4ad", "osu! \"triangles\" (2017)", "osu.Game.Skinning.TrianglesSkin"),
+            entry("81f02cd3-eec6-4865-ac23-fae26a386187", "osu! \"classic\" (2013)", "osu.Game.Skinning.DefaultLegacySkin"),
+        ],
+    }
+}
+
 /// The skin index of the database, in the shape `skins.json` gives.
 pub fn index_from_database(d: osu_library::LazerSkins) -> SkinIndex {
     SkinIndex {
@@ -80,10 +109,9 @@ pub fn skin_index_in(data_dir: Option<&Path>) -> Result<Arc<SkinIndex>, String> 
     }
     match crate::paths::skin_index() {
         Ok(path) => cached(&path, || SkinIndex::load(&path).map_err(|e| e.to_string())),
-        Err(e) => Err(match why {
-            Some(w) => format!("{w}; {e}"),
-            None => e,
-        }),
+        // Neither a database nor `skins.json` exists: a PC without lazer, which still has lazer's three built-in skins.
+        Err(_) if why.is_none() => Ok(Arc::new(builtin_index())),
+        Err(e) => Err(format!("{}; {e}", why.unwrap_or_default())),
     }
 }
 

@@ -15,7 +15,7 @@ fn pad4(v: &mut Vec<u8>) {
 
 /// A tiny .NET assembly: one section holding the CLI header, the resources and metadata with a TypeDef table
 /// (so the reader must skip it) followed by the ManifestResource table.
-fn fake_assembly(resources: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn fake_assembly(resources: &[(&str, &[u8])]) -> Vec<u8> {
     // Resources section: u32 length + data each, 4-byte aligned.
     let mut res = Vec::new();
     let mut offsets = Vec::new();

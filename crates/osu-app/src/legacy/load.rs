@@ -18,7 +18,7 @@ pub enum Selection {
 }
 
 /// How the classic fall-back folder comes to exist, for the message when it is missing.
-const EXTRACT_COMMAND: &str = "start the program with osu!lazer installed: it copies lazer's resources to %LOCALAPPDATA%\\osu-rs\\lazer-resources on launch";
+const EXTRACT_COMMAND: &str = "start the program with a window: it gets lazer's resources into %LOCALAPPDATA%\\osu-rs\\lazer-resources on launch (from an osu!lazer install, or by a one-time download)";
 
 /// Where lazer's classic skin files are: `$OSU_RS_CLASSIC`, else the `lazer-classic` folder that
 /// [`crate::skin::prepare_assets`] extracts from the player's lazer, else `.assets/lazer-classic` of a development checkout.
@@ -165,7 +165,7 @@ pub fn chosen_class(choice: Option<&str>) -> Option<String> {
     if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
         return Some(ARGON.to_string());
     }
-    if choice.map(Path::new).is_some_and(Path::is_dir) {
+    if choice.map(Path::new).is_some_and(Path::is_dir) || choice.and_then(crate::own_skins::path_of).is_some() {
         return None;
     }
     // No index (no lazer data): the Argon look is what is drawn, as `pick` has it.
@@ -196,7 +196,8 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     }
     // A folder path: a skin outside lazer's store (stable's Skins folder), with lazer's settings still read from the
     // index when there is one.
-    if let Some(dir) = choice.map(Path::new).filter(|p| p.is_dir()) {
+    let own = choice.and_then(crate::own_skins::path_of);
+    if let Some(dir) = own.as_deref().or(choice.map(Path::new).filter(|p| p.is_dir())) {
         let index = cached_index().map_err(|e| format!("--skin {}: {e} (lazer's settings come from its database or the index)", dir.display()))?;
         let fallback = match classic_dir() {
             Some(d) => Some(Skin::from_folder(&d, SkinOptions { is_classic_default: true, ..SkinOptions::default() }).map_err(err)?),

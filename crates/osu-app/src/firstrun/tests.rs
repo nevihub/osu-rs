@@ -1,0 +1,112 @@
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+use super::*;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// "Downloads" from the project's NuGet cache; refuses on demand. Never touches the network.
+struct Disk {
+    offline: AtomicBool,
+    calls: AtomicUsize,
+}
+
+fn cached(p: &nuget::Package) -> PathBuf {
+    let id = p.id.to_ascii_lowercase();
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tools/dotnet-home/.nuget/packages").join(&id).join(p.version).join(format!("{id}.{}.nupkg", p.version))
+}
+
+impl Downloader for Disk {
+    fn download(&self, url: &str, out: &mut dyn Write, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.offline.load(Ordering::SeqCst) {
+            return Err("the connection failed (no internet connection?)".into());
+        }
+        let p = nuget::PACKAGES.iter().find(|p| p.url(nuget::NUGET_BASE) == url).ok_or("unknown url")?;
+        let data = std::fs::read(cached(p)).map_err(|e| e.to_string())?;
+        let mut done = 0;
+        for c in data.chunks(1 << 20) {
+            out.write_all(c).map_err(|e| e.to_string())?;
+            done += c.len() as u64;
+            progress(done, Some(data.len() as u64));
+        }
+        Ok(())
+    }
+}
+
+fn working(stage: Stage, index: usize, done: u64, total: Option<u64>) -> Progress {
+    Progress { stage, package: nuget::PACKAGES[index.min(1)].id, index, count: 2, done, total }
+}
+
+#[test]
+fn progress_only_moves_forward_and_ends_below_one() {
+    let k = nuget::PACKAGES;
+    let g = k[0].approx_bytes;
+    let steps = [
+        working(Stage::Downloading, 0, 0, Some(g)),
+        working(Stage::Downloading, 0, g / 2, Some(g)),
+        working(Stage::Downloading, 0, g, Some(g)),
+        working(Stage::Verifying, 0, 0, None),
+        working(Stage::Unpacking, 0, 50, Some(100)),
+        working(Stage::Unpacking, 0, 100, Some(100)),
+        working(Stage::Downloading, 1, 0, Some(k[1].approx_bytes)),
+        working(Stage::Unpacking, 1, 100, Some(100)),
+        working(Stage::Extracting, 2, 0, None),
+    ];
+    let v: Vec<f32> = steps.iter().map(|p| overall(p, &k)).collect();
+    assert!(v.windows(2).all(|w| w[0] <= w[1]), "{v:?}");
+    assert_eq!(v[0], 0.0);
+    assert!(*v.last().unwrap() < 1.0 && v[2] > 0.5, "{v:?}");
+}
+
+#[test]
+fn the_status_line_names_the_package_and_the_sizes() {
+    let k = nuget::PACKAGES;
+    let line = status_line(&working(Stage::Downloading, 0, 59_100_000, Some(118_200_000)), &k);
+    assert_eq!(line, "Downloading ppy.osu.Game.Resources 2026.1126.0: 59.1 MB of 118.2 MB");
+    assert!(status_line(&working(Stage::Verifying, 1, 0, None), &k).contains("ppy.osu.Framework"));
+}
+
+#[test]
+fn wrap_breaks_at_spaces() {
+    assert_eq!(wrap("aaa bbb ccc", 7), ["aaa bbb", "ccc"]);
+    assert_eq!(wrap("", 7), Vec::<String>::new());
+    assert_eq!(wrap("longerthanwidth x", 4), ["longerthanwidth", "x"]);
+}
+
+#[test]
+fn both_screens_draw_something_that_changes_with_the_state() {
+    let k = nuget::PACKAGES;
+    let size = (1280.0, 720.0);
+    let early = scene(&Phase::Working(working(Stage::Downloading, 0, 0, None)), &k, size, 0.3);
+    let half = scene(&Phase::Working(working(Stage::Downloading, 0, 59_000_000, Some(118_000_000))), &k, size, 0.3);
+    let failed = scene(&Phase::Failed { error: "cannot download https://x: no route to host".into(), advice: "Check the internet connection." }, &k, size, 0.3);
+    assert!(early.len() > 4 && half.len() > 4 && failed.len() > 4);
+    // A known length draws a fill on top of the track; an unknown one draws the sweeping piece: both add a rect.
+    assert_eq!(early.len(), half.len());
+    assert!(!failed.is_empty());
+    // A degenerate window must not panic.
+    let _ = scene(&Phase::Done, &k, (1.0, 1.0), 0.0);
+}
+
+#[test]
+fn offline_fails_with_advice_and_a_retry_with_a_connection_finishes() {
+    let p = nuget::PACKAGES[0];
+    if !cached(&p).is_file() || !cached(&nuget::PACKAGES[1]).is_file() {
+        skipped!("the NuGet cache has no packages ({})", cached(&p).display());
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lazer-resources");
+    let dl = Arc::new(Disk { offline: AtomicBool::new(true), calls: AtomicUsize::new(0) });
+    let mut job = Job::start(root.clone(), nuget::NUGET_BASE.into(), nuget::PACKAGES.to_vec(), dl.clone());
+    job.wait();
+    let Phase::Failed { error, advice } = job.phase() else { panic!("{:?}", job.phase()) };
+    assert!(error.contains("no internet connection") && advice.contains("internet connection"), "{error} / {advice}");
+    assert!(!root.join("stamp.txt").exists(), "a failed download leaves no cache");
+
+    dl.offline.store(false, Ordering::SeqCst);
+    let mut job = Job::start(root.clone(), nuget::NUGET_BASE.into(), nuget::PACKAGES.to_vec(), dl.clone());
+    job.wait();
+    assert_eq!(job.phase(), Phase::Done);
+    assert!(nuget::cache_is_current(&root, &nuget::PACKAGES));
+    assert!(root.join("lazer").join("Textures.Menu.logo.png").is_file() || std::fs::read_dir(root.join("lazer")).unwrap().count() > 400);
+}

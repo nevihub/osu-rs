@@ -82,12 +82,22 @@ impl NoResultsPlaceholder {
     ///
     /// shortcut: the links ("clearing", "removing", "enabling", "searching online") are plain text, the bullet point is a "\u{2022} " word instead of the
     /// `FontAwesome.Solid.Circle` icon, and the first run setup suggestion is left out (no overlay); upgrade with a link sprite and the icon glyph.
-    pub fn set_filter(&mut self, tree: &mut Tree, filter: &FilterCriteria) {
+    /// `library_empty`: the library holds no beatmap set at all (lazer: `beatmaps.QueryBeatmapSet(...) == null`).
+    pub fn set_filter(&mut self, tree: &mut Tree, filter: &FilterCriteria, library_empty: bool) {
         self.lines.clear();
-        self.lines.push("No beatmaps match your current filter criteria.".to_string());
-        self.lines.push(String::new());
+        if library_empty {
+            // lazer: "Consider running the \"First Run Setup\" to download or import some beatmaps!"
+            // shortcut: lazer links to its First Run Setup overlay (online, not ported); the line names this client's drag and drop instead, replace if an import screen is ported
+            self.lines.push(String::new());
+            self.lines.push("\u{2022} Drop .osz beatmap files on this window to import them.".to_string());
+        } else {
+            self.lines.push("No beatmaps match your current filter criteria.".to_string());
+            self.lines.push(String::new());
+            if !filter.search_text().is_empty() {
+                self.lines.push("\u{2022} Try clearing your current search criteria.".to_string());
+            }
+        }
         if !filter.search_text().is_empty() {
-            self.lines.push("\u{2022} Try clearing your current search criteria.".to_string());
             self.lines.push(format!("\u{2022} Try searching online for \"{}\".", filter.search_text()));
         }
         // this.ScaleTo(0.9f).ScaleTo(1f, 1000, Easing.OutQuint)

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, Window, WindowId};
@@ -225,7 +225,7 @@ fn vanish(window: &Window) {
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
     crate::ui_assets::warm_up_with_backend(args.backend);
     crate::lazer_db::warm_offsets();
-    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
     let mut game: Game = Game {
         menu: None,
@@ -304,7 +304,7 @@ pub fn prepare_run(args: &Args) -> RunPrep {
 /// Shows the song menu and the plays it starts, until the player quits.
 pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPrep) -> Result<(), String> {
     let RunPrep { with, kit, early } = prep;
-    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
     let menu = MenuApp::new(lib, shell, with, args.menu_script.clone(), kit.audio.clone(), early);
     let mut game = Game {
@@ -389,6 +389,20 @@ impl Game<'_, '_, '_> {
             self.stars = loader::StarFeed::start(Arc::clone(&lib));
             self.lib = Some(lib);
             println!("stable songs: menu now lists {} sets", shared.sets().len());
+        }
+        // Dropped `.osz` files are in the songs folder now: the menu lists them without a restart. Dropped `.osk`
+        // files are skins; the line says what happened either way.
+        if let Some(done) = crate::dropped::take() {
+            if let Some((lib, model)) = done.library {
+                let lib = Arc::new(lib);
+                // shortcut: each import keeps the previous library alive (the menu borrows it for the run); free it when the menu can let go of a library
+                let shared: &'static Arc<Library> = Box::leak(Box::new(Arc::clone(&lib)));
+                menu.swap_library(Arc::clone(&lib), shared, model);
+                self.stars = loader::StarFeed::start(Arc::clone(&lib));
+                self.lib = Some(lib);
+            }
+            println!("import: {}", done.message);
+            menu.shell.notice = Some(crate::notice::Notice::new(done.message));
         }
     }
 
@@ -1058,6 +1072,11 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             } else if let Some(menu) = self.menu.as_mut() {
                 menu.shell.notice = Some(crate::notice::Notice::new(text));
             }
+        }
+        // Files dropped on the window: beatmap sets and skins are imported in the background (see `crate::dropped`).
+        if let WindowEvent::DroppedFile(path) = &event {
+            crate::dropped::drop_file(path.clone(), &self.args);
+            return;
         }
         self.follow_window(&event);
         if self.hub_event(&event) {

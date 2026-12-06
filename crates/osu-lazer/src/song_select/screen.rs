@@ -481,7 +481,7 @@ impl SongSelectScreen {
         self.filter.set_status(tree, count);
         if count == 0 {
             let criteria = self.filter.create_criteria();
-            self.placeholder.set_filter(tree, &criteria);
+            self.placeholder.set_filter(tree, &criteria, self.model.sets.is_empty());
             self.placeholder.set_shown(tree, true);
             tree.apply_op(self.right_gradient, Op::ResizeWidthTo { width: 3.0, duration: 1000.0, easing: Easing::OutPow10 });
         } else {

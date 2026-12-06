@@ -101,6 +101,9 @@ impl AudioSettings {
 
     /// `%APPDATA%\osu`, where the user's lazer keeps its settings.
     pub fn lazer_dir() -> Option<PathBuf> {
+        if osu_skin::lazer_resources::lazer_hidden() {
+            return None;
+        }
         std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu"))
     }
 
