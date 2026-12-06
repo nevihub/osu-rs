@@ -1,0 +1,10 @@
+# GitHub's language bar counts only the game's Rust code. The rest is tooling or shader code:
+# tools/lazer-oracle (C#, runs lazer's own code for the tests), check scripts (Python, PowerShell, shell)
+# and the GPU shaders (WGSL) that the Rust renderer loads.
+*.cs linguist-detectable=false
+*.csproj linguist-detectable=false
+*.py linguist-detectable=false
+*.ps1 linguist-detectable=false
+*.sh linguist-detectable=false
+*.cmd linguist-detectable=false
+*.wgsl linguist-detectable=false
