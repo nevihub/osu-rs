@@ -278,6 +278,12 @@ impl Game<'_, '_, '_> {
     /// Ctrl+F11 (the stats overlay) and Ctrl+O (the options panel), and the options panel's own input while it is
     /// open. Returns true when the event is used up and the screens must not see it.
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
+        // Presentation=Lazer: lazer's settings overlay, while it is open, takes the pointer and the keys
+        if crate::lazer_settings::route(event, self.mods) {
+            self.sync_settings();
+            self.sync_options_cursor();
+            return true;
+        }
         let used = match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
@@ -389,8 +395,21 @@ impl Game<'_, '_, '_> {
     }
 
     fn toggle_options(&mut self) {
-        let open = !hub::with(|h| h.options.is_open());
-        hub::with(|h| h.options.set_open(open));
+        // Presentation=Lazer: lazer's settings overlay; the old panel stays for Stable (and when the overlay cannot be built)
+        let lazer = settings::presentation() == settings::Presentation::Lazer && !hub::with(|h| h.options.is_open()) && {
+            let size = self.window.as_ref().map_or([1920.0, 1080.0], |w| {
+                let s = w.inner_size();
+                [s.width as f32, s.height as f32]
+            });
+            crate::lazer_settings::toggle(size)
+        };
+        let open = if lazer {
+            crate::lazer_settings::is_open()
+        } else {
+            let open = !hub::with(|h| h.options.is_open());
+            hub::with(|h| h.options.set_open(open));
+            open
+        };
         if open {
             if let Some(w) = &self.window {
                 w.set_cursor_visible(true);
@@ -406,7 +425,7 @@ impl Game<'_, '_, '_> {
     /// One place for the cursor when the options panel goes from open to closed, however it closed (Ctrl+O, Escape,
     /// the Back button, a click outside): the play's own wish, or hidden under the menu's drawn cursor.
     fn sync_options_cursor(&mut self) {
-        let open = hub::with(|h| h.options.is_open());
+        let open = hub::with(|h| h.options.is_open()) || crate::lazer_settings::is_open();
         let was = std::mem::replace(&mut self.options_was_open, open);
         if was && !open
             && let Some(w) = &self.window
@@ -449,6 +468,8 @@ impl Game<'_, '_, '_> {
         match word.as_str() {
             "overlay" => hub::with(|h| h.overlay.toggle()),
             "options" => self.toggle_options(),
+            "shot" => crate::screenshot::request(),
+            w if crate::lazer_settings::script_word(w) => self.sync_settings(),
             w => {
                 if let Some(n) = w.strip_prefix("scroll:").and_then(|n| n.parse::<f32>().ok()) {
                     hub::with(|h| h.options.wheel(-n));
@@ -560,7 +581,7 @@ impl Game<'_, '_, '_> {
             return;
         }
         // lazer's song select asked for the options panel (F3 or its footer button)
-        if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_options)) && !hub::with(|h| h.options.is_open()) {
+        if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_options)) && !hub::with(|h| h.options.is_open()) && !crate::lazer_settings::is_open() {
             self.toggle_options();
         }
         let exit = match self.menu.as_mut() {

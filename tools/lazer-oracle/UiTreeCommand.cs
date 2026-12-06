@@ -38,7 +38,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "dialog", "mod-select" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "dialog", "mod-select", "settings" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -620,6 +620,61 @@ namespace LazerOracle
                         break;
                     }
 
+                    case "settings":
+                    {
+                        // lazer's SettingsPanel (the base of SettingsOverlay) with the osu-rs sections (UiSettingsPanel.cs), opened at t=0; its sections are loaded
+                        // before t=0 (SettingsPanel.loadSections runs 200 ms after Show on the game clock and its async load ends in wall time: the dump starts when the tree has settled, so every opening animation is over)
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        var music = new osu.Game.Overlays.MusicController();
+                        var panel = new OracleSettingsPanel();
+                        // the search box's caret blinks in time with the current track (a BeatSyncedContainer): the default beatmap's virtual track runs on a stopwatch,
+                        // so it gets a track that moves with the host steps (as the song-select target does)
+                        var steppedTrack = new SteppedTrack(Clock, 60000);
+                        tracks.Add(steppedTrack);
+                        typeof(osu.Game.Beatmaps.WorkingBeatmap).GetField("track", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(Beatmap.Value, steppedTrack);
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                                (typeof(osu.Game.Overlays.MusicController), music),
+                            },
+                            Children = new Drawable[] { notifications, music, panel },
+                        });
+                        root = panel;
+                        bool sectionsRequested = false;
+                        bool valuesSet = false;
+                        ready = () =>
+                        {
+                            if (panel.LoadState < LoadState.Loaded) return false;
+                            if (!sectionsRequested)
+                            {
+                                sectionsRequested = true;
+                                // the clock runs while the panel opens and loads (its sections load 200 ms after Show and finish in wall time); t=0 is the settled panel
+                                panel.Show();
+                                FreezeHost!.Frozen = false;
+                                return false;
+                            }
+                            if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null) Console.Error.WriteLine($"[settings] state={panel.State.Value} alpha={panel.Alpha} sections={panel.SectionsContainer.Count()} loaded={panel.SectionsLoaded}");
+                            if (!panel.SectionsLoaded) return false;
+                            if (!valuesSet)
+                            {
+                                // the player's values are set after the sections have loaded, so every control shows them through its own change handling (a nub moves, a revert button appears)
+                                valuesSet = true;
+                                Audio.VolumeTrack.Value = 0.8;
+                                LocalConfig.SetValue(OsuSetting.DimLevel, 0.5);
+                                LocalConfig.SetValue(OsuSetting.AudioOffset, 12.0);
+                                return false;
+                            }
+                            panel.Defocus();
+                            // beat-synced drawables (the search box's caret) depend on the absolute clock: start t=0 at a clock value that is the same in every run
+                            return settled(panel) && Clock.CurrentTime % 4000 == 0;
+                        };
+                        RootDescription = "SettingsPanel with the osu-rs sections, shown at t=0 (sections loaded before the clock starts)";
+                        break;
+                    }
+
                     case "main-menu":
                     case "main-menu-top":
                     case "main-menu-play":
@@ -783,7 +838,7 @@ namespace LazerOracle
                     }
                 }
 
-                if (root != null && stack == null)
+                if (root != null && stack == null && target != "settings")
                 {
                     // components added with Add(...) above: root is their child; ready when loaded
                     var r = root;

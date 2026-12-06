@@ -60,7 +60,7 @@ type Listener<T> = Box<dyn Fn(T)>;
 /// A `BindableNumber<T>` (`double` or `float`) with the config's range, default and precision.
 pub struct Num {
     value: Cell<f64>,
-    default: f64,
+    default: Cell<f64>,
     min: f64,
     max: f64,
     precision: f64,
@@ -77,7 +77,7 @@ impl Num {
     }
 
     pub fn new(value: f64, default: f64, min: f64, max: f64, precision: f64, single: bool) -> Rc<Num> {
-        Rc::new(Num { value: Cell::new(value), default, min, max, precision, single, disabled: Cell::new(false), version: Cell::new(0), listener: RefCell::new(None) })
+        Rc::new(Num { value: Cell::new(value), default: Cell::new(default), min, max, precision, single, disabled: Cell::new(false), version: Cell::new(0), listener: RefCell::new(None) })
     }
 
     pub fn get(&self) -> f64 {
@@ -89,11 +89,33 @@ impl Num {
     }
 
     pub fn is_default(&self) -> bool {
-        self.value.get() == self.default
+        self.value.get() == self.default.get()
     }
 
     pub fn default_value(&self) -> f64 {
-        self.default
+        self.default.get()
+    }
+
+    /// The host changes what "default" is (the app's own default).
+    pub fn set_default_value(&self, d: f64) {
+        self.default.set(d);
+    }
+
+    /// The host moves the value with no change event (the value is clamped and rounded as `set`).
+    pub fn set_silent(&self, v: f64) {
+        let mut v = v.clamp(self.min, self.max);
+        if self.precision > 0.0 {
+            v = (v / self.precision).round_ties_even() * self.precision;
+            v = (v * 1e9).round() / 1e9;
+            v = v.clamp(self.min, self.max);
+        }
+        if self.single {
+            v = v as f32 as f64;
+        }
+        if v != self.value.get() {
+            self.value.set(v);
+            self.version.set(self.version.get() + 1);
+        }
     }
 
     pub fn min(&self) -> f64 {
@@ -142,7 +164,7 @@ impl Num {
 
     pub fn set_default(&self) {
         if !self.disabled.get() {
-            self.set(self.default);
+            self.set(self.default.get());
         }
     }
 
@@ -170,7 +192,7 @@ impl Num {
 /// A `BindableBool` from the config.
 pub struct Flag {
     value: Cell<bool>,
-    default: bool,
+    default: Cell<bool>,
     pub disabled: Cell<bool>,
     version: Cell<u64>,
     listener: RefCell<Option<Listener<bool>>>,
@@ -178,7 +200,7 @@ pub struct Flag {
 
 impl Flag {
     pub fn new(value: bool, default: bool) -> Rc<Flag> {
-        Rc::new(Flag { value: Cell::new(value), default, disabled: Cell::new(false), version: Cell::new(0), listener: RefCell::new(None) })
+        Rc::new(Flag { value: Cell::new(value), default: Cell::new(default), disabled: Cell::new(false), version: Cell::new(0), listener: RefCell::new(None) })
     }
 
     pub fn get(&self) -> bool {
@@ -186,11 +208,23 @@ impl Flag {
     }
 
     pub fn is_default(&self) -> bool {
-        self.value.get() == self.default
+        self.value.get() == self.default.get()
     }
 
     pub fn default_value(&self) -> bool {
-        self.default
+        self.default.get()
+    }
+
+    pub fn set_default_value(&self, d: bool) {
+        self.default.set(d);
+    }
+
+    /// The host moves the value with no change event.
+    pub fn set_silent(&self, v: bool) {
+        if v != self.value.get() {
+            self.value.set(v);
+            self.version.set(self.version.get() + 1);
+        }
     }
 
     pub fn version(&self) -> u64 {
@@ -215,7 +249,7 @@ impl Flag {
 
     pub fn set_default(&self) {
         if !self.disabled.get() {
-            self.set(self.default);
+            self.set(self.default.get());
         }
     }
 }

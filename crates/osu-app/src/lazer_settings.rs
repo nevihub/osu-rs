@@ -1,0 +1,629 @@
+//! Presentation=Lazer: lazer's settings overlay (ported in `osu_lazer::settings`) over whatever screen is up, bound to the app's real
+//! [`Settings`]. It replaces the old panel (`options.rs`, kept for Presentation=Stable) wherever the player asks for settings: Ctrl+O, the main
+//! menu's gear and song select's Options button (F3).
+//!
+//! The overlay has its own tree and input manager (it sits above every screen, as lazer's `SettingsOverlay` sits above the screen stack). The
+//! window's events reach it first while it is open (`route`); each frame the changes the player made are written to `settings` (`apply_change`),
+//! and a change made elsewhere (F10, Alt+Enter, the volume keys) is shown in it.
+//!
+//! shortcut: the overlay plays no hover or click sounds yet (the hub has no audio engine to give it); upgrade by handing `take_samples` to the
+//! window owner.
+
+use crate::settings::{self, Controls, DisplayMode, FrameLimit, KeyBinding, Presentation, Settings};
+use osu_lazer::hover::LastHoverPlayback;
+use osu_lazer::settings::form::SettingsGlyphs;
+use osu_lazer::settings::keys::KeyResolver;
+use osu_lazer::settings::model::{KeyChoice, SettingChange, SettingsModel};
+use osu_lazer::settings::panel::{PanelOptions, SettingsPanel};
+use osu_lazer::song_select::host::{scaling_content, set_scaling};
+use osu_render::{FontStore, Scene};
+use osu_ui::*;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
+use winit::event::{ElementState, MouseButton as WinMouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+
+/// The window modes of the dropdown, in the order of the model's items.
+const MODES: [DisplayMode; 3] = [DisplayMode::Windowed, DisplayMode::Borderless, DisplayMode::Fullscreen];
+
+/// The keys a hit button can be moved to from the overlay: what the framework key set names (letters, digits, F1 to F12).
+fn bindable_keys() -> Vec<(Key, KeyChoice)> {
+    use KeyCode::*;
+    let codes = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ, Digit0, Digit1,
+        Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    ];
+    codes
+        .iter()
+        .filter_map(|&c| {
+            let key = crate::lazer_menu::ui_key(c)?;
+            let scan = settings::scan_of_key(c)?;
+            Some((key, KeyChoice { scan, label: crate::options::key_label(c) }))
+        })
+        .collect()
+}
+
+fn choice_of(b: &KeyBinding) -> KeyChoice {
+    KeyChoice { scan: b.scan, label: b.label.clone() }
+}
+
+fn binding_of(c: &KeyChoice) -> KeyBinding {
+    KeyBinding { scan: c.scan, label: c.label.clone() }
+}
+
+/// Writes one change the overlay made into `s`. Returns false when the settings refused it (a key the other button has).
+pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], frames: &[FrameLimit]) -> bool {
+    match change {
+        SettingChange::MasterVolume(v) => s.master = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::MusicVolume(v) => s.music = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::EffectVolume(v) => s.effects = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::AudioOffset(v) => s.offset_ms = v.clamp(-500.0, 500.0),
+        SettingChange::BackgroundDim(v) => s.dim = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::CursorSize(v) => s.cursor_size = (*v as f32).clamp(0.1, 2.0),
+        SettingChange::LightenDuringBreaks(v) => s.lighten_during_breaks = *v,
+        SettingChange::HitLighting(v) => s.hit_lighting = *v,
+        SettingChange::HighPrecisionMouse(v) => s.raw_input = *v,
+        SettingChange::DisableMouseButtons(v) => s.disable_mouse_buttons = *v,
+        SettingChange::ExclusiveAudio(v) => s.exclusive_audio = *v,
+        SettingChange::ShowPlayerLoader(v) => s.show_loader = *v,
+        SettingChange::WindowMode(i) => {
+            if let Some(m) = MODES.get(*i) {
+                s.display = *m;
+            }
+        }
+        SettingChange::FrameLimit(i) => {
+            if let Some(f) = frames.get(*i) {
+                s.frame_limit = *f;
+            }
+        }
+        SettingChange::Skin(i) => {
+            if let Some(n) = skins.get(*i) {
+                s.skin = Some(n.clone());
+            }
+        }
+        SettingChange::Presentation(i) => s.presentation = if *i == 0 { Presentation::Lazer } else { Presentation::Stable },
+        SettingChange::Controls(i) => s.controls = if *i == 0 { Controls::Lazer } else { Controls::Stable },
+        SettingChange::KeyLeft(k) => {
+            if k.scan == s.key_right.scan {
+                return false;
+            }
+            s.key_left = binding_of(k);
+        }
+        SettingChange::KeyRight(k) => {
+            if k.scan == s.key_left.scan {
+                return false;
+            }
+            s.key_right = binding_of(k);
+        }
+    }
+    true
+}
+
+/// The frame-limit choices: the settings' list, plus the player's own value when the file holds one that is not in it.
+fn frame_choices(current: FrameLimit) -> Vec<FrameLimit> {
+    let mut v = FrameLimit::CHOICES.to_vec();
+    if !v.contains(&current) {
+        v.push(current);
+    }
+    v
+}
+
+fn index_of<T: PartialEq>(v: &[T], x: &T) -> usize {
+    v.iter().position(|y| y == x).unwrap_or(0)
+}
+
+/// Gives the model the values of `s` without telling the host about them (the overlay shows them; nothing changed).
+pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[FrameLimit]) {
+    m.master.set_silent(s.master as f64);
+    m.music.set_silent(s.music as f64);
+    m.effects.set_silent(s.effects as f64);
+    m.offset.set_silent(s.offset_ms);
+    m.dim.set_silent(s.dim as f64);
+    m.cursor_size.set_silent(s.cursor_size as f64);
+    m.lighten.set_silent(s.lighten_during_breaks);
+    m.hit_lighting.set_silent(s.hit_lighting);
+    m.raw_input.set_silent(s.raw_input);
+    m.disable_buttons.set_silent(s.disable_mouse_buttons);
+    m.exclusive_audio.set_silent(s.exclusive_audio);
+    m.show_loader.set_silent(s.show_loader);
+    m.window_mode.set_silent(index_of(&MODES, &s.display));
+    m.frame_limit.set_silent(index_of(frames, &s.frame_limit));
+    // shortcut: no skin chosen (`None`: the skin lazer has selected) shows as the first entry
+    m.skin.set_silent(s.skin.as_ref().map_or(0, |n| skins.iter().position(|k| k.eq_ignore_ascii_case(n)).unwrap_or(0)));
+    m.presentation.set_silent(if s.presentation == Presentation::Lazer { 0 } else { 1 });
+    m.controls.set_silent(if s.controls == Controls::Lazer { 0 } else { 1 });
+    *m.key_left.borrow_mut() = choice_of(&s.key_left);
+    *m.key_right.borrow_mut() = choice_of(&s.key_right);
+}
+
+/// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
+pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<SettingsModel> {
+    let d = Settings::default();
+    let frame_labels: Vec<String> = frames.iter().map(|f| f.label()).collect();
+    let frame_refs: Vec<&str> = frame_labels.iter().map(String::as_str).collect();
+    let skin_refs: Vec<&str> = skins.iter().map(String::as_str).collect();
+    let model = Rc::new(SettingsModel::new(&frame_refs, &skin_refs, (choice_of(&d.key_left), choice_of(&d.key_right))));
+    model.master.set_default_value(d.master as f64);
+    model.music.set_default_value(d.music as f64);
+    model.effects.set_default_value(d.effects as f64);
+    model.offset.set_default_value(d.offset_ms);
+    model.dim.set_default_value(d.dim as f64);
+    model.cursor_size.set_default_value(d.cursor_size as f64);
+    model.lighten.set_default_value(d.lighten_during_breaks);
+    model.hit_lighting.set_default_value(d.hit_lighting);
+    model.raw_input.set_default_value(d.raw_input);
+    model.disable_buttons.set_default_value(d.disable_mouse_buttons);
+    model.exclusive_audio.set_default_value(d.exclusive_audio);
+    model.show_loader.set_default_value(d.show_loader);
+    model.window_mode.set_default_index(index_of(&MODES, &d.display));
+    model.frame_limit.set_default_index(index_of(frames, &d.frame_limit));
+    model.skin.set_default_index(0);
+    load_model(&model, s, skins, frames);
+    model
+}
+
+pub struct LazerSettings {
+    tree: Tree,
+    input: InputManager,
+    panel: SettingsPanel,
+    emitter: Emitter,
+    content: NodeId,
+    size: Vec2,
+    started: Instant,
+    last_ms: Option<f64>,
+    first: bool,
+    inputs: Vec<Input>,
+    mouse_down: bool,
+    skins: Vec<String>,
+    frames: Vec<FrameLimit>,
+    /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
+    own_generation: u64,
+    /// Changes are in memory but not in the file yet (a slider drag saves when the button comes up).
+    dirty: bool,
+}
+
+impl LazerSettings {
+    /// Builds the overlay (about the cost of the other lazer screens' build: fonts and glyphs are read from `assets`).
+    pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2]) -> LazerSettings {
+        let size = v2(size[0], size[1]);
+        let s = settings::current();
+        let skins = settings::skin_names();
+        let frames = frame_choices(s.frame_limit);
+        let model = build_model(&s, &skins, &frames);
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, size);
+        let content = scaling_content(&mut tree, root);
+        set_scaling(&mut tree, content, size);
+        let table = bindable_keys();
+        let resolver: KeyResolver = Rc::new(move |k: &Key| table.iter().find(|(key, _)| key == k).map(|(_, c)| c.clone()));
+        let panel = SettingsPanel::new(
+            &mut tree,
+            &mut input,
+            content,
+            model,
+            PanelOptions {
+                glyphs: SettingsGlyphs::load(assets),
+                version: env!("CARGO_PKG_VERSION").into(),
+                app_extras: true,
+                key_resolver: resolver,
+                playback: LastHoverPlayback::default(),
+                shown: false,
+            },
+        );
+        LazerSettings {
+            tree,
+            input,
+            panel,
+            emitter: Emitter::new(),
+            content,
+            size,
+            started: Instant::now(),
+            last_ms: None,
+            first: true,
+            inputs: Vec::new(),
+            mouse_down: false,
+            skins,
+            frames,
+            own_generation: settings::generation(),
+            dirty: false,
+        }
+    }
+
+    /// Open (taking the input), not merely sliding away.
+    pub fn is_open(&self) -> bool {
+        self.panel.is_shown()
+    }
+
+    /// Open or still sliding: drawn.
+    pub fn visible(&self) -> bool {
+        self.panel.is_visible(&self.tree)
+    }
+
+    pub fn open(&mut self) {
+        self.reload_values();
+        self.panel.show(&mut self.tree);
+    }
+
+    pub fn close(&mut self) {
+        self.panel.hide(&mut self.tree);
+    }
+
+    pub fn toggle(&mut self) {
+        if self.is_open() {
+            self.close();
+        } else {
+            self.open();
+        }
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        let size = v2(w, h);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let root = self.tree.root();
+        self.tree.set_size(root, size);
+        set_scaling(&mut self.tree, self.content, size);
+    }
+
+    fn reload_values(&mut self) {
+        let s = settings::current();
+        self.frames = frame_choices(s.frame_limit);
+        self.panel.model.frame_limit.set_items(self.frames.iter().map(|f| f.label()).collect());
+        load_model(&self.panel.model, &s, &self.skins, &self.frames);
+        self.own_generation = settings::generation();
+    }
+
+    // ---- input (window pixels) ----
+
+    pub fn mouse_move(&mut self, p: [f32; 2]) {
+        self.inputs.push(Input::MouseMove(v2(p[0], p[1])));
+    }
+
+    /// A press outside the panel closes it (lazer: the dismiss container); it does not reach the screen below.
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool, at: [f32; 2]) {
+        if down && b == MouseButton::Left && !self.panel.contains(&self.tree, v2(at[0], at[1])) {
+            self.close();
+            return;
+        }
+        if b == MouseButton::Left {
+            self.mouse_down = down;
+        }
+        self.inputs.push(Input::MouseButton(b, down));
+    }
+
+    pub fn scroll(&mut self, notches: f32) {
+        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+    }
+
+    /// A key went down (`text` is what it types). Escape goes back one step; Backspace and typed text go to the search box.
+    pub fn key_down(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool) {
+        if code == KeyCode::Escape {
+            if self.panel.keys.is_listening() {
+                self.inputs.push(Input::Key(Key::ESCAPE, true));
+                self.inputs.push(Input::Key(Key::ESCAPE, false));
+            } else if self.panel.escape(&mut self.tree) {
+                // closed
+            }
+            return;
+        }
+        let listening = self.panel.keys.is_listening();
+        if !listening && !ctrl {
+            if code == KeyCode::Backspace {
+                self.panel.backspace(&mut self.tree);
+                return;
+            }
+            if let Some(t) = text.filter(|t| t.chars().all(|c| !c.is_control())) {
+                self.panel.type_text(&mut self.tree, t);
+            }
+        }
+        if let Some(k) = crate::lazer_menu::ui_key(code) {
+            self.inputs.push(Input::Key(k, true));
+            self.inputs.push(Input::Key(k, false));
+        }
+    }
+
+    // ---- frames ----
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// One frame at the wall clock; writes what the player changed to the settings.
+    pub fn frame(&mut self) {
+        let t = self.now();
+        let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
+        self.last_ms = Some(t);
+        self.tree.set_clock_time(ClockId(0), t);
+        if self.first {
+            self.first = false;
+            self.tree.update();
+        }
+        let inputs = std::mem::take(&mut self.inputs);
+        self.input.update(&mut self.tree, t, &inputs);
+        self.panel.update(&mut self.tree);
+        self.tree.update();
+        self.panel.update_after_children(&mut self.tree, dt);
+        self.tree.update();
+        self.apply_changes();
+        if settings::generation() != self.own_generation {
+            // somebody else changed the settings (F10, Alt+Enter, the volume keys): show it
+            let s = settings::current();
+            load_model(&self.panel.model, &s, &self.skins, &self.frames);
+            self.own_generation = settings::generation();
+        }
+        if self.dirty && !self.mouse_down {
+            settings::save_now();
+            self.dirty = false;
+        }
+    }
+
+    fn apply_changes(&mut self) {
+        let changes = self.panel.model.take_changes();
+        if changes.is_empty() {
+            return;
+        }
+        let mut refused = false;
+        let (skins, frames) = (&self.skins, &self.frames);
+        settings::update_live(|s| {
+            for c in &changes {
+                refused |= !apply_change(s, c, skins, frames);
+            }
+        });
+        self.own_generation = settings::generation();
+        self.dirty = true;
+        if refused {
+            // a key that the other button has: the row shows the key in force again
+            let s = settings::current();
+            *self.panel.model.key_left.borrow_mut() = choice_of(&s.key_left);
+            *self.panel.model.key_right.borrow_mut() = choice_of(&s.key_right);
+        }
+    }
+
+    /// Appends the overlay's drawing to `scene` in window pixels.
+    pub fn draw(&mut self, scene: &mut Scene) {
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        scene.set_window_space(false);
+    }
+}
+
+// ---- the hub's copy and the window's events ----
+
+/// Whether the settings overlay is up and taking input (the old panel is `hub.options.is_open()`).
+pub fn is_open() -> bool {
+    crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(LazerSettings::is_open))
+}
+
+/// Builds the overlay the first time it is wanted (reads the fonts: about 100 ms once). `size` is the window size.
+fn ensure(size: [f32; 2]) -> bool {
+    if crate::hub::with(|h| h.lazer_options.is_some()) {
+        return true;
+    }
+    let Some(assets) = crate::skin::asset_dir() else {
+        crate::diag_warn!("lazer settings unavailable, the old panel is shown: no .assets/lazer folder");
+        return false;
+    };
+    let fonts = match crate::lazer_select::read_fonts(&assets) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::diag_warn!("lazer settings unavailable, the old panel is shown: {e}");
+            return false;
+        }
+    };
+    let built = LazerSettings::new(fonts, &assets, size);
+    crate::hub::with(|h| h.lazer_options = Some(built));
+    true
+}
+
+/// Ctrl+O, the menu's gear, song select's Options: opens or closes the overlay. False: it is not available (the old panel should be used).
+pub fn toggle(window: [f32; 2]) -> bool {
+    if !ensure(window) {
+        return false;
+    }
+    crate::hub::with(|h| {
+        if let Some(l) = h.lazer_options.as_mut() {
+            l.resize(window[0], window[1]);
+            l.toggle();
+        }
+    });
+    true
+}
+
+/// Draws the overlay on top of `scene` (a frame costs nothing while it is closed and gone).
+pub fn paint(scene: &mut Scene, window: (u32, u32)) {
+    crate::hub::with(|h| {
+        if let Some(l) = h.lazer_options.as_mut().filter(|l| l.visible()) {
+            l.resize(window.0 as f32, window.1 as f32);
+            l.frame();
+            l.draw(scene);
+        }
+    });
+}
+
+fn ui_button(b: WinMouseButton) -> Option<MouseButton> {
+    match b {
+        WinMouseButton::Left => Some(MouseButton::Left),
+        WinMouseButton::Right => Some(MouseButton::Right),
+        WinMouseButton::Middle => Some(MouseButton::Middle),
+        _ => None,
+    }
+}
+
+/// The window's events while the overlay is open: it takes every pointer and key event (Ctrl+O and the other global keys excepted).
+/// Returns true when the event is used up.
+pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
+    if !is_open() {
+        return false;
+    }
+    crate::hub::with(|h| {
+        let pointer = h.pointer;
+        let Some(l) = h.lazer_options.as_mut() else { return false };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let p = [position.x as f32, position.y as f32];
+                h.pointer = p;
+                l.mouse_move(p);
+                true
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(b) = ui_button(*button) {
+                    l.mouse_button(b, *state == ElementState::Pressed, pointer);
+                }
+                true
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let n = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                l.scroll(n);
+                true
+            }
+            WindowEvent::KeyboardInput { event: ke, .. } => {
+                let PhysicalKey::Code(code) = ke.physical_key else { return true };
+                // the global keys the window owner handles first
+                if (code == KeyCode::KeyO && mods.control_key()) || (code == KeyCode::F11 && mods.control_key()) {
+                    return false;
+                }
+                if ke.state == ElementState::Pressed {
+                    l.key_down(code, ke.text.as_ref().map(|t| t.as_str()), mods.control_key());
+                }
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// `OSU_RS_UI_SCRIPT` words for the overlay (test only): `lclick:XxY` (window pixels), `lrclick:XxY`, `lkey:<key name>`, `lscroll:N`. False: not one of them,
+/// or the overlay is not open.
+pub fn script_word(word: &str) -> bool {
+    if !is_open() {
+        return false;
+    }
+    crate::hub::with(|h| {
+        let Some(l) = h.lazer_options.as_mut() else { return false };
+        let xy = |n: &str| -> Option<[f32; 2]> {
+            let p: Vec<f32> = n.split('x').filter_map(|v| v.parse().ok()).collect();
+            if let [x, y] = p[..] { Some([x, y]) } else { None }
+        };
+        if let Some(p) = word.strip_prefix("lclick:").and_then(xy) {
+            l.mouse_move(p);
+            l.mouse_button(MouseButton::Left, true, p);
+            // the press and the release are one frame apart, as a real click
+            l.frame();
+            l.mouse_button(MouseButton::Left, false, p);
+            l.frame();
+            h.pointer = p;
+            true
+        } else if let Some(name) = word.strip_prefix("lkey:") {
+            match crate::keys::key_of_name(name) {
+                Some(code) => l.key_down(code, None, false),
+                None => crate::diag_warn!("ui script: no key named {name}"),
+            }
+            true
+        } else if let Some(n) = word.strip_prefix("lscroll:").and_then(|n| n.parse::<f32>().ok()) {
+            l.scroll(n);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model_for(s: &Settings) -> (Rc<SettingsModel>, Vec<String>, Vec<FrameLimit>) {
+        let skins = vec!["argon".to_string(), "Classic".to_string()];
+        let frames = frame_choices(s.frame_limit);
+        (build_model(s, &skins, &frames), skins, frames)
+    }
+
+    /// What the overlay's controls write goes to the `Settings` struct, value for value.
+    #[test]
+    fn a_change_made_in_the_overlay_reaches_the_settings() {
+        let mut s = Settings::default();
+        let (m, skins, frames) = model_for(&s);
+        m.music.set(0.4);
+        m.offset.set(-12.0);
+        m.dim.set(0.25);
+        m.hit_lighting.set(false);
+        m.window_mode.set(1);
+        m.frame_limit.set(4);
+        m.skin.set(1);
+        m.controls.set(1);
+        m.push_key_change(true, KeyChoice { scan: 0x2f, label: "V".into() });
+        let changes = m.take_changes();
+        assert_eq!(changes.len(), 9);
+        for c in &changes {
+            assert!(apply_change(&mut s, c, &skins, &frames), "{c:?}");
+        }
+        assert_eq!(s.music, 0.4);
+        assert_eq!(s.offset_ms, -12.0);
+        assert_eq!(s.dim, 0.25);
+        assert!(!s.hit_lighting);
+        assert_eq!(s.display, DisplayMode::Borderless);
+        assert_eq!(s.frame_limit, FrameLimit::VSync);
+        assert_eq!(s.skin.as_deref(), Some("Classic"));
+        assert_eq!(s.controls, Controls::Stable);
+        assert_eq!((s.key_left.scan, s.key_left.label.as_str()), (0x2f, "V"));
+        // nothing else moved
+        let d = Settings::default();
+        assert_eq!((s.master, s.effects, s.key_right.clone(), s.presentation), (d.master, d.effects, d.key_right, d.presentation));
+    }
+
+    /// The overlay opens on the settings in force.
+    #[test]
+    fn the_model_shows_the_settings_and_makes_no_change_doing_so() {
+        let s = Settings {
+            master: 0.3,
+            key_right: KeyBinding { scan: 0x2e, label: "C".into() },
+            frame_limit: FrameLimit::Fps(144),
+            skin: Some("classic".into()),
+            ..Settings::default()
+        };
+        let (m, _, frames) = model_for(&s);
+        assert!((m.master.get() - 0.3f32 as f64).abs() < 1e-9);
+        assert_eq!(m.key_right.borrow().label, "C");
+        assert_eq!(frames.last(), Some(&FrameLimit::Fps(144)));
+        assert_eq!(m.frame_limit.text(), "144 fps");
+        assert_eq!(m.skin.get(), 1, "the skin is found by name, any case");
+        assert!(m.take_changes().is_empty());
+    }
+
+    #[test]
+    fn both_buttons_cannot_share_a_key() {
+        let mut s = Settings::default();
+        let right = s.key_right.clone();
+        assert!(!apply_change(&mut s, &SettingChange::KeyLeft(choice_of(&right)), &[], &[]));
+        assert_eq!(s.key_left, Settings::default().key_left);
+    }
+
+    /// The revert buttons put back the app's own defaults, not lazer's (the app's background dim is 1.0).
+    #[test]
+    fn defaults_are_the_apps() {
+        let (m, ..) = model_for(&Settings::default());
+        assert!(m.dim.is_default());
+        assert_eq!(m.dim.get(), Settings::default().dim as f64);
+        m.dim.set(0.5);
+        assert!(!m.dim.is_default());
+        m.dim.set_default();
+        assert_eq!(m.take_changes().last(), Some(&SettingChange::BackgroundDim(Settings::default().dim as f64)));
+    }
+
+    #[test]
+    fn letters_digits_and_function_keys_can_be_bound() {
+        let t = bindable_keys();
+        assert!(t.iter().any(|(k, c)| *k == Key::parse("Z") && c.scan == 0x2c));
+        assert!(t.iter().any(|(k, _)| *k == Key::parse("F9")));
+        assert!(t.iter().all(|(k, _)| *k != Key::ESCAPE));
+    }
+}

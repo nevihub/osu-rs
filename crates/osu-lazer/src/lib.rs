@@ -28,6 +28,7 @@ pub mod report;
 pub mod resume;
 pub mod rng;
 pub mod selection;
+pub mod settings;
 pub mod slice;
 pub mod song_select;
 pub mod sound;

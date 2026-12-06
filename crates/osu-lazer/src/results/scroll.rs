@@ -48,6 +48,11 @@ pub struct Scroll {
 }
 
 impl Scroll {
+    /// What a wheel handler on a vertical container pushes to (`OnScroll`): the host's handler sends `ScrollCmd::Wheel`.
+    pub fn wheel_inbox(&self) -> Rc<RefCell<Vec<ScrollCmd>>> {
+        self.inbox.clone()
+    }
+
     /// `new OsuScrollContainer(direction)` of the class `type_name` (`Scroll` and `VerticalScrollContainer` in the results screen),
     /// loaded.
     pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, type_name: &'static str, horizontal: bool) -> Scroll {

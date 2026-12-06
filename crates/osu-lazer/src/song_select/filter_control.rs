@@ -152,17 +152,17 @@ fn fill_container_named(tree: &mut Tree, parent: NodeId) -> NodeId {
 }
 
 /// lazer: OsuTextBox / TextBox: the background box and the `TextContainer` with the placeholder, the caret and the text flow.
-struct TextBoxParts {
-    root: NodeId,
-    text_container: NodeId,
-    placeholder: NodeId,
-    caret: NodeId,
-    text_flow: NodeId,
+pub struct TextBoxParts {
+    pub root: NodeId,
+    pub text_container: NodeId,
+    pub placeholder: NodeId,
+    pub caret: NodeId,
+    pub text_flow: NodeId,
 }
 
 /// `loaded`: the caret's beat synced container has run `LoadComplete` (it adds its box then).
 #[allow(clippy::too_many_arguments)]
-fn osu_text_box(tree: &mut Tree, root: NodeId, type_name: &'static str, bg: Color4, font_size: f32, placeholder_font: FontUsage, placeholder_text: &str, placeholder_colour: Color4, loaded: bool) -> TextBoxParts {
+pub fn osu_text_box(tree: &mut Tree, root: NodeId, type_name: &'static str, bg: Color4, font_size: f32, placeholder_font: FontUsage, placeholder_text: &str, placeholder_colour: Color4, loaded: bool) -> TextBoxParts {
     tree.set_type_name(root, type_name);
     tree.set_masking(root, true);
     tree.set_corner_radius(root, 5.0);

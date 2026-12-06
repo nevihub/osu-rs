@@ -15,6 +15,8 @@ pub struct Hub {
     pub pointer: [f32; 2],
     pub overlay: StatsOverlay,
     pub options: Options,
+    /// Presentation=Lazer: lazer's settings overlay in place of `options` (built the first time it is asked for).
+    pub lazer_options: Option<crate::lazer_settings::LazerSettings>,
     /// The picture of the map that is being played (for a background dim below 100 %).
     pub background: Option<osu_menu::Img>,
     /// Whether GPU timing is switched on in the renderer (only while the overlay shows).
@@ -41,7 +43,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -61,6 +63,7 @@ pub fn set_pointer(p: [f32; 2]) {
 /// Draws the options panel and the stats overlay on top of `scene`. Costs nothing but two flag checks while both are
 /// hidden. Call it after the screen has built its scene and before `Renderer::render`.
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
+    crate::lazer_settings::paint(scene, r.size());
     // A frame whose screen did not call `feed_tablet` is read here, a little after it read input.
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
