@@ -63,7 +63,7 @@ pub use config::{BackendPreference, FramePhases, FrameStats, PresentPreference, 
 pub use font::{GlyphSprite, SpriteFont};
 pub use layout::{Layout, PLAYFIELD_SIZE};
 pub use lazer_font::{FontError, FontStore, TexturedGlyph};
-pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, register_ui_image, register_ui_image_in, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
+pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, register_ui_image, register_ui_image_in, release_ui_pixels_after_upload, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
