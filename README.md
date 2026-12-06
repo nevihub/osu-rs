@@ -68,10 +68,12 @@ A small C# tool runs lazer's own code and saves its answers: object positions an
 
 ## Roadmap
 
-- Mod select search, the remaining settings sections and menu sounds
-- Worst 1 % of frames under 0.5 ms
-- Public benchmark script, with click-to-photon and audio latency for osu-rs, lazer and stable
-- A stable look and stable rules, as a switch
+<picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/roadmap/roadmap-dark-narrow.svg">
+  <source media="(max-width: 700px)" srcset="docs/roadmap/roadmap-light-narrow.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/roadmap/roadmap-dark.svg">
+  <img alt="Roadmap. Done: lazer's gameplay, HUD and skins; every lazer screen from menu to results; every mod except the Fun ones; practice tools. Now: watching local replays, the results performance breakdown and accuracy heatmap, song select collections, mod presets and search keywords. Next: osu-rs extras that are off by default, the loader offset graph, legacy-skin HUD and tablet settings, more lazer checks. Later: a public benchmark against lazer and stable with audio latency, a stable look and rules switch, the 1.0 release." src="docs/roadmap/roadmap-light.svg">
+</picture>
 
 osu-rs is Windows only and osu!standard only. It isn't a replacement for lazer: you keep playing ranked in osu!, and practise here.
 
