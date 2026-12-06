@@ -183,7 +183,7 @@ Names, counts, volumes, frequencies and times equal on all three maps. Balance: 
   0.000). `sounds/director.rs` keeps that stack (`Slide.alive`, `free_balances`; a slider holds a drawable from its
   alive time to its death, `Judge::holds_drawable`), emits `LoopStart` with the old balance and then `LoopSet` with the
   position's. 30 of 31 starts differed (max 0.27) before; the half the first pass could not explain (the "previous slide's
-  last balance") is this pool. `tests/hitsounds.rs` compares the settled balance (the `LoopSet` of the same update); the
+  last balance") is this pool. `crates/osu-app/tests/it/hitsounds.rs` compares the settled balance (the `LoopSet` of the same update); the
   starting one is checked by the fixture's sample trace.
 - Hit samples (row 13, open): `CalculateSamplePlaybackBalance` takes its relative position from float32 screen-space
   quads. At 1920x1080 the playfield rectangle starts at 383.99993896484375 and is 1152.0000610351562 wide (read from the

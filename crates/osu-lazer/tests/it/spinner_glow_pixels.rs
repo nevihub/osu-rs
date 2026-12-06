@@ -26,6 +26,7 @@ fn check(folder: &str, skin: SkinKind) {
         return;
     }
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
         eprintln!("SKIPPED: no usable GPU adapter");
         return;

@@ -2,7 +2,7 @@
 //! scene emission and the loud failures of what is not ported. (Geometry, flow, autosize, colour, transforms and lifetime
 //! against lazer's framework are in `framework_fixtures.rs`.)
 
-mod common;
+use crate::common;
 
 use osu_render::Scene;
 use osu_ui::*;

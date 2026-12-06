@@ -162,7 +162,7 @@ The fields `pass`, `total_score`, `combo`, `health_before`, `health_change`, `he
 
 ## `samples`
 
-Which sounds lazer plays for every hit object and every nested object of the playable beatmap, with the file names lazer asks the skin for. File name `<map>.<mods>.samples.json`; the committed files are made with `NM` because the sounds do not depend on mods (see below). `index` lines up with the `objects` file of the same map. Written by the oracle's `samples` command, read by `crates/osu-core/tests/golden_samples.rs`.
+Which sounds lazer plays for every hit object and every nested object of the playable beatmap, with the file names lazer asks the skin for. File name `<map>.<mods>.samples.json`; the committed files are made with `NM` because the sounds do not depend on mods (see below). `index` lines up with the `objects` file of the same map. Written by the oracle's `samples` command, read by `crates/osu-core/tests/it/golden_samples.rs`.
 
 ```jsonc
 {

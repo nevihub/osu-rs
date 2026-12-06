@@ -12,7 +12,7 @@ fn python() -> Option<&'static str> {
 }
 
 fn out_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osu-lazer-argon-playfield-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("osu-lazer-mods-playfield-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
 }
@@ -78,6 +78,7 @@ fn flashlight_in_a_break_matches_lazer() {
         return;
     }
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
         eprintln!("SKIPPED: no usable GPU adapter");
         return;
@@ -198,6 +199,7 @@ fn flashlight_pixels_across_a_break_match_lazer() {
         return;
     };
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
         eprintln!("SKIPPED: no usable GPU adapter");
         return;

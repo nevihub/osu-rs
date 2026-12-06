@@ -1,7 +1,7 @@
 //! `ProxyDrawable` (`proxy.rs`): the original is painted where its proxy stands, not where it is; the proxy is never present; the
 //! original is painted only while it is drawn itself; the cached and the reference walk agree.
 
-mod common;
+use crate::common;
 
 use osu_ui::*;
 

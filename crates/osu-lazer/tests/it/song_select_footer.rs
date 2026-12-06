@@ -136,16 +136,13 @@ fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
     Some(())
 }
 
-/// The atlas order is process-wide state of osu-render: the pixel checks must not interleave.
-static PIXEL_CHECKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// The footer alone over black against `reference/golden/ui/song-select-footer-iso/<case>` (the oracle run with `ORACLE_ISOLATE=1`), by region:
 /// the whole frame, the buttons, the back button and the mods button's bar and badge. Mean 2/255 per region, larger differences only at edges
 /// (`ui_compare.py png`, docs/LAZER-PORT.md). The slide in (until 500 ms) is not compared.
 fn check_pixels(case: &str, mods: &str, regions: &[(&str, &str)]) {
     use osu_render::{RenderConfig, Renderer, Scene};
     use osu_ui::{EmitOptions, Emitter};
-    let _one_at_a_time = PIXEL_CHECKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::pixel_lock();
     let golden = root().join("reference/golden/ui/song-select-footer-iso").join(case);
     let assets = root().join(".assets/lazer");
     let (Some(py), true) = (python(), golden.join("footer.json").exists()) else {

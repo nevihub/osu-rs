@@ -16,7 +16,7 @@ opt-level = 3
 debug = false
 
 # Pixel and timing tests: release speed without the slow parts of the shipped build (thin LTO, one codegen unit).
-# `cargo test --profile fasttest -p osu-lazer --test argon_playfield`. Results match release: no fast-math either way.
+# `cargo test --profile fasttest -p osu-lazer --test it argon_playfield`. Results match release: no fast-math either way.
 [profile.fasttest]
 inherits = "release"
 lto = false

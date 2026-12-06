@@ -6,7 +6,7 @@
 //! lazer: osu.Game/Graphics/UserInterface/ShearedButton.cs ShearedButton (ctor, `updateState`, `OnMouseDown`/`OnMouseUp`)
 //! lazer: osu.Game/Screens/Select/FooterButtonMods.cs, FooterButtonRandom.cs, FooterButtonOptions.cs (icon, text, accent colour)
 //!
-//! Checked against the oracle's `song-select-footer` target (`tests/song_select_footer.rs`): the tree of the footer with several sets of
+//! Checked against the oracle's `song-select-footer` target (`tests/it/song_select_footer.rs`): the tree of the footer with several sets of
 //! selected mods. The mods button's display is in `footer_mods.rs`.
 //!
 //! shortcut: the buttons are at rest from the first frame (`AppearFromLeft` is not ported); the options popover

@@ -54,8 +54,10 @@ Windows. .NET 10 lives in the project: `.tools/dotnet/dotnet.exe`.
 ```sh
 cargo clippy -p <crate> --all-targets -- -D warnings   # while working, and once at the end
 cargo test -p <crate> --lib --bins --tests             # once at the end
-cargo test --profile fasttest -p osu-lazer --test argon_playfield   # pixel and timing tests while iterating
+cargo test --profile fasttest -p osu-lazer --test it argon_playfield   # pixel and timing tests while iterating (filter = old file name)
 ```
+
+Integration tests: one binary per crate, `tests/it/main.rs` with one `mod <old file name>;` per file (osu-app, osu-core, osu-judge, osu-lazer, osu-render, osu-ui), so a run links once. Select tests with `--test it <module or test name>`. Files with a `#[global_allocator]` (`no_alloc`, `*_no_alloc`, `pause_slice`, `robustness`) stay separate targets in `tests/*.rs` (`--test pause_slice`); a crate allows one allocator per binary. A new test file in those crates goes in `tests/it/` plus its `mod` line. Tests share one process: use unique temp names, never `set_var`, and take `pixel_lock()` (osu-lazer) around anything that renders offscreen, because osu-render's atlas order is process-wide.
 
 While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w6`, a free one picked by the orchestrator. Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's build folder and its worktree (`git worktree remove`) once its work is merged; V: is 128 GB and fills up.
 

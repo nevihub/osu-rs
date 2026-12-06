@@ -79,6 +79,7 @@ fn prewarmed_meshes_are_found_by_the_draw() {
         return;
     }
     let (w, h) = (1920u32, 1080u32);
+    let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(osu_render::Renderer::new_offscreen(w, h, osu_render::RenderConfig::default())) else {
         eprintln!("SKIPPED: no GPU adapter");
         return;

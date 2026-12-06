@@ -1,6 +1,6 @@
 //! Small checks of the texture loader, the text layout and the event sink (what the oracle fixtures cover as a whole).
 
-mod common;
+use crate::common;
 
 use osu_ui::input::*;
 use osu_ui::*;

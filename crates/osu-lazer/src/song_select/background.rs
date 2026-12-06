@@ -2,7 +2,7 @@
 //!
 //! Not in the oracle's dump (the picture is `BackgroundScreenBeatmap`, a screen of `OsuGame`'s background stack), so the numbers are read
 //! in the source (STRONG); the blur itself (the `BufferedContainer` the `Background` puts the picture in, and its two `sh_Blur` passes)
-//! is `osu-render`'s buffered container, checked against the framework (`crates/osu-render/tests/buffered.rs`, a CPU transcription of
+//! is `osu-render`'s buffered container, checked against the framework (`crates/osu-render/tests/it/buffered.rs`, a CPU transcription of
 //! the shader), and the `Background`'s own part (the frame buffer's scale and the sigma in it) is `calculate_blur_downscale` and
 //! `frame_buffer_blur` below, with the numbers of lazer's source in the tests.
 //!

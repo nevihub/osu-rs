@@ -7,7 +7,7 @@
 //! edge effects, and input (`"input": true`: scripted mouse / key inputs, the events every probe drawable is offered in order, and
 //! who is focused / hovered / dragged after each frame). Geometry within 1e-3 px, colours within 1e-3, event order exact.
 
-mod common;
+use crate::common;
 
 use osu_ui::input::*;
 use osu_ui::*;

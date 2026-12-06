@@ -1,5 +1,5 @@
 {
- "doc": "Spec shared by tools/lazer-oracle framework-fixtures and crates/osu-ui tests/framework_fixtures.rs. Generated; keys are snake_case; colours are sRGB [r,g,b,a]; padding and margin are [top,right,bottom,left]; times in ms.",
+ "doc": "Spec shared by tools/lazer-oracle framework-fixtures and crates/osu-ui tests/it/framework_fixtures.rs. Generated; keys are snake_case; colours are sRGB [r,g,b,a]; padding and margin are [top,right,bottom,left]; times in ms.",
  "fixtures": [
   {
    "name": "layout-basic",

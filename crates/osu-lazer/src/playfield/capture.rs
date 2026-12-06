@@ -1,5 +1,5 @@
 //! Headless capture of the playfield's tree at the oracle's snapshot times: what the `playfield_check` example and
-//! `tests/argon_playfield.rs` compare with the oracle's `ui-tree player --skin argon --step-ms 4` dump. No GPU needed.
+//! `tests/it/argon_playfield.rs` compare with the oracle's `ui-tree player --skin argon --step-ms 4` dump. No GPU needed.
 
 use crate::argon::{ArgonSkin, SkinKind};
 use crate::triangles::TrianglesTextures;

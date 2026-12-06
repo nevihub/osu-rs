@@ -3,7 +3,7 @@
 //! trees dump identical snapshots (bit for bit), the normal tree's caches equal a computation from scratch, and its cached
 //! emit equals the reference emit command for command.
 
-mod common;
+use crate::common;
 
 use osu_ui::*;
 

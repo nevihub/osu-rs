@@ -1,7 +1,7 @@
 //! Targeted checks of the invalidation caches that the random test does not reach: depth changes, a second clock, emitting
 //! without an update in between, a hidden subtree coming back, a parent changing under a gradient colour.
 
-mod common;
+use crate::common;
 
 use osu_render::Scene;
 use osu_ui::*;
