@@ -6,6 +6,8 @@ pub enum LibraryError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("{path}: bad index JSON: {source}")]
     Json { path: PathBuf, source: serde_json::Error },
+    #[error("{path}: cannot read the lazer database: {reason}")]
+    Realm { path: PathBuf, reason: String },
     #[error("{path}: bad zip: {source}")]
     Zip { path: PathBuf, source: zip::result::ZipError },
     #[error("unsupported lazer index schema {0} (expected 1)")]

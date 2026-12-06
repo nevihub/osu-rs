@@ -53,12 +53,23 @@ pub fn stable_songs_dir(args: &Args) -> Option<PathBuf> {
 pub fn open_library(args: &Args) -> Result<Library, String> {
     let stable = stable_songs_dir(args);
     let cache = osu_library::default_cache_dir();
+    // The player's own lazer database (read from a temp copy), unless an index file was named.
+    let realm_err = match (&args.index, osu_library::find_lazer_data_dir()) {
+        (None, Some(dir)) => match Library::open_lazer_data(&dir, &songs_dir(), cache.as_deref(), stable.as_deref()) {
+            Ok(lib) => return Ok(lib),
+            Err(e) => Some(format!("cannot read lazer's database in {}: {e}", dir.display())),
+        },
+        _ => None,
+    };
     let index = match &args.index {
         Some(p) => p.clone(),
         None => match crate::paths::library_index() {
             Ok(p) => p,
             // No lazer index (a PC without lazer): only the songs folder, filled by dropped `.osz` files.
             Err(_) => {
+                if let Some(e) = &realm_err {
+                    eprintln!("{e}");
+                }
                 return Library::open_with_stable(None, &songs_dir(), cache.as_deref(), stable.as_deref())
                     .map_err(|e| format!("cannot open the songs folder: {e}"));
             }

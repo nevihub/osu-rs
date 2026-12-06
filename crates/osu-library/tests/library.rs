@@ -408,3 +408,19 @@ fn imported_difficulty_has_length() {
     let id = lib.import_osz(&osz).unwrap();
     assert_eq!(lib.sets()[id.0].difficulties[0].length_ms, 3000.0);
 }
+
+#[test]
+fn open_lazer_data_reads_the_real_database() {
+    let Some(data) = osu_library::find_lazer_data_dir() else {
+        eprintln!("skipped: no lazer data folder on this PC");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open_lazer_data(&data, &tmp.path().join("songs"), None, None).expect("open_lazer_data");
+    assert_eq!(lib.index_source(), IndexSource::Realm);
+    assert!(!lib.sets().is_empty());
+    // The first difficulty's .osu file is found in lazer's file store (read only).
+    let first = lib.search("").into_iter().next().expect("a difficulty");
+    let bytes = lib.read_osu(first).expect("the .osu file");
+    assert!(bytes.windows(15).take(8).any(|w| w == b"osu file format"), "not an .osu file");
+}

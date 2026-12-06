@@ -12,12 +12,15 @@ mod cache;
 mod error;
 mod import;
 mod lazer;
+mod lazer_data;
 mod osu_header;
+mod realm;
 mod stable;
 mod stars;
 
 pub use cache::default_cache_dir;
 pub use error::LibraryError;
+pub use lazer_data::{find_lazer_data_dir, lazer_data_dir_in};
 pub use stars::{star_cache_file, StarUpdate, StarWorker};
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 
@@ -143,6 +146,16 @@ pub enum IndexSource {
     Json,
     /// Read from the binary cache (see [`default_cache_dir`]).
     Cache,
+    /// Read straight from lazer's `client.realm` by [`Library::open_lazer_data`].
+    Realm,
+}
+
+/// Where [`Library::open_from`] takes the lazer part from.
+#[derive(Clone, Copy)]
+enum LazerSource<'a> {
+    None,
+    Index(&'a Path),
+    Data(&'a Path),
 }
 
 fn norm_name(s: &str) -> String {
@@ -180,6 +193,36 @@ impl Library {
         cache_dir: Option<&Path>,
         stable_songs: Option<&Path>,
     ) -> Result<Self, LibraryError> {
+        Self::open_from(lazer_index.map_or(LazerSource::None, LazerSource::Index), songs_dir, cache_dir, stable_songs)
+    }
+
+    /// Opens the lazer library straight from lazer's data folder (the one with `client.realm` and `files/`; see
+    /// [`find_lazer_data_dir`]), with no `index.json` and no .NET tool. Same result as the index path.
+    ///
+    /// `client.realm` is copied to a temporary folder first and only the copy is read, then the copy is deleted, so a
+    /// running lazer is not disturbed and nothing under `data_dir` is ever written. The binary cache is not used for
+    /// this path: it would go stale when lazer changes the file without changing its size or time, and reading the
+    /// file is fast. `songs_dir` and `stable_songs` are as in [`Library::open_with_stable`]; the stable sets come from
+    /// `cache_dir`'s stable cache file.
+    pub fn open_lazer_data(
+        data_dir: &Path,
+        songs_dir: &Path,
+        cache_dir: Option<&Path>,
+        stable_songs: Option<&Path>,
+    ) -> Result<Self, LibraryError> {
+        Self::open_from(LazerSource::Data(data_dir), songs_dir, cache_dir, stable_songs)
+    }
+
+    fn open_from(
+        lazer: LazerSource<'_>,
+        songs_dir: &Path,
+        cache_dir: Option<&Path>,
+        stable_songs: Option<&Path>,
+    ) -> Result<Self, LibraryError> {
+        let lazer_index = match lazer {
+            LazerSource::Index(p) => Some(p),
+            _ => None,
+        };
         let mut sets = Vec::new();
         let mut lazer_root = None;
         let mut collections = Vec::new();
@@ -204,6 +247,13 @@ impl Library {
                     l
                 }
             };
+            lazer_root = Some(loaded.root);
+            sets = loaded.sets;
+            collections = loaded.collections;
+        }
+        if let LazerSource::Data(dir) = lazer {
+            let loaded = lazer_data::load(dir)?;
+            index_source = IndexSource::Realm;
             lazer_root = Some(loaded.root);
             sets = loaded.sets;
             collections = loaded.collections;

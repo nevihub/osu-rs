@@ -15,4 +15,6 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Exact (correctly rounded) float parsing, so the oracle compare is bit-exact; the library itself keeps the fast parser.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 
