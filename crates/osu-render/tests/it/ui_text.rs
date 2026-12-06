@@ -1,6 +1,6 @@
 //! Text with lazer's fonts: the glyph metrics against the numbers in the font files, the glyph lookup rules of
 //! `FontStore`, and glyph quads drawn offscreen (with masking). Needs lazer's extracted fonts in `.assets/lazer`
-//! (see HANDOFF.md, "Local setup that is not in git") and a GPU adapter; the tests fail without them.
+//! (see "Building" in README.md for what is not in git) and a GPU adapter; the tests fail without them.
 
 use osu_render::{Blend, CompositeMasking, Corners, EdgeEffect, FontStore, RenderConfig, Renderer, Scene, SpriteTextPart, TexturedGlyph, UiQuad, UiTexture};
 use std::path::PathBuf;

@@ -97,6 +97,8 @@ osu-rs is Windows only and osu!standard only. It isn't a replacement for lazer: 
 
 Needs Windows, stable Rust and osu!lazer installed. Lazer's fonts, textures and sounds are extracted from its `ppy.osu.Game.Resources` package into `.assets/`, which is not in this repo.
 
+Also not in this repo, because they hold other people's content or are made per PC: `.tools/dotnet` (.NET 10, for the oracle), `reference/upstream` (lazer and osu-framework source, versions in `reference/upstream.lock`), `reference/maps` (test maps) and `reference/golden/*.json` (the oracle's answers).
+
 ```sh
 cargo build --release -p osu-app
 ```
