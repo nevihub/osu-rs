@@ -110,6 +110,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let dir = crate::skin::asset_dir().ok_or("lazer's HUD needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut h = crate::lazer_hud::LazerHud::load(&dir)?;
             h.begin_play(skin);
+            h.set_extra_mods(args.extras);
             Some(h)
         }
         None => None,
@@ -128,6 +129,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         _ => None,
     };
+    // the legacy painter has the Flashlight too (Traceable only on lazer's playfield: see `App::attach_legacy_mods`)
+    if lazer_field.is_none() {
+        pf.flashlight = args.extras.flashlight.map(crate::legacy_flashlight::LegacyFlashlight::new);
+    }
     let mut hud_at: Option<f64> = None;
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
@@ -170,7 +175,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 judge.frame(f.time, &input);
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: pf.player_break_time(f.time) });
                 }
             }
             let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
@@ -190,7 +195,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 judge.frame(f.time, &input);
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: pf.player_break_time(f.time) });
                 }
                 trail.push(f.time, input.cursor);
             });
@@ -239,7 +244,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         if let Some(lf) = lazer_field.as_mut() {
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, t, &input);
-            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t, window: info.window, cursor, left, right });
+            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { objects: &pf.map.objects, mesh_id_base: pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: pf.player_break_time(t) });
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());

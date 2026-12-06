@@ -59,6 +59,14 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
         }
         None => {
             pf.build_scene(scene, t, ctx);
+            // the Flashlight mod over the legacy painter's objects, under the cursor
+            let in_break = pf.player_break_time(t);
+            let cursor = if input.mouse_seen { input.cursor } else { auto_cursor(pf, t) };
+            if let Some(fl) = pf.flashlight.as_mut() {
+                fl.update(t, cursor, ctx.judge.stats(t).combo, in_break, info.window);
+                fl.draw(scene);
+                crate::drawlog::space(crate::drawlog::Space::Playfield);
+            }
             false
         }
     };

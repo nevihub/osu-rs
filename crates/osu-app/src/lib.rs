@@ -23,6 +23,7 @@ pub mod latency_view;
 pub mod tablet_view;
 pub mod lazer_db;
 pub mod lazer_field;
+pub mod legacy_flashlight;
 pub mod lazer_flow;
 pub mod lazer_hud;
 pub mod lazer_menu;

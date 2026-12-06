@@ -10,6 +10,7 @@
 
 use rosu_pp::any::ScoreState;
 use rosu_pp::model::mode::GameMode;
+use rosu_pp::model::mods::rosu_mods::{GameMod, GameMode as RosuMode, GameModIntermode, GameModsIntermode};
 use rosu_pp::{Beatmap, Difficulty, GradualPerformance};
 
 /// Why a calculation was refused.
@@ -47,13 +48,33 @@ pub struct Mods {
     pub cs: Option<f32>,
     pub od: Option<f32>,
     pub hp: Option<f32>,
+    /// Traceable (`TC`): it has no legacy mod bit.
+    pub traceable: bool,
+    /// Hidden's "only fade approach circles" setting (needs `HD` in `bits`).
+    pub hd_only_fade_approach_circles: bool,
 }
 
 impl Mods {
-    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, ar: None, cs: None, od: None, hp: None };
+    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false };
 
     fn difficulty(&self) -> Difficulty {
-        let mut d = Difficulty::new().mods(self.bits).lazer(true);
+        let mut d = Difficulty::new().lazer(true);
+        d = if self.traceable || self.hd_only_fade_approach_circles {
+            // The mods with their settings (rosu-pp reads TC and Hidden's setting only from lazer-style mods).
+            let mut mods = GameModsIntermode::from_bits(self.bits);
+            if self.traceable {
+                mods.insert(GameModIntermode::Traceable);
+            }
+            let mut mods = mods.with_mode(RosuMode::Osu);
+            for m in mods.iter_mut() {
+                if let GameMod::HiddenOsu(hd) = m {
+                    hd.only_fade_approach_circles = Some(self.hd_only_fade_approach_circles);
+                }
+            }
+            d.mods(mods)
+        } else {
+            d.mods(self.bits)
+        };
         if let Some(c) = self.clock_rate {
             d = d.clock_rate(c);
         }
@@ -164,6 +185,30 @@ mod tests {
         assert!(stars(b"not a map", &Mods::NOMOD).is_err());
         let mania = b"osu file format v14\n\n[General]\nMode: 3\n";
         assert_eq!(stars(mania, &Mods::NOMOD), Err(PpError::NotStandard));
+    }
+
+    #[test]
+    fn flashlight_and_traceable_change_the_rating_and_the_pp() {
+        let Ok(bytes) = std::fs::read(map_dir().join("long_hard.osu")) else { return };
+        let nm = stars(&bytes, &Mods::NOMOD).unwrap();
+        let fl = stars(&bytes, &Mods { bits: 1024, ..Mods::NOMOD }).unwrap();
+        assert!(fl > nm, "FL is harder: {nm} {fl}");
+        // pp of the first 10 objects with a state
+        let pp_of = |m: Mods, j: Judged| {
+            let mut live = LivePp::new(&bytes, &m).unwrap();
+            let mut pp = 0.0;
+            for _ in 0..10 {
+                pp = live.next(j).unwrap();
+            }
+            pp
+        };
+        let perfect = Judged { max_combo: 10, n300: 10, ..Judged::default() };
+        // TC has no legacy bit and rosu-pp reads it only in the performance calculation (its own note): only the flag reaches it
+        let (plain, traced) = (pp_of(Mods::NOMOD, perfect), pp_of(Mods { traceable: true, ..Mods::NOMOD }, perfect));
+        assert!(traced > plain, "TC adds a reading bonus: {plain} {traced}");
+        // NF's multiplier needs misses to show
+        let missed = Judged { max_combo: 10, n300: 5, misses: 5, ..Judged::default() };
+        assert!(pp_of(Mods { bits: 1, ..Mods::NOMOD }, missed) < pp_of(Mods::NOMOD, missed), "NF lowers the pp of a play with misses");
     }
 
     #[test]

@@ -92,11 +92,6 @@ impl ModExtras {
         }
         v
     }
-
-    /// Whether the mods draw something (the legacy painter cannot).
-    pub fn draws(&self) -> bool {
-        self.traceable || self.flashlight.is_some()
-    }
 }
 
 #[cfg(test)]

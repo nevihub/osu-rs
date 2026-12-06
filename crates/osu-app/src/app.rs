@@ -761,6 +761,13 @@ impl App {
         self.fail_at = None;
         self.fail_started = None;
         self.resume_wait = false;
+        if let Some(f) = self.lazer_field.as_mut() {
+            f.restart();
+        }
+        // lazer: a restart is a new `Player`, so the light starts again at 0, 0
+        if let Some(fl) = self.pf.flashlight.as_mut() {
+            *fl = crate::legacy_flashlight::LegacyFlashlight::new(fl.light().settings());
+        }
         if let Some(m) = self.lazer_play.as_mut() {
             m.hide_all();
         }
@@ -1701,7 +1708,7 @@ impl App {
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right });
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { objects: &self.pf.map.objects, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: self.pf.player_break_time(t) });
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0));
             self.stats.d.field_update.record_us(started.elapsed().as_micros() as u64);
         }
@@ -2099,6 +2106,7 @@ impl App {
         self.assets.ensure(&mut r, self.legacy.is_none());
         self.attach_lazer_hud(kit);
         self.attach_lazer_field(kit);
+        self.attach_legacy_mods();
         let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
         println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
         crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
@@ -2160,8 +2168,27 @@ impl App {
             }
         };
         hud.begin_play(skin);
+        hud.set_extra_mods(self.args.extras);
         hud.set_map_bytes(Arc::from(self.osu_bytes.as_slice()));
         self.lazer_hud = Some(hud);
+    }
+
+    /// The light and visibility mods for a play that lazer's playfield does not draw (a file skin, Presentation Stable, or lazer's
+    /// playfield not available): the Flashlight goes over the legacy painter; Traceable is not drawn there, so the play says so on screen.
+    // shortcut: Traceable has no legacy painter version (lazer hides the circle bodies, the body of a slider and the numbers while the
+    // approach circles stay; each piece of a file skin would need that treatment); the notice tells the player. Upgrade with the legacy
+    // painter's per-piece alpha.
+    fn attach_legacy_mods(&mut self) {
+        self.pf.flashlight = None;
+        if self.lazer_field.is_some() {
+            return;
+        }
+        if let Some(settings) = self.args.extras.flashlight {
+            self.pf.flashlight = Some(crate::legacy_flashlight::LegacyFlashlight::new(settings));
+        }
+        if self.args.extras.traceable {
+            self.notify("Traceable is drawn only by lazer's playfield (Presentation Lazer with the Argon or Triangles skin): this play shows full circles");
+        }
     }
 
     /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on
@@ -2170,10 +2197,6 @@ impl App {
     fn attach_lazer_field(&mut self, kit: &mut Kit) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
-            if self.args.extras.draws() {
-                // shortcut: the legacy painter has no Traceable or Flashlight; upgrade when lazer's legacy skin playfields are ported.
-                crate::diag_warn!("osu-app: Traceable and Flashlight are drawn only by lazer's playfield (Presentation Lazer, Argon or Triangles skin); this play shows neither");
-            }
             return;
         }
         let mut field = match kit.lazer_field.take() {

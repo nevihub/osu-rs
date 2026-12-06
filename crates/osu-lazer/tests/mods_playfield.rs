@@ -58,6 +58,63 @@ fn check(map: &str, golden: &str, mods: &str) {
     }
 }
 
+/// The Flashlight over a break (oracle `ui-tree player --mods FL --pixels --playfield-only` on `spinner_heavy.osu`, whose break runs 81632 to
+/// 96968 ms; golden `reference/golden/ui/mods-fl-break`, two fresh runs gave identical files). `Player.IsBreakTime` makes the light 2.5 times as
+/// big, and leaving the break shrinks it again `BREAK_FADE_DURATION` after the break period ended (`ModFlashlight.Flashlight`).
+///
+/// lazer draws its `BreakOverlay` (arrows, progress text) under the light, which the playfield does not port, so a frame inside the break
+/// cannot be compared as a picture; there the light's size is checked against the numbers (`GetSize`: 125 * 2.5 = 312.5 after the 800 ms
+/// grow animation). After the break, 97456 ms (488 ms into the shrink) and later, the frames hold only the playfield: the mean absolute
+/// difference over the frame is 0.57/255 against 1.7 to 1.9/255 for a light that ignores the break (measured; the same 0.58 as a settled
+/// light), so the limit below sits between the two.
+#[test]
+fn flashlight_in_a_break_matches_lazer() {
+    use osu_render::{RenderConfig, Renderer, Scene};
+    use osu_ui::{EmitOptions, Emitter};
+    let dump = root().join("reference/golden/ui/mods-fl-break/spinner_heavy.json");
+    let ready = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join("reference/maps/spinner_heavy.osu").exists() && root().join("reference/golden/spinner_heavy.NM.autoplay.json").exists();
+    if !ready {
+        eprintln!("SKIPPED: {} or the lazer assets are missing", dump.display());
+        return;
+    }
+    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
+        eprintln!("SKIPPED: no usable GPU adapter");
+        return;
+    };
+    let mut cap = Capture::with_mods("spinner_heavy", 1920, 1080, osu_lazer::argon::SkinKind::Argon, "FL");
+    let (mut scene, mut emitter) = (Scene::new(), Emitter::new());
+    let mut checked = 0;
+    for s in oracle_snaps(&dump) {
+        cap.advance_to(s.gameplay);
+        let size = cap.flashlight.as_ref().expect("the light").size();
+        // lazer: the light grows when the break starts and is full size 800 ms later; it shrinks from `end - 325 + 325`
+        let expected_full = (82_432.0..96_968.0).contains(&s.gameplay);
+        if expected_full {
+            assert_eq!(size, 312.5, "gameplay {}: in the break", s.gameplay);
+        }
+        if s.gameplay < 81_632.0 || s.gameplay > 97_768.0 {
+            assert!(size <= 125.0 + 1e-3, "gameplay {}: out of the break, {size}", s.gameplay);
+        }
+        if s.gameplay < 97_100.0 {
+            continue;
+        }
+        scene.clear();
+        emitter.shaders = cap.shaders.clone();
+        emitter.emit(&cap.tree, &mut scene, EmitOptions { strict: true });
+        renderer.render(&scene).expect("render");
+        let ours = renderer.read_pixels().expect("read pixels");
+        let theirs = image::open(dump.with_file_name(format!("spinner_heavy.t{}.png", s.time))).expect("golden png").to_rgba8();
+        assert_eq!(ours.dimensions(), theirs.dimensions());
+        let sum: u64 = ours.pixels().zip(theirs.pixels()).map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>()).sum();
+        let mean = sum as f64 / (ours.width() as f64 * ours.height() as f64 * 3.0);
+        eprintln!("spinner_heavy FL gameplay {}: mean difference {mean:.3}/255 (light {size})", s.gameplay);
+        assert!(mean < 1.0, "gameplay {}: the picture differs from lazer's by {mean:.3}/255", s.gameplay);
+        checked += 1;
+    }
+    assert_eq!(checked, 3, "the snapshots after the break");
+}
+
 #[test]
 fn hidden_matches_lazer() {
     check("linear", "mods-hd", "HD");

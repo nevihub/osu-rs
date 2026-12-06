@@ -55,6 +55,28 @@ pub fn combo_scale(combo: i32) -> f32 {
     }
 }
 
+/// `Player.IsBreakTime` at gameplay time `t`, what `ModFlashlight.Flashlight.isBreakTime` is bound to.
+/// `breaks`: the beatmap's `(StartTime, EndTime)` pairs; `gameplay_start`: `DrawableOsuRuleset.GameplayStartTime`; `completed_at`: when
+/// `ScoreProcessor.HasCompleted` turns true.
+///
+/// lazer: osu.Game/Screens/Play/BreakTracker.cs (`Breaks` set, `updateBreakTime`), osu.Game/Beatmaps/Timing/BreakPeriod.cs `HasEffect`,
+/// osu.Game/Utils/PeriodTracker.cs `IsInAny`, osu.Game.Rulesets.Osu/UI/DrawableOsuRuleset.cs `GameplayStartTime`
+pub fn is_break_time(t: f64, breaks: impl IntoIterator<Item = (f64, f64)>, gameplay_start: f64, completed_at: f64) -> bool {
+    // BreakPeriod.MIN_BREAK_DURATION; BreakOverlay.BREAK_FADE_DURATION
+    for (start, end) in breaks {
+        // `b.HasEffect` (a break of 650 ms or more) -> `Period(b.StartTime, b.EndTime - BREAK_FADE_DURATION)`, both ends inside
+        if end - start >= 650.0 && t >= start && t <= end - BREAK_FADE_DURATION {
+            return true;
+        }
+    }
+    t < gameplay_start || t >= completed_at
+}
+
+/// `DrawableOsuRuleset.GameplayStartTime`: the first object's start minus `Math.Max(2000, TimePreempt)` (0 without objects).
+pub fn gameplay_start_time(first: Option<(f64, f64)>) -> f64 {
+    first.map_or(0.0, |(start, preempt)| start - preempt.max(2000.0))
+}
+
 /// A slider that is on the playfield, as the flashlight sees it (`OsuFlashlight.OnSliderUpdate`).
 #[derive(Clone, Copy, Debug)]
 pub struct LiveSlider {
@@ -159,6 +181,15 @@ impl Flashlight {
 
     /// `update` for a frame that had `mouse_events` mouse events (each moves the light once, see the module docs).
     pub fn update_with_events(&mut self, now: f64, cursor: [f32; 2], combo: i32, in_break: bool, sliders: &[LiveSlider], mouse_events: u32) {
+        // The clock went back (a seek): lazer's transforms and scheduled size updates belong to the time they were made at, so a running
+        // animation or a waiting break exit is settled where the clock now is.
+        // shortcut: lazer rewinds the transform sequence with the clock; here the light snaps to the size of the new moment.
+        let jumped_back = self.last_time.is_some_and(|t| now < t);
+        if jumped_back {
+            self.size_transform = None;
+            self.pending_break_exit = None;
+            self.break_time = in_break;
+        }
         // Combo.ValueChanged => UpdateFlashlightSize(GetSize())
         let mut size_changed = false;
         if combo != self.combo {
@@ -180,7 +211,10 @@ impl Flashlight {
                 size_changed = true;
             }
         }
-        if size_changed {
+        if jumped_back {
+            self.size = self.get_size();
+            self.size_transform = None;
+        } else if size_changed {
             let target = self.get_size();
             self.update_size(now, target);
         } else {
@@ -279,6 +313,19 @@ mod tests {
         assert_eq!(f.dim(), 0.8);
         f.update(1200.0, [0.0, 0.0], 0, false, &[LiveSlider { tracking: false, ..s }]);
         assert_eq!(f.dim(), 0.0);
+    }
+
+    #[test]
+    fn a_seek_back_settles_the_light_where_it_is() {
+        let mut f = Flashlight::new(FlashlightSettings::default());
+        f.update(10_000.0, [30.0, 40.0], 0, true, &[]);
+        f.update(10_100.0, [30.0, 40.0], 0, true, &[]);
+        assert!(f.size() > 125.0 && f.size() < 312.5, "still growing: {}", f.size());
+        // the clock went back and out of the break: the size is the one of that moment, the position stays
+        let p = f.position();
+        f.update(500.0, [30.0, 40.0], 0, false, &[]);
+        assert_eq!(f.size(), 125.0);
+        assert_eq!(f.position(), p);
     }
 
     #[test]

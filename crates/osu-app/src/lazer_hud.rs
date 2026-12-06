@@ -11,6 +11,7 @@
 use crate::input::{InputFrame, Judging};
 use crate::legacy::overlay::KeyOverlay;
 use crate::legacy::BuiltinHud;
+use crate::mod_extras::ModExtras;
 use crate::playfield::Playfield;
 use osu_core::Mods;
 use osu_lazer::hud::counter_text::CounterStores;
@@ -58,8 +59,8 @@ struct PpFeed {
 const PP_NONE: u64 = u64::MAX;
 
 impl PpFeed {
-    fn start(bytes: Arc<[u8]>, mods: &Mods) -> Option<Self> {
-        let m = pp_mods(mods);
+    fn start(bytes: Arc<[u8]>, mods: &Mods, extras: &ModExtras) -> Option<Self> {
+        let m = pp_mods(mods, extras);
         let (tx, rx) = std::sync::mpsc::channel::<osu_pp::Judged>();
         let out = Arc::new(std::sync::atomic::AtomicU64::new(PP_NONE));
         let put = Arc::clone(&out);
@@ -110,9 +111,17 @@ impl PpFeed {
     }
 }
 
-/// The play's mods as `osu-pp` takes them (legacy bits, the rate and the overrides).
-fn pp_mods(m: &Mods) -> osu_pp::Mods {
+/// The play's mods as `osu-pp` takes them (legacy bits, the rate, the overrides, Traceable).
+// lazer: OsuPerformanceCalculator reads NF (the miss multiplier), HD, TC and FL (the bonuses) from `score.Mods`, and the difficulty calculator
+// HD, TC and FL for the ratings; Sudden Death and Perfect change nothing in either, so they are not passed. rosu-pp ports both.
+fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
     let mut bits = 0;
+    if extras.no_fail {
+        bits |= 1;
+    }
+    if extras.flashlight.is_some() {
+        bits |= 1024;
+    }
     if m.easy {
         bits |= 2;
     }
@@ -129,6 +138,8 @@ fn pp_mods(m: &Mods) -> osu_pp::Mods {
         cs: m.overrides.cs,
         od: m.overrides.od,
         hp: m.overrides.hp,
+        traceable: extras.traceable,
+        hd_only_fade_approach_circles: m.hidden && extras.only_fade_approach_circles,
     }
 }
 
@@ -192,6 +203,8 @@ pub struct LazerHud {
     /// The map file of the play, for the live performance points (`None`: the counter shows no number).
     map_bytes: Option<Arc<[u8]>>,
     pp: Option<PpFeed>,
+    /// The mods of the play that `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect): shown in the mod display, passed to pp.
+    extras: ModExtras,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
 }
@@ -213,7 +226,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, map_bytes: None, pp: None, judgements: Vec::with_capacity(64) }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, map_bytes: None, pp: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64) }
     }
 
     pub fn skin(&self) -> HudSkin {
@@ -224,6 +237,11 @@ impl LazerHud {
     pub fn begin_play(&mut self, skin: HudSkin) {
         self.end_play();
         self.skin = skin;
+    }
+
+    /// The mods of the play about to start that `Mods` does not hold (call before the first `update` of the play).
+    pub fn set_extra_mods(&mut self, extras: ModExtras) {
+        self.extras = extras;
     }
 
     /// The `.osu` file of the play about to start: with it the HUD shows live performance points.
@@ -301,6 +319,7 @@ impl LazerHud {
         let pf = v.pf;
         let objects: Vec<(f64, f64)> = pf.map.objects.iter().map(|o| (o.start_time, o.end_time)).collect();
         let mut mods = v.mods.codes();
+        mods.extend(self.extras.codes());
         if v.auto {
             mods.push("AT");
         }
@@ -319,7 +338,7 @@ impl LazerHud {
         let layer = playfield_layer(pf, v.window);
         let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer });
         self.built = Some(Built { host, hud, epoch });
-        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods));
+        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras));
     }
 
     /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).
@@ -382,4 +401,27 @@ fn set_scaling(tree: &mut Tree, content: NodeId, window: [f32; 2]) {
     let inv = 1.0 / scale;
     tree.set_width(content, inv);
     tree.set_height(content, inv);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_lazer::playfield::flashlight::FlashlightSettings;
+
+    #[test]
+    fn pp_gets_the_mods_lazers_calculator_reads() {
+        let mods = Mods::from_codes("HD+DT").unwrap();
+        let none = pp_mods(&mods, &ModExtras::default());
+        assert_eq!(none.bits, 8);
+        assert!(!none.traceable && !none.hd_only_fade_approach_circles);
+        let extras = ModExtras { no_fail: true, flashlight: Some(FlashlightSettings::default()), only_fade_approach_circles: true, ..ModExtras::default() };
+        let m = pp_mods(&mods, &extras);
+        assert_eq!(m.bits, 8 | 1 | 1024, "HD, NF and FL");
+        assert!(m.hd_only_fade_approach_circles);
+        assert_eq!(m.clock_rate, Some(1.5));
+        let tc = pp_mods(&Mods::none(), &ModExtras { traceable: true, ..ModExtras::default() });
+        assert!(tc.traceable && tc.bits == 0);
+        // Sudden Death and Perfect change neither calculator
+        assert_eq!(pp_mods(&Mods::none(), &ModExtras { sudden_death: true, ..ModExtras::default() }).bits, 0);
+    }
 }

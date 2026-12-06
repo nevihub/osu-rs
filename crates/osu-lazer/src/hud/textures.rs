@@ -24,12 +24,32 @@ pub enum Icon {
     Tortoise,
     /// `OsuIcon.ModAutoplay`
     ModAutoplay,
+    /// `OsuIcon.ModEasy`
+    ModEasy,
+    /// `OsuIcon.ModNoFail`
+    ModNoFail,
+    /// `OsuIcon.ModHalfTime`
+    ModHalfTime,
+    /// `OsuIcon.ModHardRock`
+    ModHardRock,
+    /// `OsuIcon.ModSuddenDeath`
+    ModSuddenDeath,
+    /// `OsuIcon.ModPerfect`
+    ModPerfect,
+    /// `OsuIcon.ModDoubleTime`
+    ModDoubleTime,
+    /// `OsuIcon.ModHidden`
+    ModHidden,
+    /// `OsuIcon.ModFlashlight`
+    ModFlashlight,
+    /// `OsuIcon.ModTraceable`
+    ModTraceable,
 }
 
 /// The glyph textures of [`Icon`]. A glyph that could not be loaded is `None` (the `SpriteIcon` then draws nothing).
 #[derive(Clone, Default)]
 pub struct HudIcons {
-    glyphs: [Option<Texture>; 6],
+    glyphs: [Option<Texture>; 16],
 }
 
 impl HudIcons {
@@ -44,6 +64,16 @@ impl HudIcons {
                 store.osu_icon("hare"),
                 store.osu_icon("tortoise"),
                 store.osu_icon("Mods/mod-autoplay"),
+                store.osu_icon("Mods/mod-easy"),
+                store.osu_icon("Mods/mod-no-fail"),
+                store.osu_icon("Mods/mod-half-time"),
+                store.osu_icon("Mods/mod-hard-rock"),
+                store.osu_icon("Mods/mod-sudden-death"),
+                store.osu_icon("Mods/mod-perfect"),
+                store.osu_icon("Mods/mod-double-time"),
+                store.osu_icon("Mods/mod-hidden"),
+                store.osu_icon("Mods/mod-flashlight"),
+                store.osu_icon("Mods/mod-traceable"),
             ],
         }
     }

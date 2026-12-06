@@ -55,6 +55,37 @@ pub fn mod_type(acronym: &str) -> ModType {
     }
 }
 
+/// `Mod.Icon` (an `OsuIcon.Mod*` glyph) of the osu!standard mods the HUD can show by acronym.
+// lazer: osu.Game/Rulesets/Mods/Mod*.cs, osu.Game.Rulesets.Osu/Mods/OsuMod*.cs `Icon`
+fn mod_glyph(acronym: &str) -> Icon {
+    match acronym {
+        "AT" => Icon::ModAutoplay,
+        "EZ" => Icon::ModEasy,
+        "NF" => Icon::ModNoFail,
+        "HT" => Icon::ModHalfTime,
+        "HR" => Icon::ModHardRock,
+        "SD" => Icon::ModSuddenDeath,
+        "PF" => Icon::ModPerfect,
+        "DT" => Icon::ModDoubleTime,
+        "HD" => Icon::ModHidden,
+        "FL" => Icon::ModFlashlight,
+        "TC" => Icon::ModTraceable,
+        other => todo!("Mod.Icon of the mod {other:?}"),
+    }
+}
+
+/// `ModType`'s declaration order, what `Mods.AsOrdered()` sorts by first.
+fn type_rank(t: ModType) -> u8 {
+    t as u8
+}
+
+/// lazer: ModExtensions.AsOrdered (`OrderBy(m => m.Type).ThenBy(m => m.Acronym)`; the sort is stable)
+pub fn as_ordered<'a>(mods: &[&'a str]) -> Vec<&'a str> {
+    let mut v = mods.to_vec();
+    v.sort_by(|a, b| type_rank(mod_type(a)).cmp(&type_rank(mod_type(b))).then_with(|| a.cmp(b)));
+    v
+}
+
 /// `ModDisplay`: the flow of icons.
 pub struct ModDisplay {
     pub root: NodeId,
@@ -75,8 +106,7 @@ impl ModDisplay {
 
         // `foreach (Mod mod in mods.AsOrdered()) iconsContainer.Add(new ModIcon(mod) { Scale = new Vector2(MOD_ICON_SCALE) })`. The
         // `ReverseChildIDFillFlowContainer` lays its children out last-added first, so they are added in reverse here.
-        // shortcut: `AsOrdered()` (by type, then acronym) is not applied, the host lists the mods in that order; upgrade with a mod model
-        for acronym in mods.iter().rev() {
+        for acronym in as_ordered(mods).iter().rev() {
             let icon = mod_icon(tree, flow, acronym, textures);
             tree.set_scale(icon, v2(MOD_ICON_SCALE, MOD_ICON_SCALE));
         }
@@ -137,8 +167,9 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, acronym: &str, textures: &HudTextur
     tree.set_alpha(acronym_text, 0.0);
 
     // modIcon: SpriteIcon, RelativeSizeAxes = Both, Width = 131 / 135f, Height = 92 / 135f
-    // shortcut: only the autoplay icon exists in the HUD's mod list (see `ModDisplay`), upgrade with a per-mod icon table
-    let glyph = osu_ui::icons::add_sprite_icon(tree, main, super::textures::icon(Icon::ModAutoplay));
+    // shortcut: a mod without an `OsuIcon` glyph (the acronym text shows instead in lazer) stops the program (`mod_glyph`); upgrade with
+    // a table of the other mods' icons when the HUD can show them
+    let glyph = osu_ui::icons::add_sprite_icon(tree, main, super::textures::icon(mod_glyph(acronym)));
     tree.set_anchor(glyph, Anchor::CENTRE);
     tree.set_origin(glyph, Anchor::CENTRE);
     fill_parent(tree, glyph);
@@ -159,4 +190,30 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, acronym: &str, textures: &HudTextur
     tree.set_auto_size_axes(icon, Axes::X);
     tree.set_height(icon, MOD_ICON_SIZE);
     icon
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mods_are_ordered_by_type_then_acronym() {
+        // lazer: `AsOrdered`: reduction (EZ, NF, HT), increase (DT, FL, HD, HR, PF, SD, TC), conversion, automation (AT)
+        let shown = as_ordered(&["TC", "AT", "SD", "NF", "HD", "FL", "DT", "HR", "EZ", "HT"]);
+        assert_eq!(shown, ["EZ", "HT", "NF", "DT", "FL", "HD", "HR", "SD", "TC", "AT"]);
+        assert_eq!(as_ordered(&["PF", "FL"]), ["FL", "PF"]);
+    }
+
+    #[test]
+    fn every_mod_the_play_can_have_shows_an_icon() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let all = ["EZ", "NF", "HT", "HR", "SD", "PF", "DT", "HD", "FL", "TC", "AT"];
+        let display = ModDisplay::add(&mut tree, root, &all, &HudTextures::default(), true);
+        assert!(tree.node_count() > all.len() * 5, "an icon is several nodes ({})", tree.node_count());
+        let _ = display;
+        for a in all {
+            let _ = mod_glyph(a);
+        }
+    }
 }

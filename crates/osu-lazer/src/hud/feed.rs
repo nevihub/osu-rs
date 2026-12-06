@@ -124,7 +124,7 @@ pub struct HudSetup {
     pub objects: Vec<(f64, f64)>,
     /// `IGameplayClock.StartTime`: where the clock began (the intro of the progress bar runs from here to the first object).
     pub clock_start_time: f64,
-    /// The mods' acronyms in `Mods` order (`ModDisplay`); only "AT" has an icon here.
+    /// The mods' acronyms (`ModDisplay` orders them itself: `AsOrdered`).
     pub mods: Vec<&'static str>,
     /// `Beatmap.Breaks`: `(StartTime, EndTime)`.
     pub breaks: Vec<(f64, f64)>,
