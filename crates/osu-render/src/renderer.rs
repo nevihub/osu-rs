@@ -221,6 +221,10 @@ fn backend_attempts(pref: BackendPreference) -> Vec<wgpu::Backends> {
     }
     let first = match pref {
         // shortcut: DX12 first did not measure better (start-up equal, +30 MiB, mixed frame times); Auto keeps wgpu's own choice until a quiet PresentMon run decides.
+        // wgpu's own choice on the dev PC (RTX 2060) is Vulkan, so asking for Vulkan first changes nothing but start-up:
+        // an instance and adapter of Vulkan alone take ~140 ms instead of ~420 ms for all backends (DXGI and GL are skipped).
+        // Without a Vulkan adapter the next attempt (every backend) runs as before.
+        BackendPreference::Auto if cfg!(windows) => Some(wgpu::Backends::VULKAN),
         BackendPreference::Auto => None,
         BackendPreference::Dx12 => Some(wgpu::Backends::DX12),
         BackendPreference::Vulkan => Some(wgpu::Backends::VULKAN),
@@ -350,8 +354,11 @@ impl Renderer {
         *slot = std::thread::Builder::new()
             .name("gpu-prewarm".into())
             .spawn(move || {
-                let font = crate::text::parse_font();
+                let mut trace = Trace::new();
+                // The font parse (~40 ms) runs beside the driver's work, not before it.
+                let font_job = std::thread::Builder::new().name("font-parse".into()).spawn(crate::text::parse_font).ok();
                 let instance = make_instance(backends);
+                trace.lap("prewarm thread: instance");
                 let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     force_fallback_adapter: false,
@@ -359,7 +366,11 @@ impl Renderer {
                     apply_limit_buckets: false,
                 }))
                 .ok();
+                trace.lap("prewarm thread: adapter");
                 let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
+                trace.lap("prewarm thread: device");
+                let font = font_job.and_then(|j| j.join().ok()).flatten();
+                trace.lap("prewarm thread: font wait");
                 Warm { backends, instance, adapter, device, font }
             })
             .ok();

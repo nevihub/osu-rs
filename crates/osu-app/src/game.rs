@@ -180,17 +180,28 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
     game.failed.take().map_or(Ok(()), Err)
 }
 
-/// Shows the song menu and the plays it starts, until the player quits.
-pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<(), String> {
+/// What the menu run needs from the sound device: the run's arguments and the kit with the engine opened. Made by
+/// [`prepare_run`], so that it can happen while the library opens on another thread.
+pub struct RunPrep {
+    with: &'static Args,
+    kit: Kit,
+    /// lazer's song select fonts and main menu, built while the library opens.
+    early: Option<(osu_render::FontStore, crate::lazer_menu::LazerMenu)>,
+}
+
+/// Opens the sound engine of the whole run (and starts the reads of the lazer HUD and playfield pictures).
+pub fn prepare_run(args: &Args) -> RunPrep {
     crate::ui_assets::warm_up();
-    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
-    el.set_control_flow(ControlFlow::Poll);
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
     // The sound engine of the whole run: the preview uses it here, and every play after it. Opened once.
     let mut kit = Kit::default();
     kit.preload_lazer_hud();
     kit.preload_lazer_field();
+    let fonts = crate::lazer_select::wanted().then(crate::skin::asset_dir).flatten().and_then(|dir| {
+        let read_dir = dir.clone();
+        std::thread::Builder::new().name("lazer-select-fonts".into()).spawn(move || Ok::<_, String>((crate::lazer_select::read_fonts(&read_dir)?, crate::lazer_select::read_fonts(&read_dir)?))).ok().map(|h| (h, dir))
+    });
     match crate::session::open_engine(with) {
         Ok(e) => {
             kit.audio_exclusive = with.exclusive;
@@ -198,7 +209,22 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args) -> Result<()
         }
         Err(e) => crate::diag_warn!("music preview off: {e}"),
     }
-    let menu = MenuApp::new(lib, shell, with, args.menu_script.clone(), kit.audio.clone());
+    // The main menu needs the fonts only (not the library or the window): it is built now, while the library opens on
+    // its thread. Its size is the default window's; the first frame sets the real one.
+    let early = fonts.and_then(|(job, dir)| {
+        let (sel, menu_fonts) = job.join().ok()?.ok()?;
+        Some((sel, crate::lazer_menu::LazerMenu::new(menu_fonts, &dir, [1280.0, 720.0])))
+    });
+    println!("startup: main menu built at {:.0} ms", crate::hub::since_start_ms());
+    RunPrep { with, kit, early }
+}
+
+/// Shows the song menu and the plays it starts, until the player quits.
+pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPrep) -> Result<(), String> {
+    let RunPrep { with, kit, early } = prep;
+    let mut el = EventLoop::new().map_err(|e| e.to_string())?;
+    el.set_control_flow(ControlFlow::Poll);
+    let menu = MenuApp::new(lib, shell, with, args.menu_script.clone(), kit.audio.clone(), early);
     let mut game = Game {
         menu: Some(menu),
         lib: Some(Arc::clone(lib)),
@@ -734,6 +760,12 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
         };
+        // The renderer waits for the GPU driver (started in `warm_up`); the lazer screens are built meanwhile.
+        if self.first_play.is_none() && let Some(menu) = self.menu.as_mut() {
+            let s = window.inner_size();
+            menu.prebuild_lazer([s.width.max(1) as f32, s.height.max(1) as f32]);
+            println!("startup: lazer screens built at {:.0} ms", crate::hub::since_start_ms());
+        }
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
         // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
         let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
@@ -743,7 +775,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),
         };
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
-        println!("adapter: {}, present mode: {:?}", r.adapter_name(), r.present_mode());
+        println!("adapter: {} ({:?}), present mode: {:?}", r.adapter_name(), r.backend(), r.present_mode());
         diag::session_set(
             "gfx",
             serde_json::json!({

@@ -147,11 +147,17 @@ pub fn back_notice(controls: crate::settings::Controls) -> &'static str {
 
 /// Runs the menu and the plays it starts, in one window, until the player quits.
 pub fn run(args: Args) -> Result<(), String> {
-    let lib = std::sync::Arc::new(loader::open_library(&args)?);
+    // The library (the index of ~82k difficulties) opens on a helper thread while this one opens the sound device.
+    let opening = {
+        let args = args.clone();
+        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args)).map_err(|e| e.to_string())?
+    };
+    let prep = crate::game::prepare_run(&args);
+    let lib = std::sync::Arc::new(opening.join().map_err(|_| "the library thread stopped".to_string())??);
     println!("startup: library open at {:.0} ms", crate::hub::since_start_ms());
     loader::refresh_stable_in_background(&args);
     let mut shell = Shell::new(&lib, args.mods);
-    crate::game::run_menu(&lib, &mut shell, &args)
+    crate::game::run_menu(&lib, &mut shell, &args, prep)
 }
 
 #[cfg(test)]

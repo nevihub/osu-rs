@@ -551,6 +551,10 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     stars_seen: Vec<osu_library::StarUpdate>,
     /// The Torus fonts of the lazer screen, read on a thread while the window opens.
     lazer_fonts: Option<std::thread::JoinHandle<Result<(osu_render::FontStore, osu_render::FontStore), String>>>,
+    /// lazer's song select and main menu built while the GPU driver started (see `prebuild_lazer`).
+    prebuilt: Option<(LazerSelect, LazerMenu)>,
+    /// The song select's fonts and the main menu, built before the library was open (see `game::prepare_run`).
+    early: Option<(osu_render::FontStore, LazerMenu)>,
     /// lazer's main menu (built with the song select; the game opens on it).
     lazer_menu: Option<LazerMenu>,
     screen: LazerScreen,
@@ -587,7 +591,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
-    pub(crate) fn new(lib: &'r Arc<Library>, shell: &'s mut Shell<'a>, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>) -> Self {
+    pub(crate) fn new(lib: &'r Arc<Library>, shell: &'s mut Shell<'a>, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>, early: Option<(osu_render::FontStore, LazerMenu)>) -> Self {
+        let early_none = early.is_none();
         let now = Instant::now();
         MenuApp {
             shell,
@@ -612,7 +617,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             lib: Arc::clone(lib),
             lazer: None,
             stars_seen: Vec::new(),
-            lazer_fonts: lazer_select::wanted().then(crate::skin::asset_dir).flatten().and_then(|dir| std::thread::Builder::new().name("lazer-select-fonts".into()).spawn(move || Ok((lazer_select::read_fonts(&dir)?, lazer_select::read_fonts(&dir)?))).ok()),
+            lazer_fonts: early_none.then_some(()).and(lazer_select::wanted().then(crate::skin::asset_dir).flatten()).and_then(|dir| std::thread::Builder::new().name("lazer-select-fonts".into()).spawn(move || Ok((lazer_select::read_fonts(&dir)?, lazer_select::read_fonts(&dir)?))).ok()),
+            prebuilt: None,
+            early,
             lazer_menu: None,
             screen: LazerScreen::Select,
             beat: BeatSource::default(),
@@ -1069,6 +1076,32 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    /// Makes lazer's song select and main menu (the slow part of the first screen: ~250 ms of trees and pictures).
+    fn build_lazer(&mut self, size: [f32; 2]) -> Result<(LazerSelect, LazerMenu), String> {
+        let assets = crate::skin::asset_dir().ok_or("no .assets/lazer folder")?;
+        let (fonts, menu) = match self.early.take() {
+            Some(e) => e,
+            None => {
+                let (fonts, menu_fonts) = match self.lazer_fonts.take() {
+                    Some(h) => h.join().map_err(|_| "the font thread stopped".to_string())??,
+                    None => (lazer_select::read_fonts(&assets)?, lazer_select::read_fonts(&assets)?),
+                };
+                (fonts, LazerMenu::new(menu_fonts, &assets, size))
+            }
+        };
+        Ok((LazerSelect::new(Arc::clone(&self.lib), fonts, assets, size), menu))
+    }
+
+    /// Builds the lazer screens at the window's size before the renderer exists: the window thread would otherwise wait
+    /// ~300 ms for the GPU driver doing nothing. `ensure_lazer` takes the result at `attach`. A failure is left for
+    /// `ensure_lazer` to report.
+    pub(crate) fn prebuild_lazer(&mut self, size: [f32; 2]) {
+        if self.lazer.is_some() || self.lazer_failed || self.prebuilt.is_some() || !lazer_select::wanted() {
+            return;
+        }
+        self.prebuilt = self.build_lazer(size).ok();
+    }
+
     /// Builds lazer's song select the first time it is wanted and the renderer is there.
     fn ensure_lazer(&mut self) {
         if self.lazer.is_some() || self.lazer_failed || !lazer_select::wanted() {
@@ -1076,15 +1109,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         let Some(r) = self.renderer.as_ref() else { return };
         let (w, h) = r.size();
-        let built = (|| {
-            let assets = crate::skin::asset_dir().ok_or("no .assets/lazer folder")?;
-            let (fonts, menu_fonts) = match self.lazer_fonts.take() {
-                Some(h) => h.join().map_err(|_| "the font thread stopped".to_string())??,
-                None => (lazer_select::read_fonts(&assets)?, lazer_select::read_fonts(&assets)?),
-            };
-            let menu = LazerMenu::new(menu_fonts, &assets, [w as f32, h as f32]);
-            Ok::<_, String>((LazerSelect::new(Arc::clone(&self.lib), fonts, assets, [w as f32, h as f32]), menu))
-        })();
+        let built = match self.prebuilt.take() {
+            Some(p) => Ok(p),
+            None => self.build_lazer([w as f32, h as f32]),
+        };
         match built {
             Ok((mut l, menu)) => {
                 // the ratings that came before this screen existed

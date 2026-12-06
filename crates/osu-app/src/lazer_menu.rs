@@ -380,6 +380,10 @@ impl LazerMenu {
 
     /// One frame at the wall clock. Returns what the app has to act on.
     pub fn frame(&mut self, src: &BeatSource) -> Vec<MenuAction> {
+        if self.last_ms.is_none() {
+            // The menu may be built early (`game::prepare_run`); its clock starts at the first shown frame.
+            self.started = Instant::now();
+        }
         let t = self.now();
         let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
         self.last_ms = Some(t);
