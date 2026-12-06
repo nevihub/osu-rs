@@ -41,7 +41,7 @@ osu-rs's own code is MIT (`LICENSE`).
 It ports code from these MIT-licensed projects, marked in the source with `// lazer:` comments; their notices are in `LICENSES/`:
 
 - [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework), (c) ppy Pty Ltd
-- taiko-rs (audio and clock), (c) taiko.rs contributors
+- [taiko-rs](https://github.com/Lynerrr/taiko-rs) (audio and clock), (c) taiko.rs contributors
 - [rosu-map](https://github.com/MaxOhn/rosu-map), (c) MaxOhn
 
 lazer's game resources (fonts, textures, sounds) are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not included here; they are extracted locally from your own lazer install.
