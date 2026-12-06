@@ -821,6 +821,8 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             Ok(r) => r,
             Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),
         };
+        // one renderer in this process: its atlas keeps the pictures, so the registry's pixel copies can go once uploaded
+        osu_render::release_ui_pixels_after_upload(true);
         let use_render_thread = self.args.render_thread || set.render_thread;
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
         println!("adapter: {} ({:?}), present mode: {:?}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), if use_render_thread { "on" } else { "off" });

@@ -16,6 +16,8 @@ pub enum ModsEvent {
     Changed(Vec<Mod>),
     /// the overlay closed itself (the header's close button)
     Closed,
+    /// the presets osu-rs keeps itself changed: the whole list of them, to save
+    PresetsChanged(Vec<super::presets::ModPreset>),
 }
 
 pub struct ModsLayer {
@@ -52,7 +54,9 @@ impl ModsLayer {
         rel(tree, slot, Axes::BOTH);
         tree.set_y(slot, -12.0);
         let footer = ModFooter::new(tree, input, slot, &env, &map);
-        let overlay = ModSelect::new(tree, input, layer, env);
+        let mut overlay = ModSelect::new(tree, input, layer, env);
+        // lazer: SongSelect's `ShowPresets = true`
+        overlay.enable_presets(tree, input);
         ModsLayer { overlay, footer, open: false, map, footer_version: u64::MAX, scroll_pending: false, mods: Vec::new(), now: 0.0, pending: Default::default() }
     }
 
@@ -111,6 +115,11 @@ impl ModsLayer {
         self.footer_version = u64::MAX;
     }
 
+    /// The presets the column lists (lazer's read-only ones and osu-rs's own).
+    pub fn set_presets(&mut self, tree: &mut Tree, input: &mut InputManager, presets: Vec<super::presets::ModPreset>) {
+        self.overlay.set_presets(tree, input, presets);
+    }
+
     /// Replaces the selection from outside (`SelectedMods.Value = mods`).
     pub fn set_selected(&mut self, mods: &[Mod]) {
         self.mods = mods.to_vec();
@@ -142,6 +151,7 @@ impl ModsLayer {
                     out.push(ModsEvent::Changed(self.mods.clone()));
                 }
                 ModSelectEvent::Close => out.push(ModsEvent::Closed),
+                ModSelectEvent::PresetsChanged(own) => out.push(ModsEvent::PresetsChanged(own)),
             }
         }
         let version = self.overlay.version();

@@ -20,7 +20,7 @@ fn scores_fill_the_leaderboard_and_hide_the_placeholder() {
         s.step_app(t, 16.0);
     }
     let rows: Vec<LeaderboardScore> = (0..3)
-        .map(|i| LeaderboardScore { rank: ["S", "A", "B"][i].into(), name: "Player".into(), score: 900_000 - i as u64 * 1000, combo: 500, accuracy: 0.97, mods: "HD".into(), date_ms: 1_700_000_000_000 })
+        .map(|i| LeaderboardScore { rank: ["S", "A", "B"][i].into(), name: "Player".into(), score: 900_000 - i as u64 * 1000, combo: 500, accuracy: 0.97, mods: "HD".into(), date_ms: 1_700_000_000_000, misses: 0, has_replay: false })
         .collect();
     s.screen.details.set_scores(&mut s.tree, &mut s.input, &rows);
     for _ in 0..3 {

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="361" viewBox="0 0 880 361" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="880" height="361" rx="10" fill="#0d1117"/>
+<text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">Roadmap</text>
+<circle cx="26" cy="52" r="6" fill="#338ced"/>
+<text x="38" y="56" font-size="13" fill="#efefef">Done</text>
+<circle cx="90.4" cy="52" r="6" fill="#e76624"/>
+<text x="102.4" y="56" font-size="13" fill="#efefef">In progress</text>
+<circle cx="201.0" cy="52" r="6" fill="#6e7681"/>
+<text x="213.0" y="56" font-size="13" fill="#efefef">Planned</text>
+<rect x="20.0" y="76" width="189.0" height="263" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20.0" y="76" width="189.0" height="5" rx="2.5" fill="#338ced"/>
+<circle cx="42.0" cy="106" r="6" fill="#338ced"/>
+<text x="56.0" y="111" font-size="15" font-weight="600" fill="#efefef">Done</text>
+<circle cx="40.0" cy="136" r="2.5" fill="#9c9c9c"/>
+<text x="50.0" y="140" font-size="12.5" fill="#efefef">Lazer&#x27;s gameplay, HUD and</text>
+<text x="50.0" y="157" font-size="12.5" fill="#efefef">skins</text>
+<circle cx="40.0" cy="179" r="2.5" fill="#9c9c9c"/>
+<text x="50.0" y="183" font-size="12.5" fill="#efefef">Menu, song select, mod</text>
+<text x="50.0" y="200" font-size="12.5" fill="#efefef">select, loader, results,</text>
+<text x="50.0" y="217" font-size="12.5" fill="#efefef">settings, toolbar</text>
+<circle cx="40.0" cy="239" r="2.5" fill="#9c9c9c"/>
+<text x="50.0" y="243" font-size="12.5" fill="#efefef">Every mod except the Fun</text>
+<text x="50.0" y="260" font-size="12.5" fill="#efefef">ones</text>
+<circle cx="40.0" cy="282" r="2.5" fill="#9c9c9c"/>
+<text x="50.0" y="286" font-size="12.5" fill="#efefef">Practice tools: speed,</text>
+<text x="50.0" y="303" font-size="12.5" fill="#efefef">seek, section loop, AR and</text>
+<text x="50.0" y="320" font-size="12.5" fill="#efefef">CS mid-play</text>
+<rect x="237.0" y="76" width="189.0" height="203" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="237.0" y="76" width="189.0" height="5" rx="2.5" fill="#e76624"/>
+<circle cx="259.0" cy="106" r="6" fill="#e76624"/>
+<text x="273.0" y="111" font-size="15" font-weight="600" fill="#efefef">Now</text>
+<circle cx="257.0" cy="136" r="2.5" fill="#9c9c9c"/>
+<text x="267.0" y="140" font-size="12.5" fill="#efefef">Watch local replays</text>
+<circle cx="257.0" cy="162" r="2.5" fill="#9c9c9c"/>
+<text x="267.0" y="166" font-size="12.5" fill="#efefef">Results: performance</text>
+<text x="267.0" y="183" font-size="12.5" fill="#efefef">breakdown and accuracy</text>
+<text x="267.0" y="200" font-size="12.5" fill="#efefef">heatmap</text>
+<circle cx="257.0" cy="222" r="2.5" fill="#9c9c9c"/>
+<text x="267.0" y="226" font-size="12.5" fill="#efefef">Song select: collections,</text>
+<text x="267.0" y="243" font-size="12.5" fill="#efefef">mod presets, search</text>
+<text x="267.0" y="260" font-size="12.5" fill="#efefef">keywords</text>
+<rect x="454.0" y="76" width="189.0" height="220" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="454.0" y="76" width="189.0" height="5" rx="2.5" fill="#6e7681"/>
+<circle cx="476.0" cy="106" r="6" fill="#6e7681"/>
+<text x="490.0" y="111" font-size="15" font-weight="600" fill="#efefef">Next</text>
+<circle cx="474.0" cy="136" r="2.5" fill="#9c9c9c"/>
+<text x="484.0" y="140" font-size="12.5" fill="#efefef">osu-rs extras, off by</text>
+<text x="484.0" y="157" font-size="12.5" fill="#efefef">default: retry from last</text>
+<text x="484.0" y="174" font-size="12.5" fill="#efefef">miss, faster transitions</text>
+<circle cx="474.0" cy="196" r="2.5" fill="#9c9c9c"/>
+<text x="484.0" y="200" font-size="12.5" fill="#efefef">Loader offset graph,</text>
+<text x="484.0" y="217" font-size="12.5" fill="#efefef">legacy-skin HUD, tablet</text>
+<text x="484.0" y="234" font-size="12.5" fill="#efefef">settings</text>
+<circle cx="474.0" cy="256" r="2.5" fill="#9c9c9c"/>
+<text x="484.0" y="260" font-size="12.5" fill="#efefef">More lazer checks and real-</text>
+<text x="484.0" y="277" font-size="12.5" fill="#efefef">window tests</text>
+<rect x="671.0" y="76" width="189.0" height="186" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="671.0" y="76" width="189.0" height="5" rx="2.5" fill="#6e7681"/>
+<circle cx="693.0" cy="106" r="6" fill="#6e7681"/>
+<text x="707.0" y="111" font-size="15" font-weight="600" fill="#efefef">Later</text>
+<circle cx="691.0" cy="136" r="2.5" fill="#9c9c9c"/>
+<text x="701.0" y="140" font-size="12.5" fill="#efefef">Public benchmark against</text>
+<text x="701.0" y="157" font-size="12.5" fill="#efefef">lazer and stable, audio</text>
+<text x="701.0" y="174" font-size="12.5" fill="#efefef">latency included</text>
+<circle cx="691.0" cy="196" r="2.5" fill="#9c9c9c"/>
+<text x="701.0" y="200" font-size="12.5" fill="#efefef">Stable look and stable</text>
+<text x="701.0" y="217" font-size="12.5" fill="#efefef">rules, as a switch</text>
+<circle cx="691.0" cy="239" r="2.5" fill="#9c9c9c"/>
+<text x="701.0" y="243" font-size="12.5" fill="#efefef">1.0 release</text>
+<path d="M215.0,106 H226.0" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,101 L231.0,106 L225.0,111 z" fill="#6e7681"/>
+<path d="M432.0,106 H443.0" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M442.0,101 L448.0,106 L442.0,111 z" fill="#6e7681"/>
+<path d="M649.0,106 H660.0" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M659.0,101 L665.0,106 L659.0,111 z" fill="#6e7681"/>
+</svg>

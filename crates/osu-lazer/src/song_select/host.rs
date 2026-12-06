@@ -48,6 +48,10 @@ pub enum HostEvent {
     ModsChanged(Vec<Mod>),
     /// the mod select closed (its back button, close button, Escape, F1 or Enter)
     ModsClosed,
+    /// the presets osu-rs keeps itself changed (added or deleted): the whole list, to save
+    PresetsChanged(Vec<crate::mod_select::presets::ModPreset>),
+    /// an item of a local score's context menu was chosen
+    Details(super::details::DetailsEvent),
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -178,6 +182,8 @@ pub struct SongSelectHost {
     playback: crate::hover::LastHoverPlayback,
     /// built on the first `open_mods`
     mods: Option<ModsLayer>,
+    /// the mod presets the preset column lists (lazer's and osu-rs's own)
+    presets: Vec<crate::mod_select::presets::ModPreset>,
     mods_close: bool,
 }
 
@@ -255,6 +261,7 @@ impl SongSelectHost {
             assets: assets.to_path_buf(),
             playback: env.hover_playback.clone(),
             mods: None,
+            presets: Vec::new(),
             mods_close: false,
         }
     }
@@ -282,7 +289,8 @@ impl SongSelectHost {
     pub fn open_mods(&mut self, mods: &[Mod], map: MapInfo) {
         if self.mods.is_none() {
             let env = ModSelectEnv::load(&self.assets, self.playback.clone(), self.circulars.clone());
-            let layer = ModsLayer::build(&mut self.tree, &mut self.input, self.mods_node, self.footer.root, env, map);
+            let mut layer = ModsLayer::build(&mut self.tree, &mut self.input, self.mods_node, self.footer.root, env, map);
+            layer.set_presets(&mut self.tree, &mut self.input, self.presets.clone());
             self.mods = Some(layer);
         }
         // lazer: ShearedOverlayContainer.PopIn -> ScreenFooter.RegisterActiveOverlayContainer (the buttons after Mods slide away)
@@ -319,6 +327,11 @@ impl SongSelectHost {
         self.options.set_beatmap(&mut self.tree, beatmap);
     }
 
+    /// The user's collections for the filter's collection dropdown.
+    pub fn set_collections(&mut self, collections: &[super::data::CollectionInfo]) {
+        self.screen.filter.set_collections(&mut self.tree, &mut self.input, collections);
+    }
+
     /// Which items of the Options popover do something.
     pub fn set_options_caps(&mut self, caps: OptionsCaps) {
         self.options.caps = caps;
@@ -335,6 +348,14 @@ impl SongSelectHost {
         out.extend(samples.into_iter().map(popover_sample));
     }
 
+    /// The mod presets the mod select's preset column lists: lazer's (read-only) and osu-rs's own.
+    pub fn set_presets(&mut self, presets: Vec<crate::mod_select::presets::ModPreset>) {
+        self.presets = presets;
+        if let Some(m) = self.mods.as_mut() {
+            m.set_presets(&mut self.tree, &mut self.input, self.presets.clone());
+        }
+    }
+
     /// The numbers of the selected difficulty, for the open overlay's footer.
     pub fn set_mods_map(&mut self, map: MapInfo) {
         if let Some(m) = self.mods.as_mut() {
@@ -345,6 +366,11 @@ impl SongSelectHost {
     /// The mods the footer's Mods button shows (`ScreenFooter`'s `FooterButtonMods.Current`, bound to the game's selected mods).
     pub fn set_footer_mods(&mut self, mods: &[Mod], map: MapInfo) {
         self.footer.set_mods(mods, map);
+    }
+
+    /// The saved plays of the selected difficulty for the details area's ranking.
+    pub fn set_scores(&mut self, scores: &[super::details::LeaderboardScore]) {
+        self.screen.details.set_scores(&mut self.tree, &mut self.input, scores);
     }
 
     // ---- input ----
@@ -513,6 +539,8 @@ impl SongSelectHost {
         }
         let held = self.key_held();
         let screen_events = self.screen.update(&mut self.tree, dt, held);
+        self.screen.details.process(&mut self.tree, &mut self.input, self.mouse);
+        out.extend(self.screen.details.take_events().into_iter().map(HostEvent::Details));
         self.footer.update(&mut self.tree);
         let mut mod_events = Vec::new();
         if let Some(m) = self.mods.as_mut() {
@@ -551,6 +579,7 @@ impl SongSelectHost {
             match e {
                 ModsEvent::Changed(v) => out.push(HostEvent::ModsChanged(v)),
                 ModsEvent::Closed => self.mods_close = true,
+                ModsEvent::PresetsChanged(own) => out.push(HostEvent::PresetsChanged(own)),
             }
         }
         let was_open = self.mods_open();

@@ -98,6 +98,11 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
         .collect()
 }
 
+/// The library's collections as the song select dropdown lists them (read from lazer's index; the library is read-only here).
+pub fn collections_of(lib: &Library) -> Vec<osu_lazer::song_select::data::CollectionInfo> {
+    lib.collections().iter().map(|c| osu_lazer::song_select::data::CollectionInfo { name: c.name.clone(), md5s: c.md5s.clone() }).collect()
+}
+
 /// One uninherited timing point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timing {
@@ -446,8 +451,8 @@ pub struct LazerSelect {
     stars_shown: std::collections::HashSet<(u32, u16)>,
     /// what the last `tick_stars` looked at: the cache's generation, the mods, the difficulties on show and the selected one
     stars_seen: Option<StarsSeen>,
-    /// `date_ms` of each row of the leaderboard, in row order (what a click on a row names)
-    score_dates: Vec<i64>,
+    /// the mod presets were read (on the first open of the mod select: the copy of lazer's database costs a moment)
+    presets_loaded: bool,
 }
 
 type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>);
@@ -463,7 +468,8 @@ pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
 
 impl LazerSelect {
     pub fn new(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2]) -> LazerSelect {
-        let host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
+        let mut host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
+        host.set_collections(&collections_of(&lib));
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
             host,
@@ -480,7 +486,7 @@ impl LazerSelect {
             mods_now: (osu_pp::Mods::NOMOD, false),
             stars_shown: std::collections::HashSet::new(),
             stars_seen: None,
-            score_dates: Vec::new(),
+            presets_loaded: false,
         };
         // lazer's main menu does not blur the beatmap's picture
         s.menu_bg.set_blur(0.0);
@@ -617,6 +623,10 @@ impl LazerSelect {
     pub fn open_mods(&mut self, options: &osu_menu::PlayOptions) {
         let mods = crate::lazer_mods::mods_from_options(options);
         let map = self.mods_map();
+        if !self.presets_loaded {
+            self.presets_loaded = true;
+            self.host.set_presets(crate::mod_presets::load_all());
+        }
         self.host.open_mods(&mods, map);
     }
 
@@ -653,19 +663,20 @@ impl LazerSelect {
     }
 
     /// The saved plays of the selected difficulty, best first, for the details area's local ranking.
-    pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow]) {
+    pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow], misses: &[u32], replays: &[bool]) {
         let list: Vec<osu_lazer::song_select::details::LeaderboardScore> = rows
             .iter()
-            .map(|r| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms })
+            .enumerate()
+            .map(|(i, r)| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms, misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
-        self.score_dates = rows.iter().map(|r| r.date_ms).collect();
-        self.host.screen.details.set_scores(&mut self.host.tree, &mut self.host.input, &list);
+        self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, ..Default::default() });
+        self.host.set_scores(&list);
     }
 
     /// The `date_ms` of the leaderboard rows clicked since the last call (the id of a saved play).
     pub fn take_score_clicks(&mut self) -> Vec<i64> {
-        self.host.screen.details.take_score_clicks().into_iter().filter_map(|i| self.score_dates.get(i).copied()).collect()
+        self.host.screen.details.take_score_clicks()
     }
 
     /// New star ratings from the background rater.

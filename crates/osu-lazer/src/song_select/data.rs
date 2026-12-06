@@ -6,18 +6,55 @@
 use std::path::PathBuf;
 
 /// lazer: osu.Game/Beatmaps/BeatmapOnlineStatus.cs (the values the filter and the pill use)
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord, Hash)]
 pub enum OnlineStatus {
-    None,
     #[default]
-    LocallyModified,
-    Graveyard,
-    Wip,
-    Pending,
-    Ranked,
-    Approved,
-    Qualified,
-    Loved,
+    LocallyModified = -4,
+    None = -3,
+    Graveyard = -2,
+    Wip = -1,
+    Pending = 0,
+    Ranked = 1,
+    Approved = 2,
+    Qualified = 3,
+    Loved = 4,
+}
+
+impl OnlineStatus {
+    /// `Enum.GetValues<BeatmapOnlineStatus>()` (ascending by value)
+    pub const ALL: [OnlineStatus; 9] = [
+        OnlineStatus::LocallyModified,
+        OnlineStatus::None,
+        OnlineStatus::Graveyard,
+        OnlineStatus::Wip,
+        OnlineStatus::Pending,
+        OnlineStatus::Ranked,
+        OnlineStatus::Approved,
+        OnlineStatus::Qualified,
+        OnlineStatus::Loved,
+    ];
+
+    /// The enum member's name (`Enum.GetNames`)
+    pub fn name(self) -> &'static str {
+        match self {
+            OnlineStatus::LocallyModified => "LocallyModified",
+            OnlineStatus::None => "None",
+            OnlineStatus::Graveyard => "Graveyard",
+            OnlineStatus::Wip => "WIP",
+            OnlineStatus::Pending => "Pending",
+            OnlineStatus::Ranked => "Ranked",
+            OnlineStatus::Approved => "Approved",
+            OnlineStatus::Qualified => "Qualified",
+            OnlineStatus::Loved => "Loved",
+        }
+    }
+}
+
+/// One of the user's collections (`BeatmapCollection`): a name and the md5 hash of each difficulty in it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CollectionInfo {
+    pub name: String,
+    pub md5s: Vec<String>,
 }
 
 /// One difficulty (`BeatmapInfo`).

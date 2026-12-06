@@ -16,6 +16,8 @@ use crate::ui_place::UiStore;
 use crate::ui::UiImage;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[derive(Debug)]
 pub struct FontError(pub String);
@@ -69,7 +71,60 @@ struct RawGlyph {
 struct PageImage {
     w: u32,
     h: u32,
-    rgba: Vec<u8>,
+    px: Pixels,
+}
+
+enum Pixels {
+    Rgba(Vec<u8>),
+    /// Every pixel is (255, 255, 255, a): the alpha bytes.
+    WhiteAlpha(Vec<u8>),
+}
+
+impl PageImage {
+    fn pixel(&self, i: usize) -> [u8; 4] {
+        match &self.px {
+            Pixels::Rgba(v) => [v[i * 4], v[i * 4 + 1], v[i * 4 + 2], v[i * 4 + 3]],
+            Pixels::WhiteAlpha(a) => [255, 255, 255, a[i]],
+        }
+    }
+}
+
+/// One BMFont page: its PNG bytes, decoded to RGBA the first time a glyph is cut from it. Pages with the same bytes are
+/// one object for the whole process (every screen makes its own `FontStore` of the same fonts), so a page is decoded once
+/// and is freed when the last store using it goes.
+struct SharedPage {
+    png: Box<[u8]>,
+    image: OnceLock<PageImage>,
+}
+
+impl SharedPage {
+    fn image(&self) -> &PageImage {
+        self.image.get_or_init(|| {
+            let img = image::load_from_memory(&self.png).expect("font page PNG (its header was checked when the font was added)").to_rgba8();
+            let (w, h) = img.dimensions();
+            // font pages are white with an alpha channel: keep the alpha alone (a quarter of the bytes) when every pixel is white
+            let rgba = img.into_raw();
+            let px = if rgba.chunks_exact(4).all(|p| p[..3] == [255, 255, 255]) { Pixels::WhiteAlpha(rgba.chunks_exact(4).map(|p| p[3]).collect()) } else { Pixels::Rgba(rgba) };
+            PageImage { w, h, px }
+        })
+    }
+}
+
+/// The live pages by a hash of their PNG bytes (equal bytes are compared too).
+fn shared_page(png: &[u8]) -> Arc<SharedPage> {
+    static PAGES: OnceLock<Mutex<HashMap<u64, Vec<Weak<SharedPage>>>>> = OnceLock::new();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    png.hash(&mut h);
+    let key = h.finish();
+    let mut g = PAGES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let bucket = g.entry(key).or_default();
+    bucket.retain(|w| w.strong_count() > 0);
+    if let Some(p) = bucket.iter().filter_map(Weak::upgrade).find(|p| *p.png == *png) {
+        return p;
+    }
+    let p = Arc::new(SharedPage { png: png.into(), image: OnceLock::new() });
+    bucket.push(Arc::downgrade(&p));
+    p
 }
 
 /// Where a font's glyph bitmaps are registered and under which names.
@@ -82,7 +137,7 @@ struct Font {
     base: u16,
     chars: HashMap<char, RawGlyph>,
     kerning: HashMap<(char, char), i16>,
-    pages: Vec<PageImage>,
+    pages: Vec<Arc<SharedPage>>,
     glyphs: HashMap<char, TexturedGlyph>,
     /// See `FontStore::name_last_font_textures`.
     texture_name: Option<TextureNaming>,
@@ -196,9 +251,10 @@ impl FontStore {
         }
         let mut pages = Vec::new();
         for (i, png) in page_pngs.iter().take(parsed.page_count as usize).enumerate() {
-            let img = image::load_from_memory(png).map_err(|e| FontError(format!("{asset_name}: page {i}: {e}")))?.to_rgba8();
-            let (w, h) = img.dimensions();
-            pages.push(PageImage { w, h, rgba: img.into_raw() });
+            // the PNG is decoded when a glyph is first cut from the page; its header is read now so a bad file still fails here
+            image::ImageReader::new(std::io::Cursor::new(png)).with_guessed_format().and_then(|r| r.into_dimensions().map_err(std::io::Error::other))
+                .map_err(|e| FontError(format!("{asset_name}: page {i}: {e}")))?;
+            pages.push(shared_page(png));
         }
         self.fonts.push(Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
@@ -308,7 +364,7 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
     if c.w == 0 || c.h == 0 {
         return None;
     }
-    let page = font.pages.get(c.page as usize)?;
+    let page = font.pages.get(c.page as usize)?.image();
     let (w, h) = (c.w as usize, c.h as usize);
     let readable_h = (h as i64).min(page.h as i64 - c.y as i64);
     let readable_w = (w as i64).min(page.w as i64 - c.x as i64);
@@ -317,8 +373,8 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
         for x in 0..w {
             let d = (y * w + x) * 4;
             if (x as i64) < readable_w && (y as i64) < readable_h {
-                let s = ((c.y as usize + y) * page.w as usize + c.x as usize + x) * 4;
-                rgba[d..d + 4].copy_from_slice(&page.rgba[s..s + 4]);
+                let s = (c.y as usize + y) * page.w as usize + c.x as usize + x;
+                rgba[d..d + 4].copy_from_slice(&page.pixel(s));
             } else {
                 rgba[d..d + 4].copy_from_slice(&[255, 255, 255, 0]);
             }

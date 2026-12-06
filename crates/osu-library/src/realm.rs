@@ -984,6 +984,56 @@ pub(crate) fn read_scores(file: &[u8]) -> R<Vec<ScoreRow>> {
     Ok(out)
 }
 
+/// One mod preset of the database (`ModPreset`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModPresetRow {
+    pub name: String,
+    pub description: String,
+    /// the ruleset's `ShortName` (`osu` for osu!standard)
+    pub ruleset: String,
+    /// `ModsJson` (the `Mods` column): a JSON list of `APIMod`
+    pub mods_json: String,
+    pub delete_pending: bool,
+}
+
+/// Every mod preset of `client.realm` (none when the database has no `ModPreset` table yet).
+///
+/// lazer: osu.Game/Rulesets/Mods/ModPreset.cs
+pub(crate) fn read_mod_presets(file: &[u8]) -> R<Vec<ModPresetRow>> {
+    let db = Db::open(file)?;
+    if !db.tables.contains_key("class_ModPreset") {
+        return Ok(Vec::new());
+    }
+    let presets_t = db.table("class_ModPreset")?;
+    let rulesets_t = db.table("class_Ruleset")?;
+    let k_name = presets_t.col("Name", T_STRING, false, None)?;
+    let k_desc = presets_t.col("Description", T_STRING, false, None)?;
+    let k_mods = presets_t.col("Mods", T_STRING, false, None)?;
+    let k_ruleset = presets_t.col("Ruleset", T_LINK, false, None)?;
+    let k_pending = presets_t.col("DeletePending", T_BOOL, false, None)?;
+    let r_short = rulesets_t.col("ShortName", T_STRING, false, None)?;
+    let ruleset_idx = rulesets_t.key_index()?;
+
+    let mut out = Vec::with_capacity(presets_t.rows());
+    for li in 0..presets_t.leaves.len() {
+        let names = presets_t.strings(li, k_name)?;
+        let descs = presets_t.strings(li, k_desc)?;
+        let mods = presets_t.strings(li, k_mods)?;
+        let pending = presets_t.cell(li, k_pending)?;
+        for row in 0..presets_t.leaves[li].rows {
+            let ruleset = match presets_t.link(li, k_ruleset, row)? {
+                Some(key) => {
+                    let (rl, rr) = ruleset_idx.find(key).ok_or_else(|| RealmError(format!("a mod preset points to a missing ruleset (key {key})")))?;
+                    rulesets_t.strings(rl, r_short)?.string(rr)?
+                }
+                None => String::new(),
+            };
+            out.push(ModPresetRow { name: names.string(row)?, description: descs.string(row)?, ruleset, mods_json: mods.string(row)?, delete_pending: pending.get(row)? != 0 });
+        }
+    }
+    Ok(out)
+}
+
 /// The timing settings kept per difficulty in `client.realm`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct OffsetRows {

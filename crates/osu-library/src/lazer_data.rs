@@ -298,6 +298,30 @@ pub fn read_lazer_scores(dir: &Path) -> Result<Vec<LazerScore>, LibraryError> {
         .collect())
 }
 
+/// One of the user's mod presets in lazer (`ModPreset`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazerModPreset {
+    pub name: String,
+    pub description: String,
+    /// `ModsJson`: a JSON list of `APIMod` (`{"acronym": "DT", "settings": {...}}`)
+    pub mods_json: String,
+}
+
+/// The mod presets of the lazer data folder `dir` for the ruleset with `ruleset_short_name` (`osu`), by name, soft-deleted ones left out.
+/// Read-only: from a temporary copy of `client.realm`.
+///
+/// lazer: osu.Game/Overlays/Mods/ModPresetColumn.cs (`rulesetChanged`: `Ruleset.ShortName == $0 && DeletePending == false`, `OrderBy(Name)`)
+pub fn read_lazer_mod_presets(dir: &Path, ruleset_short_name: &str) -> Result<Vec<LazerModPreset>, LibraryError> {
+    let rows = read_with(dir, realm::read_mod_presets)?;
+    let mut out: Vec<LazerModPreset> = rows
+        .into_iter()
+        .filter(|r| !r.delete_pending && r.ruleset == ruleset_short_name)
+        .map(|r| LazerModPreset { name: r.name, description: r.description, mods_json: r.mods_json })
+        .collect();
+    out.sort_by_cached_key(|p| p.name.to_lowercase());
+    Ok(out)
+}
+
 /// Every setting of lazer that shifts timing: what `reference/library/offsets.json` holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazerOffsets {
@@ -579,6 +603,21 @@ mod tests {
             skipped!("no lazer data folder or no {}", file.display());
         }
         data.map(|d| (d, file))
+    }
+
+    /// The user's own database (read through the temporary copy) opens and lists its osu!standard mod presets without an error. Not compared
+    /// with the oracle: no oracle command lists presets, so what the reader returns is STRONG (the schema was read from lazer's source) only.
+    #[test]
+    fn mod_presets_of_the_real_database_read() {
+        let Some(data) = find_lazer_data_dir() else {
+            skipped!("no lazer data folder");
+            return;
+        };
+        let presets = read_lazer_mod_presets(&data, "osu").expect("the presets read");
+        eprintln!("{} osu!standard mod presets: {:?}", presets.len(), presets.iter().map(|p| (&p.name, &p.mods_json)).collect::<Vec<_>>());
+        for p in &presets {
+            assert!(p.mods_json.is_empty() || p.mods_json.starts_with('['), "the mods are a JSON list: {}", p.mods_json);
+        }
     }
 
     /// PROVEN against the oracle: the skins and `game.ini` settings read in Rust equal what the C# `skin-index` command

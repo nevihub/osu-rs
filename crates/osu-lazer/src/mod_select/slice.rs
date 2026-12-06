@@ -159,6 +159,16 @@ impl ModSelectSlice {
 
     /// One frame of the stepped clock at `t`.
     pub fn step(&mut self, t: f64) {
+        self.step_with(t, &[]);
+    }
+
+    /// Typed text (`TextInputSource.TriggerTextInput`): reaches the focused text box at once.
+    pub fn type_text(&mut self, s: &str) {
+        self.overlay.text_input(&mut self.tree, s, &mut self.pending);
+    }
+
+    /// One frame at `t` with `extra` input events (as the window would deliver them) added after the script's.
+    pub fn step_with(&mut self, t: f64, extra: &[Input]) {
         let dt = self.last_time.map(|l| t - l).unwrap_or(0.0);
         self.last_time = Some(t);
         self.time = t;
@@ -208,6 +218,7 @@ impl ModSelectSlice {
                 }
             }
         }
+        inputs.extend_from_slice(extra);
         self.input.update(&mut self.tree, t, &inputs);
         self.overlay.update(&mut self.tree, &mut self.input, dt, t);
         for e in self.overlay.take_events() {
@@ -230,6 +241,8 @@ impl ModSelectSlice {
                         self.tree.apply_op(self.shell.left, Op::FadeTo { alpha: 0.0, duration: 500.0, easing: Easing::OutQuint });
                     }
                 }
+                // the oracle's overlay has no preset column
+                ModSelectEvent::PresetsChanged(_) => {}
             }
         }
         let version = self.overlay.selection.borrow().version;

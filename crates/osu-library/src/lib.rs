@@ -22,8 +22,8 @@ mod stars;
 pub use cache::default_cache_dir;
 pub use error::LibraryError;
 pub use lazer_data::{
-    find_lazer_data_dir, lazer_data_dir_in, read_ini_allowlisted, read_lazer_offsets, read_lazer_scores, read_lazer_skins, LazerOffsets, LazerScore, LazerSkin,
-    LazerSkins,
+    find_lazer_data_dir, lazer_data_dir_in, read_ini_allowlisted, read_lazer_mod_presets, read_lazer_offsets, read_lazer_scores, read_lazer_skins, LazerModPreset, LazerOffsets, LazerScore,
+    LazerSkin, LazerSkins,
 };
 pub use mod_stars::{ModStarCache, ModsKey, Rated, Wanted, DIFFICULTY_CALCULATION_DEBOUNCE};
 pub use stars::{star_cache_file, StarUpdate, StarWorker};

@@ -1003,6 +1003,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         let dates = self.lazer.as_mut().map(|l| l.take_score_clicks()).unwrap_or_default();
         let Some(&date) = dates.last() else { return };
+        self.watch_score(date);
+    }
+
+    /// Opens the results of the saved play of the selected difficulty played at `date`.
+    fn watch_score(&mut self, date: i64) {
+        if self.screen != LazerScreen::Select {
+            return;
+        }
         let Some(d) = self.shell.menu.selection() else { return };
         let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
         let Some(rec) = md5.and_then(|m| crate::scores::records_for(&m).into_iter().find(|r| r.date_ms == date)) else { return };
@@ -1468,6 +1476,27 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             HostEvent::ModsClosed => {}
+            // the preset column added or deleted one of osu-rs's own presets
+            HostEvent::PresetsChanged(own) => crate::mod_presets::save_own(&own),
+            // a local score's context menu: "Use these mods" sets the play's mods to the score's (`SelectedMods.Value = copyableMods`)
+            // shortcut: the row keeps only the mod codes joined (no settings, no rate), cut into two letters each; the mods come with their
+            // defaults, a code that is not a lazer mod is dropped. Upgrade by keeping the score's `Mod` list on the row.
+            HostEvent::Details(osu_lazer::song_select::details::DetailsEvent::ScoreMenu(action, score)) => {
+                if action == osu_lazer::song_select::details::ScoreMenuAction::WatchReplay {
+                    // the menu's "Watch replay": the same as a click on the row (lazer presents the results, whose replay button watches it)
+                    self.watch_score(score.date_ms);
+                } else if action == osu_lazer::song_select::details::ScoreMenuAction::UseTheseMods {
+                    let mods: Vec<osu_lazer::mod_select::model::Mod> = score
+                        .mods
+                        .as_bytes()
+                        .chunks(2)
+                        .filter_map(|c| std::str::from_utf8(c).ok())
+                        .filter_map(osu_lazer::mod_select::model::ModDef::find)
+                        .map(osu_lazer::mod_select::model::Mod::new)
+                        .collect();
+                    self.lazer_event(HostEvent::ModsChanged(mods));
+                }
+            }
             // the song select host opens the Options popover itself; an item that was clicked comes back here
             HostEvent::Options(action) => self.options_action(action),
             HostEvent::Screen(ScreenEvent::Exit) | HostEvent::Footer(FooterEvent::Back) => {
@@ -1692,9 +1721,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             l.mods_changed(&options);
         }
         let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
-        let rows = md5.map(|m| crate::scores::rows_for(&m)).unwrap_or_default();
+        let rows = md5.as_deref().map(crate::scores::rows_for).unwrap_or_default();
         if let Some(l) = self.lazer.as_mut() {
-            l.set_scores(&rows);
+            let misses: Vec<u32> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| r.miss).collect()).unwrap_or_default();
+            let replays: Vec<bool> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| crate::replays::path_of(r).is_some()).collect()).unwrap_or_default();
+            l.set_scores(&rows, &misses, &replays);
         }
         self.shell.menu.set_scores(d, rows);
     }

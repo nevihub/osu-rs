@@ -106,6 +106,25 @@ pub fn unregister_ui_image(img: crate::UiImage) {
     }
 }
 
+static RELEASE_UI_PIXELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the renderer that uploads a UI picture drop the registry's pixel copy right after the upload (the atlas page on the
+/// GPU, and its mip source on the CPU, keep the picture). Only for a process with one renderer: a second renderer that meets a
+/// picture the first one already uploaded would find no pixels and draw nothing. Off by default (tests make many renderers).
+pub fn release_ui_pixels_after_upload(on: bool) {
+    RELEASE_UI_PIXELS.store(on, Ordering::Relaxed);
+}
+
+/// Called after a renderer wrote picture `i` to its atlas.
+pub(crate) fn ui_image_uploaded(i: u32) {
+    if RELEASE_UI_PIXELS.load(Ordering::Relaxed)
+        && let Ok(mut g) = ui_images().lock()
+        && let Some(slot) = g.get_mut(i as usize)
+    {
+        *slot = None;
+    }
+}
+
 pub(crate) fn ui_image_data(i: u32) -> Option<Arc<UiImageData>> {
     ui_images().lock().ok()?.get(i as usize).cloned().flatten()
 }

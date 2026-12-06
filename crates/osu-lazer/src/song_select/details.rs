@@ -2,10 +2,12 @@
 //!
 //! lazer: osu.Game/Screens/Select/BeatmapDetailsArea.cs, BeatmapDetailsArea.Header.cs, BeatmapDetailsArea.WedgeSelector.cs, BeatmapLeaderboardWedge.cs
 //!
-//! shortcut: only the Ranking tab with the Local scope is built (the config default of the oracle run); the Details tab (`BeatmapMetadataWedge`) and
-//! the online scopes are out of scope, so the tab and scope selection do not switch anything yet. The strip under the selected tab is placed
-//! directly instead of moving over 300 ms. Local scores are not read (there is no score store yet): the wedge shows its "No records yet!" placeholder.
-//! Upgrade when scores exist (`BeatmapLeaderboardScore` rows go under `scores`).
+//! shortcut: only the Ranking tab with the Local scope is built (the config default of the oracle run); the Details tab (`BeatmapMetadataWedge`: the
+//! user rating, the retries and fails graph, the source, tags, genres and the note) needs online data for most of it and is not built, so the tab
+//! and scope selection do not switch anything yet. The strip under the selected tab is placed directly instead of moving over 300 ms.
+//! The Sort dropdown reorders the rows (`ScoreInfoExtensions.OrderByCriteria`) and a right mouse down on a row opens the score's context menu
+//! (`score_menu`): items that need a replay file, the export or the score database are greyed out until the app can do them (`ScoreMenuCaps`).
+//! Upgrade the Details tab by porting the wedge for the offline fields (source, tags, genre, language) when a map shows them.
 
 use super::filter_control::{centre, rel, sheared_button, sheared_dropdown, wedge_background, Dropdown, MenuItems};
 use super::menu::{context_menu, osu_scroll_container};
@@ -15,6 +17,7 @@ use super::wedge::WEDGE_CONTENT_MARGIN;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::*;
+use super::context_menu::{ContextMenu, MenuEntry, MenuItemType};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -46,8 +49,102 @@ pub struct DetailsArea {
     /// `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`: the rows' right content is 200 wide instead of 170 (`BeatmapLeaderboardScore`
     /// `scoringMode`). The scores handed to `set_scores` are already the display scores.
     pub classic_score: bool,
-    /// the rows clicked since the host last took them (`BeatmapLeaderboardScore.OnClick`: lazer presents the score's results)
-    clicks: Rc<RefCell<Vec<usize>>>,
+    /// the scores as `set_scores` got them, and the order of the Sort dropdown
+    all_scores: Vec<LeaderboardScore>,
+    sort: LeaderboardSortMode,
+    ctx_menu: ContextMenu,
+    /// a right click on a row: its index in the shown order and the row's corner (set by the row's handler, taken by `process`)
+    menu_request: Rc<RefCell<Option<(usize, Vec2)>>>,
+    /// what each entry of the open menu does (`None` for a spacer)
+    menu_actions: Vec<Option<ScoreMenuAction>>,
+    menu_score: Option<LeaderboardScore>,
+    menu_caps: ScoreMenuCaps,
+    events: Vec<DetailsEvent>,
+    /// the `date_ms` of the scores whose rows were left-clicked since the host last took them (`BeatmapLeaderboardScore.OnClick`: lazer
+    /// presents the score's results). The identity is the clicked row's own score, so the Sort order does not matter.
+    clicks: Rc<RefCell<Vec<i64>>>,
+}
+
+/// lazer: LeaderboardSortMode (the order of the Sort dropdown)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LeaderboardSortMode {
+    Score,
+    Accuracy,
+    MaxCombo,
+    Misses,
+    Date,
+}
+
+impl LeaderboardSortMode {
+    pub const ALL: [LeaderboardSortMode; 5] = [Self::Score, Self::Accuracy, Self::MaxCombo, Self::Misses, Self::Date];
+}
+
+/// lazer: ScoreInfoExtensions.OrderByCriteria (a stable sort, as LINQ's `OrderBy` is)
+pub fn order_by_criteria(scores: &[LeaderboardScore], mode: LeaderboardSortMode) -> Vec<LeaderboardScore> {
+    use std::cmp::Ordering;
+    let mut v = scores.to_vec();
+    let by_score = |a: &LeaderboardScore, b: &LeaderboardScore| b.score.cmp(&a.score);
+    v.sort_by(|a, b| match mode {
+        LeaderboardSortMode::Score => by_score(a, b),
+        LeaderboardSortMode::Accuracy => b.accuracy.partial_cmp(&a.accuracy).unwrap_or(Ordering::Equal).then_with(|| by_score(a, b)),
+        LeaderboardSortMode::MaxCombo => b.combo.cmp(&a.combo).then_with(|| by_score(a, b)),
+        LeaderboardSortMode::Misses => a.misses.cmp(&b.misses).then_with(|| by_score(a, b)),
+        LeaderboardSortMode::Date => b.date_ms.cmp(&a.date_ms),
+    });
+    v
+}
+
+/// What an item of the score menu does when chosen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScoreMenuAction {
+    UseTheseMods,
+    WatchReplay,
+    Export,
+    Delete,
+}
+
+/// A chosen menu item for the app to act on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DetailsEvent {
+    ScoreMenu(ScoreMenuAction, LeaderboardScore),
+}
+
+/// Which items of the score menu the app can carry out; the others are drawn greyed out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScoreMenuCaps {
+    pub use_mods: bool,
+    pub watch_replay: bool,
+    pub export: bool,
+    pub delete: bool,
+}
+
+impl Default for ScoreMenuCaps {
+    fn default() -> Self {
+        ScoreMenuCaps { use_mods: true, watch_replay: false, export: false, delete: false }
+    }
+}
+
+/// lazer: BeatmapLeaderboardScore.IHasContextMenu.ContextMenuItems for a local score (it has files, no online id): "Use these mods"
+/// when the score has mods, a spacer, "Watch replay", "Export", "Delete". An item the app cannot carry out is disabled (`Action.Disabled`).
+// shortcut: "Copy link" is left out (no online id, as for any local score); the mods are not filtered by `IsValidMod`/`ModType.System`.
+pub fn score_menu(score: &LeaderboardScore, caps: &ScoreMenuCaps) -> (Vec<MenuEntry>, Vec<Option<ScoreMenuAction>>) {
+    let mut entries = Vec::new();
+    let mut actions = Vec::new();
+    if !score.mods.is_empty() {
+        entries.push(MenuEntry::new("Use these mods", MenuItemType::Highlighted, caps.use_mods));
+        actions.push(Some(ScoreMenuAction::UseTheseMods));
+    }
+    if !entries.is_empty() {
+        entries.push(MenuEntry::spacer());
+        actions.push(None);
+    }
+    entries.push(MenuEntry::new("Watch replay", MenuItemType::Standard, caps.watch_replay && score.has_replay));
+    actions.push(Some(ScoreMenuAction::WatchReplay));
+    entries.push(MenuEntry::new("Export", MenuItemType::Standard, caps.export));
+    actions.push(Some(ScoreMenuAction::Export));
+    entries.push(MenuEntry::new("Delete", MenuItemType::Destructive, caps.delete));
+    actions.push(Some(ScoreMenuAction::Delete));
+    (entries, actions)
 }
 
 /// One saved play as the leaderboard lists it (the fields of `ScoreInfo` the panel shows).
@@ -64,6 +161,10 @@ pub struct LeaderboardScore {
     pub mods: String,
     /// ms since 1970 (UTC)
     pub date_ms: i64,
+    /// `Statistics[Miss]` (the Misses sort)
+    pub misses: u32,
+    /// a replay file exists for the score (the menu's "Watch replay" is enabled only then)
+    pub has_replay: bool,
 }
 
 impl DetailsArea {
@@ -85,32 +186,98 @@ impl DetailsArea {
         tree.set_shear(content, v2(-SHEAR.x, 0.0));
         tree.set_padding(content, MarginPadding { top: HEADER_HEIGHT, ..MarginPadding::default() });
         rel(tree, content, Axes::BOTH);
-        let (scores, placeholder) = build_leaderboard_wedge(tree, content, env);
+        let (scores, placeholder, menu_parts) = build_leaderboard_wedge(tree, content, env);
+        let ctx_menu = ContextMenu::new(tree, input, menu_parts);
 
-        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns, scores, placeholder, rows: Vec::new(), provider: env.provider, classic_score: false, clicks: Rc::default() }
+        DetailsArea {
+            root,
+            wrappers: vec![content_wrapper, header_wrapper],
+            strip,
+            ranking_tab,
+            ranking_text,
+            dropdowns,
+            scores,
+            placeholder,
+            rows: Vec::new(),
+            provider: env.provider,
+            classic_score: false,
+            all_scores: Vec::new(),
+            sort: LeaderboardSortMode::Score,
+            ctx_menu,
+            menu_request: Rc::default(),
+            menu_actions: Vec::new(),
+            menu_score: None,
+            menu_caps: ScoreMenuCaps::default(),
+            events: Vec::new(),
+            clicks: Rc::default(),
+        }
+    }
+
+    /// Which items of the score menu do something (`ScoreMenuCaps::default()`: only "Use these mods").
+    pub fn set_menu_caps(&mut self, caps: ScoreMenuCaps) {
+        self.menu_caps = caps;
+    }
+
+    /// What the user did that the app has to act on (a chosen item of the score menu).
+    pub fn take_events(&mut self) -> Vec<DetailsEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The scores in the order the rows show them.
+    pub fn shown_scores(&self) -> Vec<LeaderboardScore> {
+        order_by_criteria(&self.all_scores, self.sort)
+    }
+
+    /// `BeatmapLeaderboardWedge.Sorting` (the Sort dropdown of the header).
+    pub fn set_sort(&mut self, tree: &mut Tree, input: &mut InputManager, sort: LeaderboardSortMode) {
+        if let Some(i) = LeaderboardSortMode::ALL.iter().position(|m| *m == sort) {
+            self.dropdowns[0].select(tree, i);
+        }
+        if self.sort != sort {
+            self.sort = sort;
+            self.rebuild_rows(tree, input);
+        }
+    }
+
+    pub fn sort(&self) -> LeaderboardSortMode {
+        self.sort
     }
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
-    // shortcut: no avatar, flag, mod icons, score sort, personal best bar, row fade-in or context menu. Upgrade with the user's avatar
-    // (offline guest) and ModIcon.
+    // shortcut: no avatar, flag, mod icons, personal best bar or row fade-in. Upgrade with the user's avatar (offline guest) and ModIcon.
     pub fn set_scores(&mut self, tree: &mut Tree, input: &mut InputManager, scores: &[LeaderboardScore]) {
+        self.all_scores = scores.to_vec();
+        self.rebuild_rows(tree, input);
+    }
+
+    /// The rows for `all_scores` in the order of the Sort dropdown (lazer: `LeaderboardManager.localScoresChanged` `OrderByCriteria`).
+    fn rebuild_rows(&mut self, tree: &mut Tree, input: &mut InputManager) {
         for r in self.rows.drain(..) {
             tree.remove(r);
         }
+        let scores = order_by_criteria(&self.all_scores, self.sort);
         tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
         for (i, sc) in scores.iter().enumerate() {
             let row = build_score_row(tree, self.scores, &self.provider, i + 1, sc, self.classic_score);
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
+            // a right mouse down opens the score's context menu (framework: `ContextMenuContainer.OnMouseDown`)
+            tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+            let request = self.menu_request.clone();
             // `BeatmapLeaderboardScore : OsuClickableContainer`, `Action = () => ScoreSelected?.Invoke(Score)`
             // shortcut: no hover highlight or click sound on the row (`BeatmapLeaderboardScore` has the standard hover flash)
-            tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-            let sink = self.clicks.clone();
+            let clicks = self.clicks.clone();
+            let date_ms = sc.date_ms;
             input.set_handler(
                 row,
-                Box::new(move |_tree, _ctx, e| match e.kind {
+                Box::new(move |tree, _ctx, ev| match &ev.kind {
+                    EventKind::MouseDown { button: MouseButton::Right, down_position } => {
+                        let at = down_position.unwrap_or_else(|| tree.screen_space_draw_quad(row).tl);
+                        *request.borrow_mut() = Some((i, at));
+                        true
+                    }
                     EventKind::Click { .. } => {
-                        sink.borrow_mut().push(i);
+                        clicks.borrow_mut().push(date_ms);
                         true
                     }
                     _ => false,
@@ -118,10 +285,37 @@ impl DetailsArea {
             );
             self.rows.push(row);
         }
+        self.menu_actions.clear();
     }
 
-    /// The indices of the rows (in the order given to `set_scores`) clicked since the last call.
-    pub fn take_score_clicks(&self) -> Vec<usize> {
+    /// What the area does with the pointer between frames: a sort chosen in the header, a right click on a score, an item of the open menu.
+    /// `pointer` is the mouse in screen space.
+    pub fn process(&mut self, tree: &mut Tree, input: &mut InputManager, pointer: Option<Vec2>) {
+        if let Some(i) = self.dropdowns[0].take_changed()
+            && let Some(m) = LeaderboardSortMode::ALL.get(i)
+        {
+            self.set_sort(tree, input, *m);
+        }
+        let request = self.menu_request.borrow_mut().take();
+        if let Some((index, fallback)) = request {
+            let shown = self.shown_scores();
+            if let Some(score) = shown.get(index) {
+                let (entries, actions) = score_menu(score, &self.menu_caps);
+                self.menu_actions = actions;
+                self.menu_score = Some(score.clone());
+                self.ctx_menu.show(tree, input, pointer.unwrap_or(fallback), &entries);
+            }
+        }
+        if let Some(chosen) = self.ctx_menu.take_chosen()
+            && let (Some(action), Some(score)) = (self.menu_actions.get(chosen).copied().flatten(), self.menu_score.clone())
+        {
+            self.events.push(DetailsEvent::ScoreMenu(action, score));
+        }
+        self.ctx_menu.update(tree);
+    }
+
+    /// The `date_ms` of the scores whose rows were clicked since the last call.
+    pub fn take_score_clicks(&self) -> Vec<i64> {
         std::mem::take(&mut *self.clicks.borrow_mut())
     }
 
@@ -223,7 +417,7 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: 
 }
 
 /// lazer: BeatmapLeaderboardWedge.load with no scores: the empty scroll, the hidden personal best, the "No records yet!" placeholder and the hidden loading layer.
-fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId) {
+fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId, super::menu::MenuParts) {
     let p = env.provider;
     let wedge = named(tree, parent, "BeatmapLeaderboardWedge");
     rel(tree, wedge, Axes::BOTH);
@@ -290,8 +484,8 @@ fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeI
     centre(tree, loading);
     tree.set_alpha(loading, 0.0);
 
-    let _ = context_menu(tree, ctx, env, true);
-    (scores, ph_container)
+    let menu = context_menu(tree, ctx, env, true);
+    (scores, ph_container, menu)
 }
 
 /// lazer: MessagePlaceholder (a `Placeholder`: an `OsuTextFlowContainer`) with its exclamation icon and the message.
