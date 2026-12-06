@@ -4,19 +4,6 @@ An unofficial osu!standard practice client written in Rust: a one-to-one port of
 
 Not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd. No online or multiplayer features.
 
-## Needs
-
-- Windows, Rust (stable), a GPU that wgpu supports.
-- osu!lazer installed: maps are read from your lazer library (read-only), and lazer's own fonts, textures and sounds are extracted from the `ppy.osu.Game.Resources` package into `.assets/` (not in this repo; see the licence note below).
-
-## Build
-
-```sh
-cargo build --release -p osu-app
-```
-
-Project rules, layout and checks are in `AGENTS.md` and `docs/LAZER-PORT.md`. Every ported rule is checked against output from lazer's own code (`tools/lazer-oracle`).
-
 ## Benchmarks (rough, beta)
 
 <picture>
@@ -31,6 +18,23 @@ Project rules, layout and checks are in `AGENTS.md` and `docs/LAZER-PORT.md`. Ev
 | Main menu frame | 0.33 ms |
 | Song select scroll, 99th percentile frame | 0.4 ms |
 | Gameplay, 99th percentile frame | ~0.65 ms |
+
+## Download
+
+Get the latest build from [Releases](../../releases): `osu-rs-setup.exe` installs it (no admin needed, adds Start menu and desktop shortcuts), `osu-rs-portable.zip` runs from any folder.
+
+## Needs
+
+- Windows, Rust (stable), a GPU that wgpu supports.
+- osu!lazer installed: maps are read from your lazer library (read-only), and lazer's own fonts, textures and sounds are extracted from the `ppy.osu.Game.Resources` package into `.assets/` (not in this repo; see the licence note below).
+
+## Build
+
+```sh
+cargo build --release -p osu-app
+```
+
+Project rules, layout and checks are in `AGENTS.md` and `docs/LAZER-PORT.md`. Every ported rule is checked against output from lazer's own code (`tools/lazer-oracle`).
 
 ## Licence
 

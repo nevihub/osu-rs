@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="740" viewBox="0 0 880 740" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="880" height="740" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="764" viewBox="0 0 880 764" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="880" height="764" rx="10" fill="#0d1117"/>
 <text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">osu-rs vs osu! stable vs osu!lazer</text>
 <rect x="20" y="45" width="12" height="12" rx="3" fill="#338ced"/><text x="38" y="56" font-size="13" fill="#efefef">osu-rs</text>
 <rect x="105.0" y="45" width="12" height="12" rx="3" fill="#e76624"/><text x="123.0" y="56" font-size="13" fill="#efefef">osu! stable</text>
@@ -79,7 +79,19 @@
 <text x="102" y="614" font-size="12" font-style="italic" fill="#9c9c9c">not measured</text>
 <text x="20" y="642" font-size="12" fill="#9c9c9c">osu!lazer</text>
 <text x="102" y="642" font-size="12" font-style="italic" fill="#9c9c9c">not measured</text>
+<text x="460" y="544" font-size="14" font-weight="600" fill="#efefef">Install size</text>
+<text x="460" y="561" font-size="12" fill="#9c9c9c">MB on disk, without maps, scores or replays</text>
+<text x="460" y="586" font-size="12" fill="#9c9c9c">osu-rs</text>
+<path d="M542,574 h79.62162162162163 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-79.62162162162163 z" fill="#338ced"/>
+<text x="631.6216216216217" y="586" font-size="12" fill="#efefef">104 MB</text>
+<text x="460" y="614" font-size="12" fill="#9c9c9c">osu! stable</text>
+<path d="M542,602 h72.38513513513513 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-72.38513513513513 z" fill="#e76624"/>
+<text x="624.3851351351351" y="614" font-size="12" fill="#efefef">95 MB</text>
+<text x="460" y="642" font-size="12" fill="#9c9c9c">osu!lazer</text>
+<path d="M542,630 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
+<text x="786.0" y="642" font-size="12" fill="#efefef">296 MB</text>
 <text x="20" y="688" font-size="11.5" fill="#9c9c9c">Megalovania (Auto), 1080p, 280 Hz, Ryzen 5 5600X + RTX 2060, PresentMon. Rough beta numbers from one PC, not a quiet-PC run.</text>
 <text x="20" y="704" font-size="11.5" fill="#9c9c9c">osu-rs and stable in exclusive fullscreen; lazer as it ran here (Windows composes its frames: most of its ~9 ms). Stable on another map at its</text>
-<text x="20" y="720" font-size="11.5" fill="#9c9c9c">1000 fps cap; osu-rs and lazer uncapped. Taken before the lazer menus were ported (launch is now ~1.0 s for osu-rs). Audio: 127 key presses, shared mode.</text>
+<text x="20" y="720" font-size="11.5" fill="#9c9c9c">1000 fps cap; osu-rs and lazer uncapped. Taken before the lazer menus were ported (launch is now ~1.0 s for osu-rs). Audio: 127 key presses, shared</text>
+<text x="20" y="736" font-size="11.5" fill="#9c9c9c">mode. Size: osu-rs includes the lazer pictures and sounds it uses and ~18 MB of map lists (the exe alone is 13 MB); download 65 MB vs lazer's 180 MB.</text>
 </svg>

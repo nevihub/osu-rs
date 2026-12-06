@@ -8,3 +8,4 @@
 *.sh linguist-detectable=false
 *.cmd linguist-detectable=false
 *.wgsl linguist-detectable=false
+*.iss linguist-detectable=false
