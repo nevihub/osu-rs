@@ -117,11 +117,11 @@ fn check_pixels(regions: &[(&str, &str)]) {
 #[test]
 fn pixels_match_the_oracle() {
     const SECTION: &str = "0.0.3.0.0.0.0.0.0.1.0";
-    let language_rect = "@rect:239,291,801,430".to_string();
+    let language_rect = "@rect:239,291,802,430".to_string();
     let (title, _language, installation, note) = (format!("{SECTION}.0"), format!("{SECTION}.1.0"), format!("{SECTION}.1.1.0"), format!("{SECTION}.1.1.1.0.2.0"));
     check_pixels(&[
         ("sidebar", "0.1"),
-        ("header", "@rect:239,0,801,138"),
+        ("header", "@rect:239,0,802,138"),
         ("search_icon", "0.0.3.0.0.3.0.2"),
         ("search_box", "@rect:280,146,771,195"),
         ("general_title", &title),

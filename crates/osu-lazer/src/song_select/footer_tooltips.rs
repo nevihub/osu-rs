@@ -6,9 +6,6 @@
 //! lazer: osu.Game/Rulesets/UI/ModTooltip.cs ModTooltip, osu.Game/Rulesets/UI/ModIcon.cs ModIcon.GetCustomTooltip
 //! lazer: osu.Game/Screens/Select/FooterButtonMods.cs ModCountText.GetCustomTooltip, ModOverflowTooltip
 //! lazer: osu.Game/Screens/Play/HUD/ModFlowDisplay.cs ModFlowDisplay (updateDisplay)
-//!
-//! shortcut: `ModTooltip`'s settings values are right-aligned in lazer (`TextAnchor = TopRight`); osu-ui's text flow does not lay out a
-//! right text anchor yet, so they are left-aligned. Upgrade when `TextFlowContainer` gets the right anchor.
 
 use super::footer::BUTTON_CORNER_RADIUS;
 use super::footer_mods::{add_mod_icon, as_ordered, ModIconEnv};
@@ -110,6 +107,7 @@ impl ModTooltip {
         tree.set_anchor(values.outer, Anchor::BOTTOM_LEFT);
         tree.set_origin(values.outer, Anchor::BOTTOM_LEFT);
         tree.set_text_flow_auto_size_axes(values, Axes::BOTH);
+        tree.set_text_anchor(values, Anchor::TOP_RIGHT);
         tree.set_colour(values.outer, col(p.content1()));
         ModTooltip { vis: Visibility { root, visible: false, in_ms: 300.0, out_ms: 300.0 }, name, labels, values, displayed: None }
     }

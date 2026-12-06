@@ -11745,6 +11745,126 @@
         }
        }
       ]
+     },
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-right",
+      "position": [
+       10,
+       450
+      ],
+      "width": 220,
+      "auto_size_axes": "Y",
+      "text_anchor": "TopRight",
+      "parts": [
+       {
+        "text": "The quick brown fox jumps over the lazy dog and keeps running far away",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        }
+       },
+       {
+        "new_line": true
+       },
+       {
+        "text": "short",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Bold"
+        }
+       },
+       {
+        "new_paragraph": true
+       },
+       {
+        "text": "a new paragraph",
+        "font": {
+         "typeface": "Torus",
+         "size": 20,
+         "weight": "SemiBold"
+        }
+       }
+      ]
+     },
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-right-auto",
+      "position": [
+       300,
+       450
+      ],
+      "auto_size_axes": "Both",
+      "text_anchor": "TopRight",
+      "padding": [
+       4,
+       8,
+       4,
+       8
+      ],
+      "parts": [
+       {
+        "text": "auto sized ",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Regular"
+        }
+       },
+       {
+        "text": "both axes",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Bold"
+        }
+       },
+       {
+        "new_line": true
+       },
+       {
+        "text": "two lines",
+        "font": {
+         "typeface": "Torus",
+         "size": 18,
+         "weight": "Regular"
+        }
+       }
+      ]
+     },
+     {
+      "type": "TextFlowContainer",
+      "name": "flow-bottom-right",
+      "position": [
+       550,
+       450
+      ],
+      "width": 200,
+      "auto_size_axes": "Y",
+      "text_anchor": "BottomRight",
+      "parts": [
+       {
+        "text": "The quick brown fox jumps over the lazy dog",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Regular"
+        }
+       },
+       {
+        "new_line": true
+       },
+       {
+        "text": "end",
+        "font": {
+         "typeface": "Torus",
+         "size": 16,
+         "weight": "Bold"
+        }
+       }
+      ]
      }
     ]
    }

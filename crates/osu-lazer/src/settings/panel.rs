@@ -158,6 +158,8 @@ impl SettingsPanel {
         tree.set_width(sections_container, 1.0);
         tree.set_height(sections_container, 1.0);
         tree.set_masking(sections_container, true);
+        // lazer: SettingsPanel.cs `MaskingSmoothness = 0` (the framework clamps it to 0.01)
+        tree.set_masking_smoothness(sections_container, 0.0);
         tree.set_edge_effect(
             sections_container,
             EdgeEffect { kind: EdgeEffectType::Shadow, radius: 10.0, roundness: 0.0, offset: Vec2::ZERO, colour: Color4::new(0.0, 0.0, 0.0, 0.2), hollow: true },

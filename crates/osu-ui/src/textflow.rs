@@ -163,7 +163,6 @@ impl Tree {
             let n = &self.nodes[id.0 as usize];
             (*n.text_flow.as_deref().expect("text flow"), n.direction, n.spacing, n.auto_size_axes, n.maximum_size, n.relative_child_size)
         };
-        assert!(!st.text_anchor.has(Anchor::X2), "todo!(TextFlowContainer with a right TextAnchor: FlowContainer.Compare is reversed)");
         let mut max = maximum;
         if max == Vec2::ZERO {
             let s = self.child_size(id);
