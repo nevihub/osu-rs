@@ -6,16 +6,8 @@ use osu_app::practice;
 use osu_core::{load_playable, Mods};
 use osu_judge::golden::{parse_frames, parse_judge};
 use osu_judge::replay_inputs_at;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
-}
-
-fn read_json(p: &Path) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap()
-}
+use crate::common::{root, read_json};
 
 fn load() -> (Arc<osu_core::PlayableBeatmap>, Vec<osu_judge::ReplayFrame>) {
     let g = root().join("reference/golden");

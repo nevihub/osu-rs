@@ -49,6 +49,18 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
     o.no_fail = has("NF");
     o.sudden_death = has("SD");
     o.perfect = has("PF");
+    // lazer: ModFailCondition.Restart, ModEasyWithExtraLives.Retries
+    if let Some(m) = mods.iter().find(|m| m.def.acronym == "SD") {
+        o.sudden_death_restart = m.bool("Restart");
+    }
+    if let Some(m) = mods.iter().find(|m| m.def.acronym == "PF") {
+        o.perfect_restart = m.bool("Restart");
+    }
+    if let Some(m) = mods.iter().find(|m| m.def.acronym == "EZ")
+        && let Some(SettingValue::Int(n)) = m.setting("Retries")
+    {
+        o.easy_retries = n.max(0) as u32;
+    }
     if let Some(fl) = mods.iter().find(|m| m.def.acronym == "FL") {
         o.flashlight = true;
         o.flashlight_size = fl.double("SizeMultiplier") as f32;
@@ -128,7 +140,8 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
         mods.len() - 1
     }
     if o.easy {
-        add(&mut mods, "EZ");
+        let i = add(&mut mods, "EZ");
+        mods[i].set_setting("Retries", SettingValue::Int(o.easy_retries as i32));
     }
     if o.hard_rock {
         add(&mut mods, "HR");
@@ -159,9 +172,12 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
         mods[i].set_setting("ComboBasedSize", SettingValue::Bool(o.flashlight_combo_size));
         mods[i].set_setting("FollowDelay", SettingValue::Double(o.flashlight_follow_delay));
     }
-    for (on, acronym) in [(o.no_fail, "NF"), (o.sudden_death, "SD"), (o.perfect, "PF")] {
+    for (on, acronym, restart) in [(o.no_fail, "NF", None), (o.sudden_death, "SD", Some(o.sudden_death_restart)), (o.perfect, "PF", Some(o.perfect_restart))] {
         if on {
-            add(&mut mods, acronym);
+            let i = add(&mut mods, acronym);
+            if let Some(r) = restart {
+                mods[i].set_setting("Restart", SettingValue::Bool(r));
+            }
         }
     }
     let overrides = [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)];
@@ -253,6 +269,25 @@ mod tests {
 
     fn m(a: &str) -> Mod {
         Mod::new(ModDef::find(a).expect("mod"))
+    }
+
+    #[test]
+    fn restart_on_fail_and_extra_lives_survive_the_round_trip() {
+        let mut sd = m("SD");
+        sd.set_setting("Restart", SettingValue::Bool(true));
+        let mut pf = m("PF");
+        pf.set_setting("Restart", SettingValue::Bool(false));
+        let mut ez = m("EZ");
+        ez.set_setting("Retries", SettingValue::Int(5));
+        let o = options_from_mods(&[ez.clone(), sd.clone()]);
+        assert!(o.sudden_death && o.sudden_death_restart && o.easy && o.easy_retries == 5);
+        let back = mods_from_options(&o);
+        assert_eq!(back.iter().find(|x| x.def.acronym == "EZ").and_then(|x| x.setting("Retries")), Some(SettingValue::Int(5)));
+        assert!(back.iter().find(|x| x.def.acronym == "SD").unwrap().bool("Restart"));
+        let o = options_from_mods(&[pf]);
+        assert!(o.perfect && !o.perfect_restart);
+        assert_eq!(PlayOptions::default().easy_retries, 2);
+        assert!(PlayOptions::default().perfect_restart && !PlayOptions::default().sudden_death_restart);
     }
 
     #[test]

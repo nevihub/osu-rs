@@ -24,10 +24,6 @@ mod tooltip;
 mod toolbar_slice;
 mod triangles_playfield;
 
-/// The atlas order is process-wide state of osu-render: every check that renders offscreen holds this lock, so the pixel checks of all
-/// modules do not interleave (each test file used to be its own process).
-pub static PIXEL_CHECKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn pixel_lock() -> std::sync::MutexGuard<'static, ()> {
-    PIXEL_CHECKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+#[path = "../common/mod.rs"]
+mod common;
+pub use common::pixel_lock;

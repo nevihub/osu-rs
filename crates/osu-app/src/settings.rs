@@ -783,11 +783,6 @@ pub fn controls() -> Controls {
     Controls::from_bits(CONTROLS.load(Ordering::Relaxed))
 }
 
-/// Whether the map's picture can show at some time of a play: below 100 % dim, or lightened in breaks.
-pub fn background_wanted() -> bool {
-    dim() < 0.999 || lighten_during_breaks()
-}
-
 /// The scan code of the left key (Z unless rebound). Lock-free: the raw input thread reads it.
 pub fn scan_left() -> u16 {
     SCAN_LEFT.load(Ordering::Relaxed)
@@ -795,15 +790,6 @@ pub fn scan_left() -> u16 {
 
 pub fn scan_right() -> u16 {
     SCAN_RIGHT.load(Ordering::Relaxed)
-}
-
-/// The winit key of a scan code.
-pub fn key_of_scan(scan: u16) -> Option<winit::keyboard::KeyCode> {
-    use winit::platform::scancode::PhysicalKeyExtScancode;
-    match winit::keyboard::PhysicalKey::from_scancode(u32::from(scan)) {
-        winit::keyboard::PhysicalKey::Code(c) => Some(c),
-        _ => None,
-    }
 }
 
 /// The scan code of a winit key, when it is a plain (not extended) key a binding can use.

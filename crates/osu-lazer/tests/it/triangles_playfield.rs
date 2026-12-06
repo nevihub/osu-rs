@@ -9,10 +9,7 @@ use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json_skin, Capture};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
+use crate::common::python;
 
 fn out_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("osu-lazer-triangles-playfield-{}-{name}", std::process::id()));

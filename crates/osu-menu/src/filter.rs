@@ -210,11 +210,6 @@ impl Criteria {
         self.ar.has_filter() || self.cs.has_filter() || self.od.has_filter() || self.hp.has_filter()
     }
 
-    /// True when a difficulty-level filter on index data is active.
-    pub fn has_numeric(&self) -> bool {
-        self.stars.has_filter() || self.bpm.has_filter() || self.length.has_filter()
-    }
-
     /// lazer: BeatmapCarouselFilterMatching.Filter, star rating floored to two decimals
     /// (FloorToDecimalDigits). `stars` is `None` when the index has none (counts as 0).
     pub fn matches_numbers(&self, stars: Option<f64>, bpm: f64, length_ms: f64) -> bool {

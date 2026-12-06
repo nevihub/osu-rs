@@ -6,12 +6,9 @@ use osu_app::loader;
 use osu_app::shell::{Next, Screen, Shell};
 use osu_library::Library;
 use osu_menu::{Event, Key};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
-}
+use crate::common::{root};
 
 /// A lazer-style store in `dir` holding two reference maps as two sets.
 fn fake_library(dir: &Path) -> Library {

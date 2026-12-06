@@ -6,11 +6,7 @@
 
 use osu_lazer::settings::model::SettingChange;
 use osu_lazer::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
-use std::path::PathBuf;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn slice(times: Vec<f64>, script: serde_json::Value) -> Option<SettingsSlice> {
     let assets = root().join(".assets/lazer");

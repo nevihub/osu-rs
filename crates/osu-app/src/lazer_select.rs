@@ -14,7 +14,7 @@ use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
 use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
-use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
+use osu_lazer::song_select::screen::MapNumbers;
 use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Scene, UiQuad, UiTexture};
 #[cfg(test)]
 use osu_render::Renderer;
@@ -56,12 +56,7 @@ pub fn wanted() -> bool {
 
 /// Reads lazer's Torus fonts (what song select's text uses). Runs on a thread while the window opens.
 pub fn read_fonts(assets: &Path) -> Result<FontStore, String> {
-    let mut fonts = FontStore::new(100.0);
-    for w in ["Regular", "Light", "SemiBold", "Bold"] {
-        fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
-        fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).map_err(|e| e.to_string())?;
-    }
-    Ok(fonts)
+    osu_lazer::main_menu::events::try_load_fonts(assets)
 }
 
 /// The library as song select's sets: set `i` of the library is set `i` of the carousel and difficulty `j` is difficulty `j`, so a carousel
@@ -845,14 +840,6 @@ pub fn draw_practice_line(scene: &mut Scene, line: &str, w: f32, h: f32) {
     let size = (h / 36.0).clamp(14.0, 24.0);
     scene.set_window_space(true);
     scene.text([w - 24.0, h - h * 50.0 / 768.0 - size * 1.4], size, [1.0, 1.0, 1.0, 0.9], Align::Right, line);
-}
-
-/// What the app does with a screen event it cannot handle inside the host.
-pub fn is_play(e: &HostEvent) -> Option<(u32, u16)> {
-    match e {
-        HostEvent::Screen(ScreenEvent::Play(s, d)) => Some((*s, *d)),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

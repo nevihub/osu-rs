@@ -414,11 +414,6 @@ impl<'a> Menu<'a> {
             .collect()
     }
 
-    /// The difficulty whose local scores the panel holds (`None`: none given yet).
-    pub fn scores_for(&self) -> Option<DifficultyRef> {
-        self.scores.as_ref().map(|(d, _)| *d)
-    }
-
     /// Gives the local ranking panel the scores of `d`, best first. The panel shows them only while `d` is selected.
     pub fn set_scores(&mut self, d: DifficultyRef, rows: Vec<ScoreRow>) {
         self.scores = Some((d, rows));
@@ -1082,11 +1077,6 @@ impl<'a> Menu<'a> {
             self.reverse = false;
         }
         self.refilter(true);
-    }
-
-    /// The system cursor should be hidden while this is true (the menu draws its own).
-    pub fn wants_system_cursor_hidden(&self) -> bool {
-        self.draw_cursor
     }
 
     /// A random set of the list (stable's Random button), with the difficulty nearest to the star rating chosen now.

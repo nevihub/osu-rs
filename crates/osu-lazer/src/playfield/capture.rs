@@ -210,9 +210,9 @@ impl Capture {
     pub fn from_parts(map: &str, map_bytes: &[u8], frames: Vec<osu_judge::ReplayFrame>, width: u32, height: u32, kind: SkinKind, codes: &str) -> Capture {
         let root = root();
         // (osu-core knows the difficulty and rate mods; the others change what is drawn only)
-        let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(*c, "HR" | "EZ" | "DT" | "HT" | "HD") || c.starts_with("CL")).collect();
+        let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(*c, "HR" | "EZ" | "DT" | "HT" | "HD") || c.starts_with("CL") || c.starts_with("TP")).collect();
         let mods = Mods::from_codes(&core_codes.join("+")).expect("mod codes");
-        let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: true };
+        let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: true, target_practice: codes.contains("TP") };
         let playable = Arc::new(load_playable(map_bytes, &mods).expect("map"));
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];

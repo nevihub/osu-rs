@@ -26,7 +26,7 @@ use osu_judge::golden::parse_frames;
 use osu_judge::{run_replay_observed, ReplayFrame};
 use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::*;
-use osu_render::{FontStore, RenderConfig, Renderer, Scene};
+use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -197,8 +197,10 @@ fn golden_pp(golden: &Value, skin: HudSkin) -> Vec<f64> {
     out
 }
 
-fn main() {
-    let mut args = std::env::args().skip(1);
+/// The example's `main`, also called in-process by `tests/it/hud_pixels.rs` (which includes this file as a module). `args` are the
+/// command line arguments after the program name.
+pub fn run(args: impl IntoIterator<Item = String>) {
+    let mut args = args.into_iter();
     let out_dir = PathBuf::from(args.next().expect("<out dir>"));
     let set = args.next().expect("<set>");
     let height: u32 = args.next().expect("<height>").parse().expect("height");
@@ -245,14 +247,7 @@ fn main() {
         println!("atlas script: {n} pictures");
     }
     let assets = root.join(".assets/lazer");
-    let mut fonts = FontStore::new(100.0);
-    for w in ["Regular", "Light", "SemiBold", "Bold"] {
-        fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).expect("lazer fonts in .assets/lazer");
-        fonts.add_font_files(&assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).expect("lazer fonts in .assets/lazer");
-    }
-    for w in ["Light", "Bold", "Black"] {
-        fonts.add_font_files(&assets, &format!("Fonts.Venera.Venera-{w}")).expect("lazer fonts in .assets/lazer");
-    }
+    let fonts = osu_lazer::results::slice::load_results_fonts(&assets);
     let textures = osu_lazer::hud::HudTextures::load(&assets);
     let mut tree = Tree::new();
     tree.set_fonts(fonts);
@@ -355,4 +350,9 @@ fn main() {
 
 fn counter_text_stores(tree: &mut Tree, f: CounterFonts) -> osu_lazer::hud::counter_text::CounterStores {
     osu_lazer::hud::counter_text::CounterStores { text: tree.add_font_store(f.text), wireframes: tree.add_font_store(f.wireframes) }
+}
+
+#[allow(dead_code)]
+fn main() {
+    run(std::env::args().skip(1));
 }

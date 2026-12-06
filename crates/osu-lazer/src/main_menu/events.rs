@@ -122,10 +122,15 @@ impl Assets {
 
 /// The fonts of lazer's text (`Torus`, `Torus-Alternate`).
 pub fn load_fonts(assets: &Path) -> FontStore {
+    try_load_fonts(assets).expect("lazer fonts in .assets/lazer")
+}
+
+/// `load_fonts` for a caller that reports a missing font instead of stopping.
+pub fn try_load_fonts(assets: &Path) -> Result<FontStore, String> {
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
-        fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).expect("lazer fonts in .assets/lazer");
-        fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).expect("lazer fonts in .assets/lazer");
+        fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
+        fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).map_err(|e| e.to_string())?;
     }
-    fonts
+    Ok(fonts)
 }

@@ -6,10 +6,7 @@
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
+use crate::common::python;
 
 fn out_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("osu-lazer-mods-playfield-{}-{name}", std::process::id()));
@@ -263,4 +260,17 @@ fn flashlight_pixels_across_a_break_match_lazer() {
 #[test]
 fn no_mod_slider_matches_lazer() {
     check("linear", "nm-slider", "");
+}
+
+/// Target Practice (`TP:Seed=1234;Metronome=false`): circles grow from half size, grey, undim a beat before their time, and have no approach
+/// circle (`OsuModTargetPractice.ApplyNormalVisibilityState`); the first circle gets the increased-visibility state, which does nothing
+/// (oracle `ui-tree player --mods "TP:Seed=1234;Metronome=false"`, golden `reference/golden/ui/mods-tp`, with the oracle's own autoplay).
+#[test]
+fn target_practice_matches_lazer() {
+    let replay = "linear.TP_Seed=1234_Metronome=false.autoplay.json";
+    if !root().join("reference/golden").join(replay).exists() {
+        skipped!("the Target Practice autoplay golden is missing");
+        return;
+    }
+    check_with("linear", "mods-tp", "TP:Seed=1234;Metronome=false", Some(replay));
 }

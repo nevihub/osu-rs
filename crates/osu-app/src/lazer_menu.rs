@@ -365,11 +365,6 @@ impl LazerMenu {
         self.dialog.push(&dialog);
     }
 
-    /// Whether the exit dialog is up (the window sends the keys to it as to any overlay).
-    pub fn dialog_visible(&self) -> bool {
-        self.dialog.is_visible()
-    }
-
     /// The screen is shown again after the song select (`MainMenu.OnResuming`).
     pub fn resume(&mut self) {
         let t = self.now();
@@ -517,11 +512,6 @@ impl LazerMenu {
         // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live)
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
-    }
-
-    /// Whether the intro still plays (nothing of the menu shows; its keys wait).
-    pub fn intro_active(&self) -> bool {
-        self.intro.is_some()
     }
 
     /// The black of the whole game's fade after the goodbye started (`Game.FadeTo(0.01, 3000)`): the alpha to draw over everything.

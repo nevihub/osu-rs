@@ -465,11 +465,6 @@ impl FakeAudioDevice {
         self.time_ns.store(ns, Ordering::Release);
     }
 
-    /// Changes the reported output delay for subsequent callbacks.
-    pub fn set_output_delay(&mut self, delay: Duration) {
-        self.output_delay = delay;
-    }
-
     /// Simulates the device going away (unplugged, default device changed): the
     /// stream error is latched exactly as a real stream would latch it, and from now
     /// on this device renders nothing (every pull gives silence, no callback runs).

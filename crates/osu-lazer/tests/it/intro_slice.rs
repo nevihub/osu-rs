@@ -7,12 +7,8 @@
 
 use osu_lazer::main_menu::intro_slice::{IntroSlice, IntroSliceConfig};
 use serde_json::Value;
-use std::path::PathBuf;
 use std::process::Command;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn python(args: &[&str]) -> Option<(bool, String)> {
     // no python is a failure, never a pass

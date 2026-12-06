@@ -35,7 +35,6 @@ use crate::cursor::add_menu_cursor;
 use crate::overlay::{add_pause_overlay, GameplayMenuOverlay, MenuActions, PlayInfo};
 use crate::report::{Pending, Reporter};
 use crate::rng;
-use osu_render::FontStore;
 use osu_ui::*;
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
@@ -140,11 +139,7 @@ impl PauseSlice {
             rng::next_single();
         }
 
-        let mut fonts = FontStore::new(100.0);
-        for w in ["Regular", "Light", "SemiBold", "Bold"] {
-            fonts.add_font_files(&cfg.assets, &format!("Fonts.Torus.Torus-{w}")).expect("lazer fonts in .assets/lazer");
-            fonts.add_font_files(&cfg.assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).expect("lazer fonts in .assets/lazer");
-        }
+        let fonts = crate::main_menu::events::load_fonts(&cfg.assets);
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let mut input = InputManager::new();

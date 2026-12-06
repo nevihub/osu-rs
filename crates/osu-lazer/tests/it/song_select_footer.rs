@@ -11,18 +11,11 @@
 //! The tests skip (and say so) when the goldens, `.assets/lazer` or python are missing.
 
 use osu_lazer::song_select::footer_slice::{FooterSlice, SliceConfig, ORACLE_MAP};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+use crate::common::{root, python, feed_atlas_order};
 
 const TIMES: [f64; 5] = [0.0, 300.0, 600.0, 1000.0, 3000.0];
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
 
 fn compare(py: &str, golden: &Path, ours: &Path) -> String {
     let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(golden).arg(ours).output().expect("python runs");
@@ -231,31 +224,6 @@ fn autoplay() {
 }
 
 // ---- pixels ----
-
-/// lazer's texture atlases hold their pictures in the order the whole game asked for textures, which the slice cannot know: the oracle's
-/// `ORACLE_ATLAS_LOG` (one line per `TextureAtlas.Add`, next to the golden pixels) gives it (see `pause_slice.rs`, which this is copied from).
-fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
-    let text = std::fs::read_to_string(golden_dir.join("atlas.jsonl")).ok().or_else(|| {
-        skipped!("{} has no atlas.jsonl", golden_dir.display());
-        None
-    })?;
-    let rows: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("atlas log line")).collect();
-    for (kind, store) in [("fonts", osu_render::UiStore::Fonts), ("textures", osu_render::UiStore::Textures)] {
-        let rows: Vec<&serde_json::Value> = rows.iter().filter(|r| r["store"] == kind && !r["page"].is_null()).collect();
-        let entries: Vec<osu_render::UiScriptEntry> = rows
-            .iter()
-            .map(|r| osu_render::UiScriptEntry { name: r["name"].as_str().expect("name").to_string(), width: r["w"].as_u64().expect("w") as u32, height: r["h"].as_u64().expect("h") as u32 })
-            .collect();
-        let placed = osu_render::set_ui_atlas_script(store, &entries);
-        let mut pages = std::collections::HashMap::new();
-        for (r, p) in rows.iter().zip(&placed) {
-            let (page, x, y) = p.expect("a picture of lazer's atlas fits a page");
-            assert_eq!((x as u64, y as u64), (r["x"].as_u64().expect("x"), r["y"].as_u64().expect("y")), "place of {} in lazer's {kind} atlas", r["name"]);
-            assert_eq!(*pages.entry(r["page"].as_u64().expect("page")).or_insert(page), page, "page of {} in lazer's {kind} atlas", r["name"]);
-        }
-    }
-    Some(())
-}
 
 /// The footer alone over black against `reference/golden/ui/song-select-footer-iso/<case>` (the oracle run with `ORACLE_ISOLATE=1`), by region:
 /// the whole frame, the buttons, the back button and the mods button's bar and badge. Mean 2/255 per region, larger differences only at edges

@@ -12,21 +12,8 @@ use osu_judge::{replay_inputs_at, run_replay};
 use osu_skin::{FileSet, Skin, SkinOptions};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
-}
-
-fn read_json(p: &Path) -> Value {
-    let text = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
-}
-
-fn map_bytes(name: &str) -> Vec<u8> {
-    std::fs::read(root().join("reference/maps").join(format!("{name}.osu"))).unwrap()
-}
+use crate::common::{root, read_json, map_bytes};
 
 fn input_of(f: &osu_judge::ReplayFrame) -> InputFrame {
     InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false }

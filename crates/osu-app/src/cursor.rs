@@ -371,6 +371,26 @@ pub struct Trail {
     last_part_t: f64,
     /// The legacy skin's cursor particles (`star2`), updated and drawn with the cursor.
     stars: std::cell::RefCell<Stars>,
+    /// Map time of the last press that Alternate or Single Tap blocked: the cursor flashes red from then.
+    flash_at: Option<f64>,
+}
+
+/// lazer: `InputBlockingMod.flash_duration`
+const FLASH_MS: f64 = 1000.0;
+
+/// The colour the cursor is multiplied by at map time `t`, `at` ms after... `flash_at` being the last blocked press:
+/// `ruleset.Cursor.FlashColour(Colour4.Red, 1000, Easing.OutQuint)` is red at once, then fades back to white (the cursor's colour).
+// lazer: InputBlockingMod.checkCorrectAction, TransformableExtensions.FlashColour
+pub fn flash_tint(t: f64, flash_at: Option<f64>) -> [f32; 3] {
+    match flash_at {
+        Some(at) if (0.0..FLASH_MS).contains(&(t - at)) => {
+            let p = (t - at) / FLASH_MS;
+            // Easing.OutQuint: 1 - (1 - p)^5
+            let k = (1.0 - (1.0 - p).powi(5)) as f32;
+            [1.0, k, k]
+        }
+        _ => [1.0; 3],
+    }
 }
 
 impl Default for Trail {
@@ -384,6 +404,7 @@ impl Default for Trail {
             current: None,
             last_part_t: f64::NEG_INFINITY,
             stars: Default::default(),
+            flash_at: None,
         }
     }
 }
@@ -416,6 +437,17 @@ impl Trail {
         self.current = None;
         self.last_part_t = f64::NEG_INFINITY;
         self.stars.borrow_mut().clear();
+        self.flash_at = None;
+    }
+
+    /// A press was blocked at map time `at` (Alternate, Single Tap): the cursor flashes red.
+    pub fn flash(&mut self, at: f64) {
+        self.flash_at = Some(at);
+    }
+
+    /// The tint of the cursor at map time `t` (see [`flash_tint`]).
+    pub fn tint(&self, t: f64) -> [f32; 3] {
+        flash_tint(t, self.flash_at)
     }
 
     /// The cursor is at `pos` at map time `t` (a mouse event or a frame). A time that goes backwards (a seek)
@@ -501,6 +533,22 @@ impl Trail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocked_press_flashes_the_cursor_red_and_back_over_a_second() {
+        // lazer: FlashColour(Red, 1000, OutQuint): red at once, white again after the second, nothing before the press
+        assert_eq!(flash_tint(5000.0, Some(5000.0)), [1.0, 0.0, 0.0]);
+        assert_eq!(flash_tint(6000.0, Some(5000.0)), [1.0; 3]);
+        assert_eq!(flash_tint(4000.0, Some(5000.0)), [1.0; 3]);
+        assert_eq!(flash_tint(5000.0, None), [1.0; 3]);
+        let mid = flash_tint(5100.0, Some(5000.0));
+        assert!(mid[1] > 0.4 && mid[1] < 1.0 && mid[1] == mid[2], "{mid:?}");
+        let mut t = Trail::new();
+        t.flash(10.0);
+        assert_eq!(t.tint(10.0), [1.0, 0.0, 0.0]);
+        t.clear();
+        assert_eq!(t.tint(10.0), [1.0; 3]);
+    }
 
     /// An 8 kHz mouse (an event every 0.125 ms) sweeping across the playfield and back for two seconds; returns the
     /// most parts alive at once and how many events were fed.

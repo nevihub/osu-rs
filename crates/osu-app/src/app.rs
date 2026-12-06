@@ -180,6 +180,7 @@ pub(crate) struct App {
     /// Nightcore's drum pattern and Target Practice's metronome
     beats: Option<crate::beat_sounds::BeatSounds>,
     sound_buf: Vec<TimedSound>,
+    blocked_buf: Vec<f64>,
     /// A recorded replay drives the judge instead of the mouse and keys.
     replay: Option<Replay>,
     /// The passes one host frame of the replay ran (kept to avoid allocating every frame).
@@ -589,6 +590,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         sounds,
         beats,
         sound_buf: Vec::with_capacity(64),
+        blocked_buf: Vec::with_capacity(8),
         replay,
         replay_passes: Vec::with_capacity(64),
         debug: false,
@@ -1665,7 +1667,7 @@ impl App {
             b.tick(&self.audio, t, self.paused);
         }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
-        if self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) && self.fail_at.is_none() && self.judge.is_failed() {
+        if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail) && self.fail_at.is_none() && self.judge.is_failed() {
             self.restart();
         }
         // `--fail`: the play stops where lazer's health runs out.
@@ -1800,6 +1802,17 @@ impl App {
             mods: mod_list,
             board: self.show_board.then(|| Arc::clone(&self.board_scores)),
         };
+        // lazer: a press Alternate or Single Tap blocked flashes the cursor red (`InputBlockingMod`): the legacy cursor reads it from the trail
+        let mut blocked = std::mem::take(&mut self.blocked_buf);
+        self.judge.take_blocked(&mut blocked);
+        for &at in &blocked {
+            self.trail.flash(at);
+            if let Some(f) = self.lazer_field.as_mut() {
+                f.flash_cursor();
+            }
+        }
+        blocked.clear();
+        self.blocked_buf = blocked;
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);

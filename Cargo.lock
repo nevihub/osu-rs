@@ -1664,7 +1664,6 @@ dependencies = [
  "memchr",
  "osu-library",
  "osu-render",
- "pollster",
  "serde_json",
  "tempfile",
 ]
@@ -1711,7 +1710,6 @@ version = "0.1.0"
 dependencies = [
  "image",
  "osu-render",
- "pollster",
  "serde_json",
 ]
 

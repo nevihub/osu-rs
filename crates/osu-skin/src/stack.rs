@@ -175,19 +175,6 @@ impl SkinStack {
         })
     }
 
-    /// lazer: GetAnimation on a skin source (`ISkinSource`, as pieces that resolve `ISkinSource` do): the first
-    /// layer that has either `name<sep>0` (when animatable) or `name` supplies all frames.
-    pub fn animation_chain(&self, spec: &AnimationSpec) -> Result<Option<Animation>, SkinError> {
-        for (layer, s) in self.layers.iter().enumerate() {
-            let has = (spec.animatable && s.texture(&format!("{}{}0", spec.name, spec.separator))?.is_some())
-                || s.texture(spec.name)?.is_some();
-            if has {
-                return self.animation_in_layer(layer, spec);
-            }
-        }
-        Ok(None)
-    }
-
     /// First layer (in order) whose own answer to `gate` is `Some`. Used for the per-skin `GetDrawableComponent` gates.
     pub(crate) fn first_layer<T>(
         &self,

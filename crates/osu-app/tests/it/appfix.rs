@@ -18,20 +18,8 @@ use osu_library::{DifficultyRef, SetId};
 use osu_menu::{PlayOptions, PlayRequest};
 use osu_skin::{FileSet, Skin, SkinOptions};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
-}
-
-fn map_bytes(name: &str) -> Vec<u8> {
-    std::fs::read(root().join("reference/maps").join(format!("{name}.osu"))).unwrap()
-}
-
-fn read_json(p: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap()
-}
+use crate::common::{root, read_json, map_bytes};
 
 fn request(speed: f64) -> PlayRequest {
     PlayRequest { difficulty: DifficultyRef { set: SetId(0), index: 0 }, options: PlayOptions { speed, ..PlayOptions::default() } }

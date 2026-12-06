@@ -18,21 +18,12 @@ use osu_judge::{replay_inputs_at, run_replay, HitResult, Judge, Judgement, Neste
 use osu_skin::{FileSet, Skin, SkinOptions};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::common::{root, read_json};
 
 const HITSOUND: f32 = 0.8;
 const EFFECT: f32 = 0.9;
 const LEVEL: f32 = 0.2;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
-}
-
-fn read_json(p: &Path) -> Value {
-    let text = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
-}
 
 /// One update of the judge and what it said.
 struct Update {

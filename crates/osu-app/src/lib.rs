@@ -64,7 +64,6 @@ pub mod settings;
 pub mod shell;
 pub mod skin;
 pub mod sounds;
-pub mod spm;
 pub mod textbuf;
 pub mod timed;
 pub mod ui_assets;

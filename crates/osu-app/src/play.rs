@@ -10,7 +10,7 @@ use crate::input::{
     Follow, HitErrorMark, HitSample, HudStats, InputFrame, Judging, NestedMark, ObjectResult, SectionStats, SpinnerBonus, SpinnerLook, Summary,
 };
 use crate::skin::Judgement as Mark;
-use crate::spm::SpmCalculator;
+use osu_lazer::spm::SpmCalculator;
 use crate::sounds::{Director, SoundPlan, TimedSound};
 use osu_core::{HitObjectKind, NestedKind as CoreNested, PlayableBeatmap, Vec2};
 use osu_judge::{FailInfo, HitResult, Judge, Judgement, NestedKind};
@@ -83,6 +83,8 @@ pub struct PlayMode {
     /// Decides the sounds (`None`: no sounds are made).
     director: Option<Director>,
     sound_out: Vec<TimedSound>,
+    /// The times of the presses Alternate or Single Tap blocked since `take_blocked` (each flashes the cursor red).
+    blocked_out: Vec<f64>,
     paused: bool,
     last_time: f64,
     end_time: f64,
@@ -206,6 +208,7 @@ impl PlayMode {
             marks: Vec::with_capacity(n),
             director: None,
             sound_out: Vec::with_capacity(64),
+            blocked_out: Vec::with_capacity(8),
             paused: false,
             last_time: f64::NEG_INFINITY,
             end_time,
@@ -269,6 +272,7 @@ impl PlayMode {
         self.tail_misses = 0;
         self.hud_pending.clear();
         self.field_pending.clear();
+        self.blocked_out.clear();
         self.epoch = next_epoch();
     }
 
@@ -283,6 +287,7 @@ impl PlayMode {
         // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
         self.judge.update_stepped(time, cursor, left, right, &mut self.raised);
+        self.blocked_out.extend_from_slice(self.judge.blocked_presses());
         // lazer: DrawableHitCircle.CheckForResult: a click the hit policy answered with `ClickAction.Shake` shakes the circle, or the
         // slider of a head; the shake begins at the click.
         for &(i, _) in self.judge.shakes() {
@@ -552,6 +557,10 @@ impl Judging for PlayMode {
 
     fn take_sounds(&mut self, out: &mut Vec<TimedSound>) {
         out.append(&mut self.sound_out);
+    }
+
+    fn take_blocked(&mut self, out: &mut Vec<f64>) {
+        out.append(&mut self.blocked_out);
     }
 
     fn result(&self, index: usize) -> Option<ObjectResult> {

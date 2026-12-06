@@ -288,10 +288,6 @@ impl SkinIndex {
     pub fn setting_bool(&self, key: &str) -> Option<bool> {
         self.settings.get(key)?.as_bool()
     }
-    /// A text setting such as `ScoreDisplayMode`.
-    pub fn setting_str(&self, key: &str) -> Option<&str> {
-        self.settings.get(key)?.as_str()
-    }
 }
 
 /// lazer stores a file with sha256 `h` at `<root>/<h[0]>/<h[0..2]>/<h>`.

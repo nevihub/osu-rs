@@ -202,6 +202,13 @@ impl LazerField {
 
     /// The mods of the play the next playfield is built with: Hidden (the play's), Traceable and Flashlight (lazer: `OsuModHidden`,
     /// `OsuModTraceable`, `OsuModFlashlight`).
+    /// A press Alternate or Single Tap blocked: the cursor flashes red (see `Playfield::flash_cursor`). Nothing before the field is built.
+    pub fn flash_cursor(&mut self) {
+        if let Some(b) = self.built.as_mut() {
+            b.playfield.flash_cursor(&mut self.tree);
+        }
+    }
+
     pub fn set_mods(&mut self, hidden: bool, extras: ModExtras) {
         self.hidden = hidden;
         self.extras = extras;

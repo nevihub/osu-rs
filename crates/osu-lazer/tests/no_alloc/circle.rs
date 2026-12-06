@@ -2,62 +2,13 @@
 //! `Scene`) must not touch the heap. Same method as `crates/osu-ui/tests/no_alloc.rs`: a counting global allocator counts every
 //! allocation, reallocation and free on the thread that armed it; the test warms the scene up, then requires zero calls over frames
 //! that hold no event (an event, a circle appearing or being hit, builds transforms and may allocate).
-include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
-
-
 use osu_core::{load_playable, Mods};
 use osu_lazer::argon::{ArgonSkin, HitCircleScene};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Counting;
-
-static HEAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static ARMED: Cell<bool> = const { Cell::new(false) };
-}
-
-fn note() {
-    if ARMED.try_with(Cell::get).unwrap_or(false) {
-        HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-// SAFETY: forwards to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        note();
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        unsafe { System.realloc(p, l, n) }
-    }
-}
-
-#[global_allocator]
-static A: Counting = Counting;
-
-fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    HEAP_CALLS.store(0, Ordering::SeqCst);
-    ARMED.with(|a| a.set(true));
-    let r = f();
-    ARMED.with(|a| a.set(false));
-    (r, HEAP_CALLS.load(Ordering::SeqCst))
-}
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::counting::count;
+use crate::common::{root};
 
 struct Rig {
     tree: Tree,

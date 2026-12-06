@@ -17,3 +17,6 @@ mod stable_classic;
 mod stall;
 mod visible;
 mod watch_mode;
+
+#[path = "../common/mod.rs"]
+mod common;

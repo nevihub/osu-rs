@@ -7,11 +7,7 @@ use osu_lazer::argon::circle::result_for;
 use osu_lazer::argon::{ArgonSkin, ArmedState, HitCircleScene, HitResult};
 use osu_render::FontStore;
 use osu_ui::*;
-use std::path::PathBuf;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn rig() -> Option<(Tree, HitCircleScene)> {
     let assets = root().join(".assets/lazer");

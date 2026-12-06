@@ -402,10 +402,6 @@ impl SkinConfig {
     pub fn star_break_additive(&self) -> Option<Colour> {
         self.colour("StarBreakAdditive")
     }
-    /// `[Colours] InputOverlayText` (absent = black). lazer: LegacySkin.legacySettingLookup.
-    pub fn input_overlay_text(&self) -> Colour {
-        self.colour("InputOverlayText").unwrap_or(Colour::BLACK)
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

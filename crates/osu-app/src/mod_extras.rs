@@ -16,6 +16,8 @@ pub struct ModExtras {
     pub no_fail: bool,
     pub sudden_death: bool,
     pub perfect: bool,
+    /// lazer: `ModFailCondition.RestartOnFail` of Sudden Death or Perfect: the play restarts at once when it fails.
+    pub restart_on_fail: bool,
     /// Nightcore (speed above 1) or Daycore (below 1) instead of Double Time or Half Time: the speed is in `Mods::rate`
     pub nightcore: bool,
     /// lazer: ModDoubleTime / ModHalfTime `AdjustPitch`
@@ -43,6 +45,7 @@ impl ModExtras {
             no_fail: o.no_fail,
             sudden_death: o.sudden_death,
             perfect: o.perfect,
+            restart_on_fail: o.sudden_death && o.sudden_death_restart || o.perfect && o.perfect_restart,
             nightcore: o.nightcore,
             adjust_pitch: o.adjust_pitch,
             target_practice: o.map_mods.target_practice.is_some(),
@@ -100,8 +103,27 @@ impl ModExtras {
                 "TC" => extras.traceable = true,
                 "FL" => extras.flashlight = Some(FlashlightSettings::default()),
                 "NF" => extras.no_fail = true,
-                "SD" => extras.sudden_death = true,
-                "PF" => extras.perfect = true,
+                up if up == "SD" || up.starts_with("SD:") || up == "PF" || up.starts_with("PF:") => {
+                    // `--mods SD:Restart=true` (lazer's property names; PF restarts by default, SD does not)
+                    let sd = up.starts_with("SD");
+                    if sd {
+                        extras.sudden_death = true;
+                    } else {
+                        extras.perfect = true;
+                    }
+                    let mut restart = !sd;
+                    for a in code.split_once(':').map_or("", |(_, s)| s).split(';').filter(|s| !s.is_empty()) {
+                        match a.split_once('=') {
+                            Some((k, v)) if k.eq_ignore_ascii_case("Restart") => {
+                                restart = v.parse::<bool>().map_err(|_| format!("{up}: Restart needs true or false, got {v:?}"))?
+                            }
+                            // shortcut: Sudden Death's "FailOnSliderTail" is a setting of the mod select only, not played; port it with the judge's fail rule
+                            Some((k, _)) if k.eq_ignore_ascii_case("FailOnSliderTail") => {}
+                            _ => return Err(format!("{up}: unknown setting {a:?}")),
+                        }
+                    }
+                    extras.restart_on_fail = restart;
+                }
                 up if up == "TP" || up.starts_with("TP:") => {
                     // `--mods TP:Seed=1;Metronome=false`: osu-core builds the map; the play needs the fail rule and the metronome
                     extras.target_practice = true;
@@ -124,7 +146,7 @@ impl ModExtras {
 
     /// lazer: `ModWithVisibilityAdjustment` mods for the playfield. `hidden` is the play's Hidden.
     pub fn visibility(&self, hidden: bool) -> VisibilityMods {
-        VisibilityMods { hidden, only_fade_approach_circles: self.only_fade_approach_circles, traceable: self.traceable, increase_first_object_visibility: true }
+        VisibilityMods { hidden, only_fade_approach_circles: self.only_fade_approach_circles, traceable: self.traceable, increase_first_object_visibility: true, target_practice: self.target_practice }
     }
 
     pub fn fail_conditions(&self) -> FailConditions {
@@ -191,6 +213,22 @@ mod tests {
         assert_eq!(ModExtras::default().play_codes(&mods), vec!["DT"]);
         assert_eq!(ModExtras::default().speed_mode(1.3), SpeedMode::PreservePitch);
         assert_eq!(ModExtras { adjust_pitch: true, ..ModExtras::default() }.speed_mode(1.3), SpeedMode::Resample);
+    }
+
+    #[test]
+    fn restart_on_fail_follows_the_setting() {
+        // lazer: Sudden Death restarts only when asked, Perfect restarts by default
+        assert!(!ModExtras::split_codes("SD").unwrap().1.restart_on_fail);
+        assert!(ModExtras::split_codes("SD:Restart=true").unwrap().1.restart_on_fail);
+        assert!(ModExtras::split_codes("PF").unwrap().1.restart_on_fail);
+        assert!(!ModExtras::split_codes("PF:Restart=false").unwrap().1.restart_on_fail);
+        assert!(ModExtras::split_codes("SD:Nope=1").is_err());
+        let o = osu_menu::PlayOptions { sudden_death: true, sudden_death_restart: true, ..osu_menu::PlayOptions::default() };
+        assert!(ModExtras::from_options(&o).restart_on_fail);
+        let o = osu_menu::PlayOptions { perfect: true, perfect_restart: false, ..osu_menu::PlayOptions::default() };
+        assert!(!ModExtras::from_options(&o).restart_on_fail);
+        // the setting of a mod that is off does nothing
+        assert!(!ModExtras::from_options(&osu_menu::PlayOptions::default()).restart_on_fail);
     }
 
     #[test]

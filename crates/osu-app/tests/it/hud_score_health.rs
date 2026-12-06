@@ -12,17 +12,8 @@ use osu_app::play::PlayMode;
 use osu_core::{load_playable, Mods};
 use osu_judge::golden::{parse_frames, parse_judge};
 use osu_judge::replay_inputs_at;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
-}
-
-fn read_json(p: &Path) -> serde_json::Value {
-    let text = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
-}
+use crate::common::{root, read_json};
 
 struct Case {
     inputs: Vec<osu_judge::ReplayFrame>,

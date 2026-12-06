@@ -193,10 +193,6 @@ impl SoundPlayer {
         }
     }
 
-    pub fn running_loops(&self) -> usize {
-        self.loops.len()
-    }
-
     pub fn plan(&self) -> &Arc<SoundPlan> {
         &self.plan
     }

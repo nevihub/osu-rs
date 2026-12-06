@@ -131,6 +131,11 @@ pub struct PlayOptions {
     pub no_fail: bool,
     pub sudden_death: bool,
     pub perfect: bool,
+    /// lazer: `ModFailCondition.Restart` ("Restart on fail") of Sudden Death (default off) and of Perfect (default on)
+    pub sudden_death_restart: bool,
+    pub perfect_restart: bool,
+    /// lazer: `ModEasyWithExtraLives.Retries` (default 2): the extra lives of Easy
+    pub easy_retries: u32,
     /// Auto (stable's Auto mod): watch the game play the map itself. The app decides how to start it.
     pub auto: bool,
     /// Cinema (lazer's CN): Autoplay with the playfield, the HUD and the dim hidden (only the picture and the sound).
@@ -168,6 +173,9 @@ impl Default for PlayOptions {
             no_fail: false,
             sudden_death: false,
             perfect: false,
+            sudden_death_restart: false,
+            perfect_restart: true,
+            easy_retries: 2,
             auto: false,
             cinema: false,
             blinds: false,

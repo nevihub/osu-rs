@@ -16,10 +16,7 @@ use osu_lazer::main_menu::{ButtonSystemState, MainMenuEvent};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool) -> Option<MainMenuSlice> {
     let assets = root().join(".assets/lazer");

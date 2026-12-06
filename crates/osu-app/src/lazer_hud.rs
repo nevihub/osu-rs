@@ -170,14 +170,7 @@ pub struct Parts {
 impl Parts {
     /// Reads the files of `assets` (`.assets/lazer`).
     pub fn read(assets: &Path) -> Result<Parts, String> {
-        let mut fonts = FontStore::new(100.0);
-        for w in ["Regular", "Light", "SemiBold", "Bold"] {
-            fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
-            fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).map_err(|e| e.to_string())?;
-        }
-        for w in ["Light", "Bold", "Black"] {
-            fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
-        }
+        let mut fonts = osu_lazer::results::slice::try_load_results_fonts(assets)?;
         let mut counter = CounterFonts::load(assets).map_err(|e| e.to_string())?;
         let textures = HudTextures::load(assets);
         // Pre-extract HUD counter, label glyphs and textures so the first frames of play do not spike on glyph extraction or atlas upload.

@@ -1,78 +1,31 @@
 //! A steady-state pass of the playfield (circles approaching, sliders running with their ball, ticks and follow circle, no object
-//! created or removed, no judgement raised) must not touch the heap. Same method as `circle_no_alloc.rs`: a counting global allocator
+//! created or removed, no judgement raised) must not touch the heap. Same method as `circle.rs`: a counting global allocator
 //! counts every allocation, reallocation and free on the thread that armed it. The test plays `repeat_sliders.osu` with the autoplay on
 //! the oracle's 4 ms clock; every pass is measured alone and a pass counts as steady when the judge raised nothing in it and the tree
 //! has the same number of nodes, of alive nodes and of drawn nodes before and after, and no object was created or removed (a node appearing
 //! or going away builds transforms and may allocate). A slider body rebuilding its path (`path_to_progress_into` on a reused buffer) does
 //! not exclude a pass; the number of such passes is printed.
-include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
-
-
 use osu_core::{load_playable, Mods};
 use osu_judge::{golden, Judge, Judgement, ReplayPasses};
 use osu_lazer::argon::ArgonSkin;
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-struct Counting;
-
-static HEAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static ARMED: Cell<bool> = const { Cell::new(false) };
-}
+use crate::counting::{count, set_hook};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::common::{root};
 
 /// `ALLOC_TRACE=1`: keep a backtrace of the first few heap calls of a pass, printed when the pass turns out to be steady
 static TRACES: AtomicUsize = AtomicUsize::new(0);
 static KEPT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-fn note() {
-    if ARMED.try_with(Cell::get).unwrap_or(false) {
-        HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
-        if TRACES.load(Ordering::Relaxed) > 0 && TRACES.fetch_sub(1, Ordering::Relaxed) > 0 {
-            ARMED.with(|a| a.set(false));
-            let bt = std::backtrace::Backtrace::force_capture().to_string();
-            KEPT.lock().expect("kept").push(bt);
-            ARMED.with(|a| a.set(true));
-        }
+fn keep_backtrace(_n: usize) {
+    if TRACES.load(Ordering::Relaxed) > 0 && TRACES.fetch_sub(1, Ordering::Relaxed) > 0 {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        KEPT.lock().expect("kept").push(bt);
     }
-}
-
-// SAFETY: forwards to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        note();
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        unsafe { System.realloc(p, l, n) }
-    }
-}
-
-#[global_allocator]
-static A: Counting = Counting;
-
-fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    HEAP_CALLS.store(0, Ordering::SeqCst);
-    ARMED.with(|a| a.set(true));
-    let r = f();
-    ARMED.with(|a| a.set(false));
-    (r, HEAP_CALLS.load(Ordering::SeqCst))
-}
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 #[test]
@@ -132,6 +85,7 @@ fn steady_state_passes_do_not_allocate() {
         if pass.time > 3000.0 && std::env::var_os("ALLOC_TRACE").is_some() {
             KEPT.lock().expect("kept").clear();
             TRACES.store(6, Ordering::Relaxed);
+            set_hook(Some(keep_backtrace));
         }
         let ((), c_begin) = count(|| playfield.begin_frame(&mut tree, &judge, &out[from..]));
         let ((), c_finish) = count(|| playfield.finish_frame(&mut tree));

@@ -14,10 +14,7 @@ use osu_lazer::player_loader::slice::{PlayerLoaderSlice, SliceConfig};
 use osu_lazer::player_loader::{LoaderConfig, PlayerLoaderEvent};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, config: LoaderConfig) -> Option<PlayerLoaderSlice> {
     let assets = root().join(".assets/lazer");

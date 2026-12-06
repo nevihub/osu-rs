@@ -5,64 +5,21 @@
 //! Same method as `crates/osu-ui/tests/no_alloc.rs`: a counting global allocator counts every allocation, reallocation and free on
 //! the thread that armed it. The test warms the screen up (the pools reach the size a screen needs), then requires zero calls over
 //! frames of wheel scrolling on the synthetic 82k-difficulty library. `DEBUG_ALLOC=1` prints where the first calls came from.
-include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
-
-
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use osu_lazer::song_select::synthetic::synthetic_library;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Counting;
+use crate::counting::{count, set_hook};
 
-static HEAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-static PRINTED: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static ARMED: Cell<bool> = const { Cell::new(false) };
-}
-
-fn note() {
-    if ARMED.try_with(Cell::get).unwrap_or(false) {
-        let n = HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
-        if n < 12 && std::env::var_os("DEBUG_ALLOC").is_some() && PRINTED.fetch_add(1, Ordering::Relaxed) < 12 {
-            // the capture allocates: disarm while it runs
-            ARMED.with(|a| a.set(false));
-            let bt = std::backtrace::Backtrace::force_capture().to_string();
-            let frames: Vec<&str> = bt.lines().filter(|l| l.contains("osu_") && !l.contains("no_alloc")).take(8).collect();
-            eprintln!("alloc #{n}:\n  {}", frames.join("\n  "));
-            ARMED.with(|a| a.set(true));
-        }
+/// `DEBUG_ALLOC=1` prints where the first calls came from.
+fn print_stack(n: usize) {
+    if n < 12 {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<&str> = bt.lines().filter(|l| l.contains("osu_") && !l.contains("no_alloc")).take(8).collect();
+        eprintln!("alloc #{n}:
+  {}", frames.join("
+  "));
     }
-}
-
-// SAFETY: forwards to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        note();
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        unsafe { System.realloc(p, l, n) }
-    }
-}
-
-#[global_allocator]
-static A: Counting = Counting;
-
-fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    HEAP_CALLS.store(0, Ordering::SeqCst);
-    ARMED.with(|a| a.set(true));
-    let r = f();
-    ARMED.with(|a| a.set(false));
-    (r, HEAP_CALLS.load(Ordering::SeqCst))
 }
 
 fn frame(s: &mut SongSelectSlice, t: &mut f64) {
@@ -97,6 +54,7 @@ fn scrolling_the_82k_library_allocates_nothing_in_steady_state() {
     }
     let made = s.screen.view.made;
     let reused = s.screen.view.reused;
+    set_hook(std::env::var_os("DEBUG_ALLOC").map(|_| print_stack as fn(usize)));
     let (_, calls) = count(|| {
         for i in 0..1500 {
             if i % 3 == 0 {

@@ -14,14 +14,7 @@ use osu_lazer::song_select::options_slice::{OptionsSlice, SliceConfig};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
+use crate::common::{root, python};
 
 /// The oracle's dump cut to the subtree at `0.1`, renumbered from `0`.
 fn reduce(golden: &Path, out: &Path) {

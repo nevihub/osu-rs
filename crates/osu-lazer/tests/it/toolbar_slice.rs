@@ -13,16 +13,9 @@ use osu_lazer::toolbar_slice::{SliceConfig, ToolbarSlice};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::common::{root, python};
 
 const TIMES: [f64; 7] = [0.0, 700.0, 1500.0, 2300.0, 3000.0, 4500.0, 6000.0];
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
 
 /// The dump cut to the subtree at `0.2.0`, renumbered from `0` (its depth from `0`).
 fn reduce(golden: &Path, out: &Path) {

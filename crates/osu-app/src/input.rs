@@ -64,7 +64,7 @@ pub struct SpinnerLook {
     pub progress: f32,
     /// 0 idle .. 1 being spun.
     pub tracking: f32,
-    /// lazer: `DrawableSpinner.SpinsPerMinute` (see `spm::SpmCalculator`).
+    /// lazer: `DrawableSpinner.SpinsPerMinute` (see `osu_lazer::spm::SpmCalculator`).
     pub spm: f64,
     /// lazer: `DrawableSpinner.completedFullSpins`.
     pub completed_spins: i32,
@@ -263,6 +263,9 @@ pub trait Judging {
 
     /// Appends the sounds to start or stop since the last call (play mode with a sound plan only).
     fn take_sounds(&mut self, _out: &mut Vec<TimedSound>) {}
+
+    /// Appends the map times of the presses Alternate or Single Tap blocked since the last call (the cursor flashes red for each).
+    fn take_blocked(&mut self, _out: &mut Vec<f64>) {}
 
     /// Result of hit object `index` (see [`ObjectResult`]). `None` while it has none. The caller compares
     /// `time_ms` with the clock, so a seek back hides later results.

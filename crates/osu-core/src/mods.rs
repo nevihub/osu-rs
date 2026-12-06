@@ -160,6 +160,8 @@ impl AssistMods {
 pub struct Mods {
     pub hard_rock: bool,
     pub easy: bool,
+    /// lazer: `ModEasyWithExtraLives.Retries` (default 2): the extra lives of Easy. Read only with `easy`.
+    pub easy_retries: u32,
     pub hidden: bool,
     pub rate: f64,
     pub overrides: DifficultyOverrides,
@@ -187,6 +189,7 @@ impl Mods {
         Self {
             hard_rock: false,
             easy: false,
+            easy_retries: 2,
             hidden: false,
             rate: 1.0,
             overrides: DifficultyOverrides { cs: None, ar: None, od: None, hp: None },
@@ -201,7 +204,7 @@ impl Mods {
     /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, DT, HT, CL and the assist mods RX, AP, SO, ST, AL,
     /// SG and AC. `CL` and `AC` take settings: `CL:ClassicNoteLock=false;ClassicHealth=false`, `AC:MinimumAccuracy=0.95;Restart=true`
     /// The map mods take settings too: `MR:Reflection=Both`, `RD:Seed=1234;AngleSharpness=5`, `TP:Seed=1234;Metronome=false`,
-    /// `DA:ExtendedLimits=true;ApproachRate=11`. A Random or Target Practice code without `Seed` draws a seed
+    /// `DA:ExtendedLimits=true;ApproachRate=11`, `EZ:Retries=5`. A Random or Target Practice code without `Seed` draws a seed
     /// (lazer: `Seed.Value ??= RNG.Next()`).
     /// (lazer's property names; no `+`, `,` or space inside).
     pub fn from_codes(codes: &str) -> Result<Self, Error> {
@@ -213,7 +216,7 @@ impl Mods {
             };
             let acronym = acronym.to_ascii_uppercase();
 
-            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA") {
+            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA" | "EZ") {
                 return Err(Error::InvalidMods(format!("mod {acronym:?} has no settings here")));
             }
 
@@ -311,7 +314,17 @@ impl Mods {
                     }
                 }
                 "HR" => m.hard_rock = true,
-                "EZ" => m.easy = true,
+                "EZ" => {
+                    m.easy = true;
+                    for (k, v) in assigned.iter().copied() {
+                        match k {
+                            "Retries" => {
+                                m.easy_retries = v.parse::<u32>().ok().filter(|n| *n <= 10).ok_or_else(|| Error::InvalidMods(format!("Easy Retries needs a whole number 0 to 10, got {v:?}")))?;
+                            }
+                            other => return Err(Error::InvalidMods(format!("the Easy mod has no setting {other:?}"))),
+                        }
+                    }
+                }
                 "HD" => m.hidden = true,
                 "DT" => m.rate = 1.5,
                 "HT" => m.rate = 0.75,

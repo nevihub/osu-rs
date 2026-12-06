@@ -19,12 +19,6 @@ pub const SPINNER_FADE_OUT: f64 = 240.0;
 pub const SLIDER_LINGER: f64 = 300.0;
 /// lazer: DrawableSliderTick.ANIM_DURATION.
 pub const TICK_ANIM: f64 = 150.0;
-/// lazer: ArgonSliderScorePoint.SIZE (diameter, before the object scale).
-pub const TICK_SIZE: f32 = 12.0;
-/// lazer: ArgonMainCirclePiece.OUTER_GRADIENT_SIZE: `128 - BORDER_THICKNESS * 4`, the Argon slider ball
-/// diameter (ArgonSliderBall.Size) before the object scale.
-pub const BALL_DIAMETER: f32 = 128.0 - (128.0 * (2.0 / 58.0)) * 4.0;
-
 #[inline]
 pub fn clamp01(x: f64) -> f64 {
     x.clamp(0.0, 1.0)
@@ -40,26 +34,22 @@ pub fn progress(t: f64, t0: f64, dur: f64) -> f64 {
     }
 }
 
-/// osu-framework Easing.Out / OutQuad. osu.Framework/Graphics/Transforms/DefaultEasingFunction.cs
+/// osu-framework Easing.Out / OutQuad (the one in `osu_ui::Easing`).
 #[inline]
 pub fn out_quad(x: f64) -> f64 {
-    x * (2.0 - x)
+    osu_ui::Easing::OutQuad.apply(x)
 }
 
 /// osu-framework Easing.OutQuint.
 #[inline]
 pub fn out_quint(x: f64) -> f64 {
-    let y = x - 1.0;
-    y * y * y * y * y + 1.0
+    osu_ui::Easing::OutQuint.apply(x)
 }
 
 /// osu-framework Easing.OutElasticHalf.
+#[inline]
 pub fn out_elastic_half(x: f64) -> f64 {
-    use std::f64::consts::PI;
-    let elastic_const = 2.0 * PI / 0.3;
-    let elastic_const2 = 0.3 / 4.0;
-    let offset_half = 2f64.powi(-10) * ((0.5 - elastic_const2) * elastic_const).sin();
-    2f64.powf(-10.0 * x) * ((0.5 * x - elastic_const2) * elastic_const).sin() + 1.0 - offset_half * x
+    osu_ui::Easing::OutElasticHalf.apply(x)
 }
 
 /// Approach circle at one moment: radius relative to the hit circle, and opacity.

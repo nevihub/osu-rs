@@ -1,84 +1,33 @@
 //! A steady-state frame of the gameplay HUD (the clock moves, the values stay, the HUD updates and the tree is walked into a `Scene`)
-//! must not touch the heap. Same method as `circle_no_alloc.rs`: a counting global allocator counts the calls on the thread that armed
+//! must not touch the heap. Same method as `circle.rs`: a counting global allocator counts the calls on the thread that armed
 //! it; the test warms the HUD up (fade-ins, the graph, the rolling counters settle), then requires zero calls over frames that hold no
 //! event. Needs `.assets/lazer` (git-ignored); without it the tests skip.
-include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
-
-
 use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::*;
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Counting;
-
-static HEAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static ARMED: Cell<bool> = const { Cell::new(false) };
-}
+use crate::counting::{count, set_hook};
 
 thread_local! {
     /// The osu stacks of the allocations seen while `HUD_ALLOC_TRACE` is set (what to fix when a test fails).
     static TRACES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-static TRACE: AtomicUsize = AtomicUsize::new(0);
-
-fn note() {
-    if ARMED.try_with(Cell::get).unwrap_or(false) {
-        HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
-        if TRACE.load(Ordering::Relaxed) != 0 {
-            // the capture allocates: pause the counter
-            let _ = ARMED.try_with(|a| a.set(false));
-            let bt = std::backtrace::Backtrace::force_capture().to_string();
-            let key;
-            {
-            let lines: Vec<&str> = bt.lines().filter(|l| l.contains("osu_ui::") || l.contains("osu_lazer::") || l.contains("osu_render::")).take(5).collect();
-            key = lines.iter().map(|l| l.trim().split_once(": ").map_or(*l, |x| x.1)).collect::<Vec<_>>().join(" <- ");
-            }
-            drop(bt);
-            let _ = TRACES.try_with(|t| {
-                if let Ok(mut t) = t.try_borrow_mut()
-                    && !t.contains(&key)
-                {
-                    t.push(key);
-                }
-            });
-            let _ = ARMED.try_with(|a| a.set(true));
+/// Keeps the osu frames of the stack of a heap call, once per distinct stack.
+fn keep_stack(_n: usize) {
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    let lines: Vec<&str> = bt.lines().filter(|l| l.contains("osu_ui::") || l.contains("osu_lazer::") || l.contains("osu_render::")).take(5).collect();
+    let key = lines.iter().map(|l| l.trim().split_once(": ").map_or(*l, |x| x.1)).collect::<Vec<_>>().join(" <- ");
+    drop(bt);
+    let _ = TRACES.try_with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut()
+            && !t.contains(&key)
+        {
+            t.push(key);
         }
-    }
-}
-
-// SAFETY: forwards to the system allocator unchanged.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        note();
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        note();
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        note();
-        unsafe { System.realloc(p, l, n) }
-    }
-}
-
-#[global_allocator]
-static A: Counting = Counting;
-
-fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    HEAP_CALLS.store(0, Ordering::SeqCst);
-    ARMED.with(|a| a.set(true));
-    let r = f();
-    ARMED.with(|a| a.set(false));
-    (r, HEAP_CALLS.load(Ordering::SeqCst))
+    });
 }
 
 struct Rig {
@@ -198,7 +147,7 @@ fn changing_values(skin: HudSkin) {
         rig.frame_with(state_at(i));
     }
     assert!(!rig.gpu.is_empty(), "the scene is empty");
-    TRACE.store(std::env::var_os("HUD_ALLOC_TRACE").is_some() as usize, Ordering::SeqCst);
+    set_hook(std::env::var_os("HUD_ALLOC_TRACE").map(|_| keep_stack as fn(usize)));
     let ((), calls) = count(|| {
         for i in 4000..4600 {
             rig.frame_with(state_at(i));

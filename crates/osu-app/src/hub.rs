@@ -58,10 +58,6 @@ pub fn pointer() -> [f32; 2] {
     with(|h| h.pointer)
 }
 
-pub fn set_pointer(p: [f32; 2]) {
-    with(|h| h.pointer = p);
-}
-
 fn gpu_timing_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OSU_RS_GPU_TIMING").is_some())

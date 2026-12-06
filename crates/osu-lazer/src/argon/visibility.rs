@@ -5,8 +5,11 @@
 //! (`applyTraceableState`), osu.Game/Rulesets/Mods/ModWithVisibilityAdjustment.cs. The shorter fade-in of Hidden (`ApplyToBeatmap`) is made
 //! by `osu-core` when it builds the map (`Mods::hidden`).
 
-use super::fx::fade_out;
-use osu_ui::{Easing, NodeId, Tree};
+use super::fx::{colour, fade_colour, fade_out, scale_to};
+use osu_ui::{Color4, Easing, NodeId, Tree, Vec2};
+
+/// lazer: OsuModTargetPractice.undim_duration
+const TARGET_PRACTICE_UNDIM_DURATION: f64 = 96.0;
 
 /// lazer: OsuModHidden.FADE_OUT_DURATION_MULTIPLIER
 pub const FADE_OUT_DURATION_MULTIPLIER: f64 = 0.3;
@@ -24,6 +27,8 @@ pub struct VisibilityMods {
     pub traceable: bool,
     /// lazer: OsuSetting.IncreaseFirstObjectVisibility (default `true`)
     pub increase_first_object_visibility: bool,
+    /// Target Practice (TP): its circles grow from half size, grey, and undim before the beat (`OsuModTargetPractice.ApplyNormalVisibilityState`)
+    pub target_practice: bool,
 }
 
 impl VisibilityMods {
@@ -33,7 +38,7 @@ impl VisibilityMods {
 }
 
 /// The mods as one hit object sees them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ObjectVisibility {
     pub mods: VisibilityMods,
     /// The object is, or is nested in, the first adjustable object (`ApplyIncreasedVisibilityState`).
@@ -41,6 +46,8 @@ pub struct ObjectVisibility {
     /// The Classic mod's `FadeHitCircleEarly` is on and Hidden's own fading is not (lazer: `OsuModClassic.applyEarlyFading` is applied to hit
     /// circles and slider heads when `FadeHitCircleEarly.Value && !usingHiddenFading`).
     pub classic_early_fade: bool,
+    /// Target Practice: the beat length of the timing point at the object's start (`controlPointInfo.TimingPointAt(startTime).BeatLength`).
+    pub beat_length: f64,
 }
 
 /// The head circle's numbers, which the tail and the repeats of a slider use for their fade (`getFadeOutParameters`).
@@ -100,6 +107,21 @@ impl ObjectVisibility {
                     fade_out(t, target, time_preempt * FADE_OUT_DURATION_MULTIPLIER, Easing::None);
                 });
             }
+        }
+        if self.mods.target_practice && !self.increased {
+            // lazer: OsuModTargetPractice.ApplyNormalVisibilityState (`ApplyIncreasedVisibilityState` does nothing)
+            absolute(tree, root, start_time - time_preempt, |t| {
+                // initial state: circle.ScaleTo(0.5f).FadeColour(OsuColour.Gray(0.5f))
+                scale_to(t, root, Vec2::splat(0.5), 0.0, Easing::None);
+                fade_colour(t, root, colour(Color4::new(0.5, 0.5, 0.5, 1.0)), 0.0, Easing::None);
+                // scale to final size
+                scale_to(t, root, Vec2::splat(1.0), time_preempt, Easing::None);
+                // Remove approach circles: circle.ApproachCircle.Hide()
+                fade_out(t, approach_circle, 0.0, Easing::None);
+            });
+            absolute(tree, root, start_time - self.beat_length - TARGET_PRACTICE_UNDIM_DURATION, |t| {
+                fade_colour(t, root, colour(Color4::WHITE), TARGET_PRACTICE_UNDIM_DURATION, Easing::None);
+            });
         }
         if self.mods.traceable && !self.increased {
             // we only want to see the approach circle

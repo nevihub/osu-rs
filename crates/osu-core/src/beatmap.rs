@@ -179,11 +179,6 @@ impl Slider {
         self.progress_at(self.completion_at_time(time))
     }
 
-    /// Span at `time` in ms.
-    pub fn span_at_time(&self, time: f64) -> i32 {
-        self.span_at(self.completion_at_time(time))
-    }
-
     /// Path position relative to the slider's start at `time` in ms. Does not allocate.
     pub fn position_at_time(&self, time: f64) -> Vec2 {
         self.path.position_at(self.progress_at_time(time))

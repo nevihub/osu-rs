@@ -17,13 +17,12 @@ pub const RETRY_FADE_OUT_MS: f64 = 200.0;
 
 /// lazer: `Easing.Out` (quad).
 fn ease_out(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    t * (2.0 - t)
+    osu_ui::Easing::Out.apply(t.clamp(0.0, 1.0))
 }
 
 /// lazer: `Easing.InSine`.
 fn ease_in_sine(t: f64) -> f64 {
-    1.0 - (t.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2).cos()
+    osu_ui::Easing::InSine.apply(t.clamp(0.0, 1.0))
 }
 
 /// The black fade of a held quick-retry key (lazer: `HotkeyRetryOverlay`; stable shows the same kind of fade). Times

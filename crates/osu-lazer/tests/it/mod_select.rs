@@ -12,14 +12,11 @@
 
 use osu_lazer::mod_select::slice::{ModSelectSlice, SliceConfig, ORACLE_MAP};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+use crate::common::{root, python};
 
 const TIMES: [f64; 6] = [0.0, 100.0, 300.0, 600.0, 1000.0, 3000.0];
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn slice(width: u32, height: u32, times: &[f64], script: serde_json::Value) -> Option<ModSelectSlice> {
     let assets = root().join(".assets/lazer");
@@ -28,10 +25,6 @@ fn slice(width: u32, height: u32, times: &[f64], script: serde_json::Value) -> O
         return None;
     }
     Some(ModSelectSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, script, map: ORACLE_MAP }))
-}
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
 fn compare(py: &str, golden: &Path, ours: &Path) -> String {

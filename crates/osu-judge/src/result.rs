@@ -355,8 +355,8 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
     }
 
     if mods.easy {
-        // 0.8x base multiplier, reduced by 0.1x per extra life above the default two (we use the default)
-        result *= 0.8_f64.max(0.4);
+        // lazer: OsuScoreMultiplierCalculatorV2.easyMultiplier: 0.8x base multiplier, reduced by 0.1x per extra life above the default (2)
+        result *= (0.8 - f64::max(0.0, 0.1 * (f64::from(mods.easy_retries) - 2.0))).max(0.4);
     }
 
     if mods.hard_rock {

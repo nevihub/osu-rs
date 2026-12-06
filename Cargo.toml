@@ -2,12 +2,26 @@
 resolver = "3"
 members = ["crates/osu-core", "crates/osu-audio", "crates/osu-render", "crates/osu-app", "crates/osu-stretch", "crates/osu-library", "crates/osu-judge", "crates/osu-skin", "crates/osu-menu", "crates/osu-ui", "crates/osu-lazer", "crates/osu-pp"]
 
+[workspace.dependencies]
+fontdue = "0.9.5"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+md5 = "0.8.1"
+memchr = "2.8.3"
+pollster = "1.0.3"
+rtrb = "0.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+winit = "0.30"
+
 [workspace.package]
 edition = "2024"
 license = "MIT"
 publish = false
 
 [profile.dev]
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.dev.package."*"]

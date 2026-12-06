@@ -482,17 +482,6 @@ impl Options {
         }
     }
 
-    /// Ends the slide-in at once. For proofs.
-    pub fn finish_slide(&mut self) {
-        self.slide = 1.0;
-    }
-
-    /// Puts the scroll at `design_px` at once (clamped at the next paint). For proofs and tests.
-    pub fn set_scroll(&mut self, design_px: f32) {
-        self.scroll = design_px;
-        self.target = design_px;
-    }
-
     fn lay(&self) -> Layout {
         layout(self.dropdown, &settings::current(), &self.skins, &self.query)
     }

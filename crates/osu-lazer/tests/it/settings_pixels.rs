@@ -10,41 +10,8 @@
 //! They are not compared: the regions below are the parts that are the same in every oracle run.
 
 use osu_lazer::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
-use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
-
-/// lazer's texture atlases hold their pictures in the order the whole game asked for textures: the oracle's `ORACLE_ATLAS_LOG` (next to the
-/// golden pixels) gives it (copied from `song_select_footer.rs`).
-fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
-    let text = std::fs::read_to_string(golden_dir.join("atlas.jsonl")).ok().or_else(|| {
-        skipped!("{} has no atlas.jsonl", golden_dir.display());
-        None
-    })?;
-    let rows: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("atlas log line")).collect();
-    for (kind, store) in [("fonts", osu_render::UiStore::Fonts), ("textures", osu_render::UiStore::Textures)] {
-        let rows: Vec<&serde_json::Value> = rows.iter().filter(|r| r["store"] == kind && !r["page"].is_null()).collect();
-        let entries: Vec<osu_render::UiScriptEntry> = rows
-            .iter()
-            .map(|r| osu_render::UiScriptEntry { name: r["name"].as_str().expect("name").to_string(), width: r["w"].as_u64().expect("w") as u32, height: r["h"].as_u64().expect("h") as u32 })
-            .collect();
-        let placed = osu_render::set_ui_atlas_script(store, &entries);
-        let mut pages = std::collections::HashMap::new();
-        for (r, p) in rows.iter().zip(&placed) {
-            let (page, x, y) = p.expect("a picture of lazer's atlas fits a page");
-            assert_eq!((x as u64, y as u64), (r["x"].as_u64().expect("x"), r["y"].as_u64().expect("y")), "place of {} in lazer's {kind} atlas", r["name"]);
-            assert_eq!(*pages.entry(r["page"].as_u64().expect("page")).or_insert(page), page, "page of {} in lazer's {kind} atlas", r["name"]);
-        }
-    }
-    Some(())
-}
+use crate::common::{root, python, feed_atlas_order};
 
 const TIMES: [f64; 2] = [1500.0, 3000.0];
 

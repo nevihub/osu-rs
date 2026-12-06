@@ -14,7 +14,6 @@ use super::screen::{ResultsScreen, ScreenConfig};
 use super::textures::ResultsTextures;
 use super::{Config, Env};
 use crate::actions::global_action_bindings;
-use crate::main_menu::events::load_fonts;
 use crate::report::Pending;
 use crate::rng;
 use super::accuracy::Fixups;
@@ -98,11 +97,16 @@ pub struct ResultsSlice {
 
 /// The fonts the screen draws: Torus (default), Torus Alternate, and Venera (`OsuFont.Numeric`, the rank letters).
 pub fn load_results_fonts(assets: &Path) -> osu_render::FontStore {
-    let mut fonts = load_fonts(assets);
+    try_load_results_fonts(assets).expect("lazer fonts in .assets/lazer")
+}
+
+/// `load_results_fonts` for a caller that reports a missing font instead of stopping.
+pub fn try_load_results_fonts(assets: &Path) -> Result<osu_render::FontStore, String> {
+    let mut fonts = crate::main_menu::events::try_load_fonts(assets)?;
     for w in ["Light", "Bold", "Black"] {
-        fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).expect("lazer fonts in .assets/lazer");
+        fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
     }
-    fonts
+    Ok(fonts)
 }
 
 fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {

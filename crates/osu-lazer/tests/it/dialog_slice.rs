@@ -2,11 +2,7 @@
 //! oracle's `dialog` target is `examples/dialog_check.rs` + `tools/ui-compare/ui_compare.py tree`. Skips (and says so) without `.assets/lazer`.
 
 use osu_lazer::dialog_slice::{Answer, DialogSlice, SliceConfig};
-use std::path::PathBuf;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn slice(script: serde_json::Value) -> Option<DialogSlice> {
     let assets = root().join(".assets/lazer");

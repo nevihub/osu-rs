@@ -32,6 +32,7 @@ pub mod resume;
 pub mod rng;
 pub mod screen_fx;
 pub mod selection;
+pub mod spm;
 pub mod settings;
 pub mod slice;
 pub mod song_select;

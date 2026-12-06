@@ -11,7 +11,8 @@
 //! panels, the customisation panel and the columns have no context menu (STRONG: `rg ContextMenu osu.Game/Overlays/Mods`), and osu-rs has
 //! no preset column, so the menu never opens. It is kept because the tree compare needs the node.
 //!
-//! shortcut: the `TrianglesV2` of a column header draws no triangles; enum and seed settings of a mod have no control (they stay at their default);
+//! shortcut: the `TrianglesV2` of a column header draws no triangles; the enum setting's dropdown has no menu (a click cycles the value) and the
+//! seed's number box is plain (see `choice_item`, `SeedBox`);
 //! the preset column and the select all button do not exist (lazer's `UserModSelectOverlay` has neither offline); the customisation
 //! panel's slider and checkbox are the player loader's (`player_loader::widgets`), not `SettingsSlider`.
 
@@ -203,6 +204,8 @@ struct Customisation {
     dimmed: Vec<NodeId>,
     /// a click on the blocking layer (`ModCustomisationPanel.OnClick`)
     collapse_request: Rc<Cell<bool>>,
+    /// The seed box that has the keyboard (`SettingsNumberBox`), if any.
+    seed_focus: Rc<RefCell<Option<Rc<SeedBox>>>>,
 }
 
 pub struct ModSelect {
@@ -606,6 +609,10 @@ impl ModSelect {
     }
 
     fn update_customisation(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
+        // a number box with the focus takes the keyboard from the search box (the framework gives the focus to one drawable)
+        if self.custom.seed_focus.borrow().is_some() && self.search.has_focus() {
+            self.set_text_box_focus(tree, false);
+        }
         let version = self.selection.borrow().version;
         let c = &mut self.custom;
         if c.built_for != version {
@@ -613,6 +620,9 @@ impl ModSelect {
             // updateCustomisation: enabled when a selected mod has settings; `updateMods` rebuilds the sections and collapses
             let selected = self.selection.borrow().selected();
             let any = selected.iter().any(|m| !m.def.settings.is_empty());
+            if let Some(sb) = c.seed_focus.borrow_mut().take() {
+                sb.blur(tree);
+            }
             for s in c.sections.drain(..) {
                 tree.remove(s.root);
             }
@@ -626,7 +636,7 @@ impl ModSelect {
             }
             set_expanded(tree, c, false);
             for m in &selected {
-                if let Some(sec) = build_section(tree, input, c.sections_flow, &self.env, m, self.selection.clone()) {
+                if let Some(sec) = build_section(tree, input, c.sections_flow, &self.env, m, self.selection.clone(), c.seed_focus.clone()) {
                     c.sections.push(sec);
                 }
             }
@@ -674,6 +684,9 @@ fn set_expanded(tree: &mut Tree, c: &mut Customisation, expanded: bool) {
         return;
     }
     c.expanded = expanded;
+    if !expanded && let Some(sb) = c.seed_focus.borrow_mut().take() {
+        sb.blur(tree);
+    }
     // updateDisplay
     tree.clear_transforms(c.content, None);
     if expanded {
@@ -885,11 +898,12 @@ fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId
         above: parent,
         dimmed: Vec::new(),
         collapse_request: Rc::default(),
+        seed_focus: Rc::default(),
     }
 }
 
 /// `new ModCustomisationSection(mod, settings)`
-fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, m: &Mod, selection: Rc<RefCell<Selection>>) -> Option<Section> {
+fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, m: &Mod, selection: Rc<RefCell<Selection>>, seed_focus: Rc<RefCell<Option<Rc<SeedBox>>>>) -> Option<Section> {
     if m.def.settings.is_empty() {
         return None;
     }
@@ -960,8 +974,15 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
             }
             (SettingKind::Difficulty, SettingValue::Difficulty(v)) => {
                 // DifficultyBindable: a number 0..10 whose default is "not overridden"; the slider starts at the map's value, so it
-                // shows 0 until moved. shortcut: no `ExtendedLimits` and no "unset" step
-                let num = Num::new(v.unwrap_or(5.0) as f64, 5.0, 0.0, 10.0, 0.1, true);
+                // shows 0 until moved. `ExtendedLimits` raises the range to the `ExtendedMinValue` / `ExtendedMaxValue` of the bindable
+                // (the section is rebuilt when the setting changes, `Selection::changed`). shortcut: no "unset" step
+                // lazer: OsuModDifficultyAdjust (ApproachRate: ExtendedMinValue -10, ExtendedMaxValue 11; the others 0 and 11)
+                let (lo, hi) = match (m.bool("ExtendedLimits"), def.property) {
+                    (false, _) => (0.0, 10.0),
+                    (true, "ApproachRate") => (-10.0, 11.0),
+                    (true, _) => (0.0, 11.0),
+                };
+                let num = Num::new(v.unwrap_or(5.0) as f64, 5.0, lo, hi, 0.1, true);
                 num.on_change(move |x| {
                     let mut s = sel.borrow_mut();
                     s.states[index].values[si] = SettingValue::Difficulty(Some(x as f32));
@@ -969,12 +990,197 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
                 });
                 controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
             }
-            // shortcut: enum (dropdown) and seed (text box) settings have no control, they stay at their default; upgrade with ported dropdown
+            (SettingKind::Enum { values, .. }, SettingValue::Enum(v)) => {
+                choice_item(tree, input, flow, def.label, values, v, move |i| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Enum(i);
+                    s.changed();
+                });
+            }
+            (SettingKind::Seed, SettingValue::Seed(v)) => {
+                let slot = seed_focus.clone();
+                SeedBox::new(tree, input, flow, def.label, v, slot, move |seed| {
+                    let mut s = sel.borrow_mut();
+                    s.states[index].values[si] = SettingValue::Seed(seed);
+                    s.changed();
+                });
+            }
             _ => {}
         }
     }
     let _ = p;
     Some(Section { root, controls })
+}
+
+/// lazer: `ModSettingsEnumDropdown<T>` (a `SettingsEnumDropdown<T>`): the setting's label over a dropdown showing the value.
+// shortcut: the dropdown has no menu: a click shows the next value (and the first after the last), the header is a plain box without
+// the chevron or hover; upgrade by porting `OsuDropdown` / `OsuDropdownMenu` and comparing with an oracle customisation tree (none exists)
+fn choice_item(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, values: &'static [&'static str], current: usize, on_pick: impl Fn(usize) + 'static) -> NodeId {
+    let root = named(tree, parent, "ModSettingsEnumDropdown");
+    settings_item_frame(tree, root);
+    let flow = settings_item_flow(tree, root);
+    let l = text(tree, flow, label, style_body());
+    tree.set_layout_position(l, -1.0);
+    let header = tree.add(flow, Kind::Container);
+    tree.set_relative_size_axes(header, Axes::X);
+    tree.set_width(header, 1.0);
+    tree.set_height(header, 40.0);
+    tree.set_corner_radius(header, 5.0);
+    tree.set_masking(header, true);
+    let bg = fill_box(tree, header);
+    tree.set_colour(bg, col(GREEN.dark3()));
+    let shown = text(tree, header, values.get(current).copied().unwrap_or(""), font(Typeface::Torus, 14.0, FontWeight::Regular));
+    at(tree, shown, Anchor::CENTRE_LEFT);
+    tree.set_margin(shown, MarginPadding { left: 14.0, ..MarginPadding::ZERO });
+    tree.set_input(header, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    let cur = Cell::new(current);
+    input.set_handler(
+        header,
+        Box::new(move |tree, _ctx, ev| match ev.kind {
+            EventKind::Click { .. } => {
+                let next = (cur.get() + 1) % values.len().max(1);
+                cur.set(next);
+                tree.set_text(shown, values[next]);
+                on_pick(next);
+                true
+            }
+            EventKind::MouseDown { .. } | EventKind::DoubleClick { .. } => true,
+            _ => false,
+        }),
+    );
+    root
+}
+
+/// A `SettingsItem`'s box: full width, grows with its content, 20 px each side (the revert button's column and the item's own padding).
+fn settings_item_frame(tree: &mut Tree, root: NodeId) {
+    tree.set_relative_size_axes(root, Axes::X);
+    tree.set_width(root, 1.0);
+    tree.set_auto_size_axes(root, Axes::Y);
+    tree.set_padding(root, MarginPadding { left: 20.0, right: 20.0, ..MarginPadding::ZERO });
+}
+
+fn settings_item_flow(tree: &mut Tree, root: NodeId) -> NodeId {
+    let flow = tree.add(root, Kind::FillFlow);
+    tree.set_relative_size_axes(flow, Axes::X);
+    tree.set_width(flow, 1.0);
+    tree.set_auto_size_axes(flow, Axes::Y);
+    tree.set_spacing(flow, v2(0.0, 5.0));
+    flow
+}
+
+/// lazer: `SettingsNumberBox` (an `OutlinedNumberBox`, `CommitOnFocusLost`): digits only; the text is committed with Enter, or when the focus
+/// leaves (Escape, another box, the panel closing). An empty box is "no seed"; text that is not an `int` is dropped on commit
+/// (`NotifyInputError`, then `Current.TriggerChange` restores the old text).
+// shortcut: no caret movement, selection or clipboard, the caret is a bar at the end of the text, and no error flash or key sounds; the
+// focus leaves on Enter, Escape, another box or the panel closing, not on any click elsewhere; upgrade with a ported `OutlinedTextBox`
+pub struct SeedBox {
+    text: RefCell<String>,
+    shown: NodeId,
+    outline: NodeId,
+    focused: Cell<bool>,
+    /// the committed value
+    value: Cell<Option<i32>>,
+    commit: Box<dyn Fn(Option<i32>)>,
+}
+
+impl SeedBox {
+    fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, value: Option<i32>, slot: Rc<RefCell<Option<Rc<SeedBox>>>>, commit: impl Fn(Option<i32>) + 'static) -> Rc<SeedBox> {
+        let root = named(tree, parent, "SettingsNumberBox");
+        settings_item_frame(tree, root);
+        let flow = settings_item_flow(tree, root);
+        let l = text(tree, flow, label, style_body());
+        tree.set_layout_position(l, -1.0);
+        let outer = tree.add(flow, Kind::Container);
+        tree.set_relative_size_axes(outer, Axes::X);
+        tree.set_width(outer, 1.0);
+        tree.set_height(outer, 40.0);
+        tree.set_corner_radius(outer, 5.0);
+        tree.set_masking(outer, true);
+        let outline = fill_box(tree, outer);
+        tree.set_colour(outline, col(GREEN.light4()));
+        let inner = tree.add(outer, Kind::Container);
+        rel(tree, inner, Axes::BOTH);
+        tree.set_padding(inner, MarginPadding { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 });
+        tree.set_corner_radius(inner, 4.0);
+        tree.set_masking(inner, true);
+        let bg = fill_box(tree, inner);
+        tree.set_colour(bg, col(GREEN.dark3()));
+        let initial = value.map(|v| v.to_string()).unwrap_or_default();
+        let shown = text(tree, inner, &initial, font(Typeface::Torus, 14.0, FontWeight::Regular));
+        at(tree, shown, Anchor::CENTRE_LEFT);
+        tree.set_margin(shown, MarginPadding { left: 13.0, ..MarginPadding::ZERO });
+        let me = Rc::new(SeedBox { text: RefCell::new(initial), shown, outline, focused: Cell::new(false), value: Cell::new(value), commit: Box::new(commit) });
+        tree.set_input(outer, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let handle = me.clone();
+        input.set_handler(
+            outer,
+            Box::new(move |tree, _ctx, ev| match ev.kind {
+                EventKind::Click { .. } => {
+                    if !handle.focused.get() {
+                        // the framework moves the focus: the box that had it commits
+                        let before = slot.borrow_mut().replace(handle.clone());
+                        if let Some(b) = before {
+                            b.blur(tree);
+                        }
+                        handle.focused.set(true);
+                        handle.show(tree);
+                    }
+                    true
+                }
+                EventKind::MouseDown { .. } | EventKind::DoubleClick { .. } => true,
+                _ => false,
+            }),
+        );
+        me
+    }
+
+    fn show(&self, tree: &mut Tree) {
+        let t = self.text.borrow();
+        let s = if self.focused.get() { format!("{t}|") } else { t.clone() };
+        tree.set_text(self.shown, &s);
+        let c = if self.focused.get() { GREEN.light1() } else { GREEN.light4() };
+        tree.set_colour(self.outline, col(c));
+    }
+
+    /// `CanAddCharacter`: ASCII digits only.
+    fn type_text(&self, tree: &mut Tree, s: &str) {
+        {
+            let mut t = self.text.borrow_mut();
+            for ch in s.chars().filter(char::is_ascii_digit) {
+                // an `int` has at most ten digits
+                if t.len() < 10 {
+                    t.push(ch);
+                }
+            }
+        }
+        self.show(tree);
+    }
+
+    fn backspace(&self, tree: &mut Tree) {
+        self.text.borrow_mut().pop();
+        self.show(tree);
+    }
+
+    /// The focus leaves: `CommitOnFocusLost`.
+    fn blur(&self, tree: &mut Tree) {
+        if !self.focused.replace(false) {
+            return;
+        }
+        let parsed = {
+            let t = self.text.borrow();
+            if t.is_empty() { Some(None) } else { t.parse::<i32>().ok().map(Some) }
+        };
+        match parsed {
+            Some(v) if v != self.value.get() => {
+                self.value.set(v);
+                (self.commit)(v);
+            }
+            Some(_) => {}
+            // not an `int`: the old value comes back
+            None => *self.text.borrow_mut() = self.value.get().map(|v| v.to_string()).unwrap_or_default(),
+        }
+        self.show(tree);
+    }
 }
 
 fn build_context_menu(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: OverlayColourProvider) {
@@ -1183,6 +1389,11 @@ impl ModSelect {
 
     /// Text typed while the overlay is open (`TextInput`): goes to the search box when it has the focus.
     pub fn text_input(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
+        let seed = self.custom.seed_focus.borrow().clone();
+        if let Some(sb) = seed {
+            sb.type_text(tree, s);
+            return;
+        }
         if self.search.insert(tree, s, to) {
             self.apply_search_term(tree);
         }
@@ -1218,6 +1429,25 @@ impl ModSelect {
     pub fn key_down(&mut self, tree: &mut Tree, key: Key, to: &mut dyn Reporter) -> bool {
         let focused = self.search.has_focus();
         let expanded = self.custom.expanded;
+        let seed = self.custom.seed_focus.borrow().clone();
+        if let Some(sb) = seed {
+            // `OsuTextBox` keys of a focused number box
+            if key == Key::parse("BackSpace") {
+                sb.backspace(tree);
+                return true;
+            }
+            if key == Key::ENTER {
+                sb.blur(tree);
+                self.custom.seed_focus.borrow_mut().take();
+                return true;
+            }
+            if key == Key::ESCAPE {
+                sb.blur(tree);
+                self.custom.seed_focus.borrow_mut().take();
+            } else if is_text_key(key) {
+                return true;
+            }
+        }
         if key == Key::TAB {
             // lazer: ModSelectOverlay.OnKeyDown
             if !expanded {

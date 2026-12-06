@@ -3,8 +3,8 @@
 //! larger differences only within one pixel of an edge (docs/LAZER-PORT.md; never loosened here).
 //!
 //! Needs `reference/golden/ui/hud-only` (`crates/osu-lazer/check/capture_hud_only.sh` makes it, with the oracle's atlas log), `.assets/lazer`,
-//! Python and a GPU; without them a test fails (only `OSU_RS_ALLOW_SKIP=1` turns that into a printed SKIPPED). Our frames come from `examples/hud_check.rs` (run as a child
-//! process: it simulates the play and writes the PNGs), fed lazer's atlas order (`--atlas-log`).
+//! Python and a GPU; without them a test fails (only `OSU_RS_ALLOW_SKIP=1` turns that into a printed SKIPPED). Our frames come from `examples/hud_check.rs` (included as a module and run in
+//! this process: it simulates the play and writes the PNGs), fed lazer's atlas order (`--atlas-log`).
 //!
 //! Which regions are compared when:
 //! - `pp` only at t=30000: the oracle's performance counter shows lazer's own value and the HUD takes it scripted (`HudState::performance_points`,
@@ -14,8 +14,12 @@
 //!   at t=1000 and t=2000 the health bar's initial fill differs by up to 18/255 at its tip (not investigated).
 //! - `progress` (the song progress bar with its difficulty graph, `SegmentedGraph`) is compared alone at t=30000 below.
 
+#[path = "../../examples/hud_check.rs"]
+mod hud_check;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::common::{root, python};
 
 const ROOT: &str = "0.0.1.1.0.0.0.2.2.1";
 /// (name, path below the HUDOverlay)
@@ -34,14 +38,6 @@ const REGIONS: [(&str, &str); 10] = [
 /// The oracle's snapshot times of `capture_hud_only.sh`, in the golden file's order.
 const TIMES: [u32; 8] = [1000, 2000, 6300, 6500, 6700, 9000, 15000, 30000];
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
-
 /// Renders our frames once per process and returns their folder, or `None` (with a message) when something is missing.
 fn our_frames() -> Option<&'static Path> {
     static FRAMES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -58,15 +54,12 @@ fn our_frames() -> Option<&'static Path> {
             }
             let out = std::env::temp_dir().join(format!("osu-lazer-hud-pixels-{}", std::process::id()));
             std::fs::create_dir_all(&out).expect("temp dir");
-            let status = Command::new(env!("CARGO"))
-                .current_dir(root())
-                .args(["run", "-q", "-p", "osu-lazer", "--example", "hud_check", "--"])
-                .arg(&out)
-                .args(["linear-argon", "1080", "--png", "--atlas-log"])
-                .arg(golden.join("atlas.jsonl"))
-                .status()
-                .expect("start hud_check");
-            assert!(status.success(), "hud_check failed");
+            // in-process (the example's own code, `examples/hud_check.rs`): it simulates the play and writes the PNGs; the atlas order it feeds
+            // is process-wide state of osu-render, so no other pixel check runs meanwhile
+            let _one_at_a_time = crate::pixel_lock();
+            let atlas = golden.join("atlas.jsonl");
+            let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
+            hud_check::run(args.map(String::from));
             Some(out)
         })
         .as_deref()

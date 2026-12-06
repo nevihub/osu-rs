@@ -43,6 +43,9 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     let o: &PlayOptions = &req.options;
     let mut mods = *base;
     mods.easy |= o.easy;
+    if o.easy {
+        mods.easy_retries = o.easy_retries;
+    }
     mods.hard_rock |= o.hard_rock;
     mods.hidden |= o.hidden;
     mods.overrides.ar = o.ar.or(mods.overrides.ar);

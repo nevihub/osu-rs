@@ -20,8 +20,6 @@ const MAX_HEALTH_TARGET: f64 = 0.4;
 const DEFAULT_MAX_HEALTH_INCREASE: f64 = 0.05;
 /// lazer: Precision.DOUBLE_EPSILON, the default of `Precision.AlmostBigger(double, double)`.
 const DOUBLE_EPSILON: f64 = 1e-7;
-/// lazer: ModEasyWithExtraLives.Retries (default).
-const DEFAULT_EXTRA_LIVES: u32 = 2;
 
 /// lazer: OsuHealthProcessor.currentComboResult values (`ComboResult`), ordered so that `min` is lazer's.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -473,8 +471,8 @@ impl HealthState {
             hp_multiplier_normal: legacy.then_some(hp_multiplier_normal),
         };
 
-        // lazer: ModEasyWithExtraLives.Retries default (2); only the Easy mod has them.
-        let lives = if map.mods.easy { DEFAULT_EXTRA_LIVES } else { 0 };
+        // lazer: ModEasyWithExtraLives.Retries (`Mods::easy_retries`, default 2); only the Easy mod has them.
+        let lives = if map.mods.easy { map.mods.easy_retries } else { 0 };
 
         HealthState { setup, value: 1.0, legacy, hp_multiplier_normal, nearest: 0, combo_result: ComboResult::Perfect, judged: 0, would_fail: None, enforce_fail: false, conditions: FailConditions::default(), start_lives: lives, lives, failed: false }
     }

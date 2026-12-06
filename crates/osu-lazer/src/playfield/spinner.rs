@@ -35,64 +35,10 @@ use osu_judge::{HitResult as JResult, Judgement, SpinnerView};
 use osu_ui::node::HitObjectInfo;
 use osu_ui::snapshot::SubtreeSnapshot;
 use osu_ui::{v2, Anchor, Axes, Easing, Kind, NodeId, Tree};
-use std::collections::VecDeque;
+use crate::spm::SpmCalculator;
 
 /// `DrawableSpinner.score_per_tick` (`OsuScoreProcessor.GetBaseScoreForResult(LargeBonus)`)
 const SCORE_PER_TICK: i32 = 50;
-
-/// lazer: SpinnerSpmCalculator
-struct SpmCalculator {
-    records: VecDeque<(f32, f64)>,
-    last_record: (f32, f64),
-    result: f64,
-}
-
-impl SpmCalculator {
-    /// `spm_count_duration`: not using hundreds to avoid frame rounding issues
-    const SPM_COUNT_DURATION: f64 = 595.0;
-
-    fn new() -> SpmCalculator {
-        SpmCalculator { records: VecDeque::with_capacity(512), last_record: (0.0, 0.0), result: 0.0 }
-    }
-
-    /// `new SpinnerSpmCalculator()` again, keeping the buffer.
-    fn reset(&mut self) {
-        self.records.clear();
-        self.last_record = (0.0, 0.0);
-        self.result = 0.0;
-    }
-
-    /// lazer: SpinnerSpmCalculator.SetRotation. Returns the new `Result` when it changed.
-    fn set_rotation(&mut self, current_rotation: f32, now: f64) -> Option<f64> {
-        // If we've gone back in time, it's fine to work with a fresh set of records for now
-        if !self.records.is_empty() && now < self.last_record.1 {
-            self.records.clear();
-        }
-        // Never calculate SPM by same time of record to avoid 0 / 0 = NaN or X / 0 = Infinity result.
-        if !self.records.is_empty() && (now - self.last_record.1).abs() <= 1e-7 {
-            return None;
-        }
-        let mut changed = None;
-        if let Some(&first) = self.records.front() {
-            let mut record = first;
-            while let Some(&front) = self.records.front() {
-                if now - front.1 > Self::SPM_COUNT_DURATION {
-                    record = self.records.pop_front().expect("a front");
-                } else {
-                    break;
-                }
-            }
-            let value = (current_rotation - record.0) as f64 / (now - record.1) * 1000.0 * 60.0 / 360.0;
-            if value != self.result {
-                self.result = value;
-                changed = Some(value);
-            }
-        }
-        self.last_record = (current_rotation, now);
-        self.records.push_back(self.last_record);
-        changed
-    }
-}
 
 /// `DrawableSpinnerTick` / `DrawableSpinnerBonusTick`.
 struct SpinnerTick {
@@ -556,7 +502,7 @@ impl DrawableSpinner {
         }
         // don't update after end time to avoid the rate display dropping during fade out.
         if now <= self.end_time
-            && let Some(spm) = self.spm.set_rotation(view.total_rotation, now)
+            && let Some(spm) = self.spm.set_rotation(now, view.total_rotation)
         {
             self.piece.set_spins_per_minute(tree, spm);
         }

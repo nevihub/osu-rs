@@ -9,11 +9,7 @@ use osu_lazer::results::events::ResultsEvent;
 use osu_lazer::results::screen::ScreenConfig;
 use osu_lazer::results::slice::{oracle_score, ResultsSlice, SliceConfig};
 use osu_lazer::results::Config;
-use std::path::PathBuf;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use crate::common::{root};
 
 fn slice(player: bool, with_events: bool, script: serde_json::Value, times: Vec<f64>) -> Option<ResultsSlice> {
     let assets = root().join(".assets/lazer");

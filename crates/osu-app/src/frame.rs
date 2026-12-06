@@ -17,9 +17,6 @@ const TRAIL_STEP_MS: f64 = 14.0;
 const ERROR_BAR_MS: f64 = 5100.0;
 /// The legacy bar lines fade over 10 s. lazer: LegacyBarHitErrorMeter.JudgementLine.
 const LEGACY_ERROR_BAR_MS: f64 = 10_100.0;
-/// The result panel waits this long after the last object ends.
-pub const RESULT_DELAY_MS: f64 = 1000.0;
-
 /// Fills `scene` (cleared first) with everything visible at map time `t`.
 ///
 /// `lazer` is lazer's HUD when the play has one (its `update` ran for this frame): it is drawn after the playfield and the cursor
@@ -157,10 +154,12 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
     let at = |p: [f32; 2]| layout.to_screen(p);
     // Window pixels per playfield unit: the cursor, its trail and its particles are drawn in the playfield's scale.
     let unit = layout.scale;
+    // lazer: the red flash of a press Alternate or Single Tap blocked (`InputBlockingMod`), over the whole cursor container
+    let tint = trail.tint(t);
     scene.set_window_space(true);
     crate::drawlog::space(crate::drawlog::Space::Window);
     let pos = if input.mouse_seen {
-        l.cursor_trail(scene, unit, trail.points().map(|(pt, p)| (t - pt, at(p))));
+        l.cursor_trail(scene, unit, tint, trail.points().map(|(pt, p)| (t - pt, at(p))));
         input.cursor
     } else {
         // shortcut: auto cursor, with a trail sampled from its own past positions.
@@ -168,7 +167,7 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
             let age = k as f64 * TRAIL_STEP_MS;
             (age, at(auto_cursor(pf, t - age)))
         });
-        l.cursor_trail(scene, unit, pts);
+        l.cursor_trail(scene, unit, tint, pts);
         auto_cursor(pf, t)
     };
     // lazer: LegacyCursorParticles: `star2` stars from the cursor in breaks and while a kiai slider or spinner is tracked.
@@ -176,10 +175,10 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
         let mut stars = trail.stars();
         stars.set_unit(unit);
         stars.update(t, at(pos), input.z || input.mouse_left, input.x || input.mouse_right, spew.0, spew.1);
-        l.cursor_stars(scene, unit, stars.alive(t));
+        l.cursor_stars(scene, unit, tint, stars.alive(t));
     }
     let map_scale = pf.map.objects.first().map_or(0.5, |o| o.scale);
-    l.cursor(scene, at(pos), [t, pf.lead_in_ms().min(0.0)], info.keys.cursor.scale(t), map_scale, unit);
+    l.cursor(scene, at(pos), [t, pf.lead_in_ms().min(0.0)], info.keys.cursor.scale(t), map_scale, unit, tint);
     crate::drawlog::clear();
     scene.set_window_space(false);
 }

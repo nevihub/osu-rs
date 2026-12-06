@@ -59,9 +59,10 @@ fn value_at(time: f64, v1: [f32; 2], v2: [f32; 2], start_time: f64, end_time: f6
     }
     let x = f64::from(current / duration);
     let t = match easing {
-        Easing::In => x * x,
-        Easing::Out => x * (2.0 - x),
-    } as f32;
+        Easing::In => osu_ui::Easing::In,
+        Easing::Out => osu_ui::Easing::Out,
+    }
+    .apply(x) as f32;
     [v1[0] + t * (v2[0] - v1[0]), v1[1] + t * (v2[1] - v1[1])]
 }
 

@@ -243,13 +243,27 @@ impl Playfield {
     /// lazer: `OsuModHidden` / `OsuModTraceable` (`ApplyToDrawableHitObject`), `ModWithVisibilityAdjustment.ApplyToBeatmap` (the first
     /// object that is not a spinner gets the increased visibility state when `OsuSetting.IncreaseFirstObjectVisibility` is on).
     pub fn set_visibility(&mut self, mods: VisibilityMods) {
-        self.skin.vis = ObjectVisibility { mods, increased: false, classic_early_fade: false };
-        self.first_adjustable = if mods.active() { self.map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_))) } else { None };
+        self.skin.vis = ObjectVisibility { mods, increased: false, classic_early_fade: false, beat_length: 0.0 };
+        self.first_adjustable = if mods.active() {
+            self.map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)))
+        } else if mods.target_practice {
+            // `ModWithVisibilityAdjustment.IsFirstAdjustableObject` is true for every object: the first one
+            (!self.map.objects.is_empty()).then_some(0)
+        } else {
+            None
+        };
     }
 
     /// The cursor's node (`OsuCursorContainer`), for a host that draws it over other layers (see [`flashlight::add_node`]).
     pub fn cursor_node(&self) -> NodeId {
         self.cursor.root
+    }
+
+    /// A press Alternate or Single Tap blocked: the cursor flashes red and fades back to white over a second.
+    // lazer: InputBlockingMod.checkCorrectAction `ruleset.Cursor.FlashColour(Colour4.Red, flash_duration (1000), Easing.OutQuint)`
+    pub fn flash_cursor(&mut self, tree: &mut Tree) {
+        use osu_ui::{ColourInfo, Easing, Op};
+        tree.apply_op(self.cursor.root, Op::FlashColour { colour: ColourInfo::from_color4(osu_ui::Color4::new(1.0, 0.0, 0.0, 1.0)), duration: 1000.0, easing: Easing::OutQuint });
     }
 
     /// The sliders that are on the playfield (created, not gone), later objects first: what `OsuFlashlight.OnSliderUpdate` sees. Fills `out`.
@@ -348,6 +362,10 @@ impl Playfield {
             self.pending_next += 1;
             let slot = &mut self.slots[i];
             self.skin.vis.increased = self.skin.vis.mods.increase_first_object_visibility && self.first_adjustable == Some(i);
+            if self.skin.vis.mods.target_practice {
+                // lazer: OsuModTargetPractice.ApplyNormalVisibilityState: `controlPointInfo.TimingPointAt(startTime).BeatLength`
+                self.skin.vis.beat_length = self.map.control_points.timing_point_at(o.start_time).beat_length;
+            }
             // lazer: OsuModClassic.usingHiddenFading is Hidden without `OnlyFadeApproachCircles`
             let using_hidden_fading = self.skin.vis.mods.hidden && !self.skin.vis.mods.only_fade_approach_circles;
             self.skin.vis.classic_early_fade = self.map.mods.classic.is_some_and(|c| c.fade_hit_circle_early) && !using_hidden_fading;

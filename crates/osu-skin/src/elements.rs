@@ -326,17 +326,6 @@ impl SkinStack {
         Ok(Some(Judgement::Animation { animation, particle }))
     }
 
-    /// lazer: GlobalSkinnableContainers.MainHUDComponents: the first layer that "provides legacy resources"
-    /// (`<ComboPrefix>-0` or `hitcircle` of its own) supplies the legacy HUD.
-    pub fn hud_layer(&self) -> Result<Option<usize>, SkinError> {
-        for layer in 0..self.layers().len() {
-            if self.has_font_in_layer(layer, Font::Combo)? || self.layer(layer).texture("hitcircle")?.is_some() {
-                return Ok(Some(layer));
-            }
-        }
-        Ok(None)
-    }
-
     /// lazer: LegacyHealthDisplay.load. The layer that has `scorebar-bg` decides everything else.
     pub fn health_bar(&self) -> Result<Option<HealthBar>, SkinError> {
         let Some(bg) = self.first_layer(|_, s| s.texture("scorebar-bg"))? else { return Ok(None) };
@@ -516,13 +505,3 @@ pub const CLASSIC_DEFAULT_SAMPLES: &[&str] = &[
     "soft-slidertick", "soft-sliderwhistle", "drum-hitnormal", "drum-hitwhistle", "drum-hitfinish", "drum-hitclap",
     "drum-sliderslide", "drum-slidertick", "drum-sliderwhistle", "spinnerspin", "spinnerbonus",
 ];
-
-/// Whether lazer's classic skin has an image of that component name.
-pub fn classic_has_image(name: &str) -> bool {
-    CLASSIC_DEFAULT_IMAGES.iter().any(|n| n.eq_ignore_ascii_case(name))
-}
-
-/// Whether lazer's classic skin has a sample of that name.
-pub fn classic_has_sample(name: &str) -> bool {
-    CLASSIC_DEFAULT_SAMPLES.iter().any(|n| n.eq_ignore_ascii_case(name))
-}

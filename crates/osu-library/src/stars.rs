@@ -225,10 +225,6 @@ impl StarWorker {
         self.shared.paused.store(paused, Ordering::Relaxed);
     }
 
-    /// Seconds the thread spent working (not asleep or paused).
-    pub fn busy_seconds(&self) -> f64 {
-        self.shared.busy_ns.load(Ordering::Relaxed) as f64 / 1e9
-    }
 }
 
 impl Drop for StarWorker {

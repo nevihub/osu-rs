@@ -16,16 +16,23 @@ struct RotationRecord {
 
 /// lazer: SpinnerSpmCalculator. Fed the spinner's total rotation (degrees) at every update; the result is the
 /// rate over the last ~595 ms of samples.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SpmCalculator {
     records: VecDeque<RotationRecord>,
     last_record: RotationRecord,
     result: f64,
 }
 
+impl Default for SpmCalculator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SpmCalculator {
     pub fn new() -> Self {
-        Self::default()
+        // room for the samples of 595 ms at any frame rate, so a steady frame never grows the buffer
+        SpmCalculator { records: VecDeque::with_capacity(512), last_record: RotationRecord::default(), result: 0.0 }
     }
 
     /// lazer: SpinnerSpmCalculator.resetState (the spinner was applied again): no samples, a result of 0.
@@ -42,7 +49,8 @@ impl SpmCalculator {
 
     /// lazer: SpinnerSpmCalculator.SetRotation. `now` is `Time.Current` (map time in ms), `current_rotation` the
     /// spinner's `TotalRotation` in degrees.
-    pub fn set_rotation(&mut self, now: f64, current_rotation: f32) {
+    /// Returns the new `Result` when it changed.
+    pub fn set_rotation(&mut self, now: f64, current_rotation: f32) -> Option<f64> {
         // If we've gone back in time, it's fine to work with a fresh set of records for now.
         if !self.records.is_empty() && now < self.last_record.time {
             self.records.clear();
@@ -50,9 +58,10 @@ impl SpmCalculator {
 
         // Never calculate SPM by same time of record to avoid 0 / 0 = NaN or X / 0 = Infinity result.
         if !self.records.is_empty() && (now - self.last_record.time).abs() <= DOUBLE_EPSILON {
-            return;
+            return None;
         }
 
+        let mut changed = None;
         if let Some(&first) = self.records.front() {
             let mut record = first;
             while let Some(&head) = self.records.front()
@@ -63,11 +72,16 @@ impl SpmCalculator {
             }
 
             // float - float, then widened for the double division.
-            self.result = f64::from(current_rotation - record.rotation) / (now - record.time) * 1000.0 * 60.0 / 360.0;
+            let value = f64::from(current_rotation - record.rotation) / (now - record.time) * 1000.0 * 60.0 / 360.0;
+            if value != self.result {
+                self.result = value;
+                changed = Some(value);
+            }
         }
 
         self.last_record = RotationRecord { rotation: current_rotation, time: now };
         self.records.push_back(self.last_record);
+        changed
     }
 }
 

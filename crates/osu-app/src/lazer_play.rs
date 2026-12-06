@@ -165,16 +165,8 @@ impl PlayMenus {
         self.is_active() || self.loop_playing || self.now() - self.last_active <= 700.0
     }
 
-    pub fn pause_visible(&self) -> bool {
-        self.pause.is_visible()
-    }
-
     pub fn fail_visible(&self) -> bool {
         self.fail.is_visible()
-    }
-
-    pub fn resume_visible(&self) -> bool {
-        self.resume.is_visible()
     }
 
     /// `Player.Pause`: the pause overlay shows (the resume overlay, if up, goes: `CancelResume`).
