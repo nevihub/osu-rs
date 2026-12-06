@@ -38,7 +38,7 @@ Run this before the repo goes public. Goal: hear every criticism before Reddit d
 
 - [x] The game reads the lazer library and extracts lazer's resources (including the Torus and Venera fonts, which may not be redistributed) from the player's install on first launch; the release bundles no ppy assets (done 2026-12-06: lazer is optional; without it the first launch downloads ppy's NuGet packages)
 - [ ] Code signing through SignPath Foundation (free for open source; apply once public): CI release build, code signing policy page, attribution line in release notes
-- [ ] Old commits cleaned (screenshots, map data)
+- [x] Old commits cleaned (screenshots, map data, logs, author email; done 2026-12-06, backup bundle on V:)
 - [ ] Quiet-PC benchmarks with a published script: dropped frames, the slowest 1 % and 0.1 % of frames, click-to-photon, and audio latency against lazer and stable
 - [ ] Low-spec laptop numbers
 - [ ] README sections: "How it's verified", "AI-assisted", "What it is not", and a roadmap (stable mode)
