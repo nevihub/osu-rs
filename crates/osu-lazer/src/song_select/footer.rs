@@ -1,24 +1,27 @@
 //! The song select's footer: `ScreenFooter` with its back button and the mods, random and options buttons.
 //!
-//! Not in the oracle's `song-select` dump (the footer belongs to `OsuGame`'s screen stack, not to the screen), so this is ported from
-//! source only: LEAD for the pixels, STRONG for the numbers (read in the files below).
-//!
 //! lazer: osu.Game/Screens/Footer/ScreenFooter.cs ScreenFooter.load (layout, `HEIGHT`, spacing, padding)
 //! lazer: osu.Game/Screens/Footer/ScreenFooterButton.cs ScreenFooterButton (ctor, `UpdateDisplay`, `Flash`)
 //! lazer: osu.Game/Screens/Footer/ScreenBackButton.cs ScreenBackButton.load
 //! lazer: osu.Game/Graphics/UserInterface/ShearedButton.cs ShearedButton (ctor, `updateState`, `OnMouseDown`/`OnMouseUp`)
 //! lazer: osu.Game/Screens/Select/FooterButtonMods.cs, FooterButtonRandom.cs, FooterButtonOptions.cs (icon, text, accent colour)
 //!
-//! shortcut: the buttons are at rest from the first frame (`AppearFromLeft` is not ported); `FooterButtonMods` shows the text "Mods"
-//! without the selected mods' icons and multiplier (the app's mods are the practice options, not lazer's `Mod` list); the options
-//! popover (`FooterButtonOptions.Popover`) is not ported.
+//! Checked against the oracle's `song-select-footer` target (`tests/song_select_footer.rs`): the tree of the footer with several sets of
+//! selected mods. The mods button's display is in `footer_mods.rs`.
+//!
+//! shortcut: the buttons are at rest from the first frame (`AppearFromLeft` is not ported); the options popover
+//! (`FooterButtonOptions.Popover`) is not ported.
 
+use super::footer_mods::{ModIconEnv, ModsDisplayNodes};
 use super::screen::{Env, SHEAR};
 use super::theme::OverlayColourProvider;
 use super::ui::*;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
+use crate::mod_select::footer::MapInfo;
+use crate::mod_select::model::Mod;
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 /// lazer: ScreenFooter.HEIGHT
@@ -29,6 +32,8 @@ pub const SCREEN_EDGE_MARGIN: f32 = 12.0;
 pub const BUTTON_CORNER_RADIUS: f32 = 10.0;
 pub const BUTTON_HEIGHT: f32 = 75.0;
 pub const BUTTON_WIDTH: f32 = 116.0;
+/// lazer: ScreenFooter.transition_duration
+const TRANSITION_DURATION: f64 = 500.0;
 /// lazer: ScreenBackButton.BUTTON_WIDTH
 pub const BACK_BUTTON_WIDTH: f32 = 240.0;
 /// lazer: ScreenFooter `padding`
@@ -39,9 +44,19 @@ const PADDING: f32 = 60.0;
 pub enum FooterEvent {
     Back,
     Mods,
+    /// Right mouse button on the mods button: `RequestDeselectAllMods`
+    DeselectMods,
     Random,
     /// Right-click or shift-click on the random button: `PreviousRandom`
     PreviousRandom,
+    Options,
+}
+
+/// Which `ScreenFooterButton` of `SongSelect.CreateFooterButtons`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ButtonKind {
+    Mods,
+    Random,
     Options,
 }
 
@@ -58,11 +73,13 @@ struct FooterButton {
     /// the `hovered` value `UpdateDisplay` last ran for
     shown: bool,
     pub root: NodeId,
+    /// the mods button's unranked badge, mod display and multiplier
+    mods: Option<ModsDisplayNodes>,
 }
 
 pub struct Footer {
     pub root: NodeId,
-    /// the screen's buttons (Mods, Random, Options)
+    /// `Left footer buttons`
     flow: NodeId,
     provider: OverlayColourProvider,
     buttons: Vec<FooterButton>,
@@ -79,36 +96,90 @@ pub(crate) struct BackButton {
 }
 
 impl Footer {
-    /// `new ScreenFooter` with the song select's buttons (`SongSelect.CreateFooterButtons`), under `parent` (the game's content).
-    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env) -> Footer {
+    /// `new ScreenFooter` with the song select's buttons (`SongSelect.CreateFooterButtons`), under `parent` (the game's content). The footer
+    /// is hidden (an `OverlayContainer` starts hidden): `show` runs its `PopIn`. `assets` is where the mod icons come from.
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, assets: &Path) -> Footer {
         let p = env.provider;
         let events: Rc<RefCell<Vec<FooterEvent>>> = Rc::default();
         let root = named(tree, parent, "ScreenFooter");
         tree.set_relative_size_axes(root, Axes::X);
+        tree.set_width(root, 1.0);
         tree.set_height(root, HEIGHT);
         tree.set_anchor(root, Anchor::BOTTOM_LEFT);
         tree.set_origin(root, Anchor::BOTTOM_LEFT);
         let background = fill_box(tree, root);
         tree.set_colour(background, ColourInfo::from_color4(p.background5()));
 
-        // the left buttons: the grid's first column starts after the back button and the padding
-        let flow = tree.add(root, Kind::FillFlow);
+        // the grid: `Padding = new MarginPadding { Left = SCREEN_EDGE_MARGIN + ScreenBackButton.BUTTON_WIDTH + padding, Right = SCREEN_EDGE_MARGIN }`
+        let grid = tree.add(root, Kind::Grid);
+        tree.set_relative_size_axes(grid, Axes::BOTH);
+        tree.set_width(grid, 1.0);
+        tree.set_height(grid, 1.0);
+        tree.set_padding(grid, MarginPadding { top: 0.0, right: SCREEN_EDGE_MARGIN, bottom: 0.0, left: SCREEN_EDGE_MARGIN + BACK_BUTTON_WIDTH + PADDING });
+        tree.set_grid_dimensions(grid, &[], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
+        let flow = tree.add_grid_cell(grid, 0, 0, Kind::FillFlow);
+        tree.set_name(flow, "Left footer buttons");
         tree.set_anchor(flow, Anchor::BOTTOM_LEFT);
         tree.set_origin(flow, Anchor::BOTTOM_LEFT);
-        tree.set_position(flow, v2(SCREEN_EDGE_MARGIN + BACK_BUTTON_WIDTH + PADDING, BUTTON_CORNER_RADIUS));
+        tree.set_y(flow, BUTTON_CORNER_RADIUS);
         tree.set_direction(flow, FillDirection::Horizontal);
         tree.set_spacing(flow, v2(7.0, 0.0));
         tree.set_auto_size_axes(flow, Axes::BOTH);
+        let slot = tree.add_grid_cell(grid, 0, 1, Kind::Container);
+        tree.set_name(slot, "Overlay-provided content");
+        tree.set_relative_size_axes(slot, Axes::BOTH);
+        tree.set_width(slot, 1.0);
+        tree.set_height(slot, 1.0);
+        tree.set_y(slot, -SCREEN_EDGE_MARGIN);
+        let right = tree.add(root, Kind::FillFlow);
+        tree.set_name(right, "Right footer buttons");
+        tree.set_anchor(right, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(right, Anchor::BOTTOM_RIGHT);
+        tree.set_y(right, -SCREEN_EDGE_MARGIN);
+        tree.set_direction(right, FillDirection::Horizontal);
+        tree.set_spacing(right, v2(7.0, 0.0));
+        tree.set_auto_size_axes(right, Axes::BOTH);
+        tree.set_padding(right, MarginPadding { right: SCREEN_EDGE_MARGIN, ..MarginPadding::default() });
+        let back = back_button(tree, input, root, env, events.clone());
+        let hidden_left = tree.add(root, Kind::FillFlow);
+        tree.set_name(hidden_left, "Hidden left footer buttons");
+        tree.set_margin(hidden_left, MarginPadding { left: SCREEN_EDGE_MARGIN + BACK_BUTTON_WIDTH + PADDING, ..MarginPadding::default() });
+        tree.set_y(hidden_left, BUTTON_CORNER_RADIUS);
+        tree.set_anchor(hidden_left, Anchor::BOTTOM_LEFT);
+        tree.set_origin(hidden_left, Anchor::BOTTOM_LEFT);
+        tree.set_direction(hidden_left, FillDirection::Horizontal);
+        tree.set_spacing(hidden_left, v2(7.0, 0.0));
+        tree.set_auto_size_axes(hidden_left, Axes::BOTH);
+        let hidden_right = tree.add(root, Kind::FillFlow);
+        tree.set_name(hidden_right, "Hidden right footer buttons");
+        tree.set_margin(hidden_right, MarginPadding { bottom: SCREEN_EDGE_MARGIN, right: SCREEN_EDGE_MARGIN, ..MarginPadding::default() });
+        tree.set_anchor(hidden_right, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(hidden_right, Anchor::BOTTOM_RIGHT);
+        tree.set_direction(hidden_right, FillDirection::Horizontal);
+        tree.set_spacing(hidden_right, v2(7.0, 0.0));
+        tree.set_auto_size_axes(hidden_right, Axes::BOTH);
+        let logo = named(tree, root, "LogoTrackingContainer");
+        tree.set_relative_size_axes(logo, Axes::BOTH);
+        tree.set_width(logo, 1.0);
+        tree.set_height(logo, 1.0);
+        let facade = named(tree, logo, "InternalFacade");
+        tree.set_anchor(facade, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(facade, Anchor::CENTRE);
+        tree.set_position(facade, v2(-76.0, -36.0));
+        // the song select tracks the osu! logo at scale 0.4 (`SongSelect.logo_scale`): `facade.SetSize(Logo.SizeForFlow * Logo.Scale.X)`
+        // lazer: osu.Game/Screens/Select/SongSelect.cs LogoArriving, osu.Game/Graphics/Containers/LogoTrackingContainer.cs UpdateAfterChildren
+        tree.set_size(facade, v2(512.0 * 0.4, 512.0 * 0.4));
 
+        let icons = ModIconEnv::load(assets);
         let mut buttons = Vec::new();
         // lazer: FooterButtonMods (ExchangeAlt, Lime1), FooterButtonRandom (Random, Blue1), FooterButtonOptions (Cog, Purple1)
-        let spec: [(&str, Option<Texture>, Color4); 3] = [
-            ("Mods", env.glyphs.exchange_alt.clone(), hex_colour("b2ff66")),
-            ("Random", env.glyphs.random.clone(), hex_colour("66ccff")),
-            ("Options", env.glyphs.cog.clone(), hex_colour("8c66ff")),
+        let spec: [(ButtonKind, &'static str, &str, Option<Texture>, Color4); 3] = [
+            (ButtonKind::Mods, "FooterButtonMods", "Mods", env.glyphs.exchange_alt.clone(), hex_colour("b2ff66")),
+            (ButtonKind::Random, "FooterButtonRandom", "Random", env.glyphs.random.clone(), hex_colour("66ccff")),
+            (ButtonKind::Options, "FooterButtonOptions", "Options", env.glyphs.cog.clone(), hex_colour("8c66ff")),
         ];
-        for (i, (label, icon, accent)) in spec.into_iter().enumerate() {
-            let b = footer_button(tree, input, flow, env, label, icon, accent);
+        for (kind, type_name, label, icon, accent) in spec {
+            let b = footer_button(tree, input, flow, env, kind, type_name, label, icon, accent, &icons);
             let events = events.clone();
             let (hovered, flash, tx) = (b.hovered.clone(), b.flash, b.root);
             // OsuClickableContainer.OnClick (left), ScreenFooterButton.OnHover (UpdateDisplay), the random button's right-button `OnMouseUp` (rewind)
@@ -126,14 +197,19 @@ impl Footer {
                     EventKind::Click { button: MouseButton::Left, .. } => {
                         // ScreenFooterButton.OnClick: Flash()
                         button_flash(tree, flash);
-                        events.borrow_mut().push(match i {
-                            0 => FooterEvent::Mods,
-                            1 => FooterEvent::Random,
-                            _ => FooterEvent::Options,
+                        events.borrow_mut().push(match kind {
+                            ButtonKind::Mods => FooterEvent::Mods,
+                            ButtonKind::Random => FooterEvent::Random,
+                            ButtonKind::Options => FooterEvent::Options,
                         });
                         true
                     }
-                    EventKind::MouseUp { button: MouseButton::Right, .. } if i == 1 => {
+                    // FooterButtonMods.OnMouseDown: `RequestDeselectAllMods`
+                    EventKind::MouseDown { button: MouseButton::Right, .. } if kind == ButtonKind::Mods => {
+                        events.borrow_mut().push(FooterEvent::DeselectMods);
+                        true
+                    }
+                    EventKind::MouseUp { button: MouseButton::Right, .. } if kind == ButtonKind::Random => {
                         events.borrow_mut().push(FooterEvent::PreviousRandom);
                         true
                     }
@@ -143,8 +219,36 @@ impl Footer {
             );
             buttons.push(b);
         }
-        let back = back_button(tree, input, root, env, events.clone());
+        // the footer starts hidden (`OverlayContainer`: `PopOut` finished): moved down by a button's height, invisible, its buttons faded out
+        tree.set_y(root, BUTTON_HEIGHT);
+        tree.set_alpha(root, 0.0);
+        tree.set_alpha(flow, 0.0);
         Footer { root, flow, provider: p, buttons, back, events }
+    }
+
+    /// `ScreenFooter.PopIn`
+    pub fn show(&mut self, tree: &mut Tree) {
+        tree.apply_op(self.flow, Op::FadeIn { duration: TRANSITION_DURATION / 4.0, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::MoveToY { y: 0.0, duration: TRANSITION_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeIn { duration: 0.0, easing: Easing::None });
+    }
+
+    /// The selected mods (and the numbers of the selected difficulty) the Mods button shows (`FooterButtonMods.Mods`, `beatmap`).
+    pub fn set_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        for b in &mut self.buttons {
+            if let Some(m) = b.mods.as_mut() {
+                m.set_state(mods, map, false);
+            }
+        }
+    }
+
+    /// The mods shown at load time: the first state is applied at once (`LoadComplete`: `FinishTransforms(true)`).
+    pub fn set_initial_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        for b in &mut self.buttons {
+            if let Some(m) = b.mods.as_mut() {
+                m.set_state(mods, map, true);
+            }
+        }
     }
 
     /// `ScreenFooter.SetButtons` while an overlay shows its own content: the screen's buttons leave (hidden) or come back.
@@ -158,16 +262,19 @@ impl Footer {
         std::mem::take(&mut *self.events.borrow_mut())
     }
 
-    /// The hover colours (`UpdateDisplay`, `ShearedButton.updateState`): run when a button's hover state changed.
+    /// The hover colours (`UpdateDisplay`, `ShearedButton.updateState`): run when a button's hover state changed. Also the mods button's
+    /// `Update`.
     pub fn update(&mut self, tree: &mut Tree) {
         let p = self.provider;
         for b in &mut self.buttons {
             let hovered = b.hovered.get();
-            if hovered == b.shown {
-                continue;
+            if hovered != b.shown {
+                b.shown = hovered;
+                update_display(tree, b, &p, hovered);
             }
-            b.shown = hovered;
-            update_display(tree, b, &p, hovered);
+            if let Some(m) = b.mods.as_mut() {
+                m.update(tree);
+            }
         }
         let hovered = self.back.hovered.get();
         if hovered != self.back.shown {
@@ -218,14 +325,21 @@ fn update_display(tree: &mut Tree, b: &FooterButton, p: &OverlayColourProvider, 
     fade(tree, b.glow_box, gradient_v(with_alpha(b.accent, 0.0), with_alpha(b.accent, 0.2)));
 }
 
-/// `new ScreenFooterButton`: the constructor's tree, `LoadComplete`'s first `UpdateDisplay` already applied (no transitions yet).
-fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, label: &str, icon_glyph: Option<Texture>, accent: Color4) -> FooterButton {
+/// `new ScreenFooterButton` of a song select button (`FooterButtonMods`, `FooterButtonRandom`, `FooterButtonOptions`): the constructor's
+/// tree and the subclass' `load`, `LoadComplete`'s first `UpdateDisplay` already applied (no transitions yet).
+#[allow(clippy::too_many_arguments)]
+fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &Env, kind: ButtonKind, type_name: &'static str, label: &str, icon_glyph: Option<Texture>, accent: Color4, icons: &ModIconEnv) -> FooterButton {
     let p = env.provider;
-    let root = named(tree, parent, "ScreenFooterButton");
+    let root = named(tree, parent, type_name);
     tree.set_size(root, v2(BUTTON_WIDTH, BUTTON_HEIGHT));
     let enabled = Rc::new(Cell::new(true));
     add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.hover_playback.clone(), enabled);
-    let sheared = tree.add(root, Kind::Container);
+    // OsuClickableContainer's `Content`
+    let content = tree.add(root, Kind::Container);
+    tree.set_relative_size_axes(content, Axes::BOTH);
+    tree.set_width(content, 1.0);
+    tree.set_height(content, 1.0);
+    let sheared = tree.add(content, Kind::Container);
     tree.set_relative_size_axes(sheared, Axes::BOTH);
     tree.set_shear(sheared, SHEAR);
     tree.set_masking(sheared, true);
@@ -246,9 +360,25 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     tree.set_origin(text_container, Anchor::TOP_CENTRE);
     tree.set_y(text_container, 35.0);
     tree.set_auto_size_axes(text_container, Axes::BOTH);
-    let text_node = text(tree, text_container, label, font(Typeface::TorusAlternate, 16.0, FontWeight::Regular));
+    // `Text` is set by FooterButtonMods and FooterButtonOptions; FooterButtonRandom adds its own text in `load`
+    let text_node = text(tree, text_container, if kind == ButtonKind::Random { "" } else { label }, font(Typeface::TorusAlternate, 16.0, FontWeight::Regular));
     tree.set_always_present(text_node, true);
     tree.set_colour(text_node, ColourInfo::from_color4(p.content1()));
+    if kind == ButtonKind::Random {
+        // persistentText: the "Random" and the (hidden) "Rewind" text
+        let persistent = tree.add(text_container, Kind::Container);
+        tree.set_anchor(persistent, Anchor::CENTRE);
+        tree.set_origin(persistent, Anchor::CENTRE);
+        tree.set_always_present(persistent, true);
+        tree.set_auto_size_axes(persistent, Axes::BOTH);
+        for (s, alpha) in [("Random", 1.0), ("Rewind", 0.0)] {
+            let t = text(tree, persistent, s, font(Typeface::TorusAlternate, 16.0, FontWeight::Regular));
+            tree.set_always_present(t, true);
+            tree.set_anchor(t, Anchor::TOP_CENTRE);
+            tree.set_origin(t, Anchor::TOP_CENTRE);
+            tree.set_alpha(t, alpha);
+        }
+    }
     let icon = sprite_icon(tree, unsheared, icon_glyph, 16.0);
     tree.set_y(icon, 10.0);
     tree.set_anchor(icon, Anchor::TOP_CENTRE);
@@ -269,10 +399,13 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     tree.set_blending(flash, BlendingParameters::ADDITIVE);
     tree.set_alpha(flash, 0.0);
 
+    // FooterButtonMods.load: the unranked badge and the bar with the mods, behind the button's content
+    let mods = (kind == ButtonKind::Mods).then(|| ModsDisplayNodes::build(tree, input, root, content, p, icons.clone()));
+
     // hover tracking and the click flash (`Flash`: FadeOutFromOne 800 OutQuint); the hit area is the sheared content
     let hovered = Rc::new(Cell::new(false));
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, root }
+    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, root, mods }
 }
 
 /// `ScreenBackButton` (a `ShearedButton`, 240 x 50, pink).
@@ -310,12 +443,15 @@ pub(crate) fn back_button(tree: &mut Tree, input: &mut InputManager, parent: Nod
     let flow = tree.add(button_content, Kind::FillFlow);
     tree.set_direction(flow, FillDirection::Horizontal);
     tree.set_spacing(flow, v2(20.0, 0.0));
-    tree.set_auto_size_axes(flow, Axes::BOTH);
+    tree.set_relative_size_axes(flow, Axes::BOTH);
+    tree.set_width(flow, 1.0);
+    tree.set_height(flow, 1.0);
     tree.set_x(flow, -10.0);
     let chevron = sprite_icon(tree, flow, env.glyphs.chevron_left.clone(), 17.0);
     tree.set_anchor(chevron, Anchor::CENTRE);
     tree.set_origin(chevron, Anchor::CENTRE);
     let label = text(tree, flow, "Back", font(Typeface::TorusAlternate, 17.0, FontWeight::Regular));
+    tree.set_use_full_glyph_height(label, false);
     tree.set_anchor(label, Anchor::CENTRE);
     tree.set_origin(label, Anchor::CENTRE);
     let flash = fill_box(tree, content);

@@ -435,6 +435,9 @@ impl LazerSelect {
     // on the calling thread (one difficulty calculation per change of the mods, a few ms to tens of ms on a long map), when the carousel needs them move this
     // into the background rater
     pub fn mods_changed(&mut self, options: &osu_menu::PlayOptions) {
+        // the footer's Mods button shows the selected mods (`FooterButtonMods.Current`)
+        let footer_map = self.mods_map();
+        self.host.set_footer_mods(&crate::lazer_mods::mods_from_options(options), footer_map);
         // the difficulty rated for earlier mods goes back to the library's rating
         if let Some((ps, pd)) = self.mod_stars.take()
             && let Some(base) = self.lib.difficulty(DifficultyRef { set: SetId(ps as usize), index: pd as usize }).and_then(|(_, diff)| diff.star_rating)

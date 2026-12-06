@@ -202,7 +202,8 @@ impl SongSelectHost {
         // the mod select overlay (registered at the game level: above the screens, below the footer)
         let mods_node = container(&mut tree, content, "ModSelectLayer");
         // the footer is above the screen (`ScreenFooter` is a child of the game's screen stack container, after the screens)
-        let footer = Footer::build(&mut tree, &mut input, content, &env);
+        let mut footer = Footer::build(&mut tree, &mut input, content, &env, assets);
+        footer.show(&mut tree);
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
         let cursor = tree.add(content, Kind::Sprite);
         tree.set_type_name(cursor, "MenuCursor");
@@ -290,6 +291,11 @@ impl SongSelectHost {
         if let Some(m) = self.mods.as_mut() {
             m.set_map(map);
         }
+    }
+
+    /// The mods the footer's Mods button shows (`ScreenFooter`'s `FooterButtonMods.Current`, bound to the game's selected mods).
+    pub fn set_footer_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        self.footer.set_mods(mods, map);
     }
 
     // ---- input ----

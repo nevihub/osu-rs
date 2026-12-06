@@ -1,10 +1,11 @@
 # Regenerates files in reference/golden from lazer's own code. Run from anywhere.
 #   -Stage base   (default) objects for six mod sets and autoplay for NM, per map. Judge files are never touched.
 #   -Stage samples  hit-sound files (`samples`, no mods: sounds do not depend on mods) per map. Never touches another kind of file.
+#   -Stage stars  `stars` (star rating and skill ratings for a fixed list of mod sets) per map. Never touches another kind of file.
 #   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
 #                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
-param([ValidateSet('base', 'judge', 'samples')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'samples', 'stars')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -118,6 +119,23 @@ if ($Stage -eq 'samples') {
         if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
     }
     Write-Host "make-golden samples: $written files written, $($failed.Count) failed"
+    $failed | ForEach-Object { Write-Host "FAILED: $_" }
+    if ($failed.Count) { exit 1 }
+    exit 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# stars stage: lazer's OsuDifficultyCalculator for a fixed list of mod sets, per map (<map>.stars.json)
+# ---------------------------------------------------------------------------------------------------------------------
+if ($Stage -eq 'stars') {
+    $written = 0
+    $failed = @()
+    foreach ($map in Get-ChildItem (Join-Path $root 'reference\maps') -Filter *.osu | Sort-Object Name) {
+        $out = Join-Path $golden "$($map.BaseName).stars.json"
+        & $dotnet $dll stars $map.FullName -o $out | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
+    }
+    Write-Host "make-golden stars: $written files written, $($failed.Count) failed"
     $failed | ForEach-Object { Write-Host "FAILED: $_" }
     if ($failed.Count) { exit 1 }
     exit 0

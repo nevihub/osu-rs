@@ -13,6 +13,8 @@ pub mod background;
 pub mod filter;
 pub mod grouping;
 pub mod footer;
+pub mod footer_mods;
+pub mod footer_slice;
 pub mod host;
 pub mod filter_control;
 pub mod menu;

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const MAGIC: &[u8; 8] = b"OSRSSTR\0";
 const VERSION: u32 = 1;
 /// Bump when `osu-pp` / rosu-pp is upgraded: old values are then rated again.
-const CALC_VERSION: u32 = 1;
+const CALC_VERSION: u32 = 2; // 2: osu-pp rates with its port of lazer 2026.1203's OsuDifficultyCalculator, not rosu-pp
 const END: u64 = 0x4F53_5253_5354_5221;
 /// Stored for a map that cannot be rated (not osu!standard, undecodable), so it is not tried again.
 const FAILED: f64 = -1.0;
@@ -35,6 +35,11 @@ type Md5 = [u8; 16];
 
 /// The cache file inside `cache_dir`.
 pub fn star_cache_file(cache_dir: &Path) -> PathBuf {
+    cache_dir.join(format!("star-ratings-v1-calc{CALC_VERSION}.bin"))
+}
+
+/// The file every calculator before version 2 wrote; read only, for ratings to show until a map is rated again.
+fn old_star_cache_file(cache_dir: &Path) -> PathBuf {
     cache_dir.join("star-ratings-v1.bin")
 }
 
@@ -55,16 +60,23 @@ fn parse_md5(s: &str) -> Option<Md5> {
 /// Ratings by map md5; a negative value marks a map that cannot be rated. Empty when the file is missing or damaged.
 pub(crate) fn load(cache_dir: &Path) -> HashMap<Md5, f64> {
     let Ok(b) = std::fs::read(star_cache_file(cache_dir)) else { return HashMap::new() };
-    decode(&b).unwrap_or_default()
+    decode(&b, true).unwrap_or_default()
 }
 
-fn decode(b: &[u8]) -> Option<HashMap<Md5, f64>> {
+/// Like [`load`], but also takes ratings an older calculator wrote: shown until the worker has rated the map again.
+fn load_any(cache_dir: &Path) -> HashMap<Md5, f64> {
+    let mut m = std::fs::read(old_star_cache_file(cache_dir)).ok().and_then(|b| decode(&b, false)).unwrap_or_default();
+    m.extend(load(cache_dir));
+    m
+}
+
+fn decode(b: &[u8], current_calc_only: bool) -> Option<HashMap<Md5, f64>> {
     let body_len = b.len().checked_sub(16)?;
     if u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) != END || u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) != checksum(&b[..body_len]) {
         return None;
     }
     let mut i = In { b: &b[..body_len], at: 0 };
-    if i.take(8)? != MAGIC || i.u32()? != VERSION || i.u32()? != CALC_VERSION {
+    if i.take(8)? != MAGIC || i.u32()? != VERSION || (i.u32()? != CALC_VERSION && current_calc_only) {
         return None;
     }
     let n = i.count(24)?;
@@ -106,7 +118,7 @@ fn save(cache_dir: &Path, m: &HashMap<Md5, f64>) -> bool {
 
 /// Fills `star_rating` from the cache file for every difficulty that has none. Returns how many were filled.
 pub(crate) fn fill_from_cache(sets: &mut [crate::BeatmapSet], cache_dir: &Path) -> usize {
-    let m = load(cache_dir);
+    let m = load_any(cache_dir);
     if m.is_empty() {
         return 0;
     }
@@ -229,7 +241,8 @@ fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
     let mut jobs = Vec::new();
     for (si, set) in lib.sets.iter().enumerate() {
         for (di, d) in set.difficulties.iter().enumerate() {
-            if d.star_rating.is_some() {
+            // lazer's own rating is final; any other rating came from the cache, maybe from an older calculator
+            if d.star_rating.is_some() && matches!(set.files, SetFiles::Lazer(_)) {
                 continue;
             }
             let Some(md5) = d.md5.as_ref() else { continue };
@@ -331,6 +344,26 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_calculators_ratings_are_shown_but_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("osu-rs-stars-old-{}", std::process::id()));
+        let mut m = HashMap::new();
+        m.insert([7u8; 16], 4.25);
+        assert!(save(&dir, &m));
+        // move it to the old file name as an older calculator's: calc version at bytes 12..16, then a fresh checksum
+        let file = old_star_cache_file(&dir);
+        std::fs::rename(star_cache_file(&dir), &file).unwrap();
+        let mut b = std::fs::read(&file).unwrap();
+        let body = b.len() - 16;
+        b[12..16].copy_from_slice(&(CALC_VERSION - 1).to_le_bytes());
+        let sum = checksum(&b[..body]);
+        b[body..body + 8].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&file, &b).unwrap();
+        assert!(load(&dir).is_empty(), "the worker does not trust an older calculator");
+        assert_eq!(load_any(&dir).get(&[7u8; 16]), Some(&4.25), "the menu shows it until then");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn md5_hex_parses() {

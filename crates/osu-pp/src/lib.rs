@@ -1,12 +1,17 @@
-//! Star rating and performance points for osu!standard, from `rosu-pp` (MIT; a Rust port of lazer's difficulty and
-//! performance calculators, ported up to lazer commit 28c846b, 2025-10-13).
+//! Star rating and performance points for osu!standard.
 //!
 //! Headless: reads `.osu` bytes, no window, no sound, no files.
 //!
-//! - [`stars`]: star rating of a map with mods.
-//! - [`LivePp`]: performance points after N judged objects, for the HUD (rosu-pp's gradual calculator).
+//! - [`stars`] and [`attributes`]: star rating and skill ratings of a map with mods, ported from lazer's `OsuDifficultyCalculator`
+//!   (module [`diff`], MIT; `rosu-pp` 4.0.1 follows lazer of October 2025 and no longer matches). PROVEN against the oracle command
+//!   `stars` (`reference/golden/<map>.stars.json`, test `tests/stars_golden.rs`).
+//! - [`LivePp`]: performance points after N judged objects, for the HUD, from `rosu-pp` (MIT; ported up to lazer commit 28c846b,
+//!   2025-10-13).
 //!
-//! Label: checked against lazer's own stored star ratings for the maps in `reference/maps` (see the tests).
+//! shortcut: the live pp still uses rosu-pp's performance calculator and its own difficulty attributes (October 2025 model), so it
+//! does not match lazer 2026.1203's pp. Port `OsuPerformanceCalculator` onto [`diff`] to fix it.
+
+pub mod diff;
 
 use rosu_pp::any::ScoreState;
 use rosu_pp::model::mode::GameMode;
@@ -57,6 +62,27 @@ pub struct Mods {
 impl Mods {
     pub const NOMOD: Self = Self { bits: 0, clock_rate: None, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false };
 
+    /// The mods as lazer's difficulty calculator takes them. The rate is `clock_rate`, or from the legacy bits (DT, NC 1.5; HT 0.75).
+    fn diff_mods(&self) -> diff::DiffMods {
+        let rate = self.clock_rate.unwrap_or(if self.bits & (64 | 512) != 0 {
+            1.5
+        } else if self.bits & 256 != 0 {
+            0.75
+        } else {
+            1.0
+        });
+        diff::DiffMods {
+            easy: self.bits & 2 != 0,
+            hard_rock: self.bits & 16 != 0,
+            hidden: self.bits & 8 != 0,
+            hidden_only_fade_approach_circles: self.hd_only_fade_approach_circles,
+            flashlight: self.bits & 1024 != 0,
+            clock_rate: rate,
+            overrides: osu_core::DifficultyOverrides { cs: self.cs, ar: self.ar, od: self.od, hp: self.hp },
+        }
+    }
+
+    /// rosu-pp's calculator for these mods (used for the live pp only).
     fn difficulty(&self) -> Difficulty {
         let mut d = Difficulty::new().lazer(true);
         d = if self.traceable || self.hd_only_fade_approach_circles {
@@ -106,10 +132,50 @@ fn decode(osu: &[u8]) -> Result<Beatmap, PpError> {
     Ok(map)
 }
 
-/// The star rating of the map in `osu` (the bytes of a `.osu` file) with `mods`.
+/// The star rating of the map in `osu` (the bytes of a `.osu` file) with `mods`: lazer's `OsuDifficultyCalculator`.
 pub fn stars(osu: &[u8], mods: &Mods) -> Result<f64, PpError> {
-    let map = decode(osu)?;
-    Ok(mods.difficulty().calculate(&map).stars())
+    Ok(attributes(osu, mods)?.stars)
+}
+
+/// The difficulty attributes of a calculation (what lazer's `OsuDifficultyAttributes` holds, the ones the tests compare).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Attributes {
+    pub stars: f64,
+    pub max_combo: u32,
+    pub aim: f64,
+    pub speed: f64,
+    /// `None` without the Flashlight mod.
+    pub flashlight: Option<f64>,
+    pub reading: f64,
+    pub slider_factor: f64,
+    pub speed_note_count: f64,
+    pub aim_difficult_slider_count: f64,
+    pub aim_difficult_strain_count: f64,
+    pub speed_difficult_strain_count: f64,
+    pub reading_difficult_note_count: f64,
+}
+
+/// The difficulty attributes of the map in `osu` with `mods`, from lazer's `OsuDifficultyCalculator` (see [`diff`]).
+pub fn attributes(osu: &[u8], mods: &Mods) -> Result<Attributes, PpError> {
+    // rosu-pp decodes first: it refuses other game modes and maps built to hang a calculator
+    decode(osu)?;
+    let d = mods.diff_mods();
+    let beatmap = diff::playable(osu, &d).map_err(|e| PpError::Decode(e.to_string()))?;
+    let a = diff::calculate(&beatmap, &d);
+    Ok(Attributes {
+        stars: a.star_rating,
+        max_combo: a.max_combo,
+        aim: a.aim_difficulty,
+        speed: a.speed_difficulty,
+        flashlight: a.flashlight_difficulty,
+        reading: a.reading_difficulty,
+        slider_factor: a.slider_factor,
+        speed_note_count: a.speed_note_count,
+        aim_difficult_slider_count: a.aim_difficult_slider_count,
+        aim_difficult_strain_count: a.aim_difficult_strain_count,
+        speed_difficult_strain_count: a.speed_difficult_strain_count,
+        reading_difficult_note_count: a.reading_difficult_note_count,
+    })
 }
 
 /// What has been judged so far, for [`LivePp::next`]. `max_combo` is the highest combo reached so far (not the

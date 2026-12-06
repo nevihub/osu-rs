@@ -1131,6 +1131,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     l.select(d.set.0 as u32, d.index as u16);
                     self.preview.selected(d, true);
                 }
+                // the practice options of an earlier run are the selected mods the footer shows
+                let options = *self.shell.menu.options();
+                l.mods_changed(&options);
                 self.lazer = Some(l);
             }
             Err(e) => {
@@ -1338,6 +1341,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     self.shell.notice = Some(crate::notice::Notice::new(format!("Not applied in this game: {}", ignored.join(", "))));
                 }
             }
+            // right click on the footer's Mods button: `RequestDeselectAllMods`
+            HostEvent::Footer(FooterEvent::DeselectMods) => {
+                self.shell.menu.set_options(osu_menu::PlayOptions::default());
+                let options = *self.shell.menu.options();
+                if let Some(l) = self.lazer.as_mut() {
+                    l.mods_changed(&options);
+                }
+            }
             HostEvent::ModsClosed => {}
             HostEvent::Screen(ScreenEvent::OpenOptions) | HostEvent::Footer(FooterEvent::Options) => self.want_options = true,
             HostEvent::Screen(ScreenEvent::Exit) | HostEvent::Footer(FooterEvent::Back) => {
@@ -1514,7 +1525,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if self.scores_seen == (Some(d), ver) {
             return;
         }
+        let moved = self.scores_seen.0 != Some(d);
         self.scores_seen = (Some(d), ver);
+        if moved && let Some(l) = self.lazer.as_mut() {
+            // a new difficulty: the footer's map numbers and the mod-adjusted stars follow it
+            let options = *self.shell.menu.options();
+            l.mods_changed(&options);
+        }
         let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
         let rows = md5.map(|m| crate::scores::rows_for(&m)).unwrap_or_default();
         if let Some(l) = self.lazer.as_mut() {

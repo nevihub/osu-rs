@@ -120,6 +120,10 @@ namespace LazerOracle
             };
         }
 
+        /// <summary>"HD+DT+NF" → ["HD", "DT", "NF"] in the order given: any acronym, no check of the set (the song select footer shows whatever is selected).</summary>
+        public static string[] ParseAnyModCodes(string? argument)
+            => string.IsNullOrWhiteSpace(argument) ? Array.Empty<string>() : argument.Split('+', ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(c => c.Contains(':') ? c.Substring(0, c.IndexOf(':')).ToUpperInvariant() + c.Substring(c.IndexOf(':')) : c.ToUpperInvariant()).Where(c => c != "NM").ToArray();
+
         /// <summary>"HR+DT" → ["DT", "HR"]. "NM", "" or null → [].</summary>
         public static string[] ParseModCodes(string? argument)
         {

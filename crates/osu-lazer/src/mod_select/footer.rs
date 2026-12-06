@@ -102,7 +102,7 @@ pub fn format_attribute(v: f64) -> String {
 
 /// lazer: `ModUtils.FormatScoreMultiplier`
 pub fn format_multiplier(m: f64) -> String {
-    format!("{m:.2}x")
+    crate::song_select::footer_mods::format_score_multiplier(m)
 }
 
 struct AttributeDisplay {

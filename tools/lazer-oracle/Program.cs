@@ -14,6 +14,7 @@ namespace LazerOracle
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
+              stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
               library-index [--data <lazer data folder>] -o <out.json>
               skin-index    [--data <lazer data folder>] -o <out.json>
               offsets       [--data <lazer data folder>] -o <out.json>
@@ -172,6 +173,8 @@ namespace LazerOracle
                 case "atlas-mip-probe": UiAtlasLog.RunMipProbe(outPath()); return 0;
 
                 case "mods": ModsCommand.Run(outPath()); return 0;
+
+                case "stars": StarsCommand.Run(onePositional("map file"), outPath()); return 0;
 
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 
