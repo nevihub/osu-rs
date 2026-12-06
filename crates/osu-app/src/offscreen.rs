@@ -20,6 +20,8 @@ use std::sync::Arc;
 /// A recorded replay played through the judge, one pass at a time.
 pub struct Replay {
     inputs: Vec<ReplayFrame>,
+    /// The times of the file's own frames (`StepFrame` seeks between them).
+    frame_times: Vec<f64>,
     next: usize,
     /// The replay played live, host frame by host frame ([`Replay::advance`]).
     stepper: osu_judge::ReplayStepper,
@@ -31,7 +33,7 @@ impl Replay {
         let passes = osu_judge::run_replay(Arc::clone(map), frames).passes;
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
-        Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+        Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
     }
 
     /// One host frame of a live play at reference time `t`: `pass` is called for each update pass lazer's frame
@@ -54,6 +56,16 @@ impl Replay {
         self.stepper.seek(t);
     }
 
+    /// lazer: `ReplayPlayer.StepFrame`: the time of the last frame before `t` (`direction < 0`, the first frame when none) or of the first frame
+    /// after it (the last frame when none). `None` for a replay without frames.
+    pub fn step_frame_time(&self, t: f64, direction: i32) -> Option<f64> {
+        if direction < 0 {
+            self.frame_times.iter().rev().find(|&&f| f < t).or(self.frame_times.first()).copied()
+        } else {
+            self.frame_times.iter().find(|&&f| f > t).or(self.frame_times.last()).copied()
+        }
+    }
+
     /// The last pass's time.
     pub fn end_time(&self) -> f64 {
         self.inputs.last().map_or(0.0, |f| f.time)
@@ -66,6 +78,11 @@ impl Replay {
 }
 
 pub fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<Replay, String> {
+    // a replay file (lazer's own, or one osu-rs saved): its frames, shifted as lazer's decoder does for the map's format version
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")) {
+        let osr = crate::replays::read(path)?;
+        return Ok(Replay::from_frames(map, &osr.frames(osu_replay::early_version_offset(map.format_version))));
+    }
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let frames = osu_judge::golden::parse_frames(&doc).map_err(|e| format!("{}: {e}", path.display()))?.frames;

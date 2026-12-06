@@ -197,6 +197,8 @@ pub struct Summary {
     pub would_fail_ms: Option<f64>,
     /// Every hit with a timing error, in the order they were judged (the performance graph's curve).
     pub hit_errors: Arc<[HitSample]>,
+    /// lazer: `ScoreInfo.HitEvents` of the play (offsets, results and cursor positions; the results statistics read them).
+    pub hit_events: Arc<[osu_judge::HitEvent]>,
     /// stable: the mean of the negative hit errors (`None` when there were none).
     pub early_ms: Option<f64>,
     /// stable: the mean of the positive hit errors (`None` when there were none).
@@ -368,6 +370,11 @@ pub trait Judging {
     /// True once the play has failed with failing enforced.
     fn is_failed(&self) -> bool {
         false
+    }
+
+    /// The player's input of this play as replay frames (what a saved score keeps); `None` when a replay drove the play.
+    fn recorded_frames(&self) -> Option<Vec<osu_judge::ReplayFrame>> {
+        None
     }
 
     /// The practice section `[a, b]` (map ms) the section statistics are kept for; `None` stops keeping them.

@@ -663,14 +663,20 @@ impl LazerSelect {
     }
 
     /// The saved plays of the selected difficulty, best first, for the details area's local ranking.
-    pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow], misses: &[u32]) {
+    pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow], misses: &[u32], replays: &[bool]) {
         let list: Vec<osu_lazer::song_select::details::LeaderboardScore> = rows
             .iter()
             .enumerate()
-            .map(|(i, r)| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms, misses: misses.get(i).copied().unwrap_or(0) })
+            .map(|(i, r)| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms, misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
+        self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, ..Default::default() });
         self.host.set_scores(&list);
+    }
+
+    /// The `date_ms` of the leaderboard rows clicked since the last call (the id of a saved play).
+    pub fn take_score_clicks(&mut self) -> Vec<i64> {
+        self.host.screen.details.take_score_clicks()
     }
 
     /// New star ratings from the background rater.

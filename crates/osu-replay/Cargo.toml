@@ -1,0 +1,18 @@
+[package]
+name = "osu-replay"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+osu-judge = { path = "../osu-judge" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+lzma-rust2 = { version = "0.16.5", default-features = false, features = ["std", "encoder"] }
+
+[dev-dependencies]
+osu-core = { path = "../osu-core" }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+osu-library = { path = "../osu-library" }

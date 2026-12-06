@@ -207,6 +207,9 @@ struct Obj {
     res: Option<Res>,
     /// lazer: DrawableHitCircle.HitReceptor.HitAction.
     hit_action: Option<Btn>,
+    /// lazer: `DrawableHitCircle.HitReceptor.ClosestPressPosition`: of the presses that reached this circle's (or slider head's)
+    /// receptor while it could be hit, the one nearest its centre.
+    closest_press: Option<Vec2>,
     /// Skipped by `seek` (or passed before the first frame): never played, never counted.
     skipped: bool,
     /// While `Time.Current` is before this, a judged hit circle or slider is still in lazer's list of alive objects
@@ -294,6 +297,9 @@ struct State {
     block: Option<BlockState>,
     /// Times of the presses Alternate or Single Tap blocked since the last `Judge::update` (the cursor flashes red for each).
     blocked: Vec<f64>,
+    /// True while `hit_circle` applies the result of lazer's `DrawableHitCircle.CheckForResult`, the only place that sets `CursorPositionAtHit`
+    /// (a result applied by `MissForcefully` has none).
+    checking: bool,
 }
 
 impl Judge {
@@ -343,6 +349,7 @@ impl Judge {
                 phase: Phase::Waiting,
                 res: None,
                 hit_action: None,
+                closest_press: None,
                 skipped: false,
                 expire: f64::NEG_INFINITY,
                 slider: match &o.kind {
@@ -403,6 +410,7 @@ impl Judge {
             autopilot: AutopilotState { frames: None, current: -1 },
             block,
             blocked: Vec::with_capacity(8),
+            checking: false,
         };
 
         Judge { map, st }
@@ -684,6 +692,7 @@ impl State {
             o.phase = Phase::Waiting;
             o.res = None;
             o.hit_action = None;
+            o.closest_press = None;
             o.skipped = false;
             o.expire = f64::NEG_INFINITY;
 
@@ -1046,6 +1055,13 @@ impl State {
                 continue;
             }
 
+            // lazer: HitReceptor.OnPressed records the press nearest the centre before it asks whether the receptor is hovered.
+            let centre = o.stacked_position();
+            let slot = &mut self.objs[i].closest_press;
+            if slot.is_none_or(|old| (self.cursor - centre).length_squared() < (old - centre).length_squared()) {
+                *slot = Some(self.cursor);
+            }
+
             if !hit_test(self.cursor, o.stacked_position(), receptor_radius(o, m.mods.target_practice.is_some(), self.now)) {
                 continue;
             }
@@ -1172,7 +1188,9 @@ impl State {
             if offset > Self::windows(o).meh {
                 // lazer: r.Judgement.MinResult (Miss, or LargeTickMiss for a classic slider head).
                 let ty = self.info(m, target).max_result.min_result();
+                self.checking = true;
                 self.apply_result(m, target, ty, out);
+                self.checking = false;
             }
         } else {
             let mut result = Self::result_for(o, offset);
@@ -1191,7 +1209,9 @@ impl State {
 
             // A shaken click, or one outside every window, does not judge anything.
             if let (Some(result), ClickAction::Hit) = (result, action) {
+                self.checking = true;
                 self.apply_result(m, target, result, out);
+                self.checking = false;
             }
         }
 
@@ -1357,6 +1377,9 @@ impl State {
     /// lazer: StartTimeOrderedHitPolicy.HandleHit. A judged hit circle or head misses every earlier one that is still
     /// unjudged.
     fn handle_hit(&mut self, m: &PlayableBeatmap, target: Tgt, out: &mut Vec<Judgement>) {
+        // lazer: `MissForcefully` has no `CursorPositionAtHit`: the forced misses are not results of `CheckForResult`
+        let checking = std::mem::replace(&mut self.checking, false);
+
         let target_start = self.info(m, target).start;
 
         let mut pos = 0;
@@ -1385,6 +1408,8 @@ impl State {
                 HitObjectKind::Spinner(_) => {}
             }
         }
+
+        self.checking = checking;
     }
 
     /// Whether the target is a hit circle or a slider head (lazer: `hitObject is DrawableHitCircle`).
@@ -1547,6 +1572,12 @@ impl State {
             health_change,
             health,
             gameplay_rate: self.rate,
+            position: match target {
+                // lazer: OsuHitCircleJudgementResult.CursorPositionAtHit (DrawableHitCircle.computeHitPosition)
+                Tgt::Top(i) if self.checking && matches!(m.objects[i].kind, HitObjectKind::Circle) => self.objs[i].closest_press,
+                Tgt::Nest(i, 0) if self.checking => self.objs[i].closest_press,
+                _ => None,
+            },
         });
     }
 

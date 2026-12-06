@@ -114,3 +114,49 @@ pub fn lerp(start: f64, final_: f64, amount: f64) -> f64 {
 pub fn lerp_net(a: f64, b: f64, t: f64) -> f64 {
     (a * (1.0 - t)) + (b * t)
 }
+
+/// lazer: DiffUtils.SQRT2
+pub const SQRT2: f64 = std::f64::consts::SQRT_2;
+
+/// lazer: DiffUtils.Erf (Abramowitz and Stegun 7.1.26).
+pub fn erf(x: f64) -> f64 {
+    if x == 0.0 {
+        return 0.0;
+    }
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x.is_infinite() {
+        return x.signum();
+    }
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let tau = t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let e = 1.0 - tau * (-x * x).exp();
+    if x >= 0.0 {
+        e
+    } else {
+        -e
+    }
+}
+
+/// lazer: DiffUtils.ErfInv
+pub fn erf_inv(x: f64) -> f64 {
+    if x <= -1.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x >= 1.0 {
+        return f64::INFINITY;
+    }
+    if x == 0.0 {
+        return 0.0;
+    }
+    const A: f64 = 0.147;
+    let sgn = x.signum();
+    let x = x.abs();
+    let ln = (1.0 - x * x).ln();
+    let t1 = 2.0 / (std::f64::consts::PI * A) + ln / 2.0;
+    let t2 = ln / A;
+    let base = (t1 * t1 - t2).sqrt() - t1;
+    let c = if x >= 0.85 { pow((x - 0.85) / 0.293, 8.0) } else { 0.0 };
+    sgn * (base.sqrt() + c)
+}

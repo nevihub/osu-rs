@@ -135,6 +135,7 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
                 health_change: rec("health_change").and_then(Value::as_f64).unwrap_or(0.0),
                 health: rec("health").and_then(Value::as_f64).unwrap_or(0.0),
                 gameplay_rate: 1.0,
+                position: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

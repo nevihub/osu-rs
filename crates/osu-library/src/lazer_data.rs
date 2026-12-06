@@ -241,6 +241,63 @@ pub fn read_lazer_skins(dir: &Path) -> Result<LazerSkins, LibraryError> {
     Ok(LazerSkins { files_root: dir.join("files"), selected_skin_id: selected, selected_skin_found: found, settings, skins })
 }
 
+/// One score lazer saved, with the path of its replay file when it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazerScore {
+    /// MD5 of the difficulty (`BeatmapInfo.MD5Hash`).
+    pub beatmap_md5: String,
+    /// `Ruleset.OnlineID`: 0 is osu!standard.
+    pub ruleset: i64,
+    pub total_score: i64,
+    pub max_combo: i64,
+    /// 0..1
+    pub accuracy: f64,
+    /// `ScoreInfo.Date`, ms since 1970 UTC.
+    pub date_ms: Option<i64>,
+    pub username: String,
+    /// `ScoreInfo.Mods` as the database keeps it: a JSON list of `{"acronym":..,"settings":{..}}`.
+    pub mods_json: String,
+    pub statistics_json: String,
+    pub maximum_statistics_json: String,
+    /// `ScoreRank` as lazer's enum number (0 D, 1 C, 2 B, 3 A, 4 S, 5 SH, 6 X, 7 XH)
+    pub rank_int: i64,
+    /// The `.osr` replay in lazer's file store (`files/<h[0]>/<h[0..2]>/<hash>`), when the score has one and the file is there.
+    pub replay_path: Option<PathBuf>,
+}
+
+/// The scores of the lazer data folder `dir` (its `client.realm` from a temporary copy, nothing written), without the ones lazer marked
+/// deleted. lazer: `ScoreInfo`, `Score.Files` (the `.osr` is the one named `*.osr`).
+pub fn read_lazer_scores(dir: &Path) -> Result<Vec<LazerScore>, LibraryError> {
+    let rows = read_with(dir, realm::read_scores)?;
+    let root = dir.join("files");
+    Ok(rows
+        .into_iter()
+        .filter(|r| !r.delete_pending)
+        .map(|r| {
+            let replay_path = r
+                .files
+                .iter()
+                .find(|(n, _)| n.to_ascii_lowercase().ends_with(".osr"))
+                .and_then(|(_, h)| crate::lazer::hash_path(&root, h).ok())
+                .filter(|p| p.is_file());
+            LazerScore {
+                beatmap_md5: r.beatmap_md5,
+                ruleset: r.ruleset,
+                total_score: r.total_score,
+                max_combo: r.max_combo,
+                accuracy: r.accuracy,
+                date_ms: r.date_ms,
+                username: r.username,
+                mods_json: r.mods_json,
+                statistics_json: r.statistics_json,
+                maximum_statistics_json: r.maximum_statistics_json,
+                rank_int: r.rank_int,
+                replay_path,
+            }
+        })
+        .collect())
+}
+
 /// One of the user's mod presets in lazer (`ModPreset`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LazerModPreset {

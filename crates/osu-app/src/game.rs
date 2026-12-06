@@ -211,6 +211,7 @@ pub struct RunPrep {
 pub fn prepare_run(args: &Args) -> RunPrep {
     crate::ui_assets::warm_up_with_backend(args.backend);
     crate::lazer_db::warm_offsets();
+    crate::lazer_scores::start();
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
     // The sound engine of the whole run: the preview uses it here, and every play after it. Opened once.
@@ -656,12 +657,12 @@ impl Game<'_, '_, '_> {
                         menu.attach(gfx.0, gfx.1, &self.kit);
                         // Retry on lazer's pause or fail overlay: the same map again through the loader
                         if end == crate::app::PlayEnd::Retry
-                            && let Some(l) = self.last_launch
+                            && let Some(l) = self.last_launch.clone()
                         {
                             menu.retry_through_loader(l);
                         }
                         // Presentation=Lazer: the map ended, lazer's results screen shows the score
-                        if let (Some(h), Some(l)) = (handoff, self.last_launch) {
+                        if let (Some(h), Some(l)) = (handoff, self.last_launch.clone()) {
                             let t = Instant::now();
                             if menu.show_results(h, l) {
                                 println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
@@ -699,10 +700,10 @@ impl Game<'_, '_, '_> {
                 self.scan_paused = true;
                 diag::load_begin();
                 println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
-                self.last_launch = Some(launch);
+                self.last_launch = Some(launch.clone());
                 // Presentation=Lazer: lazer's player loader comes between song select and the play; it asks for the play to be loaded
                 // (`MenuExit::Prepare`) and pushes it (`MenuExit::Start`).
-                if self.menu.as_mut().is_some_and(|m| m.begin_loader(launch)) {
+                if self.menu.as_mut().is_some_and(|m| m.begin_loader(launch.clone())) {
                     self.loader_pick = Some(picked);
                     println!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
                     return;
@@ -789,6 +790,7 @@ impl Game<'_, '_, '_> {
         a.rate = Some(launch.rate);
         // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
         a.auto |= launch.auto;
+        a.replay = launch.replay.clone();
         let lib = self.lib.clone().ok_or("no library")?;
         let loaded = loader::load_difficulty(lib, launch.difficulty, &a, true)?;
         println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);

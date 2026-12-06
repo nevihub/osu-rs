@@ -14,6 +14,9 @@ pub enum ResultsEvent {
     Back,
     /// `GlobalAction.Select` / the expand button toggled the statistics panel (the app dims the background, `onStatisticsStateChanged`).
     StatisticsToggled { shown: bool },
+    /// `ReplayDownloadButton`'s action of a locally available replay (`game.PresentScore(score, ScorePresentType.Gameplay)`): watch the
+    /// selected score's replay.
+    WatchReplay,
     /// The selected score changed (`ScorePanelList.SelectedScore`).
     ScoreSelected { id: u64 },
     /// A sample of lazer's resources to play.

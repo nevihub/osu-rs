@@ -131,6 +131,14 @@ namespace LazerOracle
                 throw new InvalidOperationException("judge: the replay never reached the end of gameplay");
 
             write(absOut, map, game, profile);
+
+            // ORACLE_HIT_EVENTS=<file>: the HitEvents of the play, as lazer's ScoreProcessor made them (see OsrCommand.HitEventsJson)
+            string? hitEventsPath = Environment.GetEnvironmentVariable("ORACLE_HIT_EVENTS");
+            if (hitEventsPath != null)
+            {
+                var header = new List<(string, string)> { ("schema", "1"), ("lazer_version", JsonOut.Str(LoadedMap.LazerVersion)), ("map_md5", JsonOut.Str(map.Md5)), ("mods", JsonOut.StrArray(map.ModCodes)), ("profile", JsonOut.Str(profile)) };
+                JsonOut.WriteFile(Path.GetFullPath(hitEventsPath, oldCwd), header, "hit_events", OsrCommand.HitEventsJson((OsuBeatmap)game.PlayableBeatmap!, game.HitEvents!));
+            }
         }
 
         private static void write(string outPath, LoadedMap map, JudgeGame game, string profile)
@@ -456,6 +464,7 @@ namespace LazerOracle
             public readonly List<JudgementRecord> Records = new List<JudgementRecord>();
             public string? ScoreSetupJson, HealthSetupJson, WouldFailJson;
             public IBeatmap? PlayableBeatmap;
+            public IReadOnlyList<HitEvent>? HitEvents;
             public bool Completed;
             public string? Failure;
             public double? WouldHaveFailedAt;
@@ -616,6 +625,7 @@ namespace LazerOracle
                     FinalAccuracy = sp.Accuracy.Value;
                     FinalTotalScore = sp.TotalScore.Value;
                     FinalClassicScore = sp.GetDisplayScore(ScoringMode.Classic);
+                    HitEvents = sp.HitEvents.ToList();
                     WouldHaveFailedAt = player.FirstFailTime;
                     ScoreSetupJson = Setup.Score(sp);
                     HealthSetupJson = Setup.Health(player.GameplayState.HealthProcessor, PlayableBeatmap!);

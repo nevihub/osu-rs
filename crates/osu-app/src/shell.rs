@@ -27,7 +27,7 @@ pub enum Next {
 }
 
 /// What a play starts with.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
     pub difficulty: DifficultyRef,
     pub mods: Mods,
@@ -35,6 +35,8 @@ pub struct Launch {
     pub rate: f64,
     /// The Auto mod was picked: the game plays itself (watch mode).
     pub auto: bool,
+    /// Watch this replay file (`.osr`) instead of playing: the mods and speed are the file's.
+    pub replay: Option<std::path::PathBuf>,
 }
 
 /// Turns the menu's options into the app's mods: Easy, Hard Rock and Hidden, the AR/CS/OD/HP overrides, and the
@@ -99,7 +101,7 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
         mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
     }
-    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema }
+    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema, replay: None }
 }
 
 /// The menu and the screen on show.

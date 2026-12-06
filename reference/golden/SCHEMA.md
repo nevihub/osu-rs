@@ -337,3 +337,11 @@ Exit code 0 pass, 1 fail. `tools/ui-compare/capture-all.sh <folder>` makes the s
 Event traces: `tools/ui-compare/capture-events.sh <folder>` makes the four event fixtures; `tools/ui-compare/prove-trace.sh <run1 dump> <run2 dump> <work folder>` plants errors in a copy of the second run's trace (`plant_trace.py`: dropped sample, swapped order, 5 ms shift, wrong volume, extra sample, wrong action, wrong drawable, wrong probe value) and checks that each fails against the first run, and that the untouched pair and a 0.5 ms shift pass.
 
 Tests (rule golden files) compare integers and strings exactly, times within `1e-6` ms, and positions and sizes within `1e-3` osu! pixels. A test prints the largest difference it saw. Widening a tolerance is a proposal to the orchestrator, with the measured difference.
+
+## perf (`<map>.perf.json`)
+
+Oracle command `perf <map.osu>`: lazer's `OsuPerformanceCalculator` on made-up scores. `cases[]`: `name` (`<mods>.<shape>`), `mods`, the score (`accuracy`, `max_combo`, `great`, `ok`, `meh`, `miss`, `slider_tail_hit`, `large_tick_miss`), `performance` and `perfect` (the perfect play of the same mods): `aim`, `speed`, `accuracy`, `flashlight`, `reading`, `effective_miss_count`, `combo_based_estimated_miss_count`, `aim_estimated_slider_breaks`, `speed_estimated_slider_breaks`, `speed_deviation` (null without a successful hit), `total`.
+
+## results-heatmap (`<map>.results-heatmap.json`)
+
+Made by `tools/lazer-oracle/scripts/make-results-heatmap-golden.py` from `ui-tree results --hit-events`: `points[]` (the heatmap points somebody hit: `row`, `column`, `type`, `alpha`, `colour`) and `chart_texts` (the breakdown chart's texts).

@@ -854,6 +854,7 @@ mod tests {
             total_score: 1,
             would_fail_ms: None,
             hit_errors: errors.as_slice().into(),
+            hit_events: std::sync::Arc::from([]),
             early_ms,
             late_ms,
             span_ms: (0.0, 100.0),

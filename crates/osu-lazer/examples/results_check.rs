@@ -36,12 +36,16 @@ fn main() {
     };
     let player = args.iter().any(|a| a == "--player");
     let mut score = oracle_score();
+    if let Some(map) = flag("--hit-events") {
+        // the oracle's `ui-tree results --hit-events` over the map `map`
+        score.hit_events = osu_lazer::results::slice::synthetic_hit_events(&std::fs::read(map).expect("map file"));
+    }
     if args.iter().any(|a| a == "--events") {
         // 200 made-up hit events (a deterministic spread of offsets) so the statistics panel has a timing distribution
         for i in 0..200u32 {
             let offset = ((i * 37) % 61) as f64 - 30.0;
             let result = if offset.abs() < 25.0 { osu_judge::HitResult::Great } else { osu_judge::HitResult::Ok };
-            score.hit_events.push(osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0 });
+            score.hit_events.push(osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
         }
     }
     let screen = ScreenConfig { has_player: player, allow_retry: player, ..ScreenConfig::default() };

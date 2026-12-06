@@ -183,6 +183,8 @@ pub(crate) struct App {
     blocked_buf: Vec<f64>,
     /// A recorded replay drives the judge instead of the mouse and keys.
     replay: Option<Replay>,
+    /// The speed to give back when the fast-forward key (`Shift`, held) is released.
+    before_fast_forward: Option<f64>,
     /// The passes one host frame of the replay ran (kept to avoid allocating every frame).
     replay_passes: Vec<osu_judge::ReplayFrame>,
     /// The debug read-out and key hints (F1).
@@ -508,6 +510,14 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         None => None,
     };
     play_mode.set_replaying(replay.is_some());
+    // lazer: ReplayPlayer's `ScrollingMessage`: "Watching <user> play <title> on <date>"
+    // shortcut: shown as the play's notice for a few seconds, not as lazer's scrolling `ReplayOverlay` message; the date is a plain `yyyy-mm-dd hh:mm`
+    if let Some(p) = args.replay.as_ref().filter(|p| !args.auto && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")))
+        && let Ok(osr) = crate::replays::read(p)
+    {
+        let date = crate::lazer_flow::local_date(osr.date_ms()).map(|d| format!(" on {:04}-{:02}-{:02} {:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute)).unwrap_or_default();
+        startup_notice = Some(format!("Watching {} play {}{date}", osr.username, loaded.title));
+    }
     play_mode.set_enforce_fail(args.enforce_fail());
     play_mode.set_fail_conditions(args.extras.fail_conditions());
     play_mode.set_section(section.range());
@@ -592,6 +602,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         sound_buf: Vec::with_capacity(64),
         blocked_buf: Vec::with_capacity(8),
         replay,
+        before_fast_forward: None,
         replay_passes: Vec::with_capacity(64),
         debug: false,
         trail: Trail::new(),
@@ -872,6 +883,11 @@ impl App {
         self.stats.expect_jump = true;
     }
 
+    /// A replay (not the auto player) drives this play: lazer's `ReplayPlayer`.
+    fn watching_replay(&self) -> bool {
+        self.replay.is_some() && !self.args.auto
+    }
+
     fn seek_by(&mut self, delta: f64) {
         self.seek_to(self.map_time() + delta);
     }
@@ -911,6 +927,14 @@ impl App {
         self.score_saved = true;
         let previous = crate::scores::best_score(&rec.md5);
         self.new_best = !failed && previous.is_some_and(|p| rec.score > p);
+        // lazer keeps the replay of every score it saves: the input of this play goes beside it (`replays.rs`)
+        if let Some(frames) = self.judge.recorded_frames() {
+            match crate::replays::save(&rec, &frames, self.pf.map.format_version) {
+                Ok(p) => println!("replay saved: {} ({} frames)", p.display(), frames.len()),
+                Err(e) if e.contains("no replay folder") => {}
+                Err(e) => crate::diag_warn!("osu-app: {e}"),
+            }
+        }
         match crate::scores::record(rec.clone()) {
             Ok(()) => println!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
             Err(e) => {
@@ -1140,6 +1164,16 @@ impl App {
             return;
         }
         let keys = crate::keys::active();
+        // lazer: `ReplayPlayer`'s `FastForwardReplay` doubles the playback speed while the key is held and gives it back on release.
+        if (code == KeyCode::ShiftLeft || code == KeyCode::ShiftRight) && self.watching_replay() && self.screen == Screen::Play {
+            if pressed && !repeat && self.before_fast_forward.is_none() {
+                self.before_fast_forward = Some(self.rate);
+                self.set_rate(self.rate * 2.0);
+            } else if !pressed && let Some(r) = self.before_fast_forward.take() {
+                self.set_rate(r);
+            }
+            return;
+        }
         if !pressed {
             if code == keys.quick_retry {
                 self.retry_hold.release_with(self.clock_ms(), crate::settings::hold_delay());
@@ -1154,6 +1188,34 @@ impl App {
             return;
         }
         let live = self.fail_at.is_none();
+        // lazer: ReplayPlayer.OnPressed (the default bindings of `GlobalAction.TogglePauseReplay`, `StepReplayBackward` / `Forward` and
+        // `SeekReplayBackward` / `Forward`); they replace the practice keys of the same name while a replay is watched
+        if self.watching_replay() {
+            match code {
+                KeyCode::Space if !repeat => {
+                    self.toggle_pause();
+                    return;
+                }
+                KeyCode::Comma | KeyCode::Period => {
+                    // lazer: `StepFrame` stops the clock, then seeks to the neighbouring frame
+                    if !self.paused {
+                        self.toggle_pause();
+                    }
+                    let t = self.map_time();
+                    if let Some(to) = self.replay.as_ref().and_then(|r| r.step_frame_time(t, if code == KeyCode::Comma { -1 } else { 1 })) {
+                        self.seek_to(to);
+                    }
+                    return;
+                }
+                KeyCode::ArrowLeft | KeyCode::ArrowRight if live => {
+                    // lazer: `SeekInDirection(+-5 * UserPlaybackRate)` seconds, within the map's last object
+                    let to = (self.map_time() + if code == KeyCode::ArrowLeft { -1.0 } else { 1.0 } * 5.0 * self.rate * 1000.0).clamp(0.0, self.pf.end_ms());
+                    self.seek_to(to);
+                    return;
+                }
+                _ => {}
+            }
+        }
         // The keys stable binds (the user's own bindings, see [`crate::keys`]).
         if code == keys.pause {
             // stable: opens the pause menu (Continue, Retry, Back); leaving is from there.
@@ -1738,6 +1800,7 @@ impl App {
                 self.results_handoff = Some(crate::lazer_flow::ResultsHandoff {
                     record: rec,
                     hits: s.hit_errors.iter().map(|h| (h.time_ms, h.error_ms)).collect(),
+                    events: s.hit_events.to_vec(),
                     od: f64::from(self.pf.map.difficulty.od),
                     auto: self.args.auto,
                 });

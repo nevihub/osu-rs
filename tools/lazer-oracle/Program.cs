@@ -15,6 +15,7 @@ namespace LazerOracle
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
+              perf          <map.osu> -o <out.json>   (OsuPerformanceCalculator on made-up scores: mod sets times score shapes, and the perfect play)
               stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
               library-index [--data <lazer data folder>] -o <out.json>
               skin-index    [--data <lazer data folder>] -o <out.json>
@@ -22,7 +23,7 @@ namespace LazerOracle
               decode-head   <audio file> [--frames N] [--chain raw|full] [--seek-ms T] -o <out.json>
               decode-sample <audio file>... -o <out folder>   (one <name>.sample.json per file, as lazer's SampleBassFactory loads it)
               atlas-mip-probe -o <out.json>   (what Direct3D11 GenerateMips makes of random RGBA8: the mip filter of lazer's texture atlas pages)
-              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--replay <frames.json>][--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--hud-only] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] -o <out.json>
+              ui-tree       <target> [--map <map.osu>] [--size 1920x1080] [--times 0,100,500,2000] [--step-ms 4] [--max-depth N] [--only-present] [--skin argon|argon-pro|triangles|classic|retro] [--replay <frames.json>][--pixels [--renderer d3d11|vulkan|gl] [--window hidden|visible]] [--hud-only] [--script <input.json>] [--trace] [--import-maps a.osu,b.osu] [--hit-events (results: made-up hit events over the map)] -o <out.json>
                             targets: argon-accuracy, argon-score, argon-combo, hud, player, player-loader, results, song-select, pause, fail, main-menu, main-menu-top, main-menu-play, main-menu-logo, main-menu-logo-top, main-menu-vis (the logo visualiser on a fixed spectrum), intro (IntroTriangles's sequence) (lazer's drawable tree; --pixels also saves <out>.<time>.png from a real GPU window)
 
             Mods: NM, HR, EZ, DT, HT, HD, joined with '+'.
@@ -83,6 +84,8 @@ namespace LazerOracle
                     options["--pixels"] = "1";
                 else if (a == "--trace")
                     options["--trace"] = "1";
+                else if (a == "--hit-events")
+                    options["--hit-events"] = "1";
                 else if (a == "--hud-only")
                     UiTreeCommand.HudOnly = true;
                 else if (a == "--playfield-only")
@@ -135,6 +138,20 @@ namespace LazerOracle
                     return 0;
                 }
 
+                case "osr-encode":
+                    if (positional.Count != 2)
+                        throw new ArgumentException("osr-encode takes a map file and a frames file.");
+
+                    OsrCommand.Encode(positional[0], positional[1], mods(), outPath());
+                    return 0;
+
+                case "osr-decode":
+                    if (positional.Count != 2)
+                        throw new ArgumentException("osr-decode takes a map file and a .osr file.");
+
+                    OsrCommand.DecodeToFrames(positional[0], positional[1], outPath());
+                    return 0;
+
                 case "judge":
                     if (positional.Count != 2)
                         throw new ArgumentException("judge takes a map file and a frames file.");
@@ -182,11 +199,14 @@ namespace LazerOracle
 
                 case "stars": StarsCommand.Run(onePositional("map file"), outPath()); return 0;
 
+                case "perf": PerfCommand.Run(onePositional("map file"), outPath()); return 0;
+
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 
                 case "ui-tree":
                     UiTreeCommand.ExtraMods = mods();
                     UiTreeCommand.ReplayFile = options.GetValueOrDefault("--replay");
+                    UiTreeCommand.SyntheticHitEvents = options.ContainsKey("--hit-events");
                 {
                     var inv = System.Globalization.CultureInfo.InvariantCulture;
                     string sizeText = options.GetValueOrDefault("--size") ?? "1920x1080";

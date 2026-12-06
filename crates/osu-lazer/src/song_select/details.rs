@@ -60,6 +60,9 @@ pub struct DetailsArea {
     menu_score: Option<LeaderboardScore>,
     menu_caps: ScoreMenuCaps,
     events: Vec<DetailsEvent>,
+    /// the `date_ms` of the scores whose rows were left-clicked since the host last took them (`BeatmapLeaderboardScore.OnClick`: lazer
+    /// presents the score's results). The identity is the clicked row's own score, so the Sort order does not matter.
+    clicks: Rc<RefCell<Vec<i64>>>,
 }
 
 /// lazer: LeaderboardSortMode (the order of the Sort dropdown)
@@ -135,7 +138,7 @@ pub fn score_menu(score: &LeaderboardScore, caps: &ScoreMenuCaps) -> (Vec<MenuEn
         entries.push(MenuEntry::spacer());
         actions.push(None);
     }
-    entries.push(MenuEntry::new("Watch replay", MenuItemType::Standard, caps.watch_replay));
+    entries.push(MenuEntry::new("Watch replay", MenuItemType::Standard, caps.watch_replay && score.has_replay));
     actions.push(Some(ScoreMenuAction::WatchReplay));
     entries.push(MenuEntry::new("Export", MenuItemType::Standard, caps.export));
     actions.push(Some(ScoreMenuAction::Export));
@@ -160,6 +163,8 @@ pub struct LeaderboardScore {
     pub date_ms: i64,
     /// `Statistics[Miss]` (the Misses sort)
     pub misses: u32,
+    /// a replay file exists for the score (the menu's "Watch replay" is enabled only then)
+    pub has_replay: bool,
 }
 
 impl DetailsArea {
@@ -204,6 +209,7 @@ impl DetailsArea {
             menu_score: None,
             menu_caps: ScoreMenuCaps::default(),
             events: Vec::new(),
+            clicks: Rc::default(),
         }
     }
 
@@ -258,12 +264,20 @@ impl DetailsArea {
             // a right mouse down opens the score's context menu (framework: `ContextMenuContainer.OnMouseDown`)
             tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
             let request = self.menu_request.clone();
+            // `BeatmapLeaderboardScore : OsuClickableContainer`, `Action = () => ScoreSelected?.Invoke(Score)`
+            // shortcut: no hover highlight or click sound on the row (`BeatmapLeaderboardScore` has the standard hover flash)
+            let clicks = self.clicks.clone();
+            let date_ms = sc.date_ms;
             input.set_handler(
                 row,
                 Box::new(move |tree, _ctx, ev| match &ev.kind {
                     EventKind::MouseDown { button: MouseButton::Right, down_position } => {
                         let at = down_position.unwrap_or_else(|| tree.screen_space_draw_quad(row).tl);
                         *request.borrow_mut() = Some((i, at));
+                        true
+                    }
+                    EventKind::Click { .. } => {
+                        clicks.borrow_mut().push(date_ms);
                         true
                     }
                     _ => false,
@@ -298,6 +312,11 @@ impl DetailsArea {
             self.events.push(DetailsEvent::ScoreMenu(action, score));
         }
         self.ctx_menu.update(tree);
+    }
+
+    /// The `date_ms` of the scores whose rows were clicked since the last call.
+    pub fn take_score_clicks(&self) -> Vec<i64> {
+        std::mem::take(&mut *self.clicks.borrow_mut())
     }
 
     /// lazer: ShearAligningWrapper.Update of both wrappers and WedgeSelector.updateDisplay (the strip under the selected tab).

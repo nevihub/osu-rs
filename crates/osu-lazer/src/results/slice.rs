@@ -46,10 +46,75 @@ pub fn oracle_score() -> ResultsScore {
         // the oracle's made-up play has no `PP`: the performance calculator's result arrives later and reads 0
         pp: None,
         pp_calculated: Some(0.0),
+        // the oracle's made-up play: `performanceCalculator.CalculateAsync` returns an empty `PerformanceAttributes` (a total of 0 and no rows)
+        breakdown: Some(super::data::PerformanceBreakdown::default()),
+        circle_size: 5.0,
         position: None,
         hit_events: Vec::new(),
         is_bot: false,
     }
+}
+
+/// The hit events of the oracle's `ui-tree results --hit-events` (`UiTreeCommand.syntheticHitEvents`): one event for every circle and
+/// slider head and repeat of the map `osu` (in time order), event k with the offset `(k*37)%61 - 30`, a result by that offset, and the
+/// hit `((k*13)%41 - 20, (k*29)%37 - 18)` away from the object's stacked end position.
+pub fn synthetic_hit_events(osu: &[u8]) -> Vec<super::data::HitEvent> {
+    use osu_core::{HitObjectKind, NestedKind as CoreNested};
+    use osu_judge::NestedKind;
+    use osu_judge::Judgement;
+    let map = osu_core::load_playable(osu, &osu_core::Mods::none()).expect("the map loads");
+    let mut js: Vec<(f64, Judgement)> = Vec::new();
+    let mut push = |index: usize, nested: Option<NestedKind>, nested_index: Option<usize>, time: f64| {
+        js.push((
+            time,
+            Judgement {
+                index,
+                nested,
+                nested_index,
+                time,
+                time_offset: 0.0,
+                result: HitResult::Great,
+                max_result: HitResult::Great,
+                total_score: 0,
+                combo: 0,
+                health_before: 1.0,
+                health_change: 0.0,
+                health: 1.0,
+                gameplay_rate: 1.0,
+                position: None,
+            },
+        ));
+    };
+    for (i, o) in map.objects.iter().enumerate() {
+        match &o.kind {
+            HitObjectKind::Circle => push(i, None, None, o.start_time),
+            HitObjectKind::Slider(sl) => {
+                for (ni, n) in sl.nested.iter().enumerate() {
+                    if matches!(n.kind, CoreNested::Head | CoreNested::Repeat) {
+                        push(i, Some(if n.kind == CoreNested::Head { NestedKind::Head } else { NestedKind::Repeat }), Some(ni), n.start_time);
+                    }
+                }
+            }
+            HitObjectKind::Spinner(_) => {}
+        }
+    }
+    // the list is in time order (a stable sort, as `OrderBy`); the offsets follow the order of the list
+    js.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut judgements: Vec<Judgement> = js.into_iter().map(|(_, j)| j).collect();
+    for (k, j) in judgements.iter_mut().enumerate() {
+        let k = k as i64;
+        j.time_offset = ((k * 37) % 61 - 30) as f64;
+        j.result = if j.time_offset.abs() < 25.0 {
+            HitResult::Great
+        } else if j.time_offset.abs() < 50.0 {
+            HitResult::Ok
+        } else {
+            HitResult::Meh
+        };
+        let end = osu_judge::hit_events(&map, std::slice::from_ref(j))[0].object_end;
+        j.position = Some(osu_core::Vec2::new(end.x + ((k * 13) % 41 - 20) as f32, end.y + ((k * 29) % 37 - 18) as f32));
+    }
+    osu_judge::hit_events(&map, &judgements).iter().map(super::data::HitEvent::from).collect()
 }
 
 pub struct SliceConfig {

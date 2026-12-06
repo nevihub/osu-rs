@@ -3,7 +3,8 @@
 //! lazer: osu.Game/Graphics/UserInterface/OsuAnimatedButton.cs OsuAnimatedButton, GrayButton.cs GrayButton, DownloadButton.cs DownloadButton,
 //! LoadingLayer.cs LoadingLayer, osu.Game/Screens/Ranking/ReplayDownloadButton.cs, RetryButton.cs, CollectionButton.cs, FavouriteButton.cs
 //!
-//! shortcut: `ReplayDownloadButton` has no local replays to watch (`replayAvailability` is `NotAvailable`: the button is disabled), the
+//! shortcut: `ReplayDownloadButton` is disabled unless the host says the selected score has a local replay ([`super::screen::ResultsScreen::set_replay_available`]:
+//! lazer's `DownloadState.LocallyAvailable`, whose button also shows the check mark and moves the icon 8 px left; neither is drawn), the
 //! collection button's popover and the favourite button's request are online or database features that this client does not have; both
 //! are drawn and play their sounds but do nothing (the favourite button is disabled as it is without a logged in user). Retry works.
 //! Upgrade when the app can watch a replay (`ResultsEvent::WatchReplay`) or manage collections.
@@ -154,6 +155,14 @@ impl AnimatedButton {
                     }
                 }
             }
+        }
+    }
+
+    /// `Enabled.Value` set after the button loaded: the dimming follows (`OsuAnimatedButton`'s `Enabled.BindValueChanged`).
+    pub fn set_enabled(&self, tree: &mut Tree, enabled: bool) {
+        self.enabled.set(enabled);
+        if self.loaded_frames.get().is_some() {
+            self.dim(tree);
         }
     }
 

@@ -79,6 +79,15 @@ pub fn adjust_rank(mods: &[String], mut rank: ScoreRank) -> ScoreRank {
     rank
 }
 
+/// lazer: `PerformanceBreakdown` as the chart reads it: the total of the score and of a perfect play, and the display attributes after
+/// the total (`GetAttributesForDisplay`: name, value, perfect value).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PerformanceBreakdown {
+    pub total: f64,
+    pub perfect_total: f64,
+    pub attributes: Vec<(String, f64, f64)>,
+}
+
 /// lazer: HitEvent (the part the statistics read): the hit offset of an object the player hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitEvent {
@@ -89,6 +98,18 @@ pub struct HitEvent {
     pub timed: bool,
     /// `HitEvent.GameplayRate`: the clock rate the play ran at (the unstable rate divides the offsets by it)
     pub gameplay_rate: f64,
+    /// `HitEvent.Position`: the cursor where the click that hit the object landed (`None` for objects not clicked: misses, ticks, tails)
+    pub position: Option<osu_core::Vec2>,
+    /// `HitEvent.HitObject.StackedEndPosition` (the accuracy heatmap and the aim error read it)
+    pub object_end: osu_core::Vec2,
+    /// `HitEvent.LastHitObject.StackedEndPosition`
+    pub last_object_end: Option<osu_core::Vec2>,
+}
+
+impl From<&osu_judge::HitEvent> for HitEvent {
+    fn from(e: &osu_judge::HitEvent) -> Self {
+        HitEvent { time_offset: e.time_offset, result: e.result, timed: e.timed, gameplay_rate: e.gameplay_rate, position: e.position, object_end: e.object_end, last_object_end: e.last_object_end }
+    }
 }
 
 /// lazer: IBeatmapInfo / BeatmapInfo and its metadata (what the panels print).
@@ -167,6 +188,10 @@ pub struct ResultsScore {
     pub position: Option<i32>,
     /// `ScoreInfo.HitEvents` (empty without a replay)
     pub hit_events: Vec<HitEvent>,
+    /// What `PerformanceBreakdownChart` shows once its calculation finished; `None` keeps the chart on its spinner.
+    pub breakdown: Option<PerformanceBreakdown>,
+    /// `playableBeatmap.Difficulty.CircleSize` (the accuracy heatmap's object radius)
+    pub circle_size: f32,
     /// `User.IsBot` (an autoplay score): no flair
     pub is_bot: bool,
 }
@@ -265,6 +290,8 @@ mod tests {
             pp_calculated: None,
             position: None,
             hit_events: vec![],
+            breakdown: None,
+            circle_size: 5.0,
             is_bot: false,
         };
         let names: Vec<_> = score.statistics_for_display().iter().map(|s| (s.display_name, s.count, s.max_count)).collect();

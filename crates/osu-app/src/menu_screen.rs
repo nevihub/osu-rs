@@ -586,6 +586,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     flow: Flow,
     /// What the loader or the results screen is for: Retry starts it again.
     flow_launch: Option<Launch>,
+    /// The md5 of the difficulty the results screen shows (its scores are looked up by it).
+    results_md5: String,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
     pub(crate) pending_offset: Option<f64>,
     /// Whether the window has the focus (the loader waits for it before the play starts).
@@ -641,6 +643,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             lazer_set: None,
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
             flow_launch: None,
+            results_md5: String::new(),
             pending_offset: None,
             window_active: true,
             flow_engine: None,
@@ -827,15 +830,52 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             grants_performance_points: false,
         };
         let rec = &handoff.record;
-        let events = |r: &crate::scores::ScoreRecord| lazer_flow::hit_events(&r.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect::<Vec<_>>(), handoff.od, r.rate);
-        let played = lazer_flow::results_score(rec, lazer_flow::hit_events(&handoff.hits, handoff.od, rec.rate), &beatmap, handoff.auto, handoff.auto);
-        let others: Vec<_> = crate::scores::records_for(&rec.md5)
+        let osu_bytes = self.lib.read_osu(launch.difficulty).ok();
+        // lazer: `ScoreInfo.HitEvents` come from the replay: the play's own judgements, or the saved replay judged again. A score with
+        // no replay (saved before replays were kept) gets events rebuilt from its hit errors.
+        // shortcut: those rebuilt events have no positions (no heatmap points) and the window decides each result; they go once the old
+        // scores are gone
+        let rebuilt = |r: &crate::scores::ScoreRecord, od: f64| lazer_flow::hit_events(&r.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect::<Vec<_>>(), od, r.rate);
+        let events = |r: &crate::scores::ScoreRecord, od: f64| -> Vec<osu_lazer::results::data::HitEvent> {
+            if let (Some(p), Some(b)) = (crate::replays::path_of(r), osu_bytes.as_deref()) {
+                match crate::replays::read(&p).and_then(|o| crate::replays::hit_events_of(&o, b)) {
+                    Ok(ev) => return ev.iter().map(Into::into).collect(),
+                    Err(e) => crate::diag_warn!("osu-app: the replay {} cannot be judged: {e}", p.display()),
+                }
+            }
+            rebuilt(r, od)
+        };
+        let played_events: Vec<osu_lazer::results::data::HitEvent> = if handoff.events.is_empty() { events(rec, handoff.od) } else { handoff.events.iter().map(Into::into).collect() };
+        // lazer: `PerformanceBreakdownChart` calculates the pp of the shown score and of a perfect play on a thread of the pool
+        // shortcut: calculated here, on the frame the screen is built (a map's difficulty takes a few ms to some tens of ms); only the
+        // played score and the first `BREAKDOWNS - 1` others get one, the others keep the chart's spinner. Upgrade with a thread.
+        const BREAKDOWNS: usize = 5;
+        let with_breakdown = |mut s: osu_lazer::results::data::ResultsScore, r: &crate::scores::ScoreRecord| {
+            if let Some((b, cs)) = osu_bytes.as_deref().and_then(|o| lazer_flow::performance_breakdown(r, o)) {
+                s.breakdown = Some(b);
+                s.circle_size = cs;
+            }
+            s
+        };
+        let played = with_breakdown(lazer_flow::results_score(rec, played_events, &beatmap, handoff.auto, handoff.auto), rec);
+        let records = crate::scores::records_for(&rec.md5);
+        let others: Vec<_> = records
             .iter()
             .filter(|r| r.date_ms != rec.date_ms)
             .take(20)
-            .map(|r| lazer_flow::results_score(r, events(r), &beatmap, false, false))
+            .enumerate()
+            .map(|(i, r)| {
+                let s = lazer_flow::results_score(r, events(r, handoff.od), &beatmap, false, false);
+                if i + 1 < BREAKDOWNS {
+                    with_breakdown(s, r)
+                } else {
+                    s
+                }
+            })
             .collect();
-        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, others) {
+        let replays: std::collections::HashSet<u64> = records.iter().chain(std::iter::once(rec)).filter(|r| crate::replays::path_of(r).is_some()).map(|r| r.date_ms.max(0) as u64).collect();
+        self.results_md5 = rec.md5.clone();
+        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, others, replays) {
             crate::diag_warn!("lazer's results screen is unavailable: {e}");
             return false;
         }
@@ -887,7 +927,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     fn loader_action(&mut self, a: LoaderAction) {
         match a {
             LoaderAction::Prepare => {
-                if let Some(l) = self.flow_launch {
+                if let Some(l) = self.flow_launch.clone() {
                     self.exit = Some(MenuExit::Prepare(l));
                 }
             }
@@ -919,14 +959,65 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 self.flow.end();
                 self.screen = LazerScreen::Select;
             }
+            // `ReplayDownloadButton`'s action for a local replay: the replay player for that score
+            ResultsAction::WatchReplay(id) => self.watch_replay(id as i64),
             // `ResultsScreen.OnRetry`: the same map again through the loader (the results stay up until the loader replaces them)
             ResultsAction::Retry => {
-                if let Some(l) = self.flow_launch {
+                if let Some(l) = self.flow_launch.clone() {
                     self.shell.screen = crate::shell::Screen::Play(l.difficulty);
                     self.exit = Some(MenuExit::Play(l));
                 }
             }
         }
+    }
+
+    /// lazer: `OsuGame.PresentScore(score, ScorePresentType.Gameplay)`: the replay of the score saved at `date_ms` for the difficulty of the
+    /// results on show, played back through the loader.
+    fn watch_replay(&mut self, date_ms: i64) {
+        let Some(base) = self.flow_launch.clone() else { return };
+        let Some(rec) = crate::scores::records_for(&self.results_md5).into_iter().find(|r| r.date_ms == date_ms) else { return };
+        match self.replay_launch(&rec, base.difficulty) {
+            Ok(l) => {
+                self.shell.screen = crate::shell::Screen::Play(l.difficulty);
+                self.exit = Some(MenuExit::Play(l));
+            }
+            Err(e) => {
+                crate::diag_warn!("osu-app: {e}");
+                self.shell.play_failed(e);
+            }
+        }
+    }
+
+    /// What starts the replay of `rec` on `difficulty`: the file's mods and speed, the file as the input.
+    fn replay_launch(&self, rec: &crate::scores::ScoreRecord, difficulty: osu_library::DifficultyRef) -> Result<Launch, String> {
+        let path = crate::replays::path_of(rec).ok_or("this score has no replay file")?;
+        let setup = crate::replays::setup_of(&crate::replays::read(&path)?)?;
+        Ok(Launch { difficulty, rate: setup.mods.rate, mods: setup.mods, extras: setup.extras, auto: false, replay: Some(path) })
+    }
+
+    /// A click on a row of song select's local ranking: lazer presents that score's results (`SoloResultsScreen`), whose replay button
+    /// watches the replay.
+    fn open_clicked_scores(&mut self) {
+        if self.screen != LazerScreen::Select {
+            return;
+        }
+        let dates = self.lazer.as_mut().map(|l| l.take_score_clicks()).unwrap_or_default();
+        let Some(&date) = dates.last() else { return };
+        self.watch_score(date);
+    }
+
+    /// Opens the results of the saved play of the selected difficulty played at `date`.
+    fn watch_score(&mut self, date: i64) {
+        if self.screen != LazerScreen::Select {
+            return;
+        }
+        let Some(d) = self.shell.menu.selection() else { return };
+        let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
+        let Some(rec) = md5.and_then(|m| crate::scores::records_for(&m).into_iter().find(|r| r.date_ms == date)) else { return };
+        let od = self.lib.read_osu(d).ok().and_then(|b| osu_core::load_playable(&b, &osu_core::Mods::none()).ok()).map_or(5.0, |m| f64::from(m.difficulty.od));
+        let launch = Launch { difficulty: d, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None };
+        let handoff = ResultsHandoff { record: rec, hits: Vec::new(), events: Vec::new(), od, auto: false };
+        self.show_results(handoff, launch);
     }
 
     /// `Player.Restart` from lazer's pause or fail overlay: the same map again through the loader.
@@ -1391,7 +1482,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             // shortcut: the row keeps only the mod codes joined (no settings, no rate), cut into two letters each; the mods come with their
             // defaults, a code that is not a lazer mod is dropped. Upgrade by keeping the score's `Mod` list on the row.
             HostEvent::Details(osu_lazer::song_select::details::DetailsEvent::ScoreMenu(action, score)) => {
-                if action == osu_lazer::song_select::details::ScoreMenuAction::UseTheseMods {
+                if action == osu_lazer::song_select::details::ScoreMenuAction::WatchReplay {
+                    // the menu's "Watch replay": the same as a click on the row (lazer presents the results, whose replay button watches it)
+                    self.watch_score(score.date_ms);
+                } else if action == osu_lazer::song_select::details::ScoreMenuAction::UseTheseMods {
                     let mods: Vec<osu_lazer::mod_select::model::Mod> = score
                         .mods
                         .as_bytes()
@@ -1631,7 +1725,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let rows = md5.as_deref().map(crate::scores::rows_for).unwrap_or_default();
         if let Some(l) = self.lazer.as_mut() {
             let misses: Vec<u32> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| r.miss).collect()).unwrap_or_default();
-            l.set_scores(&rows, &misses);
+            let replays: Vec<bool> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| crate::replays::path_of(r).is_some()).collect()).unwrap_or_default();
+            l.set_scores(&rows, &misses, &replays);
         }
         self.shell.menu.set_scores(d, rows);
     }
@@ -1685,6 +1780,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.next_track();
         }
         self.sync_scores();
+        self.open_clicked_scores();
         let main_on = self.main_active();
         let flow_on = self.flow_active();
         let Some(host) = self.renderer.as_mut() else { return };

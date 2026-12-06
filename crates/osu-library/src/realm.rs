@@ -411,7 +411,7 @@ impl<'a> Table<'a> {
 
     /// The column called `name`, checked to have type `ty`, to be a list or not and (when given) nullable or not.
     fn col(&self, name: &str, ty: u16, list: bool, nullable: Option<bool>) -> R<Col> {
-        let Some((_, c)) = self.cols.iter().find(|(n, _)| n == name) else { return bad(format!("table {} has no column {name}", self.name)) };
+        let Some((_, c)) = self.cols.iter().find(|(n, _)| n == name) else { return bad(format!("table {} has no column {name} (it has {})", self.name, self.cols.iter().map(|(n, c)| format!("{n}:{}", c.ty)).collect::<Vec<_>>().join(", "))) };
         let is_list = c.attr & A_LIST != 0;
         if c.ty != ty || is_list != list || nullable.is_some_and(|n| n != (c.attr & A_NULLABLE != 0)) {
             return bad(format!("column {}.{name} is type {} attributes {}, not what the reader expects", self.name, c.ty, c.attr));
@@ -844,6 +844,139 @@ pub(crate) fn read_skins(file: &[u8]) -> R<Vec<SkinRow>> {
                 protected: prot.get(row)? != 0,
                 delete_pending: pending.get(row)? != 0,
                 instantiation: insts.string(row)?,
+                files,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// One score of the database.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ScoreRow {
+    /// `ScoreInfo.BeatmapInfo.MD5Hash` ("" when the link is missing)
+    pub beatmap_md5: String,
+    /// `ScoreInfo.Ruleset.OnlineID`
+    pub ruleset: i64,
+    pub total_score: i64,
+    pub max_combo: i64,
+    pub accuracy: f64,
+    pub date_ms: Option<i64>,
+    /// `ScoreInfo.User.Username`
+    pub username: String,
+    /// `ScoreInfo.Mods` (`ModsJson`, the `APIMod` list) and the statistics, as the JSON strings the database keeps
+    pub mods_json: String,
+    pub statistics_json: String,
+    pub maximum_statistics_json: String,
+    pub rank_int: i64,
+    pub delete_pending: bool,
+    /// `ScoreInfo.Hash`
+    pub hash: String,
+    /// File name and sha256 of the score's files (the `.osr` replay among them), in list order.
+    pub files: Vec<(String, String)>,
+}
+
+/// Every score of `client.realm`, in object-key order.
+///
+/// lazer: ScoreInfo (osu.Game/Scoring/ScoreInfo.cs): `Files`, `Hash`, `DeletePending`, `TotalScore`, `MaxCombo`, `Accuracy`, `Date`, `User`,
+/// `Mods` (`ModsJson`), `Statistics` (`StatisticsJson`), `MaximumStatistics` (`MaximumStatisticsJson`), `Rank`, `BeatmapInfo`, `Ruleset`.
+// shortcut: `PP` and `ScoreInfo.OnlineID` are not read; the column names are the Realm property names of lazer 2026.1203.0.
+pub(crate) fn read_scores(file: &[u8]) -> R<Vec<ScoreRow>> {
+    let db = Db::open(file)?;
+    if !db.tables.contains_key("class_Score") {
+        return Ok(Vec::new());
+    }
+    let scores_t = db.table("class_Score")?;
+    let maps_t = db.table("class_Beatmap")?;
+    let user_t = db.table("class_RealmUser")?;
+    let ruleset_t = db.table("class_Ruleset")?;
+    let usage_t = db.table("class_RealmNamedFileUsage")?;
+    let file_t = db.table("class_File")?;
+
+    let c_map = scores_t.col("BeatmapInfo", T_LINK, false, None)?;
+    let c_ruleset = scores_t.col("Ruleset", T_LINK, false, None)?;
+    let c_files = scores_t.col("Files", T_LINK, true, None)?;
+    let c_hash = scores_t.col("Hash", T_STRING, false, None)?;
+    let c_pending = scores_t.col("DeletePending", T_BOOL, false, None)?;
+    let c_total = scores_t.col("TotalScore", T_INT, false, None)?;
+    let c_combo = scores_t.col("MaxCombo", T_INT, false, None)?;
+    let c_acc = scores_t.col("Accuracy", T_DOUBLE, false, None)?;
+    let c_date = scores_t.col("Date", T_TIMESTAMP, false, None)?;
+    let c_user = scores_t.col("User", T_LINK, false, None)?;
+    let c_mods = scores_t.col("Mods", T_STRING, false, None)?;
+    let c_stats = scores_t.col("Statistics", T_STRING, false, None)?;
+    let c_max = scores_t.col("MaximumStatistics", T_STRING, false, None)?;
+    let c_rank = scores_t.col("Rank", T_INT, false, None)?;
+    let m_md5 = maps_t.col("MD5Hash", T_STRING, false, None)?;
+    let u_name = user_t.col("Username", T_STRING, false, None)?;
+    let r_online = ruleset_t.col("OnlineID", T_INT, false, Some(false))?;
+    let f_name = usage_t.col("Filename", T_STRING, false, None)?;
+    let f_file = usage_t.col("File", T_LINK, false, None)?;
+    let h_hash = file_t.col("Hash", T_STRING, false, None)?;
+
+    let maps_idx = maps_t.key_index()?;
+    let user_idx = user_t.key_index()?;
+    let ruleset_idx = ruleset_t.key_index()?;
+    let usage_idx = usage_t.key_index()?;
+    let file_idx = file_t.key_index()?;
+    let missing = |t: &str, k: i64| RealmError(format!("a link points to a missing {t} object (key {k})"));
+
+    let mut out = Vec::with_capacity(scores_t.rows());
+    for li in 0..scores_t.leaves.len() {
+        let hashes = scores_t.strings(li, c_hash)?;
+        let pending = scores_t.cell(li, c_pending)?;
+        let totals = scores_t.cell(li, c_total)?;
+        let combos = scores_t.cell(li, c_combo)?;
+        let accs = scores_t.cell(li, c_acc)?;
+        let dates = scores_t.cell(li, c_date)?;
+        let mods = scores_t.strings(li, c_mods)?;
+        let stats = scores_t.strings(li, c_stats)?;
+        let maxes = scores_t.strings(li, c_max)?;
+        let ranks = scores_t.cell(li, c_rank)?;
+        for row in 0..scores_t.leaves[li].rows {
+            let beatmap_md5 = match scores_t.link(li, c_map, row)? {
+                Some(k) => {
+                    let (ml, mr) = maps_idx.find(k).ok_or_else(|| missing("Beatmap", k))?;
+                    maps_t.strings(ml, m_md5)?.string(mr)?
+                }
+                None => String::new(),
+            };
+            let ruleset = match scores_t.link(li, c_ruleset, row)? {
+                Some(k) => {
+                    let (rl, rr) = ruleset_idx.find(k).ok_or_else(|| missing("Ruleset", k))?;
+                    ruleset_t.cell(rl, r_online)?.get(rr)?
+                }
+                None => -1,
+            };
+            let username = match scores_t.link(li, c_user, row)? {
+                Some(k) => {
+                    let (ul, ur) = user_idx.find(k).ok_or_else(|| missing("RealmUser", k))?;
+                    user_t.strings(ul, u_name)?.string(ur)?
+                }
+                None => String::new(),
+            };
+            let mut files = Vec::new();
+            for key in list_keys(file, scores_t.list_root(li, c_files, row)?)? {
+                let (ul, ur) = usage_idx.find(key).ok_or_else(|| missing("RealmNamedFileUsage", key))?;
+                let name = usage_t.strings(ul, f_name)?.string(ur)?;
+                let Some(fk) = usage_t.link(ul, f_file, ur)? else { return bad("a file usage without a file") };
+                let (hl, hr) = file_idx.find(fk).ok_or_else(|| missing("File", fk))?;
+                files.push((name, file_t.strings(hl, h_hash)?.string(hr)?));
+            }
+            out.push(ScoreRow {
+                beatmap_md5,
+                ruleset,
+                total_score: totals.get(row)?,
+                max_combo: combos.get(row)?,
+                accuracy: accs.f64(row)?,
+                date_ms: timestamp(&dates, file, row)?,
+                username,
+                mods_json: mods.string(row)?,
+                statistics_json: stats.string(row)?,
+                maximum_statistics_json: maxes.string(row)?,
+                rank_int: ranks.get(row)?,
+                delete_pending: pending.get(row)? != 0,
+                hash: hashes.string(row)?,
                 files,
             });
         }
