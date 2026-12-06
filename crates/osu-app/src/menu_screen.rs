@@ -1326,6 +1326,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             HostEvent::ModsChanged(mods) => {
                 self.shell.menu.set_options(crate::lazer_mods::options_from_mods(&mods));
+                let options = *self.shell.menu.options();
+                if let Some(l) = self.lazer.as_mut() {
+                    l.mods_changed(&options);
+                }
                 let ignored = crate::lazer_mods::unwired(&mods);
                 if !ignored.is_empty() {
                     self.shell.notice = Some(crate::notice::Notice::new(format!("Not applied in this game: {}", ignored.join(", "))));
@@ -1401,6 +1405,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             Key::End => Some(HostKey::End),
             Key::Enter => Some(HostKey::Enter),
             Key::Escape => Some(HostKey::Escape),
+            Key::Tab if self.lazer.as_ref().is_some_and(|l| l.host.mods_open()) => Some(HostKey::Tab),
             Key::F(n @ 1..=3) => Some(HostKey::F(n)),
             _ => None,
         };
@@ -1413,7 +1418,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             (None, Key::Backspace) => {
                 if let Some(l) = self.lazer.as_mut() {
-                    l.host.backspace();
+                    if l.host.mods_open() {
+                        l.host.key(HostKey::Backspace, true);
+                    } else {
+                        l.host.backspace();
+                    }
                 }
             }
             // the practice keys (F4 to F12) are the stable menu's
@@ -1668,6 +1677,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             PhysicalKey::Code(c) => Some(c),
             _ => None,
         };
+        // the open mod select: Tab, Backspace and the letters are its keys (the typed text follows below)
+        if pressed
+            && let Some(l) = self.lazer.as_mut()
+            && l.host.mods_open()
+            && let Some(hk) = code.and_then(lazer_select::mods_host_key)
+            && (!event.repeat || hk == HostKey::Backspace)
+        {
+            l.host.key(hk, true);
+        }
         if let Some(hk) = code.and_then(lazer_select::host_key) {
             // a held F key or Esc acts once; the navigation keys repeat (the framework repeats key bindings)
             let once = matches!(hk, HostKey::F(_) | HostKey::Escape | HostKey::Shift | HostKey::Enter);

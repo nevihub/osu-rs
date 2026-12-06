@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "note": "mod select, search box (target mod-select): type 'h' then 'd' (a letter is a key press with its text), backspace twice, type 'ez', Enter selects the preselected mod and selects all text, Tab takes focus away, Q toggles the first visible mod of the first column, Tab again, Escape (the text box lets go of focus), Escape (hides the overlay).",
+  "events": [
+    { "t": 3000, "type": "text", "text": "h" },
+    { "t": 3000, "type": "key_down", "key": "H" },
+    { "t": 3060, "type": "key_up", "key": "H" },
+    { "t": 3500, "type": "text", "text": "d" },
+    { "t": 3500, "type": "key_down", "key": "D" },
+    { "t": 3560, "type": "key_up", "key": "D" },
+    { "t": 5000, "type": "key", "key": "BackSpace" },
+    { "t": 5400, "type": "key", "key": "BackSpace" },
+    { "t": 6500, "type": "text", "text": "e" },
+    { "t": 6500, "type": "key_down", "key": "E" },
+    { "t": 6560, "type": "key_up", "key": "E" },
+    { "t": 6700, "type": "text", "text": "z" },
+    { "t": 6700, "type": "key_down", "key": "Z" },
+    { "t": 6760, "type": "key_up", "key": "Z" },
+    { "t": 8000, "type": "key", "key": "Enter", "note": "toggles the preselected mod (Easy) and selects all text" },
+    { "t": 9500, "type": "key", "key": "Tab", "note": "the text box lets go of focus" },
+    { "t": 11000, "type": "key", "key": "Q", "note": "first visible mod of the first column" },
+    { "t": 12500, "type": "key", "key": "Tab", "note": "focus again" },
+    { "t": 14000, "type": "key", "key": "Escape", "note": "the text box lets go of focus" },
+    { "t": 15500, "type": "key", "key": "Escape", "note": "hides the overlay" }
+  ]
+}

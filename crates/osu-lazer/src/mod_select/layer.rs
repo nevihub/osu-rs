@@ -27,6 +27,10 @@ pub struct ModsLayer {
     /// `ScheduleAfterChildren` of `PopIn`: the columns scroll in once the first layout is done
     scroll_pending: bool,
     mods: Vec<Mod>,
+    /// the time of the last frame (`PopOut` starts its blur timer from it)
+    now: f64,
+    /// what the typing wrote to the event trace (samples), until the host takes it
+    pub pending: crate::report::Pending,
 }
 
 fn rel(tree: &mut Tree, n: NodeId, axes: Axes) {
@@ -49,7 +53,7 @@ impl ModsLayer {
         tree.set_y(slot, -12.0);
         let footer = ModFooter::new(tree, input, slot, &env, &map);
         let overlay = ModSelect::new(tree, input, layer, env);
-        ModsLayer { overlay, footer, open: false, map, footer_version: u64::MAX, scroll_pending: false, mods: Vec::new() }
+        ModsLayer { overlay, footer, open: false, map, footer_version: u64::MAX, scroll_pending: false, mods: Vec::new(), now: 0.0, pending: Default::default() }
     }
 
     pub fn is_open(&self) -> bool {
@@ -78,8 +82,20 @@ impl ModsLayer {
             return;
         }
         self.open = false;
-        self.overlay.hide(tree);
+        self.overlay.hide(tree, self.now);
         self.footer.hide(tree);
+    }
+
+    /// A key press while open (lazer's `OnKeyDown` and `GlobalAction` routing of the overlay); returns whether the overlay took it.
+    pub fn key_down(&mut self, tree: &mut Tree, key: Key) -> bool {
+        self.open && self.overlay.key_down(tree, key, &mut self.pending)
+    }
+
+    /// Text typed while open (`TextInput`).
+    pub fn text_input(&mut self, tree: &mut Tree, s: &str) {
+        if self.open {
+            self.overlay.text_input(tree, s, &mut self.pending);
+        }
     }
 
     /// The numbers of the difficulty changed while the overlay is on screen.
@@ -107,6 +123,10 @@ impl ModsLayer {
             tree.update();
             self.overlay.scroll_in(tree);
         }
+        self.now = now;
+        // the previous frame's layout is done: the search box's caret follows its text
+        self.overlay.after_layout(tree);
+        self.overlay.before_input(tree, now);
         self.overlay.update(tree, input, dt, now);
         for e in self.overlay.take_events() {
             match e {

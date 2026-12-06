@@ -68,6 +68,7 @@ pub struct ModSelectSlice {
     show_state: u8,
     circulars: Circulars,
     closed: bool,
+    hidden: bool,
 }
 
 impl ModSelectSlice {
@@ -128,6 +129,7 @@ impl ModSelectSlice {
             show_state: 0,
             circulars,
             closed: false,
+            hidden: false,
         }
     }
 
@@ -183,11 +185,26 @@ impl ModSelectSlice {
             let l = self.tree.delay(self.shell.left, 1.5);
             self.tree.seq_append_op(l, Op::FadeTo { alpha: 1.0, duration: 100.0, easing: Easing::OutQuint });
         }
+        self.overlay.before_input(&mut self.tree, t);
         let mut inputs: Vec<Input> = Vec::new();
         while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
             let e = self.script[self.script_done].clone();
             self.script_done += 1;
-            script_input(&e, &mut inputs);
+            match e["type"].as_str().unwrap_or("") {
+                // `TextInputSource.TriggerTextInput`: reaches the focused text box at once
+                "text" => {
+                    if !self.hidden {
+                        let s = e["text"].as_str().expect("text").to_string();
+                        self.overlay.text_input(&mut self.tree, &s, &mut self.pending);
+                    }
+                }
+                kind => {
+                    if (kind == "key" || kind == "key_down") && !self.hidden {
+                        self.overlay.key_down(&mut self.tree, Key::parse(e["key"].as_str().expect("key name")), &mut self.pending);
+                    }
+                    script_input(&e, &mut inputs);
+                }
+            }
         }
         self.input.update(&mut self.tree, t, &inputs);
         self.overlay.update(&mut self.tree, &mut self.input, dt, t);
@@ -197,7 +214,20 @@ impl ModSelectSlice {
                     let s = describe(&self.overlay.selected());
                     self.selected_log.push((t, s));
                 }
-                ModSelectEvent::Close => self.closed = true,
+                ModSelectEvent::Close => {
+                    // the footer's back button: `hideOverlay()` -> `Hide()`, and the footer goes with it (`hideFooterOnPopOut`)
+                    if !self.hidden {
+                        self.hidden = true;
+                        self.closed = true;
+                        self.overlay.hide(&mut self.tree, t);
+                        self.footer.hide(&mut self.tree);
+                        let s = self.tree.delay(self.shell.root, 0.0);
+                        self.tree.seq_append_op(s, Op::MoveToY { y: 75.0, duration: 500.0, easing: Easing::OutQuint });
+                        self.tree.seq_then(s, 0.0);
+                        self.tree.seq_append_op(s, Op::FadeTo { alpha: 0.0, duration: 0.0, easing: Easing::None });
+                        self.tree.apply_op(self.shell.left, Op::FadeTo { alpha: 0.0, duration: 500.0, easing: Easing::OutQuint });
+                    }
+                }
             }
         }
         let version = self.overlay.selection.borrow().version;
@@ -211,6 +241,8 @@ impl ModSelectSlice {
             self.overlay.deselect_all();
         }
         self.tree.update();
+        // `UpdateAfterChildren` of the search box: the caret and the placeholder, once the characters are laid out
+        self.overlay.after_layout(&mut self.tree);
         self.circulars.update(&mut self.tree);
         self.tree.update();
         self.sink.borrow_mut().clear();

@@ -4,13 +4,17 @@
 //! ModCustomisationPanel.cs, ModCustomisationHeader.cs, ModCustomisationSection.cs, osu.Game/Graphics/Containers/ShearedOverlayContainer.cs,
 //! ShearedOverlayHeader.cs, osu.Game/Graphics/UserInterfaceV2/ShearedSearchTextBox.cs
 //!
-//! shortcut: the search box is drawn but takes no text (no column filtering); the context menu is built hidden and never opens; the
+//! The search box takes text, filters the columns and handles the keyboard like lazer (`search.rs`, `text_input`, `key_down`).
+//!
+//! shortcut: the context menu is built hidden and never opens; the
 //! `TrianglesV2` of a column header draws no triangles; enum and seed settings of a mod have no control (they stay at their default);
 //! the preset column and the select all button do not exist (lazer's `UserModSelectOverlay` has neither offline); the customisation
 //! panel's slider and checkbox are the player loader's (`player_loader::widgets`), not `SettingsSlider`.
 
 use super::model::*;
 use super::parts::*;
+use super::search::SearchBox;
+use crate::report::Reporter;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
 use crate::player_loader::widgets::{Env as WidgetEnv, Flag, IconButton, LoaderGlyphs, Num};
 use crate::player_loader::settings::{CheckItem, SliderItem};
@@ -139,6 +143,8 @@ impl ModSelectEnv {
 }
 
 struct Column {
+    /// `UserModColumn`
+    node: NodeId,
     scroll: Scroll,
     panels: Vec<ModPanel>,
     /// `TopLevelContent`
@@ -197,6 +203,12 @@ pub struct ModSelect {
     /// `ModSpeedHotkeyHandler`
     pub hotkeys: NodeId,
     key_events: Rc<RefCell<Vec<ModSelectEvent>>>,
+    /// `ShearedSearchTextBox`
+    pub search: SearchBox,
+    /// the search term the columns were last filtered by
+    applied_term: String,
+    /// when the focus manager drops the focus of a hidden overlay (`PopOut` has run: 216 ms later in lazer)
+    blur_at: Option<f64>,
 }
 
 fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
@@ -318,12 +330,12 @@ impl ModSelect {
         let above = tree.add(popover_content, Kind::Container);
         rel(tree, above, Axes::BOTH);
         tree.set_padding(above, pad(0.0, 100.0, 15.0, 100.0));
-        let search = build_search_box(tree, above, &env, p);
+        let search = SearchBox::build(tree, above, env.search.clone(), p);
         let mut custom = build_customisation(tree, input, above, &env, p);
         // `ModCustomisationPanel.ReceivePositionalInputAt => true` while `HandlePositionalInput` (expanded): the panel is a blocking layer over
         // the whole overlay, and a click on it collapses the panel. `aboveColumnsContent` stands in for it (the same area, in front of the columns).
         custom.above = above;
-        custom.dimmed = vec![column_scroll.root, search];
+        custom.dimmed = vec![column_scroll.root, search.root];
         {
             let collapse = custom.collapse_request.clone();
             input.set_handler(
@@ -356,7 +368,7 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events }
+        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None }
     }
 
     /// `ModSelectOverlay.PopIn`: the overlay fades in, the header and the search row slide in, the columns come from above and below one
@@ -371,11 +383,23 @@ impl ModSelect {
         let s = tree.delay(self.above, delay);
         tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
         tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
-        for (i, c) in self.columns.iter().enumerate() {
-            let s = tree.delay(c.top, delay + i as f64 * 30.0);
-            tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
-            tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
+        // lazer: `allFiltered` columns appear at once, the others one after the other, from above and below in turn
+        let mut non_filtered = 0usize;
+        for c in self.columns.iter() {
+            let all_filtered = c.panels.iter().all(|p| !p.visible);
+            let (col_delay, duration) = if all_filtered { (0.0, 0.0) } else { (non_filtered as f64 * 30.0, FADE_IN) };
+            let start_y = if all_filtered { 0.0 } else if non_filtered.is_multiple_of(2) { -DISTANCE } else { DISTANCE };
+            tree.set_y(c.top, start_y);
+            let s = tree.delay(c.top, delay + col_delay);
+            tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration, easing: Easing::OutQuint });
+            tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration, easing: Easing::OutQuint });
+            if !all_filtered {
+                non_filtered += 1;
+            }
         }
+        // `setTextBoxFocus(textSearchStartsActive.Value)`
+        self.blur_at = None;
+        self.set_text_box_focus(tree, true);
     }
 
     /// The state `PopOut` leaves (and the one the overlay is built in): invisible, the parts off to their start places.
@@ -394,11 +418,33 @@ impl ModSelect {
         }
     }
 
-    /// `ModSelectOverlay.PopOut`: the overlay fades out.
-    // shortcut: lazer also moves the columns away (MoveToY(+-distance, 200, InQuint)) and fades the header; here only the whole overlay
-    // fades (200 ms OutQuint), when the leaving motion matters
-    pub fn hide(&mut self, tree: &mut Tree) {
-        tree.apply_op(self.root, Op::FadeTo { alpha: 0.0, duration: 200.0, easing: Easing::OutQuint });
+    /// `ModSelectOverlay.PopOut` (with `ShearedOverlayContainer.PopOut`) and `Hide`'s clearing of the search.
+    pub fn hide(&mut self, tree: &mut Tree, now: f64) {
+        const FADE_OUT: f64 = 500.0;
+        // ShearedOverlayContainer.PopOut
+        tree.apply_op(self.root, Op::FadeOut { duration: FADE_OUT, easing: Easing::OutQuint });
+        tree.apply_op(self.header, Op::MoveToY { y: -HEADER_HEIGHT, duration: FADE_OUT, easing: Easing::OutQuint });
+        tree.apply_op(self.above, Op::FadeOut { duration: FADE_OUT / 2.0, easing: Easing::OutQuint });
+        tree.apply_op(self.above, Op::MoveToY { y: -DISTANCE, duration: FADE_OUT / 2.0, easing: Easing::OutQuint });
+        let mut non_filtered = 0usize;
+        for c in self.columns.iter() {
+            let all_filtered = c.panels.iter().all(|p| !p.visible);
+            let duration = if all_filtered { 0.0 } else { FADE_OUT };
+            let y = if all_filtered { 0.0 } else if non_filtered.is_multiple_of(2) { -DISTANCE } else { DISTANCE };
+            tree.apply_op(c.top, Op::MoveToY { y, duration, easing: Easing::OutQuint });
+            tree.apply_op(c.top, Op::FadeOut { duration, easing: Easing::OutQuint });
+            if !all_filtered {
+                non_filtered += 1;
+            }
+        }
+        // `customisationPanel.ExpandedState.Value = Collapsed`
+        self.custom.collapse_request.set(true);
+        // `Hide()`: `SearchTextBox.Current.Value = string.Empty`
+        if self.search.set_text(tree, "") {
+            self.apply_search_term(tree);
+        }
+        // the focus manager lets go of a hidden overlay's text box once it is no longer present
+        self.blur_at = Some(now + 216.0);
     }
 
     /// `ScheduleAfterChildren(() => { columnScroll.ScrollToEnd(false); columnScroll.ScrollTo(0); })`: the columns scroll in from the right.
@@ -435,8 +481,33 @@ impl ModSelect {
         self.selection.borrow_mut().deselect_all();
     }
 
+    /// The search box's `Update` (its placeholder text and the caret's beat) runs before the frame's input is handled.
+    pub fn before_input(&mut self, tree: &mut Tree, now: f64) {
+        self.search.update(tree, now, "tab to search...", "search...");
+    }
+
+    /// `UpdateAfterChildren`: the search box's caret and placeholder, once the characters are laid out (run after the frame's layout).
+    pub fn after_layout(&mut self, tree: &mut Tree) {
+        self.search.update_after_children(tree);
+        self.update_scroll_padding(tree);
+    }
+
+    /// `ScrollbarOverlapsContent = false`: the content makes room for a scrollbar while it overflows (a filtered column that fits loses it).
+    fn update_scroll_padding(&mut self, tree: &mut Tree) {
+        for c in &mut self.columns {
+            let overflow = c.scroll.available_content(tree) > c.scroll.displayable_content(tree) + 1.0;
+            tree.set_padding(c.scroll.content, if overflow { pad(0.0, 13.0, 0.0, 0.0) } else { MarginPadding::ZERO });
+        }
+        let overflow = self.column_scroll.available_content(tree) > self.column_scroll.displayable_content(tree) + 1.0;
+        tree.set_padding(self.column_scroll.content, if overflow { pad(0.0, 0.0, 13.0, 0.0) } else { MarginPadding::ZERO });
+    }
+
     /// One frame: panel clicks, panel states, the scrolls and the customisation panel. `elapsed` is ms since the last frame.
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
+        if self.blur_at.is_some_and(|t| now >= t) {
+            self.blur_at = None;
+            self.set_text_box_focus(tree, false);
+        }
         // the close button
         if self.close.clicked.replace(false) {
             self.key_events.borrow_mut().push(ModSelectEvent::Close);
@@ -472,12 +543,9 @@ impl ModSelect {
         // the scrolls, with `ScrollbarOverlapsContent = false`
         for c in &mut self.columns {
             c.scroll.update_after_children(tree, elapsed);
-            let overflow = c.scroll.available_content(tree) > c.scroll.displayable_content(tree) + 1.0;
-            tree.set_padding(c.scroll.content, if overflow { pad(0.0, 13.0, 0.0, 0.0) } else { MarginPadding::ZERO });
         }
         self.column_scroll.update_after_children(tree, elapsed);
-        let overflow = self.column_scroll.available_content(tree) > self.column_scroll.displayable_content(tree) + 1.0;
-        tree.set_padding(self.column_scroll.content, if overflow { pad(0.0, 0.0, 13.0, 0.0) } else { MarginPadding::ZERO });
+        self.update_scroll_padding(tree);
         self.update_column_activity(tree);
         self.update_customisation(tree, input, elapsed, now);
     }
@@ -713,63 +781,7 @@ fn build_column(tree: &mut Tree, input: &mut InputManager, flow: NodeId, ty: Mod
         panels.push(add_panel(tree, input, items, def, &env.parts));
     }
     // ModSelectColumn.Active starts true: white
-    Column { scroll, panels, top, dim, active: true }
-}
-
-fn build_search_box(tree: &mut Tree, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> NodeId {
-    // ShearedSearchTextBox: Width 300, `HEIGHT = 42`, `Shear = SHEAR`
-    let root = named(tree, parent, "ShearedSearchTextBox");
-    tree.set_shear(root, v2(SHEAR, 0.0));
-    tree.set_size(root, v2(300.0, 42.0));
-    tree.set_masking(root, true);
-    tree.set_corner_radius(root, PANEL_CORNER_RADIUS);
-    let bg = fill_box(tree, root);
-    tree.set_colour(bg, col(p.background3()));
-    let grid = tree.add(root, Kind::Grid);
-    rel(tree, grid, Axes::BOTH);
-    tree.set_grid_dimensions(grid, &[], &[Dimension::DISTRIBUTED, Dimension::with_mode(GridSizeMode::Absolute, 50.0)]);
-    let text_box = tree.add_grid_cell(grid, 0, 0, Kind::Container);
-    tree.set_type_name(text_box, "InnerSearchTextBox");
-    rel(tree, text_box, Axes::BOTH);
-    at(tree, text_box, Anchor::CENTRE_LEFT);
-    tree.set_masking(text_box, true);
-    tree.set_corner_radius(text_box, PANEL_CORNER_RADIUS);
-    let tb = fill_box(tree, text_box);
-    tree.set_colour(tb, col(p.background4()));
-    let tc = tree.add(text_box, Kind::Container);
-    tree.set_relative_size_axes(tc, Axes::Y);
-    tree.set_auto_size_axes(tc, Axes::X);
-    tree.set_height(tc, 0.5);
-    at(tree, tc, Anchor::CENTRE_LEFT);
-    tree.set_position(tc, v2(10.0, 0.0));
-    tree.set_shear(tc, v2(-SHEAR, 0.0));
-    let placeholder = text(tree, tc, "search...", font(Typeface::Torus, 21.0, FontWeight::SemiBold));
-    tree.set_type_name(placeholder, "SearchPlaceholder");
-    at(tree, placeholder, Anchor::CENTRE_LEFT);
-    tree.set_colour(placeholder, col(p.foreground1()));
-    tree.set_shadow(placeholder, false);
-    let caret = named(tree, tc, "OsuCaret");
-    at(tree, caret, Anchor::CENTRE_LEFT);
-    tree.set_size(caret, v2(3.0, 21.0));
-    tree.set_position(caret, v2(-1.5, 0.0));
-    let beat = named(tree, caret, "CaretBeatSyncedContainer");
-    rel(tree, beat, Axes::BOTH);
-    tree.set_height(beat, 0.9);
-    at(tree, beat, Anchor::CENTRE_LEFT);
-    tree.set_masking(beat, true);
-    tree.set_corner_radius(beat, 1.0);
-    tree.set_alpha(beat, 0.7);
-    let _ = fill_box(tree, beat);
-    let tf = tree.add(tc, Kind::FillFlow);
-    at(tree, tf, Anchor::CENTRE_LEFT);
-    tree.set_direction(tf, FillDirection::Horizontal);
-    tree.set_auto_size_axes(tf, Axes::BOTH);
-    let icon = tree.add_grid_cell(grid, 0, 1, Kind::Sprite);
-    osu_ui::icons::init_sprite_icon(tree, icon, env.search.clone());
-    tree.set_size(icon, v2(16.0, 16.0));
-    at(tree, icon, Anchor::CENTRE);
-    tree.set_shear(icon, v2(-SHEAR, 0.0));
-    root
+    Column { node: column, scroll, panels, top, dim, active: true }
 }
 
 fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> Customisation {
@@ -1047,5 +1059,207 @@ fn is_under(tree: &Tree, mut n: NodeId, ancestor: NodeId) -> bool {
             Some(p) => n = p,
             None => return false,
         }
+    }
+}
+
+// ---- the search box: filtering, preselection, focus and the keys ----
+
+/// lazer: `ModPanel.FilterTerms`
+fn filter_terms(def: &ModDef) -> [String; 3] {
+    [def.name.to_string(), def.name.replace(' ', ""), def.acronym.to_string()]
+}
+
+/// lazer: `SearchContainer.checkTerm` (contiguous): `haystack.Contains(needle, StringComparison.OrdinalIgnoreCase)`
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// lazer: `SearchContainer.matchSubTree` for a `ModPanel`: every term of the search is part of one of the panel's filter terms.
+fn mod_matches(def: &ModDef, terms: &[&str]) -> bool {
+    let filter = filter_terms(def);
+    terms.iter().all(|t| filter.iter().any(|f| contains_ignore_case(f, t)))
+}
+
+/// lazer: SequentialModHotkeyHandler.Create
+fn sequential_hotkeys(ty: ModType) -> &'static [&'static str] {
+    match ty {
+        ModType::DifficultyReduction => &["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+        ModType::DifficultyIncrease => &["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+        ModType::Automation => &["Z", "X", "C", "V", "B", "N", "M"],
+        _ => &[],
+    }
+}
+
+/// Keys the focused text box takes as text input (the framework hands `TextInput` to the focused box with the key press).
+fn is_text_key(key: Key) -> bool {
+    let n = key.name();
+    n == "Space" || (n.len() == 1 && n.as_bytes()[0].is_ascii_uppercase()) || n.starts_with("Number")
+}
+
+impl ModSelect {
+    /// `SearchTextBox.Current.BindValueChanged`: every column filters by the new term, then, with the focus, the preselection follows.
+    fn apply_search_term(&mut self, tree: &mut Tree) {
+        let term = self.search.text().to_string();
+        let terms: Vec<&str> = term.split(' ').filter(|t| !t.is_empty()).collect();
+        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
+            for (pi, def) in defs.iter().enumerate() {
+                let matching = mod_matches(def, &terms);
+                self.columns[ci].panels[pi].set_visible(tree, matching);
+            }
+            // ModColumn.updateState: `Alpha = availableMods.All(mod => !mod.Visible) ? 0 : 1`
+            let any = self.columns[ci].panels.iter().any(|p| p.visible);
+            tree.set_alpha(self.columns[ci].node, if any { 1.0 } else { 0.0 });
+        }
+        self.applied_term = term;
+        if self.search.has_focus() {
+            self.preselect_mod(tree);
+        }
+    }
+
+    /// lazer: ModSelectOverlay.preselectMod
+    fn preselect_mod(&mut self, tree: &mut Tree) {
+        let term = self.search.text().to_string();
+        // the visible mods of the present columns, in column order
+        let mut visible: Vec<(usize, usize, &'static ModDef)> = Vec::new();
+        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            if !self.columns[ci].panels.iter().any(|p| p.visible) {
+                continue;
+            }
+            for (pi, def) in ModDef::of_type(*ty).enumerate() {
+                if self.columns[ci].panels[pi].visible {
+                    visible.push((ci, pi, def));
+                }
+            }
+        }
+        // an exact acronym or name match, or otherwise the first visible mod
+        let matching = visible
+            .iter()
+            .find(|(_, _, d)| d.acronym.eq_ignore_ascii_case(&term) || d.name.eq_ignore_ascii_case(&term))
+            .or_else(|| visible.first())
+            .map(|(c, p, _)| (*c, *p));
+        for ci in 0..self.columns.len() {
+            for pi in 0..self.columns[ci].panels.len() {
+                let on = matching == Some((ci, pi)) && !term.is_empty();
+                self.columns[ci].panels[pi].set_preselected(tree, on);
+            }
+        }
+    }
+
+    fn clear_preselection(&mut self, tree: &mut Tree) {
+        for c in &mut self.columns {
+            for p in &mut c.panels {
+                p.set_preselected(tree, false);
+            }
+        }
+    }
+
+    /// lazer: ModSelectOverlay.setTextBoxFocus
+    pub fn set_text_box_focus(&mut self, tree: &mut Tree, focus: bool) {
+        if focus {
+            self.search.take_focus(tree);
+            self.preselect_mod(tree);
+        } else {
+            self.search.kill_focus(tree);
+            self.clear_preselection(tree);
+        }
+    }
+
+    /// Text typed while the overlay is open (`TextInput`): goes to the search box when it has the focus.
+    pub fn text_input(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
+        if self.search.insert(tree, s, to) {
+            self.apply_search_term(tree);
+        }
+    }
+
+    /// `ModSelectOverlay.OnPressed(Select)`
+    fn select_pressed(&mut self) -> bool {
+        if self.search.text().is_empty() {
+            self.key_events.borrow_mut().push(ModSelectEvent::Close);
+            return true;
+        }
+        // `AllAvailableMods.SingleOrDefault(m => m.Preselected.Value)`
+        let mut found = None;
+        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            for (pi, def) in ModDef::of_type(*ty).enumerate() {
+                if self.columns[ci].panels[pi].is_preselected() {
+                    found = Some(def.index());
+                }
+            }
+        }
+        if let Some(idx) = found {
+            let mut s = self.selection.borrow_mut();
+            let on = !s.active[idx];
+            s.set_active(idx, on);
+            drop(s);
+            self.search.select_all();
+        }
+        true
+    }
+
+    /// A key press while the overlay is open, as lazer routes it: the focused search box first, then the overlay's own `OnKeyDown`
+    /// (`Tab`), the `GlobalAction`s (`Select`, `Back`, `DeselectAllMods`) and the column hotkeys. Returns whether it was handled.
+    pub fn key_down(&mut self, tree: &mut Tree, key: Key, to: &mut dyn Reporter) -> bool {
+        let focused = self.search.has_focus();
+        let expanded = self.custom.expanded;
+        if key == Key::TAB {
+            // lazer: ModSelectOverlay.OnKeyDown
+            if !expanded {
+                self.set_text_box_focus(tree, !focused);
+            }
+            return true;
+        }
+        if key == Key::ESCAPE {
+            // GlobalAction.Back: the customisation panel first, then the focused text box (`ClearTextOnBackKey`), then the overlay
+            if expanded {
+                self.custom.collapse_request.set(true);
+                return true;
+            }
+            if focused && self.search.back_pressed(tree, to) {
+                self.apply_search_term(tree);
+                return true;
+            }
+            self.key_events.borrow_mut().push(ModSelectEvent::Close);
+            return true;
+        }
+        let backspace = Key::parse("BackSpace");
+        if focused {
+            if key == backspace {
+                if self.search.backspace(tree, to) {
+                    self.apply_search_term(tree);
+                }
+                return true;
+            }
+            if key == Key::ENTER {
+                return self.select_pressed();
+            }
+            return is_text_key(key);
+        }
+        if key == Key::ENTER || key == Key::SPACE {
+            return self.select_pressed();
+        }
+        if key == backspace {
+            // GlobalAction.DeselectAllMods: the footer's button, unless the customisation panel is open
+            if !expanded {
+                self.deselect_all();
+                return true;
+            }
+            return false;
+        }
+        // ModColumn.OnKeyDown: `SequentialModHotkeyHandler`
+        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            let keys = sequential_hotkeys(*ty);
+            let Some(index) = keys.iter().position(|k| Key::parse(k) == key) else { continue };
+            let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
+            let visible: Vec<usize> = (0..defs.len()).filter(|pi| self.columns[ci].panels[*pi].visible).collect();
+            if let Some(pi) = visible.get(index) {
+                let idx = defs[*pi].index();
+                let mut s = self.selection.borrow_mut();
+                let on = !s.active[idx];
+                s.set_active(idx, on);
+                return true;
+            }
+        }
+        false
     }
 }

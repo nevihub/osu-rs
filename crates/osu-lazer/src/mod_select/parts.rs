@@ -237,6 +237,9 @@ pub struct ModPanel {
     accent: Color4,
     provider: OverlayColourProvider,
     shown: Option<PanelLook>,
+    /// `ModState.Visible` (`MatchingTextFilter && ValidForSelection`)
+    pub visible: bool,
+    preselected: bool,
 }
 
 /// `new IncompatibilityDisplayingModPanel(mod)`, loaded, in the idle state.
@@ -312,7 +315,7 @@ pub fn add_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, def:
             }),
         );
     }
-    let mut panel = ModPanel { root, def, input: input_state, content, background, switch_container, main_content, text_background, text_flow, small, accent, provider: p, shown: None };
+    let mut panel = ModPanel { root, def, input: input_state, content, background, switch_container, main_content, text_background, text_flow, small, accent, provider: p, shown: None, visible: true, preselected: false };
     panel.apply(tree, PanelLook { active: false, incompatible: false, hovered: false, mouse_down: false }, 0.0);
     panel
 }
@@ -327,6 +330,32 @@ fn truncating(tree: &mut Tree, t: NodeId) {
 }
 
 impl ModPanel {
+    /// lazer: ModPanel.updateFilterState: `this.FadeTo(Visible ? 1 : 0)`
+    pub fn set_visible(&mut self, tree: &mut Tree, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+            tree.apply_op(self.root, Op::FadeTo { alpha: if visible { 1.0 } else { 0.0 }, duration: 0.0, easing: Easing::None });
+        }
+    }
+
+    pub fn is_preselected(&self) -> bool {
+        self.preselected
+    }
+
+    /// lazer: ModPanel `Preselected.BindValueChanged`: a hollow glow of the accent colour around the content.
+    pub fn set_preselected(&mut self, tree: &mut Tree, on: bool) {
+        if self.preselected == on {
+            return;
+        }
+        self.preselected = on;
+        let effect = if on {
+            EdgeEffect { kind: EdgeEffectType::Glow, radius: 2.0, roundness: 0.0, offset: Vec2::ZERO, colour: self.accent, hollow: true }
+        } else {
+            EdgeEffect::default()
+        };
+        tree.set_edge_effect(self.content, effect);
+    }
+
     /// The look the input state and `active` ask for; applies `UpdateState` when it changed.
     pub fn update(&mut self, tree: &mut Tree, active: bool, incompatible: bool) {
         let look = PanelLook { active, incompatible, hovered: self.input.hovered.get(), mouse_down: self.input.mouse_down.get() };

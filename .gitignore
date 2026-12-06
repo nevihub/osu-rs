@@ -21,3 +21,4 @@ __pycache__/
 /osu-rs-new.exe
 /crates/*/proof/**/*.png
 /crates/*/proof/*.png
+reference/golden/mod-select-search/

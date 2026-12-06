@@ -12,5 +12,6 @@ pub mod layer;
 pub mod model;
 pub mod overlay;
 pub mod parts;
+pub mod search;
 pub mod slice;
 mod table;

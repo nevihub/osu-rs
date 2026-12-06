@@ -348,6 +348,8 @@ pub struct LazerSelect {
     assets: PathBuf,
     last_frame: Option<std::time::Instant>,
     started: std::time::Instant,
+    /// the difficulty whose carousel star rating `mods_changed` replaced with a mod-adjusted one
+    mod_stars: Option<(u32, u16)>,
 }
 
 impl LazerSelect {
@@ -364,6 +366,7 @@ impl LazerSelect {
             assets,
             last_frame: None,
             started: std::time::Instant::now(),
+            mod_stars: None,
         };
         s.install_loader();
         s
@@ -404,6 +407,37 @@ impl LazerSelect {
             }
         }
         info
+    }
+
+    /// `BeatmapDifficultyCache.GetBindableDifficultyAsync(beatmap, ruleset, mods)` for the selected difficulty: the mod select's footer and the song select show
+    /// its star rating for the mods of `options` (osu-pp's `stars` with the legacy bits and the clock rate; with no difficulty-changing mod the library's value).
+    // shortcut: only the selected difficulty is recalculated (lazer also rates every other difficulty of the set and the carousel's panels with the mods), and
+    // on the calling thread (one difficulty calculation per change of the mods, a few ms to tens of ms on a long map), when the carousel needs them move this
+    // into the background rater
+    pub fn mods_changed(&mut self, options: &osu_menu::PlayOptions) {
+        // the difficulty rated for earlier mods goes back to the library's rating
+        if let Some((ps, pd)) = self.mod_stars.take()
+            && let Some(base) = self.lib.difficulty(DifficultyRef { set: SetId(ps as usize), index: pd as usize }).and_then(|(_, diff)| diff.star_rating)
+        {
+            self.host.screen.apply_star_ratings(&[(ps, pd, base)]);
+        }
+        let Some((s, d)) = self.host.screen.selected else { return };
+        let r = DifficultyRef { set: SetId(s as usize), index: d as usize };
+        let changes_difficulty = (options.speed - 1.0).abs() > 1e-9 || options.easy || options.hard_rock || options.hidden || options.traceable || options.flashlight || options.ar.is_some() || options.cs.is_some() || options.od.is_some() || options.hp.is_some();
+        let stars = if changes_difficulty {
+            let bits = if options.easy { 2 } else { 0 } | if options.hidden { 8 } else { 0 } | if options.hard_rock { 16 } else { 0 } | if options.flashlight { 1024 } else { 0 };
+            let mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles };
+            self.lib.read_osu(r).ok().and_then(|b| osu_pp::stars(&b, &mods).ok())
+        } else {
+            None
+        };
+        let base = self.lib.difficulty(r).and_then(|(_, diff)| diff.star_rating);
+        let Some(stars) = stars.or(base) else { return };
+        let mut map = self.mods_map();
+        map.stars = stars;
+        self.host.set_mods_map(map);
+        self.host.screen.apply_star_ratings(&[(s, d, stars)]);
+        self.mod_stars = changes_difficulty.then_some((s, d));
     }
 
     /// Opens lazer's mod select with the mods the practice `options` stand for.
@@ -551,6 +585,43 @@ pub fn host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
         K::ShiftLeft | K::ShiftRight => HostKey::Shift,
         _ => return None,
     })
+}
+
+/// The keys the open mod select takes besides `host_key`'s: Tab (focus the search box), Backspace and the letters (the column hotkeys).
+pub fn mods_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
+    use winit::keyboard::KeyCode as K;
+    let letter = match code {
+        K::KeyA => 'A',
+        K::KeyB => 'B',
+        K::KeyC => 'C',
+        K::KeyD => 'D',
+        K::KeyE => 'E',
+        K::KeyF => 'F',
+        K::KeyG => 'G',
+        K::KeyH => 'H',
+        K::KeyI => 'I',
+        K::KeyJ => 'J',
+        K::KeyK => 'K',
+        K::KeyL => 'L',
+        K::KeyM => 'M',
+        K::KeyN => 'N',
+        K::KeyO => 'O',
+        K::KeyP => 'P',
+        K::KeyQ => 'Q',
+        K::KeyR => 'R',
+        K::KeyS => 'S',
+        K::KeyT => 'T',
+        K::KeyU => 'U',
+        K::KeyV => 'V',
+        K::KeyW => 'W',
+        K::KeyX => 'X',
+        K::KeyY => 'Y',
+        K::KeyZ => 'Z',
+        K::Tab => return Some(HostKey::Tab),
+        K::Backspace => return Some(HostKey::Backspace),
+        _ => return None,
+    };
+    Some(HostKey::Letter(letter))
 }
 
 /// The practice settings in one line for the corner of the screen (`None` when everything is at its default).

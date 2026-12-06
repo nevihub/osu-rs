@@ -133,6 +133,10 @@ pub enum HostKey {
     Escape,
     F(u8),
     Shift,
+    Tab,
+    Backspace,
+    /// a letter key (`'A'` to `'Z'`, upper case)
+    Letter(char),
 }
 
 pub struct SongSelectHost {
@@ -304,8 +308,11 @@ impl SongSelectHost {
 
     /// Typed text goes to the search box (`HoldFocus`).
     pub fn type_text(&mut self, s: &str) {
-        // shortcut: the mod search box takes no text; the song select's search does not get it while the overlay is open
+        // the mod overlay's search box takes the text; the song select's search does not get it while the overlay is open
         if self.mods_open() {
+            if let Some(m) = self.mods.as_mut() {
+                m.text_input(&mut self.tree, s);
+            }
             return;
         }
         self.screen.type_text(&mut self.tree, s);
@@ -313,6 +320,7 @@ impl SongSelectHost {
 
     pub fn backspace(&mut self) {
         if self.mods_open() {
+            // the key press `Backspace` reaches the overlay through `key` as well: nothing more to do here
             return;
         }
         self.screen.backspace(&mut self.tree);
@@ -327,9 +335,23 @@ impl SongSelectHost {
     /// framework name (page, home, end) and the screen's own keys act directly.
     pub fn key(&mut self, key: HostKey, down: bool) {
         if self.mods_open() {
-            // `ModSelectOverlay.OnPressed`: Back, the mod selection key (F1) and Select (with no search) hide it; the screen under it gets nothing
-            if down && matches!(key, HostKey::Escape | HostKey::F(1) | HostKey::Enter) {
-                self.mods_close = true;
+            // `ModSelectOverlay`: `GlobalAction.ToggleModSelection` (F1) hides it; Back, Select, Tab, Backspace, the letters (text and the column
+            // hotkeys) go to its own key handling; the screen under it gets nothing
+            if down {
+                if key == HostKey::F(1) {
+                    self.mods_close = true;
+                } else if let Some(k) = match key {
+                    HostKey::Escape => Some(Key::ESCAPE),
+                    HostKey::Enter => Some(Key::ENTER),
+                    HostKey::Space => Some(Key::SPACE),
+                    HostKey::Tab => Some(Key::TAB),
+                    HostKey::Backspace => Some(Key::parse("BackSpace")),
+                    HostKey::Letter(c) if c.is_ascii_uppercase() => Some(Key::parse(&c.to_string())),
+                    _ => None,
+                } && let Some(m) = self.mods.as_mut()
+                {
+                    m.key_down(&mut self.tree, k);
+                }
             }
             return;
         }

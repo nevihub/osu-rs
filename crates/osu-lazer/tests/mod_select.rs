@@ -154,3 +154,114 @@ fn clicks_select_the_same_mods_as_lazer() {
         assert_eq!(got, want);
     }
 }
+
+// ---- the search box: typing, filtering, focus, hotkeys, hide ----
+
+const SEARCH_TIMES: [f64; 22] = [
+    2900.0, 3000.0, 3100.0, 3300.0, 3700.0, 4100.0, 5100.0, 5500.0, 6800.0, 8100.0, 9000.0, 9600.0, 10000.0, 11100.0, 11800.0, 12600.0, 13000.0, 14100.0, 14600.0, 15600.0, 15900.0,
+    16500.0,
+];
+
+/// The path of lazer's `InnerSearchTextBox` and the nodes under it in `UserModSelectOverlay`'s tree.
+const SEARCH_BOX: &str = "0.0.0.1.0.0.0.0.1.0.1.0.0";
+
+fn f(v: &serde_json::Value) -> Vec<f64> {
+    v.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default()
+}
+
+fn near(a: &[f64], b: &[f64], tol: f64) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+}
+
+/// What the search box does, node by node, against `reference/golden/mod-select-search/search.json` (the oracle run of
+/// `tools/lazer-oracle/scripts/mod-select-search.json`, twice, identical): the nodes of the box (characters, caret, placeholder), the visibility
+/// of every column and mod panel (the filter), the node count (until the overlay hides), the selected mods and the samples of the keys.
+#[test]
+fn search_box_matches_the_oracle() {
+    let golden = root().join("reference/golden/mod-select-search/search.json");
+    let script_file = root().join("tools/lazer-oracle/scripts/mod-select-search.json");
+    let (Ok(g), Ok(sc)) = (std::fs::read_to_string(&golden), std::fs::read_to_string(&script_file)) else {
+        eprintln!("SKIPPED: no golden or script");
+        return;
+    };
+    let g: serde_json::Value = serde_json::from_str(&g).expect("golden json");
+    let script: serde_json::Value = serde_json::from_str(&sc).expect("script json");
+    let Some(mut s) = slice(1920, 1080, &SEARCH_TIMES, script) else { return };
+    s.run(16500.0);
+    let ours = s.document("mod-select");
+    let mut problems: Vec<String> = Vec::new();
+    for (want, got) in g["snapshots"].as_array().expect("snapshots").iter().zip(ours["snapshots"].as_array().expect("snapshots")) {
+        let t = want["time"].as_f64().expect("time");
+        assert_eq!(t, got["time"].as_f64().expect("time"));
+        let (wn, gn) = (want["nodes"].as_array().expect("nodes"), got["nodes"].as_array().expect("nodes"));
+        // the overlay's own pop out unloads parts of the tree in lazer (1240 nodes at 15900 ms): the count counts until it hides
+        // (8100 to 10000 ms: Easy's customisation section has three nodes more in lazer, a gap of the customisation panel, not of the search)
+        if t < 15600.0 && !(8000.0..11000.0).contains(&t) && wn.len() != gn.len() {
+            problems.push(format!("t={t}: {} nodes, the oracle has {}", gn.len(), wn.len()));
+        }
+        let by_path: HashMap<&str, &serde_json::Value> = gn.iter().map(|n| (n["path"].as_str().expect("path"), n)).collect();
+        for w in wn {
+            let path = w["path"].as_str().expect("path");
+            let ty = w["type"].as_str().expect("type");
+            let in_box = path.starts_with(SEARCH_BOX);
+            let is_filter = matches!(ty, "UserModColumn" | "IncompatibilityDisplayingModPanel");
+            if !in_box && !is_filter {
+                continue;
+            }
+            let Some(o) = by_path.get(path) else {
+                // a falling character or a mod panel the oracle has and we do not
+                if t < 15600.0 {
+                    problems.push(format!("t={t}: {ty} {path} missing"));
+                }
+                continue;
+            };
+            let label = format!("t={t}: {ty} {path}");
+            if w["present"] != o["present"] && t < 15600.0 {
+                problems.push(format!("{label}: present {} vs {}", w["present"], o["present"]));
+                continue;
+            }
+            if w["present"] == false {
+                continue;
+            }
+            // a character falls from the frame the key was handled at (the oracle's frame times are fractional): 0.6 px
+            for field in ["position", "size", "draw_size"] {
+                if in_box && !near(&f(&w[field]), &f(&o[field]), 0.6) {
+                    problems.push(format!("{label}: {field} {} vs {}", w[field], o[field]));
+                }
+            }
+            // the frame offset moves a fade by up to 2%; the caret's beat is the oracle's own 1000 ms grid
+            // shortcut: at 14100 ms lazer's caret beat blinks one frame after the selection went (LEAD: `HasSelection` is cleared before that frame's
+            // `OnNewBeat`); ours waits for the next beat
+            let beat_gap = ty == "CaretBeatSyncedContainer" && t == 14100.0;
+            if in_box && !beat_gap && t < 15600.0 && (w["alpha"].as_f64().unwrap_or(0.0) - o["alpha"].as_f64().unwrap_or(0.0)).abs() > 0.02 {
+                problems.push(format!("{label}: alpha {} vs {}", w["alpha"], o["alpha"]));
+            }
+            if is_filter && (w["alpha"].as_f64().unwrap_or(0.0) - o["alpha"].as_f64().unwrap_or(0.0)).abs() > 0.02 && t < 15600.0 {
+                problems.push(format!("{label}: alpha {} vs {}", w["alpha"], o["alpha"]));
+            }
+            if in_box && w["text"] != o["text"] {
+                problems.push(format!("{label}: text {} vs {}", w["text"], o["text"]));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} differences:\n{}", problems.len(), problems.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+    // the selected mods: Enter toggles the preselected Easy, `Q` (the first mod of the first column) toggles it off again
+    let want: Vec<(f64, String)> = g["trace"]
+        .as_array()
+        .expect("trace")
+        .iter()
+        .filter(|e| e["kind"] == "state" && e["name"] == "selected_mods" && e["t"].as_f64().unwrap_or(0.0) > 0.0)
+        .map(|e| (e["t"].as_f64().expect("t"), e["value"].as_str().expect("value").to_string()))
+        .fold(Vec::new(), |mut v, x| {
+            if v.last() != Some(&x) {
+                v.push(x);
+            }
+            v
+        });
+    assert_eq!(s.selected_log, want);
+    // the samples of the keys, in order: the oracle plays key-press-N (a character), key-delete (a backspace, the Back that clears the text)
+    let want_samples: Vec<&str> = g["trace"].as_array().expect("trace").iter().filter(|e| e["kind"] == "sample" && e["name"].as_str().is_some_and(|n| n.starts_with("Keyboard/"))).map(|e| e["name"].as_str().expect("name")).collect();
+    let got_samples: Vec<String> = s.pending.0.iter().filter(|p| p.event.starts_with("Keyboard/")).map(|p| p.event.clone()).collect();
+    let kinds = |v: Vec<String>| v.into_iter().map(|n| n.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()).collect::<Vec<_>>();
+    assert_eq!(kinds(got_samples), kinds(want_samples.iter().map(|s| s.to_string()).collect()));
+}
