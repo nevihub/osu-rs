@@ -155,6 +155,39 @@ pub struct Attributes {
     pub reading_difficult_note_count: f64,
 }
 
+/// lazer: `PerformanceBreakdown`: the performance of a score and of a perfect play of the same map and mods.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Breakdown {
+    pub performance: diff::perf::PerfAttributes,
+    pub perfect: diff::perf::PerfAttributes,
+    /// The map's circle size after the mods (`playableBeatmap.Difficulty.CircleSize`).
+    pub circle_size: f32,
+}
+
+/// lazer: `PerformanceBreakdownChart.computePerformance` (with `BeatmapDifficultyCache.computeDifficulty`'s perfect score): the pp of
+/// `score` on the map in `osu` with `mods`, and of a perfect play (every object a great, every nested object hit, the full combo).
+pub fn performance_breakdown(osu: &[u8], mods: &Mods, score: &diff::perf::PerfScore) -> Result<Breakdown, PpError> {
+    decode(osu)?;
+    let d = mods.diff_mods();
+    let beatmap = diff::playable(osu, &d).map_err(|e| PpError::Decode(e.to_string()))?;
+    let a = diff::calculate(&beatmap, &d);
+    let performance = diff::perf::calculate(&beatmap, &d, &a, score);
+    let objects = (a.hit_circle_count + a.slider_count + a.spinner_count) as i32;
+    let perfect_score = diff::perf::PerfScore {
+        accuracy: 1.0,
+        max_combo: a.max_combo as i32,
+        great: objects,
+        ok: 0,
+        meh: 0,
+        miss: 0,
+        slider_tail_hit: a.slider_count as i32,
+        large_tick_miss: 0,
+        ..*score
+    };
+    let perfect = diff::perf::calculate(&beatmap, &d, &a, &perfect_score);
+    Ok(Breakdown { performance, perfect, circle_size: beatmap.difficulty.cs })
+}
+
 /// The difficulty attributes of the map in `osu` with `mods`, from lazer's `OsuDifficultyCalculator` (see [`diff`]).
 pub fn attributes(osu: &[u8], mods: &Mods) -> Result<Attributes, PpError> {
     // rosu-pp decodes first: it refuses other game modes and maps built to hang a calculator

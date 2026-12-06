@@ -1,0 +1,237 @@
+//! Replay files (`.osr`, lazer's `LegacyScoreEncoder` format) of osu-rs's own plays.
+//!
+//! A scored play saves its input next to the score: `%APPDATA%\osu-rs\replays\<md5>-<date_ms>.osr` (never anything under `%APPDATA%\osu`,
+//! which is lazer's and read-only). The file holds what lazer's own files hold (frames, the mods as `APIMod`s, the statistics), so lazer's
+//! decoder reads it; osu-rs reads lazer's files the same way, see [`crate::lazer_db`] for where lazer keeps its own.
+//!
+//! lazer: `LegacyScoreEncoder`, `LegacyScoreDecoder`, `ScoreInfo.Mods`, `OsuRuleset.ConvertToLegacyMods`.
+
+use crate::mod_extras::ModExtras;
+use crate::scores::ScoreRecord;
+use osu_core::Mods;
+use osu_judge::ReplayFrame;
+use osu_replay::{early_version_offset, legacy_mod_bits, legacy_mod_codes, ApiMod, Osr, SoloScoreInfo};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// `%APPDATA%\osu-rs\replays`; `None` in test builds (they never touch the player's files) or without `APPDATA`.
+pub fn dir() -> Option<PathBuf> {
+    if crate::settings::built_for_tests() {
+        return None;
+    }
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("replays"))
+}
+
+/// Where the replay of the play of `md5` that ended at `date_ms` lives (whether or not it exists).
+pub fn path_for(md5: &str, date_ms: i64) -> Option<PathBuf> {
+    dir().map(|d| d.join(format!("{md5}-{date_ms}.osr")))
+}
+
+/// The replay files of the player's lazer scores by (difficulty md5, date ms), found in its database (see `lazer_scores.rs`).
+static LAZER: std::sync::Mutex<Option<std::collections::HashMap<(String, i64), PathBuf>>> = std::sync::Mutex::new(None);
+
+pub fn register_lazer(files: std::collections::HashMap<(String, i64), PathBuf>) {
+    if let Ok(mut g) = LAZER.lock() {
+        *g = Some(files);
+    }
+}
+
+/// The replay file of a saved score, when one was kept: osu-rs's own, or the one lazer holds for the score.
+pub fn path_of(rec: &ScoreRecord) -> Option<PathBuf> {
+    path_for(&rec.md5, rec.date_ms).filter(|p| p.is_file()).or_else(|| LAZER.lock().ok()?.as_ref()?.get(&(rec.md5.clone(), rec.date_ms)).cloned())
+}
+
+fn is_override(code: &str) -> bool {
+    ["CS", "AR", "OD", "HP"].iter().any(|p| code.starts_with(p) && code[2..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+}
+
+/// lazer: `APIMod`s of a saved play. The difficulty overrides become one Difficulty Adjust (`DA`), the speed a `speed_change` of the
+/// speed mod (a speed other than the mod's own gets a Double Time or Half Time that carries it).
+pub fn api_mods(codes: &[String], rate: f64) -> Vec<ApiMod> {
+    let mut out: Vec<ApiMod> = Vec::new();
+    let mut da: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut has_speed = false;
+    for c in codes {
+        if is_override(c) {
+            let (name, v) = c.split_at(2);
+            if let Ok(v) = v.parse::<f64>() {
+                let key = match name {
+                    "CS" => "circle_size",
+                    "AR" => "approach_rate",
+                    "OD" => "overall_difficulty",
+                    _ => "drain_rate",
+                };
+                da.insert(key.to_string(), serde_json::json!(v));
+            }
+            continue;
+        }
+        let mut settings = BTreeMap::new();
+        if matches!(c.as_str(), "DT" | "NC" | "HT" | "DC") {
+            has_speed = true;
+            settings.insert("speed_change".to_string(), serde_json::json!(rate));
+        }
+        out.push(ApiMod { acronym: c.clone(), settings });
+    }
+    if !has_speed && (rate - 1.0).abs() > 1e-9 {
+        out.push(ApiMod { acronym: if rate > 1.0 { "DT" } else { "HT" }.to_string(), settings: BTreeMap::from([("speed_change".to_string(), serde_json::json!(rate))]) });
+    }
+    if !da.is_empty() {
+        out.push(ApiMod { acronym: "DA".to_string(), settings: da });
+    }
+    out
+}
+
+/// The replay file of `rec` made from the `frames` (map time) of the play. `format_version`: the map's, for lazer's early-version offset.
+pub fn osr_of(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) -> Osr {
+    let mut osr = Osr::new(&rec.md5, crate::scores::PLAYER);
+    let shift = early_version_offset(format_version);
+    osr.frames = frames.iter().map(|f| ReplayFrame { time: f.time - shift, ..*f }).collect();
+    osr.set_date_ms(rec.date_ms);
+    osr.n300 = rec.great.min(u32::from(u16::MAX)) as u16;
+    osr.n100 = rec.ok.min(u32::from(u16::MAX)) as u16;
+    osr.n50 = rec.meh.min(u32::from(u16::MAX)) as u16;
+    osr.miss = rec.miss.min(u32::from(u16::MAX)) as u16;
+    osr.max_combo = rec.max_combo.min(u32::from(u16::MAX)) as u16;
+    osr.total_score = rec.score.min(i32::MAX as u64) as i32;
+    osr.perfect = rec.miss == 0;
+    let mods = api_mods(&rec.mods, rec.rate);
+    osr.legacy_mods = legacy_mod_bits(&mods.iter().map(|m| m.acronym.as_str()).collect::<Vec<_>>());
+    let statistics = BTreeMap::from([
+        ("great".to_string(), rec.great as i32),
+        ("ok".to_string(), rec.ok as i32),
+        ("meh".to_string(), rec.meh as i32),
+        ("miss".to_string(), rec.miss as i32),
+        ("large_tick_hit".to_string(), rec.tick_hit as i32),
+        ("large_tick_miss".to_string(), rec.tick_miss as i32),
+        ("slider_tail_hit".to_string(), rec.tail_hit as i32),
+    ]);
+    osr.info = Some(SoloScoreInfo { mods, statistics, client_version: "osu-rs".to_string(), rank: Some(rec.rank.clone()), ..SoloScoreInfo::default() });
+    osr
+}
+
+/// Writes the replay of a saved score. A file that exists is left alone (the name holds the play's own date).
+pub fn save(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) -> Result<PathBuf, String> {
+    let path = path_for(&rec.md5, rec.date_ms).ok_or("no replay folder in this build")?;
+    if path.is_file() {
+        return Ok(path);
+    }
+    let bytes = osr_of(rec, frames, format_version).encode().map_err(|e| format!("replay: {e}"))?;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("replay folder {}: {e}", d.display()))?;
+    }
+    // written beside, then moved: a crash leaves no torn `.osr` that a later watch would take for a replay
+    let tmp = path.with_extension("osr.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+pub fn read(path: &std::path::Path) -> Result<Osr, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Osr::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// What a replay's mods set up for the play that shows it.
+pub struct Setup {
+    pub mods: Mods,
+    pub extras: ModExtras,
+}
+
+/// The mods of a replay file: osu-core's and the extras', with the speed the file's speed mod names (a Double Time or Half Time without
+/// a `speed_change` is lazer's default 1.5 or 0.75; Nightcore and Daycore are the same speeds with the sound of the mod).
+pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
+    let list: Vec<ApiMod> = match &osr.info {
+        Some(i) if !i.mods.is_empty() || osr.legacy_mods == 0 => i.mods.clone(),
+        _ => legacy_mod_codes(osr.legacy_mods).into_iter().map(|c| ApiMod { acronym: c.to_string(), settings: BTreeMap::new() }).collect(),
+    };
+    let mut codes: Vec<String> = Vec::new();
+    let (mut rate, mut nightcore) = (None, false);
+    for m in &list {
+        match m.acronym.as_str() {
+            "DT" | "NC" | "HT" | "DC" => {
+                let faster = matches!(m.acronym.as_str(), "DT" | "NC");
+                nightcore |= matches!(m.acronym.as_str(), "NC" | "DC");
+                rate = Some(m.settings.get("speed_change").and_then(serde_json::Value::as_f64).unwrap_or(if faster { 1.5 } else { 0.75 }));
+                codes.push(if faster { "DT" } else { "HT" }.to_string());
+            }
+            _ => codes.push(m.to_code()),
+        }
+    }
+    let (core, mut extras) = ModExtras::split_codes(&codes.join("+"))?;
+    extras.nightcore = nightcore;
+    let mut mods = Mods::from_codes(&core).map_err(|e| format!("the replay's mods: {e}"))?;
+    if let Some(r) = rate {
+        mods.rate = r;
+    }
+    Ok(Setup { mods, extras })
+}
+
+/// lazer: `ScoreInfo.HitEvents` of a replay: the replay judged by the real judge (a score loaded from the database has no events until its
+/// replay is played; osu-rs judges the file at once, which lazer's `ReplayPlayer` does while it plays). `osu_bytes`: the map's `.osu` file.
+pub fn hit_events_of(osr: &Osr, osu_bytes: &[u8]) -> Result<Vec<osu_judge::HitEvent>, String> {
+    let setup = setup_of(osr)?;
+    let map = std::sync::Arc::new(osu_core::load_playable(osu_bytes, &setup.mods).map_err(|e| format!("cannot load map: {e}"))?);
+    let frames = osr.frames(early_version_offset(map.format_version));
+    let outcome = osu_judge::run_replay(std::sync::Arc::clone(&map), &frames);
+    Ok(osu_judge::hit_events(&map, &outcome.judgements))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> ScoreRecord {
+        ScoreRecord {
+            md5: "a".repeat(32),
+            set_id: None,
+            title: "t".into(),
+            difficulty: "d".into(),
+            date_ms: 1_796_364_000_000,
+            score: 900_000,
+            accuracy: 0.97,
+            max_combo: 300,
+            great: 100,
+            ok: 3,
+            meh: 1,
+            miss: 1,
+            tick_hit: 40,
+            tick_miss: 2,
+            tail_hit: 20,
+            tail_miss: 1,
+            max_basic: 105,
+            mods: vec![],
+            rate: 1.0,
+            offset_fixed_ms: 0.0,
+            offset_beatmap_ms: 0.0,
+            offset_extra_ms: 0.0,
+            passed: true,
+            rank: "A".into(),
+            unstable_rate: None,
+            hit_errors: vec![],
+        }
+    }
+
+    #[test]
+    fn a_saved_plays_mods_come_back_as_the_same_play_setup() {
+        let codes: Vec<String> = ["HD", "DT", "AR9.5", "CS5.0"].iter().map(|s| s.to_string()).collect();
+        let mut rec = record();
+        rec.mods = codes.clone();
+        rec.rate = 1.3;
+        let osr = osr_of(&rec, &[ReplayFrame { time: 0.0, x: 1.0, y: 2.0, left: false, right: false }], 14);
+        let again = Osr::decode(&osr.encode().unwrap()).unwrap();
+        let s = setup_of(&again).unwrap();
+        assert!(s.mods.hidden);
+        assert_eq!(s.mods.rate, 1.3);
+        assert_eq!(s.mods.overrides.ar, Some(9.5));
+        assert_eq!(s.mods.overrides.cs, Some(5.0));
+    }
+
+    #[test]
+    fn the_early_version_offset_is_taken_off_before_writing_and_added_back_when_read() {
+        let rec = record();
+        let frames = [ReplayFrame { time: 1000.0, x: 1.0, y: 2.0, left: true, right: false }];
+        let osr = Osr::decode(&osr_of(&rec, &frames, 4).encode().unwrap()).unwrap();
+        assert_eq!(osr.frames[0].time, 976.0);
+        assert_eq!(osr.frames(early_version_offset(4))[0].time, 1000.0);
+    }
+}

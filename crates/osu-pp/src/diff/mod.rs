@@ -12,6 +12,7 @@
 //! Magnetised, Deflate) are not representable here. Upgrade when a mod that needs them can be selected.
 
 mod eval;
+pub mod perf;
 mod object;
 mod skills;
 mod util;
@@ -62,6 +63,11 @@ pub struct DiffAttributes {
     pub aim_difficult_strain_count: f64,
     pub speed_difficult_strain_count: f64,
     pub reading_difficult_note_count: f64,
+    pub aim_top_weighted_slider_factor: f64,
+    pub speed_top_weighted_slider_factor: f64,
+    pub hit_circle_count: u32,
+    pub slider_count: u32,
+    pub spinner_count: u32,
 }
 
 /// lazer: OsuPerformanceCalculator.PERFORMANCE_BASE_MULTIPLIER
@@ -139,6 +145,20 @@ pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods) -> DiffAttributes {
 
     let speed_notes = speed.relevant_object_count();
 
+    let aim_no_sliders_top_weighted_slider_count = aim_without_sliders.count_top_weighted_sliders(aim_no_sliders_difficulty_value);
+    let aim_no_sliders_difficult_strain_count = aim_without_sliders.count_top_weighted_strains(aim_no_sliders_difficulty_value);
+    let aim_top_weighted_slider_factor =
+        aim_no_sliders_top_weighted_slider_count / mmax(1.0, aim_no_sliders_difficult_strain_count - aim_no_sliders_top_weighted_slider_count);
+
+    let speed_top_weighted_slider_count = speed.count_top_weighted_sliders(speed_difficulty_value);
+    let speed_top_weighted_slider_factor =
+        speed_top_weighted_slider_count / mmax(1.0, speed_difficult_strain_count - speed_top_weighted_slider_count);
+
+    let count_of = |f: fn(&HitObjectKind) -> bool| map.iter().filter(|o| f(&o.kind)).count() as u32;
+    let hit_circle_count = count_of(|k| matches!(k, HitObjectKind::Circle));
+    let slider_count = count_of(|k| matches!(k, HitObjectKind::Slider(_)));
+    let spinner_count = count_of(|k| matches!(k, HitObjectKind::Spinner(_)));
+
     let difficult_sliders = aim.get_difficult_sliders();
 
     let aim_rating = calculate_aim_difficulty_rating(aim_difficulty_value);
@@ -176,6 +196,11 @@ pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods) -> DiffAttributes {
         aim_difficult_strain_count,
         speed_difficult_strain_count,
         reading_difficult_note_count,
+        aim_top_weighted_slider_factor,
+        speed_top_weighted_slider_factor,
+        hit_circle_count,
+        slider_count,
+        spinner_count,
     }
 }
 

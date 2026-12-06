@@ -37,6 +37,7 @@ pub struct StatsPanel {
     was_opened: bool,
     stage: Stage,
     graph: Option<super::stat_items::TimingGraph>,
+    heatmap: Option<super::heatmap::Heatmap>,
     score: Option<Rc<ResultsScore>>,
     clicks: Rc<RefCell<u32>>,
 }
@@ -71,7 +72,7 @@ impl StatsPanel {
                 }),
             );
         }
-        let mut p = StatsPanel { root, content, spinner, spinner_main, visible: false, was_opened: false, stage: Stage::Done, graph: None, score, clicks };
+        let mut p = StatsPanel { root, content, spinner, spinner_main, visible: false, was_opened: false, stage: Stage::Done, graph: None, heatmap: None, score, clicks };
         // populateStatistics: `spinner.Show()` (the panel is not present yet, so none of it runs before the first show)
         if p.score.is_some() {
             p.stage = Stage::WaitPresent;
@@ -115,6 +116,9 @@ impl StatsPanel {
         if let Some(g) = &mut self.graph {
             g.update(tree);
         }
+        if let Some(h) = &mut self.heatmap {
+            h.update(tree);
+        }
         match self.stage {
             Stage::WaitPresent => {
                 if tree.node(self.root).is_present() {
@@ -131,6 +135,7 @@ impl StatsPanel {
                 let built = super::stat_items::build(tree, env, self.content, &score);
                 let flow = built.flow;
                 self.graph = built.graph;
+                self.heatmap = built.heatmap;
                 // spinner.Hide(); content.Add(d); d.FadeIn(250, Easing.OutQuint)
                 tree.apply_op(self.spinner_main, Op::ScaleTo { scale: v2(0.6, 0.6), duration: 500.0, easing: Easing::OutQuint });
                 tree.apply_op(self.spinner, Op::FadeOut { duration: 250.0, easing: Easing::OutQuint });

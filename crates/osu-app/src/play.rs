@@ -109,6 +109,14 @@ pub struct PlayMode {
     /// Judgements raised since lazer's playfield last took them (only kept while `field_feed` is on).
     field_pending: Vec<Judgement>,
     field_feed: bool,
+    /// Every judgement of the play so far, in order: the results' `HitEvents` come from them (reset by `clear`).
+    played: Vec<Judgement>,
+    /// The player's input as replay frames (a frame each time the cursor or a button changed): what a saved score's `.osr` holds.
+    /// Off while a replay drives the judge.
+    recorded: Vec<osu_judge::ReplayFrame>,
+    recording: bool,
+    /// The clock rate the recorder paces itself by.
+    rec_rate: f64,
     /// See [`Judging::hud_epoch`].
     epoch: u64,
 }
@@ -155,6 +163,7 @@ fn new_judge(map: &Arc<PlayableBeatmap>) -> Judge {
 impl PlayMode {
     /// The input comes from a replay (the watch mode's auto player, a replay file): its keys are used, so Relax presses nothing.
     pub fn set_replaying(&mut self, replaying: bool) {
+        self.recording = !replaying;
         self.judge.set_input_source(if replaying { osu_judge::InputSource::Replay } else { osu_judge::InputSource::User });
     }
 
@@ -225,6 +234,10 @@ impl PlayMode {
             hud_pending: Vec::with_capacity(64),
             hud_feed: false,
             field_pending: Vec::with_capacity(64),
+            played: Vec::with_capacity(256),
+            recorded: Vec::with_capacity(4096),
+            recording: true,
+            rec_rate: 1.0,
             field_feed: false,
             epoch: next_epoch(),
         }
@@ -272,6 +285,7 @@ impl PlayMode {
         self.tail_misses = 0;
         self.hud_pending.clear();
         self.field_pending.clear();
+        self.played.clear();
         self.blocked_out.clear();
         self.epoch = next_epoch();
     }
@@ -283,6 +297,21 @@ impl PlayMode {
         let left = input.z || input.mouse_left;
         let right = input.x || input.mouse_right;
         let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
+        // lazer: `ReplayRecorder.RecordFrame`: a button change always records a frame, anything else only when 1000 / 60 ms (times the clock
+        // rate) passed since the last one; a frame equal to the last one (OsuReplayFrame.IsEquivalentTo: time, position and buttons) replaces it.
+        // shortcut: the position of a frame is the cursor of this pass (lazer's is the mouse position at the update), which is the same sample
+        if self.recording && time.is_finite() {
+            let last = self.recorded.last().copied();
+            let important = last.is_none_or(|l| l.left != left || l.right != right);
+            let due = last.is_none_or(|l| time - l.time >= 1000.0 / 60.0 * self.rec_rate);
+            if last.is_none_or(|l| time >= l.time) && (important || due) {
+                let frame = osu_judge::ReplayFrame { time, x: cursor.x, y: cursor.y, left, right };
+                match self.recorded.last_mut() {
+                    Some(l) if l.time == time && l.left == left && l.right == right && l.x == cursor.x && l.y == cursor.y => *l = frame,
+                    _ => self.recorded.push(frame),
+                }
+            }
+        }
         // lazer: FrameStabilityContainer catches up in 1/60 s passes, so a long frame never skips a note. The cursor and
         // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
@@ -297,6 +326,7 @@ impl PlayMode {
         if self.field_feed {
             self.field_pending.extend_from_slice(&raised);
         }
+        self.played.extend_from_slice(&raised);
         for j in &raised {
             if self.hud_feed {
                 // lazer: the HUD sees a judgement in the frame the playfield applied it in.
@@ -543,6 +573,10 @@ impl Judging for PlayMode {
         }
     }
 
+    fn recorded_frames(&self) -> Option<Vec<osu_judge::ReplayFrame>> {
+        self.recording.then(|| self.recorded.clone())
+    }
+
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         if paused && let Some(d) = self.director.as_mut() {
@@ -553,6 +587,7 @@ impl Judging for PlayMode {
     fn set_rate(&mut self, rate: f64) {
         // lazer: the judge stamps its rate on every result; the unstable rate divides by that stamp.
         self.judge.set_rate(rate.max(0.01));
+        self.rec_rate = rate.max(0.01);
     }
 
     fn take_sounds(&mut self, out: &mut Vec<TimedSound>) {
@@ -745,6 +780,7 @@ impl Judging for PlayMode {
             total_score: s.total_score().max(0) as u64,
             would_fail_ms: self.judge.would_have_failed().map(|f| f.time),
             hit_errors: self.err_series.as_slice().into(),
+            hit_events: osu_judge::hit_events(&self.map, &self.played).into(),
             early_ms,
             late_ms,
             span_ms: (if first.is_finite() { first } else { 0.0 }, self.end_time),

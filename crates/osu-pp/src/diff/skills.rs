@@ -297,6 +297,23 @@ impl Aim {
         sum
     }
 
+    /// lazer: Aim.CountTopWeightedSliders
+    pub fn count_top_weighted_sliders(&self, difficulty_value: f64) -> f64 {
+        if self.slider_strains.is_empty() {
+            return 0.0;
+        }
+        // What would the top strain be if all strain values were identical
+        let consistent_top_strain = difficulty_value * (1.0 - self.decay_weight);
+        if consistent_top_strain == 0.0 {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        for &s in &self.slider_strains {
+            sum += logistic(s / consistent_top_strain, 0.88, 10.0, 1.1);
+        }
+        sum
+    }
+
     /// lazer: Aim.GetDifficultSliders
     pub fn get_difficult_sliders(&self) -> f64 {
         if self.slider_strains.is_empty() {
@@ -432,6 +449,7 @@ fn count_top_weighted(object_difficulties: &[f64], object_weight_sum: f64, diffi
 
 pub struct Speed {
     pub object_difficulties: Vec<f64>,
+    slider_strains: Vec<f64>,
     object_weight_sum: f64,
     current_strain: f64,
 }
@@ -441,7 +459,7 @@ impl Speed {
     const DECAY_EXPONENT: f64 = 0.9;
 
     pub fn new() -> Self {
-        Self { object_difficulties: Vec::new(), object_weight_sum: 0.0, current_strain: 0.0 }
+        Self { object_difficulties: Vec::new(), slider_strains: Vec::new(), object_weight_sum: 0.0, current_strain: 0.0 }
     }
 
     fn strain_decay(ms: f64) -> f64 {
@@ -460,7 +478,28 @@ impl Speed {
 
         let total_strain = self.current_strain * current_rhythm;
 
+        if o.base(current).as_slider().is_some() {
+            self.slider_strains.push(total_strain);
+        }
+
         self.object_difficulties.push(total_strain);
+    }
+
+    /// lazer: Speed.CountTopWeightedSliders
+    pub fn count_top_weighted_sliders(&self, difficulty_value: f64) -> f64 {
+        if self.slider_strains.is_empty() || self.object_weight_sum == 0.0 {
+            return 0.0;
+        }
+        // What would the top note be if all note values were identical
+        let consistent_top_object = difficulty_value / self.object_weight_sum;
+        if consistent_top_object == 0.0 {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        for &s in &self.slider_strains {
+            sum += logistic(s / consistent_top_object, 0.88, 10.0, 1.1);
+        }
+        sum
     }
 
     pub fn difficulty_value(&mut self) -> f64 {

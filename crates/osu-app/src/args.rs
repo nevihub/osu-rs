@@ -336,6 +336,13 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     a.rate = Some(a.mods.rate).filter(|r| (r - 1.0).abs() > 1e-9);
     // Cinema plays itself
     a.auto |= a.extras.cinema;
+    // `--replay file.osr`: the file's own mods and speed play (lazer's replay player takes the score's mods), not the command line's
+    if let Some(p) = a.replay.as_ref().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr"))) {
+        let setup = crate::replays::setup_of(&crate::replays::read(p)?)?;
+        a.mods = setup.mods;
+        a.extras = setup.extras;
+        a.rate = Some(a.mods.rate).filter(|r| (r - 1.0).abs() > 1e-9);
+    }
     a.mods.check().map_err(|e| e.to_string())?;
     if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0".into());

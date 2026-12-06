@@ -235,6 +235,8 @@ pub struct ScoreStore {
     records: Vec<ScoreRecord>,
     /// Lines of the file that could not be read (a torn write, another version).
     pub skipped: usize,
+    /// The scores of the player's lazer (read-only, never written to the file): listed with the saved plays.
+    imported: Vec<ScoreRecord>,
 }
 
 impl ScoreStore {
@@ -265,7 +267,7 @@ impl ScoreStore {
         if skipped > 0 {
             crate::diag_warn!("scores: {skipped} unreadable line(s) in the score file were skipped");
         }
-        Self { path, records, skipped }
+        Self { path, records, skipped, imported: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -311,7 +313,7 @@ impl ScoreStore {
     /// The plays of one difficulty, best first. `passed_only` leaves out fails (what stable lists).
     pub fn for_map(&self, md5: &str, passed_only: bool) -> Vec<&ScoreRecord> {
         let md5 = md5.to_ascii_lowercase();
-        let mut v: Vec<&ScoreRecord> = self.records.iter().filter(|r| r.md5 == md5 && (!passed_only || r.passed)).collect();
+        let mut v: Vec<&ScoreRecord> = self.records.iter().chain(&self.imported).filter(|r| r.md5 == md5 && (!passed_only || r.passed)).collect();
         v.sort_by(|a, b| better(a, b));
         v
     }
@@ -369,6 +371,14 @@ pub fn record(rec: ScoreRecord) -> Result<(), String> {
     let r = g.add(rec);
     VERSION.fetch_add(1, Ordering::Release);
     r
+}
+
+/// Lists the scores of the player's lazer with the saved plays (see `lazer_scores.rs`); they replace the ones imported before.
+pub fn import_lazer(records: Vec<ScoreRecord>) {
+    if let Ok(mut g) = store().lock() {
+        g.imported = records;
+        VERSION.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Removes every saved play of a difficulty (the Options popover's "Clear all local scores"). Returns how many went.

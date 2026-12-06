@@ -1007,6 +1007,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lzma-rust2"
+version = "0.16.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca93e534d1142d1d0dcca6d25fe302508a5dfb40b302802904577725ea0b695b"
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1587,6 +1593,7 @@ dependencies = [
  "osu-menu",
  "osu-pp",
  "osu-render",
+ "osu-replay",
  "osu-skin",
  "osu-ui",
  "pollster",
@@ -1687,6 +1694,19 @@ dependencies = [
  "pollster",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "osu-replay"
+version = "0.1.0"
+dependencies = [
+ "lzma-rust2",
+ "osu-core",
+ "osu-judge",
+ "osu-library",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

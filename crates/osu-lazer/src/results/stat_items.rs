@@ -6,12 +6,9 @@
 //! AverageHitError.cs, UnstableRate.cs, HitEventTimingDistributionGraph.cs,
 //! osu.Game/Rulesets/Scoring/HitEventExtensions.cs (CalculateAverageHitError, CalculateUnstableRate).
 //!
-//! No oracle target exists for the opened statistics panel (the oracle's made-up play has no hit events): this module is STRONG (read in
-//! the source, unit tests below), not PROVEN.
+//! The "Performance Breakdown" chart is `perf_chart.rs` and the "Accuracy Heatmap" is `heatmap.rs`.
 //!
-//! shortcut: "Performance Breakdown" has no chart (it needs the performance calculator's attributes), "Accuracy Heatmap" is not
-//! drawn, the replay button and the `MessagePlaceholder` of the "more statistics" notice are a plain text; upgrade with the heatmap
-//! and the breakdown chart when the app can hand the playable beatmap and the performance attributes over.
+//! shortcut: the replay button and the `MessagePlaceholder` of the "more statistics" notice are a plain text.
 
 use super::data::{is_basic_result, HitEvent, ResultsScore};
 use super::util::*;
@@ -42,6 +39,7 @@ pub struct Built {
     /// the flow holding the item containers
     pub flow: NodeId,
     pub graph: Option<TimingGraph>,
+    pub heatmap: Option<super::heatmap::Heatmap>,
 }
 
 /// lazer: StatisticsPanel.populateStatistics, the part that fills `flow` for a score.
@@ -52,13 +50,11 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
     let hit_events_available = !score.hit_events.is_empty();
     let timed: Vec<HitEvent> = score.hit_events.iter().copied().filter(|e| e.timed).collect();
     let mut graph = None;
+    let mut heatmap = None;
 
     // OsuRuleset.CreateStatisticsForScore
     let content = item_container(tree, flow, "Performance Breakdown", true);
-    // shortcut: PerformanceBreakdownChart needs the calculator's attributes, an empty body keeps the item's header and size
-    let body = container(tree, content);
-    tree.set_relative_size_axes(body, Axes::X);
-    tree.set_height(body, 0.0);
+    super::perf_chart::build(tree, content, score.breakdown.as_ref());
 
     let mut any_required = false;
     if hit_events_available {
@@ -68,7 +64,8 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         tree.set_spacing(inner, v2(15.0, 15.0));
         graph = TimingGraph::new(tree, env, inner, &timed);
         simple_table(tree, inner, &timed);
-        // the accuracy heatmap (`requiresHitEvents`) is not drawn: see the module's shortcut
+        let content = item_container(tree, flow, "Accuracy Heatmap", false);
+        heatmap = Some(super::heatmap::build(tree, content, score));
     } else {
         any_required = true;
     }
@@ -81,7 +78,7 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         anchor_origin(tree, t, Anchor::TOP_CENTRE);
         tree.set_colour(t, col(gray_byte(0x88)));
     }
-    Built { flow, graph }
+    Built { flow, graph, heatmap }
 }
 
 /// `StatisticItemContainer` of an item with `name` and the width of `full_width`. Returns the node the item's content goes in.
@@ -493,7 +490,7 @@ mod tests {
     use super::*;
 
     fn ev(offset: f64, result: HitResult) -> HitEvent {
-        HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0 }
+        HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
     }
 
     #[test]

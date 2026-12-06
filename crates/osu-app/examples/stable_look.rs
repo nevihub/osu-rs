@@ -138,6 +138,7 @@ fn main() {
         total_score: 1_284_330,
         would_fail_ms: None,
         hit_errors: Vec::new().into(),
+        hit_events: Vec::new().into(),
         early_ms: None,
         late_ms: None,
         span_ms: (0.0, 1.0),

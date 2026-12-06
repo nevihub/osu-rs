@@ -4,12 +4,14 @@
 //! Statistics/*). Online parts (leaderboard fetch, avatar, flag, replay download, favourite) are not ported; see each file.
 
 pub mod accuracy;
+pub mod heatmap;
 pub mod buttons;
 pub mod counter;
 pub mod data;
 pub mod events;
 pub mod expanded;
 pub mod panel;
+pub mod perf_chart;
 pub mod panel_list;
 pub mod scroll;
 pub mod screen;

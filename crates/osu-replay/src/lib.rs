@@ -1,0 +1,556 @@
+//! lazer's replay files (`.osr`, the legacy score format with lazer's `LegacyReplaySoloScoreInfo` appended): reading and writing
+//! for osu!standard. Headless.
+//!
+//! lazer: osu.Game/Scoring/Legacy/LegacyScoreDecoder.cs (Parse, readLegacyReplay, readCompressedData),
+//! LegacyScoreEncoder.cs (Encode, createReplayData, compress), LegacyReplaySoloScoreInfo.cs,
+//! osu.Game/IO/Legacy/SerializationReader.cs and SerializationWriter.cs (strings, byte arrays, dates),
+//! osu.Game.Rulesets.Osu/Replays/OsuReplayFrame.cs (FromLegacy, ToLegacy).
+//!
+//! The frames come out as [`osu_judge::ReplayFrame`] (map time, cursor, left and right buttons). A replay is
+//! judged by `osu_judge::run_replay` / `ReplayStepper`, which is what lazer does with the same frames.
+//!
+//! shortcut: the health graph is kept as the file's text and not decoded, `LegacyOnlineID` and the seed frame are read and
+//! dropped, and a `.osr` of another ruleset is refused. Replays of maps older than file version 5 need the decoder's
+//! `EARLY_VERSION_TIMING_OFFSET` shift of lazer: pass it to [`Osr::frames`].
+
+use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter};
+use osu_judge::ReplayFrame;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+
+/// `LegacyScoreEncoder.LATEST_VERSION`
+pub const LATEST_VERSION: i32 = 30000019;
+/// `LegacyScoreEncoder.FIRST_LAZER_VERSION`
+pub const FIRST_LAZER_VERSION: i32 = 30000000;
+/// 0001-01-01 to 1970-01-01 in .NET ticks (100 ns).
+const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum OsrError {
+    #[error("the replay file ends early or is damaged: {0}")]
+    Truncated(String),
+    #[error("the replay is for ruleset {0}, only osu!standard (0) is supported")]
+    Ruleset(u8),
+    #[error("the replay data does not decompress: {0}")]
+    Lzma(String),
+    #[error("the replay's frames do not parse: {0}")]
+    Frames(String),
+}
+
+type R<T> = Result<T, OsrError>;
+
+/// lazer: APIMod
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ApiMod {
+    pub acronym: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, serde_json::Value>,
+}
+
+impl ApiMod {
+    /// `ACRONYM` or `ACRONYM:Property=value;Property=value`, the form `osu_core::Mods::from_codes` reads (lazer's `PascalCase`
+    /// property names for the JSON's `snake_case`).
+    pub fn to_code(&self) -> String {
+        if self.settings.is_empty() {
+            return self.acronym.clone();
+        }
+        let pascal = |s: &str| s.split('_').map(|w| w.chars().next().map(|c| c.to_ascii_uppercase().to_string() + &w[c_len(w)..]).unwrap_or_default()).collect::<String>();
+        let value = |v: &serde_json::Value| match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let parts: Vec<String> = self.settings.iter().map(|(k, v)| format!("{}={}", pascal(k), value(v))).collect();
+        format!("{}:{}", self.acronym, parts.join(";"))
+    }
+}
+
+fn c_len(w: &str) -> usize {
+    w.chars().next().map_or(0, char::len_utf8)
+}
+
+/// lazer: LegacyReplaySoloScoreInfo (the JSON appended to the file).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoloScoreInfo {
+    #[serde(default = "minus_one")]
+    pub online_id: i64,
+    #[serde(default)]
+    pub mods: Vec<ApiMod>,
+    #[serde(default)]
+    pub statistics: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub maximum_statistics: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub client_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<String>,
+    #[serde(default = "minus_one32")]
+    pub user_id: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_score_without_mods: Option<i64>,
+    #[serde(default)]
+    pub pauses: Vec<i32>,
+}
+
+fn minus_one() -> i64 {
+    -1
+}
+fn minus_one32() -> i32 {
+    -1
+}
+
+impl Default for SoloScoreInfo {
+    fn default() -> Self {
+        Self {
+            online_id: -1,
+            mods: vec![],
+            statistics: BTreeMap::new(),
+            maximum_statistics: BTreeMap::new(),
+            client_version: String::new(),
+            rank: None,
+            user_id: -1,
+            total_score_without_mods: None,
+            pauses: vec![],
+        }
+    }
+}
+
+/// A replay file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Osr {
+    pub version: i32,
+    pub beatmap_md5: String,
+    pub username: String,
+    pub n300: u16,
+    pub n100: u16,
+    pub n50: u16,
+    pub geki: u16,
+    pub katu: u16,
+    pub miss: u16,
+    pub total_score: i32,
+    pub max_combo: u16,
+    pub perfect: bool,
+    /// `LegacyMods`
+    pub legacy_mods: i32,
+    /// The health graph as the file holds it (`time|health,` pairs).
+    pub health_graph: String,
+    /// `ScoreInfo.Date` as .NET ticks (100 ns since 0001-01-01 UTC).
+    pub date_ticks: i64,
+    pub legacy_online_id: i64,
+    /// The frames with the delta times summed, stable's two leading frames and the seed frame dropped.
+    pub frames: Vec<ReplayFrame>,
+    /// Lazer's appended JSON; `None` for a stable replay.
+    pub info: Option<SoloScoreInfo>,
+}
+
+impl Osr {
+    /// A replay with every number zero, for the caller to fill.
+    pub fn new(beatmap_md5: &str, username: &str) -> Osr {
+        Osr {
+            version: LATEST_VERSION,
+            beatmap_md5: beatmap_md5.to_string(),
+            username: username.to_string(),
+            n300: 0,
+            n100: 0,
+            n50: 0,
+            geki: 0,
+            katu: 0,
+            miss: 0,
+            total_score: 0,
+            max_combo: 0,
+            perfect: false,
+            legacy_mods: 0,
+            health_graph: String::new(),
+            date_ticks: UNIX_EPOCH_TICKS,
+            legacy_online_id: -1,
+            frames: Vec::new(),
+            info: None,
+        }
+    }
+
+    /// `ScoreInfo.Date` in ms since 1970 UTC.
+    pub fn date_ms(&self) -> i64 {
+        (self.date_ticks - UNIX_EPOCH_TICKS).div_euclid(10_000)
+    }
+
+    pub fn set_date_ms(&mut self, ms: i64) {
+        self.date_ticks = ms * 10_000 + UNIX_EPOCH_TICKS;
+    }
+
+    /// The mods as a `+`-joined code string for `osu_core::Mods::from_codes`: the JSON's mods (lazer's replays), else the legacy bits.
+    pub fn mod_codes(&self) -> String {
+        match &self.info {
+            Some(i) if !i.mods.is_empty() || self.legacy_mods == 0 => i.mods.iter().map(ApiMod::to_code).collect::<Vec<_>>().join("+"),
+            _ => legacy_mod_codes(self.legacy_mods).join("+"),
+        }
+    }
+
+    /// The frames shifted by `beatmap_offset_ms` (lazer: `LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET` for maps older than version 5).
+    pub fn frames(&self, beatmap_offset_ms: f64) -> Vec<ReplayFrame> {
+        self.frames.iter().map(|f| ReplayFrame { time: f.time + beatmap_offset_ms, ..*f }).collect()
+    }
+}
+
+/// lazer: `LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET` for a beatmap of `format_version` (baked into the hit objects of maps older than 5,
+/// so the replay file's times are 24 ms earlier than the objects'): add it to the decoded frames, subtract it before writing.
+pub fn early_version_offset(format_version: i32) -> f64 {
+    if format_version < 5 { 24.0 } else { 0.0 }
+}
+
+/// lazer: `OsuRuleset.ConvertFromLegacyMods` as acronyms.
+pub fn legacy_mod_codes(bits: i32) -> Vec<&'static str> {
+    const TABLE: &[(i32, &str)] = &[
+        (1 << 0, "NF"),
+        (1 << 1, "EZ"),
+        (1 << 2, "TD"),
+        (1 << 3, "HD"),
+        (1 << 4, "HR"),
+        (1 << 5, "SD"),
+        (1 << 6, "DT"),
+        (1 << 7, "RX"),
+        (1 << 8, "HT"),
+        (1 << 10, "FL"),
+        (1 << 11, "AT"),
+        (1 << 12, "SO"),
+        (1 << 13, "AP"),
+        (1 << 23, "TP"),
+        (1 << 29, "SV2"),
+    ];
+    let has = |b: i32| bits & b != 0;
+    let mut v = Vec::new();
+    for &(bit, name) in TABLE {
+        if !has(bit) {
+            continue;
+        }
+        match name {
+            // Nightcore replaces Double Time, Perfect replaces Sudden Death, Cinema replaces Autoplay
+            "DT" => v.push(if has(1 << 9) { "NC" } else { "DT" }),
+            "SD" => v.push(if has(1 << 14) { "PF" } else { "SD" }),
+            "AT" => v.push(if has(1 << 22) { "CN" } else { "AT" }),
+            other => v.push(other),
+        }
+    }
+    v
+}
+
+/// lazer: `OsuRuleset.ConvertToLegacyMods` for the acronyms of `codes` (a code may carry `:settings`).
+pub fn legacy_mod_bits<S: AsRef<str>>(codes: &[S]) -> i32 {
+    let mut bits = 0;
+    for c in codes {
+        bits |= match c.as_ref().split(':').next().unwrap_or("") {
+            "NF" => 1,
+            "EZ" => 1 << 1,
+            "TD" => 1 << 2,
+            "HD" => 1 << 3,
+            "HR" => 1 << 4,
+            "SD" => 1 << 5,
+            "DT" => 1 << 6,
+            "RX" => 1 << 7,
+            "HT" => 1 << 8,
+            "NC" => (1 << 6) | (1 << 9),
+            "FL" => 1 << 10,
+            "AT" => 1 << 11,
+            "SO" => 1 << 12,
+            "AP" => 1 << 13,
+            "PF" => (1 << 5) | (1 << 14),
+            "CN" => (1 << 11) | (1 << 22),
+            "TP" => 1 << 23,
+            "SV2" => 1 << 29,
+            _ => 0,
+        };
+    }
+    bits
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// reading
+
+struct Cursor<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> R<&'a [u8]> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.b.len()).ok_or_else(|| OsrError::Truncated(format!("{n} bytes wanted at {}", self.at)))?;
+        let s = &self.b[self.at..end];
+        self.at = end;
+        Ok(s)
+    }
+    fn u8(&mut self) -> R<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> R<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("two bytes")))
+    }
+    fn i32(&mut self) -> R<i32> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
+    }
+    fn i64(&mut self) -> R<i64> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
+    }
+    /// lazer: SerializationReader.ReadString: a 0 byte is null, else a .NET `BinaryWriter` string (7-bit length, UTF-8).
+    fn string(&mut self) -> R<String> {
+        if self.u8()? == 0 {
+            return Ok(String::new());
+        }
+        let (mut len, mut shift) = (0usize, 0);
+        loop {
+            let b = self.u8()?;
+            len |= usize::from(b & 0x7F) << shift;
+            if b & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+            if shift > 28 {
+                return Err(OsrError::Truncated("string length".into()));
+            }
+        }
+        Ok(String::from_utf8_lossy(self.take(len)?).into_owned())
+    }
+    /// lazer: SerializationReader.ReadByteArray (a negative length is null).
+    fn byte_array(&mut self) -> R<&'a [u8]> {
+        let n = self.i32()?;
+        if n <= 0 {
+            return Ok(&[]);
+        }
+        self.take(n as usize)
+    }
+}
+
+/// lazer: LegacyScoreDecoder.readCompressedData: 5 property bytes, 8 bytes of uncompressed size, the LZMA stream.
+fn decompress(data: &[u8]) -> R<Vec<u8>> {
+    if data.len() < 13 {
+        return Err(OsrError::Lzma("input .lzma is too short".into()));
+    }
+    let out_size = u64::from_le_bytes(data[5..13].try_into().expect("eight bytes"));
+    if out_size > (1 << 30) {
+        return Err(OsrError::Lzma(format!("a replay of {out_size} bytes is refused")));
+    }
+    let mut reader = LzmaReader::new_mem_limit(data, u32::MAX, None).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    let mut out = Vec::with_capacity(out_size as usize);
+    reader.read_to_end(&mut out).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    Ok(out)
+}
+
+/// lazer: LegacyScoreDecoder.readLegacyReplay, up to the conversion to `OsuReplayFrame`s.
+fn parse_frames(text: &str) -> R<Vec<ReplayFrame>> {
+    // (time, x, y, button state)
+    let mut legacy: Vec<(f64, f32, f32, i32)> = Vec::new();
+    let mut last_time = 0i64;
+    for part in text.split(',') {
+        let split: Vec<&str> = part.split('|').collect();
+        if split.len() < 4 || split[0] == "-12345" {
+            continue;
+        }
+        let diff = match split[0].parse::<i64>() {
+            Ok(d) => d,
+            Err(_) => split[0].parse::<f64>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?.round() as i64,
+        };
+        let float = |s: &str| s.parse::<f32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")));
+        // lazer: Parsing.ParseFloat refuses NaN and infinity and clamps to MAX_COORDINATE_VALUE
+        let clamp = |v: f32| if v.is_finite() { v.clamp(-131_072.0, 131_072.0) } else { 0.0 };
+        let (x, y) = (clamp(float(split[1])?), clamp(float(split[2])?));
+        let state = split[3].parse::<i32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
+        last_time += diff;
+        legacy.push((last_time as f64, x, y, state));
+    }
+
+    // stable's two fixes (ReplayWatcher.cs L62-71)
+    if legacy.len() >= 2 && legacy[1].0 < legacy[0].0 {
+        legacy[1].0 = legacy[0].0;
+        legacy[0].0 = 0.0;
+    }
+    if legacy.len() >= 3 && legacy[0].0 > legacy[2].0 {
+        let t = legacy[2].0;
+        legacy[0].0 = t;
+        legacy[1].0 = t;
+    }
+    // stable's two frames at (256, -500)
+    if legacy.len() >= 2 && legacy[1].1 == 256.0 && legacy[1].2 == -500.0 {
+        legacy.remove(1);
+    }
+    if !legacy.is_empty() && legacy[0].1 == 256.0 && legacy[0].2 == -500.0 {
+        legacy.remove(0);
+    }
+
+    let mut out: Vec<ReplayFrame> = Vec::with_capacity(legacy.len());
+    for (time, x, y, state) in legacy {
+        // never allow backwards time traversal
+        if out.last().is_some_and(|f| time < f.time) {
+            continue;
+        }
+        // ReplayButtonState: Left1 = 1, Right1 = 2, Left2 = 4, Right2 = 8, Smoke = 16
+        out.push(ReplayFrame { time, x, y, left: state & (1 | 4) != 0, right: state & (2 | 8) != 0 });
+    }
+    Ok(out)
+}
+
+impl Osr {
+    /// lazer: LegacyScoreDecoder.Parse (without the beatmap lookup: the caller finds the map by `beatmap_md5`).
+    pub fn decode(bytes: &[u8]) -> R<Osr> {
+        let mut c = Cursor { b: bytes, at: 0 };
+        let ruleset = c.u8()?;
+        if ruleset != 0 {
+            return Err(OsrError::Ruleset(ruleset));
+        }
+        let version = c.i32()?;
+        let beatmap_md5 = c.string()?;
+        let username = c.string()?;
+        let _hash = c.string()?;
+        let (n300, n100, n50, geki, katu, miss) = (c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?);
+        let total_score = c.i32()?;
+        let max_combo = c.u16()?;
+        let perfect = c.u8()? != 0;
+        let legacy_mods = c.i32()?;
+        let health_graph = c.string()?;
+        let date_ticks = c.i64()?;
+        let compressed_replay = c.byte_array()?;
+        let legacy_online_id = if version >= 20140721 {
+            c.i64()?
+        } else if version >= 20121008 {
+            i64::from(c.i32()?)
+        } else {
+            0
+        };
+        let compressed_info = if version >= 30000001 { c.byte_array()? } else { &[] };
+
+        let frames = if compressed_replay.is_empty() { Vec::new() } else { parse_frames(&String::from_utf8_lossy(&decompress(compressed_replay)?))? };
+        let info = if compressed_info.is_empty() {
+            None
+        } else {
+            let json = decompress(compressed_info)?;
+            Some(serde_json::from_slice::<SoloScoreInfo>(&json).map_err(|e| OsrError::Frames(format!("the score info json: {e}")))?)
+        };
+
+        Ok(Osr { version, beatmap_md5, username, n300, n100, n50, geki, katu, miss, total_score, max_combo, perfect, legacy_mods, health_graph, date_ticks, legacy_online_id, frames, info })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// writing
+
+fn put_string(out: &mut Vec<u8>, s: &str) {
+    out.push(0x0B);
+    let mut len = s.len();
+    loop {
+        let b = (len & 0x7F) as u8;
+        len >>= 7;
+        if len == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn put_byte_array(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(&(data.len() as i32).to_le_bytes());
+    out.extend_from_slice(data);
+}
+
+/// lazer: LegacyScoreEncoder.compress: properties, dictionary size, the 8 byte size, the stream (lazer: a 2 MiB dictionary).
+fn compress(data: &[u8]) -> R<Vec<u8>> {
+    let mut opts = LzmaOptions::with_preset(6);
+    opts.dict_size = 1 << 21;
+    let mut out = Vec::new();
+    let mut w = LzmaWriter::new_use_header(&mut out, &opts, Some(data.len() as u64)).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    w.write_all(data).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    w.finish().map_err(|e| OsrError::Lzma(e.to_string()))?;
+    Ok(out)
+}
+
+impl Osr {
+    /// lazer: LegacyScoreEncoder.Encode. The frames are written as lazer writes them: integral times as deltas, the buttons as
+    /// `Left1` / `Right1`, then `-12345|0|0|0`.
+    pub fn encode(&self) -> R<Vec<u8>> {
+        let mut out = Vec::new();
+        out.push(0);
+        out.extend_from_slice(&self.version.to_le_bytes());
+        put_string(&mut out, &self.beatmap_md5);
+        put_string(&mut out, &self.username);
+        // the decoder skips this field; lazer writes an MD5 of "lazer-<user>-<date>", this is a stable stand-in
+        put_string(&mut out, &format!("{:032x}", fingerprint(format!("lazer-{}-{}", self.username, self.date_ticks).as_bytes())));
+        for v in [self.n300, self.n100, self.n50, self.geki, self.katu, self.miss] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&self.total_score.to_le_bytes());
+        out.extend_from_slice(&self.max_combo.to_le_bytes());
+        out.push(u8::from(self.perfect));
+        out.extend_from_slice(&self.legacy_mods.to_le_bytes());
+        put_string(&mut out, &self.health_graph);
+        out.extend_from_slice(&self.date_ticks.to_le_bytes());
+
+        let mut text = String::with_capacity(self.frames.len() * 16 + 16);
+        let mut last = 0i64;
+        for f in &self.frames {
+            let t = f.time.round() as i64;
+            let state = i32::from(f.left) | (i32::from(f.right) << 1);
+            text.push_str(&format!("{}|{}|{}|{},", t - last, f.x, f.y, state));
+            last = t;
+        }
+        text.push_str("-12345|0|0|0");
+        put_byte_array(&mut out, &compress(text.as_bytes())?);
+        out.extend_from_slice(&self.legacy_online_id.to_le_bytes());
+        let info = serde_json::to_vec(&self.info.clone().unwrap_or_default()).map_err(|e| OsrError::Frames(e.to_string()))?;
+        put_byte_array(&mut out, &compress(&info)?);
+        Ok(out)
+    }
+}
+
+fn fingerprint(data: &[u8]) -> u128 {
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &b in data {
+        h = (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames() -> Vec<ReplayFrame> {
+        (0..50).map(|i| ReplayFrame { time: 1000.0 + f64::from(i) * 8.0, x: 100.0 + i as f32 * 2.5, y: 200.0 - i as f32, left: i % 7 < 3, right: i % 11 == 0 }).collect()
+    }
+
+    #[test]
+    fn a_replay_survives_a_round_trip() {
+        let mut o = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+        o.frames = frames();
+        o.n300 = 40;
+        o.total_score = 777_777;
+        o.max_combo = 55;
+        o.legacy_mods = legacy_mod_bits(&["HD", "DT"]);
+        o.set_date_ms(1_765_000_000_123);
+        o.info = Some(SoloScoreInfo {
+            mods: vec![ApiMod { acronym: "DT".into(), settings: [("speed_change".to_string(), serde_json::json!(1.3))].into() }],
+            statistics: [("great".to_string(), 40)].into(),
+            rank: Some("A".into()),
+            ..SoloScoreInfo::default()
+        });
+        let bytes = o.encode().expect("encodes");
+        let back = Osr::decode(&bytes).expect("decodes");
+        assert_eq!(back.frames, o.frames);
+        assert_eq!(back.beatmap_md5, o.beatmap_md5);
+        assert_eq!((back.n300, back.total_score, back.max_combo, back.legacy_mods), (40, 777_777, 55, 72));
+        assert_eq!(back.date_ms(), 1_765_000_000_123);
+        assert_eq!(back.info, o.info);
+        assert_eq!(back.mod_codes(), "DT:SpeedChange=1.3");
+    }
+
+    #[test]
+    fn stables_leading_frames_are_dropped() {
+        let f = parse_frames("0|256|-500|0,16|256|-500|0,100|10|20|1,16|11|21|0,-12345|0|0|7").unwrap();
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].time, f[0].x, f[0].left), (116.0, 10.0, true));
+        assert_eq!(f[1].time, 132.0);
+    }
+
+    #[test]
+    fn legacy_mods_map_both_ways() {
+        assert_eq!(legacy_mod_codes(legacy_mod_bits(&["HD", "NC", "PF"])), vec!["HD", "PF", "NC"]);
+        assert_eq!(legacy_mod_codes(0), Vec::<&str>::new());
+    }
+}

@@ -15,7 +15,7 @@ use super::wedge::WEDGE_CONTENT_MARGIN;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// lazer: BeatmapLeaderboardWedge `personal_best_height`
@@ -46,6 +46,8 @@ pub struct DetailsArea {
     /// `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`: the rows' right content is 200 wide instead of 170 (`BeatmapLeaderboardScore`
     /// `scoringMode`). The scores handed to `set_scores` are already the display scores.
     pub classic_score: bool,
+    /// the rows clicked since the host last took them (`BeatmapLeaderboardScore.OnClick`: lazer presents the score's results)
+    clicks: Rc<RefCell<Vec<usize>>>,
 }
 
 /// One saved play as the leaderboard lists it (the fields of `ScoreInfo` the panel shows).
@@ -85,14 +87,14 @@ impl DetailsArea {
         rel(tree, content, Axes::BOTH);
         let (scores, placeholder) = build_leaderboard_wedge(tree, content, env);
 
-        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns, scores, placeholder, rows: Vec::new(), provider: env.provider, classic_score: false }
+        DetailsArea { root, wrappers: vec![content_wrapper, header_wrapper], strip, ranking_tab, ranking_text, dropdowns, scores, placeholder, rows: Vec::new(), provider: env.provider, classic_score: false, clicks: Rc::default() }
     }
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
     // shortcut: no avatar, flag, mod icons, score sort, personal best bar, row fade-in or context menu. Upgrade with the user's avatar
     // (offline guest) and ModIcon.
-    pub fn set_scores(&mut self, tree: &mut Tree, scores: &[LeaderboardScore]) {
+    pub fn set_scores(&mut self, tree: &mut Tree, input: &mut InputManager, scores: &[LeaderboardScore]) {
         for r in self.rows.drain(..) {
             tree.remove(r);
         }
@@ -100,8 +102,27 @@ impl DetailsArea {
         for (i, sc) in scores.iter().enumerate() {
             let row = build_score_row(tree, self.scores, &self.provider, i + 1, sc, self.classic_score);
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
+            // `BeatmapLeaderboardScore : OsuClickableContainer`, `Action = () => ScoreSelected?.Invoke(Score)`
+            // shortcut: no hover highlight or click sound on the row (`BeatmapLeaderboardScore` has the standard hover flash)
+            tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+            let sink = self.clicks.clone();
+            input.set_handler(
+                row,
+                Box::new(move |_tree, _ctx, e| match e.kind {
+                    EventKind::Click { .. } => {
+                        sink.borrow_mut().push(i);
+                        true
+                    }
+                    _ => false,
+                }),
+            );
             self.rows.push(row);
         }
+    }
+
+    /// The indices of the rows (in the order given to `set_scores`) clicked since the last call.
+    pub fn take_score_clicks(&self) -> Vec<usize> {
+        std::mem::take(&mut *self.clicks.borrow_mut())
     }
 
     /// lazer: ShearAligningWrapper.Update of both wrappers and WedgeSelector.updateDisplay (the strip under the selected tab).

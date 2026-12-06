@@ -8,12 +8,14 @@
 
 pub mod golden;
 mod assist;
+mod events;
 mod health;
 mod judge;
 mod replay;
 mod result;
 
 pub use assist::InputSource;
+pub use events::{hit_events, HitEvent};
 pub use judge::{Judge, SpinnerView, FOLLOW_AREA};
 pub use replay::{run_replay, run_replay_at, run_replay_at_autopilot, run_replay_autopilot, run_replay_observed, replay_inputs_at, ReferenceClock, ReplayFrame, ReplayOutcome, ReplayPass, ReplayPasses, ReplayStepper, HOST_STEP_MS, SIXTY_FRAME_TIME};
 pub use health::{FailConditions, FailInfo, HealthSetup};

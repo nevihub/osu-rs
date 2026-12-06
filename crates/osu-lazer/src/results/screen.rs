@@ -63,6 +63,8 @@ pub struct ResultsScreen {
     retry: Option<RetryButton>,
     /// the other buttons of the bottom bar
     bottom_buttons: Vec<AnimatedButton>,
+    /// the first of `bottom_buttons` is the replay button
+    replay_button: bool,
     pub score: Rc<ResultsScore>,
     /// the index of the panel that was moved out of the list for the statistics
     detached_panel: Option<usize>,
@@ -173,7 +175,7 @@ impl ResultsScreen {
                 }),
             );
         }
-        ResultsScreen { root, scroll, vcontent, stats, list, detached, bottom, buttons, retry, bottom_buttons, score, detached_panel: None, inbox, entered: false }
+        ResultsScreen { root, scroll, vcontent, stats, list, detached, bottom, buttons, retry, bottom_buttons, replay_button: cfg.allow_watching_replay, score, detached_panel: None, inbox, entered: false }
     }
 
     pub fn node(&self) -> NodeId {
@@ -270,6 +272,15 @@ impl ResultsScreen {
         let _ = now;
     }
 
+    /// Whether the selected score has a replay to watch (`ReplayDownloadButton.State` is `LocallyAvailable`): the button works then.
+    pub fn set_replay_available(&self, tree: &mut Tree, available: bool) {
+        if self.replay_button
+            && let Some(b) = self.bottom_buttons.first()
+        {
+            b.set_enabled(tree, available);
+        }
+    }
+
     /// `Update` of the screen and of its children, before the tree's update.
     pub fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
         self.enter(tree, env);
@@ -289,6 +300,10 @@ impl ResultsScreen {
         }
         for b in &self.bottom_buttons {
             b.update(tree);
+        }
+        // `ReplayDownloadButton.button.Action` for `DownloadState.LocallyAvailable`
+        if self.replay_button && self.bottom_buttons.first().is_some_and(|b| b.take_clicks() > 0) {
+            env.out.push(ResultsEvent::WatchReplay);
         }
         let cmds: Vec<Cmd> = self.inbox.borrow_mut().drain(..).collect();
         for c in cmds {

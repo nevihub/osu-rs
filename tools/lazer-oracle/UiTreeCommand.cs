@@ -67,6 +67,39 @@ namespace LazerOracle
         /// <summary>--replay frames.json (player targets): the play is these frames (a `perturb` or `autoplay` file) instead of the autoplay's own, so objects can be missed.</summary>
         public static string? ReplayFile;
 
+        /// <summary>The `results` target gives its made-up score a deterministic spread of hit events over the map's circles (`--hit-events`), so the
+        /// statistics panel has a timing distribution and an accuracy heatmap. Offset k: ((k*37)%61)-30, position: the object's stacked end position
+        /// plus ((k*13)%41-20, (k*29)%37-18); the result follows |offset| (Great under 25, Ok under 50, else Meh); the last object is the previous event's.</summary>
+        public static bool SyntheticHitEvents;
+
+        private static List<HitEvent> syntheticHitEvents(WorkingBeatmap working, osu.Game.Rulesets.RulesetInfo ruleset)
+        {
+            var playable = working.GetPlayableBeatmap(ruleset);
+            var timed = new List<osu.Game.Rulesets.Osu.Objects.OsuHitObject>();
+
+            foreach (var o in playable.HitObjects.Cast<osu.Game.Rulesets.Osu.Objects.OsuHitObject>())
+            {
+                if (o is osu.Game.Rulesets.Osu.Objects.Slider slider)
+                    timed.AddRange(slider.NestedHitObjects.OfType<osu.Game.Rulesets.Osu.Objects.OsuHitObject>().Where(n => n is osu.Game.Rulesets.Osu.Objects.HitCircle && n is not osu.Game.Rulesets.Osu.Objects.SliderTailCircle));
+                else if (o is osu.Game.Rulesets.Osu.Objects.HitCircle)
+                    timed.Add(o);
+            }
+
+            var events = new List<HitEvent>();
+            osu.Game.Rulesets.Objects.HitObject? last = null;
+
+            for (int k = 0; k < timed.Count; k++)
+            {
+                double offset = (k * 37) % 61 - 30;
+                var result = Math.Abs(offset) < 25 ? HitResult.Great : Math.Abs(offset) < 50 ? HitResult.Ok : HitResult.Meh;
+                var position = timed[k].StackedEndPosition + new Vector2((k * 13) % 41 - 20, (k * 29) % 37 - 18);
+                events.Add(new HitEvent(offset, 1.0, result, timed[k], last, position));
+                last = timed[k];
+            }
+
+            return events;
+        }
+
         /// <summary>The frames of a `perturb` or `autoplay` file as a replay (as the `judge` command reads them).</summary>
         private static osu.Game.Replays.Replay readReplay(string path)
         {
@@ -1086,6 +1119,7 @@ namespace LazerOracle
                             Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300, [HitResult.Ok] = 12, [HitResult.Meh] = 3, [HitResult.Miss] = 2, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                             MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                         };
+                        if (SyntheticHitEvents) info.HitEvents = syntheticHitEvents(map.Working, map.Ruleset.RulesetInfo);
                         var screen = new osu.Game.Screens.Ranking.SoloResultsScreen(info);
                         root = screen;
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);

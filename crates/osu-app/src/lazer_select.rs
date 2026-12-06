@@ -446,6 +446,8 @@ pub struct LazerSelect {
     stars_shown: std::collections::HashSet<(u32, u16)>,
     /// what the last `tick_stars` looked at: the cache's generation, the mods, the difficulties on show and the selected one
     stars_seen: Option<StarsSeen>,
+    /// `date_ms` of each row of the leaderboard, in row order (what a click on a row names)
+    score_dates: Vec<i64>,
 }
 
 type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>);
@@ -478,6 +480,7 @@ impl LazerSelect {
             mods_now: (osu_pp::Mods::NOMOD, false),
             stars_shown: std::collections::HashSet::new(),
             stars_seen: None,
+            score_dates: Vec::new(),
         };
         // lazer's main menu does not blur the beatmap's picture
         s.menu_bg.set_blur(0.0);
@@ -656,7 +659,13 @@ impl LazerSelect {
             .map(|r| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
-        self.host.screen.details.set_scores(&mut self.host.tree, &list);
+        self.score_dates = rows.iter().map(|r| r.date_ms).collect();
+        self.host.screen.details.set_scores(&mut self.host.tree, &mut self.host.input, &list);
+    }
+
+    /// The `date_ms` of the leaderboard rows clicked since the last call (the id of a saved play).
+    pub fn take_score_clicks(&mut self) -> Vec<i64> {
+        self.host.screen.details.take_score_clicks().into_iter().filter_map(|i| self.score_dates.get(i).copied()).collect()
     }
 
     /// New star ratings from the background rater.

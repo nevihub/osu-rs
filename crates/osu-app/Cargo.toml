@@ -20,6 +20,7 @@ osu-skin = { path = "../osu-skin" }
 osu-ui = { path = "../osu-ui" }
 osu-lazer = { path = "../osu-lazer" }
 osu-pp = { path = "../osu-pp" }
+osu-replay = { path = "../osu-replay" }
 image = { workspace = true, features = ["jpeg"] }
 pollster = { workspace = true }
 serde_json = { workspace = true }

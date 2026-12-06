@@ -250,6 +250,10 @@ pub struct Judgement {
     /// ([`crate::Judge::rate`]). lazer divides time offsets by it for the unstable rate. The golden files do not hold
     /// it: `golden::parse_judge` leaves 1.
     pub gameplay_rate: f64,
+    /// lazer: `OsuHitCircleJudgementResult.CursorPositionAtHit`, for a hit circle or slider head: the press nearest the object's
+    /// centre that reached it (the hit itself, or an earlier press that did not hit), in playfield coordinates. `None`: no press
+    /// reached it (a miss with no click), and for every other kind of object.
+    pub position: Option<osu_core::Vec2>,
 }
 
 /// What lazer's `ScoreProcessor.ApplyBeatmap` works out before the first note: it simulates a perfect play (every

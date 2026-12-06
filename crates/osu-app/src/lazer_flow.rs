@@ -19,7 +19,8 @@ use osu_lazer::main_menu::BeatSource;
 use osu_lazer::player_loader::{BackgroundRequest, LoaderAssets, LoaderBeatmap, LoaderConfig, LoaderInput, LoaderSettings, PlayerLoaderEvent, PlayerLoaderScreen};
 use osu_lazer::report::{Pending, SamplePlay};
 use osu_lazer::results::accuracy::Fixups;
-use osu_lazer::results::data::{adjust_rank, stats, BeatmapDisplay, HitEvent, LocalDateTime, ResultsScore, ScoreRank};
+use osu_lazer::results::data::{adjust_rank, stats, BeatmapDisplay, HitEvent, LocalDateTime, PerformanceBreakdown, ResultsScore, ScoreRank};
+use osu_pp::diff::perf::PerfScore;
 use osu_lazer::results::events::{Outbox as ResultsOutbox, ResultsEvent};
 use osu_lazer::results::screen::{ResultsScreen, ScreenConfig};
 use osu_lazer::results::textures::ResultsTextures;
@@ -380,10 +381,15 @@ pub enum ResultsAction {
     Retry,
     /// Back: song select.
     Back,
+    /// Watch the replay of the score with this id (`ScoreInfo`'s `Date` in ms: see [`results_score`]).
+    WatchReplay(u64),
     Sound(HostSample),
 }
 
 pub struct ResultsRun {
+    /// The id of the selected score and the ids that have a replay file.
+    selected: u64,
+    replays: std::collections::HashSet<u64>,
     stage: Stage,
     screen: ResultsScreen,
     out: ResultsOutbox,
@@ -455,6 +461,11 @@ impl ResultsRun {
             match e {
                 ResultsEvent::Retry => out.push(ResultsAction::Retry),
                 ResultsEvent::Back => out.push(ResultsAction::Back),
+                ResultsEvent::WatchReplay => out.push(ResultsAction::WatchReplay(self.selected)),
+                ResultsEvent::ScoreSelected { id } => {
+                    self.selected = id;
+                    self.screen.set_replay_available(&mut self.stage.tree, self.replays.contains(&id));
+                }
                 ResultsEvent::Sound(p) => out.push(ResultsAction::Sound(host_sample(&p))),
                 ResultsEvent::Applause(rank) => {
                     out.push(ResultsAction::Sound(HostSample { name: format!("Results/applause-{}", rank.name().to_ascii_lowercase()), frequency: 1.0, volume: 1.0, balance: 0.0 }));
@@ -463,7 +474,7 @@ impl ResultsRun {
                     // shortcut: the blur of the results screen's picture (10) is not applied, the picture is the song select's.
                     self.level.go(t, dim_gray, duration, Easing::OutQuint);
                 }
-                ResultsEvent::StatisticsToggled { .. } | ResultsEvent::ScoreSelected { .. } => {}
+                ResultsEvent::StatisticsToggled { .. } => {}
             }
         }
         out
@@ -571,7 +582,7 @@ impl Flow {
     }
 
     /// Builds the results screen for a play (`new SoloResultsScreen(score)`), with the other local scores of the map as contracted panels.
-    pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>) -> Result<(), String> {
+    pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>, replays: std::collections::HashSet<u64>) -> Result<(), String> {
         self.ready()?;
         let fonts = self.take_fonts()?;
         let parts = self.parts.as_ref().expect("parts are ready");
@@ -585,8 +596,9 @@ impl Flow {
         let mut pending = Pending::default();
         let now = stage.now();
         let stack = stage.stack;
-        let screen_config = ScreenConfig { allow_retry: true, allow_watching_replay: false, is_local_play: true, has_player: true };
-        let mut screen = {
+        let screen_config = ScreenConfig { allow_retry: true, allow_watching_replay: true, is_local_play: true, has_player: true };
+        let (selected, available) = (score.id, replays.contains(&score.id));
+        let screen = {
             let mut env = ResultsEnv { input: &mut stage.input, out: &out, rep: &mut pending, circulars: &circulars, textures: &textures, hover: hover.clone(), config: &config };
             let mut s = ResultsScreen::new(&mut stage.tree, &mut env, stack, Rc::new(score), screen_config, now);
             if !others.is_empty() {
@@ -594,8 +606,8 @@ impl Flow {
             }
             s
         };
-        let _ = &mut screen;
-        self.results = Some(ResultsRun { stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0) });
+        screen.set_replay_available(&mut stage.tree, available);
+        self.results = Some(ResultsRun { selected, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0) });
         Ok(())
     }
 
@@ -613,6 +625,8 @@ pub struct ResultsHandoff {
     pub record: ScoreRecord,
     /// `(object time ms, hit error ms)` of every hit with a timing error, in the order judged.
     pub hits: Vec<(f64, f64)>,
+    /// lazer: `ScoreInfo.HitEvents` of the play, from the judge. Empty when not known.
+    pub events: Vec<osu_judge::HitEvent>,
     /// The map's overall difficulty after mods (the hit windows that sort the hits).
     pub od: f64,
     pub auto: bool,
@@ -664,7 +678,7 @@ pub fn hit_events(hits: &[(f64, f64)], od: f64, rate: f64) -> Vec<HitEvent> {
             } else {
                 HitResult::Miss
             };
-            HitEvent { time_offset: e, result, timed: true, gameplay_rate: rate }
+            HitEvent { time_offset: e, result, timed: true, gameplay_rate: rate, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
         })
         .collect()
 }
@@ -703,6 +717,61 @@ fn local_offset_secs(_utc_now: i64) -> i64 {
     0
 }
 
+/// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
+/// a perfect play with its mods, and the map's circle size after the mods (the accuracy heatmap's radius). `None` when the map cannot be
+/// calculated.
+// shortcut: the mods of a record are its codes; Hidden's "only fade approach circles" setting and Blinds are not known (the pp reads the
+// first only for the star rating). Classic ("CL") counts as lazer's default, the "no slider head accuracy" setting on.
+pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(PerformanceBreakdown, f32)> {
+    let mut mods = osu_pp::Mods::NOMOD;
+    let mut score = PerfScore {
+        accuracy: rec.accuracy,
+        max_combo: rec.max_combo as i32,
+        great: rec.great as i32,
+        ok: rec.ok as i32,
+        meh: rec.meh as i32,
+        miss: rec.miss as i32,
+        slider_tail_hit: rec.tail_hit as i32,
+        large_tick_miss: rec.tick_miss as i32,
+        ..PerfScore::default()
+    };
+    for code in &rec.mods {
+        match code.as_str() {
+            "EZ" => mods.bits |= 2,
+            "HD" => mods.bits |= 8,
+            "HR" => mods.bits |= 16,
+            "FL" => mods.bits |= 1024,
+            "TC" => {
+                mods.traceable = true;
+                score.traceable = true;
+            }
+            "NF" => score.no_fail = true,
+            "SO" => score.spun_out = true,
+            "RX" => score.relax = true,
+            "AP" => score.autopilot = true,
+            "CL" => score.classic_slider_accuracy = true,
+            other => {
+                if let (Some(name), Ok(v)) = (other.get(..2), other.get(2..).unwrap_or("").parse::<f32>()) {
+                    match name {
+                        "AR" => mods.ar = Some(v),
+                        "CS" => mods.cs = Some(v),
+                        "OD" => mods.od = Some(v),
+                        "HP" => mods.hp = Some(v),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if (rec.rate - 1.0).abs() > 1e-9 {
+        mods.clock_rate = Some(rec.rate);
+    }
+    let b = osu_pp::performance_breakdown(osu, &mods, &score).ok()?;
+    let attributes = |p: &osu_pp::diff::perf::PerfAttributes| [p.aim, p.speed, p.accuracy, p.flashlight, p.reading];
+    let rows = osu_lazer::results::perf_chart::ATTRIBUTE_NAMES.iter().zip(attributes(&b.performance).into_iter().zip(attributes(&b.perfect))).map(|(n, (v, p))| (n.to_string(), v, p)).collect();
+    Some((PerformanceBreakdown { total: b.performance.total, perfect_total: b.perfect.total, attributes: rows }, b.circle_size))
+}
+
 /// lazer's `ScoreInfo` of a saved play of the map shown with `beatmap`.
 pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool) -> ResultsScore {
     let n = |v: u32| v as i32;
@@ -733,6 +802,8 @@ pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &Bea
         date: local_date(rec.date_ms),
         pp: None,
         pp_calculated: None,
+        breakdown: None,
+        circle_size: 5.0,
         position: None,
         hit_events,
         is_bot,
