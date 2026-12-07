@@ -25,7 +25,8 @@ each side took to capture.
 ## How the two sides line up
 
 The player clips use `tools/ui-compare/gameplay_fixture.py`'s clock: the oracle's `time` is `gameplay - lead_in + 256`
-on its 4 ms grid, and our fixture then draws the gameplay times the oracle really had, so both halves show the same
+on its 4 ms grid. Our side is the real game's offscreen path (`osu-app --mute --auto --png-dir`, lazer's playfield and HUD; the
+old `--fixture` painter has neither) on the nominal 1000/fps grid, at most 2 ms from the oracle's frame, so both halves show the same
 moment. At 60 fps the frame spacing is 16.67 ms and the oracle's grid is 4 ms, so a frame may be up to 2 ms off its
 nominal time on both halves alike; the burned-in `t = ... ms` is the real gameplay time of that frame.
 Capture size and skin are passed to both sides. The oracle draws over lazer's background picture and we draw over black,

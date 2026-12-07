@@ -95,14 +95,18 @@ def capture_player(c, out, fps, size):
     secs_oracle = time.time() - t0
     osnaps = sorted((s for s in json.load(open(oracle_json))["snapshots"] if s["time"] != gf.BG_TIME_MS), key=lambda s: s["time"])
     exact = [s["gameplay_time"] for s in osnaps]  # our side draws the gameplay times the oracle really had
+    # our side is the game's own offscreen play (`--auto --png-dir`: lazer's playfield and HUD, as in the window), not the
+    # `--fixture` painter (the old painter: no spins-per-minute text, no Argon HUD). Frames sit on the nominal grid; the
+    # oracle's own are up to 2 ms off it, and the burned-in time is the oracle's.
     t0 = time.time()
-    run(base + ["--times", ",".join(f"{t:.4f}" for t in exact)], oenv)
+    pdir = os.path.join(out, "frames")
+    run([app_exe(), "--mute", "--auto", "--osu", mp, "--skin", skin, "--size", size, "--png-dir", pdir,
+         "--from", f"{times[0]:.4f}", "--to", f"{times[-1] + 1:.4f}", "--step", f"{1000.0 / fps:.6f}"], oenv)
     secs_ours += time.time() - t0
-    usnaps = sorted(json.load(open(ours_json))["snapshots"], key=lambda s: s["time"])
-    if len(usnaps) != len(osnaps):
-        sys.exit(f"snapshot count differs: oracle {len(osnaps)}, ours {len(usnaps)}")
     lz = [os.path.join(out, s["png"]) for s in osnaps]
-    us = [os.path.join(out, s["png"]) for s in usnaps]
+    us = sorted(os.path.join(pdir, f) for f in os.listdir(pdir) if f.endswith(".png"))
+    if len(us) != len(lz):
+        sys.exit(f"frame count differs: oracle {len(lz)}, ours {len(us)}")
     return lz, us, exact, secs_ours, secs_oracle
 
 
