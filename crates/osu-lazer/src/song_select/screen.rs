@@ -35,6 +35,8 @@ pub struct Env {
     pub circulars: Circulars,
     pub hover_playback: LastHoverPlayback,
     pub provider: OverlayColourProvider,
+    /// the textures of the mod icons (the leaderboard rows draw them)
+    pub mod_icons: super::footer_mods::ModIconEnv,
 }
 
 /// lazer: SongSelect (the layout of `SongSelect.load` and the parts of `Update` that size it).
@@ -395,6 +397,14 @@ impl SongSelectScreen {
             && let Some(diff) = set.difficulties.get(d as usize)
         {
             let (c, sl, sp) = counts.unwrap_or_else(|| (self.object_counts)(s, d));
+            self.details.queue_metadata(super::details_metadata::MetadataData {
+                creator: set.creator.clone(),
+                source: set.source.clone(),
+                tags: set.tags.clone(),
+                user_tags: set.user_tags.clone(),
+                submitted_ms: set.date_submitted_ms,
+                ranked_ms: set.date_ranked_ms,
+            });
             let mut data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
             data.stars = self.model.shown_stars(s, d);
             self.wedge.set_beatmap(tree, &data, self.clock);

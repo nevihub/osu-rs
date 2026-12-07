@@ -100,7 +100,7 @@ impl SongSelectSlice {
         let content = super::host::scaling_content(&mut tree, root);
 
         let glyphs = Glyphs::load(&cfg.assets);
-        let env = Env { glyphs, circulars: Circulars::default(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE };
+        let env = Env { glyphs, circulars: Circulars::default(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE, mod_icons: super::footer_mods::ModIconEnv::load(&cfg.assets) };
         // GlobalActionContainer: the key bindings of the screen's actions
         let global = container(&mut tree, content, "GlobalActionContainer");
         tree.set_key_bindings(global, Some(crate::actions::song_select_bindings()));
@@ -163,6 +163,7 @@ impl SongSelectSlice {
         self.screen.update_layout(&mut self.tree);
         self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, t);
         self.circulars.update(&mut self.tree);
+        self.screen.details.process(&mut self.tree, &mut self.input, None);
         let _ = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
     }
@@ -209,6 +210,7 @@ impl SongSelectSlice {
                 self.screen.view.activated(&mut self.tree, m);
             }
         }
+        self.screen.details.process(&mut self.tree, &mut self.input, None);
         let screen_events = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
         self.update_loading();

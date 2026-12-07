@@ -97,7 +97,7 @@ impl FooterSlice {
         tree.set_height(global, 1.0);
         tree.set_key_bindings(global, Some(global_action_bindings()));
         tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
-        let env = Env { glyphs: Glyphs::load(&cfg.assets), circulars: Circulars::default(), hover_playback: LastHoverPlayback::default(), provider: OverlayColourProvider::BLUE };
+        let env = Env { glyphs: Glyphs::load(&cfg.assets), circulars: Circulars::default(), hover_playback: LastHoverPlayback::default(), provider: OverlayColourProvider::BLUE, mod_icons: Default::default() };
         let mut footer = Footer::build(&mut tree, &mut input, global, &env, &cfg.assets);
         footer.set_initial_mods(&parse_mods(&cfg.mods), cfg.map);
         FooterSlice { tree, input, footer, snapshots: Vec::new(), snapshot_times: cfg.snapshot_times, width: cfg.width, height: cfg.height, started: false, time: 0.0 }

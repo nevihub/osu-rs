@@ -2,12 +2,13 @@
 //!
 //! lazer: osu.Game/Screens/Select/BeatmapDetailsArea.cs, BeatmapDetailsArea.Header.cs, BeatmapDetailsArea.WedgeSelector.cs, BeatmapLeaderboardWedge.cs
 //!
-//! shortcut: only the Ranking tab with the Local scope is built (the config default of the oracle run); the Details tab (`BeatmapMetadataWedge`: the
-//! user rating, the retries and fails graph, the source, tags, genres and the note) needs online data for most of it and is not built, so the tab
-//! and scope selection do not switch anything yet. The strip under the selected tab is placed directly instead of moving over 300 ms.
-//! The Sort dropdown reorders the rows (`ScoreInfoExtensions.OrderByCriteria`) and a right mouse down on a row opens the score's context menu
-//! (`score_menu`): items that need a replay file, the export or the score database are greyed out until the app can do them (`ScoreMenuCaps`).
-//! Upgrade the Details tab by porting the wedge for the offline fields (source, tags, genre, language) when a map shows them.
+//! The Ranking tab (Local scope, the config default of the oracle run) and the Details tab (`BeatmapMetadataWedge`, `details_metadata.rs`) switch
+//! on a click of their tab item: the strip under the selected tab moves over 300 ms, the leaderboard wedge fades out and is rebuilt when the tab is
+//! chosen again. The Sort dropdown reorders the rows (`ScoreInfoExtensions.OrderByCriteria`) and a right mouse down on a row opens the score's
+//! context menu (`score_menu`): items that need a replay file, the export or the score database are greyed out until the app can do them
+//! (`ScoreMenuCaps`).
+//!
+//! shortcut: the scope dropdown lists the online scopes but only Local works offline; the personal best bar and the rows' fade-in are not built.
 
 use super::filter_control::{centre, rel, sheared_button, sheared_dropdown, wedge_background, Dropdown, MenuItems};
 use super::menu::{context_menu, osu_scroll_container};
@@ -18,6 +19,7 @@ use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::*;
 use super::context_menu::{ContextMenu, MenuEntry, MenuItemType};
+use super::details_metadata::{MetadataData, MetadataWedge};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -38,8 +40,25 @@ pub struct DetailsArea {
     /// the two `ShearAligningWrapper`s (content, header) the screen's update keeps aligned
     pub wrappers: Vec<NodeId>,
     strip: NodeId,
-    ranking_tab: NodeId,
-    ranking_text: NodeId,
+    /// the tab items and their texts: Details, Ranking
+    tabs: [(NodeId, NodeId); 2],
+    tab_state: Rc<TabState>,
+    /// `leaderboardControls` (the scope and sort dropdowns and the mods toggle)
+    controls: NodeId,
+    /// the container the current wedge goes into
+    content: NodeId,
+    /// the `BeatmapLeaderboardWedge`
+    leaderboard_wedge: NodeId,
+    /// the wedge exists (`false` while the Details tab shows)
+    leaderboard_alive: bool,
+    /// the `BeatmapMetadataWedge` while the Details tab is shown
+    metadata: Option<MetadataWedge>,
+    metadata_data: MetadataData,
+    pending_metadata: Option<MetadataData>,
+    /// `Header.Type`: 0 Details, 1 Ranking
+    selected: usize,
+    strip_target: f32,
+    env: Env,
     dropdowns: Vec<Dropdown>,
     /// the `scores` flow of `BeatmapLeaderboardWedge` (rows go under it) and the "No records yet!" container
     scores: NodeId,
@@ -107,6 +126,10 @@ pub enum ScoreMenuAction {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DetailsEvent {
     ScoreMenu(ScoreMenuAction, LeaderboardScore),
+    /// `ISongSelect.AddToSearch`: a clicked source, tag or genre; the text to append to the search box
+    AddToSearch(String),
+    /// `LinkAction.OpenUserProfile` of the creator: the user name
+    OpenUserProfile(String),
 }
 
 /// Which items of the score menu the app can carry out; the others are drawn greyed out.
@@ -134,11 +157,15 @@ pub fn score_menu(score: &LeaderboardScore, caps: &ScoreMenuCaps) -> (Vec<MenuEn
         entries.push(MenuEntry::new("Use these mods", MenuItemType::Highlighted, caps.use_mods));
         actions.push(Some(ScoreMenuAction::UseTheseMods));
     }
+    // lazer: `if (Score.Files.Count <= 0) return items.ToArray();` (a local score has files exactly when its replay was saved)
+    if !score.has_replay {
+        return (entries, actions);
+    }
     if !entries.is_empty() {
         entries.push(MenuEntry::spacer());
         actions.push(None);
     }
-    entries.push(MenuEntry::new("Watch replay", MenuItemType::Standard, caps.watch_replay && score.has_replay));
+    entries.push(MenuEntry::new("Watch replay", MenuItemType::Standard, caps.watch_replay));
     actions.push(Some(ScoreMenuAction::WatchReplay));
     entries.push(MenuEntry::new("Export", MenuItemType::Standard, caps.export));
     actions.push(Some(ScoreMenuAction::Export));
@@ -178,7 +205,7 @@ impl DetailsArea {
         tree.set_shear(header, v2(-SHEAR.x, 0.0));
         tree.set_relative_size_axes(header, Axes::X);
         tree.set_height(header, HEADER_HEIGHT);
-        let (strip, ranking_tab, ranking_text, dropdowns) = build_header(tree, input, header, env);
+        let (strip, tabs, controls, dropdowns, tab_state) = build_header(tree, input, header, env);
 
         let content_wrapper = shear_aligning_wrapper(tree, root, Axes::BOTH);
         tree.change_child_depth(content_wrapper, 1.0);
@@ -186,15 +213,25 @@ impl DetailsArea {
         tree.set_shear(content, v2(-SHEAR.x, 0.0));
         tree.set_padding(content, MarginPadding { top: HEADER_HEIGHT, ..MarginPadding::default() });
         rel(tree, content, Axes::BOTH);
-        let (scores, placeholder, menu_parts) = build_leaderboard_wedge(tree, content, env);
+        let (scores, placeholder, menu_parts, leaderboard_wedge) = build_leaderboard_wedge(tree, content, env);
         let ctx_menu = ContextMenu::new(tree, input, menu_parts);
 
         DetailsArea {
             root,
             wrappers: vec![content_wrapper, header_wrapper],
             strip,
-            ranking_tab,
-            ranking_text,
+            tabs,
+            tab_state,
+            controls,
+            content,
+            leaderboard_wedge,
+            leaderboard_alive: true,
+            metadata: None,
+            metadata_data: MetadataData::default(),
+            pending_metadata: None,
+            selected: 1,
+            strip_target: f32::NAN,
+            env: env.clone(),
             dropdowns,
             scores,
             placeholder,
@@ -245,7 +282,8 @@ impl DetailsArea {
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
-    // shortcut: no avatar, flag, mod icons, personal best bar or row fade-in. Upgrade with the user's avatar (offline guest) and ModIcon.
+    // shortcut: no avatar, flag, personal best bar or row fade-in, and the date's full-date tooltip is not attached (the tooltip layer is the host's).
+    // Upgrade with the offline guest avatar (`Online/avatar-guest`) and the tooltip provider.
     pub fn set_scores(&mut self, tree: &mut Tree, input: &mut InputManager, scores: &[LeaderboardScore]) {
         self.all_scores = scores.to_vec();
         self.rebuild_rows(tree, input);
@@ -253,19 +291,23 @@ impl DetailsArea {
 
     /// The rows for `all_scores` in the order of the Sort dropdown (lazer: `LeaderboardManager.localScoresChanged` `OrderByCriteria`).
     fn rebuild_rows(&mut self, tree: &mut Tree, input: &mut InputManager) {
+        if !self.leaderboard_alive {
+            return;
+        }
         for r in self.rows.drain(..) {
             tree.remove(r);
         }
         let scores = order_by_criteria(&self.all_scores, self.sort);
         tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
         for (i, sc) in scores.iter().enumerate() {
-            let row = build_score_row(tree, self.scores, &self.provider, i + 1, sc, self.classic_score);
+            let (row, fades) = build_score_row(tree, self.scores, &self.provider, i + 1, sc, self.classic_score, &self.env.mod_icons);
+            // `new HoverClickSounds()` (the default sample set), the last child so that it sees the pointer first
+            add_hover_sounds(tree, input, row, HoverSampleSet::Default, true, self.env.hover_playback.clone(), Rc::new(Cell::new(true)));
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
             // a right mouse down opens the score's context menu (framework: `ContextMenuContainer.OnMouseDown`)
             tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
             let request = self.menu_request.clone();
             // `BeatmapLeaderboardScore : OsuClickableContainer`, `Action = () => ScoreSelected?.Invoke(Score)`
-            // shortcut: no hover highlight or click sound on the row (`BeatmapLeaderboardScore` has the standard hover flash)
             let clicks = self.clicks.clone();
             let date_ms = sc.date_ms;
             input.set_handler(
@@ -279,6 +321,19 @@ impl DetailsArea {
                     EventKind::Click { .. } => {
                         clicks.borrow_mut().push(date_ms);
                         true
+                    }
+                    // lazer: BeatmapLeaderboardScore.OnHover / OnHoverLost -> updateState (200 ms OutQuint colour fades)
+                    EventKind::Hover => {
+                        for f in &fades {
+                            tree.apply_op(f.node, Op::FadeColour { colour: f.hover, duration: 200.0, easing: Easing::OutQuint });
+                        }
+                        true
+                    }
+                    EventKind::HoverLost => {
+                        for f in &fades {
+                            tree.apply_op(f.node, Op::FadeColour { colour: f.idle, duration: 200.0, easing: Easing::OutQuint });
+                        }
+                        false
                     }
                     _ => false,
                 }),
@@ -295,6 +350,18 @@ impl DetailsArea {
             && let Some(m) = LeaderboardSortMode::ALL.get(i)
         {
             self.set_sort(tree, input, *m);
+        }
+        if let Some(data) = self.pending_metadata.take() {
+            self.set_metadata(tree, input, data);
+        }
+        if let Some(tab) = self.tab_state.request.take() {
+            self.select_tab(tree, input, tab);
+        }
+        if let Some(m) = self.metadata.as_ref() {
+            self.events.extend(m.take_events());
+        }
+        if !self.leaderboard_alive {
+            return;
         }
         let request = self.menu_request.borrow_mut().take();
         if let Some((index, fallback)) = request {
@@ -327,16 +394,95 @@ impl DetailsArea {
         for dd in &self.dropdowns {
             dd.update(tree);
         }
-        // strip.MoveToX(SelectedTab.Text.ToSpaceOfOtherDrawable(Vector2.Zero, this).X), strip.ResizeWidthTo(SelectedTab.Text.Width)
-        let x = tree.node(self.ranking_tab).position.x + tree.node(self.ranking_text).position.x;
-        let w = tree.draw_size(self.ranking_text).x;
-        tree.set_x(self.strip, x);
+        // WedgeSelector.updateDisplay: strip.MoveToX(SelectedTab.Text.ToSpaceOfOtherDrawable(Vector2.Zero, this).X, 300, OutQuint), strip.ResizeWidthTo(SelectedTab.Text.Width, 0)
+        let (tab, text) = self.tabs[self.selected];
+        let x = tree.node(tab).position.x + tree.node(text).position.x;
+        let w = tree.draw_size(text).x;
+        if self.strip_target.is_nan() {
+            tree.set_x(self.strip, x);
+        } else if x != self.strip_target {
+            tree.apply_op(self.strip, Op::MoveToX { x, duration: 300.0, easing: Easing::OutQuint });
+        }
+        self.strip_target = x;
         tree.set_width(self.strip, w);
+        if let Some(m) = self.metadata.as_mut() {
+            m.update(tree);
+        }
+    }
+
+    /// lazer: BeatmapMetadataWedge.updateDisplay: the selected difficulty's metadata.
+    pub fn queue_metadata(&mut self, data: MetadataData) {
+        self.pending_metadata = Some(data);
+    }
+
+    /// lazer: BeatmapMetadataWedge.updateDisplay.
+    pub fn set_metadata(&mut self, tree: &mut Tree, input: &mut InputManager, data: MetadataData) {
+        if let Some(m) = self.metadata.as_mut() {
+            m.set_data(tree, input, &self.env, &data);
+        }
+        self.metadata_data = data;
+    }
+
+    /// `Header.Type` (0 Details, 1 Ranking): `BeatmapDetailsArea.updateDisplay` and `leaderboardControls.FadeTo`.
+    pub fn select_tab(&mut self, tree: &mut Tree, input: &mut InputManager, tab: usize) {
+        if self.selected == tab {
+            return;
+        }
+        self.selected = tab;
+        self.tab_state.selected.set(tab);
+        tab_displays(tree, &self.tabs, &self.tab_state, &self.env.provider);
+        tree.apply_op(self.controls, Op::FadeTo { alpha: if tab == 1 { 1.0 } else { 0.0 }, duration: 300.0, easing: Easing::OutQuint });
+        if tab == 0 {
+            // currentContent.Hide(); currentContent.Expire()
+            tree.apply_op(self.leaderboard_wedge, Op::FadeOut { duration: 300.0, easing: Easing::OutQuint });
+            tree.apply_op(self.leaderboard_wedge, Op::Expire { calculate_lifetime_start: false });
+            self.leaderboard_alive = false;
+            self.rows.clear();
+            let mut m = MetadataWedge::build(tree, input, self.content, &self.env);
+            m.set_data(tree, input, &self.env, &self.metadata_data);
+            m.show(tree);
+            self.metadata = Some(m);
+        } else {
+            if let Some(m) = self.metadata.take() {
+                m.hide_and_expire(tree);
+            }
+            // a new BeatmapLeaderboardWedge (its `Show()` fades it in)
+            let (scores, placeholder, menu_parts, wedge) = build_leaderboard_wedge(tree, self.content, &self.env);
+            self.scores = scores;
+            self.placeholder = placeholder;
+            self.ctx_menu = ContextMenu::new(tree, input, menu_parts);
+            self.leaderboard_wedge = wedge;
+            self.leaderboard_alive = true;
+            tree.set_alpha(wedge, 0.0);
+            tree.apply_op(wedge, Op::FadeIn { duration: 300.0, easing: Easing::OutQuint });
+            self.rebuild_rows(tree, input);
+        }
     }
 }
 
+/// `WedgeSelector.TabItem.updateDisplay` of every tab: the text colour and weight.
+fn tab_displays(tree: &mut Tree, tabs: &[(NodeId, NodeId); 2], state: &TabState, p: &super::theme::OverlayColourProvider) {
+    for (i, (_, text)) in tabs.iter().enumerate() {
+        let active = state.selected.get() == i;
+        let c = if active || state.hovered[i].get() { p.content1() } else { p.content2() };
+        tree.apply_op(*text, Op::FadeColour { colour: col(c), duration: 300.0, easing: Easing::OutQuint });
+        tree.set_font(*text, font(Typeface::Torus, 16.0, if active { FontWeight::SemiBold } else { FontWeight::Regular }));
+    }
+}
+
+/// The state the tab items' handlers share.
+pub struct TabState {
+    selected: Cell<usize>,
+    hovered: [Cell<bool>; 2],
+    /// a tab chosen by a click, taken by `process`
+    request: Cell<Option<usize>>,
+}
+
+/// The strip, the tab items with their texts, `leaderboardControls`, the dropdowns and the tab state of the header.
+type HeaderParts = (NodeId, [(NodeId, NodeId); 2], NodeId, Vec<Dropdown>, Rc<TabState>);
+
 /// lazer: BeatmapDetailsArea.Header.load
-fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: &Env) -> (NodeId, NodeId, NodeId, Vec<Dropdown>) {
+fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: &Env) -> HeaderParts {
     let p = env.provider;
     let pad = tree.add(header, Kind::Container);
     rel(tree, pad, Axes::BOTH);
@@ -360,7 +506,8 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: 
     tree.set_corner_radius(tabs, 0.0);
     tree.set_direction(tabs, FillDirection::Horizontal);
     tree.set_spacing(tabs, v2(20.0, 0.0));
-    let mut ranking = (tabs, tabs);
+    let state = Rc::new(TabState { selected: Cell::new(1), hovered: [Cell::new(false), Cell::new(false)], request: Cell::new(None) });
+    let mut tab_nodes = [(tabs, tabs); 2];
     for (i, (label, active)) in [("Details", false), ("Ranking", true)].into_iter().enumerate() {
         // WedgeSelector.TabItem
         let item = named(tree, tabs, "TabItem");
@@ -372,9 +519,38 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: 
         tree.set_font(t, font(Typeface::Torus, 16.0, if active { FontWeight::SemiBold } else { FontWeight::Regular }));
         tree.set_colour(t, col(if active { p.content1() } else { p.content2() }));
         add_hover_sounds(tree, input, item, HoverSampleSet::TabSelect, false, env.hover_playback.clone(), Rc::new(Cell::new(true)));
-        if i == 1 {
-            ranking = (item, t);
-        }
+        tab_nodes[i] = (item, t);
+    }
+    // TabItem.OnHover / OnHoverLost / OnClick (`OnActivatedByUser` plays `UI/tabselect-select`)
+    for i in 0..2 {
+        let (item, _) = tab_nodes[i];
+        tree.set_input(item, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let st = state.clone();
+        let nodes = tab_nodes;
+        let provider = env.provider;
+        input.set_handler(
+            item,
+            Box::new(move |tree, ctx, ev| match &ev.kind {
+                EventKind::Hover => {
+                    st.hovered[i].set(true);
+                    tab_displays(tree, &nodes, &st, &provider);
+                    true
+                }
+                EventKind::HoverLost => {
+                    st.hovered[i].set(false);
+                    tab_displays(tree, &nodes, &st, &provider);
+                    false
+                }
+                EventKind::Click { button: MouseButton::Left, .. } => {
+                    if st.selected.get() != i {
+                        crate::report::SamplePlay::new("UI/tabselect-select").report(ctx);
+                        st.request.set(Some(i));
+                    }
+                    true
+                }
+                _ => false,
+            }),
+        );
     }
 
     // leaderboardControls
@@ -413,11 +589,11 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: 
     tree.set_origin(scope_root, Anchor::TOP_RIGHT);
     tree.set_width(scope_root, 0.4);
 
-    (strip, ranking.0, ranking.1, vec![sort, scope])
+    (strip, tab_nodes, controls, vec![sort, scope], state)
 }
 
 /// lazer: BeatmapLeaderboardWedge.load with no scores: the empty scroll, the hidden personal best, the "No records yet!" placeholder and the hidden loading layer.
-fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId, super::menu::MenuParts) {
+fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId, super::menu::MenuParts, NodeId) {
     let p = env.provider;
     let wedge = named(tree, parent, "BeatmapLeaderboardWedge");
     rel(tree, wedge, Axes::BOTH);
@@ -485,7 +661,7 @@ fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeI
     tree.set_alpha(loading, 0.0);
 
     let menu = context_menu(tree, ctx, env, true);
-    (scores, ph_container, menu)
+    (scores, ph_container, menu, wedge)
 }
 
 /// lazer: MessagePlaceholder (a `Placeholder`: an `OsuTextFlowContainer`) with its exclamation icon and the message.
@@ -508,20 +684,6 @@ fn message_placeholder(tree: &mut Tree, parent: NodeId, message: &str) -> TextFl
     flow
 }
 
-/// `yyyy-MM-dd` of ms since 1970 (UTC).
-// shortcut: lazer's DateLabel shows the humanised age ("3 days ago") with the full date as its tooltip; the date is shown instead.
-fn date_text(ms: i64) -> String {
-    let z = ms.div_euclid(86_400_000) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
 
 /// `OsuSpriteText` helper: anchor and origin together.
 fn placed(tree: &mut Tree, t: NodeId, a: Anchor) {
@@ -530,7 +692,7 @@ fn placed(tree: &mut Tree, t: NodeId, a: Anchor) {
 }
 
 /// lazer: BeatmapLeaderboardScore.load (sheared); `classic` is `ScoringMode.Classic` (200 wide right content instead of 170).
-fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore, classic: bool) -> NodeId {
+fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore, classic: bool, icons: &super::footer_mods::ModIconEnv) -> (NodeId, Vec<HoverFade>) {
     use super::grouping::ScoreRank;
     use super::panel_group::{rank_colour, rank_letter_colour};
     use super::ui::{fill_box, gradient_h};
@@ -548,8 +710,9 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     let row = named(tree, parent, "BeatmapLeaderboardScore");
     rel(tree, row, Axes::X);
     tree.set_height(row, LEADERBOARD_SCORE_HEIGHT);
-    tree.set_shear(row, SHEAR);
-    let unshear = v2(-SHEAR.x, 0.0);
+    // lazer: BeatmapLeaderboardWedge builds `new BeatmapLeaderboardScore(score, sheared: false)`: the scroll container above is sheared, the
+    // row and its texts are not (PROVEN: the oracle's rows carry no Shear)
+    let unshear = v2(0.0, 0.0);
 
     let body = tree.add(row, Kind::Container);
     rel(tree, body, Axes::BOTH);
@@ -558,6 +721,9 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     let back = fill_box(tree, body);
     tree.set_alpha(back, 0.4);
     tree.set_colour(back, col(bg));
+    // lazer: BeatmapLeaderboardScore.updateState: the hovered colours are `Lighten(0.2f)` (`Multiply(1.2)`)
+    let lift = |c: Color4| crate::colour::multiply(c, 1.2);
+    let mut fades = vec![HoverFade { node: back, idle: col(bg), hover: col(lift(bg)) }];
 
     // rankLabelStandalone: "#1"
     let label = tree.add(body, Kind::Container);
@@ -580,6 +746,7 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     let fore = fill_box(tree, inner);
     tree.set_alpha(fore, 0.4);
     tree.set_colour(fore, col(p.background5()));
+    fades.push(HoverFade { node: fore, idle: col(p.background5()), hover: col(lift(p.background5())) });
     // the cover's gradient (no cover picture offline)
     let cover = fill_box(tree, inner);
     tree.set_colour(cover, gradient_h(Color4::new(1.0, 1.0, 1.0, 0.1), Color4::new(0.133, 0.165, 0.153, 1.0)));
@@ -590,7 +757,7 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     tree.set_shear(info, unshear);
     tree.set_auto_size_axes(info, Axes::BOTH);
     tree.set_padding(info, MarginPadding { left: CORNER + 20.0, ..MarginPadding::default() });
-    let date = crate::hud::util::osu_text(tree, info, &date_text(sc.date_ms), font(Typeface::Torus, 12.0, FontWeight::Regular));
+    let date = crate::hud::util::osu_text(tree, info, &super::humanize::short_relative(sc.date_ms, super::humanize::current_now_ms()), font(Typeface::Torus, 12.0, FontWeight::Regular));
     tree.set_colour(date, col(p.content2()));
     let name = crate::hud::util::osu_text(tree, info, &sc.name, font(Typeface::Torus, 20.0, FontWeight::SemiBold));
     tree.set_y(name, 14.0);
@@ -602,7 +769,7 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     tree.set_shear(stats, unshear);
     tree.set_auto_size_axes(stats, Axes::BOTH);
     tree.set_padding(stats, MarginPadding { right: 10.0, ..MarginPadding::default() });
-    for (i, (title, value, w)) in [("COMBO", format!("{}x", sc.combo), 60.0f32), ("ACCURACY", format!("{:.2}%", sc.accuracy * 100.0), 70.0)].into_iter().enumerate() {
+    for (i, (title, value, w)) in [("MAX COMBO", format!("{}x", sc.combo), 60.0f32), ("ACCURACY", format!("{:.2}%", sc.accuracy * 100.0), 70.0)].into_iter().enumerate() {
         let c = tree.add(stats, Kind::Container);
         tree.set_size(c, v2(w, 34.0));
         tree.set_x(c, if i == 0 { 0.0 } else { 80.0 });
@@ -644,6 +811,7 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     tree.set_corner_radius(tmask, CORNER);
     let t1 = fill_box(tree, tmask);
     tree.set_colour(t1, gradient_h(clear, bg));
+    fades.push(HoverFade { node: t1, idle: gradient_h(clear, bg), hover: gradient_h(lift(clear), lift(bg)) });
     let t2 = fill_box(tree, tmask);
     tree.set_colour(t2, gradient_h(clear, Color4::new(rc.r, rc.g, rc.b, 0.5)));
     let _ = darken;
@@ -654,10 +822,44 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     tree.set_padding(texts, MarginPadding { left: CORNER, right: CORNER, ..MarginPadding::default() });
     let score = crate::hud::util::osu_text(tree, texts, &super::panel_group::group_digits(sc.score), font(Typeface::Torus, 22.0, FontWeight::Light));
     placed(tree, score, Anchor::TOP_RIGHT);
-    if !sc.mods.is_empty() {
-        let m = crate::hud::util::osu_text(tree, texts, &sc.mods, font(Typeface::Torus, 12.0, FontWeight::SemiBold));
-        placed(tree, m, Anchor::TOP_RIGHT);
-        tree.set_y(m, 26.0);
+    // lazer: BeatmapLeaderboardScore.updateModDisplay: `new ModIcon(mod) { Scale = 0.3, Height = MOD_ICON_SIZE.Y * 3 / 4 }` in `modsContainer`
+    let mods = score_mods(&sc.mods);
+    if !mods.is_empty() {
+        let flow = tree.add(texts, Kind::FillFlow);
+        tree.set_type_name(flow, "FillFlowContainer`1");
+        placed(tree, flow, Anchor::TOP_RIGHT);
+        tree.set_auto_size_axes(flow, Axes::BOTH);
+        tree.set_direction(flow, FillDirection::Horizontal);
+        tree.set_spacing(flow, v2(-10.0, 0.0));
+        tree.set_padding(flow, MarginPadding { top: 4.0, ..MarginPadding::default() });
+        tree.set_shear(flow, unshear);
+        tree.set_y(flow, 26.0);
+        for m in super::footer_mods::as_ordered(&mods) {
+            let icon = super::footer_mods::add_mod_icon(tree, flow, m, icons, false);
+            tree.set_scale(icon, v2(0.3, 0.3));
+            tree.set_height(icon, 75.0 * 3.0 / 4.0);
+        }
     }
-    row
+    (row, fades)
+}
+
+/// A node whose colour follows the row's hover (`BeatmapLeaderboardScore.updateState`, 200 ms OutQuint).
+struct HoverFade {
+    node: NodeId,
+    idle: ColourInfo,
+    hover: ColourInfo,
+}
+
+/// The mods of a score's `mods` text (two-letter acronyms without spaces), the ones the mod table knows.
+fn score_mods(text: &str) -> Vec<crate::mod_select::model::Mod> {
+    let mut out = Vec::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i + 2 <= b.len() {
+        if let Some(def) = text.get(i..i + 2).and_then(|a| crate::mod_select::model::ModDef::find(a)) {
+            out.push(crate::mod_select::model::Mod::new(def));
+        }
+        i += 2;
+    }
+    out
 }

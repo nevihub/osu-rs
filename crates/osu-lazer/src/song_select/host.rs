@@ -210,7 +210,7 @@ impl SongSelectHost {
         let content = scaling_content(&mut tree, root);
         let glyphs = Glyphs::load(assets);
         let circulars = Circulars::default();
-        let env = Env { glyphs, circulars: circulars.clone(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE };
+        let env = Env { glyphs, circulars: circulars.clone(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE, mod_icons: super::footer_mods::ModIconEnv::load(assets) };
         let global = container(&mut tree, content, "GlobalActionContainer");
         tree.set_key_bindings(global, Some(crate::actions::song_select_bindings()));
         tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
@@ -543,7 +543,13 @@ impl SongSelectHost {
         let held = self.key_held();
         let screen_events = self.screen.update(&mut self.tree, dt, held);
         self.screen.details.process(&mut self.tree, &mut self.input, self.mouse);
-        out.extend(self.screen.details.take_events().into_iter().map(HostEvent::Details));
+        for e in self.screen.details.take_events() {
+            match e {
+                // lazer: ISongSelect.AddToSearch -> FilterControl.AddToSearch
+                super::details::DetailsEvent::AddToSearch(q) => self.screen.filter.add_to_search(&mut self.tree, &q),
+                e => out.push(HostEvent::Details(e)),
+            }
+        }
         self.footer.update(&mut self.tree);
         let mut mod_events = Vec::new();
         if let Some(m) = self.mods.as_mut() {

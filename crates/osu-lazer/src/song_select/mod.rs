@@ -10,6 +10,8 @@ pub mod context_menu;
 pub mod criteria;
 pub mod data;
 pub mod details;
+pub mod details_metadata;
+pub mod humanize;
 pub mod background;
 pub mod filter;
 pub mod query_dates;

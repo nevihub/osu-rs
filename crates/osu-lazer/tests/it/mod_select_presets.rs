@@ -50,7 +50,7 @@ fn text_of(tree: &Tree, from: NodeId) -> Vec<String> {
     let mut stack = vec![from];
     while let Some(n) = stack.pop() {
         let node = tree.node(n);
-        if let Some(t) = node.text.as_ref() {
+        if node.alpha > 0.0 && let Some(t) = node.text.as_ref() {
             out.push(t.text.clone());
         }
         stack.extend(node.children.iter().rev());

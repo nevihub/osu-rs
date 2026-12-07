@@ -17,6 +17,8 @@ using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.Graphics.Containers;
 using osu.Game.Database;
+using osu.Game.Models;
+using osu.Game.Rulesets;
 using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Mods;
 using osu.Game.Rulesets.Scoring;
@@ -63,6 +65,10 @@ namespace LazerOracle
 
         /// <summary>--mods HD+FL (player targets): mods played together with the autoplay (lazer's gameplay mods of the replay).</summary>
         public static string? ExtraMods;
+
+        /// <summary>--scores N (song-select targets): N made-up local scores of the first difficulty are written to the scratch realm (the details area's Ranking tab lists them).
+        /// Fixed users, ranks, totals and mods; the dates are about 3.5 days, 2.5 hours and 200 days old, so the rows read "3 days ago", "2 hours ago" and "6 months ago".</summary>
+        public static string? ExtraScores;
 
         /// <summary>--replay frames.json (player targets): the play is these frames (a `perturb` or `autoplay` file) instead of the autoplay's own, so objects can be missed.</summary>
         public static string? ReplayFile;
@@ -1138,6 +1144,8 @@ namespace LazerOracle
                                 tracks.Add(stepped);
                                 typeof(osu.Game.Beatmaps.WorkingBeatmap).GetField("track", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(wb, stepped);
                                 Beatmap.Value = wb;
+                                if (ExtraScores != null)
+                                    addLocalScores(set.Beatmaps.First().ID, ExtraScores);
                                 stack!.Push(screen);
                                 return false;
                             }
@@ -1180,6 +1188,41 @@ namespace LazerOracle
                 }
 
                 if (TraceOn) setupTrace();
+            }
+
+            /// <summary>--scores: writes the made-up scores into the realm of this run (ScoreInfo with realm-managed beatmap and ruleset, as a finished play leaves them).</summary>
+            private void addLocalScores(Guid beatmapId, string spec)
+            {
+                int count = int.Parse(spec, System.Globalization.CultureInfo.InvariantCulture);
+                var realm = (RealmAccess)typeof(OsuGameBase).GetField("realm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(this)!;
+                var now = DateTimeOffset.UtcNow;
+                var specs = new (string user, int id, ScoreRank rank, long total, int combo, double acc, string[] mods, TimeSpan age)[]
+                {
+                    ("oracle", 2, ScoreRank.S, 1234567, 321, 0.9812, new[] { "HD", "DT" }, TimeSpan.FromDays(3.5)),
+                    ("Second Player", 3, ScoreRank.A, 987654, 280, 0.9423, new string[0], TimeSpan.FromHours(2.5)),
+                    ("Third", 4, ScoreRank.B, 654321, 150, 0.8765, new[] { "HD", "HR", "DT", "FL" }, TimeSpan.FromDays(200)),
+                };
+                realm.Write(r =>
+                {
+                    var beatmap = r.Find<BeatmapInfo>(beatmapId)!;
+                    var ruleset = r.All<RulesetInfo>().First(x => x.ShortName == "osu");
+                    for (int i = 0; i < Math.Min(count, specs.Length); i++)
+                    {
+                        var s = specs[i];
+                        var score = new ScoreInfo(beatmap, ruleset, new RealmUser { Username = s.user, OnlineID = s.id })
+                        {
+                            Rank = s.rank,
+                            TotalScore = s.total,
+                            MaxCombo = s.combo,
+                            Accuracy = s.acc,
+                            Date = now - s.age,
+                            Mods = s.mods.Select(code => (osu.Game.Rulesets.Mods.Mod)new OsuRuleset().CreateModFromAcronym(code)!).ToArray(),
+                            Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300, [HitResult.Miss] = i },
+                            MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300 + i },
+                        };
+                        r.Add(score);
+                    }
+                });
             }
 
             /// <summary>"DT" or "DT:SpeedChange=1.25" or "DA:CircleSize=6;ApproachRate=9": a mod of lazer's osu! ruleset with settings (by property name) set.</summary>

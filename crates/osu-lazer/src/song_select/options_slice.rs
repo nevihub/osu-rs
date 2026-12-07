@@ -78,7 +78,7 @@ impl OptionsSlice {
         tree.set_input(global, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
         let glyphs = Glyphs::load(&cfg.assets);
         let playback = LastHoverPlayback::default();
-        let env = Env { glyphs: glyphs.clone(), circulars: Circulars::default(), hover_playback: playback.clone(), provider: OverlayColourProvider::BLUE };
+        let env = Env { glyphs: glyphs.clone(), circulars: Circulars::default(), hover_playback: playback.clone(), provider: OverlayColourProvider::BLUE, mod_icons: Default::default() };
         let mut options = OptionsController::new(&mut tree, &mut input, global, glyphs, playback);
         options.caps = cfg.caps;
         let mut footer = Footer::build(&mut tree, &mut input, options.popovers.content(), &env, &cfg.assets);

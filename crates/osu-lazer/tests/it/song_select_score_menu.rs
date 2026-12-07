@@ -11,7 +11,7 @@ use osu_ui::{MouseButton, NodeId, Tree};
 use std::path::PathBuf;
 
 fn score(name: &str, score: u64, acc: f64, combo: u32, misses: u32, date: i64, mods: &str) -> LeaderboardScore {
-    LeaderboardScore { rank: "A".into(), name: name.into(), score, combo, accuracy: acc, mods: mods.into(), date_ms: date, misses, has_replay: false }
+    LeaderboardScore { rank: "A".into(), name: name.into(), score, combo, accuracy: acc, mods: mods.into(), date_ms: date, misses, has_replay: true }
 }
 
 fn scores() -> Vec<LeaderboardScore> {
@@ -77,7 +77,7 @@ fn text_of(tree: &Tree, from: NodeId) -> Vec<String> {
     let mut stack = vec![from];
     while let Some(n) = stack.pop() {
         let node = tree.node(n);
-        if let Some(t) = node.text.as_ref() {
+        if node.alpha > 0.0 && let Some(t) = node.text.as_ref() {
             out.push(t.text.clone());
         }
         stack.extend(node.children.iter().rev());
@@ -154,15 +154,15 @@ fn sort_dropdown_reorders_and_right_click_opens_the_menu() {
     assert_eq!(got, Some((ScoreMenuAction::UseTheseMods, "high".to_string())));
 }
 
-/// A left click on a row names the score on that row (its `date_ms`), whatever the Sort order shows there, and the menu's "Watch replay" is
-/// enabled only for a score with a replay.
+/// A left click on a row names the score on that row (its `date_ms`), whatever the Sort order shows there, and the menu lists the file items
+/// ("Watch replay" ...) only for a score with a replay file.
 #[test]
 fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_replay() {
     let Some(mut h) = host() else { return };
     let mut t = 0.0;
     run(&mut h, &mut t, 1500.0);
     let mut list = scores();
-    list[3].has_replay = true; // "recent", date 300
+    list[0].has_replay = false; // "high", date 100: no files, so lazer's menu has only "Use these mods" for it (`Score.Files.Count <= 0`)
     h.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, ..Default::default() });
     h.set_scores(&list);
     run(&mut h, &mut t, 500.0);
@@ -176,17 +176,17 @@ fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_re
         assert_eq!(h.screen.details.take_score_clicks(), vec![date], "{name}");
     }
 
-    // "Watch replay" of the score with a replay is enabled, the other is greyed out
+    // "Watch replay" of a score with a replay is enabled; a score without files has no such item
     let watch_enabled = |h: &mut SongSelectHost, t: &mut f64, name: &str| {
         let row = row_of(h, name);
         click(h, t, row, MouseButton::Right);
         let items = find(&h.tree, h.screen.details.root, "DrawableOsuMenuItem");
-        let watch = items.into_iter().find(|i| text_of(&h.tree, *i).concat() == "Watch replay").expect("the item");
-        h.tree.node(watch).alpha > 0.5
+        let watch = items.into_iter().find(|i| text_of(&h.tree, *i).concat().starts_with("Watch replay"))?;
+        Some(h.tree.node(watch).alpha > 0.5)
     };
-    assert!(watch_enabled(&mut h, &mut t, "recent"));
+    assert_eq!(watch_enabled(&mut h, &mut t, "recent"), Some(true));
     let row = row_of(&h, "acc");
     click(&mut h, &mut t, row, MouseButton::Left);
     h.screen.details.take_score_clicks();
-    assert!(!watch_enabled(&mut h, &mut t, "high"));
+    assert_eq!(watch_enabled(&mut h, &mut t, "high"), None);
 }

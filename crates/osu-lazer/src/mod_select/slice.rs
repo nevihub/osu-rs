@@ -325,7 +325,7 @@ pub struct ShellNodes {
 
 pub fn build_screen_footer(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, assets: &Path, circulars: Circulars, playback: LastHoverPlayback) -> ShellNodes {
     let p: OverlayColourProvider = super::overlay::GREEN;
-    let song_env = SongEnv { glyphs: Glyphs::load(assets), circulars, hover_playback: playback, provider: crate::song_select::theme::OverlayColourProvider::BLUE };
+    let song_env = SongEnv { glyphs: Glyphs::load(assets), circulars, hover_playback: playback, provider: crate::song_select::theme::OverlayColourProvider::BLUE, mod_icons: Default::default() };
     let _ = env;
     let root = named(tree, parent, "ScreenFooter");
     tree.set_relative_size_axes(root, Axes::X);

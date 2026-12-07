@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "note": "song select details area, Ranking tab with three local scores (target song-select --scores 3): hover the first row, hover the second row",
+  "events": [
+    { "t": 1000, "type": "move", "to": "BeatmapLeaderboardScore", "nth": 0, "note": "pointer over the first score row" },
+    { "t": 2400, "type": "move", "to": "BeatmapLeaderboardScore", "nth": 1, "note": "pointer over the second score row" }
+  ]
+}

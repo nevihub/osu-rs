@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "note": "song select details area (target song-select): click the Details tab (BeatmapMetadataWedge replaces the leaderboard wedge), click the Ranking tab again",
+  "events": [
+    { "t": 800, "type": "move", "to": "TabItem", "nth": 0, "note": "pointer over the Details tab" },
+    { "t": 1000, "type": "click", "button": "left", "note": "click: header.Type = Details" },
+    { "t": 3000, "type": "move", "to": "TabItem", "nth": 1, "note": "pointer over the Ranking tab" },
+    { "t": 3200, "type": "click", "button": "left", "note": "click: header.Type = Ranking" }
+  ]
+}

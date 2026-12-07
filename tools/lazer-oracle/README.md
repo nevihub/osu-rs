@@ -152,6 +152,7 @@ Debug switches (environment, off by default; they change nothing in a normal run
 New target `pause-menu`: a live `TestPlayer` (not a replay) paused at t=0, dump root `PauseOverlay`. The older `pause` target never shows its overlay (the replay refuses `Pause()`).
 
 `--import-maps`: with `song-select`, imports more beatmap sets into the temp library so the carousel has several (comma separated sets, `+` joins the difficulties of one set). The set of `--map` is the first.
+`--scores N`: with `song-select`, writes up to 3 local scores for the selected difficulty into the scratch realm (the Ranking tab lists them): "oracle" (S, 1,234,567, HD+DT, 3.5 days old), "Second Player" (A, 987,654, no mods, 2.5 hours old), "Third" (B, 654,321, HD+HR+DT+FL, 200 days old). Scripts: `scripts/song-select-scores.json` (hover two rows), `scripts/song-select-score-menu.json` (right click a row: the context menu opens), `scripts/song-select-details.json` (the Details tab). Row loads are async: keep snapshots 1700 ms or later (the trace of the sample plays is wall-time dependent, compare trees only).
 
 Pins that make traces repeat: the host clock is frozen while a pushed screen loads; the beatmap clock's real-time stopwatch is replaced by the step clock; every beatmap's track is stepped; the mouse is "in the window" and the game "active". Limit: async loads after a beatmap change (song-select details wedge) finish in wall time, so keep snapshots 650 ms or more after one.
 

@@ -220,8 +220,12 @@ pub(super) enum MenuItems<'a> {
 /// What a dropdown's pointer interaction leaves for its owner: the menu is open, which row is chosen, whether the user chose one.
 ///
 /// lazer: osu-framework Dropdown (header click toggles the menu, a row click selects it, a click elsewhere closes it).
-/// shortcut: no search bar typing, no keyboard navigation and no scrolling of a menu taller than its `MaxHeight` (it is cut off), when a
-/// menu with more than ten rows matters
+/// shortcut: no typing into a dropdown's search bar (`DropdownSearchTextBox`), no keyboard navigation of the open menu (framework `Menu`:
+/// Up/Down preselect, Enter/Space choose, Escape close, `Dropdown.OnKeyDown`) and no scrolling of a menu taller than its `MaxHeight` (it is
+/// cut off). Left open on purpose, not for lack of time to start: each of the three needs an oracle capture of an open dropdown driven by
+/// key, text and wheel events (`tools/lazer-oracle/scripts` has none for a dropdown yet) to be PROVEN, and the one menu that can exceed ten
+/// rows (the collection filter) is empty offline. Upgrade together with a collection library; the search text box of the song list itself
+/// (`SongSelectSearchTextBox`) does take typing (`FilterControl::type_text`).
 #[derive(Default)]
 pub(super) struct DropState {
     open: Cell<bool>,
@@ -1221,6 +1225,15 @@ impl FilterControl {
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
         let mut t = self.search_text.clone();
         t.push_str(s);
+        self.set_search_text(tree, &t);
+    }
+
+    /// lazer: FilterControl.AddToSearch (a clicked source, tag or genre of the details area): appended after a space unless it is in there.
+    pub fn add_to_search(&mut self, tree: &mut Tree, query: &str) {
+        if self.search_text.contains(query) {
+            return;
+        }
+        let t = if self.search_text.trim().is_empty() { query.to_string() } else { format!("{} {}", self.search_text.trim(), query) };
         self.set_search_text(tree, &t);
     }
 

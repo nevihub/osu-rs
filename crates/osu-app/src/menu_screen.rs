@@ -1598,6 +1598,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     l.samples.play(e, &sample);
                 }
             }
+            // `AddToSearch` is handled inside the song select host (it fills the search box); a creator's profile page is online
+            HostEvent::Details(osu_lazer::song_select::details::DetailsEvent::AddToSearch(_) | osu_lazer::song_select::details::DetailsEvent::OpenUserProfile(_)) => {}
             HostEvent::Screen(_) | HostEvent::Footer(_) => {}
         }
     }

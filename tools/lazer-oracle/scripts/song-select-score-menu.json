@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "song select details area, Ranking tab with three local scores (target song-select --scores 3): right click the first row (its context menu opens with its one item, 'Use these mods'), hover the item, move away, click outside to close the menu",
+  "events": [
+    { "t": 1000, "type": "move", "to": "BeatmapLeaderboardScore", "nth": 0, "note": "pointer over the first score row" },
+    { "t": 1100, "type": "click", "button": "right", "note": "open the score's context menu" },
+    { "t": 2000, "type": "move", "to": "DrawableOsuMenuItem", "nth": 0, "note": "hover the item" },
+    { "t": 2800, "type": "move", "x": 300, "y": 900, "note": "pointer away from the menu" },
+    { "t": 2900, "type": "click", "button": "left", "note": "a click outside closes the menu" }
+  ]
+}
