@@ -446,7 +446,6 @@ fn hit_error_meter(scene: &mut U, w: f32, h: f32, left: bool, d: &HudData, time_
     scene.chevron([ax, ay], if left { 0.0 } else { std::f32::consts::PI }, 8.0, 2.0, WHITE);
 }
 
-// shortcut: a file skin's HUD is the legacy one under Presentation=Lazer too; upgrade when lazer's legacy HUD layout is ported.
 /// `lazer_drawn`: lazer's HUD was drawn this frame (see `lazer_hud`), so the skin pieces are left out; the read-outs of the practice
 /// tools (stats, speed, loop, notices, offsets) are drawn either way.
 pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy: Option<&crate::legacy::Legacy>, lazer_drawn: bool) {

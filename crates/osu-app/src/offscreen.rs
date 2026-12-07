@@ -121,11 +121,14 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     judge.set_section(section.range());
     judge.set_enforce_fail(args.enforce_fail());
     judge.set_fail_conditions(args.extras.fail_conditions());
-    // Presentation=Lazer with an Argon or Triangles skin: lazer's HUD, as in the window.
+    // Presentation=Lazer: lazer's HUD (Argon, Triangles or a file skin's layout), as in the window.
     let mut lazer_hud = match crate::lazer_hud::choose(crate::settings::presentation(), legacy.is_some(), args.skin.as_deref()) {
         Some(skin) => {
             let dir = crate::skin::asset_dir().ok_or("lazer's HUD needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut h = crate::lazer_hud::LazerHud::load(&dir)?;
+            if let Some(l) = legacy.as_ref().filter(|_| skin == osu_lazer::hud::HudSkin::Legacy) {
+                h.load_file_skin(args.skin.as_deref(), &l.name)?;
+            }
             h.begin_play(skin);
             h.set_extra_mods(args.extras);
             Some(h)

@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo run --release -p osu-lazer --example hud_check -- <out dir> <set> <height> [--png] [--bench <frames>] [--until <ms>]
-//!   set: linear-argon | linear-triangles | spinner-argon      height: 1080 | 720
+//!   set: linear-argon | linear-triangles | linear-classic | spinner-argon      height: 1080 | 720
 //! ```
 //!
 //! The snapshot times and gameplay times come from the oracle's own dump `reference/golden/ui/hud/<set>-<height>.json` (made by
@@ -184,6 +184,10 @@ fn golden_snapshots(path: &Path) -> (Value, Vec<(f64, f64)>, (Vec2, Vec2)) {
 // mid-roll at a snapshot because of a change within the last 250 ms differs there. Upgrade when osu-core has the calculator.
 fn golden_pp(golden: &Value, skin: HudSkin) -> Vec<f64> {
     let mut out = Vec::new();
+    if skin == HudSkin::Legacy {
+        // the legacy layout has no performance counter
+        return vec![0.0; golden["snapshots"].as_array().expect("snapshots").len()];
+    }
     // the number's text node: Argon's counter is the seventh component (`.6`) with the digits in the wireframe/text layers, the
     // Triangles counter has them in its flow
     let suffix = if skin == HudSkin::Argon { ".4.0.6.0.1.1" } else { ".4.0.6.0.0.0" };
@@ -231,6 +235,8 @@ pub fn run(args: impl IntoIterator<Item = String>) {
     let (map_name, skin) = match set.as_str() {
         "linear-argon" => ("linear", HudSkin::Argon),
         "linear-triangles" => ("linear", HudSkin::Triangles),
+        // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
+        "linear-classic" => ("linear", HudSkin::Legacy),
         "spinner-argon" => ("spinner_heavy", HudSkin::Argon),
         other => panic!("unknown set {other}"),
     };
@@ -258,7 +264,11 @@ pub fn run(args: impl IntoIterator<Item = String>) {
     tree.set_size(r, screen);
     let content = scaling_content(&mut tree, r, screen);
     let clock = tree.add_clock(-CLOCK_OFFSET);
-    let mut hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup: play.setup.clone(), counter_stores: stores, textures, clock, playfield_skin_layer: layer });
+    let legacy = (skin == HudSkin::Legacy).then(|| {
+        let folder = osu_lazer::hud::legacy::FolderSkin::new(root.join(".assets/lazer-classic"));
+        osu_lazer::hud::legacy::LegacyHudSkin::load(&mut tree, &folder, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures")
+    });
+    let mut hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup: play.setup.clone(), counter_stores: stores, textures, clock, playfield_skin_layer: layer, legacy });
 
     let mut renderer = if png || bench.is_some() {
         let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };

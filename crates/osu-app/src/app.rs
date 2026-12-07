@@ -2366,9 +2366,8 @@ impl App {
         Ok(())
     }
 
-    /// Presentation=Lazer with an Argon or Triangles skin: this play draws lazer's HUD. Its fonts and textures are loaded on the
-    /// first such play of the run and kept in `kit`; each play builds only its node tree.
-    // shortcut: a file skin keeps the legacy HUD; upgrade when lazer's `LegacySkin` HUD layout is ported.
+    /// Presentation=Lazer: this play draws lazer's HUD (the layout of the Argon or Triangles skin, or `LegacySkin`'s for a file skin).
+    /// Its fonts and textures are loaded on the first such play of the run and kept in `kit`; each play builds only its node tree.
     fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
         self.lazer_hud = None;
         let Some(skin) = crate::lazer_hud::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) else { return };
@@ -2397,6 +2396,14 @@ impl App {
                 }
             }
         };
+        if skin == osu_lazer::hud::HudSkin::Legacy {
+            let name = self.legacy.as_ref().map_or("", |l| l.name.as_str());
+            if let Err(e) = hud.load_file_skin(self.args.skin.as_deref(), name) {
+                crate::diag_warn!("osu-app: lazer's HUD for the skin {name} is not available ({e}); the legacy HUD is drawn");
+                kit.lazer_hud = Some(hud);
+                return;
+            }
+        }
         hud.begin_play(skin);
         hud.set_extra_mods(self.args.extras);
         hud.set_map_bytes(Arc::from(self.osu_bytes.as_slice()));

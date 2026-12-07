@@ -79,7 +79,17 @@ impl Rig {
         tree.set_width(content, 1.0 / scale);
         tree.set_height(content, 1.0 / scale);
         let clock = tree.add_clock(0.0);
-        let hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup, counter_stores: stores, textures, clock, playfield_skin_layer: (v2(0.0, 0.0), v2(1366.0, 768.0)) });
+        let legacy = if skin == HudSkin::Legacy {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer-classic");
+            if !dir.exists() {
+                skipped!(".assets/lazer-classic is missing");
+                return None;
+            }
+            Some(legacy::LegacyHudSkin::load(&mut tree, &legacy::FolderSkin::new(dir), "classic").expect("the classic skin's pictures"))
+        } else {
+            None
+        };
+        let hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup, counter_stores: stores, textures, clock, playfield_skin_layer: (v2(0.0, 0.0), v2(1366.0, 768.0)), legacy });
         Some(Rig { tree, hud, gpu: Scene::new(), emitter: Emitter::new(), clock, time: -4.0 })
     }
 
@@ -167,4 +177,14 @@ fn argon_hud_does_not_allocate_when_values_change() {
 #[test]
 fn triangles_hud_does_not_allocate_when_values_change() {
     changing_values(HudSkin::Triangles);
+}
+
+#[test]
+fn legacy_hud_does_not_allocate_in_steady_state() {
+    steady_state(HudSkin::Legacy);
+}
+
+#[test]
+fn legacy_hud_does_not_allocate_when_values_change() {
+    changing_values(HudSkin::Legacy);
 }

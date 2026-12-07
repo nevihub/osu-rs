@@ -23,6 +23,7 @@ pub mod hit_error;
 pub mod hold;
 pub mod keys;
 pub mod leaderboard;
+pub mod legacy;
 pub mod mods;
 pub mod overlay;
 pub mod progress;

@@ -20,6 +20,12 @@ use super::hit_error::BarHitErrorMeter;
 use super::hold::HoldForMenuButton;
 use super::keys::KeyCounterDisplay;
 use super::leaderboard::GameplayLeaderboard;
+use super::legacy::counters::{LegacyAccuracyCounter, LegacyComboCounter, LegacyScoreCounter};
+use super::legacy::health::LegacyHealthDisplay;
+use super::legacy::hit_error::LegacyBarHitErrorMeter;
+use super::legacy::keys::LegacyKeyCounterDisplay;
+use super::legacy::progress::LegacySongProgress;
+use super::legacy::skin::{LegacyHudSkin, STABLE_MAGIC_SCALE_FACTOR};
 use super::mods::ModDisplay;
 use super::progress::SongProgress;
 use super::skip::SkipOverlay;
@@ -34,6 +40,8 @@ use osu_ui::*;
 pub enum HudSkin {
     Argon,
     Triangles,
+    /// A file (legacy) skin: `LegacySkin`'s layout and the osu! ruleset's `OsuLegacySkinTransformer` (`HudConfig::legacy` has its pictures).
+    Legacy,
 }
 
 /// `HUDOverlay.FADE_DURATION` and `FADE_EASING`.
@@ -53,6 +61,8 @@ pub struct HudConfig {
     /// `PlayfieldSkinLayer`'s place in the HUD's own units (`DrawableRuleset.Playfield.SkinnableComponentScreenSpaceDrawQuad` mapped
     /// into the HUD): position and size. The playfield decides it; the host passes it on.
     pub playfield_skin_layer: (Vec2, Vec2),
+    /// The pictures and glyph stores of a file skin; required by `HudSkin::Legacy`, ignored by the others.
+    pub legacy: Option<LegacyHudSkin>,
 }
 
 /// The components of `ArgonSkin`'s `MainHUDComponents` (without a ruleset).
@@ -79,9 +89,21 @@ struct TrianglesParts {
     pp: TrianglesPerformancePointsCounter,
 }
 
+/// The components of `LegacySkin`'s `MainHUDComponents` (without a ruleset) and of the osu! ruleset's `OsuLegacySkinTransformer` (with it).
+struct LegacyParts {
+    score: LegacyScoreCounter,
+    accuracy: LegacyAccuracyCounter,
+    song_progress: LegacySongProgress,
+    health: LegacyHealthDisplay,
+    combo: LegacyComboCounter,
+    key_counter: LegacyKeyCounterDisplay,
+    hit_error: LegacyBarHitErrorMeter,
+}
+
 enum Parts {
     Argon(Box<ArgonParts>),
     Triangles(Box<TrianglesParts>),
+    Legacy(Box<LegacyParts>),
 }
 
 pub struct Hud {
@@ -110,7 +132,7 @@ pub struct Hud {
     pub mod_display: ModDisplay,
     pub hold: HoldForMenuButton,
     spectators: SpectatorList,
-    hit_errors: [BarHitErrorMeter; 2],
+    hit_errors: Vec<BarHitErrorMeter>,
     uprights: Uprights,
     circulars: Vec<NodeId>,
     failing: FailingLayer,
@@ -197,11 +219,11 @@ impl Hud {
         let mut circulars = Vec::new();
         // BottomRightElements: `HoldToQuit = CreateHoldForMenuButton()`
         let hold = HoldForMenuButton::add(tree, bottom_right, &mut circulars);
-        // the ruleset container's first child is the leaderboard in both skins; the Argon skin's combo counter follows it
-        let gameplay_leaderboard = GameplayLeaderboard::add(tree, ruleset_content, &cfg.setup, &cfg.textures);
-        let leaderboard = gameplay_leaderboard.root;
+        // the ruleset container's first child is the leaderboard in the Argon and Triangles skins (in the legacy layout it is the fourth);
+        // the Argon skin's combo counter follows it
+        let mut gameplay_leaderboard = (cfg.skin != HudSkin::Legacy).then(|| GameplayLeaderboard::add(tree, ruleset_content, &cfg.setup, &cfg.textures));
 
-        let (parts, main_list) = match cfg.skin {
+        let (parts, main_list, spectators, hit_errors) = match cfg.skin {
             HudSkin::Argon => {
                 // ArgonSkin.GetDrawableComponent, MainHUDComponents without a ruleset
                 let wedge0 = argon_wedge_piece(tree, main_content, v2(380.0, 72.0), Vec2::ZERO);
@@ -220,8 +242,11 @@ impl Hud {
                 tree.set_scale(combo.root, v2(1.3, 1.3));
                 tree.set_anchor(combo.root, Anchor::BOTTOM_LEFT);
                 tree.set_origin(combo.root, Anchor::BOTTOM_LEFT);
+                let spectators = SpectatorList::add(tree, ruleset_content);
+                let hit_error_a = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
+                let hit_error_b = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
                 let parts = ArgonParts { wedges: [wedge0, wedge1], health_line, score, accuracy, pp, combo, health, song_progress, key_counter };
-                (Parts::Argon(Box::new(parts)), list)
+                (Parts::Argon(Box::new(parts)), list, spectators, vec![hit_error_a, hit_error_b])
             }
             HudSkin::Triangles => {
                 // TrianglesSkin.GetDrawableComponent, MainHUDComponents without a ruleset
@@ -233,19 +258,45 @@ impl Hud {
                 let key_counter = DefaultKeyCounterDisplay::add(tree, main_content, &cfg.textures, cfg.setup.replay_loaded);
                 let pp = TrianglesPerformancePointsCounter::add(tree, main_content);
                 let list = vec![combo.root, score.root, accuracy.root, health.root, song_progress.root, key_counter.root, pp.root];
-                (Parts::Triangles(Box::new(TrianglesParts { combo, score, accuracy, health, song_progress, key_counter, pp })), list)
+                // ... with a ruleset
+                let spectators = SpectatorList::add(tree, ruleset_content);
+                let hit_error_a = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
+                let hit_error_b = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
+                (Parts::Triangles(Box::new(TrianglesParts { combo, score, accuracy, health, song_progress, key_counter, pp })), list, spectators, vec![hit_error_a, hit_error_b])
+            }
+            HudSkin::Legacy => {
+                let skin = cfg.legacy.as_ref().expect("HudSkin::Legacy needs HudConfig::legacy (the skin's pictures)");
+                // LegacySkin.GetDrawableComponent, MainHUDComponents without a ruleset
+                let score = LegacyScoreCounter::add(tree, main_content, &skin.score_font);
+                let accuracy = LegacyAccuracyCounter::add(tree, main_content, &skin.score_font);
+                let song_progress = LegacySongProgress::add(tree, main_content, &mut circulars, &cfg.setup);
+                // to match stable, health bars are in front of everything else
+                let health = LegacyHealthDisplay::add(tree, main_content, &skin.health);
+                let list = vec![score.root, accuracy.root, song_progress.root, health.root];
+                // OsuLegacySkinTransformer.GetDrawableComponent, MainHUDComponents with the osu! ruleset
+                let combo = LegacyComboCounter::add(tree, ruleset_content, &skin.combo_font);
+                let key_counter = LegacyKeyCounterDisplay::add(tree, ruleset_content, &mut uprights, skin, cfg.setup.replay_loaded);
+                let spectators = SpectatorList::add(tree, ruleset_content);
+                let leaderboard = GameplayLeaderboard::add(tree, ruleset_content, &cfg.setup, &cfg.textures);
+                gameplay_leaderboard = Some(leaderboard);
+                let hit_error = LegacyBarHitErrorMeter::add(tree, ruleset_content, &cfg.setup);
+                let parts = LegacyParts { score, accuracy, song_progress, health, combo, key_counter, hit_error };
+                (Parts::Legacy(Box::new(parts)), list, spectators, Vec::new())
             }
         };
-
-        // ... with a ruleset
-        let spectators = SpectatorList::add(tree, ruleset_content);
-        let hit_error_a = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
-        let hit_error_b = BarHitErrorMeter::add(tree, ruleset_content, &mut uprights, &mut circulars, &cfg.setup);
+        let gameplay_leaderboard = gameplay_leaderboard.expect("the gameplay leaderboard of every skin");
+        let leaderboard = gameplay_leaderboard.root;
         let mut ruleset_list = vec![leaderboard];
-        if let Parts::Argon(a) = &parts {
-            ruleset_list.push(a.combo.root);
+        match &parts {
+            Parts::Argon(a) => ruleset_list.push(a.combo.root),
+            Parts::Triangles(_) => {}
+            // the order of the layout's components
+            Parts::Legacy(l) => ruleset_list = vec![l.combo.root, l.key_counter.root, spectators.root, leaderboard, l.hit_error.root],
         }
-        ruleset_list.extend([spectators.root, hit_error_a.root, hit_error_b.root]);
+        if !matches!(parts, Parts::Legacy(_)) {
+            ruleset_list.push(spectators.root);
+            ruleset_list.extend(hit_errors.iter().map(|m| m.root));
+        }
 
         // HUDOverlay.load: `hideTargets.ForEach(d => d.Hide())`; LoadComplete: `replayLoaded` -> `ShowHud = true` -> FadeTo(1, 300, OutQuint)
         // shortcut: the fade-in is taken as done (a HUD built mid-play shows at once); a host that builds it at the start of a play
@@ -282,7 +333,7 @@ impl Hud {
             mod_display,
             hold,
             spectators,
-            hit_errors: [hit_error_a, hit_error_b],
+            hit_errors,
             uprights,
             circulars,
             failing,
@@ -335,6 +386,14 @@ impl Hud {
                 t.key_counter.update(tree, &s.keys);
                 t.pp.update(tree, now, s.performance_points);
             }
+            Parts::Legacy(l) => {
+                l.score.update(tree, now, at, shown_score);
+                l.accuracy.update(tree, now, at, s.accuracy);
+                l.combo.update(tree, now, s.combo);
+                l.health.update(tree, frame);
+                l.key_counter.update(tree, &s.keys);
+                l.hit_error.update(tree, frame.judgements);
+            }
         }
         self.gameplay_leaderboard.update(tree, shown_score, s.accuracy, s.combo);
         for m in &mut self.hit_errors {
@@ -344,6 +403,7 @@ impl Hud {
         match &mut self.parts {
             Parts::Argon(a) => a.song_progress.update(tree, now, elapsed),
             Parts::Triangles(t) => t.song_progress.update(tree, now, elapsed),
+            Parts::Legacy(l) => l.song_progress.update(tree, now),
         }
         self.failing.update(tree, s.health, elapsed);
     }
@@ -362,12 +422,14 @@ impl Hud {
             match self.skin {
                 HudSkin::Argon => self.apply_argon_layout(tree),
                 HudSkin::Triangles => self.apply_triangles_layout(tree),
+                HudSkin::Legacy => self.apply_legacy_layout(tree),
             }
             tree.update();
         }
         let sp_changed = match &mut self.parts {
             Parts::Argon(a) => a.song_progress.post_update(tree),
             Parts::Triangles(t) => t.song_progress.post_update(tree),
+            Parts::Legacy(_) => false,
         };
         if sp_changed {
             tree.update();
@@ -394,6 +456,9 @@ impl Hud {
         let now = self.last_time.unwrap_or(0.0);
         for m in &mut self.hit_errors {
             m.post_update(tree, now);
+        }
+        if let Parts::Legacy(l) = &mut self.parts {
+            l.hit_error.post_update(tree, now);
         }
         let mut health_resized = false;
         if let Parts::Argon(a) = &mut self.parts {
@@ -510,6 +575,44 @@ impl Hud {
         tree.set_origin(self.hit_errors[1].root, Anchor::CENTRE_LEFT);
     }
 
+    /// `LegacySkin.GetDrawableComponent` (`MainHUDComponents` without a ruleset) and `OsuLegacySkinTransformer.GetDrawableComponent` (with it):
+    /// the `DefaultSkinComponentsContainer` callbacks of both containers.
+    fn apply_legacy_layout(&mut self, tree: &mut Tree) {
+        let Parts::Legacy(l) = &mut self.parts else { unreachable!("the legacy layout of another skin's HUD") };
+        // --- main components (LegacySkin)
+        let score_br = tree.screen_space_draw_quad(l.score.root).aabb_float().bottom_right();
+        let y = tree.to_local_space(self.main_content, score_br).y;
+        tree.set_y(l.accuracy.root, y);
+        tree.set_anchor(l.song_progress.root, Anchor::TOP_RIGHT);
+        tree.set_origin(l.song_progress.root, Anchor::CENTRE_RIGHT);
+        let acc = tree.screen_space_draw_quad(l.accuracy.root).aabb_float();
+        let acc_size = v2(acc.w, acc.h);
+        let d = screen_delta_to_parent_space(tree, l.accuracy.root, acc_size);
+        tree.set_x(l.song_progress.root, -d.x - 18.0);
+        let top = tree.to_local_space(self.main_content, acc.top_left()).y;
+        tree.set_y(l.song_progress.root, top + d.y / 2.0);
+
+        // --- ruleset components (OsuLegacySkinTransformer)
+        // set the anchor to top right so that it won't squash to the return button to the top
+        tree.set_anchor(l.key_counter.root, Anchor::CENTRE_RIGHT);
+        tree.set_origin(l.key_counter.root, Anchor::TOP_RIGHT);
+        tree.set_position(l.key_counter.root, v2(0.0, -40.0) * STABLE_MAGIC_SCALE_FACTOR);
+        tree.set_anchor(l.combo.root, Anchor::BOTTOM_LEFT);
+        tree.set_origin(l.combo.root, Anchor::BOTTOM_LEFT);
+        tree.set_scale(l.combo.root, v2(1.28, 1.28));
+        let mut pos = v2(10.0, -(tree.draw_size(l.combo.root).y * 1.56 + 20.0) * 1.28);
+        tree.set_anchor(self.spectators.root, Anchor::BOTTOM_LEFT);
+        tree.set_origin(self.spectators.root, Anchor::BOTTOM_LEFT);
+        tree.set_position(self.spectators.root, pos);
+        // maximum height of the spectator list is around ~172 units
+        pos = pos + v2(0.0, -185.0);
+        tree.set_anchor(self.leaderboard, Anchor::BOTTOM_LEFT);
+        tree.set_origin(self.leaderboard, Anchor::BOTTOM_LEFT);
+        tree.set_position(self.leaderboard, pos);
+        tree.set_anchor(l.hit_error.root, Anchor::BOTTOM_CENTRE);
+        tree.set_origin(l.hit_error.root, Anchor::BOTTOM_CENTRE);
+    }
+
     /// `HUDOverlay.Update`: the corner flows get out of the way of the skin's components.
     fn update_positions(&mut self, tree: &mut Tree) {
         let mut lowest_right: Option<f32> = None;
@@ -520,6 +623,10 @@ impl Hud {
                 let n = tree.node(c);
                 let (anchor, rel) = (n.anchor, n.relative_size_axes);
                 if anchor.has(Anchor::Y0) {
+                    // health bars are excluded for the sake of hacky legacy skins which extend the health bar to take up the full screen area
+                    if matches!(&self.parts, Parts::Legacy(l) if l.health.root == c) {
+                        continue;
+                    }
                     let bottom = tree.screen_space_draw_quad(c).aabb_float().bottom_right().y;
                     let relative_x = rel == Axes::X;
                     if anchor.has(Anchor::TOP_RIGHT.0) || relative_x {
@@ -565,6 +672,7 @@ impl Hud {
         match &mut self.parts {
             Parts::Argon(a) => a.score.set_required_digits(tree, count),
             Parts::Triangles(t) => t.score.set_required_digits(tree, count),
+            Parts::Legacy(l) => l.score.set_required_digits(tree, count),
         }
     }
 
@@ -577,6 +685,9 @@ impl Hud {
     pub fn dispose_pools(&mut self, tree: &mut Tree) {
         for m in &mut self.hit_errors {
             m.dispose_pools(tree);
+        }
+        if let Parts::Legacy(l) = &mut self.parts {
+            l.hit_error.dispose_pools(tree);
         }
     }
 }

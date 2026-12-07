@@ -46,7 +46,8 @@ fn info(t: f64, window: [f32; 2]) -> HudInfo {
 fn the_skin_and_the_presentation_choose_the_hud() {
     assert_eq!(choose(Presentation::Lazer, false, Some("argon")), Some(HudSkin::Argon));
     assert_eq!(choose(Presentation::Stable, false, Some("argon")), None, "Stable keeps the legacy HUD");
-    assert_eq!(choose(Presentation::Lazer, true, Some("argon")), None, "a loaded file skin keeps the legacy HUD");
+    assert_eq!(choose(Presentation::Lazer, true, Some("argon")), Some(HudSkin::Legacy), "a loaded file skin gets lazer's LegacySkin layout");
+    assert_eq!(choose(Presentation::Stable, true, None), None, "Stable keeps the app's own HUD with a file skin too");
     assert_eq!(builtin_of_class("osu.Game.Skinning.ArgonSkin"), Some(BuiltinHud::Argon));
     assert_eq!(builtin_of_class("osu.Game.Skinning.ArgonProSkin"), Some(BuiltinHud::Argon));
     assert_eq!(builtin_of_class("osu.Game.Skinning.TrianglesSkin"), Some(BuiltinHud::Triangles));

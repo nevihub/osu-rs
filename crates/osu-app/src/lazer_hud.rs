@@ -16,6 +16,7 @@ use crate::playfield::Playfield;
 use osu_core::Mods;
 use osu_lazer::hud::counter_text::CounterStores;
 use osu_lazer::hud::fonts::CounterFonts;
+use osu_lazer::hud::legacy::{LegacyHudConfig, LegacyHudSkin, LegacySkinSource, SkinAnimation, SkinImage};
 use osu_lazer::hud::overlay::HudConfig;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
 use osu_render::{FontStore, Layout, Scene, UiImage};
@@ -29,18 +30,61 @@ const OBJECT_RADIUS: f32 = 64.0;
 /// The leaderboard row of a player who is not logged in (`APIAccess.LocalUser` offline).
 const GUEST: &str = "Guest";
 
-/// Which HUD a play draws: lazer's, with the layout of the skin, or the legacy one (`None`).
+/// Which HUD a play draws: lazer's, with the layout of the skin, or the app's own legacy one (`None`).
 ///
 /// `presentation` is the player's choice; `legacy_skin` is true when a skin of image files is loaded; `skin_choice` is the skin
-/// setting (`--skin`). Stable presentation and file skins keep the legacy HUD.
+/// setting (`--skin`). Stable presentation keeps the app's own HUD; a file skin gets lazer's `LegacySkin` layout.
 pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, skin_choice: Option<&str>) -> Option<HudSkin> {
-    if presentation != crate::settings::Presentation::Lazer || legacy_skin {
+    if presentation != crate::settings::Presentation::Lazer {
         return None;
+    }
+    if legacy_skin {
+        return Some(HudSkin::Legacy);
     }
     Some(match crate::legacy::builtin_hud(skin_choice)? {
         BuiltinHud::Argon => HudSkin::Argon,
         BuiltinHud::Triangles => HudSkin::Triangles,
     })
+}
+
+/// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
+struct StackSource(osu_skin::SkinStack);
+
+impl StackSource {
+    fn image(t: &osu_skin::Texture) -> SkinImage {
+        SkinImage { name: t.file.trim_end_matches(".png").to_string(), width: t.width, height: t.height, scale: t.scale, rgba: t.rgba.clone() }
+    }
+}
+
+impl LegacySkinSource for StackSource {
+    fn layers(&self) -> usize {
+        self.0.layers().len()
+    }
+
+    fn texture_in(&self, layer: usize, name: &str) -> Option<SkinImage> {
+        self.0.layer(layer).texture(name).ok().flatten().map(|t| StackSource::image(&t))
+    }
+
+    fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
+        // the numbered frames only: a plain image is `texture_in`
+        self.0.layer(layer).texture(&format!("{name}-0")).ok().flatten()?;
+        let spec = osu_skin::AnimationSpec { apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
+        let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
+        Some(SkinAnimation { frames: anim.frames.iter().map(|t| StackSource::image(t)).collect(), frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+    }
+
+    fn config(&self) -> LegacyHudConfig {
+        let score = self.0.font(osu_skin::Font::Score);
+        let combo = self.0.font(osu_skin::Font::Combo);
+        let text = self.0.custom_colour("InputOverlayText").map(|l| l.value);
+        LegacyHudConfig {
+            score_prefix: score.prefix,
+            score_overlap: score.overlap,
+            combo_prefix: combo.prefix,
+            combo_overlap: combo.overlap,
+            input_overlay_text: text.map_or(osu_ui::Color4::BLACK, |c| osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0)),
+        }
+    }
 }
 
 /// Live performance points of the play in progress (`osu_pp::LivePp`), fed from the judge's counts. The calculator is not
@@ -205,6 +249,8 @@ pub struct LazerHud {
     content: NodeId,
     size: [f32; 2],
     skin: HudSkin,
+    /// The pictures and glyph stores of the file skin `skin` is `Legacy` with, by the skin's name.
+    legacy: Option<(String, LegacyHudSkin)>,
     built: Option<Built>,
     /// The map file of the play, for the live performance points (`None`: the counter shows no number).
     map_bytes: Option<Arc<[u8]>>,
@@ -234,7 +280,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, built: None, map_bytes: None, pp: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -244,6 +290,18 @@ impl LazerHud {
 
     pub fn skin(&self) -> HudSkin {
         self.skin
+    }
+
+    /// Reads the HUD pictures of the file skin `choice` (`--skin`) named `name`, once per skin: the next play with the same skin reuses them.
+    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str) -> Result<(), String> {
+        if self.legacy.as_ref().is_some_and(|(n, _)| n == name) {
+            return Ok(());
+        }
+        let picked = crate::legacy::pick(choice)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
+        let source = StackSource(osu_skin::SkinStack::new(picked.user, picked.fallback));
+        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
+        self.legacy = Some((name.to_string(), skin));
+        Ok(())
     }
 
     /// A new play with the layout of `skin`: the HUD of the last play goes, the next `update` builds this play's.
@@ -351,7 +409,7 @@ impl LazerHud {
         };
         let host = container(&mut self.tree, self.content, "Container");
         let layer = playfield_layer(pf, v.window);
-        let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer });
+        let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer, legacy: self.legacy.as_ref().filter(|_| self.skin == HudSkin::Legacy).map(|(_, s)| s.clone()) });
         self.built = Some(Built { host, hud, epoch });
         self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras));
     }
