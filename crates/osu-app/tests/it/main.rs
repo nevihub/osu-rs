@@ -1,3 +1,4 @@
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
 mod appfix;
 mod break_time;
 mod classic_skin_compare;
@@ -14,6 +15,7 @@ mod menu_flow;
 mod screen_flow;
 mod screen_scaling;
 mod mod_typing_sounds;
+mod play_attempts;
 mod play_replay;
 mod practice;
 mod replay_roundtrip;

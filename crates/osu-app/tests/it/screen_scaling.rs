@@ -24,8 +24,7 @@ fn frame(settings: &str) -> Option<image::RgbaImage> {
         .unwrap();
     if !png.exists() {
         let msg = format!("the frame was not made: {}", String::from_utf8_lossy(&out.stderr));
-        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{msg}; set OSU_RS_ALLOW_SKIP=1 to skip");
-        eprintln!("SKIPPED: {msg}");
+        skipped!("{msg}");
         return None;
     }
     Some(image::open(png).unwrap().to_rgba8())

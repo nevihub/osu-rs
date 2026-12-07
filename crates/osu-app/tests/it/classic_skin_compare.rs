@@ -25,8 +25,7 @@ use crate::common::{root};
 
 /// Fails the test, or with `OSU_RS_ALLOW_SKIP=1` prints SKIPPED and returns `true`.
 fn missing(what: &str) -> bool {
-    assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{what}; set OSU_RS_ALLOW_SKIP=1 to skip");
-    eprintln!("SKIPPED: {what}");
+    skipped!("{what}");
     true
 }
 

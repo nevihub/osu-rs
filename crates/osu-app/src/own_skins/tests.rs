@@ -56,6 +56,29 @@ fn importing_again_replaces_the_skin() {
 }
 
 #[test]
+fn a_failed_move_keeps_the_old_skin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("S");
+    let new = tmp.path().join("new");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("old.png"), b"1").unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("new.png"), b"2").unwrap();
+    // the move of the new skin fails; the old rename (dest -> aside) works
+    let err = swap_in(&new, &dest, &|a, b| if a == new { Err(std::io::Error::other("boom")) } else { std::fs::rename(a, b) });
+    assert!(err.is_err());
+    assert!(dest.join("old.png").is_file() && !dest.join("new.png").exists(), "the old skin is back");
+    let leftovers: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(leftovers.len(), 1, "no aside folder or temp left: {leftovers:?}");
+    // and a move that works replaces it and leaves nothing behind
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("new.png"), b"2").unwrap();
+    swap_in(&new, &dest, &|a, b| std::fs::rename(a, b)).unwrap();
+    assert!(dest.join("new.png").is_file() && !dest.join("old.png").exists());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn bad_archives_are_refused_and_leave_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let skins = tmp.path().join("skins");

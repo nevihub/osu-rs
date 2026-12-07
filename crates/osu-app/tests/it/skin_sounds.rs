@@ -159,7 +159,7 @@ fn the_combo_break_sample_follows_the_skin() {
 #[test]
 fn the_listed_resources_are_what_is_extracted() {
     let Some(dir) = osu_app::skin::asset_dir() else {
-        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "lazer's resources are not extracted; set OSU_RS_ALLOW_SKIP=1 to skip");
+        skipped!("lazer's resources are not extracted");
         return;
     };
     let on_disk: BTreeSet<String> = std::fs::read_dir(dir)

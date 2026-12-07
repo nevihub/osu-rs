@@ -154,11 +154,36 @@ pub fn import_osk(osk: &Path, into: &Path) -> Result<String, String> {
         return Err(e);
     }
     let dest = into.join(&name);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
-    }
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("cannot move the skin into {}: {e}", dest.display()))?;
+    swap_in(&tmp, &dest, &|a, b| std::fs::rename(a, b))?;
     Ok(name)
+}
+
+/// Puts the unpacked skin `tmp` at `dest`. An old skin there is renamed aside first and deleted only once the new one is in place; if
+/// the move fails the old one is put back, so a failed import never loses the skin it was replacing.
+fn swap_in(tmp: &Path, dest: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
+    let mut aside = None;
+    if dest.exists() {
+        let mut name = dest.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".old-{}", std::process::id()));
+        let old = dest.with_file_name(name);
+        let _ = std::fs::remove_dir_all(&old);
+        rename(dest, &old).map_err(|e| {
+            let _ = std::fs::remove_dir_all(tmp);
+            format!("cannot replace {}: {e}", dest.display())
+        })?;
+        aside = Some(old);
+    }
+    if let Err(e) = rename(tmp, dest) {
+        if let Some(old) = &aside {
+            let _ = std::fs::rename(old, dest);
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+        return Err(format!("cannot move the skin into {}: {e}", dest.display()));
+    }
+    if let Some(old) = aside {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

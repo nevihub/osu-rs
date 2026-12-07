@@ -117,9 +117,15 @@ pub struct PlayMode {
     recording: bool,
     /// The clock rate the recorder paces itself by.
     rec_rate: f64,
+    /// `(map time, health)` samples of this attempt, oldest first: what the results' life graph reads (see [`PlayMode::stats`]).
+    /// Filled at every judgement pass and at least every `LIFE_STEP_MS`; reset by `clear`.
+    life: Vec<(f64, f32)>,
     /// See [`Judging::hud_epoch`].
     epoch: u64,
 }
+
+/// The longest map time between two samples of the health history.
+const LIFE_STEP_MS: f64 = 250.0;
 
 static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -196,6 +202,8 @@ impl PlayMode {
             }
         }
         let end_time = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
+        // one judgement per object plus one per nested part of each slider
+        let judgements = n + parts.iter().map(Vec::len).sum::<usize>();
         Self {
             judge: new_judge(&map),
             map,
@@ -234,8 +242,10 @@ impl PlayMode {
             hud_pending: Vec::with_capacity(64),
             hud_feed: false,
             field_pending: Vec::with_capacity(64),
-            played: Vec::with_capacity(256),
-            recorded: Vec::with_capacity(4096),
+            played: Vec::with_capacity(judgements),
+            // lazer records 60 frames a second plus one per button change (two per object at most).
+            recorded: Vec::with_capacity((end_time.max(0.0) / (1000.0 / 60.0)) as usize + 2 * n + 64),
+            life: Vec::with_capacity((end_time.max(0.0) / LIFE_STEP_MS) as usize + judgements + 64),
             recording: true,
             rec_rate: 1.0,
             field_feed: false,
@@ -286,6 +296,9 @@ impl PlayMode {
         self.hud_pending.clear();
         self.field_pending.clear();
         self.played.clear();
+        // a restart starts a new attempt: its replay holds only that attempt's frames
+        self.recorded.clear();
+        self.life.clear();
         self.blocked_out.clear();
         self.epoch = next_epoch();
     }
@@ -339,6 +352,7 @@ impl PlayMode {
         if let Some(d) = self.director.as_mut() {
             d.on_update(time, &self.judge, &raised, &mut self.sound_out);
         }
+        self.note_life(time, !raised.is_empty());
         self.after_update(time, &raised);
         raised.clear();
         self.raised = raised;
@@ -434,6 +448,36 @@ impl PlayMode {
             }
             if j.result == HitResult::Miss {
                 self.sec.misses += 1;
+            }
+        }
+    }
+
+    /// Keeps the health of this pass for the life graph: at a judgement, and otherwise once `LIFE_STEP_MS` passed.
+    fn note_life(&mut self, time: f64, judged: bool) {
+        if !time.is_finite() {
+            return;
+        }
+        let health = self.judge.health() as f32;
+        match self.life.last_mut() {
+            Some(l) if time <= l.0 => {
+                if judged && time == l.0 {
+                    l.1 = health;
+                }
+            }
+            Some(l) if !judged && time - l.0 < LIFE_STEP_MS => {}
+            _ => self.life.push((time, health)),
+        }
+    }
+
+    /// The health as it stood at `time_ms` in this attempt: the history, linear between its samples.
+    fn life_at(&self, time_ms: f64) -> f64 {
+        let i = self.life.partition_point(|&(t, _)| t <= time_ms);
+        match (i.checked_sub(1).map(|k| self.life[k]), self.life.get(i)) {
+            (None, _) => 1.0,
+            (Some((_, h)), None) => f64::from(h),
+            (Some((t0, h0)), Some(&(t1, h1))) => {
+                let u = ((time_ms - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                f64::from(h0) + f64::from(h1 - h0) * u
             }
         }
     }
@@ -685,15 +729,18 @@ impl Judging for PlayMode {
         if self.last_time.is_finite() { state.with_drain(self.judge.health_setup(), self.last_time, time_ms) } else { state }
     }
 
-    fn stats(&self, _time_ms: f64) -> HudStats {
+    /// Everything is as the play stands now, except the health: at a time before the latest pass it is read from the history, which the
+    /// results' life graph needs (stable draws its graph from the replay's life bar string, which samples the health over the play too).
+    fn stats(&self, time_ms: f64) -> HudStats {
         let s = self.judge.score();
+        let health = if self.last_time.is_finite() && time_ms < self.last_time { self.life_at(time_ms) } else { self.judge.health() };
         let n = f64::from(self.err_count);
         HudStats {
             combo: s.combo,
             max_combo: s.max_combo,
             accuracy: s.accuracy(),
             score: s.total_score().max(0) as u64,
-            health: self.judge.health(),
+            health,
             last_hit_ms: self.last_hit.0,
             last_hit_health: self.last_hit.1,
             last_miss_ms: self.last_miss,

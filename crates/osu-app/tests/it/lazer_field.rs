@@ -385,7 +385,7 @@ fn after_a_backward_frame_the_field_comes_back_to_the_same_tree() {
 #[test]
 fn a_file_skin_builds_the_legacy_playfield() {
     let Some(dir) = osu_app::legacy::classic_dir() else {
-        eprintln!("skipped: lazer's classic skin folder is not here");
+        skipped!("lazer's classic skin folder is not here");
         return;
     };
     let map = load("linear");

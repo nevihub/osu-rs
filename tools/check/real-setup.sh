@@ -21,14 +21,29 @@ for look in lazer stable; do
     log="$(OSU_RS_SETTINGS="$settings" "$EXE" --mute --auto --osu "reference/maps/$map.osu" --png "$png" --at "$at" 2>&1)"; code=$?
     bad="$(printf '%s\n' "$log" | grep -iE "panicked|not yet implemented|cannot draw|not available|error" | head -2)"
     pictures=$((pictures + 1))
-    if [ $code -ne 0 ] || [ -n "$bad" ] || [ ! -s "$png" ]; then
-      problems=$((problems + 1)); echo "PROBLEM $look $map@$at (exit $code): ${bad:-no picture}"
+    # the skin drawn must be the one asked for: a skin of image files that came out as `skin: argon` is a quiet fallback
+    drawn="$(printf '%s\n' "$log" | tr -d '\r' | grep -m1 '^skin:')"
+    asked="$(printf '%s\n' "$log" | tr -d '\r' | grep -m1 '^skin requested:')"
+    fallback=""
+    if [ -z "$drawn" ] || [ -z "$asked" ]; then
+      fallback="no skin line (drawn: ${drawn:-none}; requested: ${asked:-none})"
+    elif [ "$drawn" = "skin: argon" ] && [[ "$asked" == *"(legacy)" ]]; then
+      fallback="drew Argon, asked for ${asked#skin requested: }"
+    fi
+    if [ $code -ne 0 ] || [ -n "$bad" ] || [ ! -s "$png" ] || [ -n "$fallback" ]; then
+      problems=$((problems + 1)); echo "PROBLEM $look $map@$at (exit $code): ${fallback:-${bad:-no picture}}"
     else
       echo "ok $png"
     fi
   done
 done
-skin="$(OSU_RS_SETTINGS="$OUT/settings-lazer.json" "$EXE" --mute --auto --osu reference/maps/linear.osu --png "$OUT/skin-probe.png" --at 1000 2>&1 | grep -m1 '^skin:')"
+probe() {  # <extra args...>: the skin lines of one run
+  OSU_RS_SETTINGS="$OUT/settings-lazer.json" "$EXE" --mute --auto --osu reference/maps/linear.osu --png "$OUT/skin-probe.png" --at 1000 "$@" 2>&1 | tr -d '\r' | grep '^skin'
+}
+skin="$(probe)"
 echo "${skin:-skin: (none reported)}"
+# control: asking for Argon must draw Argon and say so (proves the lines above can tell the two apart)
+control="$(probe --skin argon | grep -m1 '^skin:')"
+if [ "$control" != "skin: argon" ]; then problems=$((problems + 1)); echo "PROBLEM --skin argon printed '${control:-no skin line}'"; fi
 echo "real-setup: $pictures pictures, $problems problems, in $OUT"
 [ $problems -eq 0 ]

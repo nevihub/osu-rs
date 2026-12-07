@@ -1,5 +1,23 @@
 //! Picture proof: render map moments to PNG files with no window and no sound device.
 
+/// What `--skin` (or lazer's selected skin) asks for, for the `skin requested:` line that `tools/check/real-setup.sh` compares with the
+/// `skin:` line of what was drawn: `<name> (legacy)` for a skin of image files (anything but Argon is then a quiet fallback), or
+/// `<name> (argon)` for one that is drawn without files.
+fn requested_skin(choice: Option<&str>) -> String {
+    match choice {
+        Some(c) if c.trim().eq_ignore_ascii_case("argon") || c.trim().eq_ignore_ascii_case("triangles") => format!("{} (argon)", c.trim()),
+        Some(c) => format!("{c} (legacy)"),
+        None => match crate::lazer_db::skin_index() {
+            Ok(i) => match i.selected() {
+                Some(s) if s.is_file_skin() => format!("{} (legacy)", s.name),
+                Some(s) => format!("{} (argon)", s.name),
+                None => "none (argon)".into(),
+            },
+            Err(_) => "none (argon)".into(),
+        },
+    }
+}
+
 use crate::app::BLACK;
 use crate::args::Args;
 use crate::frame::compose;
@@ -111,8 +129,12 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
             Some(l)
         }
-        crate::legacy::Selection::Argon => None,
+        crate::legacy::Selection::Argon => {
+            println!("skin: argon");
+            None
+        }
     };
+    println!("skin requested: {}", requested_skin(args.skin.as_deref()));
     let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
     // without a replay the pictures come from the judge-less `WatchMode`.

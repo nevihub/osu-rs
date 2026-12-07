@@ -7,7 +7,7 @@ use osu_lazer::song_select::host::{HostEvent, SongSelectHost};
 #[test]
 fn typing_in_the_mod_search_box_makes_keyboard_samples() {
     let Some(assets) = osu_app::skin::asset_dir() else {
-        eprintln!("SKIPPED: no lazer resources");
+        skipped!("no lazer resources");
         return;
     };
     let fonts = osu_app::lazer_select::read_fonts(&assets).expect("fonts");
