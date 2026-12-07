@@ -20,7 +20,7 @@ End every run that changed something with these three headings, in this order:
 
 ## Orchestrator: review before a big merge
 
-Before committing a large or risky diff (lock-free or unsafe code, renderer passes, judging or pp maths, anything touching many crates), get one fresh-eyes review: `delegate_task` with `role: "review"`, provider `codex`, model `gpt-6.2-astra`, `reasoningEffort: medium`, given the diff (not my conclusions), asked for only the problems that would block the merge with file, line and a failing case. Verify each finding before acting on it. Whole-area audits still use the council.
+Before committing a large or risky diff (lock-free or unsafe code, renderer passes, judging or pp maths, anything touching many crates), get one fresh-eyes review: `delegate_task` with `role: "review"`, provider `codex`, model `gpt-6.2-sol`, `reasoningEffort: high`, given the diff (not my conclusions), asked for only the problems that would block the merge with file, line and a failing case. Verify each finding before acting on it. Whole-area audits still use the council.
 
 ## Orchestrator: speed watch
 
