@@ -67,6 +67,8 @@ While several workers build at once, each gets its own build folder so builds do
 
 The PC has 12 threads. When several workers build at once, the orchestrator gives each one `CARGO_BUILD_JOBS=<12 / number of builders>` (at least 3) in its brief, so the builds share the CPU instead of all fighting for it and freezing the desktop.
 
+The desktop shortcut runs a copy of the game, `osu-rs.exe` in the repo root: `bash tools/install-local.sh` builds the release and copies it there (close the game first). `python tools/shortcuts.py [<crate>]` counts or lists the `shortcut:` notes. An offscreen picture with `OSU_RS_STATS=1` (or `hover`) shows the stats overlay; it runs on real time, so add `--settle 800` for its fade-in.
+
 Pixel and timing tests need optimized code: run them with `--profile fasttest` (release without LTO, incremental), which rebuilds after an edit in seconds where `--release` takes over a minute. Use `--release` only for a final speed number.
 
 Iterate with clippy, not `cargo check` or `cargo build`: clippy and check share one build of the dependencies, and test and build share the other, so mixing more than these two commands compiles everything twice. `cargo test` proves the build, so no separate `cargo build`. `--lib --bins --tests` skips linking the examples; clippy `--all-targets` still type-checks them.

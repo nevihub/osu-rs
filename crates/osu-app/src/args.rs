@@ -9,7 +9,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
-               [--png <file> --at <ms>] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
+               [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
                [--windowed] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
@@ -36,6 +36,8 @@ pub struct Args {
     pub size: (u32, u32),
     pub png: Option<PathBuf>,
     pub at: f64,
+    /// `--settle MS`: before a picture, the overlays that run on the window's clock (the stats overlay) run this many real ms.
+    pub settle: f64,
     pub png_dir: Option<PathBuf>,
     pub from: f64,
     pub to: f64,
@@ -165,6 +167,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         size: (1280, 720),
         png: None,
         at: 0.0,
+        settle: 0.0,
         png_dir: None,
         from: 0.0,
         to: 0.0,
@@ -231,6 +234,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             }
             "--png" => a.png = Some(value(&mut it, "--png")?.into()),
             "--at" => a.at = number(&mut it, "--at")?,
+            "--settle" => a.settle = number(&mut it, "--settle")?,
             "--png-dir" => a.png_dir = Some(value(&mut it, "--png-dir")?.into()),
             "--from" => a.from = number(&mut it, "--from")?,
             "--to" => a.to = number(&mut it, "--to")?,

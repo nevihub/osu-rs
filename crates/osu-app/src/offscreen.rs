@@ -284,10 +284,24 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());
-        // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits.
-        if std::env::var_os("OSU_RS_STATS").is_some() {
-            if !crate::hub::with(|h| h.overlay.visible()) {
-                crate::hub::with(|h| h.overlay.toggle());
+        // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits; OSU_RS_STATS=hover also puts
+        // the pointer on the FPS counter so its tooltip shows. The overlay runs on the window's clock, not the map's, so its
+        // fade-in needs `--settle <ms>` of real time before the picture.
+        if let Some(stats) = std::env::var_os("OSU_RS_STATS") {
+            crate::hub::with(|hub| {
+                if !hub.overlay.visible() {
+                    hub.overlay.toggle();
+                }
+                if stats == "hover" {
+                    hub.pointer = [w as f32 - 20.0, h as f32 - 15.0];
+                }
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(args.settle.max(0.0) / 1000.0);
+            let mut scratch = Scene::new();
+            while std::time::Instant::now() < until {
+                scratch.clear();
+                crate::hub::paint(&mut scratch, &mut r);
+                std::thread::sleep(std::time::Duration::from_millis(4));
             }
             crate::hub::paint(&mut scene, &mut r);
         }
