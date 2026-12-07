@@ -68,6 +68,8 @@ pub struct DetailsArea {
     /// `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`: the rows' right content is 200 wide instead of 170 (`BeatmapLeaderboardScore`
     /// `scoringMode`). The scores handed to `set_scores` are already the display scores.
     pub classic_score: bool,
+    /// The selected map's maximum achievable combo (lazer: `ScoreInfo.GetMaximumAchievableCombo`), for the perfect-combo colour; `None` when unknown.
+    pub map_max_combo: Option<u32>,
     /// the scores as `set_scores` got them, and the order of the Sort dropdown
     all_scores: Vec<LeaderboardScore>,
     sort: LeaderboardSortMode,
@@ -238,6 +240,7 @@ impl DetailsArea {
             rows: Vec::new(),
             provider: env.provider,
             classic_score: false,
+            map_max_combo: None,
             all_scores: Vec::new(),
             sort: LeaderboardSortMode::Score,
             ctx_menu,
@@ -300,7 +303,7 @@ impl DetailsArea {
         let scores = order_by_criteria(&self.all_scores, self.sort);
         tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
         for (i, sc) in scores.iter().enumerate() {
-            let renv = RowEnv { icons: &self.env.mod_icons, playback: self.env.hover_playback.clone(), classic: self.classic_score };
+            let renv = RowEnv { icons: &self.env.mod_icons, playback: self.env.hover_playback.clone(), classic: self.classic_score, max_combo: self.map_max_combo };
             let (row, fades) = build_score_row(tree, input, self.scores, &self.provider, i + 1, sc, &renv);
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
             // a right mouse down opens the score's context menu (framework: `ContextMenuContainer.OnMouseDown`)
@@ -722,6 +725,7 @@ struct RowEnv<'a> {
     icons: &'a super::footer_mods::ModIconEnv,
     playback: crate::hover::LastHoverPlayback,
     classic: bool,
+    max_combo: Option<u32>,
 }
 
 /// lazer: BeatmapLeaderboardScore.RankLabel: a container with one `Heading2` text (`#1`), sheared back, dark with a shadow-less text when
@@ -879,6 +883,8 @@ fn build_score_row(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p:
     let ol = rank_label(tree, overlay, p, rank_number, false);
     tree.set_auto_size_axes(ol, Axes::BOTH);
     centre(tree, ol);
+    // lazer: the overlay is hidden (alpha 0) but its label still has its auto size when read (`CompositeDrawable.Size`)
+    tree.settle_auto_size(ol);
 
     // column 1: flag, team flag and date over the name
     let c1 = tree.add_grid_cell(grid, 0, 1, Kind::FillFlow);
@@ -930,9 +936,8 @@ fn build_score_row(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p:
     tree.set_shear(stats, unshear);
     tree.set_auto_size_axes(stats, Axes::BOTH);
     tree.set_direction(stats, FillDirection::Horizontal);
-    // shortcut: `Score.IsPerfect()` is `MaxCombo == maximum achievable combo` and the row does not know the map's combo, so the combo is never
-    // Lime1; upgrade when the row gets the beatmap's maximum combo
-    score_component_label(tree, stats, p, "MAX COMBO", &format!("{}x", sc.combo), false, 60.0);
+    // lazer: ScoreInfoExtensions.IsPerfect: `MaxCombo == GetMaximumAchievableCombo()`
+    score_component_label(tree, stats, p, "MAX COMBO", &format!("{}x", sc.combo), env.max_combo == Some(sc.combo), 60.0);
     score_component_label(tree, stats, p, "ACCURACY", &format!("{:.2}%", sc.accuracy * 100.0), sc.accuracy == 1.0, 55.0);
 
     // rightContent: rank gradient, grade strip, triangles, grade letter, score and mods

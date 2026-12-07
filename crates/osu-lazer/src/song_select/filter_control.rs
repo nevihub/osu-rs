@@ -1510,6 +1510,13 @@ impl FilterControl {
         if matches!(key, EditKey::Left | EditKey::Right) && !mods.ctrl {
             return false;
         }
+        // PROVEN (`reference/golden/text-box-keys/events/song-select-search-keys.json`): a plain Home or End never reaches the search box (the
+        // carousel's `ScrollContainer.OnPressed` takes `MoveBackwardLine` / `MoveForwardLine`, scrolling to the start or end) and a plain Delete
+        // changes nothing in it (no sample, no text change). The cause: lazer: SearchTextBox.OnPressed returns false for MoveBackwardLine,
+        // MoveForwardLine and DeleteForwardChar. With Shift or Ctrl they are the box's.
+        if matches!(key, EditKey::Home | EditKey::End | EditKey::Delete) && !mods.ctrl && !mods.shift && !mods.alt {
+            return false;
+        }
         let (handled, changed) = self.search.edit_key(tree, key, mods, &mut self.pending);
         if changed {
             self.dirty = true;

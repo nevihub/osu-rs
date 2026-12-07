@@ -65,6 +65,10 @@ fn rows(doc: &Value, time: f64) -> Vec<(BTreeSet<String>, [f64; 4])> {
 
 /// Runs the slice as the oracle's `song-select --scores 3` target does; `None` (and a note) when the golden or the assets are missing.
 fn run() -> Option<(Value, Value)> {
+    run_with(None)
+}
+
+fn run_with(map_max_combo: Option<u32>) -> Option<(Value, Value)> {
     let golden_path = root().join("reference/golden/ui/events/song-select-scores.json");
     let assets = root().join(".assets/lazer");
     if !golden_path.exists() || !assets.exists() {
@@ -80,6 +84,7 @@ fn run() -> Option<(Value, Value)> {
     let mut slice = SongSelectSlice::new(cfg);
     slice.screen.object_counts = Box::new(|_, _| (111, 133, 1));
     slice.screen.set_global_beatmap(&mut slice.tree, Some((0, 0)));
+    slice.screen.details.map_max_combo = map_max_combo;
     slice.screen.details.set_scores(&mut slice.tree, &mut slice.input, &scores());
     slice.run(times.iter().cloned().fold(0.0, f64::max));
     let ours = slice.document("song-select-scores");
@@ -122,10 +127,6 @@ fn first_row_tree_matches_the_oracle() {
         let shear = |n: &Value| n["shear"].as_array().map(|v| v.iter().map(|x| x.as_f64().expect("n")).collect::<Vec<_>>()).unwrap_or_else(|| vec![0.0, 0.0]);
         let (gsh, osh) = (shear(gn), shear(on));
         assert!(gsh.iter().zip(&osh).all(|(a, b)| (a - b).abs() < 1e-6), "{gp}: shear oracle {gsh:?} ours {osh:?}");
-        // the rank label that fades in over the avatar is hidden (alpha 0): the oracle has laid it out, the port has not
-        if gp.starts_with(".1.0.2.0.2.0.0.1") {
-            continue;
-        }
         let (gs, os) = (gn["draw_size"].as_array().expect("size"), on["draw_size"].as_array().expect("size"));
         for k in 0..2 {
             let (a, b) = (gs[k].as_f64().expect("n"), os[k].as_f64().expect("n"));
@@ -172,4 +173,17 @@ fn the_font_store_has_the_icon_and_venera_glyphs() {
     let venera = fonts.get("Venera-Bold", 'S').expect("Venera-Bold S");
     let torus = fonts.get("Torus-Bold", 'S').expect("Torus-Bold S");
     assert_ne!(venera.font, torus.font, "Venera's S is its own glyph, not a Torus one");
+}
+
+/// lazer: `Score.IsPerfect()` (`MaxCombo == maximum achievable combo`) turns the combo text `Colours.Lime1`; STRONG (the oracle's made-up
+/// scores are never perfect, so there is no oracle colour to compare).
+#[test]
+fn perfect_combo_is_lime() {
+    let Some((_, ours)) = run_with(Some(321)) else { return };
+    let snap = ours["snapshots"].as_array().expect("snapshots").iter().find(|s| s["time"].as_f64() == Some(1700.0)).expect("snapshot");
+    let nodes = snap["nodes"].as_array().expect("nodes");
+    let colour = |text: &str| nodes.iter().find(|n| n["text"] == text).unwrap_or_else(|| panic!("no {text}"))["draw_colour"].as_array().expect("colour").iter().map(|v| v.as_f64().expect("n")).collect::<Vec<_>>();
+    let lime = colour("321x");
+    assert!((lime[0] - 178.0 / 255.0).abs() < 0.01 && (lime[1] - 1.0).abs() < 0.01 && (lime[2] - 102.0 / 255.0).abs() < 0.01, "321x: {lime:?}");
+    assert!(colour("280x").iter().take(3).all(|c| (c - 1.0).abs() < 0.01), "280x is white");
 }

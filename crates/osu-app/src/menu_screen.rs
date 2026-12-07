@@ -1892,6 +1892,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(l) = self.lazer.as_mut() {
             let misses: Vec<u32> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| r.miss).collect()).unwrap_or_default();
             let replays: Vec<bool> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| crate::replays::path_of(r).is_some()).collect()).unwrap_or_default();
+            let max_combo = self.lib.read_osu(d).ok().and_then(|b| osu_core::load_playable(&b, &osu_core::Mods::default()).ok()).map(|m| osu_judge::ScoreSetup::simulate(&m).maximum_combo);
+            l.set_map_max_combo(max_combo);
             l.set_scores(&rows, &misses, &replays);
         }
         self.shell.menu.set_scores(d, rows);

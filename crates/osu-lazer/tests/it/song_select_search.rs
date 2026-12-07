@@ -7,8 +7,8 @@
 //! selected), types 'X' at the caret, selects all with Ctrl+A, removes it with Backspace, types 'abc', Backspace, and clears it with Escape.
 //! What is compared: the characters in the box and the caret's place and width at each snapshot, and the key samples in order with their time.
 //!
-//! The oracle's harness does not make Home, End and Delete reach a text box (the mod select golden shows the same: they change nothing there
-//! either), so those keys are not in the script; `text_edit.rs` ports them from the framework source.
+//! Plain Home, End and Delete never edit a search box: lazer's SearchTextBox.OnPressed lets MoveBackwardLine, MoveForwardLine and
+//! DeleteForwardChar pass. The modified keys are compared in `song_select_search_keys.rs`.
 //!
 //! lazer: osu-framework TextBox.cs (`OnPressed`, `HandleLeftRightArrows`), osu.Game FilterControl.cs `InnerTextBox`, OsuTextBox.cs.
 

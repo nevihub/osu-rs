@@ -694,6 +694,11 @@ impl LazerSelect {
         self.update_options_beatmap(Some((s, d)));
     }
 
+    /// The selected map's maximum combo (the perfect-combo colour of the score rows).
+    pub fn set_map_max_combo(&mut self, c: Option<u32>) {
+        self.host.screen.details.map_max_combo = c;
+    }
+
     /// The saved plays of the selected difficulty, best first, for the details area's local ranking.
     pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow], misses: &[u32], replays: &[bool]) {
         let list: Vec<osu_lazer::song_select::details::LeaderboardScore> = rows

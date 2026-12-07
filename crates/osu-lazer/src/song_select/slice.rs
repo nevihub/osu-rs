@@ -336,7 +336,6 @@ impl SongSelectSlice {
             }
             "key" => {
                 let name = e["key"].as_str().expect("key name");
-                let key = Key::parse(name);
                 // the focused search box takes a `PlatformAction` key before the carousel does
                 let mut taken = crate::text_edit::EditKey::parse(name).is_some_and(|k| self.screen.filter.edit_key(&mut self.tree, k));
                 // `GlobalAction.Back` with text in the box clears it (`FocusedTextBox.OnPressed`)
@@ -344,9 +343,20 @@ impl SongSelectSlice {
                     taken = self.screen.key(&mut self.tree, super::screen::ScreenKey::Escape);
                 }
                 if !taken {
-                    inputs.push(Input::Key(key, true));
-                    inputs.push(Input::Key(key, false));
+                    match name {
+                        // no `Key` for these in osu-ui: Home and End are the carousel's `ScrollContainer` (`MoveBackwardLine`/`MoveForwardLine`), a
+                        // plain Delete is nobody's
+                        "Home" => taken = self.screen.model.on_action(crate::song_select::carousel::Action::ListStart),
+                        "End" => taken = self.screen.model.on_action(crate::song_select::carousel::Action::ListEnd),
+                        "Delete" | "Insert" => {}
+                        _ => {
+                            let key = Key::parse(name);
+                            inputs.push(Input::Key(key, true));
+                            inputs.push(Input::Key(key, false));
+                        }
+                    }
                 }
+                let _ = taken;
                 own.push(json!({ "t": t, "kind": "input", "input": "key", "key": name, "script_t": num(script_t) }));
             }
             // a modifier held (the text boxes match their `PlatformAction`s with the keys down)

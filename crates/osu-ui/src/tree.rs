@@ -2096,6 +2096,29 @@ impl Tree {
         }
     }
 
+    /// framework: `CompositeDrawable.Size` getter: reading the size of an auto-sized container runs `updateChildrenSizeDependencies`
+    /// even when the container is not present (alpha 0), so a hidden container still has its auto size when something reads it (the
+    /// oracle's tree dump does). Children first, since a container's size reads the sizes of its children.
+    pub fn settle_auto_size(&mut self, id: NodeId) {
+        if self.nodes[id.0 as usize].kind.is_composite() {
+            let clock = self.clock_of(id);
+            self.update_children_life(id, clock);
+        }
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].alive.len() {
+            let c = self.nodes[id.0 as usize].alive[i];
+            i += 1;
+            if self.nodes[c.0 as usize].kind.is_composite() {
+                self.settle_auto_size(c);
+            }
+        }
+        if self.nodes[id.0 as usize].auto_size_axes != Axes::NONE && self.nodes[id.0 as usize].kind.is_composite() {
+            self.flush_text_children(id);
+            self.update_auto_size(id);
+            self.nodes[id.0 as usize].autosize_dirty = false;
+        }
+    }
+
     /// framework: CompositeDrawable.updateAutoSize / computeAutoSize
     pub(crate) fn update_auto_size(&mut self, id: NodeId) {
         if self.nodes[id.0 as usize].auto_size_axes == Axes::NONE {
