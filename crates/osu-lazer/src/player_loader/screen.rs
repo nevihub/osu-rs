@@ -241,7 +241,7 @@ impl PlayerLoaderScreen {
         tree.set_relative_size_axes(scroll, Axes::BOTH);
         tree.set_size(scroll, v2(1.0, 1.0));
         // the `OsuScrollContainer` of the settings: the content and the scrollbar that fades in when the content is taller than the pane
-        // shortcut: the wheel does not scroll the pane (`ScrollContainer.OnScroll`), nor does dragging; upgrade with the wheel handler of
+        // shortcut: the wheel does not scroll the pane (`ScrollContainer.OnScroll`; dragging does); upgrade with the wheel handler of
         // `Scroll` (`ScrollCmd::Wheel`) once the settings groups say which of them take the wheel themselves
         let pane_scroll = crate::results::scroll::Scroll::on(tree, input, scroll, false);
         let scroll_content = pane_scroll.content;

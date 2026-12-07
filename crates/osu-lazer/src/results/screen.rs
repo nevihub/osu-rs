@@ -96,7 +96,9 @@ impl ResultsScreen {
         scroll.set_scrollbar_visible(false);
         // OnScroll: the container takes the wheel without scrolling (the score panel list scrolls sideways)
         tree.set_input(cell, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        env.input.set_handler(cell, Box::new(|_tree, _ctx, e| matches!(e.kind, EventKind::Scroll { .. })));
+        // (and the framework's `OnMouseDown` / `OnDragStart` of the base class)
+        let drag = scroll.handle.clone();
+        env.input.set_handler(cell, Box::new(move |tree, _ctx, e| matches!(e.kind, EventKind::Scroll { .. }) || drag.handle(tree, e)));
         let vcontent = container(tree, scroll.content);
         tree.set_relative_size_axes(vcontent, Axes::X);
         tree.set_width(vcontent, 1.0);

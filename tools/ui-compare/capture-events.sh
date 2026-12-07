@@ -19,4 +19,6 @@ run main-menu-quit    main-menu --times 0,1100,1300,2000
 # five sets / eight difficulties in the carousel (a set with several difficulties is "a.osu+b.osu")
 run song-select-events song-select --map "$M/linear.osu" --times 0,1600,2700,4000,5300,6500,7100 \
   --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
+# drag the carousel: left mouse (content, flick, no click), right mouse (absolute scroll); the times are frame times (multiples of 4 ms)
+run song-select-drag song-select --map "$M/linear.osu" --times 0,900,1448,1648,2700,3948,4800,6100,6300,6600,8000,8452,8696,9000,9600   --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
 exit $fail

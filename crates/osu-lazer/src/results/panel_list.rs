@@ -49,6 +49,8 @@ impl ScorePanelList {
         rel_both(tree, root);
         let scroll = Scroll::new(tree, input, root, "Scroll", true);
         rel_both(tree, scroll.root);
+        // it sits in the screen's vertical `VerticalScrollContainer`: a drag mostly up or down is that container's
+        scroll.handle.set_parent(Some(false));
         let flow = tree.add(scroll.content, Kind::FillFlow);
         tree.set_type_name(flow, "Flow");
         centre(tree, flow);

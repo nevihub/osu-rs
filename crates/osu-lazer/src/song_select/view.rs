@@ -14,6 +14,7 @@ use super::panel_set::SetPanel;
 use super::theme::OverlayColourProvider;
 use super::ui::*;
 use crate::hover::LastHoverPlayback;
+use crate::scroll_drag::DragHandle;
 use osu_ui::*;
 use std::collections::HashMap;
 
@@ -78,6 +79,8 @@ pub enum ViewEvent {
 pub struct CarouselView {
     pub root: NodeId,
     pub scroll: NodeId,
+    /// the input side of the scroll container: what its node and its scrollbar queue
+    pub drag: DragHandle,
     scroll_content: NodeId,
     panels: NodeId,
     scrollbar: NodeId,
@@ -175,10 +178,77 @@ impl CarouselView {
             let p = named(tree, root, "DrawablePool");
             let _ = p;
         }
-        let _ = input;
+        // Carousel.ScrollContainer: `ReceivePositionalInputAt => true` (the right-mouse scroll works outside of the list), and the
+        // framework's `OnMouseDown`, `OnDragStart` and `OnScroll` of `ScrollContainer`
+        tree.set_input(scroll, InputProps { handle_positional_input: true, receive_positional_everywhere: true, ..InputProps::DEFAULT });
+        let drag = DragHandle::new(scroll_content, false);
+        // `Panel : IHasContextMenu`
+        drag.allow_absolute_scroll(&["PanelBeatmapSet", "PanelBeatmap", "PanelGroup"]);
+        // Carousel.ScrollContainer.ScrollBar: the pointer events of ScrollbarContainer and `updateVisuals`
+        tree.set_input(scrollbar, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        {
+            let h = drag.clone();
+            let drag_offset = std::cell::Cell::new(0.0f32);
+            let capturing = std::cell::Cell::new(false);
+            let highlight = provider.highlight1();
+            let default_colour = hex_colour("888");
+            input.set_handler(
+                scrollbar,
+                Box::new(move |tree, _ctx, e| {
+                    let bar = e.target;
+                    // updateVisuals(e): the box's colour, and its width (`IsHovered || IsDragged`)
+                    let visuals = |tree: &mut Tree, hovered: bool, dragged: bool| {
+                        let colour = if capturing.get() {
+                            highlight
+                        } else if hovered {
+                            Color4::WHITE
+                        } else {
+                            default_colour
+                        };
+                        if let Some(b) = tree.node(bar).children.first().copied() {
+                            tree.apply_op(b, Op::FadeColour { colour: ColourInfo::from_color4(colour), duration: 100.0, easing: Easing::None });
+                            if hovered || dragged {
+                                tree.apply_op(b, Op::ResizeWidthTo { width: 1.0, duration: 300.0, easing: Easing::OutElasticHalf });
+                            } else {
+                                tree.apply_op(b, Op::ResizeWidthTo { width: 1.0 / EXPANDED_SIZE_RATIO, duration: 200.0, easing: Easing::OutQuint });
+                            }
+                        }
+                    };
+                    match e.kind {
+                        EventKind::Hover => {
+                            visuals(tree, true, tree.node(bar).input.is_dragged);
+                            true
+                        }
+                        EventKind::HoverLost => {
+                            visuals(tree, false, tree.node(bar).input.is_dragged);
+                            false
+                        }
+                        EventKind::MouseDown { button: MouseButton::Left, .. } => {
+                            let handled = h.handle_scrollbar(tree, e, &drag_offset);
+                            if handled {
+                                capturing.set(true);
+                                visuals(tree, tree.node(bar).input.is_hovered, tree.node(bar).input.is_dragged);
+                            }
+                            handled
+                        }
+                        EventKind::DragEnd { .. } => {
+                            visuals(tree, tree.node(bar).input.is_hovered, false);
+                            false
+                        }
+                        EventKind::MouseUp { button: MouseButton::Left, .. } => {
+                            capturing.set(false);
+                            visuals(tree, tree.node(bar).input.is_hovered, tree.node(bar).input.is_dragged);
+                            false
+                        }
+                        _ => h.handle_scrollbar(tree, e, &drag_offset),
+                    }
+                }),
+            );
+        }
         CarouselView {
             root,
             scroll,
+            drag,
             scroll_content,
             panels,
             scrollbar,
@@ -250,6 +320,7 @@ impl CarouselView {
             // not laid out yet
             return;
         }
+        model.scroll.scrollbar_size = tree.draw_size(self.scrollbar).y;
         model.set_geometry(draw_h, model.bleed_top, model.bleed_bottom);
         model.update(dt);
         tree.set_height(self.panels, model.scroll.content);

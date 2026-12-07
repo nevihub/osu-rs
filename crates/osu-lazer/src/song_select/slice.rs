@@ -62,7 +62,7 @@ pub struct SongSelectSlice {
     pub trace: Vec<Value>,
     /// the carousel's key binding handler and scroll handler put what they took here
     actions: Rc<RefCell<Vec<Action>>>,
-    scrolls: Rc<RefCell<Vec<f64>>>,
+    scrolls: crate::scroll_drag::DragHandle,
     /// the actions a drawable took on their press: their release goes to it too
     handled_actions: RefCell<std::collections::HashSet<u32>>,
     /// per node: its `LoadComplete` has run (every ancestor was present in some frame)
@@ -182,9 +182,6 @@ impl SongSelectSlice {
             self.script_input(&e, t, &mut inputs, &mut own);
         }
         // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update)
-        for d in std::mem::take(&mut *self.scrolls.borrow_mut()) {
-            self.screen.model.on_scroll(d);
-        }
         // the press was handled one frame ago: its sound is written at that time
         let mut sound_t = t;
         for a in std::mem::take(&mut *self.actions.borrow_mut()) {
@@ -192,6 +189,11 @@ impl SongSelectSlice {
             sound_t = t - dt;
         }
         self.input.update(&mut self.tree, t, &inputs);
+        // the scroll container acts on what its handlers took (`OnScroll`, `OnDrag`, ...) as the events come in, before this frame's update
+        self.screen.model.scroll.is_dragging = self.scrolls.is_dragging();
+        for c in self.scrolls.take() {
+            self.screen.model.scroll.apply(c);
+        }
         self.screen.update_layout(&mut self.tree);
         self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, t);
         self.circulars.update(&mut self.tree);
@@ -300,6 +302,15 @@ impl SongSelectSlice {
                 inputs.push(Input::MouseButton(b, true));
                 inputs.push(Input::MouseButton(b, false));
                 own.push(json!({ "t": t, "kind": "input", "input": "click", "button": b.name(), "script_t": num(script_t) }));
+            }
+            "mouse_down" | "mouse_up" => {
+                let name = e["button"].as_str().unwrap_or("left");
+                let mut chars = name.chars();
+                let capitalised: String = chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default();
+                let b = MouseButton::parse(&capitalised);
+                let down = e["type"] == "mouse_down";
+                inputs.push(Input::MouseButton(b, down));
+                own.push(json!({ "t": t, "kind": "input", "input": e["type"], "button": b.name(), "script_t": num(script_t) }));
             }
             other => panic!("unknown script event type {other}"),
         }

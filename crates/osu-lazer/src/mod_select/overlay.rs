@@ -924,6 +924,8 @@ pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow
     tree.set_type_name(cell, "OsuScrollContainer");
     rel(tree, cell, Axes::BOTH);
     let scroll = Scroll::on(tree, input, cell, false);
+    // the column sits in the horizontal `ColumnScrollContainer`: a drag mostly sideways is that container's
+    scroll.handle.set_parent(Some(true));
     let items = tree.add(scroll.content, Kind::FillFlow);
     tree.set_type_name(items, "ModSearchContainer");
     tree.set_relative_size_axes(items, Axes::X);

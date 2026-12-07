@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "note": "song select (the same target as song-select-events): drag the carousel with the left mouse button (press on empty list area, move up in steps, release while moving: the content follows, the release velocity flicks on, and the release is no click on a set panel); then a wheel notch up, and a drag down past nothing to check the flick direction",
+  "events": [
+    { "t": 0, "type": "move", "x": 1500, "y": 700, "note": "pointer over the carousel" },
+    { "t": 1000, "type": "mouse_down", "button": "left", "note": "press on the list" },
+    { "t": 1100, "type": "move", "x": 1500, "y": 680 },
+    { "t": 1200, "type": "move", "x": 1500, "y": 630 },
+    { "t": 1300, "type": "move", "x": 1500, "y": 560 },
+    { "t": 1400, "type": "move", "x": 1500, "y": 470 },
+    { "t": 1500, "type": "move", "x": 1500, "y": 380 },
+    { "t": 1600, "type": "mouse_up", "button": "left", "note": "release while moving: the list flicks on, no click" },
+    { "t": 3600, "type": "mouse_down", "button": "left", "note": "press again and drag the other way" },
+    { "t": 3700, "type": "move", "x": 1500, "y": 420 },
+    { "t": 3800, "type": "move", "x": 1500, "y": 500 },
+    { "t": 3900, "type": "move", "x": 1500, "y": 590 },
+    { "t": 4000, "type": "mouse_up", "button": "left" },
+    { "t": 5800, "type": "move", "x": 1500, "y": 590, "note": "over a set panel (a Panel has a context menu): right mouse does not scroll absolutely" },
+    { "t": 5900, "type": "mouse_down", "button": "right" },
+    { "t": 6000, "type": "move", "x": 1500, "y": 900 },
+    { "t": 6100, "type": "mouse_up", "button": "right" },
+    { "t": 6200, "type": "move", "x": 100, "y": 600, "note": "left of the list, over nothing that takes the press: the list (it receives input everywhere) takes the right mouse button" },
+    { "t": 6300, "type": "mouse_down", "button": "right", "note": "absolute scroll: the bar's centre goes to the pointer" },
+    { "t": 6400, "type": "move", "x": 100, "y": 900 },
+    { "t": 6800, "type": "mouse_up", "button": "right" },
+    { "t": 8400, "type": "move", "x": 1900, "y": 800, "note": "the scrollbar (the list is at its end after the absolute scroll, so the bar sits at its lower end)" },
+    { "t": 8500, "type": "mouse_down", "button": "left", "note": "press the bar: ScrollbarContainer.OnMouseDown takes it" },
+    { "t": 8600, "type": "move", "x": 1900, "y": 790 },
+    { "t": 8700, "type": "move", "x": 1900, "y": 740 },
+    { "t": 8800, "type": "move", "x": 1900, "y": 680 },
+    { "t": 8900, "type": "mouse_up", "button": "left" }
+  ]
+}

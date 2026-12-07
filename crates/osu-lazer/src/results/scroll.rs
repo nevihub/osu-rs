@@ -4,28 +4,31 @@
 //! framework: osu.Framework/Graphics/Containers/ScrollContainer.cs ScrollContainer (`UpdateAfterChildren`, `updatePosition`, `scrollTo`,
 //! `OnScroll`, `updateSize`)
 //!
-//! shortcut: dragging the content or the scrollbar with the mouse is not ported (the wheel and `ScrollTo` are); upgrade with the drag
-//! events (`OnDragStart`, `OnDrag`, `OnDragEnd`) when a screen needs them.
+//! Dragging the content and the scrollbar is `crate::scroll_drag` (shared with the song list).
+//!
+//! shortcut: the scrollbar's hover and press colours use `OsuColour.Green` for the press where lazer takes the overlay colour
+//! provider's `Highlight1` when there is one (`Scroll::set_highlight` sets it); upgrade where a screen has a provider.
 
 use super::util::*;
+use crate::scroll_drag::{self, DragHandle, DragScroll, DragTracker};
+pub use crate::scroll_drag::ScrollCmd;
 use osu_ui::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub const SCROLL_BAR_WIDTH: f32 = 10.0;
 /// `Precision.DOUBLE_EPSILON`
 const DOUBLE_EPSILON: f64 = 1e-7;
 const DISTANCE_DECAY_CLAMPING: f64 = 0.012;
-const CLAMP_EXTENSION: f64 = 500.0;
-const SCROLL_DISTANCE: f32 = 80.0;
-const DISTANCE_DECAY_SCROLL: f64 = 0.01;
-const DISTANCE_DECAY_JUMP: f64 = 0.01;
+const CLAMP_EXTENSION: f64 = scroll_drag::CLAMP_EXTENSION;
+const DISTANCE_DECAY_JUMP: f64 = scroll_drag::DISTANCE_DECAY_JUMP;
 
-/// What an input handler asks of the scroll container; the container acts on it in its next `update_after_children`.
-#[derive(Clone, Copy, Debug)]
-pub enum ScrollCmd {
-    /// `OnScroll`: the framework's `scrollByOffset(ScrollDistance * -delta, true, decay)`
-    Wheel { delta: f32, precise: bool },
+/// What `DragScroll` needs of the tree, read at the start of a frame's commands.
+#[derive(Clone, Copy, Default)]
+struct Geo {
+    extent: f64,
+    displayable: f32,
+    bar_size: f32,
 }
 
 pub struct Scroll {
@@ -42,7 +45,11 @@ pub struct Scroll {
     scrollbar_valid: bool,
     last_available: f32,
     last_displayable: f32,
-    inbox: Rc<RefCell<Vec<ScrollCmd>>>,
+    /// the input side: what the handlers of the root and of the scrollbar queue
+    pub handle: DragHandle,
+    tracker: DragTracker,
+    geo: Geo,
+    highlight: Rc<Cell<Color4>>,
     /// `ScrollContainer.Scrollbar.Colour` = `OsuColour.Gray8`
     pub bar_colour: Color4,
 }
@@ -50,7 +57,12 @@ pub struct Scroll {
 impl Scroll {
     /// What a wheel handler on a vertical container pushes to (`OnScroll`): the host's handler sends `ScrollCmd::Wheel`.
     pub fn wheel_inbox(&self) -> Rc<RefCell<Vec<ScrollCmd>>> {
-        self.inbox.clone()
+        self.handle.inbox()
+    }
+
+    /// `colourProvider?.Highlight1 ?? colours.Green`: the colour of the scrollbar's box while it is pressed
+    pub fn set_highlight(&self, colour: Color4) {
+        self.highlight.set(colour);
     }
 
     /// `new OsuScrollContainer(direction)` of the class `type_name` (`Scroll` and `VerticalScrollContainer` in the results screen),
@@ -89,24 +101,65 @@ impl Scroll {
         let gray8 = gray_byte(0x88);
         tree.set_colour(bar, col(gray8));
 
-        let inbox: Rc<RefCell<Vec<ScrollCmd>>> = Rc::default();
-        if horizontal {
-            // ScrollContainer.OnScroll: the container takes every scroll event over it while it has children
-            let sink = inbox.clone();
-            tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        // the container handles positional input (it overrides `OnMouseDown`, `OnDragStart` and `OnScroll`)
+        tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let handle = DragHandle::new(content, horizontal);
+        {
+            let h = handle.clone();
             input.set_handler(
                 root,
                 Box::new(move |tree, _ctx, e| match e.kind {
-                    EventKind::Scroll { delta, precise } => {
+                    // ScrollContainer.OnScroll: a horizontal container takes every scroll event over it while it has children (a vertical
+                    // one's owner decides what the wheel does: the lists differ)
+                    EventKind::Scroll { delta, precise } if horizontal => {
                         let alive = tree.node(e.target).children.first().is_some_and(|c| !tree.node(*c).alive.is_empty());
                         if !alive {
                             return false;
                         }
                         let d = if delta.x != 0.0 { delta.x } else { delta.y };
-                        sink.borrow_mut().push(ScrollCmd::Wheel { delta: d, precise });
+                        h.push(ScrollCmd::Wheel { delta: d, precise });
                         true
                     }
-                    _ => false,
+                    _ => h.handle(tree, e),
+                }),
+            );
+        }
+        // OsuScrollbar: the pointer events of ScrollbarContainer, and the colours of its hover and press
+        let highlight = Rc::new(Cell::new(osu_green()));
+        tree.set_input(bar, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        {
+            let h = handle.clone();
+            let drag_offset = Cell::new(0.0f32);
+            let highlight = highlight.clone();
+            input.set_handler(
+                bar,
+                Box::new(move |tree, _ctx, e| match e.kind {
+                    // OsuScrollbar.OnHover / OnHoverLost: `FadeColour(hoverColour GrayF / defaultColour Gray8, 100)`
+                    EventKind::Hover => {
+                        tree.apply_op(e.target, Op::FadeColour { colour: col(Color4::WHITE), duration: 100.0, easing: Easing::None });
+                        true
+                    }
+                    EventKind::HoverLost => {
+                        tree.apply_op(e.target, Op::FadeColour { colour: col(gray_byte(0x88)), duration: 100.0, easing: Easing::None });
+                        false
+                    }
+                    EventKind::MouseDown { button: MouseButton::Left, .. } => {
+                        let handled = h.handle_scrollbar(tree, e, &drag_offset);
+                        if handled {
+                            // the box's colour, not the bar's, as not to interfere with the hover effect
+                            if let Some(b) = tree.node(e.target).children.first().copied() {
+                                tree.apply_op(b, Op::FadeColour { colour: col(highlight.get()), duration: 100.0, easing: Easing::None });
+                            }
+                        }
+                        handled
+                    }
+                    EventKind::MouseUp { button: MouseButton::Left, .. } => {
+                        if let Some(b) = tree.node(e.target).children.first().copied() {
+                            tree.apply_op(b, Op::FadeColour { colour: col(Color4::WHITE), duration: 100.0, easing: Easing::None });
+                        }
+                        false
+                    }
+                    _ => h.handle_scrollbar(tree, e, &drag_offset),
                 }),
             );
         }
@@ -123,7 +176,10 @@ impl Scroll {
             scrollbar_valid: false,
             last_available: -1.0,
             last_displayable: -1.0,
-            inbox,
+            handle,
+            tracker: DragTracker::default(),
+            geo: Geo::default(),
+            highlight,
             bar_colour: gray8,
         }
     }
@@ -153,6 +209,11 @@ impl Scroll {
 
     fn clamp(&self, tree: &Tree, position: f64, extension: f64) -> f64 {
         position.min(self.scrollable_extent(tree) + extension).max(-extension)
+    }
+
+    fn refresh_geo(&mut self, tree: &Tree) {
+        let displayable = self.displayable_content(tree);
+        self.geo = Geo { extent: self.scrollable_extent(tree), displayable, bar_size: self.dim(tree.draw_size(self.scrollbar)) };
     }
 
     /// `ScrollContainer.IsScrolledToStart(lenience)`
@@ -189,14 +250,9 @@ impl Scroll {
 
     /// `UpdateAfterChildren` of the container: the scroll commands of the frame's input, the animation toward `Target`, the scrollbar.
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
-        let cmds: Vec<ScrollCmd> = self.inbox.borrow_mut().drain(..).collect();
-        for c in cmds {
-            match c {
-                ScrollCmd::Wheel { delta, precise } => {
-                    let v = self.target + (SCROLL_DISTANCE * -delta) as f64;
-                    self.scroll_to_decay(tree, v, true, if precise { 0.05 } else { DISTANCE_DECAY_SCROLL });
-                }
-            }
+        self.refresh_geo(tree);
+        for c in self.handle.take() {
+            scroll_drag::apply(self, c);
         }
         let available = self.available_content(tree);
         let displayable = self.displayable_content(tree);
@@ -239,8 +295,8 @@ impl Scroll {
     fn update_position(&mut self, tree: &Tree, elapsed: f64) {
         let mut local_decay = self.distance_decay;
         let extent = self.scrollable_extent(tree);
-        // (not dragging) a position out of bounds is pulled back
-        if self.current != self.clamp(tree, self.current, 0.0) && self.target != self.clamp(tree, self.target, -0.01) {
+        // a position out of bounds is pulled back, unless the content is being dragged
+        if !self.handle.is_dragging() && self.current != self.clamp(tree, self.current, 0.0) && self.target != self.clamp(tree, self.target, -0.01) {
             self.target = self.clamp(tree, self.target, CLAMP_EXTENSION);
             if (self.current < self.target && self.target < 0.0) || (self.current > self.target && self.target > extent) {
                 local_decay = DISTANCE_DECAY_CLAMPING * 2.0;
@@ -271,5 +327,48 @@ impl Scroll {
     pub fn offset_scroll_position(&mut self, offset: f64) {
         self.target += offset;
         self.current += offset;
+    }
+}
+
+/// `OsuColour.Green`
+fn osu_green() -> Color4 {
+    hex("88b300")
+}
+
+impl DragScroll for Scroll {
+    fn tracker(&mut self) -> &mut DragTracker {
+        &mut self.tracker
+    }
+    fn current(&self) -> f64 {
+        self.current
+    }
+    fn target(&self) -> f64 {
+        self.target
+    }
+    fn set_target(&mut self, target: f64) {
+        self.target = target;
+    }
+    fn extent(&self) -> f64 {
+        self.geo.extent
+    }
+    fn scroll_to(&mut self, value: f64, animated: bool, decay: f64) {
+        // scrollTo
+        self.target = value.min(self.geo.extent + CLAMP_EXTENSION).max(-CLAMP_EXTENSION);
+        if animated {
+            self.distance_decay = decay;
+        } else {
+            self.current = self.target;
+        }
+    }
+    fn scroll_from_scrollbar(&self, position: f32) -> f32 {
+        // ScrollContainer.FromScrollbarPosition: ScrollbarMovementExtent = Max(DisplayableContent - Scrollbar.DrawSize[ScrollDim], 0)
+        let movement = (self.geo.displayable as f64 - self.geo.bar_size as f64).max(0.0);
+        if almost_eq(0.0, movement, DOUBLE_EPSILON) {
+            return 0.0;
+        }
+        (self.geo.extent * (position as f64 / movement)) as f32
+    }
+    fn scrollbar_size(&self) -> f32 {
+        self.geo.bar_size
     }
 }

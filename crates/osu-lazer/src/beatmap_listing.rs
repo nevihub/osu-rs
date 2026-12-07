@@ -242,17 +242,17 @@ impl BeatmapListingOverlay {
         let scroll = Scroll::new(tree, input, root, "OnlineOverlayScrollFlow", false);
         rel(tree, scroll.root, Axes::BOTH);
         {
-            let wheel = scroll.wheel_inbox();
+            let drag = scroll.handle.clone();
             tree.set_input(scroll.root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
             input.set_handler(
                 scroll.root,
-                Box::new(move |_tree, _ctx, ev| match ev.kind {
+                Box::new(move |tree, _ctx, ev| match ev.kind {
                     EventKind::Scroll { delta, precise } => {
                         let d = if delta.y != 0.0 { delta.y } else { delta.x };
-                        wheel.borrow_mut().push(ScrollCmd::Wheel { delta: d, precise });
+                        drag.push(ScrollCmd::Wheel { delta: d, precise });
                         true
                     }
-                    _ => false,
+                    _ => drag.handle(tree, ev),
                 }),
             );
         }

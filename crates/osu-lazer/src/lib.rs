@@ -35,6 +35,7 @@ pub mod report;
 pub mod resume;
 pub mod rng;
 pub mod screen_fx;
+pub mod scroll_drag;
 pub mod selection;
 pub mod spm;
 pub mod settings;

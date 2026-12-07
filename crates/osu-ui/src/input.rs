@@ -503,7 +503,7 @@ struct ButtonMgr {
 }
 
 const DOUBLE_CLICK_TIME: f64 = 250.0;
-const CLICK_DRAG_DISTANCE: f32 = 10.0;
+pub const CLICK_DRAG_DISTANCE: f32 = 10.0;
 const REPEAT_INITIAL_DELAY: f64 = 250.0;
 const REPEAT_TICK_RATE: f64 = 70.0;
 

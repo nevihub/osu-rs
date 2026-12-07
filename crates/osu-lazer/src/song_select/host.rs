@@ -14,6 +14,7 @@ use super::screen::{Env, ScreenEvent, ScreenKey, SongSelectScreen};
 use super::theme::OverlayColourProvider;
 use super::ui::{Circulars, Glyphs};
 use crate::mod_select::footer::MapInfo;
+use crate::scroll_drag::{DragHandle, ScrollCmd};
 use crate::tooltip::OsuTooltipContainer;
 use crate::mod_select::layer::{ModsEvent, ModsLayer};
 use crate::mod_select::model::Mod;
@@ -90,9 +91,8 @@ pub fn set_scaling(tree: &mut Tree, content: NodeId, window: Vec2) {
 /// lists, which the owner applies to the model in its next frame.
 pub type Shared<T> = Rc<RefCell<Vec<T>>>;
 
-pub fn install_handlers(tree: &mut Tree, input: &mut InputManager, screen: &SongSelectScreen) -> (Shared<Action>, Shared<f64>) {
+pub fn install_handlers(tree: &mut Tree, input: &mut InputManager, screen: &SongSelectScreen) -> (Shared<Action>, DragHandle) {
     let actions: Rc<RefCell<Vec<Action>>> = Rc::default();
-    let scrolls: Rc<RefCell<Vec<f64>>> = Rc::default();
     let carousel = screen.view.root;
     tree.set_input(carousel, InputProps { handle_non_positional_input: true, key_binding_handler: true, ..InputProps::DEFAULT });
     let a = actions.clone();
@@ -109,20 +109,21 @@ pub fn install_handlers(tree: &mut Tree, input: &mut InputManager, screen: &Song
             _ => false,
         }),
     );
+    // the scroll container's own node was given its input (and the scrollbar its handler) by the view
     let scroll = screen.view.scroll;
-    tree.set_input(scroll, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    let s = scrolls.clone();
+    let drag = screen.view.drag.clone();
     input.set_handler(
         scroll,
-        Box::new(move |_, _, ev| match &ev.kind {
-            EventKind::Scroll { delta, .. } => {
-                s.borrow_mut().push(delta.y as f64);
+        Box::new(move |tree, _, ev| match &ev.kind {
+            // ScrollContainer.OnScroll
+            EventKind::Scroll { delta, precise } => {
+                drag.push(ScrollCmd::Wheel { delta: delta.y, precise: *precise });
                 true
             }
-            _ => false,
+            _ => drag.handle(tree, ev),
         }),
     );
-    (actions, scrolls)
+    (actions, screen.view.drag.clone())
 }
 
 /// Keys the window can give the screen.
@@ -163,7 +164,7 @@ pub struct SongSelectHost {
     content: NodeId,
     cursor: NodeId,
     actions: Rc<RefCell<Vec<Action>>>,
-    scrolls: Rc<RefCell<Vec<f64>>>,
+    scrolls: DragHandle,
     samples: Rc<RefCell<Vec<HostSample>>>,
     inputs: Vec<Input>,
     size: Vec2,
@@ -506,14 +507,16 @@ impl SongSelectHost {
         // the toolbar's push down, the side shift and the dim (`OsuGame.ScreenOffsetContainer`); the default changes nothing
         crate::screen_fx::apply_layout(&mut self.tree, self.content);
         // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update)
-        for d in std::mem::take(&mut *self.scrolls.borrow_mut()) {
-            self.screen.model.on_scroll(d);
-        }
         for a in std::mem::take(&mut *self.actions.borrow_mut()) {
             self.screen.model.on_action(a);
         }
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, now, &inputs);
+        // the scroll container acts on what its handlers took (`OnScroll`, `OnDrag`, ...) as the events come in, before this frame's update
+        self.screen.model.scroll.is_dragging = self.scrolls.is_dragging();
+        for c in self.scrolls.take() {
+            self.screen.model.scroll.apply(c);
+        }
         let mut out = Vec::new();
         // the popover container: a mouse down on its dismiss layer, Escape, the delayed hide of an item click; then the footer's Options
         // click (`FooterButtonOptions.Action`), so that the popover is made in the frame of the click, as lazer's handler does

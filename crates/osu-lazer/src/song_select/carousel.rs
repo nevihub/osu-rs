@@ -18,6 +18,7 @@
 use super::criteria::{FilterCriteria, GroupMode};
 use super::data::SetInfo;
 use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, Bits, SearchIndex};
+use crate::scroll_drag::{DragScroll, DragTracker, ScrollCmd};
 use super::grouping::{compare_defs, define_group, GroupContext, GroupDef, ScoreRank, NO_GROUP};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -150,6 +151,11 @@ pub struct ScrollModel {
     /// the content height (`Panels.Height`) and the viewport height (`DrawHeight`)
     pub content: f32,
     pub viewport: f32,
+    /// `Scrollbar.DrawSize.Y`, set by the view
+    pub scrollbar_size: f32,
+    /// the content or the scrollbar is being dragged, or the right mouse button scrolls absolutely (`IsDragging`)
+    pub is_dragging: bool,
+    tracker: DragTracker,
 }
 
 const DISTANCE_DECAY_JUMP: f64 = 0.01;
@@ -157,10 +163,12 @@ const DISTANCE_DECAY_CLAMPING: f64 = 0.012;
 const CLAMP_EXTENSION: f64 = 500.0;
 /// `ScrollContainer.ScrollDistance`
 const SCROLL_DISTANCE: f64 = 80.0;
+/// `Carousel.ScrollContainer.ScrollbarPaddingTop` and `ScrollbarPaddingBottom`
+pub const SCROLLBAR_PADDING: f64 = 5.0;
 
 impl ScrollModel {
     fn new() -> Self {
-        ScrollModel { current: 0.0, target: 0.0, distance_decay: f64::INFINITY, content: 0.0, viewport: 0.0 }
+        ScrollModel { current: 0.0, target: 0.0, distance_decay: f64::INFINITY, content: 0.0, viewport: 0.0, scrollbar_size: 0.0, is_dragging: false, tracker: DragTracker::default() }
     }
 
     /// `ScrollableExtent`
@@ -189,6 +197,12 @@ impl ScrollModel {
         self.scroll_to(v, true, Some(0.01));
     }
 
+    /// What the song list's scroll container does with one command its input handler queued (the wheel, a drag of the content or of the
+    /// scrollbar, the right-mouse absolute scroll).
+    pub fn apply(&mut self, cmd: ScrollCmd) {
+        crate::scroll_drag::apply(self, cmd);
+    }
+
     /// `OffsetScrollPosition`
     pub fn offset(&mut self, offset: f64) {
         self.target += offset;
@@ -202,7 +216,7 @@ impl ScrollModel {
             return;
         }
         let mut decay = self.distance_decay;
-        if self.current != self.clamp(self.current, 0.0) && self.target != self.clamp(self.target, -0.01) {
+        if !self.is_dragging && self.current != self.clamp(self.current, 0.0) && self.target != self.clamp(self.target, -0.01) {
             self.target = self.clamp(self.target, CLAMP_EXTENSION);
             if (self.current < self.target && self.target < 0.0) || (self.current > self.target && self.target > self.extent()) {
                 decay = DISTANCE_DECAY_CLAMPING * 2.0;
@@ -220,6 +234,39 @@ impl ScrollModel {
         if (self.current - self.target).abs() <= 1e-3 {
             self.current = self.target;
         }
+    }
+}
+
+impl DragScroll for ScrollModel {
+    fn tracker(&mut self) -> &mut DragTracker {
+        &mut self.tracker
+    }
+    fn current(&self) -> f64 {
+        self.current
+    }
+    fn target(&self) -> f64 {
+        self.target
+    }
+    fn set_target(&mut self, target: f64) {
+        self.target = target;
+    }
+    fn extent(&self) -> f64 {
+        ScrollModel::extent(self)
+    }
+    fn scroll_to(&mut self, value: f64, animated: bool, decay: f64) {
+        ScrollModel::scroll_to(self, value, animated, Some(decay));
+    }
+    /// `Carousel.ScrollContainer.FromScrollbarPosition`: the bar's travel is padded at both ends
+    fn scroll_from_scrollbar(&self, position: f32) -> f32 {
+        // ScrollbarMovementExtent = Math.Max(DisplayableContent - Scrollbar.DrawSize[ScrollDim], 0)
+        let movement = (self.viewport as f64 - self.scrollbar_size as f64).max(0.0);
+        if movement.abs() < 1e-7 {
+            return 0.0;
+        }
+        (self.extent() * ((position as f64 - SCROLLBAR_PADDING) / (movement - (SCROLLBAR_PADDING + SCROLLBAR_PADDING)))) as f32
+    }
+    fn scrollbar_size(&self) -> f32 {
+        self.scrollbar_size
     }
 }
 

@@ -228,17 +228,17 @@ impl SettingsPanel {
         // wheel over the sections
         let wheel = scroll.wheel_inbox();
         {
-            let sink = wheel.clone();
+            let drag = scroll.handle.clone();
             tree.set_input(scroll.root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
             input.set_handler(
                 scroll.root,
-                Box::new(move |_tree, _ctx, ev| match ev.kind {
+                Box::new(move |tree, _ctx, ev| match ev.kind {
                     EventKind::Scroll { delta, precise } => {
                         let d = if delta.y != 0.0 { delta.y } else { delta.x };
-                        sink.borrow_mut().push(ScrollCmd::Wheel { delta: d, precise });
+                        drag.push(ScrollCmd::Wheel { delta: d, precise });
                         true
                     }
-                    _ => false,
+                    _ => drag.handle(tree, ev),
                 }),
             );
         }
@@ -387,7 +387,7 @@ impl SettingsPanel {
         if let Some(i) = self.pending_scroll.take() {
             self.scroll_to_section(tree, i);
         }
-        if !self.wheel.borrow().is_empty() {
+        if self.wheel.borrow().iter().any(|c| matches!(c, ScrollCmd::Wheel { .. } | ScrollCmd::Drag { .. } | ScrollCmd::Scrollbar { .. })) {
             // the player scrolls by hand: the clicked section no longer holds the selection
             self.last_clicked = None;
         }
