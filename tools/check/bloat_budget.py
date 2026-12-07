@@ -39,7 +39,10 @@ def measure():
 
     meta = json.loads(run(["cargo", "metadata", "--format-version", "1", "--locked"]).stdout)
     out["deps_total"] = len(meta["packages"])
-    dup = run(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked"]).stdout
+    tree = run(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked"])
+    if tree.returncode != 0:
+        sys.exit(f"cargo tree failed: {tree.stderr.strip()[:300]}")
+    dup = tree.stdout
     out["deps_duplicated"] = len({l.split()[0] for l in dup.splitlines() if re.match(r"^[a-z0-9_-]+ v", l)})
 
     if shutil.which("cargo-machete"):

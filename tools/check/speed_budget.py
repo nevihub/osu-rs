@@ -23,7 +23,18 @@ sys.path.insert(0, str(ROOT / "tools" / "bench"))
 import memrun  # noqa: E402
 
 PROFILE = os.environ.get("SPEED_BUDGET_PROFILE", "fasttest")
-TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+def _target_dir():
+    """Where cargo builds: CARGO_TARGET_DIR, else what cargo itself resolves (`.cargo/config.toml` sets a folder on V:)."""
+    if os.environ.get("CARGO_TARGET_DIR"):
+        return Path(os.environ["CARGO_TARGET_DIR"])
+    r = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT, capture_output=True, text=True,
+                       encoding="utf8", errors="replace")
+    if r.returncode != 0:
+        sys.exit(f"cargo metadata failed: {r.stderr.strip()[:300]}")
+    return Path(json.loads(r.stdout)["target_directory"])
+
+
+TARGET = _target_dir()
 BIN = TARGET / PROFILE
 EXE = ".exe" if os.name == "nt" else ""
 MAPS = ROOT / "reference" / "maps"
