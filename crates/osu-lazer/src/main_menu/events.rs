@@ -120,7 +120,7 @@ impl Assets {
     }
 }
 
-/// The fonts of lazer's text (`Torus`, `Torus-Alternate`).
+/// The fonts of lazer's text (`Torus`, `Torus-Alternate`, then the `Noto` fallbacks).
 pub fn load_fonts(assets: &Path) -> FontStore {
     try_load_fonts(assets).expect("lazer fonts in .assets/lazer")
 }
@@ -132,5 +132,48 @@ pub fn try_load_fonts(assets: &Path) -> Result<FontStore, String> {
         fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
         fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).map_err(|e| e.to_string())?;
     }
+    // lazer: OsuGameBase.cs AddFont(Resources, @"Fonts/Noto/...") after Torus: a glyph Torus lacks (Japanese, Korean, Thai) comes from these
+    for name in ["Noto-Basic", "Noto-Bopomofo", "Noto-CJK-Basic", "Noto-CJK-Compatibility", "Noto-Hangul", "Noto-Thai"] {
+        add_noto_font(&mut fonts, assets, name)?;
+    }
     Ok(fonts)
+}
+
+/// One `Fonts/Noto/<name>` font. Four of the six files (`Noto-Basic`, `Noto-CJK-*`, `Noto-Hangul`) declare their info block one byte longer than
+/// it is (the font name's terminator is counted twice), which framework's SharpFNT reader does not care about (it reads the fields in turn) and
+/// `FontStore::add_font_files` does (it jumps by the declared size); the length is corrected here before the font is added.
+// shortcut: the fix lives here because osu-render (`parse_bin`) is another worker's folder; move it there to read the files as SharpFNT does.
+fn add_noto_font(fonts: &mut FontStore, assets: &Path, name: &str) -> Result<(), String> {
+    let prefix = format!("Fonts.Noto.{name}");
+    let read = |file: String| std::fs::read(assets.join(&file)).map_err(|e| format!("{file}: {e}"));
+    let mut bin = read(format!("{prefix}.bin"))?;
+    // block 1 (info) is the first block, at byte 4: kind, u32 size, 14 fixed bytes, then the zero-terminated name
+    if bin.len() > 23 && bin[4] == 1 {
+        let declared = u32::from_le_bytes([bin[5], bin[6], bin[7], bin[8]]) as usize;
+        if let Some(nul) = bin[23..].iter().position(|&b| b == 0) {
+            let actual = 14 + nul + 1;
+            if declared == actual + 1 && bin.get(9 + actual) == Some(&2) {
+                bin[5..9].copy_from_slice(&(actual as u32).to_le_bytes());
+            }
+        }
+    }
+    // the common block (kind 2) holds the page count at byte 8 of its data
+    let mut p = 4;
+    let mut pages = None;
+    while p + 5 <= bin.len() {
+        let len = u32::from_le_bytes([bin[p + 1], bin[p + 2], bin[p + 3], bin[p + 4]]) as usize;
+        if bin[p] == 2 && p + 5 + 10 <= bin.len() {
+            pages = Some(u16::from_le_bytes([bin[p + 5 + 8], bin[p + 5 + 9]]) as usize);
+            break;
+        }
+        p += 5 + len;
+    }
+    let pages = pages.ok_or_else(|| format!("{prefix}: no common block"))?;
+    let width = pages.saturating_sub(1).to_string().len();
+    let mut pngs = Vec::with_capacity(pages);
+    for i in 0..pages {
+        pngs.push(read(format!("{prefix}_{i:0width$}.png"))?);
+    }
+    let refs: Vec<&[u8]> = pngs.iter().map(Vec::as_slice).collect();
+    fonts.add_font(&prefix.replace('.', "/"), &bin, &refs).map_err(|e| e.to_string())
 }

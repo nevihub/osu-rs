@@ -166,9 +166,12 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
             let mut flow = Flow::new(Some(assets.to_path_buf()));
             let beatmap = osu_lazer::player_loader::slice::read_beatmap(osu);
             let settings = crate::settings::current();
-            let values = osu_lazer::player_loader::LoaderSettings { dim: f64::from(settings.dim), hitsound_volume: f64::from(settings.effects), disable_clicks: settings.disable_mouse_buttons, ..Default::default() };
-            flow.begin_loader(size, &beatmap, &values, osu_lazer::player_loader::LoaderConfig::default(), None, settings.dim)?;
+            // lazer's defaults (OsuConfigManager: DimLevel 0.7, HitsoundVolume 0.6), as the oracle's fresh realm has them; the player's own settings are not read
+            let values = osu_lazer::player_loader::LoaderSettings { dim: 0.7, hitsound_volume: 0.6, disable_clicks: settings.disable_mouse_buttons, ..Default::default() };
+            // lazer: the oracle has no difficulty calculation, its star chip shows the default rating 0.00 (the real game sends the computed one)
+            flow.begin_loader(size, &beatmap, &values, osu_lazer::player_loader::LoaderConfig::default(), None, 0.7)?;
             let run = flow.loader.as_mut().ok_or("no loader")?;
+            run.set_stars(0.0);
             run.set_window_active(true);
             run.set_manual_clock(0.0);
             // the oracle builds the screen while its clock is frozen: a few frames run before time 0
@@ -196,7 +199,8 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
         }
         "results" => {
             let mut flow = Flow::new(Some(assets.to_path_buf()));
-            flow.begin_results(size, osu_lazer::results::slice::oracle_score(), Vec::new(), Default::default())?;
+            // the oracle shows a bare `SoloResultsScreen(info)`: no Player before it, so no retry button and no flairs
+            flow.begin_results_with(size, osu_lazer::results::slice::oracle_score(), Vec::new(), Default::default(), osu_lazer::results::screen::ScreenConfig::default())?;
             let run = flow.results.as_mut().ok_or("no results screen")?;
             run.set_manual_clock(0.0);
             for &t in &times {

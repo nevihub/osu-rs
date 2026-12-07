@@ -621,6 +621,13 @@ impl Flow {
 
     /// Builds the results screen for a play (`new SoloResultsScreen(score)`), with the other local scores of the map as contracted panels.
     pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>, replays: std::collections::HashSet<u64>) -> Result<(), String> {
+        // lazer: a finished play pushes `new SoloResultsScreen(score) { AllowRetry = true, IsLocalPlay = true }` after its `Player`
+        let screen_config = ScreenConfig { allow_retry: true, allow_watching_replay: true, is_local_play: true, has_player: true };
+        self.begin_results_with(size, score, others, replays, screen_config)
+    }
+
+    /// `begin_results` with the screen's own properties (the offscreen pictures show a bare `SoloResultsScreen(info)`, as the oracle does).
+    pub fn begin_results_with(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>, replays: std::collections::HashSet<u64>, screen_config: ScreenConfig) -> Result<(), String> {
         self.ready()?;
         let fonts = self.take_fonts()?;
         let parts = self.parts.as_ref().expect("parts are ready");
@@ -634,7 +641,6 @@ impl Flow {
         let mut pending = Pending::default();
         let now = stage.now();
         let stack = stage.stack;
-        let screen_config = ScreenConfig { allow_retry: true, allow_watching_replay: true, is_local_play: true, has_player: true };
         let (selected, available) = (score.id, replays.contains(&score.id));
         let screen = {
             let mut env = ResultsEnv { input: &mut stage.input, out: &out, rep: &mut pending, circulars: &circulars, textures: &textures, hover: hover.clone(), config: &config };
