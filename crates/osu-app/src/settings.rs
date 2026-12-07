@@ -325,7 +325,7 @@ impl Default for Settings {
             skin: None,
             cursor_size: 1.0,
             dim: 1.0,
-            frame_limit: FrameLimit::Unlimited,
+            frame_limit: FrameLimit::Fps(1000), // user decision 2026-12-07 (lazer: 2x refresh)
             key_left: KeyBinding { scan: 0x2C, label: "Z".into() },
             key_right: KeyBinding { scan: 0x2D, label: "X".into() },
             exclusive_audio: false,
@@ -1444,7 +1444,7 @@ mod tests {
         let s = Settings::from_json(&v, &Settings::default());
         assert_eq!(s.master, 1.0);
         assert_eq!(s.cursor_size, 2.0);
-        assert_eq!(s.frame_limit, FrameLimit::Unlimited);
+        assert_eq!(s.frame_limit, Settings::default().frame_limit);
         assert_eq!(s.key_left.scan, 0x2C);
     }
 
