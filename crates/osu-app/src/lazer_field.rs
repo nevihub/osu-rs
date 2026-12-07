@@ -191,6 +191,7 @@ pub struct LazerField {
     sample_lengths: Option<Arc<osu_lazer::argon::SampleLengths>>,
     /// Reused each frame: the sliders the flashlight looks at.
     live: Vec<LiveSlider>,
+    classic_combo_colours: Option<Vec<osu_ui::Color4>>,
     /// Glyph and playfield sprite UI images to upload into the renderer's atlas before the first frame of play.
     prewarm_images: Vec<UiImage>,
     fountain_star: Option<Texture>,
@@ -212,7 +213,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, sample_lengths: None, live: Vec::new(), prewarm_images, fountain_star, fountain_sounds: Vec::new() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, fountain_star, fountain_sounds: Vec::new() }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -228,6 +229,12 @@ impl LazerField {
 
     pub fn set_skin(&mut self, skin: SkinKind) {
         self.skin = skin;
+    }
+
+    /// The combo colours lazer's classic skin gives the play of a built-in skin (Argon, Triangles) whose map's skin provides legacy
+    /// resources with `BeatmapSkins` off (see `legacy::beatmap::MapSkin::classic_combo_colours`); `None` leaves the skin's own.
+    pub fn set_classic_combo_colours(&mut self, colours: Option<Vec<osu_ui::Color4>>) {
+        self.classic_combo_colours = colours;
     }
 
     /// Reads the pictures and settings of the file skin `choice` (`--skin`) named `name` from its chain (the skin over lazer's classic
@@ -504,6 +511,10 @@ impl LazerField {
             _ => ArgonSkin::new(self.approach_circle.clone()).with_spinner_glow(self.spinner_glow.clone()),
         };
         let mut skin = skin;
+        if let Some(c) = self.classic_combo_colours.as_ref().filter(|_| matches!(self.skin, SkinKind::Argon | SkinKind::Triangles)) {
+            // lazer: `SkinProvidingContainer.GetConfig` asks the map's skin, then the classic skin behind it (`AllowColourLookup`), before the parent's
+            skin.combo_colours = c.clone();
+        }
         skin.sample_lengths = self.sample_lengths.clone();
         // lazer: `Player` binds `rulesetSkinProvider.BeatmapColours` to the setting (read at the play's start; shortcut: not live)
         skin.use_map_colours = crate::settings::beatmap_colours();

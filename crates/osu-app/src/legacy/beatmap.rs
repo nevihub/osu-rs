@@ -22,25 +22,38 @@ fn prefixes_of(osu: &[u8]) -> FontPrefixes {
 /// The map's skin for a play with the settings now (`BeatmapSkins`, `BeatmapColours`).
 ///
 /// With a file skin the map's pictures go before it. With a built-in skin (Argon, Triangles) lazer's classic skin is inserted behind the
-/// map's pictures when the map provides a combo font (`LegacySkinTransformer.IsProvidingLegacyResources`), and only then; a map with a few
-/// pictures and no combo font changes single pieces of the Argon look.
-// shortcut: the single pieces a map without a combo font would put over the Argon or Triangles look (`OsuLegacySkinTransformer` over the
-// built-in skin) are not drawn; upgrade with a chain that ends in the built-in drawables. The classic layer also needs `BeatmapSkins` on:
-// lazer gates the container, classic included, by it, so with it off only the colours of the map and of classic would answer there.
+/// map's skin when it provides legacy resources (`OsuLegacySkinTransformer.IsProvidingLegacyResources`: a combo font or `hitcircle`), and
+/// only then; with `BeatmapSkins` on the play is classic with the map's pictures over it, with it off the classic skin only answers
+/// colours (see [`MapSkin::classic_colours`]). PROVEN against `reference/golden/mapskin-partial`.
+// shortcut: a map whose few pictures include no `hitcircle` and no combo font (a cursor alone, say) would change single pieces of the Argon or
+// Triangles look (`OsuLegacySkinTransformer` over the built-in skin); that map is not drawn at all here, upgrade with a chain that ends in the
+// built-in drawables. With `BeatmapColours` off and `BeatmapSkins` on lazer's classic colours stay out too (the container gates the classic
+// skin); ours answer from the classic file skin there.
 pub fn for_play(skin: Option<&str>, osu: &[u8], names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<MapSkin> {
-    let (skins, colours) = (crate::settings::beatmap_skins(), crate::settings::beatmap_colours());
+    for_play_with(skin, osu, names, read, crate::settings::beatmap_skins(), crate::settings::beatmap_colours())
+}
+
+/// [`for_play`] with the two settings given.
+pub fn for_play_with(skin: Option<&str>, osu: &[u8], names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>, skins: bool, colours: bool) -> Option<MapSkin> {
     if !skins && !colours {
         return None;
     }
     let builtin = super::pick(skin).ok()?.is_none();
-    let mut m = MapSkin::read(osu, names, read, skins, colours)?;
     if builtin {
-        if !skins || !m.provides_legacy_resources() || super::classic_dir().is_none() {
+        // `IsProvidingLegacyResources` looks at the map's own skin, whatever `BeatmapSkins` says
+        let probe = MapSkin::read(osu, names, read, true, colours)?;
+        if !probe.provides_legacy_resources() || super::classic_dir().is_none() {
             return None;
         }
-        m.classic = true;
+        if skins {
+            return Some(MapSkin { classic: true, ..probe });
+        }
+        // `BeatmapSkins` off: the container still holds the classic skin behind the map's, and `BeatmapColours` lets both answer colours
+        let mut m = MapSkin::read(osu, names, read, false, colours)?;
+        m.classic_colours = true;
+        return Some(m);
     }
-    Some(m)
+    MapSkin::read(osu, names, read, skins, colours)
 }
 
 /// The user's skin chain for a play with `map`: [`super::pick`], or lazer's classic skin alone when the map's skin sits over a built-in skin.
@@ -61,6 +74,9 @@ pub struct MapSkin {
     pub colours: bool,
     /// The user's skin is built in and lazer's classic skin sits behind the map's pictures (see [`for_play`]).
     pub classic: bool,
+    /// The user's skin is built in, `BeatmapSkins` is off and the map provides legacy resources: lazer's classic skin sits behind the map's
+    /// in the container, where only its colours may answer ([`MapSkin::classic_combo_colours`]).
+    pub classic_colours: bool,
 }
 
 impl MapSkin {
@@ -80,7 +96,7 @@ impl MapSkin {
             }
         }
         let key = format!("map:{}:{}{}", osu_core::golden::md5_hex(osu), u8::from(skins), u8::from(colours));
-        Some(MapSkin { key, osu: osu.to_vec(), files, skins, colours, classic: false })
+        Some(MapSkin { key, osu: osu.to_vec(), files, skins, colours, classic: false, classic_colours: false })
     }
 
     /// Names the skin set this map's skin is part of (the playfield and HUD cache pictures by it).
@@ -97,10 +113,24 @@ impl MapSkin {
         self.files.len()
     }
 
-    /// lazer: `LegacySkinTransformer.IsProvidingLegacyResources` of the map's skin: `HasFont(LegacyFont.Combo)`, the picture `<prefix>-0`.
+    /// lazer: `OsuLegacySkinTransformer.IsProvidingLegacyResources` of the map's skin: `HasFont(LegacyFont.Combo)` (the picture
+    /// `<prefix>-0`) or `hasHitCircle` (the picture `hitcircle`). PROVEN by `reference/golden/mapskin-partial` (a map with only `hitcircle.png`
+    /// plays classic over Argon and Triangles).
     pub fn provides_legacy_resources(&self) -> bool {
         let prefix = SkinConfig::parse(&self.osu).hit_circle_prefix().map_or_else(|| "default".to_string(), str::to_string);
-        self.skin().texture(&format!("{prefix}-0")).ok().flatten().is_some()
+        let skin = self.skin();
+        [format!("{prefix}-0"), "hitcircle".to_string()].iter().any(|n| skin.texture(n).ok().flatten().is_some())
+    }
+
+    /// The combo colours of lazer's classic skin when it answers colours behind the map's skin over a built-in skin (see
+    /// [`MapSkin::classic_colours`]); the map's own `[Colours]` come first and are the playfield's `map_combo_colours`.
+    pub fn classic_combo_colours(&self) -> Option<Vec<osu_ui::Color4>> {
+        if !self.classic_colours {
+            return None;
+        }
+        let skin = super::load::classic_skin()?;
+        let colour = |c: osu_skin::Colour| osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0);
+        Some(skin.config().combo_colours()?.iter().map(|&c| colour(c)).collect())
     }
 
     /// lazer: `LegacyBeatmapSkin` (`AllowHighResolutionSprites` off, custom sample banks on, no default combo colours); the `.osu` is its
@@ -160,8 +190,13 @@ mod tests {
         let read = move |_: &str| Some(png.clone());
         let with: Vec<String> = vec!["default-0.png".into(), "hitcircle.png".into()];
         assert!(MapSkin::read(OSU.as_bytes(), &with, &read, true, true).unwrap().provides_legacy_resources());
-        let without: Vec<String> = vec!["hitcircle.png".into()];
+        let without: Vec<String> = vec!["hitcircleoverlay.png".into()];
         assert!(!MapSkin::read(OSU.as_bytes(), &without, &read, true, true).unwrap().provides_legacy_resources());
+        // lazer: `OsuLegacySkinTransformer.IsProvidingLegacyResources` is also true with `hitcircle` alone
+        let circle_only: Vec<String> = vec!["hitcircle.png".into(), "cursor.png".into()];
+        assert!(MapSkin::read(OSU.as_bytes(), &circle_only, &read, true, true).unwrap().provides_legacy_resources());
+        let cursor_only: Vec<String> = vec!["cursor.png".into()];
+        assert!(!MapSkin::read(OSU.as_bytes(), &cursor_only, &read, true, true).unwrap().provides_legacy_resources());
         // HitCirclePrefix of the map's own [Fonts] moves the font
         let osu = format!("{OSU}\n[Fonts]\nHitCirclePrefix: fnt\n");
         let prefixed: Vec<String> = vec!["fnt-0.png".into()];

@@ -2597,6 +2597,7 @@ impl App {
         }
         let kind = crate::lazer_field::skin_kind(self.args.skin.as_deref(), self.legacy.is_some());
         field.set_skin(kind);
+        field.set_classic_combo_colours(self.map_skin.as_deref().and_then(|m| m.classic_combo_colours()));
         // Argon's two spinner samples are known to the field; the other skins' files are measured
         let measured = kind != osu_lazer::argon::SkinKind::Argon;
         field.set_sample_lengths(self.plan.as_deref().filter(|_| measured).map(|p| Arc::new(crate::sounds::spinner_sample_lengths(&self.pf.map, p))));

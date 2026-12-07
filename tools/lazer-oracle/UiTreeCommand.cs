@@ -91,7 +91,18 @@ namespace LazerOracle
 
             if (HoldButton)
                 LocalConfig.SetValue(OsuSetting.AlwaysShowHoldForMenuButton, true);
+
+            if (BeatmapSkins != null)
+                LocalConfig.SetValue(OsuSetting.BeatmapSkins, BeatmapSkins.Value);
+
+            if (BeatmapColours != null)
+                LocalConfig.SetValue(OsuSetting.BeatmapColours, BeatmapColours.Value);
         }
+
+        /// <summary>--beatmap-skins on|off and --beatmap-colours on|off: OsuSetting.BeatmapSkins and BeatmapColours (lazer's default is on for both).</summary>
+        public static bool? BeatmapSkins;
+
+        public static bool? BeatmapColours;
 
         /// <summary>--playfield-only (pixel compare of the playfield): the background and the HUD are not drawn, so a pixel compare sees the ruleset's playfield (hit objects, cursor and trail) over black.</summary>
         public static bool PlayfieldOnly;

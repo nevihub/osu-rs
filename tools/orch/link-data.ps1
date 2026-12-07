@@ -10,7 +10,7 @@ $main = (Resolve-Path "$PSScriptRoot\..\..").Path
 $wt = (Resolve-Path $Worktree).Path
 if ($wt -eq $main) { throw "that is the main checkout, not a worktree" }
 
-$links = '.assets', '.tools', 'reference\maps', 'reference\library', 'reference\upstream', 'reference\golden\ui', 'reference\golden\ui-framework'
+$links = '.assets', '.tools', 'reference\maps', 'reference\library', 'reference\test-sets', 'reference\upstream', 'reference\golden\ui', 'reference\golden\ui-framework'
 foreach ($rel in $links) {
     $src = Join-Path $main $rel
     $dst = Join-Path $wt $rel

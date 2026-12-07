@@ -1,14 +1,14 @@
 //! A map's own skin over the user's skin, against lazer's own `ui-tree player` dump of the same play with the map imported as a set.
 //!
-//! The map folder is `crates/osu-app/tests/data/mapskin` (`linear.osu` and pictures: `hitcircle`, `hitcircleoverlay`, `approachcircle` of 128 px
+//! The map folder is `reference/test-sets/mapskin` (`linear.osu` and pictures: `hitcircle`, `hitcircleoverlay`, `approachcircle` of 128 px
 //! and the combo font `default-0..9`). Golden: `reference/golden/mapskin/linear.{argon,classic}.json`, each made twice with
 //! identical output (the oracle's `--set-folder` imports the folder as an `.osz` into the run's scratch realm; its `LegacyBeatmapSkin` then
 //! serves the pictures through `BeatmapSkinProvidingContainer`):
 //!
 //! ```text
 //! export DOTNET_ROOT=<repo>/.tools/dotnet
-//! tools/lazer-oracle/bin/lazer-oracle.exe ui-tree player --map crates/osu-app/tests/data/mapskin/linear.osu \
-//!   --set-folder crates/osu-app/tests/data/mapskin --only-present --skin argon --mods CL \
+//! tools/lazer-oracle/bin/lazer-oracle.exe ui-tree player --map reference/test-sets/mapskin/linear.osu \
+//!   --set-folder reference/test-sets/mapskin --only-present --skin argon --mods CL \
 //!   --replay <ABSOLUTE path of>/reference/golden/linear.CL.mixed.frames.json --times 1000,6200,6352,11500 \
 //!   -o reference/golden/mapskin/linear.argon.json      (and --skin classic)
 //! ```
@@ -21,7 +21,6 @@
 
 use crate::common::root;
 use serde_json::Value;
-use std::path::PathBuf;
 use std::process::Command;
 
 fn missing(what: &str) -> bool {
@@ -30,8 +29,15 @@ fn missing(what: &str) -> bool {
     true
 }
 
-fn data() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/mapskin")
+/// Which map folder, golden and our layers one comparison covers.
+struct Case {
+    dir: &'static str,
+    /// The golden under `reference/golden/`.
+    golden: String,
+    /// The layers of ours that draw the map's pictures (`circle`, `overlay`, `approach`).
+    layers: &'static [&'static str],
+    /// The fewest map pictures the oracle shows per snapshot.
+    at_least: usize,
 }
 
 fn alpha_of(n: &Value) -> f64 {
@@ -63,7 +69,12 @@ fn oracle_quads(snap: &Value) -> Vec<[f64; 8]> {
 }
 
 fn compare(skin: &str) -> Option<()> {
-    let golden = root().join(format!("reference/golden/mapskin/linear.{skin}.json"));
+    let case = Case { dir: "mapskin", golden: format!("mapskin/linear.{skin}.json"), layers: &["circle", "overlay", "approach"], at_least: 5 };
+    compare_case(skin, &case)
+}
+
+fn compare_case(skin: &str, case: &Case) -> Option<()> {
+    let golden = root().join(format!("reference/golden/{}", case.golden));
     let frames = root().join("reference/golden/linear.CL.mixed.frames.json");
     for f in [&golden, &frames] {
         if !f.exists() && missing(&format!("{} is missing", f.display())) {
@@ -74,10 +85,11 @@ fn compare(skin: &str) -> Option<()> {
     let snaps: Vec<&Value> = oracle["snapshots"].as_array().unwrap().iter().filter(|s| s["time"].as_f64() != Some(1000.0)).collect();
     let times: Vec<String> = snaps.iter().map(|s| format!("{:.4}", s["gameplay_time"].as_f64().unwrap())).collect();
     let out = tempfile::tempdir().unwrap();
-    let map = data().join("linear.osu");
+    let dir = root().join("reference/test-sets").join(case.dir);
+    let map = dir.join("linear.osu");
     let ours = Command::new(env!("CARGO_BIN_EXE_osu-app"))
         .current_dir(root())
-        .args(["--mute", "--osu", map.to_str().unwrap(), "--osu-set-dir", data().to_str().unwrap(), "--skin", skin, "--size", "1920x1080"])
+        .args(["--mute", "--osu", map.to_str().unwrap(), "--osu-set-dir", dir.to_str().unwrap(), "--skin", skin, "--size", "1920x1080"])
         .args(["--fixture", out.path().to_str().unwrap(), "--fixture-name", "ours", "--mods", "CL", "--replay", frames.to_str().unwrap(), "--times", &times.join(",")])
         .output()
         .expect("run osu-app");
@@ -96,10 +108,10 @@ fn compare(skin: &str) -> Option<()> {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|o| matches!(o["layer"].as_str(), Some("circle" | "overlay" | "approach")) && o["colour"][3].as_f64().unwrap_or(0.0) > 0.0)
+            .filter(|o| o["layer"].as_str().is_some_and(|l| case.layers.contains(&l)) && o["colour"][3].as_f64().unwrap_or(0.0) > 0.0)
             .map(|o| o["quad"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<_>>().try_into().unwrap())
             .collect();
-        assert!(want.len() >= 5, "{skin} at {t}: the oracle draws {} of the map's pictures", want.len());
+        assert!(want.len() >= case.at_least, "{skin} at {t}: the oracle draws {} of the map's pictures", want.len());
         for q in &want {
             let at = rest.iter().position(|r| r.iter().zip(q).all(|(a, b)| (a - b).abs() < 0.1));
             match at {
@@ -128,4 +140,88 @@ fn a_map_skin_over_argon_draws_as_lazer_does() {
 #[test]
 fn a_map_skin_over_a_file_skin_draws_as_lazer_does() {
     compare("classic");
+}
+
+/// lazer: `OsuLegacySkinTransformer.IsProvidingLegacyResources` is true for a map with `hitcircle.png` alone (no combo font), so the map's
+/// skin container holds the classic skin behind it over Argon or Triangles: the HUD is the legacy one and the map's picture is the circle.
+/// Folder `reference/test-sets/mapskin-partial` (generated `hitcircle.png`, 128 px), golden `reference/golden/mapskin-partial/linear.{argon,triangles}.json`.
+/// PROVEN by the golden (two oracle runs identical).
+#[test]
+fn a_map_with_only_a_hitcircle_plays_classic_over_argon_and_triangles() {
+    for skin in ["argon", "triangles"] {
+        let case = Case { dir: "mapskin-partial", golden: format!("mapskin-partial/linear.{skin}.json"), layers: &["circle"], at_least: 3 };
+        compare_case(skin, &case);
+    }
+}
+
+/// The approach circles' colours of the oracle's snapshots (`DefaultApproachCircle`, present).
+fn oracle_approach_colours(golden: &str) -> Vec<[f32; 3]> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(root().join("reference/golden/mapskin-partial").join(golden)).unwrap()).unwrap();
+    let mut out: Vec<[f32; 3]> = Vec::new();
+    for s in v["snapshots"].as_array().unwrap() {
+        for n in s["nodes"].as_array().unwrap() {
+            if n["type"] == "DefaultApproachCircle" && n["present"].as_bool() == Some(true) {
+                let c: Vec<f32> = n["colour"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+                if !out.iter().any(|o| o.iter().zip(&c).all(|(a, b)| (a - b).abs() < 1e-5)) {
+                    out.push([c[0], c[1], c[2]]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn set_files(dir: &std::path::Path) -> (Vec<String>, impl Fn(&str) -> Option<Vec<u8>> + '_) {
+    let names = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    (names, move |n: &str| std::fs::read(dir.join(n)).ok())
+}
+
+fn argon_with(colours: Option<Vec<osu_ui::Color4>>, map: &[[u8; 3]], use_map: bool) -> osu_lazer::argon::ArgonSkin {
+    let tex = osu_ui::Texture::from_rgba("t", "t", vec![255; 4], 1, 1, 1.0).expect("texture");
+    let mut s = osu_lazer::argon::ArgonSkin::new(tex);
+    if let Some(c) = colours {
+        s.combo_colours = c;
+    }
+    s.use_map_colours = use_map;
+    s.map_combo_colours = map.iter().map(|c| osu_lazer::argon::colour::color4_bytes(c[0], c[1], c[2], 255)).collect();
+    s
+}
+
+fn accents(s: &osu_lazer::argon::ArgonSkin) -> Vec<[f32; 3]> {
+    (0..8).map(|i| s.accent(i, i)).map(|c| [c.r, c.g, c.b]).collect()
+}
+
+fn all_in(oracle: &[[f32; 3]], ours: &[[f32; 3]]) -> bool {
+    !oracle.is_empty() && oracle.iter().all(|o| ours.iter().any(|a| a.iter().zip(o).all(|(x, y)| (x - y).abs() < 1e-3)))
+}
+
+/// lazer: with `BeatmapSkins` off and `BeatmapColours` on, a built-in skin plays with its own pictures, but the map's skin and the classic skin
+/// behind it (the map has `hitcircle.png`) answer the colours: the map's `[Colours]` first, lazer's classic combo colours when it has none.
+/// Golden `reference/golden/mapskin-partial/{linear.argon-colours-only,nocolours.argon-colours-only,nocolours.argon-both-off}.json`: the
+/// colours of the oracle's approach circles. PROVEN (two oracle runs identical).
+#[test]
+fn colours_only_over_argon_answer_from_the_map_then_classic() {
+    if osu_app::legacy::classic_dir().is_none() && missing("lazer's classic skin (.assets/lazer-classic) is missing") {
+        return;
+    }
+    let dir = root().join("reference/test-sets/mapskin-partial");
+    let (names, read) = set_files(&dir);
+    let map_colours = [[200u8, 30, 30], [30, 200, 30], [30, 30, 200], [200, 200, 30]];
+    // the map with [Colours]: its colours answer by ComboIndexWithOffsets
+    let osu = std::fs::read(dir.join("linear.osu")).unwrap();
+    let m = osu_app::legacy::beatmap::for_play_with(Some("argon"), &osu, &names, &read, false, true).expect("colours-only map skin");
+    assert!(m.pictures() == 0 && !m.classic && m.classic_colours, "no picture of the map is served, the user's skin stays built in");
+    let with_map = argon_with(m.classic_combo_colours(), &map_colours, true);
+    assert!(all_in(&oracle_approach_colours("linear.argon-colours-only.json"), &accents(&with_map)), "the map's own colours");
+    // the map without [Colours]: the classic skin's combo colours, not Argon's
+    let osu = std::fs::read(dir.join("nocolours.osu")).unwrap();
+    let m = osu_app::legacy::beatmap::for_play_with(Some("argon"), &osu, &names, &read, false, true).expect("colours-only map skin");
+    let classic = argon_with(m.classic_combo_colours(), &[], true);
+    let want = oracle_approach_colours("nocolours.argon-colours-only.json");
+    assert!(all_in(&want, &accents(&classic)), "lazer's classic combo colours: oracle {want:?}, ours {:?}", accents(&classic));
+    assert!(!all_in(&want, &accents(&argon_with(None, &[], true))), "they are not Argon's");
+    // both settings off: no map skin, Argon's own colours
+    assert!(osu_app::legacy::beatmap::for_play_with(Some("argon"), &osu, &names, &read, false, false).is_none());
+    let off = oracle_approach_colours("nocolours.argon-both-off.json");
+    assert!(all_in(&off, &accents(&argon_with(None, &[], false))), "Argon's own colours: {off:?}");
 }
