@@ -1757,7 +1757,7 @@ impl Renderer {
                     let flat = region.is_some();
                     let slot = region.map_or(0, |r| r.slot);
                     let mut cur_set = 0u32;
-                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 5: UI quads (mixture, additive, none)
+                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 8: UI quads (mixture, additive, none; then the same with the special-case shader)
                     let mut bound = 0u32;
                     // The set of UI atlas pages bound to group 1 while UI batches run.
                     let mut ui_set = 0u32;
@@ -1805,7 +1805,7 @@ impl Renderer {
                         }
                         let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
                         let want = 3 + blend_mode as u32;
-                        let was_ui = (3..=5).contains(&bound);
+                        let was_ui = (3..=8).contains(&bound);
                         if bound != want {
                             stats.pipeline_switches += 1;
                             pass.set_pipeline(if flat { &ui.pipelines_flat[blend_mode as usize] } else { &ui.pipelines[blend_mode as usize] });

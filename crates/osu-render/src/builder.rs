@@ -766,10 +766,13 @@ impl FrameBuilder {
         let coord = [coord[0] - inflation[0], coord[1] - inflation[1], coord[2] + inflation[0], coord[3] + inflation[1]];
         let blend_range = u.blend_range.unwrap_or(inflation);
 
-        if set != self.ui_run_set || u.blend_mode != self.ui_run_add {
+        // modes 0 to 2 are the blend modes with the plain fragment shader, 3 to 5 the same with the one that has every special
+        // case (triangle, bars, glows, flashlight, ...): the plain one needs fewer registers, so more pixels run at once
+        let mode = u.blend_mode + if u.triangle.is_some() || u.shader.is_some() { 3 } else { 0 };
+        if set != self.ui_run_set || mode != self.ui_run_add {
             self.flush_ui();
             self.ui_run_set = set;
-            self.ui_run_add = u.blend_mode;
+            self.ui_run_add = mode;
         }
         debug_assert!(u.mask <= 0xFFFF, "mask index {} exceeds u16", u.mask);
         let flags = if u.triangle.is_some() { 1u32 << 24 } else { 0 }

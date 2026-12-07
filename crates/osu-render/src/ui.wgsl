@@ -82,7 +82,34 @@ struct VOut {
     @location(3) @interpolate(flat) blend_range: vec2<f32>,
     @location(4) @interpolate(flat) ids: u32,
     @location(5) @interpolate(flat) triangle: vec2<f32>,
+    // The quad's masking record, read once per vertex instead of once per pixel (a storage-buffer load per field per pixel was the
+    // largest cost of the shader). The w of the first two rows carry g_IsMasking and g_DiscardInner.
+    @location(6) @interpolate(flat) m_row0: vec4<f32>,
+    @location(7) @interpolate(flat) m_row1: vec4<f32>,
+    @location(8) @interpolate(flat) m_row2: vec4<f32>,
+    @location(9) @interpolate(flat) m_rect: vec4<f32>,
+    @location(10) @interpolate(flat) m_scissor: vec4<f32>,
+    @location(11) @interpolate(flat) m_p0: vec4<f32>,
+    @location(12) @interpolate(flat) m_p1: vec4<f32>,
 };
+
+// The masking record of the fragment being shaded (see `VOut`), set at the top of each fragment entry point.
+struct MaskV {
+    row0: vec3<f32>,
+    row1: vec3<f32>,
+    row2: vec3<f32>,
+    rect: vec4<f32>,
+    scissor: vec4<f32>,
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    is_masking: bool,
+    discard_inner: bool,
+};
+var<private> cur: MaskV;
+
+fn load_mask(i: VOut) {
+    cur = MaskV(i.m_row0.xyz, i.m_row1.xyz, i.m_row2.xyz, i.m_rect, i.m_scissor, i.m_p0, i.m_p1, i.m_row0.w > 0.5, i.m_row1.w > 0.5);
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
@@ -106,6 +133,14 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
     o.blend_range = i.misc.xy;
     o.triangle = i.misc.zw;
     o.ids = i.ids;
+    let mk = masks[i.ids & 0xFFFFu];
+    o.m_row0 = vec4<f32>(mk.row0.xyz, mk.p2.x);
+    o.m_row1 = vec4<f32>(mk.row1.xyz, mk.p2.y);
+    o.m_row2 = mk.row2;
+    o.m_rect = mk.rect;
+    o.m_scissor = mk.scissor;
+    o.m_p0 = mk.p0;
+    o.m_p1 = mk.p1;
     return o;
 }
 
@@ -119,17 +154,17 @@ fn blend_colours(src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
 }
 
 // framework: sh_Masking.h distanceFromRoundedRect
-fn distance_from_rounded_rect(m: Mask, masking_pos: vec2<f32>, offset: vec2<f32>, radius: f32) -> f32 {
+fn distance_from_rounded_rect(mi: u32, masking_pos: vec2<f32>, offset: vec2<f32>, radius: f32) -> f32 {
     let masking_position = masking_pos + offset;
-    let top_left_offset = m.rect.xy - masking_position;
-    let bottom_right_offset = masking_position - m.rect.zw;
+    let top_left_offset = cur.rect.xy - masking_position;
+    let bottom_right_offset = masking_position - cur.rect.zw;
     var distance_from_shrunk_rect = max(bottom_right_offset + vec2<f32>(radius), top_left_offset + vec2<f32>(radius));
     let max_dist = max(distance_from_shrunk_rect.x, distance_from_shrunk_rect.y);
     if (max_dist <= 0.0) {
         return max_dist;
     }
     distance_from_shrunk_rect = max(vec2<f32>(0.0), distance_from_shrunk_rect);
-    let e = m.p0.y;
+    let e = cur.p0.y;
     return pow(pow(distance_from_shrunk_rect.x, e) + pow(distance_from_shrunk_rect.y, e), 1.0 / e);
 }
 
@@ -148,36 +183,36 @@ fn distance_from_drawing_rect(tex_rect: vec4<f32>, blend_range: vec2<f32>, tex_c
 }
 
 // framework: sh_Masking.h getBorderColour
-fn get_border_colour(m: Mask, masking_pos: vec2<f32>) -> vec4<f32> {
-    let relative_tex_coord = masking_pos / (m.rect.zw - m.rect.xy);
-    let top = mix(m.border[0], m.border[2], relative_tex_coord.x);
-    let bottom = mix(m.border[1], m.border[3], relative_tex_coord.x);
+fn get_border_colour(mi: u32, masking_pos: vec2<f32>) -> vec4<f32> {
+    let relative_tex_coord = masking_pos / (cur.rect.zw - cur.rect.xy);
+    let top = mix(masks[mi].border[0], masks[mi].border[2], relative_tex_coord.x);
+    let bottom = mix(masks[mi].border[1], masks[mi].border[3], relative_tex_coord.x);
     return mix(top, bottom, relative_tex_coord.y);
 }
 
 // framework: sh_Masking.h getRoundedColor
-fn get_rounded_color(m: Mask, masking_pos: vec2<f32>, colour: vec4<f32>, tex_rect: vec4<f32>, blend_range: vec2<f32>, texel: vec4<f32>, tex_coord: vec2<f32>) -> vec4<f32> {
-    let corner_radius = m.p0.x;
-    let border_thickness = m.p0.z;
-    let masking_blend_range = m.p0.w;
-    let alpha_exponent = m.p1.x;
-    let edge_offset = m.p1.yz;
-    let inner_corner_radius = m.p1.w;
-    let is_masking = m.p2.x > 0.5;
-    let discard_inner = m.p2.y > 0.5;
+fn get_rounded_color(mi: u32, masking_pos: vec2<f32>, colour: vec4<f32>, tex_rect: vec4<f32>, blend_range: vec2<f32>, texel: vec4<f32>, tex_coord: vec2<f32>) -> vec4<f32> {
+    let corner_radius = cur.p0.x;
+    let border_thickness = cur.p0.z;
+    let masking_blend_range = cur.p0.w;
+    let alpha_exponent = cur.p1.x;
+    let edge_offset = cur.p1.yz;
+    let inner_corner_radius = cur.p1.w;
+    let is_masking = cur.is_masking;
+    let discard_inner = cur.discard_inner;
 
     if (!is_masking && blend_range.x == 0.0 && blend_range.y == 0.0) {
         return colour * texel;
     }
 
-    var dist = distance_from_rounded_rect(m, masking_pos, vec2<f32>(0.0), corner_radius);
+    var dist = distance_from_rounded_rect(mi, masking_pos, vec2<f32>(0.0), corner_radius);
     var alpha_factor = 1.0;
 
     // Discard inner pixels
     if (discard_inner) {
         var inner_dist = dist;
         if (!(edge_offset.x == 0.0 && edge_offset.y == 0.0 && inner_corner_radius == corner_radius)) {
-            inner_dist = distance_from_rounded_rect(m, masking_pos, edge_offset, inner_corner_radius);
+            inner_dist = distance_from_rounded_rect(mi, masking_pos, edge_offset, inner_corner_radius);
         }
         // blend_range is set from outside in a hacky way to tell us the g_MaskingBlendRange used for the rounded
         // corners of the edge effect container itself.
@@ -215,7 +250,7 @@ fn get_rounded_color(m: Mask, masking_pos: vec2<f32>, colour: vec4<f32>, tex_rec
         return vec4<f32>(content_colour.rgb, content_colour.a * alpha_factor);
     }
 
-    var border_colour = get_border_colour(m, masking_pos);
+    var border_colour = get_border_colour(mi, masking_pos);
 
     if (colour_weight <= 0.0) {
         return vec4<f32>(border_colour.rgb, border_colour.a * alpha_factor);
@@ -518,10 +553,31 @@ fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> 
     return bg;
 }
 
+// The texture (wrapped, at the mip level the screen-space derivatives ask for) times the vertex colour, through the masking.
+fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    let slot = (i.ids >> 16u) & 0xFu;
+    let wrap_s = (i.ids >> 20u) & 3u;
+    let wrap_t = (i.ids >> 22u) & 3u;
+    let wrapped = vec2<f32>(
+        wrap1(i.uv.x, wrap_s, i.tex_rect.x, i.tex_rect.z),
+        wrap1(i.uv.y, wrap_t, i.tex_rect.y, i.tex_rect.w));
+
+    var texel = vec4<f32>(0.0);
+    let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
+        || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
+    if (!outside_border) {
+        let rho = max(length(ddx * page_px(slot)), length(ddy * page_px(slot)));
+        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
+        texel = sample_ui(slot, wrapped, lod);
+    }
+    return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
+}
+
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // the fragment position (pixel centre) in window pixels
     let frag = vec4<f32>((i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin, i.clip.zw);
+    load_mask(i);
     // Derivatives first, while the control flow is still uniform.
     let ddx = dpdx(i.uv);
     let ddy = dpdy(i.uv);
@@ -529,16 +585,15 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let mask_idx = i.ids & 0xFFFFu;
     let slot = (i.ids >> 16u) & 0xFu;
     let flags = i.ids >> 24u;
-    let m = masks[mask_idx];
 
     // The scissor of the masking stack, as the hardware scissor of the framework (whole pixels).
     let px = floor(frag.xy);
-    if (px.x < m.scissor.x || px.y < m.scissor.y || px.x >= m.scissor.z || px.y >= m.scissor.w) {
+    if (px.x < cur.scissor.x || px.y < cur.scissor.y || px.x >= cur.scissor.z || px.y >= cur.scissor.w) {
         discard;
     }
 
     // v_MaskingPosition: the pixel's position in masking space.
-    let mp = m.row0.xyz * frag.x + m.row1.xyz * frag.y + m.row2.xyz;
+    let mp = cur.row0 * frag.x + cur.row1 * frag.y + cur.row2;
     let masking_pos = mp.xy / mp.z;
 
     // lazer: Shaders/sh_SpinnerGlow.fs main (flag bit 6 = 64); the block's row 0 is (innerRadius, progress, texelSize, glowSize)
@@ -562,7 +617,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let rho = resolution.y * page_px(slot).y * per_pixel / relative_texture_height;
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         let texel = sample_ui(slot, coord, lod);
-        return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
+        return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
     }
 
     // lazer: Shaders/sh_LogoAnimation.fs main (flag bit 3 = 8): the texel's red channel is the time a pixel appears, its green channel the
@@ -589,7 +644,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         if (radius > 0.0) {
             cover = smoothstep(radius, radius * smoothness, dist);
         }
-        let col = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
+        let col = get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
         return mix(col * vec4<f32>(1.0, 1.0, 1.0, cover), vec4<f32>(0.0, 0.0, 0.0, col.a), b.row0.w);
     }
 
@@ -607,7 +662,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             let tex_pos = get_bar_texture_position(size, vec2<f32>(0.0, 1.0), 10.0, size * pixel_pos);
             texel = argon_bar_background_colour(tex_pos, 10.0);
         }
-        return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
+        return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
     }
 
     // lazer: Shaders/sh_TriangleBorder.fs main (flag bit 0 = 1 selects it)
@@ -628,31 +683,35 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         } else {
             alpha = smoothstep(texel_size, 0.0, dst - thickness);
         }
-        let col = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
+        let col = get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
         return vec4<f32>(col.rgb, col.a * alpha);
     }
 
     // framework: sh_CircularProgress.fs main (flag bit 5 = 32): the texel as drawn, its alpha times the progress' coverage of the quad's own position
     let circular = (flags & 32u) != 0u;
-    let wrap_s = (i.ids >> 20u) & 3u;
-    let wrap_t = (i.ids >> 22u) & 3u;
-    let wrapped = vec2<f32>(
-        wrap1(i.uv.x, wrap_s, i.tex_rect.x, i.tex_rect.z),
-        wrap1(i.uv.y, wrap_t, i.tex_rect.y, i.tex_rect.w));
-
-    var texel = vec4<f32>(0.0);
-    let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
-        || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
-    if (!outside_border) {
-        let rho = max(length(ddx * page_px(slot)), length(ddy * page_px(slot)));
-        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        texel = sample_ui(slot, wrapped, lod);
-    }
-    var out = get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
+    var out = shade_plain(i, mask_idx, masking_pos, ddx, ddy);
     if (circular) {
         let b = masks[u32(i.triangle.x)];
         let pixel_pos = (i.uv - i.tex_rect.xy) / (i.tex_rect.zw - i.tex_rect.xy);
         out.a = out.a * progress_alpha_at(pixel_pos, b.row0.y, b.row0.x, b.row0.w > 0.5, b.row0.z);
     }
     return out;
+}
+
+// The quads that have none of the special cases above (no flag bit set): the same as the end of `fs_main`, in a pipeline of its own.
+// A fragment shader has the register count of its most demanding path, so keeping the health bar's path maths and the rest out of
+// this entry point lets more pixels run at once.
+@fragment
+fn fs_plain(i: VOut) -> @location(0) vec4<f32> {
+    load_mask(i);
+    let frag = vec4<f32>((i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin, i.clip.zw);
+    let ddx = dpdx(i.uv);
+    let ddy = dpdy(i.uv);
+    let mask_idx = i.ids & 0xFFFFu;
+    let px = floor(frag.xy);
+    if (px.x < cur.scissor.x || px.y < cur.scissor.y || px.x >= cur.scissor.z || px.y >= cur.scissor.w) {
+        discard;
+    }
+    let mp = cur.row0 * frag.x + cur.row1 * frag.y + cur.row2;
+    return shade_plain(i, mask_idx, mp.xy / mp.z, ddx, ddy);
 }

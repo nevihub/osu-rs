@@ -13,9 +13,9 @@ pub(crate) struct UiGpu {
     sampler: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
     /// `[Mixture, Additive]`, for a pass with the frame's depth attachment.
-    pub pipelines: [wgpu::RenderPipeline; 3],
+    pub pipelines: [wgpu::RenderPipeline; 6],
     /// The same without a depth attachment (a buffered container's frame buffer).
-    pub pipelines_flat: [wgpu::RenderPipeline; 3],
+    pub pipelines_flat: [wgpu::RenderPipeline; 6],
     pass_bgl: wgpu::BindGroupLayout,
     /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
     pub pass_buf: GrowBuf,
@@ -55,7 +55,7 @@ impl UiGpu {
             label: Some("osu-render ui masks"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             }],
@@ -88,7 +88,7 @@ impl UiGpu {
             wgpu::BlendFactor::Zero => wgpu::BlendState { color: replace, alpha: replace },
             _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
         };
-        let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool| {
+        let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool, entry: &'static str| {
             let target = [Some(wgpu::ColorTargetState { format, blend: Some(blend(wgpu::BlendFactor::SrcAlpha, dst)), write_mask: wgpu::ColorWrites::ALL })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -104,13 +104,23 @@ impl UiGpu {
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &target }),
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &target }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let pipelines = [make("ui mixture", wgpu::BlendFactor::OneMinusSrcAlpha, true), make("ui additive", wgpu::BlendFactor::One, true), make("ui none", wgpu::BlendFactor::Zero, true)];
-        let pipelines_flat = [make("ui mixture flat", wgpu::BlendFactor::OneMinusSrcAlpha, false), make("ui additive flat", wgpu::BlendFactor::One, false), make("ui none flat", wgpu::BlendFactor::Zero, false)];
+        let all = |depth: bool| {
+            let (mix, add, none) = (wgpu::BlendFactor::OneMinusSrcAlpha, wgpu::BlendFactor::One, wgpu::BlendFactor::Zero);
+            [
+                make("ui mixture", mix, depth, "fs_plain"),
+                make("ui additive", add, depth, "fs_plain"),
+                make("ui none", none, depth, "fs_plain"),
+                make("ui mixture special", mix, depth, "fs_main"),
+                make("ui additive special", add, depth, "fs_main"),
+                make("ui none special", none, depth, "fs_main"),
+            ]
+        };
+        let (pipelines, pipelines_flat) = (all(true), all(false));
         // framework: the texture sampler (linear, linear mipmaps, clamp), mip levels 0..MAX_MIPMAP_LEVELS.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("osu-render ui sampler"),

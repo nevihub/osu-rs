@@ -93,6 +93,16 @@ fn adapter_options<'a, 'w>(surface: Option<&'a wgpu::Surface<'w>>, fallback: boo
 /// The adapter for `instance`: the one `OSU_RENDER_ADAPTER` names when set, otherwise wgpu's high-performance pick.
 /// `surface` limits the choice to adapters that can present to it.
 async fn select_adapter(instance: &wgpu::Instance, attempt: Attempt, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    let a = pick_adapter(instance, attempt, surface).await?;
+    // The UI vertex stage reads the mask buffer. Vulkan, DX12 and Metal always allow that; a GL adapter without it ends
+    // this attempt so the next backend gets its go, instead of failing later at bind group creation.
+    if !a.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE) {
+        return Err(format!("{} ({:?}): no storage buffers in the vertex stage", a.get_info().name, a.get_info().backend));
+    }
+    Ok(a)
+}
+
+async fn pick_adapter(instance: &wgpu::Instance, attempt: Attempt, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
     let backends = attempt.backends;
     if attempt.software {
         // The adapter Windows always has (WARP), by type or by its name, else wgpu's own "fallback adapter" pick.
@@ -139,7 +149,7 @@ async fn select_adapter(instance: &wgpu::Instance, attempt: Attempt, surface: Op
 /// GPU and driver) and raises only what is used:
 /// - texture size 2D: atlas pages are up to 4096 and a frame buffer is as large as the window, so the adapter's own
 ///   maximum up to 8192 (what `Limits::default()` asked for before);
-/// - one read-only storage buffer in the fragment stage (the UI masks), within downlevel's four;
+/// - one read-only storage buffer in the vertex and fragment stages (the UI masks), within downlevel's four;
 /// - 4 bind groups, 8 sampled textures per stage, one sampler, small dynamic uniforms: inside the downlevel numbers.
 ///
 /// Everything is then clamped to what the adapter offers.
