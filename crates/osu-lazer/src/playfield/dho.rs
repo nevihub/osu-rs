@@ -66,7 +66,7 @@ pub fn run_update_state<H: StateHooks>(tree: &mut Tree, root: NodeId, t: &Timing
 
     if tree.node(root).lifetime_end == f64::MAX && (new_state != ArmedState::Idle || t.empty_windows) {
         // `HitStateUpdateTime + (Samples?.Length ?? 0)`
-        // shortcut: only the Argon spinner samples have a length (`argon::samples::samples_length`), the others count as 0.
+        // the sample lengths are `argon::samples::samples_length`'s
         let end = tree.latest_transform_end_time(root).max(hit_time + t.sample_length);
         set_lifetime_end(tree, root, end);
     }

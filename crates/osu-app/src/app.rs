@@ -1871,6 +1871,7 @@ impl App {
         let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {
+            fail_ms: self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0),
             time_ms: t,
             rate: self.rate,
             paused: self.paused && !lazer_menus,
@@ -2332,6 +2333,7 @@ impl App {
             if let Some(l) = self.legacy.as_mut() {
                 let s = crate::settings::current();
                 l.cursor_size = s.cursor_size;
+                l.auto_cursor_size = s.auto_cursor_size;
                 l.hit_lighting = s.hit_lighting;
             }
             match &self.legacy {
@@ -2339,7 +2341,7 @@ impl App {
                     let (mode, life) = l.trail_mode();
                     self.trail.set_mode(mode, life);
                 }
-                None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::ARGON_INTERVAL, avoid_near_cursor: false }, 300.0),
+                None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::argon_interval(self.gameplay_cursor_scale()), avoid_near_cursor: false }, 300.0),
             }
             let argon_started = Instant::now();
             self.assets.ensure(r, self.legacy.is_none());
@@ -2487,7 +2489,11 @@ impl App {
             kit.lazer_field = Some(field);
             return;
         }
-        field.set_skin(crate::lazer_field::skin_kind(self.args.skin.as_deref(), self.legacy.is_some()));
+        let kind = crate::lazer_field::skin_kind(self.args.skin.as_deref(), self.legacy.is_some());
+        field.set_skin(kind);
+        // Argon's two spinner samples are known to the field; the other skins' files are measured
+        let measured = kind != osu_lazer::argon::SkinKind::Argon;
+        field.set_sample_lengths(self.plan.as_deref().filter(|_| measured).map(|p| Arc::new(crate::sounds::spinner_sample_lengths(&self.pf.map, p))));
         field.set_mods(self.pf.map.mods.hidden, self.args.extras);
         field.begin_play();
         r.prewarm_ui_images(field.prewarm_images());
@@ -2676,11 +2682,21 @@ impl App {
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);
         if let Some(l) = self.legacy.as_mut() {
             l.cursor_size = s.cursor_size;
+            l.auto_cursor_size = s.auto_cursor_size;
             l.hit_lighting = s.hit_lighting;
             // The smooth trail's spacing depends on the cursor size.
             let (mode, life) = l.trail_mode();
             self.trail.set_mode(mode, life);
+        } else {
+            let mode = crate::cursor::TrailMode::Spaced { interval: crate::cursor::argon_interval(self.gameplay_cursor_scale()), avoid_near_cursor: false };
+            self.trail.set_mode(mode, 300.0);
         }
+    }
+
+    /// lazer: OsuCursor.CalculateCursorScale for the play's map (`GameplayCursorSize`, `AutoCursorSize`).
+    fn gameplay_cursor_scale(&self) -> f32 {
+        let s = crate::settings::current();
+        osu_lazer::playfield::Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, self.pf.map.difficulty.cs)
     }
 
     /// The map's picture (uploaded at the start of the play), for the background dim.

@@ -263,6 +263,18 @@ impl Playfield {
         self.cursor.root
     }
 
+    /// The gameplay cursor's scale, `OsuCursor.CalculateCursorScale`: see [`Playfield::cursor_scale_for`].
+    pub fn set_cursor_scale(&mut self, tree: &mut Tree, scale: f32) {
+        self.cursor.set_scale(tree, scale);
+    }
+
+    /// lazer: OsuCursor.CalculateCursorScale: `GameplayCursorSize * ModScaleAdjust` (1), times `GetScaleForCircleSize(CS)` when
+    /// `AutoCursorSize` is on and a beatmap is there. `GetScaleForCircleSize` is `1.8 * CalculateScaleFromCircleSize(cs)` (no fudge).
+    pub fn cursor_scale_for(user: f32, auto: bool, circle_size: f32) -> f32 {
+        let scale = user * 1.0;
+        if auto { scale * (1.8 * osu_core::calculate_scale_from_circle_size(circle_size, false)) } else { scale }
+    }
+
     /// A press Alternate or Single Tap blocked: the cursor flashes red and fades back to white over a second.
     // lazer: InputBlockingMod.checkCorrectAction `ruleset.Cursor.FlashColour(Colour4.Red, flash_duration (1000), Easing.OutQuint)`
     pub fn flash_cursor(&mut self, tree: &mut Tree) {

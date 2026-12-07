@@ -34,6 +34,45 @@ pub struct PerfScore {
     pub legacy_total_score: Option<i64>,
 }
 
+impl PerfScore {
+    /// lazer: OsuLegacyScoreMissCalculator.getLegacyScoreMultiplier (and OsuLegacyScoreSimulator.GetLegacyScoreMultiplier): the product over the
+    /// mods, in the order of the switch below (lazer takes them in the score's mod order, which only matters in the last digit).
+    // Half Time and Daycore are the rate below 1 and Double Time and Nightcore above 1, unless `plain_rate` says the rate is no mod.
+    fn legacy_score_multiplier(&self, mods: &DiffMods) -> f64 {
+        let score_v2 = self.score_v2;
+        let mut multiplier = 1.0;
+
+        if self.relax || self.autopilot {
+            return 0.0;
+        }
+        if self.no_fail {
+            multiplier *= if score_v2 { 1.0 } else { 0.5 };
+        }
+        if mods.easy {
+            multiplier *= 0.5;
+        }
+        if mods.clock_rate < 1.0 && !mods.plain_rate {
+            multiplier *= 0.3;
+        }
+        if mods.hidden {
+            multiplier *= 1.06;
+        }
+        if mods.hard_rock {
+            multiplier *= if score_v2 { 1.10 } else { 1.06 };
+        }
+        if mods.clock_rate > 1.0 && !mods.plain_rate {
+            multiplier *= if score_v2 { 1.20 } else { 1.12 };
+        }
+        if mods.flashlight {
+            multiplier *= 1.12;
+        }
+        if self.spun_out {
+            multiplier *= 0.9;
+        }
+        multiplier
+    }
+}
+
 /// lazer: OsuPerformanceAttributes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PerfAttributes {
@@ -492,41 +531,8 @@ impl Calc<'_> {
         miss_count
     }
 
-    /// lazer: OsuLegacyScoreMissCalculator.getLegacyScoreMultiplier (and OsuLegacyScoreSimulator.GetLegacyScoreMultiplier): the product over the
-    /// mods, in the order of the switch below (lazer takes them in the score's mod order, which only matters in the last digit).
-    // shortcut: Half Time and Daycore (the rate below 1) and Double Time and Nightcore (above 1) are told apart from the rate alone.
     fn legacy_score_multiplier(&self, mods: &DiffMods) -> f64 {
-        let score_v2 = self.s.score_v2;
-        let mut multiplier = 1.0;
-
-        if self.s.relax || self.s.autopilot {
-            return 0.0;
-        }
-        if self.s.no_fail {
-            multiplier *= if score_v2 { 1.0 } else { 0.5 };
-        }
-        if mods.easy {
-            multiplier *= 0.5;
-        }
-        if mods.clock_rate < 1.0 {
-            multiplier *= 0.3;
-        }
-        if mods.hidden {
-            multiplier *= 1.06;
-        }
-        if mods.hard_rock {
-            multiplier *= if score_v2 { 1.10 } else { 1.06 };
-        }
-        if mods.clock_rate > 1.0 {
-            multiplier *= if score_v2 { 1.20 } else { 1.12 };
-        }
-        if mods.flashlight {
-            multiplier *= 1.12;
-        }
-        if self.s.spun_out {
-            multiplier *= 0.9;
-        }
-        multiplier
+        self.s.legacy_score_multiplier(mods)
     }
 }
 
@@ -538,4 +544,20 @@ pub fn difficulty_to_performance(difficulty: f64) -> f64 {
 /// lazer: OsuPerformanceCalculator.calculateMissPenalty
 fn miss_penalty(miss_count: f64, difficult_strain_count: f64) -> f64 {
     0.93 / (miss_count / (4.0 * mmax(1.0, difficult_strain_count).ln()) + 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// lazer's legacy score multiplier reads the mods: a speed with no Half Time or Double Time among them counts nothing.
+    #[test]
+    fn a_plain_rate_is_no_speed_mod() {
+        let s = PerfScore::default();
+        let at = |clock_rate: f64, plain_rate: bool| s.legacy_score_multiplier(&DiffMods { clock_rate, plain_rate, ..DiffMods::NONE });
+        assert_eq!(at(1.5, false), 1.12);
+        assert_eq!(at(0.75, false), 0.3);
+        assert_eq!(at(1.5, true), 1.0);
+        assert_eq!(at(0.75, true), 1.0);
+    }
 }

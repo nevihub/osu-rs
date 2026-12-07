@@ -204,6 +204,8 @@ pub struct Settings {
     pub display: DisplayMode,
     /// The glow behind each hit judgement (lazer: `HitLighting`, default on; stable: Graphics > Detail settings).
     pub hit_lighting: bool,
+    /// Scale the gameplay cursor with circle size (lazer: `AutoCursorSize`, off by default).
+    pub auto_cursor_size: bool,
     /// The background gets 30 % lighter in breaks (lazer: `LightenDuringBreaks`, default on).
     pub lighten_during_breaks: bool,
     /// Lazer or Stable screens (a file without the field: Lazer).
@@ -275,6 +277,7 @@ impl Default for Settings {
             // 0.27 ms present to display, against 7.8 ms borderless).
             display: DisplayMode::Fullscreen,
             hit_lighting: true,
+            auto_cursor_size: false,
             lighten_during_breaks: true,
             presentation: Presentation::Lazer,
             controls: Controls::Lazer,
@@ -330,6 +333,7 @@ impl Settings {
             "mouse_disable_buttons": self.disable_mouse_buttons,
             "display_mode": self.display.name(),
             "hit_lighting": self.hit_lighting,
+            "auto_cursor_size": self.auto_cursor_size,
             "lighten_during_breaks": self.lighten_during_breaks,
             "presentation": self.presentation.name(),
             "controls": self.controls.name(),
@@ -407,6 +411,9 @@ impl Settings {
         }
         if let Some(b) = v.get("mouse_disable_buttons").and_then(Value::as_bool) {
             s.disable_mouse_buttons = b;
+        }
+        if let Some(b) = v.get("auto_cursor_size").and_then(Value::as_bool) {
+            s.auto_cursor_size = b;
         }
         if let Some(b) = v.get("hit_lighting").and_then(Value::as_bool) {
             s.hit_lighting = b;

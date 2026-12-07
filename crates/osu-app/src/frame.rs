@@ -41,6 +41,8 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
     let bright = crate::break_dim::intro_brightness(crate::settings::presentation(), bright, crate::settings::dim(), t, pf.lead_in_ms(), pf.first_hit_ms(), preempt);
     // lazer: ModCinema.ApplyToPlayer `b.IgnoreUserSettings.Value = true`: the picture is not dimmed
     let bright = if pf.cinema { 1.0 } else { bright };
+    // lazer: FailAnimationContainer.Start `Background?.FadeColour(OsuColour.Gray(0.3f), 60)`: the picture's colour goes white -> grey 0.3, linearly, in 60 ms
+    let bright = bright * info.fail_ms.map_or(1.0, |ms| 1.0 + (0.3 - 1.0) * (ms / 60.0).clamp(0.0, 1.0) as f32);
     if bright > 0.001
         && let Some(bg) = crate::hub::background()
     {

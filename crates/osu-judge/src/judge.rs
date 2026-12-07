@@ -873,8 +873,7 @@ impl State {
         if let Some(block) = &mut self.block
             && !block.accepts(btn.index(), self.now)
         {
-            // shortcut: lazer also flashes the cursor red (`ruleset.Cursor.FlashColour(Red, 1000, OutQuint)`); `blocked_presses` reports the
-            // press but the app does not draw the flash yet, upgrade when the cursor node takes a colour transform.
+            // the app flashes the cursor red from `blocked_presses` (`LazerField::flash_cursor`; lazer: `ruleset.Cursor.FlashColour(Red, 1000, OutQuint)`)
             self.blocked.push(self.now);
             return;
         }

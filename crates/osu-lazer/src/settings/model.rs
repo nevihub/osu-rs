@@ -237,8 +237,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("require_hold", false, false),
     flag_spec("show_hold_button", false, false),
     flag_spec("health_when_cant_fail", true, false),
-    // the gameplay cursor does not follow circle size; there is no touch input; the Windows key is not taken over
-    flag_spec("auto_cursor_size", false, false),
+    flag_spec("auto_cursor_size", false, true),
+    // there is no touch input; the Windows key is not taken over
     flag_spec("cursor_during_touch", false, false),
     flag_spec("win_key", true, false),
     // the first-object visibility of Hidden is fixed on

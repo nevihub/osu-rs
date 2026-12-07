@@ -5,6 +5,7 @@
 //! `PoolableSkinnableSample > AudioContainer > Container > DrawableSample` (the two inner containers fill their parent).
 
 use osu_core::HitSample;
+use super::skin::{sample_key, ArgonSkin, SkinKind};
 use osu_ui::{Axes, Kind, NodeId, Tree};
 
 /// Adds `PausableSkinnableSound > AudioContainer > Container > { PoolableSkinnableSample ... }` under `parent`.
@@ -58,15 +59,19 @@ pub fn clear_samples(tree: &mut Tree, sound: NodeId) {
 }
 
 /// `PausableSkinnableSound.Length`: the longest of the samples, in ms (`DrawableSample.Length`).
-// shortcut: only the Argon spinner samples are known (PROVEN: the oracle's alive flags of the bonus ticks in spinner_heavy.osu; the lengths
-// are those of the Argon resource files, 13251 and 41345 frames at 44100 Hz), the others count as 0, when the sample files of a skin are read.
-pub fn samples_length(samples: &[HitSample]) -> f64 {
+/// Argon: PROVEN (the oracle's alive flags of the bonus ticks in spinner_heavy.osu; the lengths are those of the Argon resource files,
+/// 13251 and 41345 frames at 44100 Hz). Triangles and a file skin: STRONG (`DrawableSample.Length` is the length of the file the skin chain
+/// answers with, `skin.sample_lengths`, which the host measures from the same files its sound plan plays); 0 for a sample nothing has.
+pub fn samples_length(skin: &ArgonSkin, samples: &[HitSample]) -> f64 {
     samples
         .iter()
-        .map(|s| match sample_name(s).as_str() {
-            "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
-            "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
-            _ => 0.0,
+        .map(|s| match skin.kind {
+            SkinKind::Argon => match sample_name(s).as_str() {
+                "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
+                "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
+                _ => 0.0,
+            },
+            _ => skin.sample_lengths.as_ref().and_then(|l| l.get(&sample_key(s))).copied().unwrap_or(0.0),
         })
         .fold(0.0, f64::max)
 }

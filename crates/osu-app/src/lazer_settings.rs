@@ -110,6 +110,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "online_downloads" => s.online_downloads = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
+            "auto_cursor_size" => s.auto_cursor_size = *v,
             // a control of a feature osu-rs does not have is disabled and never reports a change
             other => debug_assert!(false, "no setting behind the flag {other}"),
         },
@@ -177,6 +178,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     *m.key_right.borrow_mut() = choice_of(&s.key_right);
     let base = lazer_audio();
     m.flag("menu_voice").set_silent(s.menu_voice);
+    m.flag("auto_cursor_size").set_silent(s.auto_cursor_size);
     m.flag("song_select_blur").set_silent(s.song_select_blur);
     m.flag("show_unicode").set_silent(s.show_unicode);
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);

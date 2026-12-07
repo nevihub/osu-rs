@@ -11,7 +11,7 @@
 //!
 //! Unfinished:
 //! - ripples: `OsuRulesetSetting.ShowCursorRipples` is off by default; the visualiser holds its pool only (as in the oracle's dump).
-//! - the cursor scale (`GameplayCursorSize`, `AutoCursorSize`, `ModScaleAdjust`) is 1, lazer's default for the offline player.
+//! - `ModScaleAdjust` is 1 (no mod of osu-rs sets it); `GameplayCursorSize` and `AutoCursorSize` come in through `set_scale`.
 //! - the popped-out state (`PopOut`: fade to 0.05, scale 0.8) is not reached by a replay.
 
 use super::cursor_trail::{CursorTrail, TrailParams};
@@ -47,6 +47,8 @@ pub struct Cursor {
     pub root: NodeId,
     /// the `OsuCursor`
     pub cursor: NodeId,
+    /// `OsuCursor.cursorScaleContainer`
+    scale_container: NodeId,
     /// `SkinnableCursor.ExpandTarget`
     pub expand_target: NodeId,
     /// the trail node (`ArgonCursorTrail`)
@@ -232,7 +234,7 @@ impl Cursor {
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false }
+        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
@@ -301,6 +303,13 @@ impl Cursor {
     /// `CursorTrail`'s draw node: the quads of the parts that have not faded, into the trail node (after the frame's update).
     pub fn build_trail(&self, tree: &mut Tree) {
         self.trail.build_quads(tree);
+    }
+
+    /// lazer: OsuCursor `cursorScale.BindValueChanged` (`cursorScaleContainer.Scale`) and OsuCursorContainer.updateTrailScale
+    /// (`CursorTrail.CursorScale`). `scale` is `OsuCursor.CalculateCursorScale`; call it only when it changed.
+    pub fn set_scale(&mut self, tree: &mut Tree, scale: f32) {
+        tree.set_scale(self.scale_container, v2(scale, scale));
+        self.trail.set_cursor_scale(v2(scale, scale));
     }
 
     /// Turns the trail's drawing off or on (measurements).

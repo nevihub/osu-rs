@@ -46,6 +46,9 @@ pub struct Mods {
     pub bits: u32,
     /// Speed as a rate (1.5 for DT/NC, 0.75 for HT, anything for a custom rate). `None` takes it from `bits`.
     pub clock_rate: Option<f64>,
+    /// `clock_rate` is a plain speed change (osu-rs's practice speed with no DT, NC, HT or DC): the difficulty uses it, the legacy score
+    /// multiplier, which lazer takes from the mods, does not.
+    pub plain_rate: bool,
     /// Difficulty overrides, used as given (not changed by mods or the clock rate).
     pub ar: Option<f32>,
     pub cs: Option<f32>,
@@ -60,7 +63,7 @@ pub struct Mods {
 }
 
 impl Mods {
-    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false, classic: false };
+    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, plain_rate: false, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false, classic: false };
 
     /// The mods as lazer's difficulty calculator takes them. The rate is `clock_rate`, or from the legacy bits (DT, NC 1.5; HT 0.75).
     fn diff_mods(&self) -> diff::DiffMods {
@@ -78,6 +81,7 @@ impl Mods {
             hidden_only_fade_approach_circles: self.hd_only_fade_approach_circles,
             flashlight: self.bits & 1024 != 0,
             clock_rate: rate,
+            plain_rate: self.plain_rate,
             overrides: osu_core::DifficultyOverrides { cs: self.cs, ar: self.ar, od: self.od, hp: self.hp },
         }
     }

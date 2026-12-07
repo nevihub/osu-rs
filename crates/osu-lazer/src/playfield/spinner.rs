@@ -56,7 +56,7 @@ struct SpinnerTick {
 }
 
 impl SpinnerTick {
-    fn add(tree: &mut Tree, parent: NodeId, spinner: &Spinner, k: usize, obj: &HitObject) -> SpinnerTick {
+    fn add(tree: &mut Tree, parent: NodeId, spinner: &Spinner, k: usize, obj: &HitObject, skin: &ArgonSkin) -> SpinnerTick {
         let t = spinner.ticks[k];
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, if t.bonus { "DrawableSpinnerBonusTick" } else { "DrawableSpinnerTick" });
@@ -78,7 +78,7 @@ impl SpinnerTick {
             start_time: t.start_time,
             combo_index: obj.combo_index,
             index_in_combo: obj.index_in_combo,
-            timing: Timing { start_time: t.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: samples_length(spinner.tick_samples(k)) },
+            timing: Timing { start_time: t.start_time, time_preempt: obj.time_preempt, empty_windows: false, sample_length: samples_length(skin, spinner.tick_samples(k)) },
             state: ArmedState::Idle,
             result: None,
             abs_time: None,
@@ -376,7 +376,7 @@ impl DrawableSpinner {
 
         // nested hit objects (`CreateNestedHitObject`, `AddNestedHitObject`: `ticks.Add(tick)`)
         for k in 0..sp.ticks.len() {
-            let tick = SpinnerTick::add(tree, self.ticks_container, sp, k, obj);
+            let tick = SpinnerTick::add(tree, self.ticks_container, sp, k, obj, skin);
             self.ticks.push(tick);
         }
 

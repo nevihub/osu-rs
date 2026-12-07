@@ -796,6 +796,8 @@ pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(Performan
     }
     if (rec.rate - 1.0).abs() > 1e-9 {
         mods.clock_rate = Some(rec.rate);
+        // a speed with no DT, NC, HT or DC in the codes (`--rate`) is no mod: lazer's score multiplier does not see it
+        mods.plain_rate = !rec.mods.iter().any(|c| matches!(c.as_str(), "DT" | "NC" | "HT" | "DC"));
     }
     let b = osu_pp::performance_breakdown(osu, &mods, &score).ok()?;
     let attributes = |p: &osu_pp::diff::perf::PerfAttributes| [p.aim, p.speed, p.accuracy, p.flashlight, p.reading];

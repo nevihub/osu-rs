@@ -196,6 +196,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         trace.extend(sounds.iter().filter_map(|e| trace_entry(&plan, t, e)));
 
         let info = HudInfo {
+            fail_ms: None,
             time_ms: t,
             rate: args.rate.unwrap_or(args.mods.rate),
             paused: false,

@@ -35,6 +35,9 @@ pub struct DiffMods {
     pub flashlight: bool,
     /// The clock rate (`ModUtils.CalculateRateWithMods`).
     pub clock_rate: f64,
+    /// The rate is a plain speed change, not a Half Time, Daycore, Double Time or Nightcore mod (`Mods::plain_rate`): lazer's score
+    /// calculators, which look at the mods, do not see it.
+    pub plain_rate: bool,
     /// Difficulty adjust values (CS, AR, OD, HP).
     pub overrides: osu_core::DifficultyOverrides,
 }
@@ -47,6 +50,7 @@ impl DiffMods {
         hidden_only_fade_approach_circles: false,
         flashlight: false,
         clock_rate: 1.0,
+        plain_rate: false,
         overrides: osu_core::DifficultyOverrides { cs: None, ar: None, od: None, hp: None },
     };
 }

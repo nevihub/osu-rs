@@ -212,6 +212,11 @@ impl CursorTrail {
 
     /// lazer: CursorTrail.OnMouseMove (`LegacyCursorTrail.OnMouseMove` for a disjoint trail: it only keeps the position). `screen` is the
     /// mouse's position in window pixels of the tree's root.
+    /// lazer: `CursorTrail.CursorScale`
+    pub fn set_cursor_scale(&mut self, scale: Vec2) {
+        self.cursor_scale = scale;
+    }
+
     pub fn on_mouse_move(&mut self, tree: &Tree, screen: Vec2) {
         if self.params.disjoint {
             // currentPosition = e.ScreenSpaceMousePosition; the base call is blocked, the trail is added from `Update`

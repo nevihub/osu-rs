@@ -311,8 +311,12 @@ pub enum TrailMode {
 }
 
 /// lazer: ArgonCursorTrail: a 10 px dot, `IntervalMultiplier` 0.4, cursor scale 1.
-// shortcut: the Argon cursor scale is taken as 1 (lazer: the gameplay cursor size); upgrade with the cursor size setting.
 pub const ARGON_INTERVAL: f32 = 10.0 / 2.5 * 0.4;
+
+/// The Argon trail's spacing at a cursor scale (lazer: `CursorTrail.CursorScale`, `OsuCursor.CalculateCursorScale`).
+pub fn argon_interval(cursor_scale: f32) -> f32 {
+    ARGON_INTERVAL * cursor_scale
+}
 
 /// The part of lazer's InputResampler this trail needs: it drops moves of under 2 px and short straight ones, and
 /// passes every position once the input has fractions (it does: positions are in playfield units).

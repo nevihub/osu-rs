@@ -33,6 +33,7 @@ fn load(map: &str) -> Arc<PlayableBeatmap> {
 
 fn info(t: f64, window: [f32; 2]) -> HudInfo {
     HudInfo {
+        fail_ms: None,
         time_ms: t,
         rate: 1.0,
         paused: false,

@@ -229,6 +229,7 @@ fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
     }
     osu_pp::Mods {
         bits,
+        plain_rate: false,
         clock_rate: ((m.rate - 1.0).abs() > 1e-9).then_some(m.rate),
         ar: m.overrides.ar,
         cs: m.overrides.cs,

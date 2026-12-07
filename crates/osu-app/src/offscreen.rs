@@ -248,6 +248,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             }
         }
         let info = HudInfo {
+            fail_ms: None,
             time_ms: t,
             rate: args.rate.unwrap_or(args.mods.rate),
             paused: false,

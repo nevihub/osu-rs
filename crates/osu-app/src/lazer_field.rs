@@ -137,6 +137,8 @@ struct Built {
     epoch: u64,
     /// Objects left out of this field (skipped or judged before it was built): they never get a drawable.
     left_out: Vec<bool>,
+    /// `settings::generation()` the cursor scale was set at.
+    cursor_gen: u64,
 }
 
 /// The fonts, textures and node tree of lazer's playfield, and the playfield of the play in progress.
@@ -172,6 +174,7 @@ pub struct LazerField {
     extras: ModExtras,
     /// The Flashlight mod's light (`OsuFlashlight`): lives as long as the play, not as long as one built field.
     light: Option<Flashlight>,
+    sample_lengths: Option<Arc<osu_lazer::argon::SampleLengths>>,
     /// Reused each frame: the sliders the flashlight looks at.
     live: Vec<LiveSlider>,
     /// Glyph and playfield sprite UI images to upload into the renderer's atlas before the first frame of play.
@@ -192,7 +195,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new(), prewarm_images }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, sample_lengths: None, live: Vec::new(), prewarm_images }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -201,6 +204,11 @@ impl LazerField {
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
+    /// The lengths of the spinner sample files this play's skin answers with (see `sounds::spinner_sample_lengths`).
+    pub fn set_sample_lengths(&mut self, lengths: Option<Arc<osu_lazer::argon::SampleLengths>>) {
+        self.sample_lengths = lengths;
+    }
+
     pub fn set_skin(&mut self, skin: SkinKind) {
         self.skin = skin;
     }
@@ -262,7 +270,6 @@ impl LazerField {
     /// turns by 1 degree (`OutQuart`), fades to grey (linear) over a black box, and the red flash layer fades out over a second.
     /// The hit objects drop, turn, shrink and fade on the gameplay clock (`applyToPlayfield`, `HitObjectContainer.FadeOut`), which the track
     /// slows down (see `AudioEngine::start_fail_effect`): `fail_time` is the gameplay time of the fail.
-    // shortcut: lazer also greys the background (`Background.FadeColour`); the play's background is not part of this field.
     pub fn set_fail_progress(&mut self, ms: Option<f64>, fail_time: f64) {
         let Some(b) = self.built.as_mut() else { return };
         let (host, black, flash) = (b.host, b.black, b.flash);
@@ -365,6 +372,13 @@ impl LazerField {
             // an object that has no drawable (left out, or not yet due) takes no result
             raised.retain(|r| !b.left_out[r.index] && v.t >= v.map.objects[r.index].start_time - v.map.objects[r.index].time_preempt);
             self.applied += raised.len() as u64;
+            // lazer: OsuCursor reacts to `GameplayCursorSize` and `AutoCursorSize` at once, so a change in the overlay shows mid-play
+            let generation = crate::settings::generation();
+            if b.cursor_gen != generation {
+                b.cursor_gen = generation;
+                let s = crate::settings::current();
+                b.playfield.set_cursor_scale(&mut self.tree, Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs));
+            }
             b.playfield.set_clock(&mut self.tree, v.t);
             b.playfield.set_trail_clock(self.started.elapsed().as_secs_f64() * 1000.0);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
@@ -423,6 +437,8 @@ impl LazerField {
             (SkinKind::Triangles, Some(t), _) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
             _ => ArgonSkin::new(self.approach_circle.clone()).with_spinner_glow(self.spinner_glow.clone()),
         };
+        let mut skin = skin;
+        skin.sample_lengths = self.sample_lengths.clone();
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
         let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), Arc::clone(v.map), skin, assets, v.mesh_id_base);
         playfield.exclude(&left_out);
@@ -435,7 +451,7 @@ impl LazerField {
             node
         });
         self.builds += 1;
-        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out });
+        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out, cursor_gen: u64::MAX });
     }
 }
 

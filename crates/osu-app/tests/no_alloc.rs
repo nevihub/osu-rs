@@ -335,6 +335,7 @@ fn composing_a_play_frame_never_allocates() {
                 // The trail is fed outside the count: it has its own test.
                 trail.push(t, input.cursor);
                 let info = HudInfo {
+                    fail_ms: None,
                     time_ms: t,
                     rate: 1.0,
                     paused: n % 50 == 49,
@@ -417,6 +418,7 @@ fn a_frame_with_lazers_hud_that_changes_nothing_never_allocates() {
         let mut frame = |t: f64, play: &mut PlayMode, hud: &mut LazerHud, pf: &mut Playfield, scene: &mut Scene| {
             play.frame(t, &input);
             let info = HudInfo {
+                fail_ms: None,
                 time_ms: t,
                 rate: 1.0,
                 paused: false,
@@ -624,6 +626,7 @@ fn gameplay_frame_settings_and_compose_never_allocate() {
                 retry_hold.release_with(t, osu_app::settings::hold_delay());
             }
             let info = HudInfo {
+                fail_ms: None,
                 time_ms: t,
                 rate: 1.0,
                 paused: false,

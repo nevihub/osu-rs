@@ -23,6 +23,8 @@ pub struct HudInfo {
     pub fps: f32,
     pub frame_ms: f32,
     pub window: [f32; 2],
+    /// `FailAnimationContainer`: ms since the fail animation started (`None`: not failing).
+    pub fail_ms: Option<f64>,
     /// The offset in force (ms) and, for a moment after it was changed, how long ago that was.
     pub offset_ms: f64,
     pub offset_age_ms: Option<f64>,
