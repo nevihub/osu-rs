@@ -56,7 +56,7 @@
 <text x="267.0" y="337" font-size="12.5" fill="#0b0b0b">checklist before each</text>
 <text x="267.0" y="354" font-size="12.5" fill="#0b0b0b">release; code signing</text>
 <text x="267.0" y="371" font-size="12.5" fill="#0b0b0b">through SignPath</text>
-<rect x="454.0" y="76" width="189.0" height="271" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<rect x="454.0" y="76" width="189.0" height="348" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
 <rect x="454.0" y="76" width="189.0" height="5" rx="2.5" fill="#8c959f"/>
 <circle cx="476.0" cy="106" r="6" fill="#8c959f"/>
 <text x="490.0" y="111" font-size="15" font-weight="600" fill="#0b0b0b">Next</text>
@@ -74,6 +74,11 @@
 <text x="484.0" y="294" font-size="12.5" fill="#0b0b0b">frame cap, PGO build,</text>
 <text x="484.0" y="311" font-size="12.5" fill="#0b0b0b">fallback renderer for old</text>
 <text x="484.0" y="328" font-size="12.5" fill="#0b0b0b">GPUs</text>
+<circle cx="474.0" cy="350" r="2.5" fill="#6b6b6b"/>
+<text x="484.0" y="354" font-size="12.5" fill="#0b0b0b">Import settings from stable</text>
+<text x="484.0" y="371" font-size="12.5" fill="#0b0b0b">or lazer at any time (today</text>
+<text x="484.0" y="388" font-size="12.5" fill="#0b0b0b">lazer&#x27;s are copied once, on</text>
+<text x="484.0" y="405" font-size="12.5" fill="#0b0b0b">the first start)</text>
 <rect x="671.0" y="76" width="189.0" height="169" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
 <rect x="671.0" y="76" width="189.0" height="5" rx="2.5" fill="#8c959f"/>
 <circle cx="693.0" cy="106" r="6" fill="#8c959f"/>

@@ -26,6 +26,7 @@ STAGES = [
         "Beta testers on different PCs: a weak laptop, tablet and keyboard players",
         "Quiet-PC benchmark against lazer and stable, audio latency included",
         "osu-rs extras, off by default; speed work: menu frame cap, PGO build, fallback renderer for old GPUs",
+        "Import settings from stable or lazer at any time (today lazer's are copied once, on the first start)",
     ]),
     ("Later", "later", [
         "Stable look and stable rules, as a switch",

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="460" height="993" viewBox="0 0 460 993" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="460" height="993" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="1036" viewBox="0 0 460 1036" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="460" height="1036" rx="10" fill="#0d1117"/>
 <text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">Roadmap</text>
 <circle cx="26" cy="52" r="6" fill="#338ced"/>
 <text x="38" y="56" font-size="13" fill="#efefef">Done</text>
@@ -43,7 +43,7 @@
 <text x="50" y="554" font-size="12.5" fill="#efefef">Testing: a play-test checklist before each release; code</text>
 <text x="50" y="571" font-size="12.5" fill="#efefef">signing through SignPath</text>
 <path d="M230.0,595 V610" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,609 L230.0,615 L235.0,609 z" fill="#6e7681"/>
-<rect x="20" y="620" width="420" height="186" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20" y="620" width="420" height="229" rx="10" fill="#161b22" stroke="#30363d"/>
 <rect x="20" y="620" width="420" height="5" rx="2.5" fill="#6e7681"/>
 <circle cx="42" cy="650" r="6" fill="#6e7681"/>
 <text x="56" y="655" font-size="15" font-weight="600" fill="#efefef">Next</text>
@@ -56,15 +56,18 @@
 <circle cx="40" cy="766" r="2.5" fill="#9c9c9c"/>
 <text x="50" y="770" font-size="12.5" fill="#efefef">osu-rs extras, off by default; speed work: menu frame</text>
 <text x="50" y="787" font-size="12.5" fill="#efefef">cap, PGO build, fallback renderer for old GPUs</text>
-<path d="M230.0,811 V826" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,825 L230.0,831 L235.0,825 z" fill="#6e7681"/>
-<rect x="20" y="836" width="420" height="135" rx="10" fill="#161b22" stroke="#30363d"/>
-<rect x="20" y="836" width="420" height="5" rx="2.5" fill="#6e7681"/>
-<circle cx="42" cy="866" r="6" fill="#6e7681"/>
-<text x="56" y="871" font-size="15" font-weight="600" fill="#efefef">Later</text>
-<circle cx="40" cy="896" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="900" font-size="12.5" fill="#efefef">Stable look and stable rules, as a switch</text>
-<circle cx="40" cy="922" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="926" font-size="12.5" fill="#efefef">Linux support</text>
-<circle cx="40" cy="948" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="952" font-size="12.5" fill="#efefef">1.0 release once every tester report is fixed</text>
+<circle cx="40" cy="809" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="813" font-size="12.5" fill="#efefef">Import settings from stable or lazer at any time (today</text>
+<text x="50" y="830" font-size="12.5" fill="#efefef">lazer&#x27;s are copied once, on the first start)</text>
+<path d="M230.0,854 V869" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,868 L230.0,874 L235.0,868 z" fill="#6e7681"/>
+<rect x="20" y="879" width="420" height="135" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20" y="879" width="420" height="5" rx="2.5" fill="#6e7681"/>
+<circle cx="42" cy="909" r="6" fill="#6e7681"/>
+<text x="56" y="914" font-size="15" font-weight="600" fill="#efefef">Later</text>
+<circle cx="40" cy="939" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="943" font-size="12.5" fill="#efefef">Stable look and stable rules, as a switch</text>
+<circle cx="40" cy="965" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="969" font-size="12.5" fill="#efefef">Linux support</text>
+<circle cx="40" cy="991" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="995" font-size="12.5" fill="#efefef">1.0 release once every tester report is fixed</text>
 </svg>
