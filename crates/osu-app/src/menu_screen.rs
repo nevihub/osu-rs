@@ -2017,13 +2017,18 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             _ => None,
         };
         // the open mod select: Tab, Backspace and the letters are its keys (the typed text follows below)
-        if pressed
-            && let Some(l) = self.lazer.as_mut()
+        if let Some(l) = self.lazer.as_mut()
             && l.host.mods_open()
             && let Some(hk) = code.and_then(lazer_select::mods_host_key)
-            && (!event.repeat || hk == HostKey::Backspace)
         {
-            l.host.key(hk, true);
+            if hk == HostKey::Ctrl {
+                // the modifier of the text boxes (word jumps, Ctrl+A/C/V/X): pressed and released, a held key repeats nothing
+                if !event.repeat {
+                    l.host.key(hk, pressed);
+                }
+            } else if pressed && (!event.repeat || matches!(hk, HostKey::Backspace | HostKey::Delete)) {
+                l.host.key(hk, true);
+            }
         }
         // the open Options popover: the number row presses its items (`Popover.OnPressed`)
         if let Some(l) = self.lazer.as_mut()
@@ -2108,6 +2113,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             WindowEvent::Focused(active) => {
                 self.window_active = active;
+                // lazer: osu-framework releases every held key when the window loses focus; a Ctrl held over alt-tab would stay down
+                if !active
+                    && let Some(l) = self.lazer.as_mut()
+                    && l.host.mods_open()
+                {
+                    l.host.key(HostKey::Ctrl, false);
+                }
                 if let Some(run) = self.flow.loader.as_mut() {
                     run.set_window_active(active);
                 }

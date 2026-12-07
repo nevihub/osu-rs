@@ -29,6 +29,8 @@ pub struct Glyphs {
     pub pencil_alt: Option<Texture>,
     pub times_circle: Option<Texture>,
     pub eraser: Option<Texture>,
+    /// `OsuIcon.RulesetOsu` (`OsuRuleset.CreateIcon`)
+    pub ruleset_osu: Option<Texture>,
 }
 
 impl Glyphs {
@@ -52,6 +54,7 @@ impl Glyphs {
             pencil_alt: store.solid('\u{f303}'),
             times_circle: store.solid('\u{f057}'),
             eraser: store.solid('\u{f12d}'),
+            ruleset_osu: store.osu_icon("RulesetOsu"),
         }
     }
 }

@@ -125,8 +125,8 @@ pub fn constrain_icon(tree: &mut Tree, container: NodeId) {
 
 /// `new ModDisplay { ExpansionMode = AlwaysExpanded, Scale = 0.5 }` with `Current.Value = mods`.
 ///
-/// shortcut: the glyph of a mod icon (`SpriteIcon` of `OsuIcon.Mod*`) is not drawn, the acronym is written in its place; an expanded
-/// `ModDisplay` lays the icons out with a 5 px gap (`ExpansionMode.AlwaysExpanded`). Upgrade with the mod glyph textures.
+/// lazer: ModIcon (`SpriteIcon` of `OsuIcon.Mod*`; the acronym text is shown only when the glyph file is missing); an expanded
+/// `ModDisplay` lays the icons out with a 5 px gap (`ExpansionMode.AlwaysExpanded`).
 pub fn mod_display(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, mods: &[String]) -> NodeId {
     let root = class(tree, parent, "ModDisplay");
     anchor_origin(tree, root, Anchor::CENTRE_LEFT);
@@ -139,9 +139,18 @@ pub fn mod_display(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, 
     // `ModDisplay.updateExpansionMode(0)` -> `expand(0)`: SpacingTo(5, -10)
     tree.apply_op(f, Op::SpacingTo { spacing: v2(5.0, -10.0), duration: 0.0, easing: Easing::OutQuint });
     for acronym in mods.iter().rev() {
-        let colour = colour_for_mod_type(mod_type(acronym));
-        let icon = class(tree, f, "ModIcon");
+        let icon = mod_icon(tree, f, textures, acronym);
         tree.set_scale(icon, v2(0.6, 0.6));
+    }
+    root
+}
+
+/// `new ModIcon(mod)`, loaded: an 80 x 80 icon (`OsuIcon.Mod*` glyph on the `mod-icon` background); the caller scales it.
+// lazer: ModIcon.ModIcon
+pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acronym: &str) -> NodeId {
+    {
+        let colour = colour_for_mod_type(mod_type(acronym));
+        let icon = class(tree, parent, "ModIcon");
         let main = class(tree, icon, "Container");
         tree.set_name(main, "main content");
         anchor_origin(tree, main, Anchor::CENTRE_LEFT);
@@ -151,12 +160,23 @@ pub fn mod_display(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, 
         tree.set_texture(bg, textures.mod_icon.clone());
         centre(tree, bg);
         tree.set_colour(bg, col(colour));
-        let t = text(tree, main, acronym, torus(30.0, FontWeight::Bold));
-        centre(tree, t);
-        tree.set_colour(t, col(crate::colour::multiply(colour, 0.1)));
+        let dark = col(crate::colour::multiply(colour, 0.1));
+        if let Some(g) = textures.mod_glyph(acronym) {
+            // modIcon: SpriteIcon, RelativeSizeAxes = Both, Width = 131 / 135f, Height = 92 / 135f
+            let glyph = osu_ui::icons::add_sprite_icon(tree, main, Some(g));
+            centre(tree, glyph);
+            tree.set_relative_size_axes(glyph, Axes::BOTH);
+            tree.set_size(glyph, v2(131.0 / 135.0, 92.0 / 135.0));
+            tree.set_colour(glyph, dark);
+        } else {
+            // shortcut: a mod without a glyph file shows its acronym (lazer: `modAcronym`, for a mod with no `Icon`), upgrade never needed for the osu! table
+            let t = text(tree, main, acronym, torus(30.0, FontWeight::Bold));
+            centre(tree, t);
+            tree.set_colour(t, dark);
+        }
         tree.set_size(main, v2(80.0, 80.0));
         tree.set_auto_size_axes(icon, Axes::X);
         tree.set_height(icon, 80.0);
+        icon
     }
-    root
 }

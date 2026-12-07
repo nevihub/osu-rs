@@ -30,9 +30,8 @@ pub struct BeatmapPanel {
 }
 
 /// The ruleset icon of the difficulty: `OsuRuleset.CreateIcon()` is a `SpriteIcon` with the `ruleset-osu` glyph (90 x 90).
-// shortcut: the glyph is not loaded (osu-ui has no `OsuIcon` ruleset texture yet); the icon keeps its size.
-pub fn ruleset_icon(tree: &mut Tree, parent: NodeId) -> NodeId {
-    sprite_icon(tree, parent, None, 90.0)
+pub fn ruleset_icon(tree: &mut Tree, parent: NodeId, glyph: Option<osu_ui::Texture>) -> NodeId {
+    sprite_icon(tree, parent, glyph, 90.0)
 }
 
 impl BeatmapPanel {
@@ -46,7 +45,7 @@ impl BeatmapPanel {
         tree.set_size(difficulty_icon, v2(9.0, 9.0));
         tree.set_margin(difficulty_icon, MarginPadding { left: 2.5, right: 1.5, top: 0.0, bottom: 0.0 });
         tree.set_colour(difficulty_icon, ColourInfo::from_color4(provider.background5()));
-        let _icon = ruleset_icon(tree, difficulty_icon);
+        let _icon = ruleset_icon(tree, difficulty_icon, env.glyphs.ruleset_osu.clone());
 
         // Background = backgroundBorder
         let background_border = fill_box(tree, core.background_container);

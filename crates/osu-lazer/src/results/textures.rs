@@ -12,6 +12,8 @@ use std::path::Path;
 pub struct ResultsTextures {
     pub mod_icon: Option<Texture>,
     pub ruleset_osu: Option<Texture>,
+    /// `Mod.Icon` (`OsuIcon.Mod*`) by acronym, of every mod of lazer's osu! table
+    pub mods: Vec<(&'static str, Option<Texture>)>,
     pub download: Option<Texture>,
     pub play: Option<Texture>,
     pub redo: Option<Texture>,
@@ -21,12 +23,18 @@ pub struct ResultsTextures {
 }
 
 impl ResultsTextures {
+    /// `Mod.Icon` of the mod with `acronym` (`None`: not in the table or the glyph file is missing).
+    pub fn mod_glyph(&self, acronym: &str) -> Option<Texture> {
+        self.mods.iter().find(|(a, _)| *a == acronym).and_then(|(_, t)| t.clone())
+    }
+
     /// A missing file leaves its texture `None` (the sprite then draws nothing and has no size).
     pub fn load(assets: &Path) -> ResultsTextures {
         let mut resources = TextureStore::new(assets, "resources", 2.0);
         let mut t = ResultsTextures { mod_icon: resources.get("Icons/BeatmapDetails/mod-icon"), glyphs: Glyphs::load(assets), ..ResultsTextures::default() };
         if let Ok(mut icons) = IconStore::load(assets) {
             t.ruleset_osu = icons.osu_icon("RulesetOsu");
+            t.mods = crate::mod_select::model::ModDef::all().iter().map(|d| (d.acronym, icons.osu_icon(d.icon))).collect();
             t.download = icons.solid('\u{f019}');
             t.play = icons.solid('\u{f04b}');
             t.redo = icons.solid('\u{f01e}');

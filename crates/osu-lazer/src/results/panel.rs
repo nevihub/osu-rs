@@ -423,8 +423,14 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     let di = difficulty_icon(tree, icons, env.circulars, env.textures, 20.0, crate::song_select::theme::for_star_difficulty(score.beatmap.stars));
     anchor_origin(tree, di, Anchor::TOP_CENTRE);
     tree.set_margin(di, MarginPadding { right: 2.0, ..MarginPadding::ZERO });
-    // shortcut: the mods of a contracted panel are small `ModIcon`s in lazer; the expanded panel's `ModDisplay` is not reused here, so the
-    // contracted panel lists no mods. Upgrade with a flow of mod icons (scale 0.3, top margin -6).
+    // lazer: ContractedPanelMiddleContent: `score.Mods.AsOrdered().Select(m => new ModIcon(m) { TopCentre, Scale 0.3, Margin.Top = -6 })`
+    let ordered: Vec<&str> = score.mods.iter().map(String::as_str).collect();
+    for acronym in crate::hud::mods::as_ordered(&ordered) {
+        let mi = crate::results::widgets::mod_icon(tree, icons, env.textures, acronym);
+        anchor_origin(tree, mi, Anchor::TOP_CENTRE);
+        tree.set_scale(mi, v2(0.3, 0.3));
+        tree.set_margin(mi, MarginPadding { top: -6.0, ..MarginPadding::ZERO });
+    }
 
     // the score and the rank
     let low = tree.add_grid_cell(grid, 1, 0, Kind::Grid);

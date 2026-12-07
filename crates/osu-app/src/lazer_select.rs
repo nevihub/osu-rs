@@ -808,7 +808,8 @@ pub fn host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
     })
 }
 
-/// The keys the open mod select takes besides `host_key`'s: Tab (focus the search box), Backspace and the letters (the column hotkeys).
+/// The keys the open mod select takes besides `host_key`s: Tab (focus the search box), Backspace, Delete, Ctrl (text box modifier) and the letters.
+/// Home and End come through `host_key`.
 pub fn mods_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
     use winit::keyboard::KeyCode as K;
     let letter = match code {
@@ -840,6 +841,8 @@ pub fn mods_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
         K::KeyZ => 'Z',
         K::Tab => return Some(HostKey::Tab),
         K::Backspace => return Some(HostKey::Backspace),
+        K::Delete => return Some(HostKey::Delete),
+        K::ControlLeft | K::ControlRight => return Some(HostKey::Ctrl),
         _ => return None,
     };
     Some(HostKey::Letter(letter))
