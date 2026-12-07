@@ -236,6 +236,10 @@ pub enum LoaderAction {
     /// `OsuSetting.MouseDisableButtons`
     DisableClicks(bool),
     AdjustVolume { delta: f32, precise: bool },
+    /// `PlayerLoader.volumeAdjustment` on the track (a fade, or the adjustment added or removed at 1)
+    TrackVolume { value: f64, duration: f64, easing: osu_ui::Easing },
+    /// `lowPassFilter` / `highPassFilter` on the track mixer
+    TrackFilter(osu_lazer::track_audio::LoaderFilter),
 }
 
 pub struct LoaderRun {
@@ -354,12 +358,12 @@ impl LoaderRun {
                     self.ignore_user_settings = ignore_user_settings;
                 }
                 PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value, duration, easing }) => self.level.go(t, value, duration, easing),
-                // shortcut: no track volume fade, track stop or low/high-pass filters (the menu's preview stops when the play is loaded);
+                PlayerLoaderEvent::TrackVolume { value, duration, easing } => out.push(LoaderAction::TrackVolume { value, duration, easing }),
+                PlayerLoaderEvent::Filters(request) => out.push(LoaderAction::TrackFilter(request)),
+                // shortcut: no track stop (the menu's preview stops when the play is loaded, which is `Track.Stop()` of `OnSuspending`);
                 // blur, storyboard, beatmap skins, colours, combo colour normalisation and beatmap hit sounds have no setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
-                PlayerLoaderEvent::TrackVolume { .. }
-                | PlayerLoaderEvent::TrackStop
-                | PlayerLoaderEvent::Filters(_)
+                PlayerLoaderEvent::TrackStop
                 | PlayerLoaderEvent::BlurChanged(_)
                 | PlayerLoaderEvent::ShowStoryboardChanged(_)
                 | PlayerLoaderEvent::BeatmapSkinsChanged(_)

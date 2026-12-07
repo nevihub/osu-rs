@@ -256,7 +256,7 @@ impl Preview {
         let f = self.factor();
         self.applied = f;
         if let Some(e) = &self.engine {
-            e.set_volumes(self.settings.master * f as f32, self.settings.music, 1.0);
+            e.set_volumes(self.settings.master * f as f32, self.settings.music, crate::track_fx::effects_gain());
         }
     }
 
@@ -276,7 +276,7 @@ impl Preview {
         let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
         let settings = if args.mute { s.muted() } else { s };
         if let Some(e) = &engine {
-            e.set_volumes(settings.master, settings.music, 1.0);
+            e.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
         }
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();
@@ -691,6 +691,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     // shortcut: a plain switch after the menu's fade; lazer moves the logo to the song select's corner and fades the screens together.
     fn enter_select(&mut self) {
         self.screen = LazerScreen::Select;
+        // lazer: SongSelect.OnEntering `if (!music.IsPlaying) music.DuckMomentarily(0, silent at once, restored over 800 ms OutQuint)`: no abrupt start at the preview point
+        if self.preview.playing.is_none() {
+            crate::track_fx::duck_momentarily(0.0, osu_lazer::track_audio::song_select_enter_duck());
+        }
         // song select loops its track from the restart point (`PrepareTrackForPreview(looping: true)`)
         self.preview.looping = true;
         if let Some(l) = self.lazer.as_mut() {
@@ -795,6 +799,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// The loader pushed the play: the loader is done and the window goes to the play.
     pub(crate) fn loader_started(&mut self) {
+        // lazer: `PlayerLoader.OnSuspending` removes its volume adjustment and its filters
+        crate::track_fx::loader_suspended();
         self.flow.end();
         self.screen = LazerScreen::Select;
         crate::settings::save_now();
@@ -951,6 +957,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             LoaderAction::Back => self.exit = Some(MenuExit::Cancel),
             LoaderAction::Sound(s) => self.flow_sample(&s),
             LoaderAction::Offset(ms) => self.pending_offset = Some(ms),
+            // lazer: PlayerLoader's `volumeAdjustment` on the track and its `lowPassFilter` / `highPassFilter` on the track mixer
+            LoaderAction::TrackVolume { value, duration, easing } => crate::track_fx::loader_volume(value, duration, easing),
+            LoaderAction::TrackFilter(request) => crate::track_fx::loader_filter(request),
             LoaderAction::Dim(v) => {
                 crate::settings::update_live(|s| s.dim = v as f32);
                 if let Some(run) = self.flow.loader.as_mut() {
@@ -1142,11 +1151,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     m.samples.play(e, &s);
                 }
             }
-            // `ScrollAdjustsVolume` -> `VolumeMeter.adjust`: a step of 5 % (1 % at least)
-            // shortcut: no acceleration of repeated scrolls and no volume overlay; upgrade with the volume overlay port.
+            // lazer: `ScrollAdjustsVolume` -> `VolumeOverlay.Adjust(IncreaseVolume, delta, precise)`
             MenuAction::AdjustVolume { delta, precise } => {
-                let step = if precise { 0.01 } else { (delta.abs() * 0.05).max(0.01) };
-                crate::settings::update(|s| s.master = (s.master + delta.signum() * step).clamp(0.0, 1.0));
+                let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {
+                    let (w, h) = r.size();
+                    [w as f32, h as f32]
+                });
+                crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, delta, precise, window);
             }
             MenuAction::HoldVolume(v) => {
                 self.hold_volume = v;
@@ -1827,6 +1838,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.after(next);
         }
         self.preview.tick();
+        // lazer: the track mixer's filters and volume adjustments (a dialog's duck, the loader's fade), moved by this frame's clock
+        if let Some(e) = self.flow_engine() {
+            crate::track_fx::apply(&e);
+        }
         if self.preview.take_ended() && self.screen == LazerScreen::Main && self.preview.outro.is_none() {
             self.next_track();
         }

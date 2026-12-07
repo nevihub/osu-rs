@@ -12,5 +12,5 @@ pub mod settings;
 pub mod slice;
 pub mod widgets;
 
-pub use events::{BackgroundRequest, BeatmapStatus, FilterRequest, LoaderBeatmap, LoaderConfig, LoaderSettings, Outbox, PlayerLoaderEvent};
+pub use events::{BackgroundRequest, BeatmapStatus, LoaderBeatmap, LoaderConfig, LoaderSettings, Outbox, PlayerLoaderEvent};
 pub use screen::{LoaderAssets, LoaderInput, PlayerLoaderScreen};

@@ -454,7 +454,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         info.duration_ms / 1000.0
     );
     // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
-    audio.set_volumes(settings.master, settings.music, 1.0);
+    audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
     println!(
         "volumes: master {:.2}, music {:.2}, hit sounds {:.2}, effects {:.2}, positional {:.2}, map's own hit sounds {}{}",
         settings.master,
@@ -1661,6 +1661,11 @@ impl App {
         if tick_retry_hold(&mut self.retry_hold, self.screen == Screen::Play, hold_now) {
             self.restart();
         }
+        // lazer: HoldToConfirmOverlay.audioVolume = 1 - progress on the tracks and on the samples; the track mixer's filters and volume
+        // adjustments (dialog, loader) move with this frame's clock
+        crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
+        crate::track_fx::apply(&self.audio);
+        self.audio.set_volumes(self.settings.master, self.settings.music, crate::track_fx::effects_gain());
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
         // The pen reports this frame's input took (the stats overlay's pen timing).
@@ -1955,8 +1960,7 @@ impl App {
                 self.scene.set_window_space(false);
             }
         }
-        // lazer: HotkeyRetryOverlay fades the screen to black while the quick-retry key is held.
-        // shortcut: lazer also fades the music and hit sounds with it; here only the picture goes dark.
+        // lazer: HotkeyRetryOverlay fades the screen to black while the quick-retry key is held (the music and hit sounds fade with it, see above).
         let fade = retry_hold_fade(&self.retry_hold, hold_now);
         if fade > 0.0 {
             self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
@@ -2647,7 +2651,7 @@ impl App {
         if !self.args.mute {
             self.settings.master = s.master;
             self.settings.music = s.music;
-            self.audio.set_volumes(self.settings.master, self.settings.music, 1.0);
+            self.audio.set_volumes(self.settings.master, self.settings.music, crate::track_fx::effects_gain());
         }
         self.args.fps_cap = self.args.cap_after_settings(s.fps_cap());
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);

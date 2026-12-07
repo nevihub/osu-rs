@@ -31,6 +31,7 @@ mod spinner_pool;
 mod spinner_glow_pixels;
 mod tooltip;
 mod toolbar_slice;
+mod volume_overlay;
 mod triangles_playfield;
 
 #[path = "../common/mod.rs"]

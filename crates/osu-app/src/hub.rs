@@ -21,6 +21,10 @@ pub struct Hub {
     pub lazer_listing: Option<crate::lazer_listing::LazerListing>,
     /// Presentation=Lazer: lazer's toolbar over the lazer screens (built the first time a screen wants it).
     pub lazer_toolbar: Option<crate::lazer_toolbar::LazerToolbar>,
+    /// Presentation=Lazer: lazer's volume overlay above every screen (built the first time a volume key or Alt+scroll asks for it).
+    pub lazer_volume: Option<crate::lazer_volume::LazerVolume>,
+    /// The size of the window that painted last (the volume overlay is built for it).
+    pub window_size: [f32; 2],
     /// The picture of the map that is being played (for a background dim below 100 %).
     pub background: Option<osu_menu::Img>,
     /// Whether GPU timing is switched on in the renderer (only while the overlay shows).
@@ -47,7 +51,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, lazer_listing: None, lazer_toolbar: None, background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -71,6 +75,7 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
     crate::lazer_listing::paint(scene, r.size());
     crate::lazer_settings::paint(scene, r.size());
     crate::lazer_toolbar::paint(scene, r.size());
+    crate::lazer_volume::paint(scene, r.size());
     crate::updater::paint(scene, r.size());
     // A frame whose screen did not call `feed_tablet` is read here, a little after it read input.
     with(|h| {
@@ -101,6 +106,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost
     crate::lazer_listing::paint(scene, size);
     crate::lazer_settings::paint(scene, size);
     crate::lazer_toolbar::paint(scene, size);
+    crate::lazer_volume::paint(scene, size);
     crate::updater::paint(scene, size);
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
@@ -130,6 +136,7 @@ pub fn feed_gpu(t: Option<std::time::Duration>) {
 
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
     crate::lazer_toolbar::play_samples(audio);
+    crate::lazer_volume::play_samples(audio);
     crate::updater::play_samples(audio);
     crate::lazer_listing::play_samples(audio);
     with(|h| {

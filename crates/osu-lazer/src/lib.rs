@@ -43,5 +43,7 @@ pub mod sound;
 pub mod text;
 pub mod toolbar;
 pub mod toolbar_slice;
+pub mod volume;
+pub mod track_audio;
 pub mod tooltip;
 pub mod triangles;

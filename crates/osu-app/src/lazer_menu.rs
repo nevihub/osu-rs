@@ -458,8 +458,12 @@ impl LazerMenu {
                 self.screen.exit_cancelled(t);
             }
         }
-        // shortcut: `DialogOverlay` ducks the music (`musicController.Duck`); the host does not duck it
-        let _ = self.dialog.take_events();
+        // lazer: `DialogOverlay.PopIn` / `PopOut`: `musicController.Duck(DuckVolumeTo = 1, 100 ms)` and its disposal
+        for e in self.dialog.take_events() {
+            match e {
+                osu_lazer::dialog::DialogEvent::Duck(on) => crate::track_fx::dialog_duck(on),
+            }
+        }
         let number = |d: &[(String, String)], k: &str, default: f64| d.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse().ok()).unwrap_or(default);
         let mut samples: Vec<HostSample> = Vec::new();
         for e in p.0.drain(..).filter(|e| e.kind == "sample") {

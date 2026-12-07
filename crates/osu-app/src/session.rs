@@ -40,7 +40,7 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
     if let Err(e) = audio.set_speed_mode(SpeedMode::PreservePitch) {
         crate::diag_warn!("audio: cannot set the pitch mode: {e}");
     }
-    audio.set_volumes(settings.master, settings.music, 1.0);
+    audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
 }
 
 /// The hit sound files of the user's skin that are loaded in the engine, in loading order (so the map's own files,

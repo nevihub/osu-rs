@@ -9,6 +9,7 @@
 mod backend;
 mod clock;
 pub mod fail;
+mod filter;
 mod decode;
 mod latency;
 mod levels;
@@ -30,6 +31,7 @@ use thiserror::Error;
 
 pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
 pub use crate::clock::Clock;
+pub use crate::filter::{FILTER_Q, FILTER_SLOTS, MAX_LOWPASS_CUTOFF, MIN_HIGHPASS_CUTOFF};
 pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
 pub use crate::latency::{HitLatency, HitStamps, PartStats, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
@@ -337,6 +339,7 @@ struct Shared {
     stats: Arc<StatsShared>,
     error_slot: Arc<StreamErrorSlot>,
     volumes: Arc<[AtomicU32; 3]>,
+    track_fx: Arc<filter::TrackFx>,
     triggers: Arc<TriggerQueue>,
     loops: Arc<LoopBank>,
 }
@@ -352,6 +355,7 @@ impl Shared {
                 AtomicU32::new(1.0f32.to_bits()),
                 AtomicU32::new(1.0f32.to_bits()),
             ]),
+            track_fx: Arc::new(filter::TrackFx::new()),
             triggers: Arc::new(TriggerQueue::new(TRIGGER_QUEUE_CAPACITY)),
             loops: Arc::new(LoopBank::new()),
         }
@@ -372,6 +376,7 @@ impl Shared {
             Arc::clone(&self.clock),
             Arc::clone(&self.stats),
             Arc::clone(&self.volumes),
+            Arc::clone(&self.track_fx),
             Arc::clone(&self.triggers),
             Arc::clone(&self.loops),
             rate,
@@ -1291,6 +1296,34 @@ impl AudioEngine {
         self.shared.volumes[2].store(clamp_vol(effects).to_bits(), Ordering::Relaxed);
     }
 
+    /// lazer: the `AudioFilter`s of `AudioManager.TrackMixer` (`MusicController`'s duck, `PlayerLoader`; `FailAnimationContainer`'s are
+    /// part of [`start_fail_effect`](Self::start_fail_effect)): the low-pass cutoff of `slot` in Hz as an integer (`slot < FILTER_SLOTS`).
+    /// At or above [`MAX_LOWPASS_CUTOFF`] the filter is off and costs nothing. Only the music passes through the filters; hit sounds do not.
+    pub fn set_track_low_pass(&self, slot: usize, cutoff: i32) {
+        self.shared.track_fx.set_low(slot, cutoff);
+    }
+
+    /// Like [`set_track_low_pass`](Self::set_track_low_pass) for a high-pass filter; at or below [`MIN_HIGHPASS_CUTOFF`] it is off.
+    pub fn set_track_high_pass(&self, slot: usize, cutoff: i32) {
+        self.shared.track_fx.set_high(slot, cutoff);
+    }
+
+    /// Both cutoffs of slot 0 (a convenience over the two calls above).
+    pub fn set_track_filters(&self, low_pass_cutoff: i32, high_pass_cutoff: i32) {
+        self.set_track_low_pass(0, low_pass_cutoff);
+        self.set_track_high_pass(0, high_pass_cutoff);
+    }
+
+    /// lazer: `VolumeOverlay.IsMuted`: a `Volume` adjustment of 0 on the whole audio manager (the music and every sample).
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.track_fx.set_muted(muted);
+    }
+
+    /// lazer: the product of the `Volume` adjustments on the track (the duck volume, the player loader's fade), `1.0` for none.
+    pub fn set_track_volume(&self, volume: f32) {
+        self.shared.track_fx.set_volume(volume);
+    }
+
     /// Returns the fatal runtime stream error if the output stream has stopped
     /// unexpectedly (e.g. device unplugged or default device changed), or `None`
     /// while the stream is healthy.
@@ -1789,6 +1822,60 @@ mod tests {
         let b = dev.step();
         let peak = b.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.2, "hit sound peak {peak}");
+    }
+
+    #[test]
+    fn track_filters_and_volume_touch_the_music_and_leave_hit_sounds_alone() {
+        let sample_rate = 48_000u32;
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig::default(),
+            FakeDeviceConfig { sample_rate, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
+        );
+        // 10 s of a 5 kHz sine at 0.5: rms 0.3535
+        let music: Vec<(f32, f32)> = (0..sample_rate * 10)
+            .map(|n| {
+                let v = 0.5 * (2.0 * std::f32::consts::PI * 5000.0 * (n % sample_rate) as f32 / sample_rate as f32).sin();
+                (v, v)
+            })
+            .collect();
+        engine.load_music(make_wav_f32_stereo(sample_rate, &music)).unwrap();
+        let hit = engine.load_sample(make_wav_f32_stereo(sample_rate, &vec![(0.5f32, 0.5f32); 4800])).unwrap();
+        engine.play();
+        let rms = |b: &[f32]| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt();
+        let run = |dev: &mut FakeAudioDevice, n: usize| {
+            let mut last = 0.0;
+            for _ in 0..n {
+                last = rms(&dev.step());
+            }
+            last
+        };
+        assert!((run(&mut dev, 30) - 0.3535).abs() < 0.01);
+        // lazer: a duck's low-pass at 300 Hz takes the 5 kHz sine away
+        engine.set_track_filters(300, 1);
+        assert!(run(&mut dev, 30) < 0.01);
+        // a high-pass at 300 Hz lets it through and a low-pass at 22049 is off again
+        engine.set_track_filters(22049, 300);
+        assert!((run(&mut dev, 30) - 0.3535).abs() < 0.02);
+        engine.set_track_filters(22049, 1);
+        assert!((run(&mut dev, 30) - 0.3535).abs() < 0.01);
+        // the volume adjustment multiplies the music volume
+        engine.set_track_volume(0.25);
+        assert!((run(&mut dev, 30) - 0.3535 * 0.25).abs() < 0.01);
+        // hit sounds come through in full whatever the track does
+        engine.set_track_filters(300, 1);
+        engine.play_sample(hit, 1.0);
+        let b = dev.step();
+        let peak = b.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.45, "hit sound peak {peak}");
+        // lazer: the mute button is a volume adjustment of 0 on the whole audio manager
+        engine.set_muted(true);
+        engine.set_track_filters(22049, 1);
+        engine.play_sample(hit, 1.0);
+        dev.step();
+        let b = dev.step();
+        assert!(b.iter().all(|s| s.abs() < 1e-6), "muted: peak {}", b.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+        engine.set_muted(false);
+        assert!(run(&mut dev, 5) > 0.05);
     }
 
     #[test]

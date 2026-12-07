@@ -45,7 +45,7 @@ pub enum PlayerLoaderEvent {
     /// `Beatmap.Value.Track.Stop()` (`OnSuspending`: the player is pushed, a period of silence follows)
     TrackStop,
     /// `lowPassFilter.CutoffTo` / `highPassFilter.CutoffTo` (the track mixer's filters; the app applies them or ignores them)
-    Filters(FilterRequest),
+    Filters(crate::track_audio::LoaderFilter),
     /// A sample of lazer's resources (`UI/...`, `Gameplay/restart`) to play.
     Sound(SamplePlay),
     /// `ScrollAdjustsVolume`: the volume overlay's `Adjust(IncreaseVolume, delta, precise)`.
@@ -62,15 +62,6 @@ pub enum BackgroundRequest {
     Settings { ignore_user_settings: bool, blur: f32 },
     /// `b.FadeColour(colour, duration, easing)`: `Gray(0.8)` (the brightness reduction), `White` (`contentIn`), `Gray(1)`
     Brightness { value: f32, duration: f64, easing: osu_ui::Easing },
-}
-
-/// The track mixer's filters (`AudioFilter`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FilterRequest {
-    /// `lowPassFilter.CutoffTo(cutoff, duration, easing)`
-    LowPass { cutoff: f64, duration: f64 },
-    /// `highPassFilter.CutoffTo(cutoff, duration)`
-    HighPass { cutoff: f64, duration: f64 },
 }
 
 /// The events a handler or an update produced, until the host takes them.

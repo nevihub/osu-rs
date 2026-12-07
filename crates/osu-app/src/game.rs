@@ -463,6 +463,10 @@ impl Game<'_, '_, '_> {
         if crate::updater::route(event) {
             return true;
         }
+        // lazer's volume overlay (above the toolbar): Alt+scroll, the volume keys, and the pointer over it while it shows
+        if crate::lazer_volume::route(event, self.mods) {
+            return true;
+        }
         // lazer's toolbar sits above the settings overlay: its bar takes the presses over it
         if crate::lazer_toolbar::route(event) {
             return true;

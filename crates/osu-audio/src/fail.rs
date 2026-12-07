@@ -18,6 +18,7 @@
 //! (closed source) is taken to be the RBJ cookbook one with `Q = fQ`, and the filters work at the device rate here where
 //! BASS's mixer runs at 44100 Hz.
 
+use crate::filter::{Biquad, Coeffs};
 use crate::resample::{read_music, MusicBuffer};
 
 /// lazer: `FailAnimationContainer.duration`.
@@ -29,9 +30,9 @@ pub const HIGH_PASS_CUTOFF: i32 = 300;
 /// lazer: `failLowPassFilter.CutoffTo(300, ..)`.
 pub const LOW_PASS_END_CUTOFF: i32 = 300;
 /// lazer: `AudioFilter.MAX_LOWPASS_CUTOFF` (nyquist - 1 Hz): the low-pass filter's start, where it is detached.
-pub const MAX_LOW_PASS_CUTOFF: i32 = 22049;
+pub const MAX_LOW_PASS_CUTOFF: i32 = crate::filter::MAX_LOWPASS_CUTOFF;
 /// lazer: `AudioFilter` `fQ`.
-pub const FILTER_Q: f64 = 0.7;
+pub const FILTER_Q: f64 = crate::filter::FILTER_Q;
 /// lazer: `BassRelativeFrequencyHandler.SetFrequency`: the channel's frequency never goes below this many Hz (until it is zero).
 pub const MIN_CHANNEL_HZ: f64 = 100.0;
 
@@ -56,49 +57,6 @@ pub fn low_pass_cutoff(elapsed_ms: f64) -> i32 {
     let eased = t * t * t + 1.0;
     let start = f64::from(MAX_LOW_PASS_CUTOFF);
     (start + (f64::from(LOW_PASS_END_CUTOFF) - start) * eased).round_ties_even() as i32
-}
-
-#[derive(Clone, Copy)]
-struct Coeffs {
-    b0: f64,
-    b1: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
-}
-
-impl Coeffs {
-    const PASS: Coeffs = Coeffs { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
-
-    fn new(high: bool, cutoff_hz: f64, rate: f64) -> Coeffs {
-        let w0 = 2.0 * std::f64::consts::PI * cutoff_hz / rate;
-        let (sin, cos) = w0.sin_cos();
-        let alpha = sin / (2.0 * FILTER_Q);
-        let a0 = 1.0 + alpha;
-        let (b0, b1, b2) = if high { ((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0) } else { ((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0) };
-        Coeffs { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: -2.0 * cos / a0, a2: (1.0 - alpha) / a0 }
-    }
-}
-
-/// One channel of a biquad (direct form 1).
-#[derive(Clone, Copy, Default)]
-struct Biquad {
-    x1: f64,
-    x2: f64,
-    y1: f64,
-    y2: f64,
-}
-
-impl Biquad {
-    #[inline]
-    fn run(&mut self, c: &Coeffs, x: f64) -> f64 {
-        let y = c.b0 * x + c.b1 * self.x1 + c.b2 * self.x2 - c.a1 * self.y1 - c.a2 * self.y2;
-        self.x2 = self.x1;
-        self.x1 = x;
-        self.y2 = self.y1;
-        self.y1 = y;
-        y
-    }
 }
 
 /// Frames between two updates of the filter coefficients (the cutoff moves by far less than a hertz per update at the end,

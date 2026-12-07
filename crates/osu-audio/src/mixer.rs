@@ -15,6 +15,7 @@ use rtrb::{Consumer, Producer};
 
 use crate::SampleId;
 use crate::fail::FailTape;
+use crate::filter::{AudioFilter, FILTER_SLOTS, TrackFx};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
 use crate::resample::{catmull_rom, MusicBuffer, SpeedMode, SpeedProcessor, make_speed_processor};
 use crate::voices::{
@@ -195,6 +196,10 @@ pub(crate) struct Mixer {
     stats: Arc<StatsShared>,
     /// `[master, music, effects]` stored as `f32::to_bits()`.
     volumes: Arc<[AtomicU32; 3]>,
+    /// The track bus's low-pass and high-pass filters and volume adjustment (see [`crate::filter`]).
+    track_fx: Arc<TrackFx>,
+    low_pass: [AudioFilter; FILTER_SLOTS],
+    high_pass: [AudioFilter; FILTER_SLOTS],
     device_rate: u32,
     channels: usize,
     music_offset_ms: f64,
@@ -241,6 +246,7 @@ impl Mixer {
         clock: Arc<ClockShared>,
         stats: Arc<StatsShared>,
         volumes: Arc<[AtomicU32; 3]>,
+        track_fx: Arc<TrackFx>,
         triggers: Arc<TriggerQueue>,
         loop_bank: Arc<LoopBank>,
         device_rate: u32,
@@ -258,6 +264,9 @@ impl Mixer {
             clock,
             stats,
             volumes,
+            track_fx,
+            low_pass: std::array::from_fn(|_| AudioFilter::new(false, device_rate.max(1))),
+            high_pass: std::array::from_fn(|_| AudioFilter::new(true, device_rate.max(1))),
             device_rate: device_rate.max(1),
             channels: channels.max(1),
             music_offset_ms,
@@ -714,8 +723,16 @@ impl Mixer {
         }
 
         // 4. Mix music, hit-sound voices and loops.
-        let master = f32::from_bits(self.volumes[0].load(Ordering::Relaxed));
-        let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed));
+        // lazer: `MasterVolumeMeter.muteAdjustment` (a `Volume` adjustment of 0 on the audio manager) when muted
+        let master = if self.track_fx.muted() { 0.0 } else { f32::from_bits(self.volumes[0].load(Ordering::Relaxed)) };
+        // lazer: the track mixer's `AudioFilter`s and the track's volume adjustments (duck, player loader), set once per block
+        for (slot, f) in self.low_pass.iter_mut().enumerate() {
+            f.set_cutoff(self.track_fx.low(slot));
+        }
+        for (slot, f) in self.high_pass.iter_mut().enumerate() {
+            f.set_cutoff(self.track_fx.high(slot));
+        }
+        let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed)) * self.track_fx.volume();
         let sfx_gain = master * f32::from_bits(self.volumes[2].load(Ordering::Relaxed));
 
         let base_segment_frames = self.segment_frames;
@@ -749,6 +766,10 @@ impl Mixer {
                 }
                 // the levels are taken before the music volume (see `levels`)
                 self.stats.levels.push(bus, now_ns, self.device_rate);
+                // lazer: the filters sit on the track mixer, so only the music passes through them (detached: no work at all)
+                for f in self.low_pass.iter_mut().chain(self.high_pass.iter_mut()) {
+                    f.process(bus);
+                }
                 // `x * 1.0 == x`: a full-volume music bus needs no pass over the samples.
                 if music_gain != 1.0 {
                     for x in bus.iter_mut() {
@@ -862,6 +883,7 @@ mod tests {
             shared.clock.clone(),
             shared.stats.clone(),
             shared.volumes.clone(),
+            shared.track_fx.clone(),
             shared.triggers.clone(),
             shared.loops.clone(),
             48_000,
@@ -907,6 +929,7 @@ mod tests {
             shared.clock.clone(),
             shared.stats.clone(),
             shared.volumes.clone(),
+            shared.track_fx.clone(),
             shared.triggers.clone(),
             shared.loops.clone(),
             48_000,
@@ -943,6 +966,7 @@ mod tests {
                 shared.clock.clone(),
                 shared.stats.clone(),
                 shared.volumes.clone(),
+                shared.track_fx.clone(),
                 shared.triggers.clone(),
                 shared.loops.clone(),
                 48_000,
@@ -990,6 +1014,7 @@ mod tests {
             shared.clock.clone(),
             shared.stats.clone(),
             shared.volumes.clone(),
+            shared.track_fx.clone(),
             shared.triggers.clone(),
             shared.loops.clone(),
             48_000,

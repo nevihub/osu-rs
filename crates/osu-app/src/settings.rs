@@ -186,6 +186,8 @@ pub struct Settings {
     pub music: f32,
     /// Hit sounds and effects.
     pub effects: f32,
+    /// lazer: `VolumeEffect` (`audio.VolumeSample`), the volume of every sample (the volume overlay's effects meter). Not in the options panel.
+    pub sample: f32,
     /// A skin's name as in `skins.json`, or `argon`; `None`: no choice, the skin lazer has selected.
     pub skin: Option<String>,
     /// Gameplay cursor size, 1.0 = the skin's own size (lazer: `GameplayCursorSize`).
@@ -258,6 +260,7 @@ impl Default for Settings {
             master: 1.0,
             music: 1.0,
             effects: 1.0,
+            sample: 1.0,
             skin: None,
             cursor_size: 1.0,
             dim: 1.0,
@@ -315,6 +318,7 @@ impl Settings {
             "volume_master": self.master,
             "volume_music": self.music,
             "volume_effects": self.effects,
+            "volume_sample": self.sample,
             "skin": self.skin,
             "cursor_size": self.cursor_size,
             "background_dim": self.dim,
@@ -367,6 +371,9 @@ impl Settings {
         }
         if let Some(x) = f("volume_effects") {
             s.effects = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(x) = f("volume_sample") {
+            s.sample = clamp(x, 0.0, 1.0) as f32;
         }
         if let Some(k) = v.get("skin") {
             s.skin = k.as_str().filter(|n| !n.is_empty()).map(str::to_string);
@@ -684,6 +691,7 @@ static PREFER_24: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
 /// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
+static SAMPLE_VOLUME: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
 
 /// Copies the values the lock-free readers use.
@@ -704,7 +712,14 @@ fn publish(s: &Settings) {
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
+    SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
     online_switch().store(s.online_downloads, Ordering::Relaxed);
+}
+
+/// lazer's `VolumeEffect` now (the gain of the engine's effects bus).
+pub fn sample_volume() -> f32 {
+    let _ = cell();
+    f32::from_bits(SAMPLE_VOLUME.load(Ordering::Relaxed))
 }
 
 /// The "online downloads" setting as the switch the mirror client reads at every request (see `osu_mirror::Mirror`).

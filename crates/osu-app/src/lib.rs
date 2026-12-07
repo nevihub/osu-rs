@@ -42,6 +42,8 @@ pub mod lazer_settings;
 pub mod lazer_listing;
 pub mod listing_net;
 pub mod lazer_toolbar;
+pub mod lazer_volume;
+pub mod track_fx;
 pub mod lazer_play;
 pub mod beat_sounds;
 pub mod lazer_select;

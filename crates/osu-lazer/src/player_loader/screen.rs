@@ -29,6 +29,7 @@ use crate::hud::textures::{install_icons, HudTextures};
 use crate::main_menu::beat::BeatSource;
 use crate::main_menu::logo::OsuLogo;
 use crate::report::Reporter;
+use crate::track_audio::{LoaderFilter, MAX_LOWPASS_CUTOFF};
 use crate::sound::{add_skinnable_sound, SkinnableSound};
 use crate::song_select::ui::*;
 use osu_ui::*;
@@ -420,9 +421,11 @@ impl PlayerLoaderScreen {
             tree.set_type_name(f, "AudioFilter");
             self.filters.push(f);
         }
-        self.out.push(PlayerLoaderEvent::Filters(FilterRequest::LowPass { cutoff: 1000.0, duration: 650.0 }));
+        // lazer: PlayerLoader.contentIn: lowPassFilter.CutoffTo(1000, 650, Easing.OutQuint)
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: 1000, duration: 650.0, easing: Easing::OutQuint }));
         // highPassFilter.CutoffTo(300).Then().CutoffTo(0, 1250)
-        self.out.push(PlayerLoaderEvent::Filters(FilterRequest::HighPass { cutoff: 0.0, duration: 1250.0 }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::HighPass { cutoff: 300, duration: 0.0, easing: Easing::None }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::ThenHighPass { cutoff: 0, duration: 1250.0, easing: Easing::None }));
         // ApplyToBackground(b => b.FadeColour(Color4.White, 800, Easing.OutQuint))
         self.out.push(PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value: 1.0, duration: 800.0, easing: Easing::OutQuint }));
     }
@@ -433,20 +436,23 @@ impl PlayerLoaderScreen {
         self.stop_tracking();
         tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
         let s = tree.apply_op(self.content, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
-        // OnComplete: the filters are removed
+        // OnComplete: the filters are removed (`RemoveAndDisposeImmediately`)
         let filters = std::mem::take(&mut self.filters);
+        let out = self.out.clone();
         tree.seq_on_complete(s, move |tree, _| {
             for f in filters {
                 tree.remove(f);
             }
+            out.push(PlayerLoaderEvent::Filters(LoaderFilter::Remove));
         });
         let dw = super::settings::CONTAINER_WIDTH + PADDING * 2.0;
         let s = tree.apply_op(self.disclaimers, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::Out });
         tree.seq_append_op(s, Op::MoveToX { x: -dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
         let s = tree.apply_op(self.side, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
         tree.seq_append_op(s, Op::MoveToX { x: dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
-        self.out.push(PlayerLoaderEvent::Filters(FilterRequest::LowPass { cutoff: 20000.0, duration: CONTENT_OUT_DURATION }));
-        self.out.push(PlayerLoaderEvent::Filters(FilterRequest::HighPass { cutoff: 0.0, duration: CONTENT_OUT_DURATION }));
+        // lowPassFilter?.CutoffTo(AudioFilter.MAX_LOWPASS_CUTOFF, CONTENT_OUT_DURATION); highPassFilter?.CutoffTo(0, CONTENT_OUT_DURATION)
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: MAX_LOWPASS_CUTOFF, duration: CONTENT_OUT_DURATION, easing: Easing::None }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::HighPass { cutoff: 0, duration: CONTENT_OUT_DURATION, easing: Easing::None }));
     }
 
     /// `OnExiting`: the screen leaves (Back, or a play that failed to load).
@@ -489,6 +495,8 @@ impl PlayerLoaderScreen {
         for f in self.filters.drain(..) {
             tree.remove(f);
         }
+        // lowPassFilter?.RemoveAndDisposeImmediately(); highPassFilter?.RemoveAndDisposeImmediately()
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::Remove));
     }
 
     /// `OnResuming`: the play asked for a retry (`PrepareLoaderForRestart`). `quick` is a quick restart (`QuickRestart`).
