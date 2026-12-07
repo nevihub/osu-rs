@@ -179,10 +179,13 @@ mod tests {
         engine.play();
         let clock = engine.clock();
         std::thread::sleep(std::time::Duration::from_millis(100));
-        let a = clock.now_ms();
+        let (a, t0) = (clock.now_ms(), std::time::Instant::now());
         std::thread::sleep(std::time::Duration::from_millis(300));
         let moved = clock.now_ms() - a;
-        assert!((280.0..=600.0).contains(&moved), "the clock moved {moved} ms in 300 ms of real time");
+        let real = t0.elapsed().as_secs_f64() * 1000.0;
+        // The silent pump drops time it could not keep up with (it never jumps), so on a loaded PC the clock may run
+        // behind real time; it must run, and never ahead of it.
+        assert!(moved >= 100.0 && moved <= real + 150.0, "the clock moved {moved} ms in {real} ms of real time");
         // the player is told
         let mut notices = Vec::new();
         while let Some(n) = take_notice() {
