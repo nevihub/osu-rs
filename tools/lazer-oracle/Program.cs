@@ -72,7 +72,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting" or "--audio-wav" or "--audio-file" or "--audio-music-volume" or "--audio-until")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -219,6 +219,10 @@ namespace LazerOracle
                 case "ui-tree":
                     UiTreeCommand.ExtraMods = mods();
                     UiTreeCommand.ReplayFile = options.GetValueOrDefault("--replay");
+                    UiTreeCommand.AudioWav = options.GetValueOrDefault("--audio-wav");
+                    UiTreeCommand.AudioFile = options.GetValueOrDefault("--audio-file");
+                    UiAudioTap.UntilGameplay = options.TryGetValue("--audio-until", out var aun) ? double.Parse(aun, System.Globalization.CultureInfo.InvariantCulture) : null;
+                    UiAudioTap.MusicVolume = options.TryGetValue("--audio-music-volume", out var amv) ? double.Parse(amv, System.Globalization.CultureInfo.InvariantCulture) : null;
                     UiTreeCommand.SyntheticHitEvents = options.ContainsKey("--hit-events");
                     UiTreeCommand.ReferenceScore = options.GetValueOrDefault("--reference-score");
                     UiTreeCommand.OffsetStep = options.GetValueOrDefault("--offset-step");

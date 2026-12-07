@@ -40,6 +40,12 @@ pub struct Args {
     /// `--settle MS`: before a picture, the overlays that run on the window's clock (the stats overlay) run this many real ms.
     pub settle: f64,
     pub png_dir: Option<PathBuf>,
+    /// `--audio-wav <file>`: no window, no device: the play's mixed sound written as a WAV (see `audio_render.rs`); `--to` ends it.
+    pub audio_wav: Option<PathBuf>,
+    /// `--audio-music <file>`: with `--audio-wav`, the music (an mp3 or ogg); without it only the hit sounds sound.
+    pub audio_music: Option<PathBuf>,
+    /// `--audio-step <ms>`: with `--audio-wav`, the virtual time between two updates of the play (the oracle's `--step-ms`); default 1.
+    pub audio_step: f64,
     pub from: f64,
     pub to: f64,
     pub step: f64,
@@ -130,7 +136,7 @@ impl Args {
     }
 
     pub fn offscreen(&self) -> bool {
-        self.png.is_some() || self.png_dir.is_some() || self.fixture.is_some()
+        self.png.is_some() || self.png_dir.is_some() || self.fixture.is_some() || self.audio_wav.is_some()
     }
 }
 
@@ -179,6 +185,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         at: 0.0,
         settle: 0.0,
         png_dir: None,
+        audio_wav: None,
+        audio_music: None,
+        audio_step: 1.0,
         from: 0.0,
         to: 0.0,
         step: 100.0,
@@ -251,6 +260,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--at" => a.at = number(&mut it, "--at")?,
             "--settle" => a.settle = number(&mut it, "--settle")?,
             "--png-dir" => a.png_dir = Some(value(&mut it, "--png-dir")?.into()),
+            "--audio-wav" => a.audio_wav = Some(value(&mut it, "--audio-wav")?.into()),
+            "--audio-step" => a.audio_step = number(&mut it, "--audio-step")?,
+            "--audio-music" => a.audio_music = Some(value(&mut it, "--audio-music")?.into()),
             "--from" => a.from = number(&mut it, "--from")?,
             "--to" => a.to = number(&mut it, "--to")?,
             "--step" => a.step = number(&mut it, "--step")?,
@@ -382,6 +394,9 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     if a.fixture.is_some() && a.fixture_times.is_empty() {
         return Err("--fixture needs --times <ms,ms,...>".into());
     }
+    if a.audio_wav.is_some() && (a.osu.is_none() || a.to <= 0.0 || a.audio_step <= 0.0) {
+        return Err("--audio-wav needs --osu <map>, --to <gameplay ms> and an --audio-step above 0".into());
+    }
     if a.sound_report && a.replay.is_none() {
         return Err("--sound-report needs --replay <frames.json>".into());
     }
@@ -442,5 +457,16 @@ mod tests {
         assert_eq!(parse_words("song --backend vulkan").unwrap().backend, osu_render::BackendPreference::Vulkan);
         assert_eq!(parse_words("song --backend auto").unwrap().backend, osu_render::BackendPreference::Auto);
         assert!(parse_words("song --backend metal").is_err());
+    }
+
+    #[test]
+    fn audio_wav_needs_a_map_and_an_end() {
+        let a = parse_words("--osu m.osu --audio-wav out.wav --audio-music m.mp3 --to 5000 --audio-step 2").unwrap();
+        assert_eq!((a.audio_wav.as_deref(), a.audio_music.as_deref(), a.to, a.audio_step), (Some(std::path::Path::new("out.wav")), Some(std::path::Path::new("m.mp3")), 5000.0, 2.0));
+        assert!(a.offscreen(), "no window opens");
+        assert_eq!(parse_words("--osu m.osu --audio-wav out.wav --to 5000").unwrap().audio_step, 1.0);
+        assert!(parse_words("--osu m.osu --audio-wav out.wav").is_err(), "no end");
+        assert!(parse_words("--audio-wav out.wav --to 5000 song").is_err(), "no map file");
+        assert!(parse_words("--osu m.osu --audio-wav out.wav --to 5000 --audio-step 0").is_err());
     }
 }

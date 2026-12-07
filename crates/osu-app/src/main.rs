@@ -80,6 +80,8 @@ fn run(mut args: args::Args) -> Result<(), String> {
     let Some(loaded) = loader::load(&args, !offscreen_run)? else { return Ok(()) };
     if args.sound_report {
         sounds::report::run(&args, loaded)
+    } else if args.audio_wav.is_some() {
+        osu_app::audio_render::run(&args, loaded)
     } else if args.fixture.is_some() {
         osu_app::fixture::run(&args, loaded)
     } else if offscreen_run { offscreen::run(&args, loaded) } else { app::run(args, loaded) }

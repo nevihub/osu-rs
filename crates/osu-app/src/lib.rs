@@ -4,6 +4,7 @@
 pub mod anim;
 #[cfg(feature = "memprof")]
 pub mod memprof;
+pub mod audio_render;
 pub mod autoplay;
 pub mod break_dim;
 pub mod app;

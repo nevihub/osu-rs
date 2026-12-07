@@ -40,6 +40,11 @@ namespace LazerOracle
             public void OnHostStep()
             {
                 StepTracks();
+                if (UiAudioTap.Enabled)
+                {
+                    UiAudioTap.Step(FreezeHost!.StepSource.CurrentTime, gameplayTime());
+                    if (UiAudioTap.UntilGameplay is double until && gameplayTime() is double gp && gp >= until) FreezeHost.Exit();
+                }
 
                 if (!TraceOn || Script == null || startHostTime == null || Failure != null)
                     return;

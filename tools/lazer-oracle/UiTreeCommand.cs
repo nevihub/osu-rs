@@ -156,6 +156,11 @@ namespace LazerOracle
         /// <summary>--playfield-only (pixel compare of the playfield): the background and the HUD are not drawn, so a pixel compare sees the ruleset's playfield (hit objects, cursor and trail) over black.</summary>
         public static bool PlayfieldOnly;
 
+        /// <summary>--audio-wav out.wav (player target, no --pixels): lazer's own mixed output of the stepped play as a WAV (UiAudioTap.cs); --audio-file is the map's music (a real BASS track).</summary>
+        public static string? AudioWav;
+
+        public static string? AudioFile;
+
         /// <summary>--mods HD+FL (player targets): mods played together with the autoplay (lazer's gameplay mods of the replay).</summary>
         public static string? ExtraMods;
 
@@ -292,6 +297,14 @@ namespace LazerOracle
                 throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
 
             if (traceOn) UiTrace.Install();
+            if (AudioWav != null)
+            {
+                if (target != "player" || pixels) throw new ArgumentException("ui-tree --audio-wav: only for the player target without --pixels.");
+                UiAudioTap.Enabled = true;
+                UiAudioTap.AudioFile = AudioFile != null ? Path.GetFullPath(AudioFile) : null;
+                UiAudioTap.WavPath = Path.GetFullPath(AudioWav);
+                UiAudioTap.Install();
+            }
             // Only pixel captures: the fixed load order moves tree floats by ~1e-5 px, and trees already repeat run to run.
             if (pixels) UiDeterminism.Install();
             UiAtlasLog.InstallIfRequested();
@@ -360,11 +373,14 @@ namespace LazerOracle
             if (script != null && game.ScriptNext < script.Events.Count)
                 throw new InvalidOperationException($"ui-tree: the run ended before the script was used up ({game.ScriptNext} of {script.Events.Count} events injected; the last snapshot time is before the last event).");
 
-            if (game.Snapshots.Count != times.Length)
+            if (game.Snapshots.Count != times.Length && !UiAudioTap.Enabled)
                 throw new InvalidOperationException($"ui-tree: the host ended after {game.Snapshots.Count} of {times.Length} snapshots");
 
             if (captureError != null)
                 throw new InvalidOperationException("ui-tree --pixels: capture failed: " + captureError);
+
+            if (UiAudioTap.Enabled)
+                UiAudioTap.Write(UiAudioTap.WavPath!, "\"map_md5\": " + JsonOut.Str(map!.Md5) + ", \"mods\": " + JsonOut.StrArray(map.ModCodes) + ", \"step_ms\": " + JsonSerializer.Serialize(stepMs));
 
             write(absOut, target, map, size, stepMs, game, wall.ElapsedMilliseconds, rendererText, windowText);
         }
@@ -522,6 +538,8 @@ namespace LazerOracle
             {
                 // The window size of a headless host is this setting (GameHost.UpdateFrame sets Root.Size from it when there is no window).
                 defaultOverrides[FrameworkSetting.WindowedSize] = size;
+                // the audio tap needs the audio thread's frame to run in the host loop, in the same order every time
+                if (UiAudioTap.Enabled) defaultOverrides[FrameworkSetting.ExecutionMode] = ExecutionMode.SingleThread;
                 base.SetupConfig(defaultOverrides);
             }
 
@@ -666,8 +684,18 @@ namespace LazerOracle
 
                 if (map != null)
                 {
-                    map.Working.TrackFactory = length => { var t = new SteppedTrack(Clock, length); tracks.Add(t); return t; };
+                    if (UiAudioTap.Enabled && UiAudioTap.AudioFile != null)
+                        map.Working.TrackFactory = length => UiAudioTap.MakeTrack(Audio, UiAudioTap.AudioFile);
+                    else
+                        map.Working.TrackFactory = length => { var t = new SteppedTrack(Clock, length); tracks.Add(t); return t; };
                     map.Working.LoadTrack();
+                    if (UiAudioTap.Enabled)
+                    {
+                        var ci = System.Globalization.CultureInfo.InvariantCulture;
+                        // --audio-music-volume 0: the music plays (so the clock is the same) but is not heard: the hit sounds alone
+                        if (UiAudioTap.MusicVolume != null) Audio.VolumeTrack.Value = UiAudioTap.MusicVolume.Value;
+                        UiAudioTap.Volumes = ("{\"master\": " + Audio.Volume.Value.ToString("R", ci) + ", \"track\": " + Audio.VolumeTrack.Value.ToString("R", ci) + ", \"effect\": " + Audio.VolumeSample.Value.ToString("R", ci) + ", \"hitsound\": " + LocalConfig.Get<double>(OsuSetting.HitsoundVolume).ToString("R", ci) + "}");
+                    }
                     Beatmap.Value = map.Working;
                     Ruleset.Value = map.Ruleset.RulesetInfo;
 
