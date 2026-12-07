@@ -663,6 +663,11 @@ impl Hud {
         tree.set_y(self.bottom_right, y);
     }
 
+    /// `OsuSetting.FadePlayfieldWhenHealthLow` (the red edges of low health), checked every frame.
+    pub fn set_fade_playfield(&mut self, tree: &mut Tree, on: bool) {
+        self.failing.set_enabled(tree, on);
+    }
+
     /// `OsuSetting.ScoreDisplayMode` changed (or is set at load): lazer's `GameplayScoreCounter` scoreDisplayMode handler sets
     /// `RequiredDisplayDigits` to 6 for `Standardised` and 8 for `Classic` and shows the matching display score.
     // lazer: GameplayScoreCounter.load

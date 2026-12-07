@@ -206,8 +206,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("prefer_24_hour", true, true),
     // osu-rs: the update check at start (lazer checks whenever it is a deployed build; there is no switch)
     flag_spec("check_updates", true, true),
-    // menu cursor: only its tap sound is ported
-    flag_spec("cursor_rotation", true, false),
+    // MenuCursorContainer: turns while a button is held
+    flag_spec("cursor_rotation", true, true),
     // MenuTipDisplay is not ported
     flag_spec("menu_tips", true, false),
     // IntroScreen: the welcome voice sample
@@ -224,11 +224,11 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("star_fountains", true, true),
     // ComboEffects
     flag_spec("always_first_combo_break", true, true),
-    // FailingLayer's fade option is fixed on
-    flag_spec("fade_playfield", true, false),
+    // FailingLayer and the fail animation's red flash
+    flag_spec("fade_playfield", true, true),
     // beatmap skins, colours and storyboards: the player loader shows the toggles but nothing reads them
     flag_spec("beatmap_skins", true, false),
-    flag_spec("beatmap_colours", true, false),
+    flag_spec("beatmap_colours", true, true),
     // BeatmapSkinProvidingContainer: the map's own hit sound files
     flag_spec("beatmap_hitsounds", true, true),
     flag_spec("storyboard", true, false),
@@ -236,7 +236,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("replay_overlay", true, false),
     flag_spec("key_overlay", false, false),
     flag_spec("leaderboard", true, false),
-    flag_spec("require_hold", false, false),
+    // HoldForMenuButton.HoldButton: Esc has to be held for the hold delay (the HUD button itself does not take the pointer yet)
+    flag_spec("require_hold", false, true),
     flag_spec("show_hold_button", false, false),
     flag_spec("health_when_cant_fail", true, false),
     flag_spec("auto_cursor_size", false, true),
@@ -315,7 +316,7 @@ pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("threading", &["Single thread", "Multithreaded"], 1, false),
     choice_spec("screenshot_format", &["JPG (web-friendly)", "PNG (lossless)"], 0, true),
     choice_spec("audio_device", &["Default"], 0, false),
-    choice_spec("playfield_border", &["None", "Corners", "Full"], 0, false),
+    choice_spec("playfield_border", &["None", "Corners", "Full"], 0, true),
 ];
 
 /// The bindables of the settings overlay.

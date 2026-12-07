@@ -200,7 +200,7 @@ impl Legacy {
 
     /// The combo colour of an object, normalised as `DrawableHitObject.UpdateComboColour` does.
     pub fn combo_colour(&self, index: i32, with_offsets: i32, map_colours: &[[u8; 3]]) -> Color {
-        let c = if self.map_colours && !map_colours.is_empty() {
+        let c = if self.map_colours && crate::settings::beatmap_colours() && !map_colours.is_empty() {
             let c = map_colours[with_offsets.rem_euclid(map_colours.len() as i32) as usize];
             [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0]
         } else {

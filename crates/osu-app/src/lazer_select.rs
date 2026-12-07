@@ -738,6 +738,7 @@ impl LazerSelect {
         self.follow_settings();
         self.host.screen.model.true_random = crate::settings::true_random();
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
+        self.host.cursor_rotation = crate::settings::cursor_rotation();
         self.bg.pump_host(host, dt);
         let events = self.host.frame(now);
         self.tick_stars();

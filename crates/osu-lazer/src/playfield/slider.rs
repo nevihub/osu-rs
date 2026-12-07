@@ -10,7 +10,7 @@
 use super::dho::{apply_dim, base_initial, result_name, run_update_state, StateHooks, Timing};
 use super::nested::{Nested, NestedPool};
 use super::PlayfieldAssets;
-use crate::argon::colour::{accent_colour, darken, opacity};
+use crate::argon::colour::{darken, opacity};
 use crate::argon::fx::{fade_colour, fade_in_from_zero, fade_out, scale_to};
 use crate::argon::main_circle_piece::{GRADIENT_THICKNESS, OUTER_GRADIENT_SIZE};
 use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars, OBJECT_DIMENSIONS, OBJECT_RADIUS};
@@ -144,7 +144,7 @@ impl DrawableSlider {
             tree.set_anchor(n, Anchor::CENTRE);
             tree.set_origin(n, Anchor::CENTRE);
         };
-        let accent = accent_colour(&skin.combo_colours, obj.combo_index, skin.combo_colour_normalisation);
+        let accent = skin.accent(obj.combo_index, obj.combo_index_with_offsets);
         let mut circulars = Vec::new();
 
         let root = tree.add_with_depth(parent, Kind::Container, depth);
@@ -310,6 +310,7 @@ impl DrawableSlider {
             time_preempt: slider.nested[head_n].time_preempt,
             time_fade_in: slider.nested[head_n].time_fade_in,
             combo_index: obj.combo_index,
+            combo_index_with_offsets: obj.combo_index_with_offsets,
             index_in_combo: obj.index_in_combo,
             windows: obj.hit_windows,
             position: None,

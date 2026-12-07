@@ -467,8 +467,6 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
     let hud = load_hud(up, stack)?;
 
     let palette: Vec<Color> = stack.combo_colours().iter().map(|c| colour(*c)).collect();
-    let beatmap_skins = index.setting_bool("BeatmapSkins").unwrap_or(true);
-    let beatmap_colours = index.setting_bool("BeatmapColours").unwrap_or(true);
     Ok(Legacy {
         name: String::new(),
         load_ms: 0.0,
@@ -480,7 +478,9 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex) -> Result<Lega
         auto_cursor_size: index.setting_bool("AutoCursorSize").unwrap_or(false),
         combo_normalisation: index.setting_f64("ComboColourNormalisationAmount").unwrap_or(0.2) as f32,
         palette,
-        map_colours: beatmap_skins && beatmap_colours,
+        // lazer: `BeatmapColours` alone gates the map's combo colours (`SkinProvidingContainer.AllowColourLookup`); osu-rs's own setting
+        // is read when a colour is picked (`Legacy::combo_colour`)
+        map_colours: true,
         hit,
         head,
         tail,

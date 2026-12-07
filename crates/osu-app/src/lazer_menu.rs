@@ -210,6 +210,7 @@ pub struct LazerMenu {
     emitter: Emitter,
     content: NodeId,
     cursor: NodeId,
+    drag: osu_lazer::cursor::DragRotation,
     inputs: Vec<Input>,
     size: Vec2,
     started: Instant,
@@ -296,6 +297,7 @@ impl LazerMenu {
             emitter: Emitter::new(),
             content,
             cursor,
+            drag: Default::default(),
             inputs: Vec::new(),
             size,
             started: Instant::now(),
@@ -362,10 +364,20 @@ impl LazerMenu {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.mouse = Some(v2(x, y));
+        let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, v2(x, y));
+        self.drag.mouse_move(&mut self.tree, self.cursor, local);
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        if let Some(m) = self.mouse {
+            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
+            if down {
+                self.drag.mouse_down(crate::settings::cursor_rotation(), local);
+            } else {
+                self.drag.mouse_up(&mut self.tree, self.cursor);
+            }
+        }
         self.inputs.push(Input::MouseButton(b, down));
     }
 
@@ -543,6 +555,7 @@ impl LazerMenu {
             let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
             self.tree.set_position(self.cursor, local);
         }
+        self.drag.tick(self.now());
         // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live)
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });

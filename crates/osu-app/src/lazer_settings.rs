@@ -114,6 +114,10 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
             "auto_cursor_size" => s.auto_cursor_size = *v,
+            "cursor_rotation" => s.cursor_rotation = *v,
+            "require_hold" => s.require_hold = *v,
+            "beatmap_colours" => s.beatmap_colours = *v,
+            "fade_playfield" => s.fade_playfield = *v,
             // a control of a feature osu-rs does not have is disabled and never reports a change
             other => debug_assert!(false, "no setting behind the flag {other}"),
         },
@@ -127,6 +131,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         SettingChange::Choice(key, i) => match *key {
             // lazer: RandomSelectAlgorithm: RandomPermutation (never repeat), Random
             "random_algorithm" => s.true_random = *i == 1,
+            // lazer: PlayfieldBorderStyle: None, Corners, Full
+            "playfield_border" => s.playfield_border = (*i).min(2) as u8,
             // lazer: ModSelectHotkeyStyle: Sequential, Classic
             "hotkey_style" => s.mod_hotkeys_classic = *i == 1,
             // lazer: ScoringMode: Standardised, Classic
@@ -197,6 +203,11 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("mod_search_active").set_silent(s.mod_search_active);
     m.choice("hotkey_style").set_silent(usize::from(s.mod_hotkeys_classic));
     m.flag("auto_cursor_size").set_silent(s.auto_cursor_size);
+    m.flag("cursor_rotation").set_silent(s.cursor_rotation);
+    m.flag("require_hold").set_silent(s.require_hold);
+    m.flag("beatmap_colours").set_silent(s.beatmap_colours);
+    m.flag("fade_playfield").set_silent(s.fade_playfield);
+    m.choice("playfield_border").set_silent(s.playfield_border.min(2) as usize);
     m.flag("song_select_blur").set_silent(s.song_select_blur);
     m.flag("show_unicode").set_silent(s.show_unicode);
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
@@ -797,13 +808,24 @@ mod tests {
     #[test]
     fn controls_without_a_feature_are_disabled() {
         let (m, ..) = model_for(&Settings::default());
-        for key in ["cursor_rotation", "menu_tips", "fade_playfield", "key_overlay", "mouse_disable_wheel"] {
+        for key in ["menu_tips", "key_overlay", "mouse_disable_wheel"] {
             let f = m.flag(key);
             assert!(f.disabled.get(), "{key}");
             assert!(!f.set(!f.get()), "{key}");
         }
         assert!(!m.num("ui_scale").disabled.get() && m.num("ui_scale").set(1.2));
         assert!(m.choice("hud_mode").disabled.get());
+        // the gameplay settings that are wired now: they are enabled and apply_change stores them
+        for key in ["cursor_rotation", "fade_playfield", "require_hold", "beatmap_colours"] {
+            assert!(!m.flag(key).disabled.get(), "{key}");
+        }
+        assert!(!m.choice("playfield_border").disabled.get());
+        let mut s = Settings::default();
+        for (key, v) in [("cursor_rotation", false), ("fade_playfield", false), ("require_hold", true), ("beatmap_colours", false)] {
+            assert!(apply_change(&mut s, &SettingChange::Flag(key, v), &[], &[]));
+        }
+        assert!(apply_change(&mut s, &SettingChange::Choice("playfield_border", 2), &[], &[]));
+        assert_eq!((s.cursor_rotation, s.fade_playfield, s.require_hold, s.beatmap_colours, s.playfield_border), (false, false, true, false, 2));
         assert_eq!(m.take_changes().len(), 1, "only the UI scale (now wired) reported a change");
         // the ones that are wired are enabled
         assert!(!m.flag("menu_voice").disabled.get() && !m.num("hold_delay").disabled.get() && !m.choice("random_algorithm").disabled.get());

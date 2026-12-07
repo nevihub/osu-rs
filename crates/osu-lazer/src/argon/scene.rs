@@ -16,6 +16,8 @@ pub const PLAYFIELD_BASE_SIZE: (f32, f32) = (512.0, 384.0);
 
 /// The ancestors of the `HitObjectContainer` for a window of `width` x `height` (the root node's size), and the container itself.
 pub struct Stage {
+    /// `OsuPlayfield.borderContainer`, which holds the `PlayfieldBorder`
+    pub border_container: NodeId,
     pub hit_object_container: NodeId,
     /// `OsuPlayfield`'s other layers, in its order: `SmokeContainer`, spinner proxies, `FollowPointRenderer`, `JudgementContainer`,
     /// the layer above the hit objects and the approach circle proxies.
@@ -83,7 +85,7 @@ impl Stage {
             tree.set_relative_size_axes(n, Axes::BOTH);
             n
         };
-        layer(tree, "Container");
+        let border_container = layer(tree, "Container");
         let smoke = layer(tree, "SmokeContainer");
         let spinner_proxies = layer(tree, "ProxyContainer");
         let follow_points = layer(tree, "FollowPointRenderer");
@@ -92,7 +94,7 @@ impl Stage {
         let judgement_above = layer(tree, "Container");
         let approach_proxies = layer(tree, "ProxyContainer");
 
-        let mut stage = Stage { hit_object_container: hoc, smoke, spinner_proxies, follow_points, judgement_layer, judgement_above, approach_proxies, playfield, scaling_container: scaling, parent, content, fit };
+        let mut stage = Stage { border_container, hit_object_container: hoc, smoke, spinner_proxies, follow_points, judgement_layer, judgement_above, approach_proxies, playfield, scaling_container: scaling, parent, content, fit };
         stage.update_scaling(tree, fit);
         stage
     }

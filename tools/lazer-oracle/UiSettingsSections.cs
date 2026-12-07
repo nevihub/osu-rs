@@ -133,7 +133,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = UserInterfaceStrings.CursorRotation,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.CursorRotation))
+                    Current = config.GetBindable<bool>(OsuSetting.CursorRotation)
                 })
                 {
                     Keywords = [@"spin"],
@@ -353,7 +353,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = GameplaySettingsStrings.FadePlayfieldWhenHealthLow,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.FadePlayfieldWhenHealthLow)),
+                    Current = config.GetBindable<bool>(OsuSetting.FadePlayfieldWhenHealthLow),
                 }),
             };
         }
@@ -380,7 +380,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = SkinSettingsStrings.BeatmapColours,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.BeatmapColours))
+                    Current = config.GetBindable<bool>(OsuSetting.BeatmapColours)
                 })
                 {
                     Keywords = new[] { "combo", "override", "color" },
@@ -449,7 +449,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = GameplaySettingsStrings.AlwaysRequireHoldForMenu,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.AlwaysRequireHoldingForPause)),
+                    Current = config.GetBindable<bool>(OsuSetting.AlwaysRequireHoldingForPause),
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {
@@ -550,7 +550,6 @@ namespace LazerOracle
             Oracle.Off(config.GetBindable<bool>(OsuRulesetSetting.HitAnimations));
             Oracle.Off(config.GetBindable<bool>(OsuRulesetSetting.ShowCursorTrail));
             Oracle.Off(config.GetBindable<bool>(OsuRulesetSetting.ShowCursorRipples));
-            Oracle.Off(config.GetBindable<PlayfieldBorderStyle>(OsuRulesetSetting.PlayfieldBorderStyle));
         }
     }
 

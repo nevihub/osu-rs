@@ -82,6 +82,7 @@ struct Stage {
     content: NodeId,
     stack: NodeId,
     cursor: NodeId,
+    drag: osu_lazer::cursor::DragRotation,
     inputs: Vec<Input>,
     size: Vec2,
     started: Instant,
@@ -121,7 +122,7 @@ impl Stage {
         tree.set_scale(cur, Vec2::splat(MENU_CURSOR_SCALE));
         tree.set_texture(cur, cursor);
         tree.set_alpha(cur, 0.0);
-        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, inputs: Vec::new(), size, started: Instant::now(), manual: None, mouse: None }
+        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, drag: Default::default(), inputs: Vec::new(), size, started: Instant::now(), manual: None, mouse: None }
     }
 
     fn now(&self) -> f64 {
@@ -141,10 +142,20 @@ impl Stage {
 
     fn mouse_move(&mut self, x: f32, y: f32) {
         self.mouse = Some(v2(x, y));
+        let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, v2(x, y));
+        self.drag.mouse_move(&mut self.tree, self.cursor, local);
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
     fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        if let Some(m) = self.mouse {
+            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
+            if down {
+                self.drag.mouse_down(crate::settings::cursor_rotation(), local);
+            } else {
+                self.drag.mouse_up(&mut self.tree, self.cursor);
+            }
+        }
         self.inputs.push(Input::MouseButton(b, down));
     }
 
@@ -170,6 +181,7 @@ impl Stage {
             let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
             self.tree.set_position(self.cursor, local);
         }
+        self.drag.tick(self.now());
         // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize`
         self.tree.set_scale(self.cursor, Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() { 1.0 } else { 0.0 });
@@ -237,6 +249,8 @@ pub enum LoaderAction {
     HitsoundVolume(f64),
     /// `OsuSetting.MouseDisableButtons`
     DisableClicks(bool),
+    /// `OsuSetting.BeatmapColours`
+    BeatmapColours(bool),
     AdjustVolume { delta: f32, precise: bool },
     /// `PlayerLoader.volumeAdjustment` on the track (a fade, or the adjustment added or removed at 1)
     TrackVolume { value: f64, duration: f64, easing: osu_ui::Easing },
@@ -365,6 +379,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::DimChanged(v) => out.push(LoaderAction::Dim(v)),
                 PlayerLoaderEvent::HitsoundVolumeChanged(v) => out.push(LoaderAction::HitsoundVolume(v)),
                 PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),
+                PlayerLoaderEvent::BeatmapColoursChanged(v) => out.push(LoaderAction::BeatmapColours(v)),
                 PlayerLoaderEvent::AdjustVolume { delta, precise } => out.push(LoaderAction::AdjustVolume { delta, precise }),
                 PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, blur }) => {
                     // lazer: PlayerLoader.Update `b.BlurAmount.Value`; the one picture moves to it on the renderer (`Background.BlurTo`)
@@ -378,13 +393,12 @@ impl LoaderRun {
                 // (`MenuExit::Prepare`, the play's own decode takes the one sound engine), where lazer's `Track.Stop()` of `OnSuspending` comes
                 // when the play is pushed, so the loader's music (with its volume fade and filters) goes silent early. Upgrade by keeping the
                 // preview playing during the load, which needs the play's decode to run beside it (more than an hour: engine ownership).
-                // Blur is taken above; storyboard, beatmap skins, colours, combo colour normalisation and beatmap hit sounds have no setting in
+                // Blur is taken above; storyboard, beatmap skins, combo colour normalisation and beatmap hit sounds have no setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
                 PlayerLoaderEvent::TrackStop
                 | PlayerLoaderEvent::BlurChanged(_)
                 | PlayerLoaderEvent::ShowStoryboardChanged(_)
                 | PlayerLoaderEvent::BeatmapSkinsChanged(_)
-                | PlayerLoaderEvent::BeatmapColoursChanged(_)
                 | PlayerLoaderEvent::ComboColourNormalisationChanged(_)
                 | PlayerLoaderEvent::BeatmapHitsoundsChanged(_)
                 | PlayerLoaderEvent::UserBlocked(_) => {}

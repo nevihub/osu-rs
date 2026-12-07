@@ -177,6 +177,8 @@ pub(crate) struct App {
     mouse_buttons: bool,
     /// The held quick-retry key (stable's `keyQuickRetry`) and its black fade.
     retry_hold: crate::play_keys::RetryHold,
+    /// `HoldForMenuButton.HoldButton` with `AlwaysRequireHoldingForPause`: Esc held to pause
+    pause_hold: crate::play_keys::RetryHold,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
     /// The `HitsoundVolume` the sounds were last scaled to.
@@ -605,6 +607,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         fail_at: None,
         mouse_buttons,
         retry_hold: crate::play_keys::RetryHold::default(),
+        pause_hold: crate::play_keys::RetryHold::default(),
         sounds,
         hitsound_seen: crate::settings::hitsound_volume(),
         beats,
@@ -1196,6 +1199,10 @@ impl App {
             if code == keys.quick_retry {
                 self.retry_hold.release_with(self.clock_ms(), crate::settings::hold_delay());
             }
+            // lazer: HoldButton.OnReleased(Back / PauseGameplay): AbortConfirm
+            if code == keys.pause {
+                self.pause_hold = crate::play_keys::RetryHold::default();
+            }
             return;
         }
         if self.screen != Screen::Play {
@@ -1236,6 +1243,14 @@ impl App {
         }
         // The keys stable binds (the user's own bindings, see [`crate::keys`]).
         if code == keys.pause {
+            // lazer: HoldButton.OnPressed: with `AlwaysRequireHoldingForPause` the pause waits for `UIHoldActivationDelay` (BeginConfirm), else it is
+            // at once (Confirm). Held down, a repeat does not start over.
+            if crate::settings::require_hold() && live {
+                if !repeat {
+                    self.pause_hold.press(self.clock_ms());
+                }
+                return;
+            }
             // stable: opens the pause menu (Continue, Retry, Back); leaving is from there.
             return self.open_pause();
         }
@@ -1684,6 +1699,10 @@ impl App {
         }
         // lazer: HoldToConfirmOverlay.audioVolume = 1 - progress on the tracks and on the samples; the track mixer's filters and volume
         // adjustments (dialog, loader) move with this frame's clock
+        if tick_retry_hold(&mut self.pause_hold, self.screen == Screen::Play, hold_now) {
+            self.pause_hold = crate::play_keys::RetryHold::default();
+            self.open_pause();
+        }
         crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
         crate::track_fx::apply(&self.audio);
         self.audio.set_volumes(self.settings.master, self.settings.music, crate::track_fx::effects_gain());

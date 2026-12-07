@@ -9,6 +9,7 @@
 //! transforms and the objects' `Update` / `UpdateAfterChildren` work.
 
 pub mod blinds;
+pub mod border;
 pub mod capture;
 pub mod cursor;
 pub mod cursor_trail;
@@ -22,7 +23,6 @@ pub mod slider;
 pub mod spinner;
 
 use crate::argon::circle::HitResult as CircleResult;
-use crate::argon::colour::accent_colour;
 use crate::argon::visibility::{ObjectVisibility, VisibilityMods};
 use crate::argon::{ArgonSkin, DrawableHitCircle, Stage};
 use osu_core::{HitObject, HitObjectKind, NestedKind as CoreNested, PlayableBeatmap};
@@ -94,6 +94,7 @@ enum Slot {
 /// The playfield: layers, objects and the per-frame work.
 pub struct Playfield {
     pub stage: Stage,
+    border: border::PlayfieldBorder,
     follow_points: FollowPointRenderer,
     skin: ArgonSkin,
     assets: PlayfieldAssets,
@@ -203,7 +204,9 @@ pub fn slider_mesh_jobs(objects: &[HitObject], mesh_id_base: u64) -> Vec<MeshJob
 impl Playfield {
     /// `mesh_id_base`: the first of the renderer mesh ids of this playfield's slider bodies (`slider_mesh_id`); give each map its own
     /// range so a map's meshes are never taken for another's.
-    pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, map: Arc<PlayableBeatmap>, skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
+    pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, map: Arc<PlayableBeatmap>, mut skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
+        // the map's own `[Colours]` (`LegacyBeatmapSkin.Configuration.ComboColours`), as `Color4(byte, byte, byte, 255)`
+        skin.map_combo_colours = map.combo_colours.iter().map(|c| crate::argon::colour::color4_bytes(c[0], c[1], c[2], 255)).collect();
         let objects = &map.objects;
         let stage = Stage::new(tree, parent);
         let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(),
@@ -217,7 +220,8 @@ impl Playfield {
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone(), skin.legacy.as_deref());
         let len = objects.len();
-        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
+        let border = border::PlayfieldBorder::add(tree, stage.border_container, map.difficulty.cs);
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -259,6 +263,11 @@ impl Playfield {
         } else {
             None
         };
+    }
+
+    /// `OsuRulesetSetting.PlayfieldBorderStyle` (checked every frame; the same style does nothing).
+    pub fn set_border_style(&mut self, tree: &mut Tree, style: border::PlayfieldBorderStyle) {
+        self.border.set_style(tree, style);
     }
 
     /// The cursor's node (`OsuCursorContainer`), for a host that draws it over other layers (see [`flashlight::add_node`]).
@@ -548,7 +557,7 @@ impl Playfield {
             (HitObjectKind::Slider(sl), Some(k)) => (sl.nested[k].position + o.stack_offset(), sl.nested[k].start_time + j.time_offset),
             (_, _) => (o.stacked_position(), o.end_time + j.time_offset),
         };
-        let accent = accent_colour(&self.skin.combo_colours, o.combo_index, self.skin.combo_colour_normalisation);
+        let accent = self.skin.accent(o.combo_index, o.combo_index_with_offsets);
         let judged = Judged { result: j.result, time, position, scale: o.scale, accent, triangles: self.skin.is_triangles(), legacy: self.skin.legacy.clone() };
         self.queued.push(judged);
     }

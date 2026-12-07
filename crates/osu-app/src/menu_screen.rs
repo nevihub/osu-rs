@@ -773,6 +773,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             dim: f64::from(settings.dim),
             hitsound_volume: f64::from(settings.hitsound),
             disable_clicks: settings.disable_mouse_buttons,
+            beatmap_colours: settings.beatmap_colours,
             offset,
             ..Default::default()
         };
@@ -985,6 +986,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             // lazer: DrawableRuleset binds its gameplay mixer to HitsoundVolume; the play reads the setting live (`App::play_sounds`)
             LoaderAction::HitsoundVolume(v) => {
                 crate::settings::update_live(|s| s.hitsound = v as f32);
+            }
+            LoaderAction::BeatmapColours(b) => {
+                crate::settings::update_live(|s| s.beatmap_colours = b);
             }
             LoaderAction::DisableClicks(b) => {
                 crate::settings::update_live(|s| s.disable_mouse_buttons = b);

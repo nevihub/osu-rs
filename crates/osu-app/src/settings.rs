@@ -243,6 +243,16 @@ pub struct Settings {
     pub positional: Option<f32>,
     /// The map's own hit sound files take part (lazer: `BeatmapHitsounds`); `None`: lazer's `game.ini`.
     pub beatmap_hitsounds: Option<bool>,
+    /// The menu cursor turns while a button is held (lazer: `OsuSetting.CursorRotation`, default on).
+    pub cursor_rotation: bool,
+    /// The playfield's edges flash red when health is low, and the fail animation flashes (lazer: `FadePlayfieldWhenHealthLow`, default on).
+    pub fade_playfield: bool,
+    /// The map's own combo colours come before the skin's (lazer: `OsuSetting.BeatmapColours`, default on).
+    pub beatmap_colours: bool,
+    /// Esc must be held to pause a play (lazer: `OsuSetting.AlwaysRequireHoldingForPause`, default off).
+    pub require_hold: bool,
+    /// The playfield's border (lazer: `OsuRulesetSetting.PlayfieldBorderStyle`): 0 None, 1 Corners, 2 Full.
+    pub playfield_border: u8,
     /// The first combo break of a play always makes its sound (lazer: `AlwaysPlayFirstComboBreak`); `None`: lazer's `game.ini`.
     pub first_combo_break: Option<bool>,
     /// Run GPU submit and present on a second thread (default off; adds ~1 frame of visual latency; restart to apply).
@@ -310,6 +320,11 @@ impl Default for Settings {
             mod_hotkeys_classic: false,
             mod_search_active: true,
             classic_score: false,
+            cursor_rotation: true,
+            fade_playfield: true,
+            playfield_border: 0,
+            require_hold: false,
+            beatmap_colours: true,
             positional: None,
             beatmap_hitsounds: None,
             first_combo_break: None,
@@ -375,6 +390,11 @@ impl Settings {
             "mod_select_text_search_starts_active": self.mod_search_active,
             // lazer: game.ini's ScoreDisplayMode, the `ScoringMode` name
             "score_display_mode": if self.classic_score { "Classic" } else { "Standardised" },
+            "cursor_rotation": self.cursor_rotation,
+            "always_require_holding_for_pause": self.require_hold,
+            "beatmap_colours": self.beatmap_colours,
+            "fade_playfield_when_health_low": self.fade_playfield,
+            "playfield_border_style": PLAYFIELD_BORDER_NAMES[self.playfield_border.min(2) as usize],
             "positional_hitsounds_level": self.positional,
             "beatmap_hitsounds": self.beatmap_hitsounds,
             "always_play_first_combo_break": self.first_combo_break,
@@ -509,6 +529,21 @@ impl Settings {
         }
         if let Some(b) = flag("random_select_true_random") {
             s.true_random = b;
+        }
+        if let Some(b) = flag("beatmap_colours") {
+            s.beatmap_colours = b;
+        }
+        if let Some(b) = flag("always_require_holding_for_pause") {
+            s.require_hold = b;
+        }
+        if let Some(b) = flag("cursor_rotation") {
+            s.cursor_rotation = b;
+        }
+        if let Some(b) = flag("fade_playfield_when_health_low") {
+            s.fade_playfield = b;
+        }
+        if let Some(m) = v.get("playfield_border_style").and_then(Value::as_str) {
+            s.playfield_border = ["none", "corners", "full"].iter().position(|n| m.eq_ignore_ascii_case(n)).unwrap_or(0) as u8;
         }
         if let Some(m) = v.get("score_display_mode").and_then(Value::as_str) {
             s.classic_score = m.eq_ignore_ascii_case("Classic");
@@ -762,6 +797,12 @@ static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
 static PREFER_24: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
+const PLAYFIELD_BORDER_NAMES: [&str; 3] = ["None", "Corners", "Full"];
+static BEATMAP_COLOURS: AtomicBool = AtomicBool::new(true);
+static REQUIRE_HOLD: AtomicBool = AtomicBool::new(false);
+static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
+static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
+static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
 /// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
 static SAMPLE_VOLUME: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HITSOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3F19_999A);
@@ -796,6 +837,11 @@ fn publish(s: &Settings) {
     PREFER_24.store(s.prefer_24_hour, Ordering::Relaxed);
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
+    CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
+    REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
+    BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
+    FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
+    PLAYFIELD_BORDER.store(s.playfield_border as u32, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
     SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
     HITSOUND_VOLUME.store(s.hitsound.to_bits(), Ordering::Relaxed);
@@ -1036,6 +1082,36 @@ pub fn true_random() -> bool {
     TRUE_RANDOM.load(Ordering::Relaxed)
 }
 
+/// lazer: `OsuSetting.BeatmapColours` (the map's combo colours before the skin's).
+pub fn beatmap_colours() -> bool {
+    let _ = cell();
+    BEATMAP_COLOURS.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuSetting.AlwaysRequireHoldingForPause`.
+pub fn require_hold() -> bool {
+    let _ = cell();
+    REQUIRE_HOLD.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuSetting.CursorRotation` (the menu cursor turns while a button is held).
+pub fn cursor_rotation() -> bool {
+    let _ = cell();
+    CURSOR_ROTATION.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuSetting.FadePlayfieldWhenHealthLow`.
+pub fn fade_playfield() -> bool {
+    let _ = cell();
+    FADE_PLAYFIELD.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuRulesetSetting.PlayfieldBorderStyle`: 0 None, 1 Corners, 2 Full.
+pub fn playfield_border() -> u8 {
+    let _ = cell();
+    PLAYFIELD_BORDER.load(Ordering::Relaxed) as u8
+}
+
 /// lazer: `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic` (read by the HUD, the results screen and the song select scores).
 /// Presentation Stable with "Stable rules" on shows the Classic score, whatever the score display setting says.
 pub fn classic_score() -> bool {
@@ -1103,6 +1179,17 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);
+    }
+
+    /// The gameplay settings of lazer's defaults (cursor rotation, red fade, no border, map colours, no hold) and a file with them changed.
+    #[test]
+    fn gameplay_settings_default_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!((d.cursor_rotation, d.fade_playfield, d.playfield_border, d.require_hold, d.beatmap_colours), (true, true, 0, false, true));
+        let s = Settings { cursor_rotation: false, fade_playfield: false, playfield_border: 2, require_hold: true, beatmap_colours: false, ..Settings::default() };
+        assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);
+        let named = Settings::from_json(&serde_json::json!({"playfield_border_style": "corners"}), &Settings::default());
+        assert_eq!(named.playfield_border, 1);
     }
 
     #[test]

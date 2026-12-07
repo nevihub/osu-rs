@@ -187,6 +187,9 @@ pub struct SongSelectHost {
     pub cursor_visible: bool,
     /// lazer: `OsuSetting.MenuCursorSize` (the host sets the player's value; default 1)
     pub menu_cursor_size: f32,
+    /// `OsuSetting.CursorRotation`
+    pub cursor_rotation: bool,
+    drag: crate::cursor::DragRotation,
     /// where the mod select goes (between the screen and the footer)
     mods_node: NodeId,
     assets: std::path::PathBuf,
@@ -277,6 +280,8 @@ impl SongSelectHost {
             mouse: None,
             cursor_visible: true,
             menu_cursor_size: MENU_CURSOR_SIZE,
+            cursor_rotation: true,
+            drag: Default::default(),
             mods_node,
             assets: assets.to_path_buf(),
             playback: env.hover_playback.clone(),
@@ -439,10 +444,20 @@ impl SongSelectHost {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.mouse = Some(v2(x, y));
+        let local = crate::screen_fx::child_position_at(&self.tree, self.content, v2(x, y));
+        self.drag.mouse_move(&mut self.tree, self.cursor, local);
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        if let Some(m) = self.mouse {
+            let local = crate::screen_fx::child_position_at(&self.tree, self.content, m);
+            if down {
+                self.drag.mouse_down(self.cursor_rotation, local);
+            } else {
+                self.drag.mouse_up(&mut self.tree, self.cursor);
+            }
+        }
         self.inputs.push(Input::MouseButton(b, down));
     }
 
@@ -733,6 +748,7 @@ impl SongSelectHost {
             let local = crate::screen_fx::child_position_at(&self.tree, self.content, m);
             self.tree.set_position(self.cursor, local);
         }
+        self.drag.tick(now);
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(self.menu_cursor_size * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
         self.dialogs.update(&mut self.tree, &mut self.input, &mut self.dialog_pending);

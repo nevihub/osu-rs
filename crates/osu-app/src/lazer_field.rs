@@ -304,7 +304,9 @@ impl LazerField {
                 self.tree.set_colour(host, ColourInfo::from_color4(Color4::new(grey, grey, grey, 1.0)));
                 self.tree.set_alpha(black, 1.0);
                 // redFlashLayer.FadeOutFromOne(1000): the layer's alpha 1 -> 0 over its Red 0.6 colour
-                self.tree.set_alpha(flash, (1.0 - ms / 1000.0).clamp(0.0, 1.0) as f32);
+                // lazer: `if (config.Get<bool>(OsuSetting.FadePlayfieldWhenHealthLow)) redFlashLayer.FadeOutFromOne(1000)`
+                let flash_on = crate::settings::fade_playfield();
+                self.tree.set_alpha(flash, if flash_on { (1.0 - ms / 1000.0).clamp(0.0, 1.0) as f32 } else { 0.0 });
             }
             None if self.fail_active => {
                 self.fail_active = false;
@@ -412,6 +414,7 @@ impl LazerField {
                 let s = crate::settings::current();
                 b.playfield.set_cursor_scale(&mut self.tree, Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs));
             }
+            b.playfield.set_border_style(&mut self.tree, osu_lazer::playfield::border::PlayfieldBorderStyle::from_index(crate::settings::playfield_border() as usize));
             // lazer: KiaiGameplayFountains.Update (a `BeatSyncedContainer` on the gameplay clock; `StarFountains` turns it on)
             if let Some(f) = b.fountains.as_mut() {
                 let effect = v.map.control_points.effect_point_at(v.t);
@@ -484,6 +487,8 @@ impl LazerField {
         };
         let mut skin = skin;
         skin.sample_lengths = self.sample_lengths.clone();
+        // lazer: `Player` binds `rulesetSkinProvider.BeatmapColours` to the setting (read at the play's start; shortcut: not live)
+        skin.use_map_colours = crate::settings::beatmap_colours();
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
         let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), Arc::clone(v.map), skin, assets, v.mesh_id_base);
         playfield.exclude(&left_out);

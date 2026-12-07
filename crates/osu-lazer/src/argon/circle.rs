@@ -10,7 +10,7 @@
 //! present once its lifetime has started; never changes what is drawn), and the proxy of the approach circle (osu-ui has no proxy
 //! drawables: the approach circle is drawn inside its circle, where lazer draws it in the `approachCircles` layer above all circles).
 
-use super::colour::{accent_colour, color4_bytes};
+use super::colour::color4_bytes;
 use super::fx::{fade_colour, fade_in_from_zero, fade_out, fade_to, scale_to};
 use super::main_circle_piece::{ArgonMainCirclePiece, ArmedState};
 use super::pieces::{add_default_approach_circle, update_circulars, OBJECT_DIMENSIONS};
@@ -198,6 +198,8 @@ pub struct CircleInit<'a> {
     pub time_preempt: f64,
     pub time_fade_in: f64,
     pub combo_index: i32,
+    /// `IHasComboInformation.ComboIndexWithOffsets` (the beatmap skin's colour index)
+    pub combo_index_with_offsets: i32,
     pub index_in_combo: i32,
     pub windows: Option<HitWindows>,
     /// `StackedPosition`; `None` for a slider head (always drawn at 0, 0).
@@ -220,6 +222,7 @@ impl DrawableHitCircle {
             time_preempt: obj.time_preempt,
             time_fade_in: obj.time_fade_in,
             combo_index: obj.combo_index,
+            combo_index_with_offsets: obj.combo_index_with_offsets,
             index_in_combo: obj.index_in_combo,
             windows: obj.hit_windows,
             position: Some(obj.stacked_position()),
@@ -304,7 +307,7 @@ impl DrawableHitCircle {
         tree.set_lifetime(approach_circle, lifetime_start, f64::MAX);
 
         // DrawableHitObject.LoadComplete: UpdateComboColour (a bindable flow that reaches the pieces), then updateStateFromResult
-        let accent = accent_colour(&skin.combo_colours, obj.combo_index, skin.combo_colour_normalisation);
+        let accent = skin.accent(obj.combo_index, obj.combo_index_with_offsets);
         tree.set_hit_object(root, Some(HitObjectInfo { kind: obj.kind, start_time: obj.start_time, combo_index: obj.combo_index, index_in_combo: obj.index_in_combo, state: "Idle", result: "None" }));
         piece.set_index_in_combo(tree, obj.index_in_combo);
         piece.set_accent_colour(tree, accent);

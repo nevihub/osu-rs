@@ -1,4 +1,4 @@
-//! `MenuCursorContainer`: the menu cursor's tap samples. Only the sound is ported (the cursor's picture, its press animation and the
+//! `MenuCursorContainer`: the menu cursor's tap samples and its drag rotation (`DragRotation`; the cursor's picture and its press animation
 //! drag rotation draw nothing the slice checks); the node is full-screen and takes every pointer press first (it comes after the
 //! content in `GlobalCursorDisplay`'s children, so the input queue reaches it before the content's drawables).
 //!
@@ -49,4 +49,179 @@ pub fn add_menu_cursor(tree: &mut Tree, input: &mut InputManager, parent: NodeId
         }),
     );
     node
+}
+
+/// `MenuCursorContainer.DragRotationState`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragRotationState {
+    NotDragging,
+    DragStarted,
+    Rotating,
+}
+
+/// The menu cursor's spin while a button is held (`OsuSetting.CursorRotation`): the press point is the centre, and the cursor turns to
+/// face where the pointer went from it. The host feeds it the pointer in the cursor's parent space (the units the cursor's position is
+/// in) and the button events, and it turns the cursor node.
+///
+/// lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs MenuCursorContainer (`Update`, `OnMouseMove`, `OnMouseDown`, `OnMouseUp`)
+// shortcut: PopIn / PopOut do not reset the rotation (the host never hides the cursor with a state change), upgrade with a cursor that hides
+pub struct DragRotation {
+    state: DragRotationState,
+    position_mouse_down: Vec2,
+    last_move_position: Vec2,
+    /// the mouse buttons held (`e.HasAnyButtonPressed`)
+    held: u32,
+    /// the clock of the last `tick`
+    last_tick: Option<f64>,
+}
+
+impl Default for DragRotation {
+    fn default() -> Self {
+        DragRotation { state: DragRotationState::NotDragging, position_mouse_down: Vec2::ZERO, last_move_position: Vec2::ZERO, held: 0, last_tick: None }
+    }
+}
+
+impl DragRotation {
+    pub fn state(&self) -> DragRotationState {
+        self.state
+    }
+
+    /// `Update` at the host's clock `now` (ms): the frame time is the difference to the last call.
+    pub fn tick(&mut self, now: f64) {
+        let elapsed = self.last_tick.map_or(0.0, |l| (now - l).max(0.0));
+        self.last_tick = Some(now);
+        self.update(elapsed);
+    }
+
+    /// `MenuCursorContainer.Update`: the centre floats toward the pointer once it is more than 60 away. `elapsed` is the frame's ms.
+    pub fn update(&mut self, elapsed: f64) {
+        if self.state != DragRotationState::NotDragging && self.position_mouse_down.distance(self.last_move_position) > 60.0 {
+            // Interpolation.ValueAt(0.04f, positionMouseDown, lastMovePosition, 0, Clock.ElapsedFrameTime): the Vector2 overload, in floats
+            let current = 0.04f32;
+            let duration = elapsed as f32;
+            if !(duration == 0.0 || current == 0.0) {
+                let t = current / duration;
+                self.position_mouse_down = self.position_mouse_down + (self.last_move_position - self.position_mouse_down) * t;
+            }
+        }
+    }
+
+    /// `OnMouseMove`: `pos` is the pointer in the cursor's parent space.
+    pub fn mouse_move(&mut self, tree: &mut Tree, cursor: NodeId, pos: Vec2) {
+        if self.state == DragRotationState::NotDragging {
+            return;
+        }
+        self.last_move_position = pos;
+        let distance = pos.distance(self.position_mouse_down);
+        // don't start rotating until we're moved a minimum distance away from the mouse down location
+        if self.state == DragRotationState::DragStarted && distance > 80.0 {
+            self.state = DragRotationState::Rotating;
+        }
+        // don't rotate when distance is zero to avoid NaN
+        if self.state == DragRotationState::Rotating && distance > 0.0 {
+            let offset = pos - self.position_mouse_down;
+            let mut degrees = (-offset.x).atan2(offset.y).to_degrees() + 24.3;
+            let rotation = tree.node(cursor).rotation;
+            // always rotate in the direction of least distance
+            let mut diff = (degrees - rotation) % 360.0;
+            if diff < -180.0 {
+                diff += 360.0;
+            }
+            if diff > 180.0 {
+                diff -= 360.0;
+            }
+            degrees = rotation + diff;
+            tree.apply_op(cursor, Op::RotateTo { rotation: degrees, duration: 120.0, easing: Easing::OutQuint });
+        }
+    }
+
+    /// `OnMouseDown` (the rotation part): `enabled` is `CursorRotation`.
+    pub fn mouse_down(&mut self, enabled: bool, pos: Vec2) {
+        self.held += 1;
+        // if cursor is already rotating don't reset its rotate origin
+        if enabled && self.state != DragRotationState::Rotating {
+            self.state = DragRotationState::DragStarted;
+            self.position_mouse_down = pos;
+        }
+    }
+
+    /// `OnMouseUp` (the rotation part): the cursor springs back when no button is left.
+    pub fn mouse_up(&mut self, tree: &mut Tree, cursor: NodeId) {
+        self.held = self.held.saturating_sub(1);
+        if self.held == 0 && self.state != DragRotationState::NotDragging {
+            let rotation = tree.node(cursor).rotation;
+            let duration = 400.0 * (0.5 + f64::from((rotation / 960.0).abs()));
+            tree.apply_op(cursor, Op::RotateTo { rotation: 0.0, duration, easing: Easing::OutElasticQuarter });
+            self.state = DragRotationState::NotDragging;
+        }
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    fn cursor_in_tree() -> (Tree, ClockId, NodeId) {
+        let mut tree = Tree::new();
+        let clock = tree.add_clock(0.0);
+        let root = tree.root();
+        let n = tree.add(root, Kind::Container);
+        tree.set_clock(n, Some(clock));
+        (tree, clock, n)
+    }
+
+    /// lazer: MenuCursorContainer.OnMouseMove: no rotation under 80 away from the press, then it faces the pointer (`atan2(-x, y) + 24.3`).
+    #[test]
+    fn rotates_after_a_drag_of_80() {
+        let (mut tree, clock, c) = cursor_in_tree();
+        let mut d = DragRotation::default();
+        d.mouse_down(true, v2(100.0, 100.0));
+        assert_eq!(d.state(), DragRotationState::DragStarted);
+        d.mouse_move(&mut tree, c, v2(100.0, 150.0));
+        assert_eq!(d.state(), DragRotationState::DragStarted);
+        d.mouse_move(&mut tree, c, v2(100.0, 300.0));
+        assert_eq!(d.state(), DragRotationState::Rotating);
+        tree.set_clock_time(clock, 200.0);
+        tree.update();
+        assert!((tree.node(c).rotation - 24.3).abs() < 1e-3, "{}", tree.node(c).rotation);
+        // the pointer to the right of the press: atan2(-100, 0) = -90 degrees, plus 24.3
+        d.mouse_move(&mut tree, c, v2(200.0, 100.0));
+        tree.set_clock_time(clock, 400.0);
+        tree.update();
+        assert!((tree.node(c).rotation - (24.3 - 90.0 - 0.0)).abs() < 1e-2 || (tree.node(c).rotation - (24.3 + 270.0)).abs() < 1e-2);
+        // the button comes up: the cursor springs back to 0
+        d.mouse_up(&mut tree, c);
+        assert_eq!(d.state(), DragRotationState::NotDragging);
+        tree.set_clock_time(clock, 3000.0);
+        tree.update();
+        assert!(tree.node(c).rotation.abs() < 1e-3);
+    }
+
+    /// `CursorRotation` off: pressing does not start a drag. Two buttons: the cursor stays until both are up.
+    #[test]
+    fn setting_off_and_two_buttons() {
+        let (mut tree, _, c) = cursor_in_tree();
+        let mut d = DragRotation::default();
+        d.mouse_down(false, v2(0.0, 0.0));
+        d.mouse_move(&mut tree, c, v2(500.0, 500.0));
+        assert_eq!(d.state(), DragRotationState::NotDragging);
+        let mut d = DragRotation::default();
+        d.mouse_down(true, v2(0.0, 0.0));
+        d.mouse_down(true, v2(0.0, 0.0));
+        d.mouse_up(&mut tree, c);
+        assert_eq!(d.state(), DragRotationState::DragStarted);
+        d.mouse_up(&mut tree, c);
+        assert_eq!(d.state(), DragRotationState::NotDragging);
+    }
+
+    /// `Update`: the centre moves toward the pointer by `0.04 / elapsed` of the way once it is more than 60 away.
+    #[test]
+    fn centre_floats() {
+        let (mut tree, _, c) = cursor_in_tree();
+        let mut d = DragRotation::default();
+        d.mouse_down(true, v2(0.0, 0.0));
+        d.mouse_move(&mut tree, c, v2(0.0, 70.0));
+        d.update(16.0);
+        assert!((d.position_mouse_down.y - 70.0 * (0.04 / 16.0)).abs() < 1e-5);
+    }
 }
