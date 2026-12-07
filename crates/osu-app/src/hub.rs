@@ -143,6 +143,10 @@ pub fn feed_gpu(t: Option<std::time::Duration>) {
 }
 
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
+    // stats() takes the engine lock and copies strings: only while the Bluetooth tip waits for a delay reading
+    if crate::startup_tips::watching() {
+        crate::startup_tips::observe_delay(audio.stats().output_delay_ms, playing);
+    }
     crate::lazer_toolbar::play_samples(audio);
     crate::lazer_volume::play_samples(audio);
     crate::updater::play_samples(audio);

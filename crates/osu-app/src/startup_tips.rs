@@ -6,7 +6,10 @@
 //! decides whether the text is shown.
 
 use serde_json::json;
+use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// What the Windows calls found. `None` is "could not tell", never "no".
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,6 +24,8 @@ pub struct Facts {
     pub on_battery: Option<bool>,
     /// Windows' power saver, battery saver or best-power-efficiency mode is on.
     pub power_saver: Option<bool>,
+    /// The output delay the sound clock uses (`AudioStats::output_delay_ms`), once it has been steady for a second while music plays.
+    pub clock_delay_ms: Option<f64>,
 }
 
 /// The two GPUs of a hybrid PC, as Windows names them.
@@ -44,11 +49,48 @@ pub fn integrated_in_use(f: &Facts) -> Option<bool> {
     }
 }
 
+/// The Bluetooth tip. With a steady delay reading it says osu-rs already corrects it; with none it claims nothing about Windows.
+pub fn bluetooth_text(clock_delay_ms: Option<f64>) -> String {
+    match clock_delay_ms.map(f64::round) {
+        Some(n) if n > MIN_DELAY_MS => format!(
+            "Your sound output is Bluetooth; osu-rs corrects the delay Windows reports (about {n:.0} ms). Wired headphones still feel tighter, and you can fine-tune with an audio offset."
+        ),
+        _ => "Your sound output is Bluetooth, which adds a delay. For timing practice use wired headphones, or set an audio offset.".to_string(),
+    }
+}
+
+/// A delay at or under this (ms) is not a Bluetooth reading yet (Windows reports little until audio has played).
+const MIN_DELAY_MS: f64 = 20.0;
+/// Music has to play this long before the delay is read (ms).
+const WARMUP_MS: u128 = 3000;
+/// The steady reading spans this long (ms).
+const WINDOW_MS: u128 = 1000;
+/// Fewest readings in the window.
+const MIN_SAMPLES: usize = 20;
+/// Widest spread (largest minus smallest) of a steady reading (ms).
+const MAX_SPREAD_MS: f64 = 30.0;
+/// After this long with music playing and no steady reading the tip goes out without a number (ms).
+const GIVE_UP_MS: u128 = 20_000;
+
+/// The median of `samples` (the clock's delay, one per frame) when they are a steady reading: enough of them, all above
+/// [`MIN_DELAY_MS`] and within [`MAX_SPREAD_MS`] of each other.
+pub fn steady_delay(samples: &[f64]) -> Option<f64> {
+    if samples.len() < MIN_SAMPLES || samples.iter().any(|d| !d.is_finite() || *d <= MIN_DELAY_MS) {
+        return None;
+    }
+    let mut v = samples.to_vec();
+    v.sort_by(f64::total_cmp);
+    if v[v.len() - 1] - v[0] > MAX_SPREAD_MS {
+        return None;
+    }
+    Some(v[v.len() / 2])
+}
+
 /// The notices for these facts, in a fixed order (sound, GPU, power).
 pub fn notices(f: &Facts) -> Vec<String> {
     let mut out = Vec::new();
     if f.bluetooth_output == Some(true) {
-        out.push("Your sound output is Bluetooth, which adds a delay that Windows does not report. For timing practice use wired headphones, or set an audio offset.".to_string());
+        out.push(bluetooth_text(f.clock_delay_ms));
     }
     if integrated_in_use(f) == Some(true)
         && let Some(h) = &f.hybrid
@@ -81,6 +123,7 @@ fn tri(v: Option<bool>) -> serde_json::Value {
 pub fn report(f: &Facts, ms: f64) -> serde_json::Value {
     json!({
         "bluetooth_output": tri(f.bluetooth_output),
+        "clock_delay_ms": f.clock_delay_ms.map(|d| (d * 10.0).round() / 10.0),
         "hybrid_gpu": f.hybrid.as_ref().map(|h| json!({ "integrated": h.integrated, "discrete": h.discrete })),
         "integrated_gpu_in_use": tri(integrated_in_use(f)),
         "on_battery": tri(f.on_battery),
@@ -95,14 +138,75 @@ struct State {
     adapter: bool,
     done: bool,
     ms: f64,
+    /// The clock's delay readings of the last [`WINDOW_MS`], while music plays.
+    delays: VecDeque<(Instant, f64)>,
+    /// When music first played.
+    first_playing: Option<Instant>,
+    /// No steady reading came in time: the tip goes out without a number.
+    gave_up: bool,
+}
+
+impl State {
+    /// One frame's reading of the clock's output delay while `playing`. Fills `facts.clock_delay_ms` from the first steady
+    /// reading after [`WARMUP_MS`] of music, or sets `gave_up` after [`GIVE_UP_MS`].
+    fn observe(&mut self, now: Instant, delay_ms: f64, playing: bool) {
+        if !playing || self.facts.clock_delay_ms.is_some() || self.gave_up {
+            return;
+        }
+        let first = *self.first_playing.get_or_insert(now);
+        let played = now.duration_since(first).as_millis();
+        if played >= WARMUP_MS {
+            self.delays.push_back((now, delay_ms));
+            while self.delays.front().is_some_and(|(t, _)| now.duration_since(*t).as_millis() > WINDOW_MS) {
+                self.delays.pop_front();
+            }
+            let spans = self.delays.front().is_some_and(|(t, _)| now.duration_since(*t).as_millis() >= WINDOW_MS * 9 / 10);
+            if spans {
+                let v: Vec<f64> = self.delays.iter().map(|&(_, d)| d).collect();
+                if let Some(d) = steady_delay(&v) {
+                    self.facts.clock_delay_ms = Some(d);
+                    return;
+                }
+            }
+        }
+        if played >= GIVE_UP_MS {
+            self.gave_up = true;
+        }
+    }
+}
+
+/// Set once the probe finds a Bluetooth output: only then does the window code read the delay.
+static WATCH: AtomicBool = AtomicBool::new(false);
+
+/// True while the Bluetooth tip waits for a delay reading (one atomic load).
+pub fn watching() -> bool {
+    WATCH.load(Ordering::Relaxed)
+}
+
+/// The sound clock's output delay this frame (`AudioStats::output_delay_ms`) and whether music plays; called from the main thread.
+pub fn observe_delay(delay_ms: f64, playing: bool) {
+    if !watching() {
+        return;
+    }
+    let posted = {
+        let Ok(mut s) = STATE.lock() else { return };
+        s.observe(Instant::now(), delay_ms, playing);
+        !s.done && (s.facts.clock_delay_ms.is_some() || s.gave_up)
+    };
+    if posted {
+        update();
+    }
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    facts: Facts { bluetooth_output: None, hybrid: None, adapter_in_use: None, on_battery: None, power_saver: None },
+    facts: Facts { bluetooth_output: None, hybrid: None, adapter_in_use: None, on_battery: None, power_saver: None, clock_delay_ms: None },
     probed: false,
     adapter: false,
     done: false,
     ms: 0.0,
+    delays: VecDeque::new(),
+    first_playing: None,
+    gave_up: false,
 });
 
 /// Starts the checks on their own thread. Call once, early in a windowed run.
@@ -127,6 +231,7 @@ pub fn start() {
                 s.facts.power_saver = found.power_saver;
                 s.ms = ms;
                 s.probed = true;
+                WATCH.store(s.facts.bluetooth_output == Some(true), Ordering::Relaxed);
             }
             update();
         })
@@ -148,8 +253,13 @@ fn update() {
     if s.done {
         return;
     }
-    let ready = s.probed && s.adapter;
+    // a Bluetooth output waits for its delay reading (or for the give-up)
+    let waiting = s.facts.bluetooth_output == Some(true) && s.facts.clock_delay_ms.is_none() && !s.gave_up;
+    let ready = s.probed && s.adapter && !waiting;
     s.done = ready;
+    if ready {
+        WATCH.store(false, Ordering::Relaxed);
+    }
     let facts = s.facts.clone();
     // written under the lock, so an older snapshot can never land after a newer one
     crate::diag::session_set("startup_checks", report(&facts, s.ms));
@@ -165,7 +275,7 @@ fn update() {
 #[cfg(windows)]
 fn probe() -> Facts {
     let (on_battery, power_saver) = win::power();
-    Facts { bluetooth_output: win::bluetooth_output(), hybrid: win::hybrid(), adapter_in_use: None, on_battery, power_saver }
+    Facts { bluetooth_output: win::bluetooth_output(), hybrid: win::hybrid(), adapter_in_use: None, on_battery, power_saver, clock_delay_ms: None }
 }
 
 #[cfg(not(windows))]
@@ -316,7 +426,7 @@ mod tests {
 
     #[test]
     fn all_clear_says_nothing() {
-        let f = Facts { bluetooth_output: Some(false), hybrid: None, adapter_in_use: Some("NVIDIA".into()), on_battery: Some(false), power_saver: Some(false) };
+        let f = Facts { bluetooth_output: Some(false), hybrid: None, adapter_in_use: Some("NVIDIA".into()), on_battery: Some(false), power_saver: Some(false), clock_delay_ms: None };
         assert!(notices(&f).is_empty());
     }
 
@@ -375,7 +485,7 @@ mod tests {
 
     #[test]
     fn several_together_are_one_line_in_a_fixed_order() {
-        let f = Facts { bluetooth_output: Some(true), hybrid: hybrid(), adapter_in_use: Some("Intel(R) UHD Graphics".into()), on_battery: Some(true), power_saver: None };
+        let f = Facts { bluetooth_output: Some(true), hybrid: hybrid(), adapter_in_use: Some("Intel(R) UHD Graphics".into()), on_battery: Some(true), power_saver: None, clock_delay_ms: None };
         assert_eq!(notices(&f).len(), 3);
         let line = one_line(&f).unwrap();
         let (b, g, p) = (line.find("Bluetooth").unwrap(), line.find("power-saving GPU").unwrap(), line.find("battery").unwrap());
@@ -400,5 +510,74 @@ mod tests {
         assert_eq!(r["bluetooth_output"], true);
         assert!(r["on_battery"].is_null() && r["power_saver"].is_null() && r["integrated_gpu_in_use"].is_null() && r["hybrid_gpu"].is_null());
         assert_eq!(r["check_ms"], 1.235);
+    }
+
+    #[test]
+    fn bluetooth_wording_follows_the_reading() {
+        let with = bluetooth_text(Some(188.4));
+        assert!(with.contains("osu-rs corrects the delay Windows reports (about 188 ms)"), "{with}");
+        assert!(with.contains("Wired headphones") && with.contains("audio offset"));
+        for none in [bluetooth_text(None), bluetooth_text(Some(0.0)), bluetooth_text(Some(20.0)), bluetooth_text(Some(20.4))] {
+            assert!(none.contains("Bluetooth") && !none.contains("Windows") && !none.contains("corrects"), "{none}");
+        }
+        let n = notices(&Facts { bluetooth_output: Some(true), clock_delay_ms: Some(190.0), ..Facts::default() });
+        assert!(n[0].contains("190 ms"));
+    }
+
+    #[test]
+    fn a_steady_reading_needs_samples_above_the_floor_within_the_spread() {
+        let steady: Vec<f64> = (0..60).map(|i| 184.0 + (i % 9) as f64).collect();
+        assert_eq!(steady_delay(&steady), Some(188.0));
+        assert_eq!(steady_delay(&steady[..10]), None, "too few samples");
+        let mut low = steady.clone();
+        low[3] = 12.0;
+        assert_eq!(steady_delay(&low), None, "Windows had not reported yet");
+        let mut jumpy = steady;
+        jumpy[30] = 260.0;
+        assert_eq!(steady_delay(&jumpy), None, "still settling");
+        assert_eq!(steady_delay(&[]), None);
+    }
+
+    #[test]
+    fn observing_waits_for_the_music_then_a_second_then_gives_up() {
+        let new = || State {
+            facts: Facts { bluetooth_output: Some(true), ..Facts::default() },
+            probed: true,
+            adapter: true,
+            done: false,
+            ms: 0.0,
+            delays: VecDeque::new(),
+            first_playing: None,
+            gave_up: false,
+        };
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        // 10 ms for the first 3 s of music, then 190: the reading comes about a second after the delay settles
+        let mut s = new();
+        for i in 0..400u64 {
+            let d = if i < 250 { 10.0 } else { 188.0 + (i % 5) as f64 };
+            s.observe(at(i * 16), d, true);
+        }
+        let got = s.facts.clock_delay_ms.expect("steady reading");
+        assert!((188.0..=192.0).contains(&got), "{got}");
+        assert!(!s.gave_up);
+        // a paused clock reads nothing
+        let mut s = new();
+        for i in 0..400u64 {
+            s.observe(at(i * 16), 190.0, false);
+        }
+        assert!(s.facts.clock_delay_ms.is_none() && s.first_playing.is_none());
+        // low readings for good: after 20 s of music the tip goes without a number
+        let mut s = new();
+        for i in 0..1400u64 {
+            s.observe(at(i * 16), 10.0, true);
+        }
+        assert!(s.facts.clock_delay_ms.is_none() && s.gave_up);
+        // the first 3 s of music never count, however steady
+        let mut s = new();
+        for i in 0..150u64 {
+            s.observe(at(i * 16), 190.0, true);
+        }
+        assert!(s.facts.clock_delay_ms.is_none() && !s.gave_up);
     }
 }
