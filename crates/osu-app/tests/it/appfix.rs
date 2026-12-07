@@ -7,7 +7,7 @@ use osu_app::input::{HitErrorMark, HudStats, InputFrame, Judging, NestedMark, Ob
 use osu_app::offsets::{LazerOffsets, OffsetStore, Offsets};
 use osu_app::play::PlayMode;
 use osu_app::practice::SectionLoop;
-use osu_app::shell::launch_of;
+use osu_app::screen_flow::launch_of;
 use osu_app::sounds::plan::{self, PlanSettings, SkinLayers};
 use osu_app::sounds::{SoundEvent, TimedSound};
 use osu_app::timed::{Button, Feeder, InputKind, TimedInput};

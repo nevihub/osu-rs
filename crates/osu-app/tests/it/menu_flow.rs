@@ -3,7 +3,7 @@
 use osu_app::app::PlayEnd;
 use osu_app::args;
 use osu_app::loader;
-use osu_app::shell::{Next, Screen, Shell};
+use osu_app::screen_flow::{Build, Launch, PlayEnded, Screen, ScreenFlow, StableMenu};
 use osu_library::Library;
 use osu_menu::{Event, Key};
 use std::path::Path;
@@ -11,7 +11,7 @@ use std::rc::Rc;
 use crate::common::{root};
 
 /// A lazer-style store in `dir` holding two reference maps as two sets.
-fn fake_library(dir: &Path) -> Library {
+pub(crate) fn fake_library(dir: &Path) -> Library {
     let mut sets = Vec::new();
     for (i, (name, title)) in [("catmull", "Alpha Song"), ("linear", "Beta Song")].iter().enumerate() {
         let bytes = std::fs::read(root().join("reference/maps").join(format!("{name}.osu"))).expect("reference map");
@@ -31,8 +31,20 @@ fn fake_library(dir: &Path) -> Library {
     Library::open(Some(&ip), &dir.join("songs")).unwrap()
 }
 
-fn key(s: &mut Shell, k: Key) -> Next {
-    s.handle(Event::Key(k))
+fn key(list: &mut StableMenu, flow: &mut ScreenFlow, k: Key) -> Build {
+    list.handle(flow, Event::Key(k))
+}
+
+/// Enter on a difficulty: the flow asks for the loader; this run has none, so the play starts straight away (the stable look).
+fn enter(list: &mut StableMenu, flow: &mut ScreenFlow) -> Launch {
+    let Build::Loader(loading) = key(list, flow, Key::Enter) else { panic!("Enter on a difficulty plays") };
+    assert_eq!(flow.screen(), Screen::Loader);
+    let Ok(Build::PlayNow(launch)) = flow.loader_unavailable(loading) else { panic!("a play with no loader starts at once") };
+    launch
+}
+
+fn ended(flow: &mut ScreenFlow, end: PlayEnd) -> Build {
+    flow.play_ended(PlayEnded { end, results: false, failure: None }).expect("the play was on")
 }
 
 #[test]
@@ -42,30 +54,33 @@ fn menu_play_menu_keeps_selection_and_options() {
     assert!(a.words.is_empty());
     let tmp = tempfile::tempdir().unwrap();
     let lib = Rc::new(fake_library(tmp.path()));
-    let mut shell = Shell::new(&lib, a.mods);
-    assert_eq!(shell.screen, Screen::Menu);
+    let mut list = StableMenu::new(&lib);
+    let mut flow = ScreenFlow::new(a.mods);
+    flow.song_select_ready().unwrap();
+    assert_eq!(flow.screen(), Screen::SongSelect);
 
     // Pick the second set, speed 1.25, Hidden, AR 9.5.
-    assert_eq!(key(&mut shell, Key::Down), Next::Nothing);
+    assert_eq!(key(&mut list, &mut flow, Key::Down), Build::Nothing);
     for _ in 0..5 {
-        key(&mut shell, Key::F(12));
+        let _ = key(&mut list, &mut flow, Key::F(12));
     }
-    key(&mut shell, Key::F(5)); // HD
+    let _ = key(&mut list, &mut flow, Key::F(5)); // HD
     for _ in 0..45 {
-        key(&mut shell, Key::F(8));
+        let _ = key(&mut list, &mut flow, Key::F(8));
     }
-    let chosen = shell.menu.selection().unwrap();
+    let chosen = list.menu.selection().unwrap();
     assert_eq!(lib.difficulty(chosen).unwrap().0.title, "Beta Song");
-    assert_eq!(shell.changes.len(), 1, "the selection change reached the shell");
+    assert_eq!(list.changes.len(), 1, "the selection change reached the stable list");
 
-    let Next::Play(launch) = key(&mut shell, Key::Enter) else { panic!("Enter on a difficulty plays") };
-    assert_eq!(shell.screen, Screen::Play(chosen));
+    let launch = enter(&mut list, &mut flow);
+    assert_eq!(flow.screen(), Screen::Player);
+    assert_eq!(flow.launch().map(|l| l.difficulty), Some(chosen));
     assert_eq!(launch.difficulty, chosen);
     assert_eq!(launch.rate, 1.25);
     assert!(launch.mods.hidden && !launch.mods.easy && !launch.mods.hard_rock);
     assert_eq!(launch.mods.overrides.ar, Some(9.5));
     // Events during the play go nowhere.
-    assert_eq!(key(&mut shell, Key::Enter), Next::Nothing);
+    assert_eq!(key(&mut list, &mut flow, Key::Enter), Build::Nothing);
 
     // The play loads with the chosen mods through the app's own load path.
     let mut play_args = a.clone();
@@ -77,27 +92,28 @@ fn menu_play_menu_keeps_selection_and_options() {
     assert!(!loaded.map.objects.is_empty());
 
     // Esc during play: back to the menu with the same selection and options.
-    assert!(shell.play_ended(PlayEnd::Esc));
-    assert_eq!(shell.screen, Screen::Menu);
-    assert_eq!(shell.menu.selection(), Some(chosen));
-    assert_eq!(shell.menu.options().speed, 1.25);
-    assert_eq!(shell.menu.options().ar, Some(9.5));
-    let Next::Play(again) = key(&mut shell, Key::Enter) else { panic!("plays again") };
+    assert_eq!(ended(&mut flow, PlayEnd::Esc), Build::Menu);
+    assert_eq!(flow.screen(), Screen::SongSelect);
+    assert_eq!(list.menu.selection(), Some(chosen));
+    assert_eq!(list.menu.options().speed, 1.25);
+    assert_eq!(list.menu.options().ar, Some(9.5));
+    let again = enter(&mut list, &mut flow);
     assert_eq!(again, launch);
 
     // The end of the map: the same way back.
-    assert!(shell.play_ended(PlayEnd::Finished));
-    assert_eq!(shell.menu.selection(), Some(chosen));
+    assert_eq!(ended(&mut flow, PlayEnd::Finished), Build::Menu);
+    assert_eq!(list.menu.selection(), Some(chosen));
     // A closed window or --exit-after ends the program.
-    key(&mut shell, Key::Enter);
-    assert!(!shell.play_ended(PlayEnd::Closed));
-    key(&mut shell, Key::Enter);
-    assert!(!shell.play_ended(PlayEnd::ExitAfter));
+    enter(&mut list, &mut flow);
+    assert_eq!(ended(&mut flow, PlayEnd::Closed), Build::Quit);
+    flow = ScreenFlow::new(a.mods);
+    enter(&mut list, &mut flow);
+    assert_eq!(ended(&mut flow, PlayEnd::ExitAfter), Build::Quit);
 
     // Esc in the menu (search empty) never leaves the game, as in osu!: it only says how to quit.
-    shell.play_ended(PlayEnd::Esc);
-    assert_eq!(key(&mut shell, Key::Escape), Next::Nothing);
-    assert!(shell.notice.is_some());
+    flow = ScreenFlow::new(a.mods);
+    assert_eq!(key(&mut list, &mut flow, Key::Escape), Build::Nothing);
+    assert!(flow.notice.is_some());
 }
 
 #[test]
@@ -105,9 +121,10 @@ fn command_line_mods_stay_and_the_menu_adds_to_them() {
     let a = args::parse(["--mods".to_string(), "HD".to_string(), "--ar".to_string(), "8".to_string()].into_iter()).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let lib = fake_library(tmp.path());
-    let mut shell = Shell::new(&lib, a.mods);
-    key(&mut shell, Key::F(5)); // HD again: the menu's own toggle, on top of the command line's
-    let Next::Play(l) = key(&mut shell, Key::Enter) else { panic!() };
+    let mut list = StableMenu::new(&lib);
+    let mut flow = ScreenFlow::new(a.mods);
+    let _ = key(&mut list, &mut flow, Key::F(5)); // HD again: the menu's own toggle, on top of the command line's
+    let l = enter(&mut list, &mut flow);
     assert!(l.mods.hidden);
     assert_eq!(l.mods.overrides.ar, Some(8.0));
     assert_eq!(l.rate, 1.0);

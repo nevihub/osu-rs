@@ -6,11 +6,11 @@
 use crate::app::{self, App, Kit, BLACK};
 use crate::args::Args;
 use crate::loader::{self, Loaded};
-use crate::menu_screen::{MenuApp, MenuExit};
+use crate::menu_screen::MenuApp;
+use crate::screen_flow::{Build, Launch, Loading, PlayEnded, ScreenFlow, StableMenu};
 use crate::diag;
 use crate::hub;
 use crate::settings::{self, DisplayMode, FrameLimit, Settings};
-use crate::shell::Shell;
 use crate::ui_assets::UiAssets;
 use osu_library::Library;
 use crate::render_thread::RenderHost;
@@ -52,8 +52,8 @@ struct Game<'r, 's, 'a> {
     /// `OSU_RS_UI_SCRIPT` (test only): words acted on one by one, 0.7 s apart: `overlay`, `options`, `scroll:N`.
     ui_script: Vec<String>,
     ui_next: Instant,
-    /// Whether the options panel was open when last looked at; a change to closed restores the system cursor.
-    options_was_open: bool,
+    /// The screen flow of a run with no menus (the one map named on the command line); with menus it is the menu screen's.
+    solo_flow: ScreenFlow,
     /// the main menu's browse button was pressed: open the beatmap listing at the next settle
     listing_wanted: bool,
     /// The stable scan as last shown on the menu (done, total, finished), and whether it was last told to pause.
@@ -65,8 +65,6 @@ struct Game<'r, 's, 'a> {
     stars_taken: usize,
     /// The play the loader asked for: loaded, waiting for the loader to push it.
     pending: Option<Box<App>>,
-    /// What the last play was started with (Retry and the results screen need the map).
-    last_launch: Option<crate::shell::Launch>,
     /// When the pick that the loader is for happened.
     loader_pick: Option<Instant>,
     /// Exclusive fullscreen lost and regained with the focus; the window size the frame was last given.
@@ -246,14 +244,13 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         mods: ModifiersState::empty(),
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
-        options_was_open: false,
+        solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
         scan_seen: None,
         scan_paused: false,
         stars: None,
         stars_taken: 0,
         pending: None,
-        last_launch: None,
         loader_pick: None,
         focus: FocusGuard::default(),
     };
@@ -306,11 +303,27 @@ pub fn prepare_run(args: &Args) -> RunPrep {
 }
 
 /// Shows the song menu and the plays it starts, until the player quits.
-pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPrep) -> Result<(), String> {
+/// Runs the menu and the plays it starts, in one window, until the player quits.
+pub fn run(args: Args) -> Result<(), String> {
+    // The library (the index of ~82k difficulties) opens on a helper thread while this one opens the sound device.
+    let opening = {
+        let args = args.clone();
+        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args)).map_err(|e| e.to_string())?
+    };
+    let prep = prepare_run(&args);
+    let lib = Arc::new(opening.join().map_err(|_| "the library thread stopped".to_string())??);
+    println!("startup: library open at {:.0} ms", hub::since_start_ms());
+    loader::refresh_stable_in_background(&args);
+    let mut list = StableMenu::new(&lib);
+    run_menu(&lib, &mut list, &args, prep)
+}
+
+/// Shows the song menu and the plays it starts, until the player quits.
+pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: RunPrep) -> Result<(), String> {
     let RunPrep { with, kit, early } = prep;
     let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
-    let menu = MenuApp::new(lib, shell, with, args.menu_script.clone(), kit.audio.clone(), early);
+    let menu = MenuApp::new(lib, list, args.mods, with, args.menu_script.clone(), kit.audio.clone(), early);
     let mut game = Game {
         menu: Some(menu),
         lib: Some(Arc::clone(lib)),
@@ -328,14 +341,13 @@ pub fn run_menu(lib: &Arc<Library>, shell: &mut Shell, args: &Args, prep: RunPre
         mods: ModifiersState::empty(),
         ui_script: ui_script(),
         ui_next: Instant::now() + UI_SCRIPT_STEP,
-        options_was_open: false,
+        solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
         scan_seen: None,
         scan_paused: false,
         stars: loader::StarFeed::start(Arc::clone(lib)),
         stars_taken: 0,
         pending: None,
-        last_launch: None,
         loader_pick: None,
         focus: FocusGuard::default(),
     };
@@ -385,7 +397,7 @@ impl Game<'_, '_, '_> {
         let seen = loader::scan_counts();
         if seen != self.scan_seen {
             self.scan_seen = seen;
-            menu.shell.menu.set_scan_note(seen.and_then(|(d, t, f)| osu_menu::scan_line(d, t, f)));
+            menu.list.menu.set_scan_note(seen.and_then(|(d, t, f)| osu_menu::scan_line(d, t, f)));
         }
         if std::mem::take(&mut menu.want_listing) {
             self.listing_wanted = true;
@@ -416,7 +428,7 @@ impl Game<'_, '_, '_> {
                 self.lib = Some(lib);
             }
             println!("import: {}", done.message);
-            menu.shell.notice = Some(crate::notice::Notice::new(done.message));
+            menu.screens.notice = Some(crate::notice::Notice::new(done.message));
         }
     }
 
@@ -603,7 +615,7 @@ impl Game<'_, '_, '_> {
         if let Some(p) = self.play.as_mut() {
             p.notify(text);
         } else if let Some(menu) = self.menu.as_mut() {
-            menu.shell.notice = Some(crate::notice::Notice::new(text));
+            menu.screens.notice = Some(crate::notice::Notice::new(text));
         }
     }
 
@@ -627,12 +639,23 @@ impl Game<'_, '_, '_> {
             if let Some(w) = &self.window {
                 w.set_cursor_visible(true);
             }
-            // A play waits while the panel is up (the window "loses the focus", which pauses it).
-            if let Some(p) = self.play.as_mut() {
-                p.window_event(WindowEvent::Focused(false));
-            }
+            // every opening pauses a running play, also when another overlay (the beatmap listing) is up already
+            self.overlay_opened();
         }
         self.sync_options_cursor();
+    }
+
+    /// An overlay opened: the flow notes it, and a running play waits behind it through its own pause path, as the pause key does.
+    fn overlay_opened(&mut self) {
+        let flow = match self.menu.as_mut() {
+            Some(m) => &mut m.screens,
+            None => &mut self.solo_flow,
+        };
+        if flow.open_options() == Build::Pause
+            && let Some(p) = self.play.as_mut()
+        {
+            p.pause_for_options();
+        }
     }
 
     /// lazer's beatmap listing (Ctrl+B, the toolbar button, the main menu's browse button): only in the Lazer presentation,
@@ -658,12 +681,22 @@ impl Game<'_, '_, '_> {
     /// One place for the cursor when the options panel goes from open to closed, however it closed (Ctrl+O, Escape,
     /// the Back button, a click outside): the play's own wish, or hidden under the menu's drawn cursor.
     fn sync_options_cursor(&mut self) {
+        // the one place that asks the three overlays (the old panel, lazer's settings, the beatmap listing) whether one is up
         let open = hub::with(|h| h.options.is_open()) || crate::lazer_settings::is_open() || crate::lazer_listing::is_open();
-        let was = std::mem::replace(&mut self.options_was_open, open);
-        if was && !open
-            && let Some(w) = &self.window
-        {
-            w.set_cursor_visible(cursor_after_options(self.play.as_ref().map(|p| p.want_cursor()), self.menu.is_some()));
+        let flow = match self.menu.as_mut() {
+            Some(m) => &mut m.screens,
+            None => &mut self.solo_flow,
+        };
+        if open == flow.options_open() {
+            return;
+        }
+        if open {
+            self.overlay_opened();
+        } else {
+            let _ = flow.close_options();
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(cursor_after_options(self.play.as_ref().map(|p| p.want_cursor()), self.menu.is_some()));
+            }
         }
     }
 
@@ -789,7 +822,7 @@ impl Game<'_, '_, '_> {
                 play.release(&mut self.kit);
                 match (gfx, self.menu.as_mut()) {
                     (Some(g), Some(menu)) => {
-                        menu.shell.play_failed(e);
+                        let _ = menu.screens.play_failed(e);
                         menu.attach(g.0, g.1, &mut self.kit);
                     }
                     _ => self.fail(el, e),
@@ -853,31 +886,39 @@ impl Game<'_, '_, '_> {
             play.release(&mut self.kit);
             self.shared_audio_for_menu();
             let failure = play.take_failure();
-            match self.menu.as_mut() {
-                Some(menu) => {
-                    if menu.shell.play_ended(end) {
-                        if let Some(e) = failure {
-                            menu.shell.play_failed(e);
+            let ended = PlayEnded { end, results: handoff.is_some(), failure };
+            let Some(menu) = self.menu.as_mut() else { return self.quit(el) };
+            let built = match menu.screens.play_ended(ended) {
+                Ok(b) => b,
+                Err(e) => {
+                    crate::diag_warn!("osu-app: the screen flow refused {} on {:?}", e.call, e.screen);
+                    Build::Quit
+                }
+            };
+            match built {
+                Build::Quit => self.quit(el),
+                Build::Menu => menu.attach(gfx.0, gfx.1, &mut self.kit),
+                // Retry on lazer's pause or fail overlay: the same map again through the loader (the menu is attached first)
+                Build::Loader(loading) => {
+                    menu.attach(gfx.0, gfx.1, &mut self.kit);
+                    self.pick(el, loading);
+                }
+                // Presentation=Lazer: the map ended, lazer's results screen shows the score
+                Build::Results(launch) => {
+                    menu.attach(gfx.0, gfx.1, &mut self.kit);
+                    if let Some(h) = handoff {
+                        let t = Instant::now();
+                        if menu.show_results(h, launch) {
+                            println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
+                        } else if menu.screens.screen() == crate::screen_flow::Screen::Results {
+                            let _ = menu.screens.results_unavailable();
                         }
-                        menu.attach(gfx.0, gfx.1, &mut self.kit);
-                        // Retry on lazer's pause or fail overlay: the same map again through the loader
-                        if end == crate::app::PlayEnd::Retry
-                            && let Some(l) = self.last_launch.clone()
-                        {
-                            menu.retry_through_loader(l);
-                        }
-                        // Presentation=Lazer: the map ended, lazer's results screen shows the score
-                        if let (Some(h), Some(l)) = (handoff, self.last_launch.clone()) {
-                            let t = Instant::now();
-                            if menu.show_results(h, l) {
-                                println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
-                            }
-                        }
-                    } else {
-                        self.quit(el);
                     }
                 }
-                None => self.quit(el),
+                other => {
+                    crate::diag_warn!("osu-app: a play that ended asked for {other:?}");
+                    menu.attach(gfx.0, gfx.1, &mut self.kit);
+                }
             }
             return;
         }
@@ -891,47 +932,18 @@ impl Game<'_, '_, '_> {
         };
         match exit {
             None => {}
-            Some(MenuExit::Quit) => {
+            Some(Build::Quit) => {
                 // hidden at once: winit only calls `exiting` after the loop has wound down, and the window showed its bare frame
                 // until then
                 println!("timing: quit asked at {:.0} ms of the run", hub::since_start_ms());
                 self.quit(el);
                 println!("timing: window hidden at {:.0} ms of the run", hub::since_start_ms());
             }
-            Some(MenuExit::Play(launch)) => {
-                let picked = Instant::now();
-                // No disk reads of the scan while the map loads and plays (`tick_scan` resumes it back in the menu).
-                loader::set_scan_paused(true);
-                self.scan_paused = true;
-                diag::load_begin();
-                println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
-                self.last_launch = Some(launch.clone());
-                // Presentation=Lazer: lazer's player loader comes between song select and the play; it asks for the play to be loaded
-                // (`MenuExit::Prepare`) and pushes it (`MenuExit::Start`).
-                if self.menu.as_mut().is_some_and(|m| m.begin_loader(launch.clone())) {
-                    self.loader_pick = Some(picked);
-                    println!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
-                    return;
-                }
-                let play = match self.prepare_play(launch, picked) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        if let Some(menu) = self.menu.as_mut() {
-                            menu.shell.play_failed(e);
-                        }
-                        return;
-                    }
-                };
-                let Some(menu) = self.menu.as_mut() else { return };
-                let Some(gfx) = menu.detach() else { return };
-                println!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
-                diag::load_stage("prepared_ms", picked.elapsed().as_secs_f64() * 1000.0);
-                self.start_play(el, play, gfx);
-                println!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
-                diag::load_stage("attached_ms", picked.elapsed().as_secs_f64() * 1000.0);
-            }
+            // Presentation=Lazer: lazer's player loader comes between song select and the play; it asks for the play to be loaded
+            // (`Build::Load`) and pushes it (`Build::Start`).
+            Some(Build::Loader(loading)) => self.pick(el, loading),
             // The loader wants the play loaded now: the map, the sounds and the music head are made while it shows.
-            Some(MenuExit::Prepare(launch)) => {
+            Some(Build::Load(launch)) => {
                 let picked = self.loader_pick.unwrap_or_else(Instant::now);
                 let t = Instant::now();
                 // The music preview lets go of the engine, as it does when a play takes the window.
@@ -950,13 +962,13 @@ impl Game<'_, '_, '_> {
                         self.shared_audio_for_menu();
                         if let Some(menu) = self.menu.as_mut() {
                             menu.loader_cancelled(&self.kit);
-                            menu.shell.play_failed(e);
+                            let _ = menu.screens.play_failed(e);
                         }
                     }
                 }
             }
             // The loader pushed the play: the window goes to it.
-            Some(MenuExit::Start) => {
+            Some(Build::Start) => {
                 let Some(mut play) = self.pending.take() else { return };
                 let Some(menu) = self.menu.as_mut() else { return };
                 if let Some(ms) = menu.pending_offset.take() {
@@ -972,7 +984,7 @@ impl Game<'_, '_, '_> {
                 println!("timing: play attached {:.1} ms after the loader pushed it", t.elapsed().as_secs_f64() * 1000.0);
             }
             // Back on the loader: the prepared play is dropped and song select shows again.
-            Some(MenuExit::Cancel) => {
+            Some(Build::Cancel) => {
                 if let Some(mut p) = self.pending.take() {
                     p.abandon(&mut self.kit);
                 }
@@ -982,11 +994,54 @@ impl Game<'_, '_, '_> {
                     menu.loader_cancelled(&self.kit);
                 }
             }
+            Some(other) => crate::diag_warn!("osu-app: the menu screen asked for {other:?}, which it cannot ask for"),
         }
     }
 
+    /// A play was picked: the loader comes first when it can be built, else the play starts straight away.
+    fn pick(&mut self, el: &ActiveEventLoop, loading: Loading) {
+        let picked = Instant::now();
+        // No disk reads of the scan while the map loads and plays (`tick_scan` resumes it back in the menu).
+        loader::set_scan_paused(true);
+        self.scan_paused = true;
+        diag::load_begin();
+        println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
+        let Some(menu) = self.menu.as_mut() else { return };
+        match menu.begin_loader(loading) {
+            Ok(()) => {
+                self.loader_pick = Some(picked);
+                println!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+            }
+            // the loader cannot be built (the stable look, no GPU room, no assets): the play starts without it
+            Err(loading) => match menu.screens.loader_unavailable(loading) {
+                Ok(Build::PlayNow(launch)) => self.play_now(el, launch, picked),
+                other => crate::diag_warn!("osu-app: the screen flow refused a play without the loader: {other:?}"),
+            },
+        }
+    }
+
+    /// Loads the map and starts the play on the window at once.
+    fn play_now(&mut self, el: &ActiveEventLoop, launch: Launch, picked: Instant) {
+        let play = match self.prepare_play(launch, picked) {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    let _ = menu.screens.play_failed(e);
+                }
+                return;
+            }
+        };
+        let Some(menu) = self.menu.as_mut() else { return };
+        let Some(gfx) = menu.detach() else { return };
+        println!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+        diag::load_stage("prepared_ms", picked.elapsed().as_secs_f64() * 1000.0);
+        self.start_play(el, play, gfx);
+        println!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+        diag::load_stage("attached_ms", picked.elapsed().as_secs_f64() * 1000.0);
+    }
+
     /// Loads the map of `launch` and makes the play ready to attach (the menu's pick, or the loader's `PreparePlayer`).
-    fn prepare_play(&mut self, launch: crate::shell::Launch, picked: Instant) -> Result<Box<App>, String> {
+    fn prepare_play(&mut self, launch: Launch, picked: Instant) -> Result<Box<App>, String> {
         // The command line with the settings as they are now (the panel may have changed them since the start).
         let mut a = with_settings(&self.base_args);
         a.mods = launch.mods;
@@ -1151,7 +1206,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 if let Some(p) = self.play.as_mut() {
                     p.notify(msg.text);
                 } else if let Some(menu) = self.menu.as_mut() {
-                    menu.shell.notice = Some(crate::notice::Notice::new(msg.text));
+                    menu.screens.notice = Some(crate::notice::Notice::new(msg.text));
                 }
             }
         }

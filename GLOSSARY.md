@@ -16,6 +16,10 @@ _Avoid_: shell, state machine, router
 A move from one **Screen** to another, asked for by an **Intent**: play, retry from results, back, play ended, options opened or closed.
 _Avoid_: exit, navigation
 
+**Build**:
+What the **Screen flow** asks the window owner to do after a **Transition**: show the loader, load a play, attach it, show the results, pause the play, quit. A call that does not fit the **Screen** on show is refused instead.
+_Avoid_: action, command, effect
+
 **Intent**:
 A request a **Screen** sends to the **Screen flow**, naming what the player asked for, not which screen comes next.
 _Avoid_: command, event, message

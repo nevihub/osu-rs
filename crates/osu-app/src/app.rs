@@ -97,7 +97,7 @@ struct Stats {
 
 /// Which screen is up: the play itself, or one of the menus over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Screen {
+enum PlayPhase {
     Play,
     Pause,
     Fail,
@@ -276,7 +276,7 @@ pub(crate) struct App {
     /// Started from the menu: the map's end and Esc go back to it.
     from_menu: bool,
     end: PlayEnd,
-    screen: Screen,
+    screen: PlayPhase,
     ui: Option<UiAssets>,
     /// The highlighted button of the pause or fail screen.
     sel: usize,
@@ -688,7 +688,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         failed: None,
         from_menu,
         end: PlayEnd::Closed,
-        screen: Screen::Play,
+        screen: PlayPhase::Play,
         ui: None,
         sel: 0,
         lazer_play: None,
@@ -804,7 +804,7 @@ impl App {
 
     /// An event winit reported: stamped with the clock now (winit gives no time).
     fn winit_event(&mut self, kind: InputKind) {
-        if matches!(kind, InputKind::Move { .. }) && self.screen != Screen::Play {
+        if matches!(kind, InputKind::Move { .. }) && self.screen != PlayPhase::Play {
             return;
         }
         let ev = TimedInput { time_ms: self.map_time(), kind, stamp_qpc: rawinput::qpc_now() };
@@ -823,13 +823,13 @@ impl App {
             let time_ms = self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(e.qpc)), self.rate);
             let kind = match e.kind {
                 RawKind::Button { button, down } => {
-                    if hold_mouse_event(self.lazer_hud.as_ref(), self.screen == Screen::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, button, down) {
+                    if hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, button, down) {
                         continue;
                     }
                     InputKind::Button { button, down }
                 }
                 // The menus use winit's pointer; only the play judges the cursor from here.
-                RawKind::Move { .. } if self.screen != Screen::Play => continue,
+                RawKind::Move { .. } if self.screen != PlayPhase::Play => continue,
                 RawKind::Move { client } => {
                     let Some(r) = self.renderer.as_ref() else { continue };
                     InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32])) }
@@ -858,7 +858,7 @@ impl App {
         self.scorable = scorable_after_restart(self.scorable_base, self.rate, self.start_rate);
         self.score_saved = false;
         self.new_best = false;
-        self.screen = Screen::Play;
+        self.screen = PlayPhase::Play;
         self.fail_at = None;
         self.fail_started = None;
         self.resume_wait = false;
@@ -1217,7 +1217,7 @@ impl App {
         }
         let keys = crate::keys::active();
         // lazer: `ReplayPlayer`'s `FastForwardReplay` doubles the playback speed while the key is held and gives it back on release.
-        if (code == KeyCode::ShiftLeft || code == KeyCode::ShiftRight) && self.watching_replay() && self.screen == Screen::Play {
+        if (code == KeyCode::ShiftLeft || code == KeyCode::ShiftRight) && self.watching_replay() && self.screen == PlayPhase::Play {
             if pressed && !repeat && self.before_fast_forward.is_none() {
                 self.before_fast_forward = Some(self.rate);
                 self.set_rate(self.rate * 2.0);
@@ -1236,7 +1236,7 @@ impl App {
             }
             return;
         }
-        if self.screen != Screen::Play {
+        if self.screen != PlayPhase::Play {
             return self.menu_key(code);
         }
         // The two hit keys are not hotkeys, whatever they are bound to.
@@ -1382,12 +1382,30 @@ impl App {
         }
     }
 
+    /// Z, X, the mouse buttons and Alt count as released (the window lost the focus, or an overlay took the keys).
+    fn forget_held_keys(&mut self) {
+        self.input.z = false;
+        self.input.x = false;
+        self.input.mouse_left = false;
+        self.input.mouse_right = false;
+        self.alt = false;
+    }
+
+    /// An overlay (options, settings) opened over the play: the play pauses through the pause key's own path (`open_pause`), and
+    /// the keys held for it count as released, as they do when the window loses the focus.
+    pub(crate) fn pause_for_options(&mut self) {
+        self.forget_held_keys();
+        if !self.paused && self.screen == PlayPhase::Play {
+            self.open_pause();
+        }
+    }
+
     /// Esc during a play: the pause menu.
     fn open_pause(&mut self) {
         if !self.paused {
             self.toggle_pause();
         }
-        self.screen = Screen::Pause;
+        self.screen = PlayPhase::Pause;
         self.sel = 0;
         self.resume_wait = false;
         if self.lazer_overlays() {
@@ -1428,7 +1446,7 @@ impl App {
 
     /// A lazer overlay owns the keys and the pointer now (the pause, fail or resume overlay, or the fail animation before the overlay).
     fn lazer_overlay_up(&self) -> bool {
-        self.screen != Screen::Play && self.lazer_play.as_ref().is_some_and(|m| m.is_active() || (self.screen == Screen::Fail && self.fail_started.is_some()))
+        self.screen != PlayPhase::Play && self.lazer_play.as_ref().is_some_and(|m| m.is_active() || (self.screen == PlayPhase::Fail && self.fail_started.is_some()))
     }
 
     /// lazer: `Player.RestartCount`.
@@ -1463,7 +1481,7 @@ impl App {
     /// One frame of lazer's overlays: the fail overlay after the fail animation, the buttons' answers.
     fn tick_lazer_overlays(&mut self) {
         let Some(mut m) = self.lazer_play.take() else { return };
-        if self.screen == Screen::Fail
+        if self.screen == PlayPhase::Fail
             && !m.fail_visible()
             && self.fail_started.is_some_and(|s| s.elapsed() >= Duration::from_millis(2500))
         {
@@ -1511,7 +1529,7 @@ impl App {
             return true;
         }
         // stable's own pause key (Space, Esc: whatever the user bound) also leaves the pause overlay, as `PauseGameplay` does in lazer
-        let code = if self.screen == Screen::Pause && code == pause_key { KeyCode::Escape } else { code };
+        let code = if self.screen == PlayPhase::Pause && code == pause_key { KeyCode::Escape } else { code };
         m.key(code, pressed);
         true
     }
@@ -1521,10 +1539,10 @@ impl App {
             m.hide_all();
         }
         self.resume_wait = false;
-        if self.screen == Screen::Pause && self.paused {
+        if self.screen == PlayPhase::Pause && self.paused {
             self.toggle_pause();
         }
-        self.screen = Screen::Play;
+        self.screen = PlayPhase::Play;
         if let Some(w) = &self.window {
             w.set_cursor_visible(!self.play);
         }
@@ -1546,8 +1564,8 @@ impl App {
 
     fn menu_kind(&self) -> Option<crate::screens::PauseKind> {
         match self.screen {
-            Screen::Pause => Some(crate::screens::PauseKind::Pause),
-            Screen::Fail => Some(crate::screens::PauseKind::Fail),
+            PlayPhase::Pause => Some(crate::screens::PauseKind::Pause),
+            PlayPhase::Fail => Some(crate::screens::PauseKind::Fail),
             _ => None,
         }
     }
@@ -1752,8 +1770,8 @@ impl App {
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
         let hold_now = self.clock_ms();
         // The results screen of the stable look takes the hold too (lazer: `HotkeyRetryOverlay` of the results screen).
-        let on_results = self.screen == Screen::Results && !self.lazer_results();
-        if tick_retry_hold(&mut self.retry_hold, self.screen == Screen::Play || on_results, hold_now) {
+        let on_results = self.screen == PlayPhase::Results && !self.lazer_results();
+        if tick_retry_hold(&mut self.retry_hold, self.screen == PlayPhase::Play || on_results, hold_now) {
             self.restart();
             if on_results {
                 self.close_menu();
@@ -1761,7 +1779,7 @@ impl App {
         }
         // lazer: HoldToConfirmOverlay.audioVolume = 1 - progress on the tracks and on the samples; the track mixer's filters and volume
         // adjustments (dialog, loader) move with this frame's clock
-        if tick_retry_hold(&mut self.pause_hold, self.screen == Screen::Play, hold_now) {
+        if tick_retry_hold(&mut self.pause_hold, self.screen == PlayPhase::Play, hold_now) {
             self.pause_hold = crate::play_keys::RetryHold::default();
             self.hold_confirm = Some(1.0);
             self.open_pause();
@@ -1862,7 +1880,7 @@ impl App {
             if let Some(sm) = self.judge.snapshot() {
                 self.save_score(&sm, true);
             }
-            self.screen = Screen::Fail;
+            self.screen = PlayPhase::Fail;
             self.sel = 0;
             if self.lazer_overlays() {
                 // lazer: FailAnimationContainer.Start (2.5 s of effects and the fail sound), then the FailOverlay
@@ -1932,7 +1950,7 @@ impl App {
                 // pass marked NF (stable lists NoFail plays in its local ranking).
                 self.save_score(&s, false);
                 self.result = Some(s);
-                self.screen = Screen::Results;
+                self.screen = PlayPhase::Results;
                 crate::diag::set_live(Some(self.diag_record("results")));
                 if let Some(w) = &self.window {
                     w.set_cursor_visible(true);
@@ -1966,7 +1984,7 @@ impl App {
         let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {
-            fail_ms: self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0),
+            fail_ms: self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0),
             time_ms: t,
             rate: self.rate,
             paused: self.paused && !lazer_menus,
@@ -2000,7 +2018,7 @@ impl App {
             // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
             let field_area = crate::scaling::field_area(info.window);
             f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time });
-            f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
+            f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             if self.paused {
                 f.stop_fountain_sounds();
             }
@@ -2011,7 +2029,7 @@ impl App {
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
-            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == Screen::Pause } };
+            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == PlayPhase::Pause } };
             let started = Instant::now();
             h.update(self.judge.as_mut(), &view);
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);
@@ -2020,7 +2038,7 @@ impl App {
         let started = Instant::now();
         compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut());
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
-        if self.screen != Screen::Play
+        if self.screen != PlayPhase::Play
             && !(lazer_menus && kind_now.is_some())
             && let Some(ui) = self.ui.as_ref()
         {
@@ -2313,7 +2331,7 @@ impl App {
     /// An export is allowed now: the play is paused, failed, showing its results or over, never mid-frame gameplay
     /// (writing the file would be a hitch).
     pub(crate) fn can_export(&self) -> bool {
-        self.paused || self.screen != Screen::Play || self.over
+        self.paused || self.screen != PlayPhase::Play || self.over
     }
 
     /// Uploads the map's picture once its decode thread is done. The picture is always decoded (the intro shows it even
@@ -2673,7 +2691,7 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = [position.x as f32, position.y as f32];
-                if self.screen != Screen::Play {
+                if self.screen != PlayPhase::Play {
                     if self.lazer_overlay_up()
                         && let Some(m) = self.lazer_play.as_mut()
                     {
@@ -2692,12 +2710,12 @@ impl App {
             }
             // lazer: Screens/Play/GameplayScrollWheelHandling. While the gameplay clock is paused the wheel adjusts the volume; while it runs it
             // does too, unless `MouseDisableWheel` is on (then the scroll is swallowed; Alt+scroll was taken by the global handler already).
-            WindowEvent::MouseWheel { delta, .. } if matches!(self.screen, Screen::Play | Screen::Pause | Screen::Fail) => {
+            WindowEvent::MouseWheel { delta, .. } if matches!(self.screen, PlayPhase::Play | PlayPhase::Pause | PlayPhase::Fail) => {
                 let (n, precise) = match delta {
                     MouseScrollDelta::LineDelta(_, y) => (y, false),
                     MouseScrollDelta::PixelDelta(p) => (p.y as f32 / 40.0, true),
                 };
-                let paused = self.screen != Screen::Play;
+                let paused = self.screen != PlayPhase::Play;
                 if n != 0.0 && (paused || !crate::settings::mouse_disable_wheel()) {
                     let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {
                         let (w, h) = r.size();
@@ -2708,12 +2726,8 @@ impl App {
             }
             WindowEvent::Focused(false) => {
                 // The play waits while another window has the focus; held keys cannot be released from here.
-                self.input.z = false;
-                self.input.x = false;
-                self.input.mouse_left = false;
-                self.input.mouse_right = false;
-                self.alt = false;
-                if !self.paused && self.screen == Screen::Play && self.lazer_overlays() {
+                self.forget_held_keys();
+                if !self.paused && self.screen == PlayPhase::Play && self.lazer_overlays() {
                     // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
                     self.open_pause();
                 } else if !self.paused {
@@ -2742,11 +2756,11 @@ impl App {
                 // The button state follows the hardware on every screen (a release while a menu is up must not be
                 // lost). With the raw input thread that thread reports the buttons.
                 if self.raw.is_none()
-                    && !hold_mouse_event(self.lazer_hud.as_ref(), self.screen == Screen::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, which, down)
+                    && !hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, which, down)
                 {
                     self.winit_event(InputKind::Button { button: which, down });
                 }
-                if down && which == Button::MouseLeft && self.screen != Screen::Play {
+                if down && which == Button::MouseLeft && self.screen != PlayPhase::Play {
                     // The click that chooses something is down already: what the choice starts goes on with it held.
                     if self.mouse_buttons && self.play && self.replay.is_none() {
                         self.input.mouse_left = true;
@@ -2832,7 +2846,7 @@ impl App {
 
     /// Whether the system cursor is wanted now (the game draws its own during the play itself).
     pub(crate) fn want_cursor(&self) -> bool {
-        !self.play || self.screen != Screen::Play
+        !self.play || self.screen != PlayPhase::Play
     }
 }
 

@@ -392,7 +392,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::TrackVolume { value, duration, easing } => out.push(LoaderAction::TrackVolume { value, duration, easing }),
                 PlayerLoaderEvent::Filters(request) => out.push(LoaderAction::TrackFilter(request)),
                 // shortcut: no track stop here: the menu's preview already let go of the engine when the loader asked for the play to be loaded
-                // (`MenuExit::Prepare`, the play's own decode takes the one sound engine), where lazer's `Track.Stop()` of `OnSuspending` comes
+                // (`Build::Load`, the play's own decode takes the one sound engine), where lazer's `Track.Stop()` of `OnSuspending` comes
                 // when the play is pushed, so the loader's music (with its volume fade and filters) goes silent early. Upgrade by keeping the
                 // preview playing during the load, which needs the play's decode to run beside it (more than an hour: engine ownership).
                 // Blur is taken above; storyboard, combo colour normalisation and the loader's beatmap hit sounds toggle have no live setting in

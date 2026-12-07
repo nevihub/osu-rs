@@ -81,7 +81,7 @@ pub mod screenshot;
 pub mod screens;
 pub mod session;
 pub mod settings;
-pub mod shell;
+pub mod screen_flow;
 pub mod skin;
 pub mod sounds;
 pub mod textbuf;
