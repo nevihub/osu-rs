@@ -76,15 +76,15 @@ fn wrap_breaks_at_spaces() {
 fn both_screens_draw_something_that_changes_with_the_state() {
     let k = nuget::PACKAGES;
     let size = (1280.0, 720.0);
-    let early = scene(&Phase::Working(working(Stage::Downloading, 0, 0, None)), &k, size, 0.3);
-    let half = scene(&Phase::Working(working(Stage::Downloading, 0, 59_000_000, Some(118_000_000))), &k, size, 0.3);
-    let failed = scene(&Phase::Failed { error: "cannot download https://x: no route to host".into(), advice: "Check the internet connection." }, &k, size, 0.3);
+    let early = scene(&Phase::Working(working(Stage::Downloading, 0, 0, None)), &k, size, 0.3, None);
+    let half = scene(&Phase::Working(working(Stage::Downloading, 0, 59_000_000, Some(118_000_000))), &k, size, 0.3, None);
+    let failed = scene(&Phase::Failed { error: "cannot download https://x: no route to host".into(), advice: "Check the internet connection." }, &k, size, 0.3, None);
     assert!(early.len() > 4 && half.len() > 4 && failed.len() > 4);
     // A known length draws a fill on top of the track; an unknown one draws the sweeping piece: both add a rect.
     assert_eq!(early.len(), half.len());
     assert!(!failed.is_empty());
     // A degenerate window must not panic.
-    let _ = scene(&Phase::Done, &k, (1.0, 1.0), 0.0);
+    let _ = scene(&Phase::Done, &k, (1.0, 1.0), 0.0, None);
 }
 
 #[test]
@@ -109,4 +109,24 @@ fn offline_fails_with_advice_and_a_retry_with_a_connection_finishes() {
     assert_eq!(job.phase(), Phase::Done);
     assert!(nuget::cache_is_current(&root, &nuget::PACKAGES));
     assert!(root.join("lazer").join("Textures.Menu.logo.png").is_file() || std::fs::read_dir(root.join("lazer")).unwrap().count() > 400);
+}
+
+#[test]
+fn the_speed_line_shows_the_rate_and_the_time_left() {
+    let k = nuget::PACKAGES;
+    let mut r = Rate::default();
+    r.record(0.0, 0);
+    assert_eq!(r.bytes_per_s(), None, "one sample has no speed");
+    r.record(2.0, 2_000_000);
+    assert_eq!(r.bytes_per_s(), Some(1_000_000.0));
+    let p = working(Stage::Downloading, 0, 2_000_000, Some(118_000_000));
+    let line = speed_line(&p, &k, r.bytes_per_s()).unwrap();
+    assert_eq!(line, "1.0 MB/s, about 2 minutes left");
+    let near_end = working(Stage::Downloading, 1, 2_000_000, Some(2_700_000));
+    let line = speed_line(&near_end, &k, Some(2_000_000.0)).unwrap();
+    assert_eq!(line, "2.0 MB/s, about 5 s left");
+    assert_eq!(speed_line(&working(Stage::Verifying, 0, 0, None), &k, Some(1.0)), None);
+    // A retry starts from zero bytes: the old samples go.
+    r.record(3.0, 0);
+    assert_eq!(r.bytes_per_s(), None);
 }

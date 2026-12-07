@@ -102,6 +102,57 @@ fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }
 
+/// Download speed over the last few seconds, for the speed and time-left line under the bar. The window feeds it the bytes
+/// downloaded so far (all packages) each frame; it keeps samples from the last [`Rate::WINDOW_S`] seconds.
+#[derive(Default)]
+pub struct Rate {
+    samples: std::collections::VecDeque<(f32, u64)>,
+}
+
+impl Rate {
+    const WINDOW_S: f32 = 5.0;
+
+    pub fn record(&mut self, seconds: f32, bytes: u64) {
+        // A retry starts the count again.
+        if self.samples.back().is_some_and(|&(_, b)| bytes < b) {
+            self.samples.clear();
+        }
+        self.samples.push_back((seconds, bytes));
+        while self.samples.front().is_some_and(|&(t, _)| seconds - t > Self::WINDOW_S) {
+            self.samples.pop_front();
+        }
+    }
+
+    /// Bytes per second, once there is at least a second of samples with bytes arriving.
+    pub fn bytes_per_s(&self) -> Option<f64> {
+        let (&(t0, b0), &(t1, b1)) = (self.samples.front()?, self.samples.back()?);
+        (t1 - t0 >= 1.0 && b1 > b0).then(|| (b1 - b0) as f64 / f64::from(t1 - t0))
+    }
+}
+
+/// Bytes downloaded so far over all packages (finished packages count as their size).
+pub fn downloaded(p: &Progress, packages: &[nuget::Package]) -> u64 {
+    let before: u64 = packages.iter().take(p.index).map(|k| k.approx_bytes).sum();
+    before + if p.stage == Stage::Downloading { p.done } else { packages.get(p.index).map_or(0, |k| k.approx_bytes) }
+}
+
+/// "2.4 MB/s, about 40 s left" while downloading at a known speed, else `None`.
+pub fn speed_line(p: &Progress, packages: &[nuget::Package], bytes_per_s: Option<f64>) -> Option<String> {
+    let speed = bytes_per_s.filter(|v| *v > 0.0)?;
+    if p.stage != Stage::Downloading {
+        return None;
+    }
+    let total: u64 = packages.iter().map(|k| k.approx_bytes).sum();
+    let left_s = (total.saturating_sub(downloaded(p, packages)) as f64 / speed).ceil();
+    let left = if left_s < 60.0 {
+        format!("about {} s left", (left_s / 5.0).ceil().max(1.0) as u64 * 5)
+    } else {
+        let min = (left_s / 60.0).round() as u64;
+        format!("about {min} {} left", if min == 1 { "minute" } else { "minutes" })
+    };
+    Some(format!("{:.1} MB/s, {left}", speed / 1_000_000.0))
+}
+
 /// The line under the bar.
 pub fn status_line(p: &Progress, packages: &[nuget::Package]) -> String {
     let Some(pk) = packages.get(p.index) else { return "Preparing lazer's files...".to_string() };
@@ -137,7 +188,7 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
 }
 
 /// The screen for `phase`, `seconds` after it opened, in a window of `size` pixels.
-pub fn scene(phase: &Phase, packages: &[nuget::Package], size: (f32, f32), seconds: f32) -> Scene {
+pub fn scene(phase: &Phase, packages: &[nuget::Package], size: (f32, f32), seconds: f32, bytes_per_s: Option<f64>) -> Scene {
     let mut sc = Scene::new();
     // Window pixels, not the playfield's space.
     sc.set_window_space(true);
@@ -183,6 +234,11 @@ pub fn scene(phase: &Phase, packages: &[nuget::Package], size: (f32, f32), secon
                 sc.rect([cx - bar_w / 2.0, bar_y], [bar_w * frac.clamp(0.0, 1.0), bar_h], PINK);
             }
             sc.text([cx, bar_y + 26.0 * u], 17.0 * u, WHITE, Align::Center, &line);
+            if let Phase::Working(p) = phase
+                && let Some(speed) = speed_line(p, packages, bytes_per_s)
+            {
+                sc.text([cx, bar_y + 52.0 * u], 15.0 * u, GREY, Align::Center, &speed);
+            }
             sc.text([cx, h * 0.86], 15.0 * u, GREY, Align::Center, "Verified against the published SHA-256 before use. Nothing of ppy's is stored outside this PC's osu-rs folder.");
         }
     }
@@ -215,6 +271,7 @@ pub fn run(reason: &str, args: &Args) -> Result<bool, String> {
         dl,
         backend: args.backend,
         opened: Instant::now(),
+        rate: Rate::default(),
         frames: 0,
         shot: std::env::var_os("OSU_RS_FIRSTRUN_SHOT").map(PathBuf::from),
         shot_state: ShotState::Waiting,
@@ -249,6 +306,7 @@ struct Screen {
     dl: Arc<dyn Downloader + Send + Sync>,
     backend: osu_render::BackendPreference,
     opened: Instant,
+    rate: Rate,
     frames: u64,
     /// `OSU_RS_FIRSTRUN_SHOT`: save one frame of this screen as a PNG (a progress frame, or the error screen).
     shot: Option<PathBuf>,
@@ -275,7 +333,11 @@ impl Screen {
         if width == 0 || height == 0 {
             return;
         }
-        let scene = scene(&phase, &self.packages, (width as f32, height as f32), self.opened.elapsed().as_secs_f32());
+        let seconds = self.opened.elapsed().as_secs_f32();
+        if let Phase::Working(p) = &phase {
+            self.rate.record(seconds, downloaded(p, &self.packages));
+        }
+        let scene = scene(&phase, &self.packages, (width as f32, height as f32), seconds, self.rate.bytes_per_s());
         // A picture for the report: once the bar has moved (or the error shows), after a few frames.
         if let (Some(_), ShotState::Waiting) = (&self.shot, &self.shot_state) {
             let ready = match &phase {
