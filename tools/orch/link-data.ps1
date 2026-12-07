@@ -27,5 +27,7 @@ New-Item -ItemType Directory -Force $wg | Out-Null
 $n = 0
 Get-ChildItem $golden -File | Where-Object { $_.Extension -in '.json', '.osr' } | ForEach-Object { Copy-Item $_.FullName $wg -Force; $n++ }
 "copied: $n golden files"
-$mss = Join-Path $golden 'mod-select-search'
-if (Test-Path $mss) { Copy-Item $mss $wg -Recurse -Force; "copied: reference\golden\mod-select-search" }
+# Every other golden folder (mod-select-search, mod-select-dropdown, ...) is copied too; ui and ui-framework are linked above.
+Get-ChildItem $golden -Directory | Where-Object { $_.Name -notin 'ui', 'ui-framework' } | ForEach-Object {
+    Copy-Item $_.FullName $wg -Recurse -Force; "copied: reference\golden\$($_.Name)"
+}
