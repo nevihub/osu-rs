@@ -157,6 +157,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "release_stream" => s.release_beta = *i == 1,
             // lazer: ScreenshotFormat: Jpg, Png
             "screenshot_format" => s.screenshot_png = *i == 1,
+            // osu-rs's own: Details beside the playfield, FPS box (hover for details)
+            "stats_style" => s.stats_style = (*i).min(1) as u8,
             // lazer: IntroSequence: Circles, Welcome, Triangles, Random
             "intro_sequence" => s.intro_sequence = (*i).min(3) as u8,
             // lazer: BackgroundSource: Skin, Beatmap, BeatmapWithStoryboard
@@ -232,6 +234,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("check_updates").set_silent(s.check_updates);
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
     m.choice("screenshot_format").set_silent(usize::from(s.screenshot_png));
+    m.choice("stats_style").set_silent(usize::from(s.stats_style.min(1)));
     m.choice("intro_sequence").set_silent(usize::from(s.intro_sequence));
     m.choice("background_source").set_silent(usize::from(s.background_source));
     m.choice("seasonal").set_silent(usize::from(s.seasonal));

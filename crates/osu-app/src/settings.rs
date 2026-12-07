@@ -290,6 +290,8 @@ pub struct Settings {
     pub release_beta: bool,
     /// lazer: `OsuSetting.ScreenshotFormat`: `true` saves PNG, `false` JPG (lazer's default, quality 92).
     pub screenshot_png: bool,
+    /// osu-rs's own: the stats overlay (Ctrl+F11) as an index: 0 detail rows beside the playfield (default), 1 lazer's FPS box with the rows on hover.
+    pub stats_style: u8,
     /// lazer: `OsuSetting.IntroSequence` as an index: Circles 0, Welcome 1, Triangles 2 (default), Random 3.
     pub intro_sequence: u8,
     /// lazer: `OsuSetting.MenuBackgroundSource` as an index: Skin 0 (default), Beatmap 1, BeatmapWithStoryboard 2 (read as Beatmap).
@@ -372,6 +374,7 @@ impl Default for Settings {
             release_beta: true,
             screenshot_png: false,
             intro_sequence: 2,
+            stats_style: 0,
             background_source: 0,
             seasonal: 1,
             clock_mode: "Full".into(),
@@ -466,6 +469,7 @@ impl Settings {
             "check_for_updates": self.check_updates,
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
+            "stats_overlay_style": name_at(&["Beside", "FpsBox"], self.stats_style),
             "intro_sequence": name_at(&["Circles", "Welcome", "Triangles", "Random"], self.intro_sequence),
             "menu_background_source": name_at(&["Skin", "Beatmap", "BeatmapWithStoryboard"], self.background_source),
             "seasonal_background_mode": name_at(&["Always", "Sometimes", "Never"], self.seasonal),
@@ -682,6 +686,9 @@ impl Settings {
         };
         if let Some(i) = pick("screenshot_format", &["Jpg", "Png"]) {
             s.screenshot_png = i == 1;
+        }
+        if let Some(i) = pick("stats_overlay_style", &["Beside", "FpsBox"]) {
+            s.stats_style = i;
         }
         if let Some(i) = pick("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"]) {
             s.intro_sequence = i;
@@ -900,6 +907,7 @@ static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
+static STATS_STYLE: AtomicU32 = AtomicU32::new(0);
 static STAR_FOUNTAINS: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
@@ -947,6 +955,7 @@ fn publish(s: &Settings) {
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
+    STATS_STYLE.store(u32::from(s.stats_style), Ordering::Relaxed);
     STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     SHOW_UNICODE.store(s.show_unicode, Ordering::Relaxed);
@@ -1182,6 +1191,12 @@ pub fn menu_music() -> bool {
 pub fn intro_sequence() -> u8 {
     let _ = cell();
     INTRO_SEQUENCE.load(Ordering::Relaxed) as u8
+}
+
+/// Whether the stats overlay shows its detail rows beside the playfield (the default) rather than as lazer's FPS box with the rows on hover.
+pub fn stats_beside() -> bool {
+    let _ = cell();
+    STATS_STYLE.load(Ordering::Relaxed) == 0
 }
 
 /// Whether the intro plays its welcome voice (lazer: `MenuVoice`).

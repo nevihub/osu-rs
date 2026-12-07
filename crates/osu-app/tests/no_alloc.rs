@@ -218,6 +218,33 @@ fn window_events_do_not_allocate_while_settings_are_unchanged() {
     settings::update(|s| s.dim = (s.dim - 0.01).max(0.0));
     assert!(watcher.poll().is_some());
     assert!(watcher.poll().is_none());
+
+    // The shown stats overlay in its default style (details beside the playfield): a frame between two refreshes of its numbers
+    // (four a second) only draws the finished lines into a scene that is reused, so it must not touch the heap.
+    assert!(settings::stats_beside(), "the style defaults to details beside the playfield");
+    let mut scene = osu_render::Scene::new();
+    hub::with(|h| {
+        h.pointer = [1500.0, 800.0];
+        h.overlay.set_visible(true);
+        for _ in 0..3 {
+            scene.clear();
+            h.overlay.paint(&mut scene, (1920, 1080), h.pointer);
+        }
+    });
+    // a refresh (it rebuilds the lines) may fall inside a run on a loaded PC: the quiet run has to happen in one of three tries
+    let mut best = usize::MAX;
+    for _ in 0..3 {
+        let ((), calls) = count(|| {
+            for _ in 0..50 {
+                scene.clear();
+                hub::with(|h| h.overlay.paint(&mut scene, (1920, 1080), h.pointer));
+            }
+        });
+        best = best.min(calls);
+    }
+    println!("50 stats overlay frames, details beside the playfield: {best} heap calls");
+    assert_eq!(best, 0, "a stats overlay frame touched the heap");
+    hub::with(|h| h.overlay.set_visible(false));
 }
 
 // ---- the frame path of the play screen ---------------------------------------------------------------------------

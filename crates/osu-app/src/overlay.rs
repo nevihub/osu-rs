@@ -1,5 +1,6 @@
-//! The stats overlay (Ctrl+F11): lazer's FPS counter in the bottom right corner, with osu-rs's detail rows in its tooltip while the pointer
-//! is over it ([`crate::fps_view`]). Without lazer's fonts it falls back to a plain see-through read-out in the built-in font.
+//! The stats overlay (Ctrl+F11), in one of two styles (`Settings::stats_style`). Default: osu-rs's detail rows always shown, small, beside the
+//! playfield and never over it ([`place_beside`]). Other: lazer's FPS counter in the bottom right corner, with the rows in its tooltip while
+//! the pointer is over it ([`crate::fps_view`]). Without lazer's fonts the second style falls back to the first's read-out.
 //!
 //! Cost: while hidden only [`StatsOverlay::record`] runs (two array writes per frame). While shown the numbers are
 //! worked out four times a second and each frame only draws the finished lines; the overlay times its own
@@ -71,6 +72,9 @@ pub struct StatsOverlay {
     pen: Vec<(&'static str, String)>,
     // The text shown.
     lines: Vec<(&'static str, String)>,
+    /// Widest label plus widest value of `lines` in characters, and how many rows start a group (worked out when the lines are).
+    em: f32,
+    gaps: usize,
     refreshed_at: f64,
     /// Time of the last paint, ms; averaged into `own_ms`.
     own_ms: f64,
@@ -107,6 +111,8 @@ impl Default for StatsOverlay {
             mem_at: -10.0,
             pen: Vec::new(),
             lines: Vec::new(),
+            em: 0.0,
+            gaps: 0,
             refreshed_at: -10.0,
             own_ms: 0.0,
             own_samples: 0,
@@ -310,6 +316,9 @@ impl StatsOverlay {
             self.own_sum = 0.0;
             self.own_samples = 0;
         }
+        let widest = |f: fn(&(&'static str, String)) -> usize| lines.iter().map(f).max().unwrap_or(0) as f32;
+        self.em = widest(|l| l.0.len()) + widest(|l| l.1.chars().count()) + 2.0;
+        self.gaps = lines.iter().filter(|(l, _)| group_start(l)).count();
         self.lines = lines;
         self.refreshed_at = now;
     }
@@ -327,11 +336,12 @@ impl StatsOverlay {
         if now - self.refreshed_at >= REFRESH_S {
             self.refresh(now);
         }
-        if !self.view_tried {
+        let box_style = !crate::settings::stats_beside();
+        if box_style && !self.view_tried {
             self.view_tried = true;
             self.view = crate::fps_view::FpsView::build(size);
         }
-        if self.view.is_some() {
+        if box_style && self.view.is_some() {
             let (n, sum_i, _, _, _) = self.window(now);
             let latest = self.ring[(self.head + RING - 1) % RING].interval;
             let measured = crate::fps_view::Measured { frame_ms: f64::from(latest), fps: if n > 0 { 1000.0 / (sum_i / f64::from(n)).max(1e-6) } else { 0.0 } };
@@ -344,30 +354,17 @@ impl StatsOverlay {
             self.own_samples += 1;
             return;
         }
-        // Fit the panel into the space right of where circles can reach (the playfield plus a circle radius at CS 3),
-        // so it covers no object; text shrinks to at most 0.75 of its size to fit, and below that (a narrow window)
-        // the panel keeps that size and overlaps the field.
+        // The detail rows beside the playfield (the default style; also what shows when lazer's fonts are missing).
         let (sw, sh) = (size.0 as f32, size.1 as f32);
         let u = crate::legacy::hud::hud_scale(sw, sh);
-        let field = osu_render::Layout::for_window(sw, sh);
-        let reach = field.offset[0] + (512.0 + 64.0 * 0.64) * field.scale;
-        let room = sw - reach - 2.0 * 5.0 * u;
-        let chars = |f: fn(&(&'static str, String)) -> usize| self.lines.iter().map(f).max().unwrap_or(0) as f32;
-        let em = chars(|l| l.0.len()) + chars(|l| l.1.chars().count()) + 2.0;
-        let want = |k: f32| em * 15.0 * k * 0.55 + 16.0 * k;
-        let base = (sh / 1080.0).clamp(0.8, 2.0);
-        let k = base * (room / want(base)).clamp(0.75, 1.0);
+        let (field, origin) = playfield_rect(size);
+        let p = place_beside([sw, sh], field, origin, u, self.em, self.lines.len(), self.gaps, pointer);
+        let k = p.k;
         let px = 15.0 * k;
         let line = px * 1.3;
         let pad = 8.0 * k;
-        // A small gap starts each group (frame, audio, hit sound, input).
         let gap = px * 0.6;
-        let gaps = self.lines.iter().filter(|(l, _)| group_start(l)).count() as f32;
-        let w = want(k);
-        let h = self.lines.len() as f32 * line + gaps * gap + pad * 2.0 - (line - px);
-        // lazer: OsuGame.cs `fpsCounter`: Anchor and Origin BottomRight, Margin 5 (units; STRONG).
-        let x = size.0 as f32 - w - 5.0 * u;
-        let y = size.1 as f32 - h - 5.0 * u;
+        let [x, y, w, h] = p.rect;
         scene.set_window_space(true);
         scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.72]);
         let mut cy = y + pad;
@@ -386,6 +383,70 @@ impl StatsOverlay {
         self.own_sum += t0.elapsed().as_secs_f64() * 1000.0;
         self.own_samples += 1;
     }
+}
+
+/// Where the detail box goes and how big its text is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// x, y, width, height in window pixels
+    pub rect: [f32; 4],
+    /// the text scale (1 is 15 px)
+    pub k: f32,
+}
+
+/// The playfield's rectangle (x, y, w, h) in the pixels of the scene the overlay draws, as the next frame places it (screen scaling
+/// included), and the corner of the frame the overlay's own scene starts at.
+fn playfield_rect(size: (u32, u32)) -> ([f32; 4], [f32; 2]) {
+    let l = osu_render::current_layout(size);
+    // `ExcludeOverlays` draws the overlay over the whole window while the playfield lies in the frame
+    let origin = match osu_render::view_state().view {
+        Some(v) if crate::scaling::overlays_unscaled() => [v[0], v[1]],
+        _ => [0.0, 0.0],
+    };
+    ([l.offset[0], l.offset[1], 512.0 * l.scale, 384.0 * l.scale], origin)
+}
+
+/// The box for `rows` rows (`em` characters wide, `gaps` group gaps) in a window of `win` pixels with the playfield at `field`
+/// (x, y, w, h; `origin` is added to put it in window pixels), `u` lazer's UI scale at this size.
+///
+/// Right of the playfield past where circles reach (the field plus a circle radius at CS 3), at the window's bottom right as lazer's FPS
+/// counter; the text shrinks to 0.75 of its size to fit the room, and the left side is tried if the right has none. Failing that the box
+/// may come as near as the playfield's own edge (circles at the very edge can lie under it). With no room on either side the box keeps that size and goes in the window corner furthest from the pointer (the bottom right while the pointer
+/// is outside the window), overlapping the playfield.
+// shortcut: a window with no room beside the field (4:3 and narrower) overlaps it in the corner; when the player asks for a better fit.
+#[allow(clippy::too_many_arguments)]
+pub fn place_beside(win: [f32; 2], field: [f32; 4], origin: [f32; 2], u: f32, em: f32, rows: usize, gaps: usize, pointer: [f32; 2]) -> Placement {
+    let m = 5.0 * u;
+    let want = |k: f32| em * 15.0 * k * 0.55 + 16.0 * k;
+    let high = |k: f32| k * (rows as f32 * 19.5 + gaps as f32 * 9.0 + 11.5);
+    let base = (win[1] / 1080.0).clamp(0.8, 2.0);
+    let reach = 64.0 * 0.64 * (field[2] / 512.0);
+    let by_height = ((win[1] - 2.0 * m) / high(1.0)).min(base);
+    let fit = |room: f32| (base * (room / want(base)).min(1.0)).min(by_height);
+    let min = (0.75 * base).min(by_height);
+    let at = |k: f32, x: f32| Placement { rect: [x, win[1] - high(k) - m, want(k), high(k)], k };
+    // first clear of the strip circles reach into, then (a narrower window) only clear of the playfield itself
+    for margin in [reach, 0.0] {
+        let left_edge = origin[0] + field[0] - margin;
+        let right_edge = origin[0] + field[0] + field[2] + margin;
+        let (kr, kl) = (fit(win[0] - right_edge - 2.0 * m), fit(left_edge - 2.0 * m));
+        if kr >= min && kr > 0.0 {
+            return at(kr, win[0] - want(kr) - m);
+        }
+        if kl >= min && kl > 0.0 {
+            return at(kl, m);
+        }
+    }
+    // no room beside the field: the window corner furthest from the pointer
+    let (w, h) = (want(min), high(min));
+    let corners = [[m, m], [win[0] - w - m, m], [m, win[1] - h - m], [win[0] - w - m, win[1] - h - m]];
+    let best = if pointer[0] < 0.0 || pointer[1] < 0.0 {
+        3
+    } else {
+        let dist = |c: &[f32; 2]| (c[0] + w / 2.0 - pointer[0]).powi(2) + (c[1] + h / 2.0 - pointer[1]).powi(2);
+        (0..4).fold(3, |b, i| if dist(&corners[i]) > dist(&corners[b]) + 1e-3 { i } else { b })
+    };
+    Placement { rect: [corners[best][0], corners[best][1], w, h], k: min }
 }
 
 /// The first row of each group after the first, which gets a small gap above it.
@@ -411,6 +472,49 @@ mod tests {
         assert!((sum / f64::from(n) - 2.0).abs() < 0.05);
         assert!((worst - 2.0).abs() < 0.05);
         assert!((cpu / f64::from(n + 1) - 0.3).abs() < 0.05);
+    }
+
+    fn field_of(w: f32, h: f32) -> [f32; 4] {
+        let l = osu_render::Layout::for_window(w, h);
+        [l.offset[0], l.offset[1], 512.0 * l.scale, 384.0 * l.scale]
+    }
+
+    /// The box never overlaps the playfield, nor the strip circles reach into, where a window leaves room beside it; the text keeps
+    /// at least 0.75 of its size; the box lies in the window.
+    #[test]
+    fn beside_box_clears_the_playfield() {
+        // the longest read-out: every group with the hit sound and pen rows
+        let (em, rows, gaps) = (40.0, 28, 5);
+        for (w, h) in [(1920.0f32, 1080.0f32), (1280.0, 720.0), (1600.0, 900.0), (2560.0, 1440.0), (3840.0, 2160.0), (1366.0, 768.0), (1920.0, 1200.0), (2560.0, 1080.0)] {
+            let f = field_of(w, h);
+            let u = crate::legacy::hud::hud_scale(w, h);
+            let p = place_beside([w, h], f, [0.0, 0.0], u, em, rows, gaps, [w / 2.0, h / 2.0]);
+            let [x, y, bw, bh] = p.rect;
+            let overlaps = x < f[0] + f[2] && x + bw > f[0] && y < f[1] + f[3] && y + bh > f[1];
+            assert!(!overlaps, "{w}x{h}: box {:?} over the playfield {f:?}", p.rect);
+            let reach = 64.0 * 0.64 * (f[2] / 512.0);
+            // the small and the 16:10 windows have room beside the field but not past the circles' reach
+            if h >= 900.0 && w / h > 1.7 {
+                assert!(x >= f[0] + f[2] + reach - 0.01 || x + bw <= f[0] - reach + 0.01, "{w}x{h}: box {:?} in the strip circles reach into", p.rect);
+            }
+            assert!(x >= 0.0 && y >= 0.0 && x + bw <= w && y + bh <= h, "{w}x{h}: box {:?} outside the window", p.rect);
+            let base = (h / 1080.0).clamp(0.8, 2.0);
+            assert!(p.k >= 0.75 * base - 1e-4, "{w}x{h}: text shrank to {}", p.k);
+        }
+    }
+
+    #[test]
+    fn a_window_without_room_uses_the_corner_furthest_from_the_pointer() {
+        let (w, h) = (800.0f32, 600.0f32);
+        let f = field_of(w, h);
+        let u = crate::legacy::hud::hud_scale(w, h);
+        let at = |pointer| place_beside([w, h], f, [0.0, 0.0], u, 40.0, 24, 5, pointer).rect;
+        let (tl, br) = (at([w - 5.0, h - 5.0]), at([5.0, 5.0]));
+        assert!(tl[0] < 20.0 && tl[1] < 20.0, "pointer bottom right: the box goes top left, got {tl:?}");
+        assert!(br[0] + br[2] / 2.0 > w / 2.0 && br[1] + br[3] / 2.0 > h / 2.0, "pointer top left: the box goes bottom right, got {br:?}");
+        // no pointer in the window yet: the bottom right
+        let none = at([-1.0, -1.0]);
+        assert!(none[0] + none[2] / 2.0 > w / 2.0 && none[1] + none[3] / 2.0 > h / 2.0);
     }
 
     #[test]
