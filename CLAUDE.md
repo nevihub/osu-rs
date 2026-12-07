@@ -21,3 +21,7 @@ End every run that changed something with these three headings, in this order:
 ## Orchestrator: review before a big merge
 
 Before committing a large or risky diff (lock-free or unsafe code, renderer passes, judging or pp maths, anything touching many crates), get one fresh-eyes review: `delegate_task` with `role: "review"`, provider `codex`, model `gpt-6.2-astra`, `reasoningEffort: medium`, given the diff (not my conclusions), asked for only the problems that would block the merge with file, line and a failing case. Verify each finding before acting on it. Whole-area audits still use the council.
+
+## Orchestrator: speed watch
+
+After merging a change to the playfield, HUD, renderer, fonts, audio or `osu-app`, run `bash tools/check/speed-budget.sh` before the commit. When a measure misses its budget, or peak working set in play rises more than 5 % over the budget file's figure, start a Neon audit of the diff that caused it: `delegate_task`, `role: "review"`, provider `antigravity`, model `gemini-4-neon`, `thought_level: medium`, asked for the cause with file and line. Verify its claims by measuring before acting; a reading-only claim stays a LEAD. Raise a budget only with a number from a quiet-PC run and a line in the commit saying why.
