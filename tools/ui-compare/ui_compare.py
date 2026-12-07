@@ -78,6 +78,22 @@ def _num(a, b):
     return None
 
 
+def _edge_effects_equal(a, b):
+    """EdgeEffectParameters: every field exact except `colour`, which is a colour as drawn (tolerance 1/255 like the node colours)."""
+    if a == b:
+        return True
+    if not isinstance(a, dict) or not isinstance(b, dict) or a.keys() != b.keys():
+        return False
+    for k in a:
+        if k == "colour":
+            d, _ = _vec_diff(a[k], b[k])
+            if d is None or d > COLOUR_TOL:
+                return False
+        elif a[k] != b[k]:
+            return False
+    return True
+
+
 def _flat(v):
     if isinstance(v, list):
         out = []
@@ -191,6 +207,8 @@ def compare_nodes(a, b, key, st, geom_tol, flags):
     # exact fields
     for f in ("blending", "text", "font", "shadow", "spacing", "multiline", "truncate", "masking", "corner_exponent",
               "masking_smoothness", "edge_effect", "buffered", "fill_mode"):
+        if f == "edge_effect" and _edge_effects_equal(a.get(f), b.get(f)):
+            continue
         if a.get(f) != b.get(f):
             cat = "text" if f in ("text", "font", "shadow", "spacing", "multiline", "truncate") else "clip" if f in ("masking", "corner_exponent", "masking_smoothness") else "state"
             st.fail(cat, "%s: %s %r vs %r" % (lab, f, a.get(f), b.get(f)))

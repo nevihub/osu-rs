@@ -360,3 +360,176 @@ fn classic_hud_tree_matches_oracle() {
     assert_eq!(snapshots, 8, "eight snapshots are compared:\n{text}");
     assert!(unexpected.is_empty(), "the legacy HUD tree differs from lazer's:\n{}", unexpected.join("\n"));
 }
+
+// ---- the HUD tree of the Argon and Triangles skins, and the Triangles skin's pixels ----
+
+/// Compares our HUD tree (`ours`, written by `hud_check`) with the oracle's whole-player dump `golden` pruned to the HUD
+/// (`hud_subset.py`): `ui_compare.py tree` over eight snapshots, every node's type, texture, text, alpha, colour, quad, clip and
+/// edge effect. Returns the differing nodes that `known(time, path, line)` does not explain; an empty list is a pass.
+fn tree_unexpected(golden: &Path, ours: &Path, ours_dir: &Path, known: &dyn Fn(f64, &str, &str) -> bool) -> Vec<String> {
+    let Some(py) = python() else { panic!("python is missing") };
+    let subset = ours_dir.join(format!("golden-subset-{}", golden.file_name().expect("name").to_string_lossy()));
+    let out = Command::new(py)
+        .arg("-I")
+        .arg(root().join("crates/osu-lazer/check/hud_subset.py"))
+        .arg(golden)
+        .arg(&subset)
+        .output()
+        .expect("python runs");
+    assert!(out.status.success(), "hud_subset.py failed: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(py)
+        .arg("-I")
+        .arg(root().join("tools/ui-compare/ui_compare.py"))
+        .arg("tree")
+        .args(["--show", "1000"])
+        .arg(&subset)
+        .arg(ours)
+        .output()
+        .expect("python runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code().is_some_and(|c| c <= 1) && !text.contains("Traceback"), "ui_compare.py failed ({}):\n{text}", out.status);
+    let mut time = 0.0f64;
+    let mut snapshots = 0;
+    let mut unexpected = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("tree t=") {
+            time = rest.split_whitespace().next().expect("time").parse().expect("time number");
+            let matched: u32 = rest.split("nodes matched").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).expect("nodes matched");
+            assert!(matched > 100, "t={time}: only {matched} nodes matched:\n{text}");
+            snapshots += 1;
+            continue;
+        }
+        // a failing node line: `   [category] Type [p:path]: what`; the other lines are headings
+        let Some(start) = line.find("[p:") else { continue };
+        let path = line[start + 3..].split(']').next().expect("path");
+        if !known(time, path, line) {
+            unexpected.push(format!("t={time}: {}", line.trim()));
+        }
+    }
+    assert_eq!(snapshots, 8, "eight snapshots are compared:\n{text}");
+    unexpected
+}
+
+fn on(path: &str, prefix: &str) -> bool {
+    path == prefix || path.starts_with(&format!("{prefix}."))
+}
+
+/// The Argon HUD tree against lazer's. Known: the score counter's text is mid-roll at t=6700 and t=9000 (LEAD of
+/// `hud::overlay::pre_update`: the roll's start frame; the row "Rolling counters" stays PORTED for it).
+#[test]
+fn argon_hud_tree_matches_oracle() {
+    let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
+    let golden = root().join("reference/golden/ui/hud/linear-argon-1080.json");
+    let bad = tree_unexpected(&golden, &ours.join("linear-argon-1080.json"), ours, &|time, path, line| {
+        time >= 6700.0 && line.contains("[text]") && line.contains("ArgonCounterSpriteText") && on(path, "0.4.0.2")
+    });
+    assert!(bad.is_empty(), "the Argon HUD tree differs from lazer's:\n{}", bad.join("\n"));
+}
+
+const TRI_ATLAS: &str = "atlas-triangles.jsonl";
+
+fn triangles_frames() -> Option<&'static Path> {
+    static FRAMES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FRAMES
+        .get_or_init(|| {
+            let golden = root().join("reference/golden/ui/hud-only");
+            if !golden.join("linear-triangles-1080.json").exists() || !golden.join(TRI_ATLAS).exists() {
+                skipped!("{} has no linear-triangles-1080.json and {TRI_ATLAS} (check/capture_hud_only.sh)", golden.display());
+                return None;
+            }
+            if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/linear-triangles-1080.json").exists() {
+                skipped!(".assets/lazer or reference/golden/ui/hud/linear-triangles-1080.json is missing");
+                return None;
+            }
+            let out = std::env::temp_dir().join(format!("osu-lazer-hud-triangles-{}", std::process::id()));
+            std::fs::create_dir_all(&out).expect("temp dir");
+            let _one_at_a_time = crate::pixel_lock();
+            let atlas = golden.join(TRI_ATLAS);
+            let args = [out.to_str().expect("utf8"), "linear-triangles", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
+            hud_check::run(args.map(String::from));
+            Some(out)
+        })
+        .as_deref()
+}
+
+/// The Triangles HUD tree (health display, song progress graph with its ~1800 nodes, key counters, hit error meters, mod display,
+/// counters) against lazer's. Known:
+/// - the score text (`0.4.0.1.0`) is mid-roll from t=6700 (1000 ms roll; LEAD of `hud::overlay::pre_update`);
+/// - the performance counter's text (`0.4.0.6.0.0.0`) is scripted from the oracle (`HudState::performance_points`, no calculator yet) and
+///   the host's script is a snapshot early at t=6500 and t=6700;
+/// - the health fill's glow alpha at t=6700 (`0.4.0.3.0.1`, `DefaultHealthDisplay.Flash`): 0.0044 over the 1/255 tolerance, 0.7996 against
+///   our 0.8061, a hit's fade caught mid-way. Same LEAD as the roll's start: which frame lazer's judgement-triggered transform starts in
+///   (starting it at the replay frame's time moved it to 0.8040 and broke t=1000 and t=2000, so it is not that alone). The other seven
+///   snapshots agree within 1/255.
+#[test]
+fn triangles_hud_tree_matches_oracle() {
+    let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return };
+    let golden = root().join("reference/golden/ui/hud/linear-triangles-1080.json");
+    let bad = tree_unexpected(&golden, &ours.join("linear-triangles-1080.json"), ours, &|time, path, line| {
+        (line.contains("[text]") && ((time >= 6700.0 && on(path, "0.4.0.1.0")) || ((time == 6500.0 || time == 6700.0) && on(path, "0.4.0.6.0.0.0"))))
+            || (time == 6700.0 && line.contains("edge_effect") && on(path, "0.4.0.3.0.1"))
+    });
+    assert!(bad.is_empty(), "the Triangles HUD tree differs from lazer's:\n{}", bad.join("\n"));
+}
+
+/// (name, path below the HUDOverlay) of the Triangles layout. `health_bg` and `health_fill` are the two bars of `DefaultHealthDisplay`
+/// (7 px high, above the score text); `health` is the whole display, which the score text overlaps once it rolls. `mods` is the
+/// `ModIcon`'s hexagon and gear (region `7` also holds the ReplayOverlay's scrolling message "Watching Autoplay...", which is not ported
+/// and reaches 5 px into the `ModDisplay`'s box).
+const TRIANGLES_REGIONS: [(&str, &str); 13] = [
+    ("combo", "4.0.0"),
+    ("score", "4.0.1"),
+    ("accuracy", "4.0.2"),
+    ("health", "4.0.3"),
+    ("health_bg", "4.0.3.0.0"),
+    ("health_fill", "4.0.3.0.1"),
+    ("progress", "4.0.4"),
+    ("keys", "4.0.5"),
+    ("pp", "4.0.6"),
+    ("herr_l", "5.0.2"),
+    ("herr_r", "5.0.3"),
+    ("mod_shape", "7.0.0.0.1.0"),
+    ("mod_icon", "7.0.0.0.1.2"),
+];
+
+fn compare_triangles(snapshot: usize, regions: &[&str]) -> Result<(), String> {
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return Ok(()) };
+    let golden = root().join("reference/golden/ui/hud-only");
+    let t = TIMES[snapshot];
+    let requested: Vec<(String, String)> =
+        TRIANGLES_REGIONS.iter().filter(|(name, _)| regions.contains(name)).map(|(name, path)| (name.to_string(), format!("{ROOT}.{path}"))).collect();
+    assert_eq!(requested.len(), regions.len(), "every requested region must be a known region: {regions:?}");
+    run_compare(
+        py,
+        &golden.join(format!("linear-triangles-1080.t{t}.png")),
+        &ours.join(format!("linear-triangles-1080.t{t}.png")),
+        &golden.join("linear-triangles-1080.json"),
+        snapshot,
+        &requested,
+    )
+    .map_err(|e| format!("t={t}:\n{e}"))
+}
+
+/// Pixels of the Triangles HUD by named region at every snapshot, mean 2/255. What is left out, and why:
+/// - `score` from t=6700 and `health` (its box holds the score's lower half) from t=6700: the score is mid-roll (LEAD, see above);
+///   `health_bg` and `health_fill` stand in for the bars there;
+/// - `score` at t=6500 and `pp` at t=6500 and t=6700: the performance counter's box overlaps the score's, and its number is the host's script.
+#[test]
+fn triangles_hud_regions_match_oracle() {
+    const ALWAYS: [&str; 11] = ["combo", "accuracy", "health_bg", "health_fill", "progress", "keys", "herr_l", "herr_r", "mod_shape", "mod_icon", "pp"];
+    let mut errors = Vec::new();
+    for snapshot in 0..8 {
+        let mut regions: Vec<&str> = ALWAYS.to_vec();
+        if snapshot == 3 || snapshot == 4 {
+            regions.retain(|r| *r != "pp");
+        }
+        if snapshot < 3 {
+            regions.extend(["score", "health"]);
+        }
+        if let Err(e) = compare_triangles(snapshot, &regions) {
+            errors.push(e);
+        }
+    }
+    assert!(errors.is_empty(), "pixel regions differ from lazer:\n{}", errors.join("\n"));
+}

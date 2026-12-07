@@ -190,14 +190,14 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Accuracy counter | PROVEN | `hud_pixels.rs` |
 | Combo counter | PROVEN | `hud_pixels.rs` |
 | Health bar (Argon) | PROVEN | `hud_pixels.rs`; `hud_score_health.rs` |
-| Health bar (Triangles) | PORTED | index `DefaultHealthDisplay.cs` to `triangles.rs` |
-| Song progress (Argon) | PORTED | index `ArgonSongProgress.cs` to `hud.rs` |
-| Song progress (graph) | PORTED | `hud/default_progress.rs` (shortcut: columns appear 1052 ms after first frame) |
-| Key counter | PORTED | `hud/keys.rs` (no golden) |
-| Hit error meter (bar) | PORTED | `hud/hit_error.rs`; index `BarHitErrorMeter.cs` |
-| Hit error meter (legacy bar) | PORTED | index `LegacyBarHitErrorMeter.cs` to `hud.rs` |
-| Mod display | PORTED | `hud/mods.rs` (shortcut: second change scheduled differently) |
-| Rolling counters | PORTED | `hud_anim.rs` |
+| Health bar (Triangles) | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` `triangles_hud_tree_matches_oracle` (every node, the glow edge effect included, at 8 snapshots of `ui/hud/linear-triangles-1080.json`) and `triangles_hud_regions_match_oracle` (the two bars as pixel regions `health_bg`, `health_fill` at 8 snapshots of `ui/hud-only/linear-triangles-1080`, mean <= 0.02/255). One known gap: the fill's glow alpha at t=6700 is 0.0044 over the 1/255 tolerance (0.7996 against our 0.8061; the start frame of a hit's flash, same LEAD as Rolling counters) |
+| Song progress (Argon) | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` `argon_hud_tree_matches_oracle` (8 snapshots) and `argon_song_progress_matches_oracle` (pixels, t=30000) |
+| Song progress (graph) | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` `triangles_hud_tree_matches_oracle` (the graph's ~1800 nodes at 8 snapshots) and `triangles_hud_regions_match_oracle` (region `progress`, mean 0.001/255 at all 8). `hud/default_progress.rs` (shortcut: columns appear 1052 ms after first frame; the oracle agrees at every snapshot) |
+| Key counter | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` region `keys` of `argon_hud_regions_match_oracle_when_settled`, `triangles_hud_regions_match_oracle` and `classic_hud_regions_match_oracle_when_settled`; counts and nodes in the three tree tests |
+| Hit error meter (bar) | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` regions `herr_l`, `herr_r` (Argon and Triangles, 8 snapshots) and the tree tests (`hud/hit_error.rs`). The autoplay's hits are all near offset 0, so the ticks are checked at one position; other offsets are checked by the judge goldens, not here |
+| Hit error meter (legacy bar) | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` region `herr` of `classic_hud_regions_match_oracle_when_settled` and `classic_hud_tree_matches_oracle` (same autoplay limit as the bar meter) |
+| Mod display | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` the Argon `mods` region, the Triangles `mod_shape` and `mod_icon` regions and the three tree tests, with one mod (Autoplay); a second mod is not in the fixture (`hud/mods.rs` shortcut: second change scheduled differently, so that case stays unchecked) |
+| Rolling counters | PORTED | `hud_anim.rs`. Settled values and the first digits agree at every snapshot; mid-roll the score is off by 1 to 18 points (Triangles t=6700 oracle 2348 ours 2338, t=9000 23223/23205, t=15000 82698/82693, t=30000 187771/187770; Argon t=6700 5055/5036). Starting the roll at the judgement's replay frame gives 2364/23230/82715/187786 and one frame earlier 2429, so the start is between and not a whole frame: `hud::overlay::pre_update` LEAD. Excluded by name in `osu-lazer/tests/it/hud_pixels.rs` |
 | HUD visibility mode | PORTED | `settings/sections.rs` ("HUD overlay visibility mode") |
 | Gameplay leaderboard | PARTIAL | `hud/leaderboard.rs:100`: "`OsuSetting.GameplayLeaderboard` (default true) is taken as on" |
 | Performance feed | PARTIAL | `hud/feed.rs:38`: "performance points need lazer's `OsuPerformanceCalculator` ... the host supplies the number" |
@@ -206,7 +206,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Legacy HUD (classic) | PROVEN | `hud_pixels.rs` (`ui/hud/linear-classic-1080.json`) |
 | Legacy progress pie | PARTIAL | `legacy/hud.rs:142`: "not a lazer piece (lazer's legacy skin has the progress pie only); a plain strip" |
 | Failing health state | PORTED | `hud/failing.rs` |
-| Skip button | PORTED | `hud/skip.rs` |
+| Skip button | PORTED | `hud/skip.rs`; the node tree agrees at 8 snapshots (`SkipOverlay` is in `hud_subset.py`, so the tree tests cover it); pixels agree at t=2000 to 30000 (mean <= 0.002/255) but at t=1000, mid fade-in, 444 pixels differ by up to 51/255 (not investigated; no test yet) |
 
 ## Break, fail, pause, retry
 

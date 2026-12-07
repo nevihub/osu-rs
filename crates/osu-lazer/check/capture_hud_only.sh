@@ -14,4 +14,8 @@ ORACLE_ATLAS_LOG=$O/atlas.jsonl $X ui-tree player --only-present --pixels --hud-
 rm -f $O/atlas-classic.jsonl
 ORACLE_ATLAS_LOG=$O/atlas-classic.jsonl $X ui-tree player --only-present --pixels --hud-only \
   --map reference/maps/linear.osu --skin classic --times 1000,2000,6300,6500,6700,9000,15000,30000 --size 1920x1080 -o $O/linear-classic-1080.json 2>&1 | tail -2
+# the Triangles skin: its own atlas log
+rm -f $O/atlas-triangles.jsonl
+ORACLE_ATLAS_LOG=$O/atlas-triangles.jsonl $X ui-tree player --only-present --pixels --hud-only \
+  --map reference/maps/linear.osu --skin triangles --times 1000,2000,6300,6500,6700,9000,15000,30000 --size 1920x1080 -o $O/linear-triangles-1080.json 2>&1 | tail -2
 echo done
