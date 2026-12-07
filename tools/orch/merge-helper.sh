@@ -25,8 +25,11 @@ else
   git -C "$W" commit -q -m "helper work on $B"
 fi
 
-if git merge --squash "$B" >/dev/null 2>&1; then
+if out="$(git merge --squash "$B" 2>&1)"; then
   echo "merged cleanly"
+elif [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+  # Not a conflict: git refused before merging (an untracked file in the way, a bad branch). Say why and stop.
+  echo "error: the merge did not run:"; echo "$out" | tail -n 8; exit 1
 else
   if git diff --name-only --diff-filter=U | grep -qx Cargo.lock; then
     git checkout --ours Cargo.lock
@@ -39,6 +42,12 @@ fi
 left="$(git diff --name-only --diff-filter=U)"
 if [ -n "$left" ]; then
   echo "CONFLICTS to fix by hand:"; echo "$left"; exit 2
+fi
+# Golden answers are gitignored and never committed, even when a helper's snapshot commit picked them up.
+ignored="$(git diff --cached --name-only | git check-ignore --no-index --stdin || true)"
+if [ -n "$ignored" ]; then
+  echo "$ignored" | git rm -q --cached --pathspec-from-file=-
+  echo "kept out of the commit (gitignored, left on disk): $(echo "$ignored" | wc -l) file(s)"
 fi
 echo "staged:"
 git diff --cached --stat | tail -n 40

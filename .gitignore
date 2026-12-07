@@ -22,6 +22,8 @@ __pycache__/
 /crates/*/proof/**/*.png
 /crates/*/proof/*.png
 reference/golden/mod-select-search/
+reference/golden/mod-select-dropdown/
+reference/golden/mod-select-textbox/
 
 # Personal launcher, kept local
 /play.cmd
