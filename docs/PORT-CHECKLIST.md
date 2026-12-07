@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 73, PORTED 123, PARTIAL 62, MISSING 15 (273 rows); OUT 10 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 72, PORTED 120, PARTIAL 61, MISSING 3 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 26.7 % (73 of 273). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 28.1 % (72 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -96,7 +96,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod: Mirror | PROVEN | `golden.rs` (`*.MR_Reflection=*.objects.json`) |
 | Mod: Random | PARTIAL | pp off by 1e-7 with Hard Rock (slider path) per commit 24c32d7 |
 | Mod: Difficulty Adjust | PROVEN | `golden.rs` (`DA_ApproachRate` objects goldens) |
-| Mod: Traceable | PROVEN | `mods_playfield.rs` (`ui/mods-tc`) |
+| Mod: Traceable | OUT | Fun mod, out of scope for a practice client |
 | Mod: Flashlight | PROVEN | `mods_playfield.rs` (`ui/mods-fl-break` family) and `lazer_flashlight.rs` (no golden) |
 | Mod: Blinds | PORTED | `playfield/blinds.rs` (src-level golden reference, not a test) |
 | Mod: Classic | PROVEN | `classic_skin_compare.rs` (`ui/mods-cl-classic/linear.json`) |
@@ -113,23 +113,23 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod: Strict Tracking | PORTED | index `OsuModStrictTracking.cs` to `judge.rs` |
 | Mod: Single Tap | PORTED | index `OsuModSingleTap.cs` to `mods.rs` |
 | Mod: Alternate | PORTED | index `OsuModAlternate.cs` to `mods.rs` |
-| Mod: Magnetised | PORTED | pp PROVEN by `pp-mods`; playfield effect in `lazer_field.rs` |
-| Mod: Deflate | PORTED | pp PROVEN by `pp-mods`; playfield effect in `lazer_field.rs` |
-| Mod: Muted | PORTED | `lazer_mods.rs` |
-| Mod: Freeze Frame | PARTIAL | pp PROVEN by `pp-mods`; no playfield effect found in `osu-lazer/src` |
+| Mod: Magnetised | OUT | Fun mod, out of scope for a practice client |
+| Mod: Deflate | OUT | Fun mod, out of scope for a practice client |
+| Mod: Muted | OUT | Fun mod, out of scope for a practice client |
+| Mod: Freeze Frame | OUT | Fun mod, out of scope for a practice client |
 | Mod: Touch Device | PARTIAL | pp PROVEN by `pp-mods`; "touch input ... is not modelled, osu-rs has only the mouse" (`tooltip.rs:12`) |
-| Mod: Approach Different | MISSING | no effect found in our code; lazer `ApproachDifferent.cs` |
-| Mod: Barrel Roll | MISSING | listed in `mod_select/table.rs` only; lazer `BarrelRoll.cs` |
-| Mod: Bloom | MISSING | listed in `mod_select/table.rs`; lazer `Bloom.cs` |
-| Mod: Bubbles | MISSING | listed in `mod_select/table.rs`; lazer `Bubbles.cs` |
-| Mod: Depth | MISSING | no effect found; lazer `Depth.cs` |
-| Mod: Grow | MISSING | no effect found; lazer `Grow.cs` |
-| Mod: Repel | MISSING | listed in `mod_select/table.rs`; lazer `Repel.cs` |
-| Mod: Spin In | MISSING | no effect found; lazer `SpinIn.cs` |
-| Mod: Synesthesia | MISSING | listed in `mod_select/table.rs`; lazer `Synesthesia.cs` |
-| Mod: Transform | MISSING | no effect found; lazer `Transform.cs` |
-| Mod: Wiggle | MISSING | listed in `mod_select/table.rs`; lazer `Wiggle.cs` |
-| Mod: Object Scale Tween | MISSING | no effect found; lazer `ObjectScaleTween.cs` |
+| Mod: Approach Different | OUT | Fun mod, out of scope for a practice client |
+| Mod: Barrel Roll | OUT | Fun mod, out of scope for a practice client |
+| Mod: Bloom | OUT | Fun mod, out of scope for a practice client |
+| Mod: Bubbles | OUT | Fun mod, out of scope for a practice client |
+| Mod: Depth | OUT | Fun mod, out of scope for a practice client |
+| Mod: Grow | OUT | Fun mod, out of scope for a practice client |
+| Mod: Repel | OUT | Fun mod, out of scope for a practice client |
+| Mod: Spin In | OUT | Fun mod, out of scope for a practice client |
+| Mod: Synesthesia | OUT | Fun mod, out of scope for a practice client |
+| Mod: Transform | OUT | Fun mod, out of scope for a practice client |
+| Mod: Wiggle | OUT | Fun mod, out of scope for a practice client |
+| Mod: Object Scale Tween | OUT | Fun mod, out of scope for a practice client |
 
 ## Playfield and objects
 

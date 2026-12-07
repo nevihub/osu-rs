@@ -1,1 +1,19 @@
 @AGENTS.md
+
+## Orchestrator: when to keep going
+
+Keep going while the next step needs nothing from the user: merge a finished helper, run the checks, start the next batch from `docs/PORT-CHECKLIST.md`, update the desktop exe. Put a status note in the same message as the next action, never as a turn of its own.
+
+Stop and ask only for:
+- a scope or product decision (what is in or out, a lazer difference kept on purpose, a new setting's default);
+- something only the user can do: an administrator terminal, elevation, a game window or benchmark while they are at the PC, stable's config;
+- anything hard to undo or outside the repo: rewriting git history, a release or tag, deleting a top-level `V:` folder, writing to `%APPDATA%\osu` or the user's settings, sending anything to an outside service.
+
+A question that does not block the work goes into the next summary under "Blocked on me" while the work continues.
+
+## Orchestrator: end-of-run summary
+
+End every run that changed something with these three headings, in this order:
+- **Blocked on me:** what only the user can decide or do, or "Nothing".
+- **Changed:** what is different for the player, with the number that proves it.
+- **Found:** problems, surprises and leads, with their proof level.

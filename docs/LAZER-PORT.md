@@ -55,6 +55,8 @@ These are measured on a quiet PC with PresentMon and the diagnostics log, at 108
 | Search keystroke | ≤ 2 ms | — |
 | CPU at a 1000 fps cap | ≤ 30 % of a core | 111 % uncapped |
 
+**Done for speed:** every measure above is at least 2x to 3x better than lazer measured the same way: latency (input to photon, present to display, audio), memory (working set), start-up and load times, and frame time. A measure with no lazer number yet gets one in the next quiet-PC run.
+
 A new effect such as blur, glow or the triangle backgrounds is kept only if the scene that uses it stays within these limits.
 
 ## Order
