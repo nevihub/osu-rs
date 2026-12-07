@@ -26,7 +26,6 @@ osu-replay = { path = "../osu-replay" }
 osu-update = { path = "../osu-update" }
 osu-mirror = { path = "../osu-mirror" }
 image = { workspace = true, features = ["jpeg"] }
-symphonia = { version = "0.6", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "id3v1", "id3v2", "opt-simd"] }
 pollster = { workspace = true }
 serde_json = { workspace = true }
 rtrb = { workspace = true }

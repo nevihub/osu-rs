@@ -234,8 +234,9 @@ pub struct LazerMenu {
     /// lazer's `IntroTriangles` sequence while it runs (the menu screen waits behind it), and the game container it is added to.
     intro: Option<Intro>,
     intro_t0: Option<f64>,
-    /// The welcome intro's piano sample, decoded, for the visualiser (`IntroWelcome`'s `reverbChannel` amplitude source)
-    piano: Option<crate::piano_levels::PianoLevels>,
+    /// The welcome intro's piano voice as the engine mixes it, for the visualiser (`IntroWelcome`'s `reverbChannel` amplitude source);
+    /// the app reads it from the audio engine once per frame (`set_sample_levels`)
+    sample_levels: MusicLevels,
     /// Which intro this run has (the goodbye's voice follows it).
     intro_kind: IntroKind,
     scene_node: NodeId,
@@ -281,10 +282,6 @@ impl LazerMenu {
         // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
         // lazer: `Loader.getIntroSequence` (`IntroSequence` setting; Random picks one of the three)
         let intro = Intro::build(IntroKind::from_setting(crate::settings::intro_sequence()), &mut tree, game, Some(screen.logo()), &mut a, &INTRO_ICONS);
-        // lazer: `IntroWelcome` plays `Intro/Welcome/welcome_piano` and adds its channel to the visualiser's sources
-        let piano = (intro.kind() == IntroKind::Welcome)
-            .then(|| std::fs::read(assets.join("Samples.Intro.Welcome.welcome_piano.mp3")).ok().and_then(crate::piano_levels::PianoLevels::decode))
-            .flatten();
         if intro.kind() == IntroKind::Circles {
             // the logo plays its own intro in the scene while the menu screen (not entered yet) is not shown
             tree.set_alpha(screen.node(), 0.0);
@@ -324,7 +321,7 @@ impl LazerMenu {
             cursor_visible: true,
             fade: BackgroundFade::dim(1.0, 1.0, 0.0),
             intro_kind: intro.kind(),
-            piano,
+            sample_levels: MusicLevels::default(),
             intro: Some(intro),
             intro_t0: None,
             scene_node: scene,
@@ -371,6 +368,16 @@ impl LazerMenu {
     /// The main menu without its intro, as the oracle's `main-menu` target hosts the screen (the logo is present, no flash).
     pub fn intro_kind(&self) -> IntroKind {
         self.intro_kind
+    }
+
+    /// The welcome intro still runs, so its piano voice's levels are wanted (`set_sample_levels`).
+    pub fn wants_sample_levels(&self) -> bool {
+        self.intro.is_some() && self.intro_kind == IntroKind::Welcome
+    }
+
+    /// The levels of the voice the intro's visualiser takes as a second amplitude source (`AudioEngine::sample_levels`).
+    pub fn set_sample_levels(&mut self, levels: &MusicLevels) {
+        self.sample_levels.clone_from(levels);
     }
 
     pub fn skip_intro(&mut self) {
@@ -556,10 +563,11 @@ impl LazerMenu {
         intro.before_update(&mut self.tree, &BeatSource::default(), &mut Pending::default(), t - t0);
         self.tree.update();
         // the visualiser's sources: the track (`src`) and the piano sample's channel
-        let mut bins = [0.0f32; crate::piano_levels::BINS];
-        match &self.piano {
-            Some(p) if p.bins_at(t - t0, &mut bins) => intro.set_sample_bins(&bins),
-            _ => intro.set_sample_bins(&[]),
+        // lazer: `IntroWelcome.LogoArriving`: `intro.LogoVisualisation.AddAmplitudeSource(reverbChannel)`
+        if self.sample_levels.active {
+            intro.set_sample_bins(&self.sample_levels.frequency);
+        } else {
+            intro.set_sample_bins(&[]);
         }
         intro.update_visualiser(&self.tree, src, t - t0);
         let mut events = Vec::new();

@@ -357,6 +357,10 @@ pub(crate) struct StatsShared {
     pub hits: crate::latency::LatencyRecorder,
     /// The newest music frames, for [`crate::AudioEngine::music_levels`].
     pub levels: crate::levels::LevelRing,
+    /// The newest frames of the watched sample's newest voice, for [`crate::AudioEngine::sample_levels`].
+    pub sample_levels: crate::levels::LevelRing,
+    /// The sample id whose voice is tapped (`mixer::NOT_WATCHED`: none).
+    pub watched_sample: AtomicU32,
 }
 
 impl StatsShared {
@@ -376,6 +380,8 @@ impl StatsShared {
             active_loops: AtomicU32::new(0),
             hits: crate::latency::LatencyRecorder::new(),
             levels: crate::levels::LevelRing::new(),
+            sample_levels: crate::levels::LevelRing::new(),
+            watched_sample: AtomicU32::new(crate::mixer::NOT_WATCHED),
         }
     }
 

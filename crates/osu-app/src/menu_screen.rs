@@ -570,6 +570,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     beat: BeatSource,
     /// The preview music's output levels, read once per frame into `beat`.
     levels: osu_audio::MusicLevels,
+    /// The welcome intro's piano voice (`AudioEngine::sample_levels`)
+    sample_levels: osu_audio::MusicLevels,
     /// The star fountains' samples (`KiaiMenuFountains`)
     fountain_audio: crate::fountain_audio::FountainAudio,
     /// The difficulty `beat` has the control points of.
@@ -643,6 +645,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             screen: LazerScreen::Select,
             beat: BeatSource::default(),
             levels: osu_audio::MusicLevels::default(),
+            sample_levels: osu_audio::MusicLevels::default(),
             fountain_audio: Default::default(),
             beat_of: None,
             hold_volume: 1.0,
@@ -1145,6 +1148,19 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             None => self.levels = osu_audio::MusicLevels::default(),
         }
         lazer_menu::set_levels(&mut self.beat, &self.levels);
+        // the welcome piano's own levels, at the voice's real mixer position; the watch ends with the intro
+        match self.preview.engine.as_ref() {
+            Some(e) if m.wants_sample_levels() => {
+                e.sample_levels(&mut self.sample_levels);
+                m.set_sample_levels(&self.sample_levels);
+            }
+            Some(e) if self.sample_levels.active => {
+                e.watch_sample(None);
+                self.sample_levels = osu_audio::MusicLevels::default();
+                m.set_sample_levels(&self.sample_levels);
+            }
+            _ => {}
+        }
         let Some(r) = self.renderer.as_mut() else {
             self.lazer_menu = Some(m);
             return;
@@ -1229,6 +1245,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                         if crate::settings::menu_voice() || name.ends_with("piano") {
                             m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: (*name).into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
                         }
+                    }
+                    // lazer: `IntroWelcome.LogoArriving` adds the piano channel's amplitudes to the logo visualiser
+                    if kind == IntroKind::Welcome {
+                        e.watch_sample(m.samples.id_of(&e, "Intro/Welcome/welcome_piano"));
                     }
                 }
                 // when `StartTrack` runs: IntroCircles / non-themed triangles after `TRACK_START_DELAY`, the themed welcome with the menu load

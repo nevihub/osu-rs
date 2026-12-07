@@ -127,6 +127,27 @@ pub(crate) enum Garbage {
     Bin(Vec<Arc<SampleBuffer>>),
 }
 
+/// Adds one voice's next `n` frames (fewer when its sample ends) to the interleaved stereo `bus` and moves it on.
+fn add_voice(v: &mut Voice, sample: &SampleBuffer, bus: &mut [f32], n: usize, gl: f32, gr: f32) {
+    if v.step == ONE_FRAME {
+        // a slot can be given a shorter sample while a voice of the old one plays: never slice past the end
+        let pos = ((v.pos >> FRAC_BITS) as usize).min(sample.frames);
+        let left = sample.frames - pos;
+        let m = left.min(n);
+        let src = &sample.samples[pos * 2..(pos + m) * 2];
+        for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+            o[0] += s[0] * gl;
+            o[1] += s[1] * gr;
+        }
+        v.pos += (m as u64) << FRAC_BITS;
+    } else {
+        v.pos = add_pitched(bus, sample, v.pos, v.step, gl, gr);
+    }
+}
+
+/// `StatsShared::watched_sample` when no sample is watched.
+pub(crate) const NOT_WATCHED: u32 = u32::MAX;
+
 /// Bits of a one-shot voice's fractional position.
 const FRAC_BITS: u32 = 32;
 /// One frame in the voice's fixed-point position.
@@ -211,6 +232,8 @@ pub(crate) struct Mixer {
     speed_processor: Box<dyn SpeedProcessor>,
     /// Preallocated interleaved stereo music chunk (`MUSIC_CHUNK_FRAMES` frames).
     music_scratch: Vec<f32>,
+    /// The watched sample's voice, mixed apart (`MUSIC_CHUNK_FRAMES` frames).
+    probe_scratch: Vec<f32>,
 
     music: Option<Arc<MusicBuffer>>,
     /// A music was installed and no callback has rendered it yet (`StatsShared::first_music_ns`).
@@ -277,6 +300,7 @@ impl Mixer {
             steady_latency: SteadyLatency::new(),
             speed_processor: make_speed_processor(speed_mode, device_rate.max(1)),
             music_scratch: vec![0.0; MUSIC_CHUNK_FRAMES * 2],
+            probe_scratch: vec![0.0; MUSIC_CHUNK_FRAMES * 2],
             music: None,
             first_music_pending: false,
             samples: samples_vec.into_boxed_slice(),
@@ -793,22 +817,28 @@ impl Mixer {
                 bus.fill(0.0);
             }
 
-            for v in &mut self.voices {
+            // the watched sample's newest voice is mixed apart at unit gain, so its levels can be read (see `AudioEngine::sample_levels`)
+            let watched = self.stats.watched_sample.load(Ordering::Relaxed);
+            let probe = (watched != NOT_WATCHED)
+                .then(|| self.voices.iter().enumerate().filter(|(_, v)| v.id.0 == watched).max_by_key(|(_, v)| v.seq).map(|(i, _)| i))
+                .flatten();
+            if probe.is_none() {
+                self.stats.sample_levels.idle(now_ns);
+            }
+            for (i, v) in self.voices.iter_mut().enumerate() {
                 if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
                     let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
-                    if v.step == ONE_FRAME {
-                        // a slot can be given a shorter sample while a voice of the old one plays: never slice past the end
-                        let pos = ((v.pos >> FRAC_BITS) as usize).min(sample.frames);
-                        let left = sample.frames - pos;
-                        let m = left.min(n);
-                        let src = &sample.samples[pos * 2..(pos + m) * 2];
-                        for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+                    if probe == Some(i) {
+                        let tap = &mut self.probe_scratch[..n * 2];
+                        tap.fill(0.0);
+                        add_voice(v, sample, tap, n, 1.0, 1.0);
+                        self.stats.sample_levels.push(tap, now_ns, self.device_rate);
+                        for (o, s) in bus.chunks_exact_mut(2).zip(tap.chunks_exact(2)) {
                             o[0] += s[0] * gl;
                             o[1] += s[1] * gr;
                         }
-                        v.pos += (m as u64) << FRAC_BITS;
                     } else {
-                        v.pos = add_pitched(bus, sample, v.pos, v.step, gl, gr);
+                        add_voice(v, sample, bus, n, gl, gr);
                     }
                 }
             }

@@ -53,7 +53,6 @@ pub mod lazer_select;
 pub mod legacy;
 pub mod menu_images;
 pub mod menu_screen;
-pub mod piano_levels;
 pub mod music_gate;
 pub mod loader;
 pub mod notice;

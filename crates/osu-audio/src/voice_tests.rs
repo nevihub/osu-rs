@@ -923,6 +923,61 @@ fn music_levels_follow_the_playing_music_and_empty_when_it_stops() {
     assert_eq!(lv, MusicLevels::default());
 }
 
+#[test]
+fn a_watched_voice_reads_its_spectrum_at_the_mixer_position_and_zero_after_it_ends() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let bin_hz = 48_000.0 / FFT_SIZE as f64;
+    // 100 ms (4 800 frames) of a sine on bin 40, then 100 ms of one on bin 90, as one sample
+    let (hz_a, hz_b) = (40.0 * bin_hz, 90.0 * bin_hz);
+    let file = wav(48_000, 2, Fmt::F32, 9_600, |i| {
+        let hz = if i < 4_800 { hz_a } else { hz_b };
+        let v = (TAU * hz * i as f64 / 48_000.0).sin() as f32 * 0.5;
+        vec![v, v]
+    });
+    let id = engine.load_sample(file).unwrap();
+    let other = engine.load_sample(const_wav(48_000, 9_600, 0.3)).unwrap();
+    let top = |lv: &MusicLevels| lv.frequency.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(k, v)| (k, *v)).unwrap();
+    let mut lv = MusicLevels::default();
+    engine.sample_levels(&mut lv);
+    assert!(!lv.active, "nothing watched, nothing playing");
+    engine.watch_sample(Some(id));
+    dev.step();
+    assert!(engine.play_sample_with(id, 0.2, 0.0));
+    assert!(engine.play_sample_with(other, 1.0, 0.0));
+    // 480-frame callbacks: after 6 of them the voice has played 2 880 frames (first callback starts it)
+    for _ in 0..7 {
+        dev.step();
+    }
+    engine.sample_levels(&mut lv);
+    assert!(lv.active);
+    let (k, v) = top(&lv);
+    assert_eq!(k, 40, "first half");
+    assert!((v - 0.5).abs() < 0.02, "level before the voice volume: {v}");
+    assert!((lv.left - 0.5).abs() < 0.01, "peak {}", lv.left);
+    for _ in 0..8 {
+        dev.step();
+    }
+    engine.sample_levels(&mut lv);
+    assert_eq!(top(&lv).0, 90, "second half: the levels follow the voice position");
+    for _ in 0..8 {
+        dev.step();
+    }
+    engine.sample_levels(&mut lv);
+    assert_eq!(lv, MusicLevels::default(), "the voice ended");
+    // another sample's voice is not tapped, and no watch reads empty
+    assert!(engine.play_sample_with(other, 1.0, 0.0));
+    dev.step();
+    dev.step();
+    engine.sample_levels(&mut lv);
+    assert!(!lv.active);
+    engine.watch_sample(None);
+    assert!(engine.play_sample_with(id, 1.0, 0.0));
+    dev.step();
+    dev.step();
+    engine.sample_levels(&mut lv);
+    assert!(!lv.active);
+}
+
 // ---- windowed music: the same samples as a full load, through seeks, loops and rates ------------------------
 
 /// Noise-like stereo (every frame different, so a wrong or missing frame shows).

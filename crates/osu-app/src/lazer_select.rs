@@ -442,6 +442,12 @@ impl SampleBank {
         self.loaded.insert(name.to_string(), id);
     }
 
+    /// The engine's id of sample `name`, loading it if need be; `None` when it has no file.
+    pub fn id_of(&mut self, engine: &AudioEngine, name: &str) -> Option<SampleId> {
+        self.preload(engine, name);
+        self.loaded.get(name).copied().flatten()
+    }
+
     pub fn play(&mut self, engine: &AudioEngine, s: &HostSample) {
         // a name that was seen costs no allocation (the lookup borrows it)
         if !self.loaded.contains_key(s.name.as_str()) {

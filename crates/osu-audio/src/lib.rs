@@ -1312,6 +1312,24 @@ impl AudioEngine {
         self.shared.stats.levels.read(self.shared.clock.time.now_ns(), out);
     }
 
+    /// Picks the sample whose playing voice [`sample_levels`](Self::sample_levels) reads (`None`: no sample). Only the newest voice of that
+    /// sample is tapped. lazer: the `ChannelAmplitudes` of one `SampleChannel` that `LogoVisualisation.AddAmplitudeSource` takes
+    /// (`IntroWelcome`'s piano). Cheap; callable from any thread.
+    pub fn watch_sample(&self, id: Option<SampleId>) {
+        self.shared.stats.watched_sample.store(id.map_or(mixer::NOT_WATCHED, |i| i.0), Ordering::Relaxed);
+    }
+
+    /// The levels of the watched sample's newest voice at the position the mixer has played it to: peaks over the newest 1/60 s and the
+    /// 256 bins of a 512-point FFT of its newest 512 frames, the same transform and scale as [`music_levels`](Self::music_levels), taken
+    /// before the voice's volume and balance. `out.active` is false (all zero) while no voice of the watched sample sounds, as for a
+    /// stopped `SampleChannel` (`ChannelAmplitudes.Empty`). Allocates, locks and waits for nothing; call it once per frame.
+    ///
+    /// shortcut: the position is the end of the last mixed callback, not what the speakers play now (output delay not subtracted, as
+    /// for the music's levels), so the bars lead the sound by the device's output delay (ms); upgrade: read the ring that far back.
+    pub fn sample_levels(&self, out: &mut MusicLevels) {
+        self.shared.stats.sample_levels.read(self.shared.clock.time.now_ns(), out);
+    }
+
     /// Sets linear gain multipliers (`>= 0.0`) for master, music, and effects buses.
     pub fn set_volumes(&self, master: f32, music: f32, effects: f32) {
         let clamp_vol = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };

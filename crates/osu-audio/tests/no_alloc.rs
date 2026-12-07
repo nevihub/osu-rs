@@ -106,6 +106,10 @@ fn callback_and_game_thread_triggers_never_allocate() {
     let mut levels = osu_audio::MusicLevels::default();
     engine.music_levels(&mut levels);
     assert!(levels.active && levels.maximum() > 0.0, "the music plays, so it has levels");
+    // the watched sample's voice is tapped on the sound thread, and read once per frame on the game thread
+    engine.watch_sample(Some(hit));
+    let mut sample_levels = osu_audio::MusicLevels::default();
+    engine.sample_levels(&mut sample_levels);
 
     let (mut cb_calls, mut game_calls) = (0usize, 0usize);
     let mut loops = Vec::with_capacity(4);
@@ -121,6 +125,8 @@ fn callback_and_game_thread_triggers_never_allocate() {
             // the meter, as the UI reads it once per frame
             engine.music_levels(&mut levels);
             std::hint::black_box(&levels);
+            engine.sample_levels(&mut sample_levels);
+            std::hint::black_box(&sample_levels);
             if i % 100 == 0 {
                 // Start two loops, retune them every callback, stop and start again.
                 for h in loops.drain(..) {
