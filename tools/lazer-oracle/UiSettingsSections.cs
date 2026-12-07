@@ -241,12 +241,12 @@ namespace LazerOracle
                 new SettingsItemV2(new FormEnumDropdown<ModSelectHotkeyStyle>
                 {
                     Caption = UserInterfaceStrings.ModSelectHotkeyStyle,
-                    Current = Oracle.Off(config.GetBindable<ModSelectHotkeyStyle>(OsuSetting.ModSelectHotkeyStyle)),
+                    Current = config.GetBindable<ModSelectHotkeyStyle>(OsuSetting.ModSelectHotkeyStyle),
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = UserInterfaceStrings.ModSelectTextSearchStartsActive,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.ModSelectTextSearchStartsActive)),
+                    Current = config.GetBindable<bool>(OsuSetting.ModSelectTextSearchStartsActive),
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {

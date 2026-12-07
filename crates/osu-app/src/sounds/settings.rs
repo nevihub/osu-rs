@@ -143,6 +143,14 @@ impl AudioSettings {
     }
 
     /// Everything off (`--mute`).
+    /// `--hitsound-volume` (or the settings' `HitsoundVolume`): replaces the hit sound volume only.
+    pub fn with_hitsound(mut self, hitsound: Option<f32>) -> Self {
+        if let Some(v) = hitsound {
+            self.hitsound = v;
+        }
+        self
+    }
+
     pub fn muted(mut self) -> Self {
         self.master = 0.0;
         self

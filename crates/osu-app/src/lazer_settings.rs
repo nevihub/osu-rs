@@ -60,7 +60,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
     match change {
         SettingChange::MasterVolume(v) => s.master = (*v as f32).clamp(0.0, 1.0),
         SettingChange::MusicVolume(v) => s.music = (*v as f32).clamp(0.0, 1.0),
-        SettingChange::EffectVolume(v) => s.effects = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::EffectVolume(v) => s.sample = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::HitsoundVolume(v) => s.hitsound = (*v as f32).clamp(0.0, 1.0),
         SettingChange::AudioOffset(v) => s.offset_ms = v.clamp(-500.0, 500.0),
         SettingChange::BackgroundDim(v) => s.dim = (*v as f32).clamp(0.0, 1.0),
         SettingChange::CursorSize(v) => s.cursor_size = (*v as f32).clamp(0.1, 2.0),
@@ -104,6 +105,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         SettingChange::Flag(key, v) => match *key {
             "menu_voice" => s.menu_voice = *v,
             "star_fountains" => s.star_fountains = *v,
+            "mod_search_active" => s.mod_search_active = *v,
             "song_select_blur" => s.song_select_blur = *v,
             "show_unicode" => s.show_unicode = *v,
             "prefer_24_hour" => s.prefer_24_hour = *v,
@@ -118,12 +120,15 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         SettingChange::Num(key, v) => match *key {
             "menu_cursor_size" => s.menu_cursor_size = (*v as f32).clamp(0.5, 2.0),
             "hold_delay" => s.hold_delay = v.clamp(0.0, 500.0),
+            "ui_scale" => s.ui_scale = (*v as f32).clamp(0.8, 1.6),
             "positional" => s.positional = Some((*v as f32).clamp(0.0, 1.0)),
             other => debug_assert!(false, "no setting behind the slider {other}"),
         },
         SettingChange::Choice(key, i) => match *key {
             // lazer: RandomSelectAlgorithm: RandomPermutation (never repeat), Random
             "random_algorithm" => s.true_random = *i == 1,
+            // lazer: ModSelectHotkeyStyle: Sequential, Classic
+            "hotkey_style" => s.mod_hotkeys_classic = *i == 1,
             // lazer: ScoringMode: Standardised, Classic
             "score_display" => s.classic_score = *i == 1,
             // lazer: ReleaseStream: Release, Beta
@@ -157,7 +162,8 @@ fn index_of<T: PartialEq>(v: &[T], x: &T) -> usize {
 pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[FrameLimit]) {
     m.master.set_silent(s.master as f64);
     m.music.set_silent(s.music as f64);
-    m.effects.set_silent(s.effects as f64);
+    m.effects.set_silent(s.sample as f64);
+    m.hitsound.set_silent(s.hitsound as f64);
     m.offset.set_silent(s.offset_ms);
     m.dim.set_silent(s.dim as f64);
     m.cursor_size.set_silent(s.cursor_size as f64);
@@ -180,6 +186,8 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     let base = lazer_audio();
     m.flag("menu_voice").set_silent(s.menu_voice);
     m.flag("star_fountains").set_silent(s.star_fountains);
+    m.flag("mod_search_active").set_silent(s.mod_search_active);
+    m.choice("hotkey_style").set_silent(usize::from(s.mod_hotkeys_classic));
     m.flag("auto_cursor_size").set_silent(s.auto_cursor_size);
     m.flag("song_select_blur").set_silent(s.song_select_blur);
     m.flag("show_unicode").set_silent(s.show_unicode);
@@ -191,6 +199,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
     m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);
     m.num("hold_delay").set_silent(s.hold_delay);
+    m.num("ui_scale").set_silent(s.ui_scale as f64);
     m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
     m.choice("random_algorithm").set_silent(usize::from(s.true_random));
     m.choice("score_display").set_silent(usize::from(s.classic_score));
@@ -205,7 +214,8 @@ pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<
     let model = Rc::new(SettingsModel::new(&frame_refs, &skin_refs, (choice_of(&d.key_left), choice_of(&d.key_right))));
     model.master.set_default_value(d.master as f64);
     model.music.set_default_value(d.music as f64);
-    model.effects.set_default_value(d.effects as f64);
+    model.effects.set_default_value(d.sample as f64);
+    model.hitsound.set_default_value(d.hitsound as f64);
     model.offset.set_default_value(d.offset_ms);
     model.dim.set_default_value(d.dim as f64);
     model.cursor_size.set_default_value(d.cursor_size as f64);
@@ -695,7 +705,7 @@ mod tests {
         assert_eq!((s.key_left.scan, s.key_left.label.as_str()), (0x2f, "V"));
         // nothing else moved
         let d = Settings::default();
-        assert_eq!((s.master, s.effects, s.key_right.clone(), s.presentation), (d.master, d.effects, d.key_right, d.presentation));
+        assert_eq!((s.master, s.hitsound, s.key_right.clone(), s.presentation), (d.master, d.hitsound, d.key_right, d.presentation));
     }
 
     /// The overlay opens on the settings in force.
@@ -779,9 +789,9 @@ mod tests {
             assert!(f.disabled.get(), "{key}");
             assert!(!f.set(!f.get()), "{key}");
         }
-        assert!(m.num("ui_scale").disabled.get() && !m.num("ui_scale").set(1.2));
+        assert!(!m.num("ui_scale").disabled.get() && m.num("ui_scale").set(1.2));
         assert!(m.choice("hud_mode").disabled.get());
-        assert!(m.take_changes().is_empty());
+        assert_eq!(m.take_changes().len(), 1, "only the UI scale (now wired) reported a change");
         // the ones that are wired are enabled
         assert!(!m.flag("menu_voice").disabled.get() && !m.num("hold_delay").disabled.get() && !m.choice("random_algorithm").disabled.get());
         assert!(!m.choice("score_display").disabled.get());

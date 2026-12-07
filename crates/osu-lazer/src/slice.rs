@@ -119,6 +119,7 @@ fn scaling_content(tree: &mut Tree, parent: NodeId, screen: Vec2, always_input: 
         tree.set_input(sizeable, InputProps { receive_positional_everywhere: true, ..InputProps::DEFAULT });
     }
     let scaling = container(tree, sizeable, "ScalingDrawSizePreservingFillContainer");
+    crate::ui_scale::apply(tree, scaling);
     let content = container(tree, scaling, "Container");
     let ratio = v2(screen.x / TARGET_DRAW_SIZE.x, screen.y / TARGET_DRAW_SIZE.y);
     let scale = ratio.x.max(ratio.y);

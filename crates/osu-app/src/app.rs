@@ -179,6 +179,8 @@ pub(crate) struct App {
     retry_hold: crate::play_keys::RetryHold,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
+    /// The `HitsoundVolume` the sounds were last scaled to.
+    hitsound_seen: f32,
     /// Nightcore's drum pattern and Target Practice's metronome
     beats: Option<crate::beat_sounds::BeatSounds>,
     sound_buf: Vec<TimedSound>,
@@ -399,7 +401,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
     let settings = {
         let own = crate::settings::current();
-        let s = AudioSettings::load().with_overrides(own.positional, own.beatmap_hitsounds, own.first_combo_break).with_volumes(args.volume, args.music_volume, args.effects_volume);
+        let s = AudioSettings::load().with_overrides(own.positional, own.beatmap_hitsounds, own.first_combo_break).with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
         if args.mute { s.muted() } else { s }
     };
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
@@ -604,6 +606,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         mouse_buttons,
         retry_hold: crate::play_keys::RetryHold::default(),
         sounds,
+        hitsound_seen: crate::settings::hitsound_volume(),
         beats,
         sound_buf: Vec::with_capacity(64),
         blocked_buf: Vec::with_capacity(8),
@@ -709,6 +712,12 @@ impl App {
     /// Starts and stops the sounds the judge asked for.
     fn play_sounds(&mut self) {
         let Some(p) = self.sounds.as_mut() else { return };
+        // lazer: DrawableRuleset binds the gameplay mixer's volume to `HitsoundVolume`: a change in play is heard at once
+        let live = crate::settings::hitsound_volume();
+        if live != self.hitsound_seen {
+            self.hitsound_seen = live;
+            p.set_hitsound(live);
+        }
         self.judge.take_sounds(&mut self.sound_buf);
         p.apply(&self.audio, &self.sound_buf);
         self.sound_buf.clear();

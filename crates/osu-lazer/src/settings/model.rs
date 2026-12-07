@@ -122,6 +122,8 @@ pub enum SettingChange {
     MasterVolume(f64),
     MusicVolume(f64),
     EffectVolume(f64),
+    /// lazer: `OsuSetting.HitsoundVolume`.
+    HitsoundVolume(f64),
     AudioOffset(f64),
     BackgroundDim(f64),
     CursorSize(f64),
@@ -215,7 +217,7 @@ pub const FLAGS: &[FlagSpec] = &[
     // only osu! maps are listed
     flag_spec("show_converted", true, false),
     // the mod select overlay's search box takes the focus when it opens (not modelled)
-    flag_spec("mod_search_active", true, false),
+    flag_spec("mod_search_active", true, true),
     // SongSelect: the picture behind is blurred
     flag_spec("song_select_blur", false, true),
     // KiaiGameplayFountains (the player reads it)
@@ -282,8 +284,8 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, false),
     // the pointer is read raw: there is no sensitivity
     num_spec("sensitivity", 1.0, 0.1, 6.0, 0.01, false, false),
-    // the UI scale follows the window
-    num_spec("ui_scale", 1.0, 0.8, 1.6, 0.01, true, false),
+    // lazer: `UIScale` (1, 0.8, 1.6, 0.01), `osu_lazer::ui_scale`
+    num_spec("ui_scale", 1.0, 0.8, 1.6, 0.01, true, true),
     // Input > Tablet (no tablet driver). lazer: TabletSettings's bindables in the no-tablet state: offsets and sizes are `BindableNumber<float>`
     // with a `MinValue` and no `MaxValue` (it is set from `TabletInfo.Size` once a tablet is found); the handler's bindables start at zero.
     num_spec("tablet_offset_x", 0.0, 0.0, f32::MAX as f64, 0.01, true, false),
@@ -305,7 +307,7 @@ pub const CHOICES: &[ChoiceSpec] = &[
     // General > Updates. lazer: `ReleaseStream` (Lazer, Tachyon); osu-rs's releases are the stable ones, or those and the betas
     choice_spec("release_stream", &["Release", "Beta"], 1, true),
     choice_spec("random_algorithm", &["Never repeat", "True random"], 0, true),
-    choice_spec("hotkey_style", &["Sequential", "Classic"], 0, false),
+    choice_spec("hotkey_style", &["Sequential", "Classic"], 0, true),
     choice_spec("score_display", &["Standardised", "Classic"], 0, true),
     choice_spec("hud_mode", &["Never", "Hide during gameplay", "Always"], 2, false),
     choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, false),
@@ -322,6 +324,9 @@ pub struct SettingsModel {
     pub master: Rc<Num>,
     pub music: Rc<Num>,
     pub effects: Rc<Num>,
+    pub hitsound: Rc<Num>,
+    /// Whether the Audio section lists the "Hitsound" slider (lazer does; the settings goldens made before the oracle had it do not: `oracle_model` turns it off until they are re-made).
+    pub hitsound_listed: std::cell::Cell<bool>,
     /// `OsuSetting.AudioOffset`: -500 to 500 ms
     pub offset: Rc<Num>,
     /// `OsuSetting.DimLevel`: 0 to 1 (precision 0.01)
@@ -420,6 +425,9 @@ impl SettingsModel {
             master: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::MasterVolume),
             music: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::MusicVolume),
             effects: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::EffectVolume),
+            // OsuConfigManager: `HitsoundVolume` (0.6, 0, 1, 0.01)
+            hitsound: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::HitsoundVolume),
+            hitsound_listed: std::cell::Cell::new(true),
             // OsuConfigManager: `AudioOffset` (0, -500, 500), `DimLevel` (0.7, 0, 1, 0.01), `GameplayCursorSize` (1, 0.1f, 2f, 0.01f)
             offset: num(0.0, -500.0, 500.0, 1.0, false, SettingChange::AudioOffset),
             dim: num(0.7, 0.0, 1.0, 0.01, false, SettingChange::BackgroundDim),

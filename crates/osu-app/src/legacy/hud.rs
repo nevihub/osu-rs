@@ -79,11 +79,9 @@ fn pie(scene: &mut Units, c: [f32; 2], r: f32, start: f32, sweep: f32, color: Co
 /// whose `ScalingDrawSizePreservingFillContainer` is a `DrawSizePreservingFillContainer` with `TargetDrawSize`
 /// 1024 x 768 and the default strategy `Minimum`: scale = min(w / 1024, h / 768)
 /// (osu-framework DrawSizePreservingFillContainer.cs Update, `case Minimum`; OsuGame.cs `ScalingContainerTargetDrawSize`).
-/// STRONG. The user's `UIScale` multiplies it in those containers (ScalingContainer.cs, applyUIScale); the user's is 1
-/// (reference/library/skins.json) and osu-rs has no such setting yet.
-/// // shortcut: UIScale fixed at 1, add a setting if the user changes it in lazer.
+/// STRONG. The user's `UIScale` multiplies it in those containers (ScalingContainer.cs, applyUIScale): `osu_lazer::ui_scale`.
 pub fn hud_scale(w: f32, h: f32) -> f32 {
-    (w / 1024.0).min(h / 768.0).max(0.01)
+    (w / 1024.0).min(h / 768.0).max(0.01) * osu_lazer::ui_scale::current()
 }
 
 /// A scene seen in lazer UI units: everything given to it is multiplied by `u` (window pixels per unit).

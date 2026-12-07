@@ -555,6 +555,7 @@ fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId
 fn scaling_content(tree: &mut Tree, root: NodeId) -> NodeId {
     let sizeable = container(tree, root, "SizeableAlwaysInputContainer");
     let scaling = container(tree, sizeable, "ScalingDrawSizePreservingFillContainer");
+    osu_lazer::ui_scale::apply(tree, scaling);
     let content = container(tree, scaling, "Container");
     let size = tree.node(tree.root()).size;
     set_scaling(tree, content, [size.x, size.y]);

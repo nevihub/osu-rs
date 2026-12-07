@@ -20,9 +20,11 @@
 
 use super::model::*;
 use super::parts::*;
+use super::add_preset::{AddPresetUi, PopoverKey};
 use super::preset_column::{toggled, PresetAction, PresetColumn};
-use super::presets::{default_name, ModPreset, PresetSource};
+use super::presets::{ModPreset, PresetSource};
 use super::search::SearchBox;
+use crate::popover::PopoverContainer;
 use crate::report::Reporter;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
 use crate::osu_dropdown::{wire_rows, DropValue, DropdownEnv, OsuDropdown};
@@ -244,8 +246,20 @@ struct Customisation {
     seed_focus: Rc<RefCell<Option<Rc<SeedBox>>>>,
 }
 
+/// lazer: `ModSelectHotkeyStyle` (`OsuSetting.ModSelectHotkeyStyle`, default `Sequential`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ModSelectHotkeyStyle {
+    /// The keys of a column in order: the n-th key toggles the n-th visible mod.
+    #[default]
+    Sequential,
+    /// Stable's own letters (`ClassicModHotkeyHandler`).
+    Classic,
+}
+
 pub struct ModSelect {
     pub root: NodeId,
+    /// `ModColumn.hotkeyStyle`
+    hotkey_style: ModSelectHotkeyStyle,
     pub selection: Rc<RefCell<Selection>>,
     env: ModSelectEnv,
     columns: Vec<Column>,
@@ -270,6 +284,12 @@ pub struct ModSelect {
     preset: Option<PresetColumn>,
     /// the preset actions a key asked for, handled by the next `update`
     pending_presets: Vec<PresetAction>,
+    /// the game's `PopoverContainer` (the add preset popover), built with the preset column
+    popovers: Option<PopoverContainer>,
+    /// the open `AddPresetPopover`
+    add_preset: Option<Rc<AddPresetUi>>,
+    /// Enter in the popover (the create happens in the next `update`, where the input manager is at hand)
+    pending_create: bool,
     /// the modifier keys held (`InputState.Keyboard.Keys`)
     mods: KeyMods,
     /// the time of the last `update`, for the samples a key plays
@@ -433,7 +453,12 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), mods: KeyMods::default(), now: 0.0 }
+        ModSelect { root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), popovers: None, add_preset: None, pending_create: false, mods: KeyMods::default(), now: 0.0 }
+    }
+
+    /// The setting's value (`ModColumn` creates its handler again when the bindable changes).
+    pub fn set_hotkey_style(&mut self, style: ModSelectHotkeyStyle) {
+        self.hotkey_style = style;
     }
 
     /// `ModSelectOverlay.PopIn`: the overlay fades in, the header and the search row slide in, the columns come from above and below one
@@ -464,7 +489,7 @@ impl ModSelect {
         }
         // `setTextBoxFocus(textSearchStartsActive.Value)`
         self.blur_at = None;
-        self.set_text_box_focus(tree, true);
+        self.set_text_box_focus(tree, global_text_search_starts_active());
     }
 
     /// The state `PopOut` leaves (and the one the overlay is built in): invisible, the parts off to their start places.
@@ -561,6 +586,8 @@ impl ModSelect {
             tree.set_y(col.col.top, -DISTANCE);
             col.set_presets(tree, input, Vec::new());
             self.preset = Some(col);
+            // the game's PopoverContainer sits above the overlay
+            self.popovers = Some(PopoverContainer::build(tree, input, self.root));
         }
     }
 
@@ -594,10 +621,20 @@ impl ModSelect {
                     }
                 }
                 PresetAction::Add => {
-                    let mut list = col.presets().to_vec();
-                    let name = default_name(&selected, &list);
-                    list.push(ModPreset { name, description: String::new(), mods: selected, source: PresetSource::Own });
-                    self.replace_presets(tree, input, list);
+                    // AddPresetButton.UpdateActiveState: `Active` toggles; active shows the popover, inactive hides it
+                    if self.add_preset.is_some() {
+                        if let Some(p) = self.popovers.as_mut() {
+                            p.hide_popover(tree);
+                        }
+                    } else if let (Some(p), Some(target)) = (self.popovers.as_mut(), self.preset.as_ref().map(|c| c.add_node())) {
+                        let mut ui = None;
+                        p.show_popover(tree, target, |tree, parent| {
+                            let (popover, built) = AddPresetUi::build(tree, input, parent);
+                            ui = Some(built);
+                            popover
+                        });
+                        self.add_preset = ui;
+                    }
                 }
                 PresetAction::Delete(i) => {
                     let mut list = col.presets().to_vec();
@@ -608,6 +645,38 @@ impl ModSelect {
                 }
             }
         }
+    }
+
+    /// The popover container's requests (the dismiss layer, Escape), the popover's own frame and the create button.
+    fn update_add_preset(&mut self, tree: &mut Tree, input: &mut InputManager, now: f64) {
+        if let Some(p) = self.popovers.as_mut() {
+            p.process_requests(tree, now);
+        }
+        if self.add_preset.is_some() && self.popovers.as_ref().is_none_or(|p| p.current_popover().is_none()) {
+            // `AddPresetPopover.UpdateState`: hidden, `button.Active.Value = false`
+            self.add_preset = None;
+        }
+        let active = self.add_preset.is_some();
+        if let Some(c) = self.preset.as_mut() {
+            c.set_add_active(active);
+        }
+        let Some(ui) = self.add_preset.clone() else { return };
+        ui.update(tree, now);
+        if ui.take_create_click() || std::mem::take(&mut self.pending_create) {
+            self.create_preset(tree, input, &ui);
+        }
+    }
+
+    /// `AddPresetPopover.createPreset`: the selected mods without the system ones, under the typed name and description; the popover hides.
+    fn create_preset(&mut self, tree: &mut Tree, input: &mut InputManager, ui: &AddPresetUi) {
+        let mods: Vec<Mod> = self.selection.borrow().selected().into_iter().filter(|m| m.def.ty != ModType::System).collect();
+        let mut list = self.presets().to_vec();
+        list.push(ModPreset { name: ui.name(), description: ui.description(), mods, source: PresetSource::Own });
+        self.replace_presets(tree, input, list);
+        if let Some(p) = self.popovers.as_mut() {
+            p.hide_popover(tree);
+        }
+        self.add_preset = None;
     }
 
     /// A change the user made to the list: shown, and told to the host to save.
@@ -630,6 +699,12 @@ impl ModSelect {
     /// `UpdateAfterChildren`: the search box's caret and placeholder, once the characters are laid out (run after the frame's layout).
     pub fn after_layout(&mut self, tree: &mut Tree) {
         self.search.update_after_children(tree);
+        if let Some(ui) = &self.add_preset {
+            ui.update_after_children(tree);
+        }
+        if let Some(p) = self.popovers.as_mut() {
+            p.update_after_children(tree);
+        }
         for s in &self.custom.sections {
             for ctl in &s.controls {
                 match ctl {
@@ -677,6 +752,7 @@ impl ModSelect {
         }
         if self.preset.is_some() {
             self.update_presets(tree, input);
+            self.update_add_preset(tree, input, now);
         }
         let (active, selected) = {
             let s = self.selection.borrow();
@@ -1559,6 +1635,23 @@ fn sequential_hotkeys(ty: ModType) -> &'static [&'static str] {
     }
 }
 
+/// lazer: ClassicModHotkeyHandler.mod_type_lookup (the acronyms of the mod classes each key lists, subclasses included).
+fn classic_hotkey(key: Key) -> Option<&'static [&'static str]> {
+    Some(match key.name() {
+        "Q" => &["EZ"],
+        "W" => &["NF"],
+        "E" => &["HT", "DC"],
+        "A" => &["HR"],
+        "S" => &["SD", "PF"],
+        "D" => &["DT", "NC"],
+        "F" => &["HD", "TC"],
+        "G" => &["FL", "BL"],
+        "Z" => &["RX"],
+        "V" => &["AT", "CN"],
+        _ => return None,
+    })
+}
+
 /// Keys the focused text box takes as text input (the framework hands `TextInput` to the focused box with the key press).
 fn is_text_key(key: Key) -> bool {
     let n = key.name();
@@ -1636,6 +1729,10 @@ impl ModSelect {
 
     /// Text typed while the overlay is open (`TextInput`): goes to the search box when it has the focus.
     pub fn text_input(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
+        if let Some(ui) = self.add_preset.clone() {
+            ui.type_text(tree, s, to);
+            return;
+        }
         let seed = self.custom.seed_focus.borrow().clone();
         if let Some(sb) = seed {
             sb.type_text(tree, s, to);
@@ -1720,6 +1817,20 @@ impl ModSelect {
             return false;
         }
         let mods = self.mods;
+        // the popover has the focus (`ChangeFocus(nameTextBox)`): its keys first, and the rest of the overlay gets none
+        if let Some(ui) = self.add_preset.clone() {
+            match ui.key_down(tree, key, edit, mods, to) {
+                PopoverKey::Close => {
+                    if let Some(p) = self.popovers.as_mut() {
+                        p.hide_popover(tree);
+                    }
+                    self.add_preset = None;
+                }
+                PopoverKey::Create => self.pending_create = true,
+                PopoverKey::Handled | PopoverKey::Ignored => {}
+            }
+            return true;
+        }
         let focused = self.search.has_focus();
         let expanded = self.custom.expanded;
         let seed = self.custom.seed_focus.borrow().clone();
@@ -1861,12 +1972,49 @@ impl ModSelect {
             self.pending_presets.push(a);
             return true;
         }
-        // ModColumn.OnKeyDown: `SequentialModHotkeyHandler`
+        // ModColumn.OnKeyDown: no hotkey with Ctrl, Alt or Super held (a key repeat is not delivered here)
+        if self.mods.ctrl || self.mods.alt {
+            return false;
+        }
         for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+            // createHotkeyHandler: only the difficulty and automation columns have one
+            if sequential_hotkeys(*ty).is_empty() {
+                continue;
+            }
+            let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
+            // the visible mods of the column, in column order
+            let visible: Vec<usize> = (0..defs.len()).filter(|pi| self.columns[ci].panels[*pi].visible).collect();
+            if self.hotkey_style == ModSelectHotkeyStyle::Classic {
+                // lazer: ClassicModHotkeyHandler.HandleModHotkeyPressed
+                let Some(acronyms) = classic_hotkey(key) else { continue };
+                let matching: Vec<usize> = visible.iter().copied().filter(|pi| acronyms.contains(&defs[*pi].acronym)).map(|pi| defs[pi].index()).collect();
+                if matching.is_empty() {
+                    continue;
+                }
+                let mut s = self.selection.borrow_mut();
+                if let [only] = matching[..] {
+                    let on = !s.active[only];
+                    s.set_active(only, on);
+                    return true;
+                }
+                // `allowIncompatibleSelection` is false here (the free mod overlay is not ported): at most one of them is active
+                let n = matching.len() as isize;
+                let mut current = matching.iter().position(|i| s.active[*i]).map_or(-1, |c| c as isize);
+                if current < 0 && self.mods.shift {
+                    current = n;
+                }
+                let to_select = if self.mods.shift { current - 1 } else { current + 1 };
+                if (0..n).contains(&current) {
+                    s.set_active(matching[current as usize], false);
+                }
+                if (0..n).contains(&to_select) {
+                    s.set_active(matching[to_select as usize], true);
+                }
+                return true;
+            }
+            // lazer: SequentialModHotkeyHandler.HandleModHotkeyPressed
             let keys = sequential_hotkeys(*ty);
             let Some(index) = keys.iter().position(|k| Key::parse(k) == key) else { continue };
-            let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
-            let visible: Vec<usize> = (0..defs.len()).filter(|pi| self.columns[ci].panels[*pi].visible).collect();
             if let Some(pi) = visible.get(index) {
                 let idx = defs[*pi].index();
                 let mut s = self.selection.borrow_mut();
@@ -1877,4 +2025,28 @@ impl ModSelect {
         }
         false
     }
+}
+
+static HOTKEY_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The host gives `OsuSetting.ModSelectHotkeyStyle`; every overlay opened afterwards (`ModsLayer::open`) takes it.
+pub fn set_global_hotkey_style(style: ModSelectHotkeyStyle) {
+    HOTKEY_STYLE.store(style as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The setting as the host last gave it.
+pub fn global_hotkey_style() -> ModSelectHotkeyStyle {
+    if HOTKEY_STYLE.load(std::sync::atomic::Ordering::Relaxed) == 1 { ModSelectHotkeyStyle::Classic } else { ModSelectHotkeyStyle::Sequential }
+}
+
+static TEXT_SEARCH_STARTS_INACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The host gives `OsuSetting.ModSelectTextSearchStartsActive` (default on).
+pub fn set_global_text_search_starts_active(on: bool) {
+    TEXT_SEARCH_STARTS_INACTIVE.store(!on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// lazer: `ModSelectOverlay.textSearchStartsActive`.
+pub fn global_text_search_starts_active() -> bool {
+    !TEXT_SEARCH_STARTS_INACTIVE.load(std::sync::atomic::Ordering::Relaxed)
 }

@@ -62,6 +62,7 @@ impl IntroSlice {
         tree.set_size(root, screen_size);
         let sizeable = container(&mut tree, root, "SizeableAlwaysInputContainer");
         let scaling = container(&mut tree, sizeable, "ScalingDrawSizePreservingFillContainer");
+        crate::ui_scale::apply(&mut tree, scaling);
         let content = container(&mut tree, scaling, "Container");
         let ratio = v2(screen_size.x / TARGET_DRAW_SIZE.x, screen_size.y / TARGET_DRAW_SIZE.y);
         let scale = ratio.x.max(ratio.y);

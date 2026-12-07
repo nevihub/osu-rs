@@ -37,7 +37,7 @@ pub struct LazerVolume {
 }
 
 fn values(s: &settings::Settings) -> [f64; 4] {
-    [f64::from(s.master), f64::from(s.music), f64::from(s.sample), f64::from(s.effects)]
+    [f64::from(s.master), f64::from(s.music), f64::from(s.sample), f64::from(s.hitsound)]
 }
 
 impl LazerVolume {
@@ -118,7 +118,7 @@ impl LazerVolume {
                         MeterKind::Master => s.master = v,
                         MeterKind::Music => s.music = v,
                         MeterKind::Effect => s.sample = v,
-                        MeterKind::Hitsound => s.effects = v,
+                        MeterKind::Hitsound => s.hitsound = v,
                     });
                     // the meters are the source of this change
                     self.seen_generation = settings::generation();

@@ -1,0 +1,353 @@
+//! `AddPresetPopover`: what the add button of the "Personal Presets" column opens: a name box, a description box and a create button.
+//!
+//! lazer: osu.Game/Overlays/Mods/AddPresetPopover.cs, AddPresetButton.cs, osu.Game/Graphics/UserInterfaceV2/LabelledTextBox.cs,
+//! LabelledDrawable.cs (the layout of a labelled box), OsuTextBox.cs (through `text_box_view`), osu.Game/Graphics/UserInterface/ShearedButton.cs
+//!
+//! The name box has the focus when the popover opens (`ChangeFocus(nameTextBox)`), Tab moves between the boxes (`TabbableContentContainer`),
+//! the create button is disabled while the name is blank (`string.IsNullOrWhiteSpace`), `GlobalAction.Select` (Enter) triggers it, and the
+//! popover hides itself after a create. Escape hides it (`Popover.OnKeyDown`, through the popover's own handler).
+//!
+//! STRONG (read from the source, not compared with an oracle tree: the oracle's mod select has no preset column to click).
+// shortcut: the label and the box sit in a `Grid` whose label cell is a plain container (lazer's cell is the text flow itself), the create
+// button is a plain sheared button (hover colours and a click flash, no press scale), and the description of a `LabelledTextBox` (alpha 0
+// and never set here) is not built; upgrade when a ported `LabelledTextBox` exists for the settings' other users.
+
+use super::parts::{lighten, pad};
+use crate::colour::from_hex;
+use crate::report::Reporter;
+use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
+use crate::text_box_view::{TextBoxCfg, TextBoxView};
+use crate::text_edit::{EditKey, KeyMods};
+use crate::popover::Popover;
+use crate::song_select::ui::*;
+use osu_ui::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// lazer: `content_width`
+const CONTENT_WIDTH: f32 = 300.0;
+/// lazer: LabelledDrawable.CORNER_RADIUS
+const CORNER_RADIUS: f32 = 15.0;
+const SHEAR: f32 = 0.2;
+
+/// What a key did to the popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PopoverKey {
+    /// Not for the popover.
+    Ignored,
+    /// Taken (moved the focus or edited the text).
+    Handled,
+    /// Enter with a name: the create button was triggered.
+    Create,
+    /// Escape.
+    Close,
+}
+
+struct Field {
+    view: RefCell<TextBoxView>,
+    root: NodeId,
+}
+
+/// The popover's parts and state.
+pub(super) struct AddPresetUi {
+    fields: [Field; 2],
+    focused: Cell<usize>,
+    create_bg: NodeId,
+    create_label: NodeId,
+    create_hovered: Rc<Cell<bool>>,
+    create_clicked: Rc<Cell<bool>>,
+    create_enabled: Cell<bool>,
+    shown_enabled: Cell<Option<bool>>,
+    shown_hover: Cell<bool>,
+}
+
+fn col(c: Color4) -> ColourInfo {
+    ColourInfo::from_color4(c)
+}
+
+fn rel(tree: &mut Tree, n: NodeId, axes: Axes) {
+    tree.set_relative_size_axes(n, axes);
+    tree.set_width(n, 1.0);
+    tree.set_height(n, 1.0);
+}
+
+/// lazer: `new LabelledTextBox { Label = ... }` (`padded = false`) under `parent`.
+fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, focus: Rc<dyn Fn(&mut Tree)>) -> Field {
+    let root = named(tree, parent, "LabelledTextBox");
+    tree.set_relative_size_axes(root, Axes::X);
+    tree.set_width(root, 1.0);
+    tree.set_auto_size_axes(root, Axes::Y);
+    tree.set_anchor(root, Anchor::TOP_CENTRE);
+    tree.set_origin(root, Anchor::TOP_CENTRE);
+    tree.set_corner_radius(root, CORNER_RADIUS);
+    tree.set_masking(root, true);
+    // no provider above the popover: `colourProvider?.Background4 ?? FromHex("1c2125")`
+    let bg = fill_box(tree, root);
+    rel(tree, bg, Axes::BOTH);
+    tree.set_colour(bg, col(from_hex("1c2125")));
+    let flow = tree.add(root, Kind::FillFlow);
+    tree.set_relative_size_axes(flow, Axes::X);
+    tree.set_width(flow, 1.0);
+    tree.set_auto_size_axes(flow, Axes::Y);
+    tree.set_direction(flow, FillDirection::Vertical);
+    tree.set_padding(flow, pad(0.0, 0.0, 0.0, 15.0));
+    tree.set_spacing(flow, v2(0.0, 12.0));
+    let grid = tree.add(flow, Kind::Grid);
+    tree.set_relative_size_axes(grid, Axes::X);
+    tree.set_width(grid, 1.0);
+    tree.set_auto_size_axes(grid, Axes::Y);
+    tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
+    // the label cell: `OsuTextFlowContainer` with a bold font, `Padding = (Right 20, Vertical 10)`
+    let cell = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+    tree.set_auto_size_axes(cell, Axes::BOTH);
+    tree.set_anchor(cell, Anchor::CENTRE_LEFT);
+    tree.set_origin(cell, Anchor::CENTRE_LEFT);
+    tree.set_padding(cell, pad(10.0, 20.0, 10.0, 0.0));
+    let tf = add_osu_text_flow(tree, cell);
+    tree.set_text_flow_auto_size_axes(tf, Axes::BOTH);
+    osu_text_flow_add_text(tree, tf, label, &OsuFont::default_font(), Some(FontWeight::Bold));
+    // the box's container: `Anchor = TopRight, Origin = TopRight, RelativeSizeAxes = X, AutoSizeAxes = Y`
+    let holder = tree.add_grid_cell(grid, 0, 1, Kind::Container);
+    tree.set_relative_size_axes(holder, Axes::X);
+    tree.set_width(holder, 1.0);
+    tree.set_auto_size_axes(holder, Axes::Y);
+    tree.set_anchor(holder, Anchor::TOP_RIGHT);
+    tree.set_origin(holder, Anchor::TOP_RIGHT);
+    // OsuTextBox: `Height = 40`, `CornerRadius = LabelledDrawable.CORNER_RADIUS`, `BorderColour = Blue`, `CommitOnFocusLost`
+    let boxn = named(tree, holder, "OsuTextBox");
+    tree.set_relative_size_axes(boxn, Axes::X);
+    tree.set_width(boxn, 1.0);
+    tree.set_height(boxn, 40.0);
+    tree.set_anchor(boxn, Anchor::CENTRE_RIGHT);
+    tree.set_origin(boxn, Anchor::CENTRE_RIGHT);
+    tree.set_corner_radius(boxn, CORNER_RADIUS);
+    tree.set_masking(boxn, true);
+    tree.set_border_colour(boxn, col(from_hex("66ccff")));
+    let view = TextBoxView::build(
+        tree,
+        boxn,
+        TextBoxCfg {
+            font: font(Typeface::Torus, 16.0, FontWeight::Regular),
+            font_size: 16.0,
+            // `BackgroundUnfocused = Background5 ?? Black.Opacity(0.5)`, `BackgroundFocused = Background4 ?? Gray(0.3).Opacity(0.8)`
+            background: Color4::new(0.0, 0.0, 0.0, 0.5),
+            background_focused: Color4::new(0.3, 0.3, 0.3, 0.8),
+            selection_colour: from_hex("66ccff"),
+            commit_colour: from_hex("ff66ab"),
+            placeholder_text: String::new(),
+            placeholder_font: font(Typeface::Torus, 16.0, FontWeight::Regular),
+            placeholder_colour: Color4::new(1.0, 1.0, 1.0, 0.7),
+            placeholder_margin: 2.0,
+            placeholder_type: None,
+            placeholder_tween: false,
+            focused: false,
+            text_shear: 0.0,
+            caret_start_width: 0.0,
+        },
+    );
+    // `LabelledTextBox.OnFocus`: `ChangeFocus(Component)`; a click on the box focuses it
+    tree.set_input(boxn, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    input.set_handler(
+        boxn,
+        Box::new(move |tree, _ctx, ev| match ev.kind {
+            EventKind::Click { .. } => {
+                focus(tree);
+                true
+            }
+            EventKind::MouseDown { .. } | EventKind::DoubleClick { .. } => true,
+            _ => false,
+        }),
+    );
+    Field { view: RefCell::new(view), root: boxn }
+}
+
+impl AddPresetUi {
+    /// `new AddPresetPopover(button)` under `parent` (the container's dismiss layer): the popover and its state.
+    pub(super) fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId) -> (Popover, Rc<AddPresetUi>) {
+        // OsuPopover: `colourProvider?.Background4 ?? colours.GreySeaFoamDarker`, content padding 20
+        let popover = Popover::build(tree, parent, "AddPresetPopover", MarginPadding::all(20.0), from_hex("1e2422"));
+        // `Body.BorderThickness = 3; Body.BorderColour = Orange1`
+        tree.set_border_thickness(popover.body, 3.0);
+        tree.set_border_colour(popover.body, col(from_hex("ffd966")));
+        let flow = tree.add(popover.content, Kind::FillFlow);
+        tree.set_type_name(flow, "FillFlowContainer");
+        tree.set_width(flow, CONTENT_WIDTH);
+        tree.set_auto_size_axes(flow, Axes::Y);
+        tree.set_direction(flow, FillDirection::Vertical);
+        tree.set_spacing(flow, v2(7.0, 7.0));
+        // both boxes need the other's index and the shared `focused`: the closures read it from the cell filled below
+        let slot: Rc<RefCell<Option<Rc<AddPresetUi>>>> = Rc::default();
+        let focus_on = |i: usize, slot: &Rc<RefCell<Option<Rc<AddPresetUi>>>>| -> Rc<dyn Fn(&mut Tree)> {
+            let slot = slot.clone();
+            Rc::new(move |tree: &mut Tree| {
+                if let Some(ui) = slot.borrow().as_ref() {
+                    ui.focus(tree, i);
+                }
+            })
+        };
+        let name = labelled_text_box(tree, input, flow, "Name", focus_on(0, &slot));
+        let desc = labelled_text_box(tree, input, flow, "Description", focus_on(1, &slot));
+        // the create button's flow: `AutoSizeAxes = Both`
+        let button_flow = tree.add(flow, Kind::FillFlow);
+        tree.set_anchor(button_flow, Anchor::TOP_CENTRE);
+        tree.set_origin(button_flow, Anchor::TOP_CENTRE);
+        tree.set_auto_size_axes(button_flow, Axes::BOTH);
+        tree.set_spacing(button_flow, v2(7.0, 7.0));
+        tree.set_direction(button_flow, FillDirection::Vertical);
+        let create = named(tree, button_flow, "ShearedButton");
+        tree.set_size(create, v2(CONTENT_WIDTH, 50.0));
+        tree.set_anchor(create, Anchor::TOP_RIGHT);
+        tree.set_origin(create, Anchor::TOP_RIGHT);
+        tree.set_shear(create, v2(SHEAR, 0.0));
+        let content = tree.add(create, Kind::Container);
+        rel(tree, content, Axes::BOTH);
+        tree.set_anchor(content, Anchor::CENTRE);
+        tree.set_origin(content, Anchor::CENTRE);
+        tree.set_corner_radius(content, 7.0);
+        tree.set_masking(content, true);
+        let create_bg = fill_box(tree, content);
+        // `DarkerColour = Orange1`
+        tree.set_colour(create_bg, col(from_hex("ffd966")));
+        let label_box = tree.add(content, Kind::Container);
+        tree.set_anchor(label_box, Anchor::CENTRE);
+        tree.set_origin(label_box, Anchor::CENTRE);
+        tree.set_auto_size_axes(label_box, Axes::BOTH);
+        tree.set_shear(label_box, v2(-SHEAR, 0.0));
+        let create_label = text(tree, label_box, "Add preset", font(Typeface::TorusAlternate, 17.0, FontWeight::Regular));
+        // `TextColour = colourProvider.Background6`
+        tree.set_colour(create_label, col(from_hex("1a171f")));
+        let hovered = Rc::new(Cell::new(false));
+        let clicked = Rc::new(Cell::new(false));
+        tree.set_input(create, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        {
+            let (h, c) = (hovered.clone(), clicked.clone());
+            input.set_handler(
+                create,
+                Box::new(move |_tree, _ctx, ev| match &ev.kind {
+                    EventKind::Hover => {
+                        h.set(true);
+                        true
+                    }
+                    EventKind::HoverLost => {
+                        h.set(false);
+                        false
+                    }
+                    EventKind::Click { .. } => {
+                        c.set(true);
+                        true
+                    }
+                    EventKind::MouseDown { .. } => true,
+                    _ => false,
+                }),
+            );
+        }
+        let ui = Rc::new(AddPresetUi {
+            fields: [name, desc],
+            focused: Cell::new(0),
+            create_bg,
+            create_label,
+            create_hovered: hovered,
+            create_clicked: clicked,
+            create_enabled: Cell::new(false),
+            shown_enabled: Cell::new(None),
+            shown_hover: Cell::new(false),
+        });
+        *slot.borrow_mut() = Some(ui.clone());
+        // the owner's `ScheduleAfterChildren(() => ChangeFocus(nameTextBox))`
+        ui.focus(tree, 0);
+        (popover, ui)
+    }
+
+    /// `ChangeFocus(box)`: the box that had the focus commits (`CommitOnFocusLost`).
+    fn focus(&self, tree: &mut Tree, i: usize) {
+        let old = self.focused.get();
+        if old != i {
+            self.fields[old].view.borrow_mut().kill_focus(tree);
+        }
+        self.focused.set(i);
+        self.fields[i].view.borrow_mut().take_focus(tree);
+    }
+
+    /// The typed name (`nameTextBox.Current.Value`).
+    pub(super) fn name(&self) -> String {
+        self.fields[0].view.borrow().text().to_string()
+    }
+
+    pub(super) fn description(&self) -> String {
+        self.fields[1].view.borrow().text().to_string()
+    }
+
+    /// `createButton.Enabled.Value`: `!string.IsNullOrWhiteSpace(name)`.
+    pub(super) fn can_create(&self) -> bool {
+        !self.name().trim().is_empty()
+    }
+
+    /// A click on the create button since the last call.
+    pub(super) fn take_create_click(&self) -> bool {
+        self.create_clicked.replace(false) && self.can_create()
+    }
+
+    /// `TextBox.OnTextInput` of the focused box.
+    pub(super) fn type_text(&self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
+        self.fields[self.focused.get()].view.borrow_mut().insert(tree, s, to);
+    }
+
+    /// One key: Tab (`TabbableContentContainer`), Enter (`GlobalAction.Select`: `createButton.TriggerClick()`), Escape, and the text editing keys.
+    pub(super) fn key_down(&self, tree: &mut Tree, key: Option<Key>, edit: Option<EditKey>, mods: KeyMods, to: &mut dyn Reporter) -> PopoverKey {
+        match key {
+            Some(Key::ESCAPE) => return PopoverKey::Close,
+            Some(Key::TAB) => {
+                // TextBox.OnKeyDown: Tab moves to the next (Shift: the previous) tabbable box; with two boxes both are the other one
+                let other = 1 - self.focused.get();
+                self.focus(tree, other);
+                return PopoverKey::Handled;
+            }
+            Some(Key::ENTER) => {
+                return if self.can_create() { PopoverKey::Create } else { PopoverKey::Handled };
+            }
+            _ => {}
+        }
+        if let Some(e) = edit
+            && self.fields[self.focused.get()].view.borrow_mut().edit_key(tree, e, mods, to).0
+        {
+            return PopoverKey::Handled;
+        }
+        // a text key is the focused box's (the text arrives with `type_text`)
+        if key.is_some_and(|k| k.name().len() == 1 || k.name() == "Space" || k.name().starts_with("Number")) {
+            return PopoverKey::Handled;
+        }
+        PopoverKey::Ignored
+    }
+
+    /// `Update`: the boxes' carets and focus looks, the create button's enabled and hover colours.
+    pub(super) fn update(&self, tree: &mut Tree, now: f64) {
+        for (i, f) in self.fields.iter().enumerate() {
+            let focused = f.view.borrow().has_focus();
+            tree.set_border_thickness(f.root, if focused { 3.0 } else { 0.0 });
+            let _ = i;
+            f.view.borrow_mut().update(tree, now);
+        }
+        let enabled = self.can_create();
+        let hover = self.create_hovered.get();
+        if self.shown_enabled.get() != Some(enabled) || self.shown_hover.get() != hover {
+            self.shown_enabled.set(Some(enabled));
+            self.shown_hover.set(hover);
+            self.create_enabled.set(enabled);
+            let mut c = from_hex("ffd966");
+            if !enabled {
+                c = Color4::new(c.r * 0.5, c.g * 0.5, c.b * 0.5, c.a);
+            } else if hover {
+                c = lighten(c, 0.2);
+            }
+            tree.set_colour(self.create_bg, col(c));
+            let l = from_hex("1a171f");
+            tree.set_colour(self.create_label, col(if enabled { l } else { Color4::new(l.r, l.g, l.b, 0.6) }));
+        }
+    }
+
+    pub(super) fn update_after_children(&self, tree: &mut Tree) {
+        for f in &self.fields {
+            f.view.borrow_mut().update_after_children(tree);
+        }
+    }
+}

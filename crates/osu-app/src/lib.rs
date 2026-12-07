@@ -1,4 +1,5 @@
 //! The game window: joins rules, sound and drawing. See AGENTS.md.
+#![recursion_limit = "256"] // the settings file is one `json!` literal with many keys
 
 pub mod anim;
 #[cfg(feature = "memprof")]

@@ -43,6 +43,8 @@ pub fn oracle_model() -> Rc<SettingsModel> {
     m.dim.set_silent(0.5);
     m.offset.set_silent(12.0);
     m.raw_input.set_silent(true);
+    // the goldens of `reference/golden/ui/settings` predate the oracle's Hitsound slider
+    m.hitsound_listed.set(false);
     m
 }
 

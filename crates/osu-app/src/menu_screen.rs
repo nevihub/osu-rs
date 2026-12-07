@@ -273,7 +273,7 @@ impl Preview {
     }
 
     fn new(lib: Arc<Library>, args: &Args, engine: Option<Rc<AudioEngine>>) -> Self {
-        let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
+        let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
         let settings = if args.mute { s.muted() } else { s };
         if let Some(e) = &engine {
             e.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
@@ -773,7 +773,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let offset = crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()).get(&md5).unwrap_or(0.0);
         let values = osu_lazer::player_loader::LoaderSettings {
             dim: f64::from(settings.dim),
-            hitsound_volume: f64::from(settings.effects),
+            hitsound_volume: f64::from(settings.hitsound),
             disable_clicks: settings.disable_mouse_buttons,
             offset,
             ..Default::default()
@@ -984,9 +984,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     run.set_user_dim(v as f32);
                 }
             }
-            // shortcut: the hit sounds of the prepared play are made already: the new volume is the next play's (the settings panel says the same)
+            // lazer: DrawableRuleset binds its gameplay mixer to HitsoundVolume; the play reads the setting live (`App::play_sounds`)
             LoaderAction::HitsoundVolume(v) => {
-                crate::settings::update_live(|s| s.effects = v as f32);
+                crate::settings::update_live(|s| s.hitsound = v as f32);
             }
             LoaderAction::DisableClicks(b) => {
                 crate::settings::update_live(|s| s.disable_mouse_buttons = b);

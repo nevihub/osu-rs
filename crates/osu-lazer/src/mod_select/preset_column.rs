@@ -2,7 +2,7 @@
 //!
 //! lazer: osu.Game/Overlays/Mods/ModPresetColumn.cs, ModPresetPanel.cs, AddPresetButton.cs
 //!
-//! shortcut: the add button saves a preset at once, named after its mods (lazer opens `AddPresetPopover` for a name and a description), the
+//! The add button opens `AddPresetPopover` (`add_preset.rs`). shortcut: the
 //! "Edit..." item of a panel's menu is greyed out (`EditPresetPopover` is not ported), presets of lazer's own are read-only so their "Delete"
 //! is greyed out too, and the search box does not filter the preset panels (lazer's `FilterTerms`: see `ModPreset::filter_terms`). The
 //! tooltip (`ModPresetTooltip`) is not built. Upgrade with the popovers.
@@ -47,6 +47,8 @@ pub(super) struct PresetColumn {
     add_text: NodeId,
     add_input: Rc<PanelInput>,
     add_enabled: Cell<Option<bool>>,
+    /// `AddPresetButton.Active`: its popover is open
+    add_active: Cell<bool>,
     menu: ContextMenu,
     /// the preset the open menu is about
     menu_target: Option<usize>,
@@ -107,7 +109,17 @@ impl PresetColumn {
         tree.set_alpha(m.menu, 0.0);
         tree.set_padding(m.items, MarginPadding { top: 4.0, bottom: 4.0, ..MarginPadding::ZERO });
         let menu = ContextMenu::new(tree, input, m);
-        PresetColumn { col, parts: env.parts.clone(), entries: Vec::new(), presets: Vec::new(), add_root, add_background, add_text, add_input, add_enabled: Cell::new(None), menu, menu_target: None, menu_actions: Vec::new() }
+        PresetColumn { col, parts: env.parts.clone(), entries: Vec::new(), presets: Vec::new(), add_root, add_background, add_text, add_input, add_enabled: Cell::new(None), add_active: Cell::new(false), menu, menu_target: None, menu_actions: Vec::new() }
+    }
+
+    /// The add button (the popover's target).
+    pub(super) fn add_node(&self) -> NodeId {
+        self.add_root
+    }
+
+    /// `AddPresetButton.UpdateActiveState` colours: `Orange1` / `Orange0` while the popover is open.
+    pub(super) fn set_add_active(&self, active: bool) {
+        self.add_active.set(active);
     }
 
     pub(super) fn presets(&self) -> &[ModPreset] {
@@ -166,9 +178,17 @@ impl PresetColumn {
             tree.set_alpha(self.add_root, if enabled { 1.0 } else { 0.5 });
         }
         let p = self.parts.provider;
-        let bg = if enabled && self.add_input.hovered.get() { p.background1() } else { p.background3() };
+        let active = self.add_active.get();
+        // `DarkerColour = Active ? Orange1 : Background3`, `LighterColour = Active ? Orange0 : Background1`, `TextColour = Active ? Background6 : Content1`
+        let bg = if active {
+            orange1()
+        } else if enabled && self.add_input.hovered.get() {
+            p.background1()
+        } else {
+            p.background3()
+        };
         tree.set_colour(self.add_background, ColourInfo::from_color4(bg));
-        tree.set_colour(self.add_text, ColourInfo::from_color4(p.content1()));
+        tree.set_colour(self.add_text, ColourInfo::from_color4(if active { p.background6() } else { p.content1() }));
         out
     }
 }

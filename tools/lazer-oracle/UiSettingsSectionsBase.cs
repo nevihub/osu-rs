@@ -234,7 +234,7 @@ namespace LazerOracle
         protected override LocalisableString Header => AudioSettingsStrings.VolumeHeader;
 
         [BackgroundDependencyLoader]
-        private void load(AudioManager audio)
+        private void load(AudioManager audio, OsuConfigManager config)
         {
             Children = new Drawable[]
             {
@@ -258,6 +258,14 @@ namespace LazerOracle
                 {
                     Caption = AudioSettingsStrings.EffectVolume,
                     Current = audio.VolumeSample,
+                    KeyboardStep = 0.01f,
+                    DisplayAsPercentage = true,
+                    PlaySamplesOnAdjust = false,
+                }),
+                new SettingsItemV2(new FormSliderBar<double>
+                {
+                    Caption = AudioSettingsStrings.HitsoundVolume,
+                    Current = config.GetBindable<double>(OsuSetting.HitsoundVolume),
                     KeyboardStep = 0.01f,
                     DisplayAsPercentage = true,
                     PlaySamplesOnAdjust = false,
@@ -324,7 +332,7 @@ namespace LazerOracle
                 {
                     Caption = GraphicsSettingsStrings.UIScaling,
                     TransferValueOnCommit = true,
-                    Current = Oracle.Off(osuConfig.GetBindable<float>(OsuSetting.UIScale)),
+                    Current = osuConfig.GetBindable<float>(OsuSetting.UIScale),
                     KeyboardStep = 0.01f,
                     LabelFormat = v => $@"{v:0.##}x",
                 })

@@ -184,8 +184,9 @@ pub struct Settings {
     pub offset_ms: f64,
     pub master: f32,
     pub music: f32,
-    /// Hit sounds and effects.
-    pub effects: f32,
+    /// lazer: `OsuSetting.HitsoundVolume` (default 0.6): the volume of the gameplay mixer, the hit sounds of a play (`DrawableRuleset`). The
+    /// loader's and the settings' "Hitsound" sliders and the volume overlay's fourth meter.
+    pub hitsound: f32,
     /// lazer: `VolumeEffect` (`audio.VolumeSample`), the volume of every sample (the volume overlay's effects meter). Not in the options panel.
     pub sample: f32,
     /// A skin's name as in `skins.json`, or `argon`; `None`: no choice, the skin lazer has selected.
@@ -220,6 +221,8 @@ pub struct Settings {
     pub show_loader: bool,
     /// The main menu's and song select's cursor size, 1.0 = as drawn (lazer: `MenuCursorSize`, 0.5 to 2).
     pub menu_cursor_size: f32,
+    /// lazer: `UIScale` (default 1, 0.8 to 1.6): the scaling container of the whole game (`osu_lazer::ui_scale`).
+    pub ui_scale: f32,
     /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
@@ -228,6 +231,10 @@ pub struct Settings {
     pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
     pub song_select_blur: bool,
+    /// lazer: `ModSelectHotkeyStyle.Classic` (default `Sequential`): the mod select's hotkeys are stable's letters.
+    pub mod_hotkeys_classic: bool,
+    /// lazer: `ModSelectTextSearchStartsActive` (default on): the mod select's search box has the focus when it opens.
+    pub mod_search_active: bool,
     /// The random button picks any beatmap, repeats allowed (lazer: `RandomSelectAlgorithm.Random`); off: never repeats until all were picked.
     pub true_random: bool,
     /// Scores show as stable's classic score (lazer: `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`); off: `Standardised`, lazer's default.
@@ -263,7 +270,7 @@ impl Default for Settings {
             offset_ms: 0.0,
             master: 1.0,
             music: 1.0,
-            effects: 1.0,
+            hitsound: 0.6,
             sample: 1.0,
             skin: None,
             cursor_size: 1.0,
@@ -287,10 +294,13 @@ impl Default for Settings {
             show_loader: true,
             menu_cursor_size: 1.0,
             hold_delay: 200.0,
+            ui_scale: 1.0,
             menu_voice: true,
             star_fountains: true,
             song_select_blur: true,
             true_random: false,
+            mod_hotkeys_classic: false,
+            mod_search_active: true,
             classic_score: false,
             positional: None,
             beatmap_hitsounds: None,
@@ -323,7 +333,7 @@ impl Settings {
             "offset_ms": self.offset_ms,
             "volume_master": self.master,
             "volume_music": self.music,
-            "volume_effects": self.effects,
+            "volume_hitsound": self.hitsound,
             "volume_sample": self.sample,
             "skin": self.skin,
             "cursor_size": self.cursor_size,
@@ -344,10 +354,13 @@ impl Settings {
             "show_player_loader": self.show_loader,
             "menu_cursor_size": self.menu_cursor_size,
             "ui_hold_activation_delay": self.hold_delay,
+            "ui_scale": self.ui_scale,
             "menu_voice": self.menu_voice,
             "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
             "random_select_true_random": self.true_random,
+            "mod_select_hotkeys_classic": self.mod_hotkeys_classic,
+            "mod_select_text_search_starts_active": self.mod_search_active,
             // lazer: game.ini's ScoreDisplayMode, the `ScoringMode` name
             "score_display_mode": if self.classic_score { "Classic" } else { "Standardised" },
             "positional_hitsounds_level": self.positional,
@@ -377,8 +390,9 @@ impl Settings {
         if let Some(x) = f("volume_music") {
             s.music = clamp(x, 0.0, 1.0) as f32;
         }
-        if let Some(x) = f("volume_effects") {
-            s.effects = clamp(x, 0.0, 1.0) as f32;
+        // `volume_effects` is the key of the files from before the hitsound volume had its own name: it meant the hit sounds
+        if let Some(x) = f("volume_hitsound").or_else(|| f("volume_effects")) {
+            s.hitsound = clamp(x, 0.0, 1.0) as f32;
         }
         if let Some(x) = f("volume_sample") {
             s.sample = clamp(x, 0.0, 1.0) as f32;
@@ -440,6 +454,9 @@ impl Settings {
         if let Some(x) = f("menu_cursor_size") {
             s.menu_cursor_size = clamp(x, 0.5, 2.0) as f32;
         }
+        if let Some(x) = f("ui_scale") {
+            s.ui_scale = clamp(x, 0.8, 1.6) as f32;
+        }
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
         }
@@ -467,6 +484,12 @@ impl Settings {
         }
         if let Some(b) = flag("song_select_background_blur") {
             s.song_select_blur = b;
+        }
+        if let Some(b) = flag("mod_select_hotkeys_classic") {
+            s.mod_hotkeys_classic = b;
+        }
+        if let Some(b) = flag("mod_select_text_search_starts_active") {
+            s.mod_search_active = b;
         }
         if let Some(b) = flag("random_select_true_random") {
             s.true_random = b;
@@ -512,7 +535,9 @@ impl Settings {
         a.global_offset = Some(self.offset_ms);
         a.volume = a.volume.or(Some(self.master));
         a.music_volume = a.music_volume.or(Some(self.music));
-        a.effects_volume = a.effects_volume.or(Some(self.effects));
+        // `--effects-volume` stays both volumes for the run, as before; the settings keep them apart (lazer: HitsoundVolume, VolumeEffect)
+        a.hitsound_volume = a.hitsound_volume.or(a.effects_volume).or(Some(self.hitsound));
+        a.effects_volume = a.effects_volume.or(Some(self.sample));
         if a.fps_cap.is_none() {
             a.fps_cap = self.fps_cap();
         }
@@ -552,7 +577,7 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
-    let mut s = Settings { master: a.master, music: a.music, effects: a.hitsound, skin, ..Settings::default() };
+    let mut s = Settings { master: a.master, music: a.music, hitsound: a.hitsound, skin, ..Settings::default() };
     let num = |t: &str, k: &str| ini_value(t, k).and_then(|v| v.parse::<f64>().ok());
     if let Some(x) = num(&game, "AudioOffset") {
         s.offset_ms = clamp(x, -500.0, 500.0);
@@ -707,6 +732,7 @@ static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
 /// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
 static SAMPLE_VOLUME: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static HITSOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3F19_999A);
 static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
 
 /// Copies the values the lock-free readers use.
@@ -720,6 +746,13 @@ fn publish(s: &Settings) {
     STABLE_RULES.store(s.stable_rules, Ordering::Relaxed);
     MENU_CURSOR.store(s.menu_cursor_size.to_bits(), Ordering::Relaxed);
     HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
+    osu_lazer::ui_scale::set(s.ui_scale);
+    osu_lazer::mod_select::overlay::set_global_hotkey_style(if s.mod_hotkeys_classic {
+        osu_lazer::mod_select::overlay::ModSelectHotkeyStyle::Classic
+    } else {
+        osu_lazer::mod_select::overlay::ModSelectHotkeyStyle::Sequential
+    });
+    osu_lazer::mod_select::overlay::set_global_text_search_starts_active(s.mod_search_active);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
@@ -729,7 +762,14 @@ fn publish(s: &Settings) {
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
     SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
+    HITSOUND_VOLUME.store(s.hitsound.to_bits(), Ordering::Relaxed);
     online_switch().store(s.online_downloads, Ordering::Relaxed);
+}
+
+/// lazer's `HitsoundVolume` now (the play follows it live).
+pub fn hitsound_volume() -> f32 {
+    let _ = cell();
+    f32::from_bits(HITSOUND_VOLUME.load(Ordering::Relaxed))
 }
 
 /// lazer's `VolumeEffect` now (the gain of the engine's effects bus).

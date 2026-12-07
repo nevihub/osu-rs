@@ -7,7 +7,7 @@ use osu_lazer::mod_select::model::Mod;
 use osu_lazer::mod_select::presets::{lazer_preset, ModPreset, PresetSource};
 use osu_lazer::song_select::data::{DifficultyInfo, SetInfo};
 use osu_lazer::song_select::footer_slice::ORACLE_MAP;
-use osu_lazer::song_select::host::{HostEvent, SongSelectHost};
+use osu_lazer::song_select::host::{HostEvent, HostKey, SongSelectHost};
 use osu_ui::{MouseButton, NodeId, Tree};
 use std::path::PathBuf;
 
@@ -111,9 +111,31 @@ fn preset_panels_select_add_and_delete() {
     let events = click(&mut h, &mut t, add, MouseButton::Left);
     assert_eq!(own_names(&events), None);
     click(&mut h, &mut t, first, MouseButton::Left);
+    // the add button opens `AddPresetPopover`: nothing is saved until it is told to
     let events = click(&mut h, &mut t, add, MouseButton::Left);
-    assert_eq!(own_names(&events), Some(vec!["DTHD".to_string(), "Own HR".to_string()]), "named after its mods, numbered because HDDT is taken; lazer's own are not listed");
+    assert_eq!(own_names(&events), None);
+    assert_eq!(find(&h.tree, h.tree.root(), "AddPresetPopover").len(), 1);
+    // the create button is disabled while the name is blank: Enter does nothing
+    h.key(HostKey::Enter, true);
+    h.key(HostKey::Enter, false);
+    let events = run(&mut h, &mut t, 100.0);
+    assert_eq!(own_names(&events), None);
+    // the name box has the focus; Tab moves to the description, a click on a box focuses it
+    h.type_text("My preset");
+    h.key(HostKey::Tab, true);
+    h.key(HostKey::Tab, false);
+    h.type_text("slow and steady");
+    run(&mut h, &mut t, 100.0);
+    let texts = text_of(&h.tree, find(&h.tree, h.tree.root(), "AddPresetPopover")[0]).concat();
+    assert!(texts.contains("My preset") && texts.contains("slow and steady"), "{texts:?}");
+    h.key(HostKey::Enter, true);
+    h.key(HostKey::Enter, false);
+    let events = run(&mut h, &mut t, 100.0);
+    let created: Vec<(String, String)> = events.iter().rev().find_map(|e| if let HostEvent::PresetsChanged(p) = e { Some(p.iter().map(|p| (p.name.clone(), p.description.clone())).collect()) } else { None }).expect("created");
+    assert_eq!(created, vec![("My preset".to_string(), "slow and steady".to_string()), ("Own HR".to_string(), String::new())], "lazer's own are not listed");
+    run(&mut h, &mut t, 800.0);
     assert_eq!(find(&h.tree, h.tree.root(), "ModPresetPanel").len(), 3);
+    assert!(find(&h.tree, h.tree.root(), "AddPresetPopover").is_empty() || h.tree.node(find(&h.tree, h.tree.root(), "AddPresetPopover")[0]).alpha == 0.0, "the popover hid itself");
 
     // lazer's preset cannot be deleted: its menu item is greyed out
     let lazer_panel = panel_of(&h, "from lazer");
@@ -129,6 +151,34 @@ fn preset_panels_select_add_and_delete() {
     click(&mut h, &mut t, own_panel, MouseButton::Right);
     let items = find(&h.tree, h.tree.root(), "DrawableOsuMenuItem");
     let events = click(&mut h, &mut t, items[1], MouseButton::Left);
-    assert_eq!(own_names(&events), Some(vec!["DTHD".to_string()]));
+    assert_eq!(own_names(&events), Some(vec!["My preset".to_string()]));
     assert_eq!(find(&h.tree, h.tree.root(), "ModPresetPanel").len(), 2);
+}
+
+/// Escape hides the popover and saves nothing; a name made of blanks cannot be created.
+#[test]
+fn the_add_preset_popover_closes_with_escape() {
+    let Some(mut h) = host() else { return };
+    let lazer = lazer_preset("HD", "", r#"[{"acronym":"HD"}]"#).unwrap();
+    h.set_presets(vec![lazer]);
+    let mut t = 0.0;
+    run(&mut h, &mut t, 500.0);
+    h.open_mods(&[], ORACLE_MAP);
+    run(&mut h, &mut t, 2500.0);
+    let panel = panel_of(&h, "HD");
+    click(&mut h, &mut t, panel, MouseButton::Left);
+    let add = find(&h.tree, h.tree.root(), "AddPresetButton")[0];
+    click(&mut h, &mut t, add, MouseButton::Left);
+    assert_eq!(find(&h.tree, h.tree.root(), "AddPresetPopover").len(), 1);
+    h.type_text("   ");
+    h.key(HostKey::Enter, true);
+    h.key(HostKey::Enter, false);
+    let events = run(&mut h, &mut t, 100.0);
+    assert_eq!(own_names(&events), None, "blank names are not created");
+    h.key(HostKey::Escape, true);
+    h.key(HostKey::Escape, false);
+    let events = run(&mut h, &mut t, 800.0);
+    assert_eq!(own_names(&events), None);
+    assert!(find(&h.tree, h.tree.root(), "AddPresetPopover").is_empty());
+    assert!(h.mods_open(), "Escape closed the popover, not the overlay");
 }

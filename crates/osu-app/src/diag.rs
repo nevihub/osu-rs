@@ -693,7 +693,7 @@ fn settings_json() -> Value {
         "frame_limit": s.frame_limit.label(),
         "display_mode": s.display.label(),
         "offset_ms": s.offset_ms,
-        "volume": { "master": r3(f64::from(s.master)), "music": r3(f64::from(s.music)), "effects": r3(f64::from(s.effects)) },
+        "volume": { "master": r3(f64::from(s.master)), "music": r3(f64::from(s.music)), "effects": r3(f64::from(s.hitsound)) },
         "dim": r3(f64::from(s.dim)),
         "skin": s.skin,
         "cursor_size": r3(f64::from(s.cursor_size)),

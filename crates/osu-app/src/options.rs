@@ -333,7 +333,7 @@ fn slider(f: Field, s: &Settings) -> (f64, f64, f64, f64, String) {
     match f {
         Field::Master => (0.0, 1.0, 0.01, f64::from(s.master), format!("{:.0}%", s.master * 100.0)),
         Field::Music => (0.0, 1.0, 0.01, f64::from(s.music), format!("{:.0}%", s.music * 100.0)),
-        Field::Effects => (0.0, 1.0, 0.01, f64::from(s.effects), format!("{:.0}%", s.effects * 100.0)),
+        Field::Effects => (0.0, 1.0, 0.01, f64::from(s.hitsound), format!("{:.0}%", s.hitsound * 100.0)),
         Field::Offset => (-200.0, 200.0, 1.0, s.offset_ms, format!("{:+.0} ms", s.offset_ms)),
         Field::Dim => (0.0, 1.0, 0.01, f64::from(s.dim), format!("{:.0}%", s.dim * 100.0)),
         _ => (0.1, 2.0, 0.01, f64::from(s.cursor_size), format!("{:.2}x", s.cursor_size)),
@@ -353,7 +353,7 @@ fn set_slider(f: Field, v: f64) {
     settings::update_live(|s| match f {
         Field::Master => s.master = v as f32,
         Field::Music => s.music = v as f32,
-        Field::Effects => s.effects = v as f32,
+        Field::Effects => s.hitsound = v as f32,
         Field::Offset => s.offset_ms = v,
         Field::Dim => s.dim = v as f32,
         Field::CursorSize => s.cursor_size = v as f32,

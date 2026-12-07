@@ -194,6 +194,8 @@ pub struct SoundPlan {
     /// lazer: `ComboEffects` plays `Gameplay/combobreak`.
     pub combo_break: Option<u32>,
     pub positional: f32,
+    /// The hitsound volume the hit cues' volumes were built with ([`SoundPlayer::set_hitsound`] scales from it).
+    pub hitsound: f32,
     pub always_play_first_combo_break: bool,
     /// lazer: `SpinnerFrequencyModulate` of the skin.
     pub spinner_frequency_modulate: bool,
@@ -645,6 +647,7 @@ pub fn build(map: &PlayableBeatmap, layers: &dyn Layers, set: PlanSettings) -> R
         objects,
         combo_break,
         positional: set.positional,
+        hitsound: set.hitsound,
         always_play_first_combo_break: set.always_play_first_combo_break,
         spinner_frequency_modulate: layers.spinner_frequency_modulate(),
         stats,

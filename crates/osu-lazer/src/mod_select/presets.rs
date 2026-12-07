@@ -168,8 +168,7 @@ pub fn lazer_preset(name: &str, description: &str, mods_json: &str) -> Option<Mo
     (!mods.is_empty()).then(|| ModPreset { name: name.to_string(), description: description.to_string(), mods, source: PresetSource::Lazer })
 }
 
-/// The name a preset made from `mods` gets (the add button has no name box): the acronyms joined, numbered when it is taken.
-// shortcut: lazer's `AddPresetPopover` asks for a name and a description; upgrade with a popover once the framework's popover is ported
+/// A name for a preset made from `mods` when there is no name box (a host with no popover): the acronyms joined, numbered when it is taken.
 pub fn default_name(mods: &[Mod], taken: &[ModPreset]) -> String {
     let base: String = mods.iter().map(|m| m.def.acronym).collect::<Vec<_>>().join("");
     let mut name = base.clone();

@@ -80,6 +80,7 @@ impl ModsLayer {
         self.map = map;
         self.mods = mods.to_vec();
         self.overlay.set_selected(mods);
+        self.overlay.set_hotkey_style(super::overlay::global_hotkey_style());
         self.footer_version = u64::MAX;
         self.open = true;
         self.overlay.show(tree, 0.0);
@@ -136,6 +137,7 @@ impl ModsLayer {
     pub fn set_selected(&mut self, mods: &[Mod]) {
         self.mods = mods.to_vec();
         self.overlay.set_selected(mods);
+        self.overlay.set_hotkey_style(super::overlay::global_hotkey_style());
         self.footer_version = u64::MAX;
     }
 

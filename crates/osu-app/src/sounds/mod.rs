@@ -57,6 +57,8 @@ pub fn spinner_sample_lengths(map: &PlayableBeatmap, plan: &SoundPlan) -> osu_la
 }
 
 /// Works out every sound of `map`: the layers of lazer's lookup (the map's own files only when
+const HITSOUND_BAKE_MIN: f32 = 0.05;
+
 /// `settings.beatmap_hitsounds` and `set_files` are given, then the user's skin chosen by `skin`, then the classic
 /// fall-back) and the plan over them.
 pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, set_files: Option<FileReader<'_>>) -> Result<SoundPlan, String> {
@@ -84,7 +86,8 @@ pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSett
         map,
         &layers,
         PlanSettings {
-            hitsound: settings.hitsound,
+            // the live volume scales from this at play time (`SoundPlayer::set_hitsound`): 0 would lose the ratio
+            hitsound: settings.hitsound.max(HITSOUND_BAKE_MIN),
             effect: settings.effect,
             positional: settings.positional,
             always_play_first_combo_break: settings.always_play_first_combo_break,

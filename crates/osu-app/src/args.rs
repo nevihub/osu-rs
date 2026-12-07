@@ -60,6 +60,8 @@ pub struct Args {
     pub music_volume: Option<f32>,
     /// `--effects-volume`: replaces lazer's hit sound and effect volumes.
     pub effects_volume: Option<f32>,
+    /// lazer: `HitsoundVolume`, the gameplay mixer; unset, `--effects-volume` stands for it too.
+    pub hitsound_volume: Option<f32>,
     /// Open the sound device in WASAPI exclusive mode (for the whole run).
     pub exclusive: bool,
     /// Switch the sound device to exclusive mode only while a map plays (the "Exclusive audio output" setting); the
@@ -187,6 +189,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         volume: None,
         music_volume: None,
         effects_volume: None,
+        hitsound_volume: None,
         exclusive: false,
         exclusive_in_play: false,
         sound_report: false,
@@ -266,6 +269,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--no-hitsounds" => a.no_hitsounds = true,
             "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
             "--music-volume" => a.music_volume = Some(fraction(&mut it, "--music-volume")?),
+            "--hitsound-volume" => a.hitsound_volume = Some(fraction(&mut it, "--hitsound-volume")?),
             "--effects-volume" => a.effects_volume = Some(fraction(&mut it, "--effects-volume")?),
             "--exclusive" => a.exclusive = true,
             "--sound-report" => a.sound_report = true,
