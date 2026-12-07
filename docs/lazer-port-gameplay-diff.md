@@ -17,7 +17,10 @@ python tools/ui-compare/gameplay_fixture.py --map reference/maps/repeat_sliders.
     --times 100,408,560,784,900,1160,1400,1700 --out <folder>
 ```
 
-- `gameplay_fixture.py` runs `osu-app --fixture` (ours), then the oracle with `--only-present --trace --pixels`, then
+- `gameplay_fixture.py` takes ours from the real offscreen path (`osu-app --mute --auto --png-dir D --times T`, lazer's playfield and
+  HUD; pixels only, and its frames are over black, so the frame means include lazer's background) after one `--fixture` pass that
+  gives the lead-in start and layout; `--painter` makes the old `--fixture` painter ours (no lazer playfield or HUD, but the parts
+  and samples compare). Both, then the oracle with `--only-present --trace --pixels`, then
   `gameplay_diff.py`. Times are gameplay times; the oracle's clock is `gameplay - lead_in + 256` rounded up to 4 ms
   (PROVEN: `time - gameplay_time` is 256 on every `player` snapshot; the lead-in start is `min(0, first object -
   max(2000, preempt))`, -1968 ms on repeat_sliders).

@@ -137,6 +137,10 @@ struct PpFeed {
     out: Arc<std::sync::atomic::AtomicU64>,
     /// Objects sent to the calculator.
     fed: u32,
+    /// Objects the calculator has taken (`u32::MAX`: it could not start).
+    done: Arc<std::sync::atomic::AtomicU32>,
+    /// Offscreen pictures wait for the calculator after each feed, so a picture does not depend on thread timing.
+    wait: bool,
     last: Option<f64>,
     /// The speed the calculator rates the map at.
     rate: f64,
@@ -145,25 +149,31 @@ struct PpFeed {
 const PP_NONE: u64 = u64::MAX;
 
 impl PpFeed {
-    fn start(bytes: Arc<[u8]>, mods: &Mods, extras: &ModExtras, rate: f64) -> Option<Self> {
+    fn start(bytes: Arc<[u8]>, mods: &Mods, extras: &ModExtras, rate: f64, wait: bool) -> Option<Self> {
         let m = pp_mods(mods, extras, rate);
         let (tx, rx) = std::sync::mpsc::channel::<osu_pp::Judged>();
         let out = Arc::new(std::sync::atomic::AtomicU64::new(PP_NONE));
         let put = Arc::clone(&out);
+        let done = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let done_put = Arc::clone(&done);
         std::thread::Builder::new()
             .name("live-pp".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                let Ok(mut calc) = osu_pp::LivePp::new(&bytes, &m) else { return };
+                let Ok(mut calc) = osu_pp::LivePp::new(&bytes, &m) else {
+                    done_put.store(u32::MAX, std::sync::atomic::Ordering::Release);
+                    return;
+                };
                 println!("timing: live pp calculator ready in {:.1} ms (on its own thread)", started.elapsed().as_secs_f64() * 1000.0);
                 while let Ok(state) = rx.recv() {
                     if let Some(p) = calc.next(state) {
                         put.store(p.to_bits(), std::sync::atomic::Ordering::Release);
                     }
+                    done_put.fetch_add(1, std::sync::atomic::Ordering::Release);
                 }
             })
             .ok()?;
-        Some(Self { tx, out, fed: 0, last: None, rate })
+        Some(Self { tx, out, fed: 0, done, wait, last: None, rate })
     }
 
     /// The pp after every object the calculator has taken so far.
@@ -191,6 +201,16 @@ impl PpFeed {
                 let _ = self.tx.send(state);
             }
             self.fed = judged;
+        }
+        if self.wait {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let d = self.done.load(std::sync::atomic::Ordering::Acquire);
+                if d >= self.fed || std::time::Instant::now() > until {
+                    break;
+                }
+                std::thread::yield_now();
+            }
         }
         let bits = self.out.load(std::sync::atomic::Ordering::Acquire);
         if bits != PP_NONE {
@@ -315,6 +335,8 @@ pub struct LazerHud {
     /// The map file of the play, for the live performance points (`None`: the counter shows no number).
     map_bytes: Option<Arc<[u8]>>,
     pp: Option<PpFeed>,
+    /// Offscreen pictures: the pp calculator is waited for (see `PpFeed::wait`).
+    pp_sync: bool,
     /// The mods of the play that `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect): shown in the mod display, passed to pp.
     extras: ModExtras,
     /// Reused each frame.
@@ -340,7 +362,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -373,6 +395,11 @@ impl LazerHud {
     /// The mods of the play about to start that `Mods` does not hold (call before the first `update` of the play).
     pub fn set_extra_mods(&mut self, extras: ModExtras) {
         self.extras = extras;
+    }
+
+    /// Offscreen pictures: after each feed the HUD waits for the pp calculator, so the counter does not depend on thread timing.
+    pub fn set_pp_sync(&mut self, on: bool) {
+        self.pp_sync = on;
     }
 
     /// The `.osu` file of the play about to start: with it the HUD shows live performance points.
@@ -431,7 +458,7 @@ impl LazerHud {
         if self.pp.as_ref().is_some_and(|p| (p.rate - v.rate).abs() > 1e-9)
             && let Some(bytes) = self.map_bytes.as_ref()
         {
-            self.pp = PpFeed::start(Arc::clone(bytes), v.mods, &self.extras, v.rate);
+            self.pp = PpFeed::start(Arc::clone(bytes), v.mods, &self.extras, v.rate, self.pp_sync);
         }
         if let (Some(pp), Some(j)) = (self.pp.as_mut(), judge.field_judge()) {
             state.performance_points = pp.update(j);
@@ -477,7 +504,7 @@ impl LazerHud {
         let layer = playfield_layer(pf, v.window);
         let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer, legacy: self.legacy.as_ref().filter(|_| self.skin == HudSkin::Legacy).map(|(_, s)| s.clone()) });
         self.built = Some(Built { host, hud, epoch });
-        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras, v.rate));
+        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras, v.rate, self.pp_sync));
     }
 
     /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).

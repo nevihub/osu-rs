@@ -406,7 +406,8 @@ def main():
         particles_u = [p for p in up if p["layer"] == "judgement-particle"]
         op = [p for p in op if p["layer"] != "judgement-particle"]
         up = [p for p in up if p["layer"] not in ("judgement-particle", "cursortrail")]
-        pairs, only_u, only_o = compare_parts(op, up)
+        # pixels only (ours from the real offscreen path, which dumps no pieces): nothing to pair, the boxes still come from lazer's pieces
+        pairs, only_u, only_o = ([], [], []) if U.get("pixels_only") else compare_parts(op, up)
         snap_rep = {"time": g, "oracle_gameplay_time": so["gameplay_time"], "pairs": [], "only_ours": [], "only_lazer": [], "bodies": [], "pixels": {},
                     "particles": {"lazer_nodes": [{"alpha": p["alpha"], "centre": p["centre"], "size": p["size"]} for p in particles_o], "ours_count": len(particles_u), "ours_max_alpha": max((p["alpha"] for p in particles_u), default=0)}}
         for a, b in pairs:

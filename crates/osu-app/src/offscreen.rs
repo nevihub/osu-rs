@@ -131,6 +131,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             }
             h.begin_play(skin);
             h.set_extra_mods(args.extras);
+            h.set_map_bytes(Arc::from(loaded.osu_bytes.as_slice()));
+            h.set_pp_sync(true);
             Some(h)
         }
         None => None,
@@ -147,6 +149,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             }
             f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref(), legacy.is_some()));
             f.set_mods(map.mods.hidden, args.extras);
+            f.set_trail_on_play_time(true);
             f.begin_play();
             Some(f)
         }
@@ -175,10 +178,17 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let times: Vec<(f64, std::path::PathBuf)> = if let Some(dir) = &args.png_dir {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let mut v = Vec::new();
-        let mut t = args.from;
-        while t <= args.to + 1e-9 {
-            v.push((t, dir.join(format!("frame_{:08.0}.png", t.max(0.0)))));
-            t += args.step;
+        if args.fixture_times.is_empty() {
+            let mut t = args.from;
+            while t <= args.to + 1e-9 {
+                v.push((t, dir.join(format!("frame_{:08.0}.png", t.max(0.0)))));
+                t += args.step;
+            }
+        } else {
+            // `--times`: the pictures at exactly these gameplay times (the oracle's own times are not on a grid), in time order
+            let mut ts = args.fixture_times.clone();
+            ts.sort_by(f64::total_cmp);
+            v.extend(ts.into_iter().map(|t| (t, dir.join(format!("frame_{:08.0}.png", t.max(0.0))))));
         }
         v
     } else {
@@ -212,15 +222,17 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
 
     for (t, path) in times {
-        // The HUD's own animations run on the clock: a picture takes the frames before it too (every 20 ms, from 600 ms earlier, or
-        // from the last picture when that is nearer). The judge and the HUD go along the timeline together, as live play does: each
+        // The HUD's own animations run on the clock: a picture takes the frames before it too (on the oracle's 4 ms grid, from 600 ms
+        // earlier, or from the last picture when that is nearer). A rolling counter's transform starts at the frame that saw the
+        // judgement, so a coarser grid left the score of mid-roll pictures behind lazer's (10098 for 10200 at 6900 ms of linear.osu). The judge and the HUD go along the timeline together, as live play does: each
         // HUD frame sees the judge as it is at that frame's time, never as it is at `t`.
         let hud_from = lazer_hud.as_ref().map(|_| hud_at.filter(|a| t > *a && t - a < 600.0).map_or(t - 600.0, |a| a + 1e-3));
         let mut steps: Vec<f64> = Vec::new();
         if let Some(mut at) = hud_from {
-            while at < t {
+            at = (at / HUD_STEP_MS).ceil() * HUD_STEP_MS;
+            while at < t - 1e-6 {
                 steps.push(at);
-                at += 20.0;
+                at += HUD_STEP_MS;
             }
         }
         steps.push(t);
@@ -268,7 +280,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 // A difficulty given on the command line shows the notice the AR and CS keys show.
                 notice: args.mods.overrides.ar.or(args.mods.overrides.cs).map(|_| (practice::difficulty_text(&pf.map).into(), 300.0)),
                 pitch_kept: true,
-                show_ur: true,
+                // lazer's HUD has no unstable rate read-out (the practice line is a stable-presentation extra; the U key shows it)
+        show_ur: crate::settings::presentation() != crate::settings::Presentation::Lazer,
                 failed: None,
                 fail_on: args.enforce_fail(),
                 mouse_buttons: true,
@@ -315,6 +328,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The frame length of the HUD frames before a picture: the lazer oracle's own step (`--step` of `lazer-oracle ui-tree`).
+const HUD_STEP_MS: f64 = 4.0;
 
 fn save(r: &mut Renderer, path: &Path) -> Result<(), String> {
     let img = r.read_pixels().map_err(|e| e.to_string())?;

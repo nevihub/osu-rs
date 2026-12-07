@@ -596,7 +596,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         first_frame_noted: false,
         first_music_noted: false,
         raw_dropped_base: raw.as_ref().map_or(0, RawInput::dropped),
-        show_ur: true,
+        // lazer's HUD has no unstable rate read-out (the practice line is a stable-presentation extra; the U key shows it)
+        show_ur: crate::settings::presentation() != crate::settings::Presentation::Lazer,
         fail_at: None,
         mouse_buttons,
         retry_hold: crate::play_keys::RetryHold::default(),

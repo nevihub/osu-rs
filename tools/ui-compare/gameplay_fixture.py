@@ -14,6 +14,12 @@ snapshot of reference/golden/ui/player-*.json), and at `time` 0 it stands at the
 max(2000, preempt))`; -1968 on repeat_sliders.osu: gameplay_time 0 -> -1968, 3000 -> 776.005). The lead-in is read
 from our fixture file, so ours runs first. One extra oracle snapshot at time 1000 (the screen has faded in, no objects yet) is the background
 frame for the pixel mask.
+
+Ours is the real game's offscreen path by default (`osu-app --mute --auto --png-dir D --times T`, with a temp settings file that
+sets the lazer presentation: lazer's playfield and HUD, as the player sees them), so the compare is pixels only. `--painter`
+runs the old `--fixture` painter instead: it has no lazer playfield or HUD, but its dump lists every drawn piece and sample, which
+the piece-by-piece parts and samples compare of gameplay_diff.py needs. Even the default run makes one painter pass at the first
+time: nothing else prints the lead-in start and the playfield layout that the oracle clock and the pixel boxes use.
 """
 import argparse
 import json
@@ -39,6 +45,33 @@ def OSU_EXE():
     return os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w1/debug/osu-app.exe")
 
 
+def real_ours(args, out, ours_json, oracle_json, times):
+    """Our side through the game's own offscreen path: the pictures at the oracle's real gameplay times, then an `ours.json` of
+    pictures only (no pieces, no samples) that gameplay_diff.py compares by pixels."""
+    if os.path.exists(oracle_json):
+        snaps = json.load(open(oracle_json))["snapshots"]
+        times = sorted(s["gameplay_time"] for s in snaps if s["time"] != BG_TIME_MS)
+    settings = os.path.join(out, "settings.json")
+    with open(settings, "w") as f:
+        json.dump({"presentation": "lazer"}, f)  # a temp file: never the player's own settings
+    pdir = os.path.join(out, "ours-frames")
+    cmd = [OSU_EXE(), "--mute", "--osu", args.map, "--skin", args.skin, "--size", args.size, "--png-dir", pdir,
+           "--times", ",".join(f"{t:.4f}" for t in times)]
+    if args.replay:
+        cmd += ["--replay", args.replay]
+    else:
+        cmd.append("--auto")
+    if args.mods:
+        cmd += ["--mods", args.mods]
+    run(cmd, dict(os.environ, OSU_RS_SETTINGS=settings))
+    doc = json.load(open(ours_json))  # the painter pass: size, layout, lead-in start
+    doc["snapshots"] = [{"gameplay_time": t, "png": f"ours-frames/frame_{max(t, 0.0):08.0f}.png", "objects": [], "bodies": []} for t in times]
+    doc["pixels_only"] = True
+    doc.pop("trace", None)
+    with open(ours_json, "w") as f:
+        json.dump(doc, f)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--map", required=True)
@@ -51,6 +84,7 @@ def main():
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--no-oracle", action="store_true")
     ap.add_argument("--no-ours", action="store_true")
+    ap.add_argument("--painter", action="store_true", help="ours is the old --fixture painter (parts and samples compare) instead of the real offscreen path (pixels only)")
     args = ap.parse_args()
     times = [float(t) for t in args.times.split(",")]
     name = os.path.splitext(os.path.basename(args.map))[0] + "-" + args.skin + (("-" + args.mods.replace("+", "")) if args.mods else "")
@@ -64,12 +98,14 @@ def main():
     oracle_json = os.path.join(out, "oracle.json")
 
     if not args.no_ours:
-        exe = os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w1/debug/osu-app.exe")
-        cmd = [exe, "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:g}" for t in times)]
+        exe = OSU_EXE()
+        cmd = [exe, "--mute", "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:g}" for t in times)]
         if args.mods:
             cmd += ["--mods", args.mods]
         if args.replay:
             cmd += ["--replay", args.replay]
+        if not args.painter:
+            cmd[cmd.index("--times") + 1] = f"{times[0]:g}"  # one picture: only the lead-in start and the layout are read
         run(cmd)
     lead = json.load(open(ours_json))["lead_in_start"]
 
@@ -89,16 +125,19 @@ def main():
     if os.path.exists(oracle_json):
         # The oracle's gameplay clock is not always on its 4 ms grid (right after the lead-in it runs up to 2 ms off, see
         # lazer's InterpolatingFramedClock hand-over): ours captures at the gameplay times the oracle really had.
-        if not args.no_ours:
+        if not args.no_ours and args.painter:
             snaps = json.load(open(oracle_json))["snapshots"]
             exact = sorted(s["gameplay_time"] for s in snaps if s["time"] != BG_TIME_MS)
             if len(exact) == len(times) and any(abs(e - t) > 1e-3 for e, t in zip(exact, sorted(times))):
-                cmd = [OSU_EXE(), "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:.4f}" for t in exact)]
+                cmd = [OSU_EXE(), "--mute", "--osu", args.map, "--skin", args.skin, "--size", args.size, "--fixture", out, "--fixture-name", "ours", "--times", ",".join(f"{t:.4f}" for t in exact)]
                 if args.mods:
                     cmd += ["--mods", args.mods]
                 if args.replay:
                     cmd += ["--replay", args.replay]
                 run(cmd)
+
+    if not args.no_ours and not args.painter:
+        real_ours(args, out, ours_json, oracle_json, times)
 
     report = os.path.join(out, "report.json")
     bg = os.path.join(out, f"oracle.t{BG_TIME_MS:g}.png")

@@ -9,7 +9,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
-               [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> --from <ms> --to <ms> --step <ms>] [--replay <frames.json>] [--loop-cycles N]
+               [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--windowed] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
@@ -348,8 +348,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         a.rate = Some(a.mods.rate).filter(|r| (r - 1.0).abs() > 1e-9);
     }
     a.mods.check().map_err(|e| e.to_string())?;
-    if a.png_dir.is_some() && (a.step <= 0.0 || a.to < a.from) {
-        return Err("--png-dir needs --from <= --to and --step > 0".into());
+    if a.png_dir.is_some() && a.fixture_times.is_empty() && (a.step <= 0.0 || a.to < a.from) {
+        return Err("--png-dir needs --from <= --to and --step > 0, or --times <ms,ms,...>".into());
     }
     if a.fixture.is_some() && a.fixture_times.is_empty() {
         return Err("--fixture needs --times <ms,ms,...>".into());
