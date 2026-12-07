@@ -213,7 +213,7 @@ pub const FLAGS: &[FlagSpec] = &[
     // IntroScreen: the welcome voice sample
     flag_spec("menu_voice", true, true),
     // the intro's music theme (osu! theme tracks) is not in the resources osu-rs reads
-    flag_spec("menu_music", true, false),
+    flag_spec("menu_music", true, true),
     // only osu! maps are listed
     flag_spec("show_converted", true, false),
     // the mod select overlay's search box takes the focus when it opens (not modelled)
@@ -307,7 +307,7 @@ pub const NUMS: &[NumSpec] = &[
 ];
 
 pub const CHOICES: &[ChoiceSpec] = &[
-    choice_spec("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"], 2, false),
+    choice_spec("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"], 2, true),
     choice_spec("background_source", &["Skin", "Beatmap", "Beatmap (with storyboard / video)"], 0, true),
     choice_spec("seasonal", &["Always", "Sometimes", "Never"], 1, true),
     // BeatmapCarousel.NextRandom

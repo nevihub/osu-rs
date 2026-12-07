@@ -33,7 +33,7 @@ pub const GAME_DLL: &str = "osu.Game.Resources.dll";
 /// File name of the framework dll inside the install folder.
 pub const FRAMEWORK_DLL: &str = "osu.Framework.dll";
 /// Bump when the choice of files or their names changes, so old caches are rebuilt.
-pub(crate) const EXTRACTOR_VERSION: u32 = 1;
+pub(crate) const EXTRACTOR_VERSION: u32 = 2;
 
 
 #[derive(Debug, thiserror::Error)]
@@ -373,9 +373,10 @@ pub enum Dest {
 
 /// Top-level groups of `osu.Game.Resources.dll` the game reads. Everything else (beatmaps, video, avatars of
 /// other players, localisation, ...) is skipped to keep the first launch short.
-const GAME_GROUPS: &[&str] = &["Fonts.", "Textures.", "Samples.", "Shaders.", "Skins.Retro."];
+/// `Tracks.` holds the intro's themed beatmaps (`circles.osz`, `welcome.osz`, `triangles.osz`: lazer imports them as `Protected` sets).
+const GAME_GROUPS: &[&str] = &["Fonts.", "Textures.", "Samples.", "Shaders.", "Skins.Retro.", "Tracks."];
 /// Inside those groups, what is left out: the sounds of multiplayer rooms (online is out of scope).
-const GAME_SKIP: &[&str] = &["Samples.Multiplayer.", "Textures.Flags."];
+const GAME_SKIP: &[&str] = &["Samples.Multiplayer.", "Textures.Flags.", "Tracks.rankedplay", "Tracks.christmas"];
 
 /// Decides where, and under which file name, a resource of `osu.Game.Resources.dll` goes. `None`: not extracted.
 pub fn game_destination(name: &str) -> Option<(Dest, String)> {

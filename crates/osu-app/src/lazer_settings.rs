@@ -104,6 +104,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         }
         SettingChange::Flag(key, v) => match *key {
             "menu_voice" => s.menu_voice = *v,
+            "menu_music" => s.menu_music = *v,
             "star_fountains" => s.star_fountains = *v,
             "mod_search_active" => s.mod_search_active = *v,
             "song_select_blur" => s.song_select_blur = *v,
@@ -208,6 +209,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     *m.key_right.borrow_mut() = choice_of(&s.key_right);
     let base = lazer_audio();
     m.flag("menu_voice").set_silent(s.menu_voice);
+    m.flag("menu_music").set_silent(s.menu_music);
     m.flag("star_fountains").set_silent(s.star_fountains);
     m.flag("mod_search_active").set_silent(s.mod_search_active);
     m.choice("hotkey_style").set_silent(usize::from(s.mod_hotkeys_classic));
@@ -886,7 +888,7 @@ mod tests {
         for key in ["screenshot_format", "background_source", "seasonal"] {
             assert!(!m.choice(key).disabled.get(), "{key}");
         }
-        assert!(m.choice("intro_sequence").disabled.get() && m.flag("screenshot_cursor").disabled.get());
+        assert!(!m.choice("intro_sequence").disabled.get() && !m.flag("menu_music").disabled.get() && m.flag("screenshot_cursor").disabled.get());
         assert!(m.choice("screenshot_format").set(1) && m.choice("background_source").set(2) && m.choice("seasonal").set(0));
         let mut s = Settings::default();
         for c in m.take_changes() {

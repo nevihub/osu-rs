@@ -53,7 +53,8 @@ namespace LazerOracle
             {
                 var set = (IRealmObject)setObj;
 
-                if (set.DynamicApi.Get<bool>("DeletePending"))
+                // lazer: BeatmapManager `All<BeatmapSetInfo>().Where(s => !s.DeletePending && !s.Protected)` (the themed intro sets never show)
+                if (set.DynamicApi.Get<bool>("DeletePending") || set.DynamicApi.Get<bool>("Protected"))
                 {
                     skippedPending++;
                     continue;

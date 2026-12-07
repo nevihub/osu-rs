@@ -1212,23 +1212,50 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 self.preview.apply_volumes();
             }
             // lazer: `IntroScreen` plays "Intro/welcome" and starts the track 600 ms later, 2.6 s ahead of its preview point, fading it in
-            MenuAction::IntroStarted => {
-                // `MenuVoice` off: no welcome voice (and no goodbye)
-                if crate::settings::menu_voice()
-                    && let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone())
-                {
-                    m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: "Intro/welcome".into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+            MenuAction::IntroStarted(kind) => {
+                use osu_lazer::main_menu::intro_any::IntroKind;
+                // `UsingThemedIntro`: `MenuMusic` on and the intro's own beatmap set found (or imported from the resources)
+                let themed = crate::settings::menu_music() && self.themed_track(kind).is_some();
+                // lazer: IntroCircles / IntroWelcome / IntroTriangles `MenuVoice` samples (the themed triangles have none)
+                let voices: &[&str] = match kind {
+                    IntroKind::Circles => &["Intro/welcome"],
+                    IntroKind::Welcome => &["Intro/Welcome/welcome", "Intro/Welcome/welcome_piano"],
+                    IntroKind::Triangles if !themed => &["Intro/welcome"],
+                    IntroKind::Triangles => &[],
+                };
+                if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
+                    for name in voices {
+                        // `MenuVoice` off: no welcome voice (and no goodbye); the welcome piano is not a voice
+                        if crate::settings::menu_voice() || name.ends_with("piano") {
+                            m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: (*name).into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+                        }
+                    }
                 }
-                self.preview.plan_next(TrackStart::Preview(-INTRO_TRACK_LEAD_MS), Some(Instant::now() + Duration::from_millis(INTRO_TRACK_DELAY_MS)), Some((INTRO_TRACK_LEAD_MS, true)));
+                // when `StartTrack` runs: IntroCircles / non-themed triangles after `TRACK_START_DELAY`, the themed welcome with the menu load
+                let delay = match (kind, themed) {
+                    (IntroKind::Circles, _) | (IntroKind::Triangles, false) => INTRO_TRACK_DELAY_MS,
+                    (IntroKind::Welcome, true) => osu_lazer::main_menu::intro_welcome::STEP_TWO_MS as u64,
+                    _ => 0,
+                };
+                let when = (delay > 0).then(|| Instant::now() + Duration::from_millis(delay));
+                if themed {
+                    // `StartTrack`: `Track.Restart()`
+                    self.preview.plan_next(TrackStart::Zero, when, None);
+                } else {
+                    self.preview.plan_next(TrackStart::Preview(-INTRO_TRACK_LEAD_MS), when, Some((INTRO_TRACK_LEAD_MS, true)));
+                }
+                // `IntroWelcome`: the track loops for as long as the intro's screen is below (`Track.Looping = true`)
+                self.preview.looping = kind == IntroKind::Welcome;
             }
             MenuAction::IntroFinished => {
                 println!("startup: interactive main menu {:.0} ms after process start", crate::hub::since_start_ms());
                 crate::diag::session_set("interactive_menu_ms", serde_json::json!(crate::hub::since_start_ms().round()));
-                // lazer: `MusicController` plays the track to its end; the next one then starts from 0
-                self.preview.looping = false;
+                // lazer: `MusicController` plays the track to its end; the next one then starts from 0 (`IntroWelcome` loops forever)
+                let kind = self.lazer_menu.as_ref().map(|m| m.intro_kind());
+                self.preview.looping = kind == Some(osu_lazer::main_menu::intro_any::IntroKind::Welcome);
                 // the goodbye's sample is read now, so the exit does not stall on it
-                if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
-                    m.samples.preload(&e, "Intro/seeya");
+                if let (Some(m), Some(e), Some(kind)) = (self.lazer_menu.as_mut(), self.preview.engine.clone(), kind) {
+                    m.samples.preload(&e, kind.seeya_sample());
                 }
             }
         }
@@ -1325,6 +1352,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     l.select(d.set.0 as u32, d.index as u16);
                     self.preview.selected(d, true);
                 }
+                // lazer: `IntroScreen.load` with `MenuMusic` on: the themed beatmap of the intro is the first track (its set is hidden from the lists)
+                if crate::settings::menu_music()
+                    && let Some(kind) = self.lazer_menu.as_ref().map(|m| m.intro_kind())
+                    && let Some(t) = self.themed_track(kind)
+                {
+                    self.preview.selected(t, true);
+                }
                 // the practice options of an earlier run are the selected mods the footer shows
                 let options = *self.shell.menu.options();
                 l.mods_changed(&options);
@@ -1333,6 +1367,23 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             Err(e) => {
                 self.lazer_failed = true;
                 crate::diag_warn!("lazer song select unavailable, the stable list is shown: {e}");
+            }
+        }
+    }
+
+    /// lazer: `IntroScreen.load` `loadThemedIntro`: the intro's themed set (`Protected`, by hash) of the lazer library, or imported again from the
+    /// game's resources (`Tracks.<file>` in the extracted assets) into a folder of this program's own (the lazer data is read-only here).
+    fn themed_track(&self, kind: osu_lazer::main_menu::intro_any::IntroKind) -> Option<DifficultyRef> {
+        if let Some(d) = self.lib.themed_difficulty(kind.beatmap_hash()) {
+            return Some(d);
+        }
+        let assets = crate::skin::asset_dir()?;
+        let osz = assets.join(format!("Tracks.{}", kind.beatmap_file()));
+        match self.lib.themed_from_osz(kind.beatmap_hash(), &osz, &assets.join("themed")) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                crate::diag_warn!("the themed intro track {} is unavailable, a library track plays: {e}", kind.beatmap_file());
+                None
             }
         }
     }

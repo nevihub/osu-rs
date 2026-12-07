@@ -102,6 +102,8 @@ pub(crate) struct Loaded {
     pub root: PathBuf,
     pub sets: Vec<BeatmapSet>,
     pub collections: Vec<Collection>,
+    /// lazer's `Protected` sets (the intro's themed tracks) with their `BeatmapSetInfo.Hash`; only the realm reader knows them.
+    pub themed: Vec<crate::ThemedSet>,
 }
 
 pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
@@ -150,7 +152,7 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
     let collections = index.collections.into_iter().map(|c| Collection { name: c.name, md5s: c.md5s }).collect();
     // A relative root (a portable pack) is relative to the index file's folder.
     let root = if index.files_root.is_relative() { path.parent().unwrap_or(Path::new(".")).join(&index.files_root) } else { index.files_root };
-    Ok(Loaded { root, sets, collections })
+    Ok(Loaded { root, sets, collections, themed: Vec::new() })
 }
 
 /// Lazer stores a file with sha256 `h` at `<root>/<h[0]>/<h[0..2]>/<h>`.

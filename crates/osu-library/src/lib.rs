@@ -141,11 +141,28 @@ pub struct Collection {
     pub md5s: Vec<String>,
 }
 
+/// A `Protected` beatmap set of lazer (the intro's tracks, `circles.osz`, `welcome.osz`, `triangles.osz`...) and its
+/// `BeatmapSetInfo.Hash`. Kept out of [`Library::sets`] as lazer's `usableBeatmapSets` is `!DeletePending && !Protected`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemedSet {
+    pub hash: String,
+    pub set: BeatmapSet,
+}
+
+/// [`SetId`]s from here on address [`Library::themed`] sets (index = id - this); ordinary ids stay far below.
+const THEMED_BASE: usize = usize::MAX / 2;
+/// How many sets [`Library::themed_from_osz`] can add (the intros: circles, welcome, triangles).
+const THEMED_EXTRA: usize = 4;
+
 /// Both sources merged.
 pub struct Library {
     lazer_root: Option<PathBuf>,
     songs_dir: PathBuf,
     sets: Vec<BeatmapSet>,
+    /// lazer's `Protected` sets (the intro's themed tracks): not in [`Library::sets`], addressed by [`Library::themed_difficulty`].
+    themed: Vec<ThemedSet>,
+    /// Intro sets unpacked from lazer's resources by [`Library::themed_from_osz`] (lazer imports a missing one itself).
+    themed_extra: [OnceLock<ThemedSet>; THEMED_EXTRA],
     collections: Vec<Collection>,
     /// Lowercased "title artist creator difficulty" text per difficulty, for `search`; built by the first search.
     haystacks: OnceLock<Vec<(DifficultyRef, String)>>,
@@ -251,6 +268,7 @@ impl Library {
         let mut sets = Vec::new();
         let mut lazer_root = None;
         let mut collections = Vec::new();
+        let mut themed = Vec::new();
         let mut index_source = IndexSource::None;
         if let Some(index) = lazer_index {
             let stamp = cache::Stamp::of(index);
@@ -282,6 +300,7 @@ impl Library {
             lazer_root = Some(loaded.root);
             sets = loaded.sets;
             collections = loaded.collections;
+            themed = loaded.themed;
         }
         sets.extend(import::scan_songs_dir(songs_dir)?);
         let mut stable_sets = 0;
@@ -306,6 +325,8 @@ impl Library {
             lazer_root,
             songs_dir: songs_dir.to_path_buf(),
             sets,
+            themed,
+            themed_extra: Default::default(),
             collections,
             haystacks: OnceLock::new(),
             index_source,
@@ -373,8 +394,61 @@ impl Library {
     }
 
     pub fn difficulty(&self, d: DifficultyRef) -> Option<(&BeatmapSet, &Difficulty)> {
-        let set = self.sets.get(d.set.0)?;
+        let set = self.set_by_id(d.set)?;
         Some((set, set.difficulties.get(d.index)?))
+    }
+
+    fn set_by_id(&self, id: SetId) -> Option<&BeatmapSet> {
+        match id.0.checked_sub(THEMED_BASE) {
+            Some(i) if i < self.themed.len() => Some(&self.themed[i].set),
+            Some(i) => self.themed_extra.get(i - self.themed.len())?.get().map(|t| &t.set),
+            None => self.sets.get(id.0),
+        }
+    }
+
+    /// lazer: `IntroScreen.load` `loadThemedIntro`: the first difficulty of the `Protected` set with this `Hash`, when every file of
+    /// the set is on disk (`hasAllFiles`). Its [`SetId`] works with [`Library::difficulty`] and [`Library::read_file`] only.
+    pub fn themed_difficulty(&self, hash: &str) -> Option<DifficultyRef> {
+        let i = self.themed.iter().position(|t| t.hash == hash)?;
+        let set = &self.themed[i].set;
+        set.difficulties.first()?;
+        if let SetFiles::Lazer(map) = &set.files {
+            let root = self.lazer_root.as_ref()?;
+            if !map.iter().all(|(_, h)| lazer::hash_path(root, h).is_ok_and(|p| p.is_file())) {
+                return None;
+            }
+        }
+        Some(DifficultyRef { set: SetId(THEMED_BASE + i), index: 0 })
+    }
+
+    /// lazer: `IntroScreen.load`: a missing intro set is imported again from the game's resources (`Tracks/<file>.osz`) as a
+    /// `Protected` set. The lazer data is read-only here, so the `.osz` is unpacked into `dir` (a folder of this program's own) and
+    /// kept apart as a themed set under `hash`. Returns it (again, when it was unpacked before).
+    pub fn themed_from_osz(&self, hash: &str, osz: &Path, dir: &Path) -> Result<DifficultyRef, LibraryError> {
+        if let Some(d) = self.themed_difficulty(hash) {
+            return Ok(d);
+        }
+        let n = self.themed.len();
+        for (k, slot) in self.themed_extra.iter().enumerate() {
+            if let Some(t) = slot.get() {
+                if t.hash == hash {
+                    return Ok(DifficultyRef { set: SetId(THEMED_BASE + n + k), index: 0 });
+                }
+                continue;
+            }
+            let set = import::import_osz(dir, osz)?;
+            if set.difficulties.is_empty() {
+                return Err(LibraryError::NoStandardDifficulty(osz.to_path_buf()));
+            }
+            let _ = slot.set(ThemedSet { hash: hash.to_string(), set });
+            return Ok(DifficultyRef { set: SetId(THEMED_BASE + n + k), index: 0 });
+        }
+        Err(LibraryError::BadId)
+    }
+
+    /// The `Protected` sets of the lazer library, with their hashes.
+    pub fn themed_sets(&self) -> &[ThemedSet] {
+        &self.themed
     }
 
     /// Words (split on whitespace) matched without case against title, artist, creator and
@@ -400,7 +474,7 @@ impl Library {
     /// A file of the set (audio, background, hit sounds). `name` is matched without case and
     /// `\` equals `/`.
     pub fn read_file(&self, set: SetId, name: &str) -> Result<Vec<u8>, LibraryError> {
-        let s = self.sets.get(set.0).ok_or(LibraryError::BadId)?;
+        let s = self.set_by_id(set).ok_or(LibraryError::BadId)?;
         let want = norm_name(name);
         let missing = || LibraryError::FileNotFound { name: name.to_string() };
         match &s.files {

@@ -13,7 +13,8 @@ use osu_lazer::actions::global_action_bindings;
 use osu_lazer::dialog::{add_dialog_overlay, confirm_exit_content, DialogOverlay};
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::results::accuracy::Fixups;
-use osu_lazer::main_menu::intro::{game_wide_flash, outro_logo, IntroEvent, IntroTriangles};
+use osu_lazer::main_menu::intro::{game_wide_flash, outro_logo, IntroEvent};
+use osu_lazer::main_menu::intro_any::{Intro, IntroKind};
 use osu_lazer::main_menu::{Amplitudes, Assets, BeatSource, EffectPoint, MainMenuEvent, MainMenuScreen, MenuConfig, OsuLogo, ScreenConfig, TimingPoint};
 use osu_lazer::main_menu::events::Outbox;
 use osu_lazer::report::Pending;
@@ -198,7 +199,7 @@ pub enum MenuAction {
     /// The hold-to-exit overlay dims the audio to this factor.
     HoldVolume(f64),
     /// The intro's first frame (`IntroScreen`: the welcome sample plays, the track starts a little later).
-    IntroStarted,
+    IntroStarted(IntroKind),
     /// The intro ended and the main menu is entered (the flash, the picture shows).
     IntroFinished,
 }
@@ -231,8 +232,10 @@ pub struct LazerMenu {
     /// What the dialog's buttons answered since the last frame: `true` is the Ok button (`onConfirm`).
     answers: Rc<RefCell<Vec<bool>>>,
     /// lazer's `IntroTriangles` sequence while it runs (the menu screen waits behind it), and the game container it is added to.
-    intro: Option<IntroTriangles>,
+    intro: Option<Intro>,
     intro_t0: Option<f64>,
+    /// Which intro this run has (the goodbye's voice follows it).
+    intro_kind: IntroKind,
     scene_node: NodeId,
     game: NodeId,
     /// When the goodbye started (ms on this menu's clock): the whole game fades to 1 % over [`EXIT_DELAY_MS`].
@@ -274,8 +277,14 @@ impl LazerMenu {
         let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT) };
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
         // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
-        let intro = IntroTriangles::build(&mut tree, game, &mut a, &INTRO_ICONS);
-        tree.set_alpha(scene, 0.0);
+        // lazer: `Loader.getIntroSequence` (`IntroSequence` setting; Random picks one of the three)
+        let intro = Intro::build(IntroKind::from_setting(crate::settings::intro_sequence()), &mut tree, game, Some(screen.logo()), &mut a, &INTRO_ICONS);
+        if intro.kind() == IntroKind::Circles {
+            // the logo plays its own intro in the scene while the menu screen (not entered yet) is not shown
+            tree.set_alpha(screen.node(), 0.0);
+        } else {
+            tree.set_alpha(scene, 0.0);
+        }
         // lazer: OsuGame adds the `DialogOverlay` to the overlay content above the screen stack
         let dialog = add_dialog_overlay(&mut tree, &mut input, game);
         dialog.load_complete();
@@ -308,6 +317,7 @@ impl LazerMenu {
             samples: SampleBank::new(Some(assets.to_path_buf())),
             cursor_visible: true,
             fade: BackgroundFade::dim(1.0, 1.0, 0.0),
+            intro_kind: intro.kind(),
             intro: Some(intro),
             intro_t0: None,
             scene_node: scene,
@@ -352,10 +362,15 @@ impl LazerMenu {
     }
 
     /// The main menu without its intro, as the oracle's `main-menu` target hosts the screen (the logo is present, no flash).
+    pub fn intro_kind(&self) -> IntroKind {
+        self.intro_kind
+    }
+
     pub fn skip_intro(&mut self) {
         if let Some(intro) = self.intro.take() {
-            self.tree.remove(intro.node());
+            intro.remove(&mut self.tree);
             self.tree.set_alpha(self.scene_node, 1.0);
+            self.tree.set_alpha(self.screen.node(), 1.0);
             self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
         }
     }
@@ -470,7 +485,7 @@ impl LazerMenu {
                     self.exit_at = Some(t);
                     // `MenuVoice` off: no goodbye voice
                     if crate::settings::menu_voice() {
-                        out.push(MenuAction::Sound(HostSample { name: "Intro/seeya".into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
+                        out.push(MenuAction::Sound(HostSample { name: self.intro_kind.seeya_sample().into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
                     }
                 }
                 MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(),
@@ -516,7 +531,7 @@ impl LazerMenu {
     /// The frame of the intro (the menu screen waits). `true` when it ended in this frame: the menu goes on in the same frame.
     ///
     /// lazer: `IntroTriangles` (the sequence) and `IntroScreen` (the flash, `logo.FadeIn()` and the picture at the sequence's end)
-    fn intro_frame(&mut self, intro: &IntroTriangles, t: f64, lead: &mut Vec<MenuAction>) -> bool {
+    fn intro_frame(&mut self, intro: &Intro, t: f64, lead: &mut Vec<MenuAction>) -> bool {
         let t0 = match self.intro_t0 {
             Some(t0) => t0,
             None => {
@@ -525,12 +540,13 @@ impl LazerMenu {
                 let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as i32 ^ (d.as_secs() as i32));
                 osu_lazer::rng::reseed(seed & i32::MAX);
                 intro.start(&mut self.tree);
-                lead.push(MenuAction::IntroStarted);
+                lead.push(MenuAction::IntroStarted(intro.kind()));
                 t
             }
         };
         intro.set_time(&mut self.tree, t - t0);
         self.place_cursor();
+        intro.before_update(&mut self.tree, &BeatSource::default(), &mut Pending::default(), t - t0);
         self.tree.update();
         let mut events = Vec::new();
         if intro.after_update(&mut self.tree, &mut events) {
@@ -540,11 +556,24 @@ impl LazerMenu {
             return false;
         }
         // the sequence's end: the menu logo shows, the picture shows, the flash starts, the menu is entered
-        self.tree.remove(intro.node());
+        intro.remove(&mut self.tree);
         self.intro = None;
         self.tree.set_alpha(self.scene_node, 1.0);
-        self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
-        game_wide_flash(&mut self.tree, self.game);
+        self.tree.set_alpha(self.screen.node(), 1.0);
+        match intro.kind() {
+            // lazer: `IntroWelcome.LogoArriving`: `logo.FadeIn(200)` once the sequence is over
+            IntroKind::Welcome => {
+                self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 200.0, easing: Easing::None });
+            }
+            // the circles' own logo is already showing
+            IntroKind::Circles => {}
+            IntroKind::Triangles => {
+                self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
+            }
+        }
+        if intro.has_flash() {
+            game_wide_flash(&mut self.tree, self.game);
+        }
         lead.push(MenuAction::IntroFinished);
         true
     }

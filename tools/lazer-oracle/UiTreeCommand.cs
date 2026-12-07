@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "dialog", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "dialog", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1046,6 +1046,57 @@ namespace LazerOracle
                         ready = () => seq.LoadState >= LoadState.Loaded && settled(seq);
                         RootDescription = "IntroTriangles' TrianglesIntroSequence (clock = ms since the dump started); the RNG is re-seeded at t=0";
                         onStart = () => SeedFrameworkRng(20261204);
+                        break;
+                    }
+
+                    case "intro-circles":
+                    {
+                        // lazer's IntroCircles: what its LogoArriving does to the logo (ScaleTo(1), FadeIn(), PlayIntro()); the screen around it (the welcome
+                        // sample, the track, the menu push) is the host's. The dump root is the OsuLogo, whose first child is the IntroSequence.
+                        var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
+                        var music = new osu.Game.Overlays.MusicController();
+                        var logoContainer = new Container { RelativeSizeAxes = Axes.Both };
+                        logo.SetupDefaultContainer(logoContainer);
+
+                        var host = new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Screens.Menu.OsuLogo), logo),
+                                (typeof(osu.Game.Overlays.MusicController), music),
+                            },
+                            Children = new Drawable[] { music, logoContainer },
+                        };
+                        Add(root = host);
+                        dumpRoot = () => logo;
+                        ready = () => host.LoadState >= LoadState.Loaded && logo.LoadState >= LoadState.Loaded && settled(host);
+                        RootDescription = "IntroCircles' logo (OsuLogo with its IntroSequence): MoveTo(0.5), ScaleTo(1), FadeIn(), PlayIntro() at t=0";
+                        onStart = () =>
+                        {
+                            // IntroScreen.LogoArriving: logo.MoveTo(0.5); logo.ScaleTo(1); logo.Hide(); then IntroCircles.LogoArriving
+                            // (OsuScreen.LogoArriving before it: Origin = Centre, ChangeAnchor(TopLeft), RelativePositionAxes = Both)
+                            logo.ChangeAnchor(Anchor.TopLeft);
+                            logo.RelativePositionAxes = Axes.Both;
+                            logo.MoveTo(new osuTK.Vector2(0.5f));
+                            logo.ScaleTo(1);
+                            logo.FadeIn();
+                            logo.PlayIntro();
+                        };
+                        break;
+                    }
+
+                    case "intro-welcome":
+                    {
+                        // lazer's IntroWelcome: its WelcomeIntroSequence on a clock that starts with the dump (like `intro`)
+                        var type = typeof(osu.Game.Screens.Menu.IntroWelcome).GetNestedType("WelcomeIntroSequence", System.Reflection.BindingFlags.NonPublic)
+                                   ?? throw new InvalidOperationException("IntroWelcome.WelcomeIntroSequence not found");
+                        var seq = (Drawable)Activator.CreateInstance(type)!;
+                        seq.RelativeSizeAxes = Axes.Both;
+                        seq.Clock = new osu.Framework.Timing.FramedClock(new FuncClock(() => startHostTime == null ? 0 : Clock.CurrentTime - startHostTime.Value));
+                        Add(root = seq);
+                        ready = () => seq.LoadState >= LoadState.Loaded && settled(seq);
+                        RootDescription = "IntroWelcome's WelcomeIntroSequence (clock = ms since the dump started)";
                         break;
                     }
 

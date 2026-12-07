@@ -352,7 +352,7 @@ fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
             files: SetFiles::Lazer(files),
         });
     }
-    (i.at == b.len()).then_some(Loaded { root, sets, collections })
+    (i.at == b.len()).then_some(Loaded { root, sets, collections, themed: Vec::new() })
 }
 
 /// The cached index if there is one that matches the index file as it is now.

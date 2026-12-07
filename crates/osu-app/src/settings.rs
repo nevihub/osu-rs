@@ -235,6 +235,8 @@ pub struct Settings {
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
     pub menu_voice: bool,
+    /// The themed osu! track plays at the menu (lazer: `MenuMusic`, default on); off: a random library beatmap.
+    pub menu_music: bool,
     /// The star fountains at kiai time in play (lazer: `StarFountains`, default on).
     pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
@@ -329,6 +331,7 @@ impl Default for Settings {
             scaling_dim: 0.9,
             show_hold_button: false,
             menu_voice: true,
+            menu_music: true,
             star_fountains: true,
             song_select_blur: true,
             true_random: false,
@@ -416,6 +419,7 @@ impl Settings {
             "scaling_background_dim": self.scaling_dim,
             "always_show_hold_for_menu_button": self.show_hold_button,
             "menu_voice": self.menu_voice,
+            "menu_music": self.menu_music,
             "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
             "random_select_true_random": self.true_random,
@@ -554,6 +558,9 @@ impl Settings {
         let flag = |k: &str| v.get(k).and_then(Value::as_bool);
         if let Some(b) = flag("menu_voice") {
             s.menu_voice = b;
+        }
+        if let Some(b) = flag("menu_music") {
+            s.menu_music = b;
         }
         if let Some(b) = flag("star_fountains") {
             s.star_fountains = b;
@@ -849,6 +856,8 @@ static STABLE_RULES: AtomicBool = AtomicBool::new(true);
 static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
+static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
+static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
 static STAR_FOUNTAINS: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
@@ -894,6 +903,8 @@ fn publish(s: &Settings) {
     });
     osu_lazer::mod_select::overlay::set_global_text_search_starts_active(s.mod_search_active);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
+    MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
+    INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
     STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     SHOW_UNICODE.store(s.show_unicode, Ordering::Relaxed);
@@ -1117,6 +1128,18 @@ pub fn frame_limit() -> FrameLimit {
 pub fn star_fountains() -> bool {
     let _ = cell();
     STAR_FOUNTAINS.load(Ordering::Relaxed)
+}
+
+/// Whether the menu plays the themed track (lazer: `MenuMusic`).
+pub fn menu_music() -> bool {
+    let _ = cell();
+    MENU_MUSIC.load(Ordering::Relaxed)
+}
+
+/// The intro the game starts with (lazer: `IntroSequence`): Circles 0, Welcome 1, Triangles 2, Random 3.
+pub fn intro_sequence() -> u8 {
+    let _ = cell();
+    INTRO_SEQUENCE.load(Ordering::Relaxed) as u8
 }
 
 /// Whether the intro plays its welcome voice (lazer: `MenuVoice`).

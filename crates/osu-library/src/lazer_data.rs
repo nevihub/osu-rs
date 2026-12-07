@@ -64,7 +64,7 @@ pub(crate) fn snapshot(dir: &Path) -> Result<Vec<u8>, LibraryError> {
 /// Reads the library of the lazer data folder `dir`.
 pub(crate) fn load(dir: &Path) -> Result<Loaded, LibraryError> {
     let lib = read_with(dir, realm::read)?;
-    Ok(Loaded { root: dir.join("files"), sets: lib.sets, collections: lib.collections })
+    Ok(Loaded { root: dir.join("files"), sets: lib.sets, collections: lib.collections, themed: lib.themed })
 }
 
 /// Runs `read` on a fresh temporary copy of `dir/client.realm`, again on a new copy (up to [`ATTEMPTS`] times) when

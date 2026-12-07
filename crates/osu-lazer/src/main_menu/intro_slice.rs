@@ -7,7 +7,11 @@
 //! lazer: osu.Game/Screens/Menu/IntroTriangles.cs; tools/lazer-oracle/UiTreeCommand.cs (the `intro` target)
 
 use super::events::{load_fonts, Assets};
-use super::intro::{IntroEvent, IntroTriangles};
+use super::intro::IntroEvent;
+use super::intro_any::{Intro, IntroKind};
+use super::beat::BeatSource;
+use super::logo::OsuLogo;
+use crate::report::Pending;
 use crate::rng;
 use osu_ui::*;
 use serde_json::{json, Value};
@@ -26,6 +30,8 @@ pub struct IntroSliceConfig {
     pub assets: PathBuf,
     /// the `OsuIcon` names of the ruleset flow (`["RulesetOsu"]` as the oracle has it)
     pub ruleset_icons: Vec<String>,
+    /// Which intro: the oracle targets `intro-circles`, `intro-welcome` and `intro` (triangles)
+    pub kind: IntroKind,
 }
 
 pub struct IntroSnapshot {
@@ -35,7 +41,9 @@ pub struct IntroSnapshot {
 
 pub struct IntroSlice {
     pub tree: Tree,
-    pub intro: IntroTriangles,
+    pub intro: Intro,
+    /// `IntroCircles`: the logo that plays its intro (the dump root)
+    logo: Option<OsuLogo>,
     pub snapshots: Vec<IntroSnapshot>,
     pub events: Vec<(f64, IntroEvent)>,
     snapshot_times: Vec<f64>,
@@ -72,11 +80,24 @@ impl IntroSlice {
         tree.set_height(content, inv);
         let mut assets = Assets::load(&cfg.assets);
         let icons: Vec<&str> = cfg.ruleset_icons.iter().map(String::as_str).collect();
-        let intro = IntroTriangles::build(&mut tree, content, &mut assets, &icons);
+        let mut input = InputManager::new();
+        let (intro, logo) = if cfg.kind == IntroKind::Circles {
+            // the oracle hosts the logo as the main menu target does: in the game's logo container, under the host that gives it its dependencies
+            let global = container(&mut tree, content, "GlobalActionContainer");
+            let game = container(&mut tree, global, "Container");
+            let scene = container(&mut tree, game, "DependencyProvidingContainer");
+            let logo_container = container(&mut tree, scene, "Container");
+            let out = super::events::Outbox::default();
+            let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut assets, &out);
+            (Intro::build(cfg.kind, &mut tree, content, Some(&logo), &mut assets, &icons), Some(logo))
+        } else {
+            // the sequences are the dump root, added to the game
+            (Intro::build(cfg.kind, &mut tree, content, None, &mut assets, &icons), None)
+        };
         // `onStart`: `SeedFrameworkRng` at t=0, then the transforms of `LoadComplete`
         rng::reseed(rng::ORACLE_SEED);
         intro.start(&mut tree);
-        IntroSlice { tree, intro, snapshots: Vec::new(), events: Vec::new(), snapshot_times: cfg.snapshot_times, width: cfg.width, height: cfg.height, loaded: Vec::new() }
+        IntroSlice { tree, intro, logo, snapshots: Vec::new(), events: Vec::new(), snapshot_times: cfg.snapshot_times, width: cfg.width, height: cfg.height, loaded: Vec::new() }
     }
 
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
@@ -96,6 +117,7 @@ impl IntroSlice {
     pub fn step(&mut self, t: f64) {
         self.tree.set_clock_time(ClockId(0), t);
         self.intro.set_time(&mut self.tree, t);
+        self.intro.before_update(&mut self.tree, &BeatSource::default(), &mut Pending::default(), t);
         self.tree.update();
         let mut events = Vec::new();
         if self.intro.after_update(&mut self.tree, &mut events) {
@@ -112,7 +134,7 @@ impl IntroSlice {
 
     /// Marks the nodes whose parents were all present this frame as loaded (`Drawable.UpdateSubTree` reaches them and runs `LoadComplete`).
     fn update_loading(&mut self) {
-        let mut stack = vec![self.intro.node()];
+        let mut stack = vec![self.root()];
         while let Some(n) = stack.pop() {
             let i = n.0 as usize;
             if self.loaded.len() <= i {
@@ -126,10 +148,19 @@ impl IntroSlice {
         }
     }
 
+    /// The dump root: the sequence, or the logo for `IntroCircles`.
+    fn root(&self) -> NodeId {
+        match (&self.logo, self.intro.node()) {
+            (Some(l), _) => l.node(),
+            (None, Some(n)) => n,
+            (None, None) => unreachable!("an intro has a sequence or a logo"),
+        }
+    }
+
     pub fn dump(&self) -> Vec<String> {
         let state = |id: NodeId| (if self.loaded.get(id.0 as usize).copied().unwrap_or(false) { "Loaded" } else { "Ready" }, self.tree.node(id).is_alive);
         let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.intro.node(), &state, &mut lines);
+        osu_ui::dump::dump_node(&self.tree, self.root(), &state, &mut lines);
         lines
     }
 
@@ -145,11 +176,15 @@ impl IntroSlice {
         json!({
             "schema": 1,
             "lazer_version": "2026.1203.0",
-            "target": "intro",
+            "target": match self.intro.kind() {
+                IntroKind::Circles => "intro-circles",
+                IntroKind::Welcome => "intro-welcome",
+                IntroKind::Triangles => "intro",
+            },
             "size": [self.width, self.height],
             "step_ms": STEP_MS,
             "skin": "argon",
-            "root": "TrianglesIntroSequence on osu-ui (osu-lazer intro slice)",
+            "root": "an intro on osu-ui (osu-lazer intro slice)",
             "renderer": "osu-render/wgpu",
             "snapshots": snapshots,
         })

@@ -8,6 +8,7 @@ mod fps_counter;
 mod fail_drop;
 mod hold_button;
 mod hud_pixels;
+mod intro_pixels;
 mod intro_slice;
 mod legacy_playfield;
 mod main_menu_slice;

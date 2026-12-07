@@ -560,6 +560,7 @@ impl<'a> Db<'a> {
 pub(crate) struct Library {
     pub sets: Vec<BeatmapSet>,
     pub collections: Vec<Collection>,
+    pub themed: Vec<crate::ThemedSet>,
 }
 
 /// `Realms` `DateTimeOffset.ToUnixTimeMilliseconds` of a timestamp (seconds and nanoseconds).
@@ -601,6 +602,9 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     let s_maps = sets_t.col("Beatmaps", T_LINK, true, None)?;
     let s_files = sets_t.col("Files", T_LINK, true, None)?;
     let s_pending = sets_t.col("DeletePending", T_BOOL, false, Some(false))?;
+    // lazer: `BeatmapSetInfo.Protected` (the intro's beatmaps) and `Hash` (the archive's); a file older than the columns has neither
+    let s_protected = sets_t.col("Protected", T_BOOL, false, Some(false)).ok();
+    let s_hash = sets_t.col("Hash", T_STRING, false, None).ok();
 
     let m_name = maps_t.col("DifficultyName", T_STRING, false, None)?;
     let m_ruleset = maps_t.col("Ruleset", T_LINK, false, None)?;
@@ -651,6 +655,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     let missing = |t: &str, k: i64| RealmError(format!("a link points to a missing {t} object (key {k})"));
 
     let mut sets = Vec::with_capacity(sets_t.rows());
+    let mut themed = Vec::new();
     for li in 0..sets_t.leaves.len() {
         let leaf = sets_t.leaves[li];
         let pending = sets_t.cell(li, s_pending)?;
@@ -737,7 +742,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 blob.push('\0');
             }
             let online_id = online.get(row)?;
-            sets.push(BeatmapSet {
+            let set = BeatmapSet {
                 title: title.unwrap_or_default(),
                 artist: artist.unwrap_or_default(),
                 creator: creator.unwrap_or_default(),
@@ -749,7 +754,21 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 user_tags,
                 difficulties: diffs,
                 files: SetFiles::Lazer(LazerFiles::from_blob(blob)),
-            });
+            };
+            // lazer: `usableBeatmapSets` is `!DeletePending && !Protected`: the intro's sets are kept apart, found by their hash
+            let protected = match s_protected {
+                Some(c) => sets_t.cell(li, c)?.get(row)? != 0,
+                None => false,
+            };
+            if protected {
+                let hash = match s_hash {
+                    Some(c) => sets_t.strings(li, c)?.string(row)?,
+                    None => String::new(),
+                };
+                themed.push(crate::ThemedSet { hash, set });
+            } else {
+                sets.push(set);
+            }
         }
     }
 
@@ -765,7 +784,7 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
             }
         }
     }
-    Ok(Library { sets, collections })
+    Ok(Library { sets, collections, themed })
 }
 
 /// Column type of a `Guid` (`ColumnType::Type::UUID`).

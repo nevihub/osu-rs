@@ -62,6 +62,8 @@ struct Inner {
     last_time: Cell<Option<f64>>,
     last_click_sample: RefCell<Option<String>>,
     bars: RefCell<Visualisation>,
+    /// `OsuLogo.intro`: added by the first [`OsuLogo::play_intro`] (the main menu's logo has none before).
+    intro: RefCell<Option<super::intro_circles::IntroSequence>>,
     out: Outbox,
 }
 
@@ -196,6 +198,7 @@ impl OsuLogo {
             last_time: Cell::new(None),
             last_click_sample: RefCell::new(None),
             bars: RefCell::new(Visualisation::new()),
+            intro: RefCell::new(None),
             out: out.clone(),
         });
         let logo = OsuLogo(inner);
@@ -282,6 +285,14 @@ impl OsuLogo {
 
     pub fn set_tracking(&self, v: bool) {
         self.0.tracking.set(v);
+    }
+
+    /// lazer: `OsuLogo.PlayIntro` (called by `IntroCircles.LogoArriving`): the disc hides for 3.15 s while the intro sequence runs.
+    pub fn play_intro(&self, tree: &mut Tree) {
+        let i = &self.0;
+        let existing = i.intro.borrow().clone();
+        let seq = super::intro_circles::play_intro(tree, i.root, i.hover, existing);
+        *i.intro.borrow_mut() = Some(seq);
     }
 
     /// `SizeForFlow`: the logo sprite's size through the scales of its bounce and hover containers (not its own scale).
@@ -404,10 +415,11 @@ impl OsuLogo {
         } else {
             tree.triangles_mut(i.triangles).velocity = damp(vel as f64, TRIANGLES_PAUSED_VELOCITY as f64, 0.9, elapsed) as f32;
         }
-        // CircularContainer.Update
-        for n in [i.logo_container, i.impact] {
-            let ds = tree.draw_size(n);
-            tree.set_corner_radius(n, ds.x.min(ds.y) / 2.0);
+        // CircularContainer.Update (not while the logo is hidden: `Drawable.UpdateSubTree` skips what is not present, so the intro's hidden disc
+        // keeps its radius; the radius comes from the size of the last layout, the frame's update comes after)
+        crate::argon::pieces::update_circulars(tree, &[i.logo_container, i.impact]);
+        if let Some(intro) = i.intro.borrow().as_ref() {
+            intro.update_circulars(tree);
         }
         i.bars.borrow_mut().update(src, time, elapsed);
         // `IsPresent` is a live property: the tasks that ran no longer make the logo present

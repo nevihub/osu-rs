@@ -192,7 +192,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = UserInterfaceStrings.OsuMusicTheme,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.MenuMusic))
+                    Current = config.GetBindable<bool>(OsuSetting.MenuMusic)
                 })
                 {
                     Keywords = new[] { "intro", "welcome" },
@@ -200,7 +200,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormEnumDropdown<IntroSequence>
                 {
                     Caption = UserInterfaceStrings.IntroSequence,
-                    Current = Oracle.Off(config.GetBindable<IntroSequence>(OsuSetting.IntroSequence)),
+                    Current = config.GetBindable<IntroSequence>(OsuSetting.IntroSequence),
                 }),
                 new SettingsItemV2(new FormEnumDropdown<BackgroundSource>
                 {
