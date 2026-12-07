@@ -1,10 +1,18 @@
-//! Lock-free, monotonic, latency-compensated game clock.
+//! Monotonic, latency-compensated game clock.
 //!
 //! The audio callback is the master clock: it publishes its playback position
 //! via a single-writer seqlock (`SeqlockSlot`) using only atomic operations.
 //! Between callbacks, [`Clock::now_ms`] interpolates from a monotonic timer
 //! (`TimeSource`) with gentle rate steering (PLL) so reads at 1000+ Hz are
 //! smooth, strictly monotonic while playing (except on `seek`), and drift-free.
+//!
+//! Progress guarantee: the audio callback only ever calls `SeqlockSlot::write`
+//! (wait-free, no lock, no allocation). It never reads the clock and never takes
+//! the monotonic-floor spin lock. Game-thread readers are not lock-free: a seqlock
+//! read retries while a write is in flight, and `now_ms_and_time_ns` and
+//! `reset_floor_for_seek` take a short spin lock (a few instructions) on the
+//! floor. A reader can therefore spin if the holder is preempted, but that only
+//! delays game-side threads, never the audio callback.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
@@ -85,9 +93,10 @@ impl ClockSnapshot {
     }
 }
 
-/// Wait-free single-writer, lock-free multi-reader seqlock slot using only safe atomics.
+/// Single-writer seqlock slot using only safe atomics.
 ///
-/// Writer never blocks; readers retry only if a write occurred concurrently.
+/// The writer is wait-free (never blocks). Readers are not lock-free: they retry
+/// (spin) while a write is in flight, so a writer preempted mid-write stalls them.
 pub(crate) struct SeqlockSlot {
     seq: AtomicU64,
     epoch: AtomicU64,
@@ -134,7 +143,7 @@ impl SeqlockSlot {
         self.seq.store(s.wrapping_add(2), Ordering::Release);
     }
 
-    /// Lock-free consistent read.
+    /// Consistent read; spins while a write is in flight (see the type docs).
     #[inline]
     pub fn read(&self) -> ClockSnapshot {
         loop {
@@ -279,7 +288,8 @@ impl ClockShared {
 
 /// Cheap, thread-safe handle to the music playback clock.
 ///
-/// Reading [`Clock::now_ms`] uses only lock-free atomics and arithmetic.
+/// Reading [`Clock::now_ms`] uses atomics and arithmetic plus a short spin lock on
+/// the monotonic floor (not lock-free; the audio callback never takes it).
 #[derive(Clone)]
 pub struct Clock {
     shared: Arc<ClockShared>,

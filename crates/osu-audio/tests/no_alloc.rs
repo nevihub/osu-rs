@@ -6,22 +6,21 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig, SpeedMode};
 
 struct Counting;
 
-static HEAP_CALLS: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) };
+    // Per thread like ARMED, so tests running in parallel cannot add to or reset each other's count.
+    static HEAP_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn note() {
     if ARMED.try_with(Cell::get).unwrap_or(false) {
-        HEAP_CALLS.fetch_add(1, Ordering::Relaxed);
+        let _ = HEAP_CALLS.try_with(|c| c.set(c.get() + 1));
     }
 }
 
@@ -46,11 +45,11 @@ static A: Counting = Counting;
 
 /// Runs `f` with counting armed on this thread and returns how many heap calls it made.
 fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    HEAP_CALLS.store(0, Ordering::SeqCst);
+    HEAP_CALLS.with(|c| c.set(0));
     ARMED.with(|a| a.set(true));
     let r = f();
     ARMED.with(|a| a.set(false));
-    (r, HEAP_CALLS.load(Ordering::SeqCst))
+    (r, HEAP_CALLS.with(Cell::get))
 }
 
 fn wav(rate: u32, frames: usize, f: impl Fn(usize) -> f32) -> Vec<u8> {
