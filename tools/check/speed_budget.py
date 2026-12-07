@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Speed budgets: times and memory of the hot paths against `speed-budgets.json`. Run it through `speed-budget.sh`.
+
+    python tools/check/speed_budget.py                 # runs each measure RUNS times (default 3), takes the minimum
+    python tools/check/speed_budget.py --runs 10 --calibrate    # prints min / median / max per measure, no verdict
+    python tools/check/speed_budget.py --only renderer,memory   # a group: playfield, scroll, pp, renderer, memory
+    python tools/check/speed_budget.py --skip-build
+
+Each measure is the minimum over the runs (noise only adds time), compared with its budget; one over budget exits 1.
+Windows only (the memory numbers come from the OS peak counters, see `tools/bench/memrun.py`).
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "bench"))
+import memrun  # noqa: E402
+
+PROFILE = os.environ.get("SPEED_BUDGET_PROFILE", "fasttest")
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+BIN = TARGET / PROFILE
+EXE = ".exe" if os.name == "nt" else ""
+MAPS = ROOT / "reference" / "maps"
+
+
+def cargo(*args, capture=False):
+    cmd = ["cargo", args[0], "--profile", PROFILE, *args[1:]]
+    return subprocess.run(cmd, cwd=ROOT, capture_output=capture, text=True, encoding="utf8", errors="replace")
+
+
+def test_lines(package, test, filter_, tag="BUDGET"):
+    """Runs the ignored budget tests of one test binary and returns {name: value} from their `BUDGET name value` lines."""
+    r = cargo("test", "-p", package, "--test", test, "--", "--ignored", "--nocapture", "--test-threads=1", filter_, capture=True)
+    out = r.stdout + r.stderr
+    vals = {m.group(1): float(m.group(2)) for m in re.finditer(rf"{tag} (\w+) ([0-9.]+)", out)}
+    if r.returncode != 0 or not vals:
+        sys.stderr.write(out[-3000:])
+        raise SystemExit(f"{package} {test} {filter_}: failed or printed no BUDGET line")
+    return vals
+
+
+def group_playfield():
+    return test_lines("osu-lazer", "no_alloc", "budget_playfield")
+
+
+def group_scroll():
+    return test_lines("osu-lazer", "no_alloc", "budget_song_select_scroll")
+
+
+def group_pp():
+    exe = BIN / "examples" / f"live_pp_bench{EXE}"
+    r = subprocess.run([str(exe), str(MAPS / "long_hard.osu")], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"live_pp_bench exited with {r.returncode}: " + r.stdout + r.stderr)
+    out = {}
+    for m in re.finditer(r"long_hard\.osu (\S+): \d+ objects, make ([0-9.]+) ms, all next calls ([0-9.]+) ms", r.stdout):
+        out[f"pp_{m.group(1).lower().replace('+', '_')}_next_ms"] = float(m.group(3))
+        out[f"pp_{m.group(1).lower().replace('+', '_')}_make_ms"] = float(m.group(2))
+    if not out:
+        raise SystemExit("live_pp_bench printed nothing: " + r.stdout + r.stderr)
+    return out
+
+
+def app_env(settings, tmp, bench):
+    sf = Path(tmp) / "settings.json"
+    sf.write_text(json.dumps(settings))
+    env = dict(os.environ, OSU_RS_SETTINGS=str(sf))
+    if bench:
+        env["OSU_RS_BENCH"] = "1"
+    return env
+
+
+def app_args(tmp, size="1920x1080"):
+    return ["--mute", "--osu", str(MAPS / "long_hard.osu"), "--png-dir", str(Path(tmp) / "png"), "--size", size,
+            "--from", "20000", "--to", "40000", "--step", "500"]
+
+
+def group_renderer():
+    out = {}
+    exe = BIN / f"osu-app{EXE}"
+    for label, scaling in (("off", "Off"), ("scaled", "Everything")):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = app_env({"screen_scaling": scaling}, tmp, True)
+            r = subprocess.run([str(exe), *app_args(tmp)], capture_output=True, text=True, env=env)
+            m = re.search(r"median paint\+render\+idle ([0-9.]+) ms, median render cpu ([0-9.]+) ms", r.stdout)
+            if not m:
+                raise SystemExit("osu-app printed no bench line: " + r.stdout[-500:] + r.stderr[-500:])
+            out[f"frame_{label}_total_ms"] = float(m.group(1))
+            out[f"frame_{label}_cpu_ms"] = float(m.group(2))
+    return out
+
+
+def group_memory():
+    exe = BIN / f"osu-app{EXE}"
+    with tempfile.TemporaryDirectory() as tmp:
+        env = app_env({}, tmp, True)
+        r = memrun.run([str(exe), *app_args(tmp, "1280x720")], env=env)
+    if r["exit"] != 0:
+        raise SystemExit(f"osu-app exited with {r['exit']}")
+    return {"play_peak_working_set_mb": r["peak_ws"], "play_peak_private_mb": r["peak_private"]}
+
+
+GROUPS = {"playfield": group_playfield, "scroll": group_scroll, "pp": group_pp, "renderer": group_renderer, "memory": group_memory}
+
+
+# the measures of each group, to notice a budget whose measure has vanished
+GROUP_KEYS = {
+    "playfield": ("playfield_argon_ms", "playfield_file_skin_ms"),
+    "scroll": ("song_select_scroll_mean_ms", "song_select_scroll_p99_ms"),
+    "pp": ("pp_nm_next_ms", "pp_hd_dt_fl_next_ms"),
+    "renderer": ("frame_off_total_ms", "frame_off_cpu_ms", "frame_scaled_total_ms", "frame_scaled_cpu_ms"),
+    "memory": ("play_peak_working_set_mb", "play_peak_private_mb"),
+}
+
+
+def build():
+    steps = [("test", "-p", "osu-lazer", "--test", "no_alloc", "--no-run"), ("build", "-p", "osu-app"), ("build", "-p", "osu-pp", "--examples")]
+    for s in steps:
+        r = cargo(*s, capture=True)
+        if r.returncode != 0:
+            sys.stderr.write((r.stdout + r.stderr)[-3000:])
+            raise SystemExit(f"cargo {' '.join(s)} failed")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--only", default=",".join(GROUPS))
+    ap.add_argument("--calibrate", action="store_true")
+    ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--budgets", default=str(Path(__file__).with_name("speed-budgets.json")))
+    a = ap.parse_args()
+    budgets = json.loads(Path(a.budgets).read_text(encoding="utf8"))
+    groups = a.only.split(",")
+    if not a.skip_build:
+        build()
+    runs = {}
+    for i in range(a.runs):
+        for g in groups:
+            for k, v in GROUPS[g]().items():
+                runs.setdefault(k, []).append(v)
+        print(f"run {i + 1}/{a.runs} done", file=sys.stderr)
+    if a.calibrate:
+        print(json.dumps({k: {"min": min(v), "median": sorted(v)[len(v) // 2], "max": max(v), "runs": len(v)} for k, v in runs.items()}, indent=1))
+        return 0
+    bad = 0
+    print(f"{'measure':34} {'min of ' + str(a.runs):>10} {'budget':>10}  unit  verdict")
+    for k, v in sorted(runs.items()):
+        b = budgets.get(k)
+        if b is None:
+            print(f"{k:34} {min(v):10.3f} {'-':>10}  {'':4}  NO BUDGET (add it to speed-budgets.json)")
+            bad += 1
+            continue
+        ok = min(v) <= b["budget"]
+        bad += not ok
+        print(f"{k:34} {min(v):10.3f} {b['budget']:10.3f}  {b['unit']:4}  {'ok' if ok else 'OVER BUDGET'}")
+    for k in budgets:
+        if k not in runs and any(k in GROUP_KEYS.get(g, ()) for g in groups):
+            print(f"{k:34} {'missing':>10}  the measure did not run")
+            bad += 1
+    print("all within budget" if not bad else f"{bad} measure(s) over budget or without one")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

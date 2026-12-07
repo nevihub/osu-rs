@@ -93,14 +93,42 @@ impl PageImage {
 /// one object for the whole process (every screen makes its own `FontStore` of the same fonts), so a page is decoded once
 /// and is freed when the last store using it goes.
 struct SharedPage {
-    png: Box<[u8]>,
+    png: PageSource,
     image: OnceLock<PageImage>,
+}
+
+/// Where a page's PNG comes from: bytes the caller gave, or a file read when a glyph is first cut from the page (a font that is
+/// never asked for a glyph, as Noto's pages are in a game with Latin titles, never costs its compressed pictures).
+enum PageSource {
+    Bytes(Box<[u8]>),
+    File(std::path::PathBuf),
 }
 
 impl SharedPage {
     fn image(&self) -> &PageImage {
         self.image.get_or_init(|| {
-            let img = image::load_from_memory(&self.png).expect("font page PNG (its header was checked when the font was added)").to_rgba8();
+            let read;
+            let png: &[u8] = match &self.png {
+                PageSource::Bytes(b) => b,
+                PageSource::File(path) => match std::fs::read(path) {
+                    Ok(bytes) => {
+                        read = bytes;
+                        &read
+                    }
+                    // a page that went missing after the font was added: its glyphs draw as nothing rather than stopping the game
+                    Err(e) => {
+                        eprintln!("font page {}: {e}; its glyphs are left blank", path.display());
+                        return PageImage { w: 0, h: 0, px: Pixels::WhiteAlpha(Vec::new()) };
+                    }
+                },
+            };
+            let img = match image::load_from_memory(png) {
+                Ok(img) => img.to_rgba8(),
+                Err(e) => {
+                    eprintln!("font page PNG: {e}; its glyphs are left blank");
+                    return PageImage { w: 0, h: 0, px: Pixels::WhiteAlpha(Vec::new()) };
+                }
+            };
             let (w, h) = img.dimensions();
             // font pages are white with an alpha channel: keep the alpha alone (a quarter of the bytes) when every pixel is white
             let rgba = img.into_raw();
@@ -119,11 +147,24 @@ fn shared_page(png: &[u8]) -> Arc<SharedPage> {
     let mut g = PAGES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     let bucket = g.entry(key).or_default();
     bucket.retain(|w| w.strong_count() > 0);
-    if let Some(p) = bucket.iter().filter_map(Weak::upgrade).find(|p| *p.png == *png) {
+    if let Some(p) = bucket.iter().filter_map(Weak::upgrade).find(|p| matches!(&p.png, PageSource::Bytes(b) if **b == *png)) {
         return p;
     }
-    let p = Arc::new(SharedPage { png: png.into(), image: OnceLock::new() });
+    let p = Arc::new(SharedPage { png: PageSource::Bytes(png.into()), image: OnceLock::new() });
     bucket.push(Arc::downgrade(&p));
+    p
+}
+
+/// The page of a file: one object for the whole process per path (every screen's store of the same font shares it).
+fn shared_file_page(path: std::path::PathBuf) -> Arc<SharedPage> {
+    static PAGES: OnceLock<Mutex<HashMap<std::path::PathBuf, Weak<SharedPage>>>> = OnceLock::new();
+    let mut g = PAGES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = g.get(&path).and_then(Weak::upgrade) {
+        return p;
+    }
+    g.retain(|_, w| w.strong_count() > 0);
+    let p = Arc::new(SharedPage { png: PageSource::File(path.clone()), image: OnceLock::new() });
+    g.insert(path, Arc::downgrade(&p));
     p
 }
 
@@ -133,14 +174,71 @@ type TextureNaming = (UiStore, fn(char) -> String);
 struct Font {
     /// `GlyphStore.FontName`: the last path segment of the asset name, for example `Torus-Regular`.
     name: String,
-    line_height: u16,
-    base: u16,
-    chars: HashMap<char, RawGlyph>,
-    kerning: HashMap<(char, char), i16>,
-    pages: Vec<Arc<SharedPage>>,
+    /// The metrics, characters, kerning and pages; for a font added from files, read the first time one is asked for and shared by
+    /// every store of the same font.
+    source: Arc<FontSource>,
     glyphs: HashMap<char, TexturedGlyph>,
     /// See `FontStore::name_last_font_textures`.
     texture_name: Option<TextureNaming>,
+}
+
+/// What a font's `.bin` and pages give. `chars` and `kerning` are sorted tables (a binary search over a vector holds a Noto font's
+/// twenty thousand characters in about half of what a hash map would).
+struct Loaded {
+    line_height: u16,
+    base: u16,
+    chars: Vec<(char, RawGlyph)>,
+    kerning: Vec<((char, char), i16)>,
+    pages: Vec<Arc<SharedPage>>,
+}
+
+impl Loaded {
+    fn glyph(&self, c: char) -> Option<&RawGlyph> {
+        self.chars.binary_search_by_key(&c, |e| e.0).ok().map(|i| &self.chars[i].1)
+    }
+    fn kern(&self, last: char, c: char) -> Option<i16> {
+        self.kerning.binary_search_by_key(&(last, c), |e| e.0).ok().map(|i| self.kerning[i].1)
+    }
+}
+
+/// A font's data, now or when first needed.
+struct FontSource {
+    files: Option<(std::path::PathBuf, String)>,
+    loaded: OnceLock<Loaded>,
+}
+
+impl FontSource {
+    fn get(&self) -> &Loaded {
+        self.loaded.get_or_init(|| {
+            let (dir, prefix) = self.files.as_ref().expect("a font with no files is loaded when it is added");
+            // the `.bin` was checked when the font was added; if it is gone or broken now, the font has no characters (lookups fall
+            // through to the next font, as for any character a font lacks) rather than stopping the game mid-frame
+            let parsed = match std::fs::read(dir.join(format!("{prefix}.bin"))).map_err(|e| FontError(e.to_string())).and_then(|b| parse_bin(&b)) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("font {prefix}.bin: {e}; the font is left empty");
+                    return Loaded { line_height: 0, base: 0, chars: Vec::new(), kerning: Vec::new(), pages: Vec::new() };
+                }
+            };
+            let pages = (0..parsed.page_count as u32).map(|p| shared_file_page(dir.join(page_file_name(prefix, p, parsed.page_count)))).collect();
+            Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages }
+        })
+    }
+
+    /// The font added from files, shared with every other store that added the same files.
+    fn of_files(dir: &std::path::Path, prefix: &str) -> Arc<FontSource> {
+        type Key = (std::path::PathBuf, String);
+        static SOURCES: OnceLock<Mutex<HashMap<Key, Weak<FontSource>>>> = OnceLock::new();
+        let mut g = SOURCES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        let key = (dir.to_path_buf(), prefix.to_string());
+        if let Some(s) = g.get(&key).and_then(Weak::upgrade) {
+            return s;
+        }
+        g.retain(|_, w| w.strong_count() > 0);
+        let s = Arc::new(FontSource { files: Some(key.clone()), loaded: OnceLock::new() });
+        g.insert(key, Arc::downgrade(&s));
+        s
+    }
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -158,8 +256,8 @@ struct Parsed {
     line_height: u16,
     base: u16,
     page_count: u16,
-    chars: HashMap<char, RawGlyph>,
-    kerning: HashMap<(char, char), i16>,
+    chars: Vec<(char, RawGlyph)>,
+    kerning: Vec<((char, char), i16)>,
 }
 
 /// framework: SharpFNT `BitmapFont.FromStream(s, FormatHint.Binary)` (binary format version 3: blocks 1 info, 2 common,
@@ -199,12 +297,12 @@ fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
         p += 5 + len;
     }
     let (Some(line_height), Some(base), Some(page_count)) = (line_height, base, page_count) else { return Err(bad("no common block")) };
-    let mut chars = HashMap::new();
+    let mut chars = Vec::with_capacity(chars_block.len() / 20);
     for c in chars_block.chunks_exact(20) {
         let id = u32_at(c, 0).ok_or_else(|| bad("char"))?;
         // A character beyond the BMP (or a lone surrogate) cannot be asked for by a C# `char`.
         let Some(ch) = char::from_u32(id).filter(|c| (*c as u32) <= 0xFFFF) else { continue };
-        chars.insert(
+        chars.push((
             ch,
             RawGlyph {
                 x: u16_at(c, 4).ok_or_else(|| bad("char"))?,
@@ -216,16 +314,25 @@ fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
                 x_advance: i16_at(c, 16).ok_or_else(|| bad("char"))?,
                 page: c[18],
             },
-        );
+        ));
     }
-    let mut kerning = HashMap::new();
+    // a character listed twice keeps its last entry, as a map's insert does
+    chars.reverse();
+    chars.sort_by_key(|e| e.0);
+    chars.dedup_by_key(|e| e.0);
+    let mut kerning = Vec::with_capacity(kern_block.len() / 10);
     for k in kern_block.chunks_exact(10) {
         let a = u32_at(k, 0).and_then(char::from_u32);
         let b = u32_at(k, 4).and_then(char::from_u32);
         if let (Some(a), Some(b), Some(amount)) = (a, b, i16_at(k, 8)) {
-            kerning.insert((a, b), amount);
+            kerning.push(((a, b), amount));
         }
     }
+    kerning.reverse();
+    kerning.sort_by_key(|e| e.0);
+    kerning.dedup_by_key(|e| e.0);
+    chars.shrink_to_fit();
+    kerning.shrink_to_fit();
     Ok(Parsed { line_height, base, page_count, chars, kerning })
 }
 
@@ -263,13 +370,11 @@ impl FontStore {
                 .map_err(|e| FontError(format!("{asset_name}: page {i}: {e}")))?;
             pages.push(shared_page(png));
         }
+        let loaded = OnceLock::new();
+        let _ = loaded.set(Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages });
         self.fonts.push(Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
-            line_height: parsed.line_height,
-            base: parsed.base,
-            chars: parsed.chars,
-            kerning: parsed.kerning,
-            pages,
+            source: Arc::new(FontSource { files: None, loaded }),
             glyphs: HashMap::new(),
             texture_name: None,
         });
@@ -289,16 +394,24 @@ impl FontStore {
     /// extracted into one folder, with `Fonts.Torus.Torus-Regular` as the prefix); the font's name is the part of
     /// `prefix` after the last `.` or `/`.
     pub fn add_font_files(&mut self, dir: &std::path::Path, prefix: &str) -> Result<(), FontError> {
-        let read = |name: String| std::fs::read(dir.join(&name)).map_err(|e| FontError(format!("{name}: {e}")));
-        let bin = read(format!("{prefix}.bin"))?;
-        let parsed = parse_bin(&bin)?;
-        let mut pngs = Vec::new();
-        for p in 0..parsed.page_count as u32 {
-            pngs.push(read(page_file_name(prefix, p, parsed.page_count))?);
+        // lazily: the `.bin` is read and the pages are named when a character is first asked of this font, so a font nobody asks
+        // (Noto's, in a game with Latin titles) costs nothing, and the stores of every screen share one reading of it
+        let bin = dir.join(format!("{prefix}.bin"));
+        // a missing or empty `.bin`, or no first page beside it, is an error here, as it was when fonts were read at once
+        let meta = std::fs::metadata(&bin).map_err(|e| FontError(format!("{prefix}.bin: {e}")))?;
+        if meta.len() == 0 {
+            return Err(FontError(format!("{prefix}.bin is empty")));
         }
-        let refs: Vec<&[u8]> = pngs.iter().map(Vec::as_slice).collect();
-        let asset = prefix.replace('.', "/");
-        self.add_font(&asset, &bin, &refs)
+        if ![1u16, 11, 101].iter().any(|&n| dir.join(page_file_name(prefix, 0, n)).exists()) {
+            return Err(FontError(format!("{prefix}: no page 0 beside the .bin")));
+        }
+        self.fonts.push(Font {
+            name: prefix.replace('.', "/").rsplit('/').next().unwrap_or(prefix).to_string(),
+            source: FontSource::of_files(dir, prefix),
+            glyphs: HashMap::new(),
+            texture_name: None,
+        });
+        Ok(())
     }
 
     /// Names of the fonts, in order.
@@ -308,12 +421,15 @@ impl FontStore {
 
     /// `GlyphStore.HasGlyph` of the font called exactly `name`.
     pub fn has_glyph(&self, name: &str, character: char) -> bool {
-        self.fonts.iter().any(|f| f.name == name && f.chars.contains_key(&character))
+        self.fonts.iter().any(|f| f.name == name && f.source.get().glyph(character).is_some())
     }
 
     /// The font's `Common.Base` (the baseline) and `LineHeight`, in font pixels (unscaled).
     pub fn common(&self, name: &str) -> Option<(u16, u16)> {
-        self.fonts.iter().find(|f| f.name == name).map(|f| (f.base, f.line_height))
+        self.fonts.iter().find(|f| f.name == name).map(|f| {
+            let l = f.source.get();
+            (l.base, l.line_height)
+        })
     }
 
     /// framework: FontStore.Get(fontName, character). The first font whose name ends with `font_name` and has the
@@ -321,23 +437,24 @@ impl FontStore {
     pub fn get(&mut self, font_name: &str, character: char) -> Option<TexturedGlyph> {
         let scale = self.scale;
         for (index, font) in self.fonts.iter_mut().enumerate() {
-            if !font.name.ends_with(font_name) || !font.chars.contains_key(&character) {
+            if !font.name.ends_with(font_name) {
                 continue;
             }
+            let loaded = font.source.get();
+            let Some(&raw) = loaded.glyph(character) else { continue };
             if let Some(g) = font.glyphs.get(&character) {
                 return Some(*g);
             }
-            let raw = font.chars[&character];
             let glyph = TexturedGlyph {
                 character,
                 font: index as u16,
                 x_offset: raw.x_offset as f32 * scale,
                 y_offset: raw.y_offset as f32 * scale,
                 x_advance: raw.x_advance as f32 * scale,
-                baseline: font.base as f32 * scale,
+                baseline: loaded.base as f32 * scale,
                 width: raw.w as f32 * scale,
                 height: raw.h as f32 * scale,
-                texture: load_character(font, character, &raw),
+                texture: load_character(font.texture_name, loaded, &font.name, character, &raw),
             };
             font.glyphs.insert(character, glyph);
             return Some(glyph);
@@ -361,13 +478,13 @@ impl FontStore {
     /// framework: TexturedCharacterGlyph.GetKerning(lastGlyph): the kerning between `last` and `glyph` from the font `glyph`
     /// came from, scaled.
     pub fn kerning(&self, glyph: &TexturedGlyph, last: char) -> f32 {
-        let amount = self.fonts.get(glyph.font as usize).and_then(|f| f.kerning.get(&(last, glyph.character))).copied().unwrap_or(0);
+        let amount = self.fonts.get(glyph.font as usize).and_then(|f| f.source.get().kern(last, glyph.character)).unwrap_or(0);
         amount as f32 * self.scale
     }
 }
 
 /// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
-fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage> {
+fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name: &str, character: char, c: &RawGlyph) -> Option<UiImage> {
     if c.w == 0 || c.h == 0 {
         return None;
     }
@@ -388,7 +505,7 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
                 // pixels, which the atlas' mip chain would otherwise average into the glyph edges (PROVEN: with this the rank and badge letters of
                 // the results screen match the oracle to 1/255, without it they differ by up to 21/255). A font with its own texture naming
                 // (the counter fonts of the Argon HUD, `GlyphStore` subclasses reading a texture store) keeps the page's colours.
-                if font.texture_name.is_none() {
+                if texture_name.is_none() {
                     px[..3].copy_from_slice(&[255, 255, 255]);
                 }
                 rgba[d..d + 4].copy_from_slice(&px);
@@ -398,9 +515,9 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
         }
     }
     // framework: FontStore.Get(fontName, character): the texture is `Get("{store.FontName}/{character}")`, in the font store's atlas
-    match font.texture_name {
+    match texture_name {
         Some((store, namer)) => register_ui_image_in(store, Some(&namer(character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
-        None => register_ui_image_in(UiStore::Fonts, Some(&format!("{}/{}", font.name, character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
+        None => register_ui_image_in(UiStore::Fonts, Some(&format!("{font_name}/{character}")), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
     }
 }
 
@@ -423,5 +540,20 @@ mod tests {
         bin.extend([16, 0, 12, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
         let parsed = parse_bin(&bin).expect("parses");
         assert_eq!((parsed.line_height, parsed.base, parsed.page_count), (16, 12, 1));
+    }
+
+    /// A font whose files are missing or broken is refused when it is added, as before fonts were read lazily, so the game never
+    /// meets it mid-frame (review of the lazy loading, 2026-12-07).
+    #[test]
+    fn broken_font_files_are_refused_when_added() {
+        let dir = std::env::temp_dir().join(format!("osu-rs-font-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = FontStore::new(1.0);
+        assert!(store.add_font_files(&dir, "Fonts.Gone.Gone-Regular").is_err(), "no .bin");
+        std::fs::write(dir.join("Fonts.Empty.Empty-Regular.bin"), []).unwrap();
+        assert!(store.add_font_files(&dir, "Fonts.Empty.Empty-Regular").is_err(), "empty .bin");
+        std::fs::write(dir.join("Fonts.NoPage.NoPage-Regular.bin"), [1u8, 2, 3]).unwrap();
+        assert!(store.add_font_files(&dir, "Fonts.NoPage.NoPage-Regular").is_err(), "no page 0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -47,24 +47,46 @@ fn steady_state(file_skin: bool) {
     steady_state_of(file_skin, "repeat_sliders", 12000.0);
 }
 
-fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
+/// Speed budgets (`tools/check/speed-budget.sh`, ignored in normal runs): the milliseconds the three stages of every pass of the
+/// run above take together. The run is the same one, so its zero-allocation checks hold here too.
+#[test]
+#[ignore = "speed budget: run by tools/check/speed-budget.sh"]
+fn budget_playfield_argon() {
+    let ms = steady_state_of(false, "repeat_sliders", 12000.0);
+    // a skipped run prints no BUDGET line, so speed-budget.sh reports the measure as missing instead of passing at 0 ms
+    if ms > 0.0 {
+        println!("BUDGET playfield_argon_ms {ms:.2}");
+    }
+}
+
+#[test]
+#[ignore = "speed budget: run by tools/check/speed-budget.sh"]
+fn budget_playfield_file_skin() {
+    let ms = steady_state_of(true, "repeat_sliders", 12000.0);
+    if ms > 0.0 {
+        println!("BUDGET playfield_file_skin_ms {ms:.2}");
+    }
+}
+
+/// Returns the total time of the three stages over every pass, in ms (0 when the test skipped).
+fn steady_state_of(file_skin: bool, map_name: &str, until: f64) -> f64 {
     let assets = root().join(".assets/lazer");
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() {
             skipped!(".assets/lazer has no fonts");
-            return;
+            return 0.0;
         }
     }
     let mut textures = TextureStore::new(&assets, "resources", 2.0);
     let Some(approach) = textures.get("Gameplay/osu/approachcircle") else {
         skipped!(".assets/lazer has no approach circle");
-        return;
+        return 0.0;
     };
     let fa = root().join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
     let Ok(pf_assets) = PlayfieldAssets::load(&mut textures, &fa) else {
         skipped!("no FontAwesome or repeat-edge-piece");
-        return;
+        return 0.0;
     };
     let map = std::fs::read(root().join(format!("reference/maps/{map_name}.osu"))).expect("reference map");
     let playable = Arc::new(load_playable(&map, &Mods::none()).expect("map"));
@@ -82,7 +104,7 @@ fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
         let folder = root().join(".assets/lazer-classic");
         if !folder.join("hitcircle@2x.png").exists() {
             skipped!(".assets/lazer-classic is missing");
-            return;
+            return 0.0;
         }
         let src = osu_lazer::hud::legacy::FolderSkin::new(folder);
         let legacy = osu_lazer::legacy::LegacyFieldSkin::load(&mut tree, &src, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures");
@@ -163,6 +185,7 @@ fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
     eprintln!("STAGE_MS begin_frame {:.1} finish_frame {:.1} emit {:.1} total {:.1}", stage_time[0] * 1e3, stage_time[1] * 1e3, stage_time[2] * 1e3, stage_time.iter().sum::<f64>() * 1e3);
     assert!(steady > 500, "too few steady passes ({steady}) to prove anything");
     assert_eq!(dirty, 0, "{dirty} of {steady} steady passes touched the heap (worst {worst} calls)");
+    stage_time.iter().sum::<f64>() * 1e3
 }
 
 /// The nodes whose lifetime has begun and not ended, and the ones that are drawn (a nested object coming alive or appearing builds

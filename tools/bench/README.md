@@ -231,3 +231,33 @@ faults need an admin ETW kernel trace. Numbers from a PC with other builds runni
 (a voice position past the end of its sample, probably a sample slot replaced while a voice still points into it).
 Proposal for `crates/osu-audio`: clamp `pos` against `sample.samples.len() / 2` there. The rig uses the 400 ms step, where
 three runs in a row were fine.
+
+# Speed budgets and memory runs
+
+`bash tools/check/speed-budget.sh` is the check that fails when the hot paths get slower or the play grows in memory. It builds
+with the `fasttest` profile (override: `SPEED_BUDGET_PROFILE`), runs every measure `--runs` times (default 3), takes the
+minimum of the runs (noise only adds time) and compares it with `tools/check/speed-budgets.json`; the table shows each measure
+against its budget and the exit code is 1 when one is over (or has no budget, or did not run).
+
+| measure | what runs |
+|---|---|
+| `playfield_argon_ms`, `playfield_file_skin_ms` | the ignored tests `budget_playfield_*` of `osu-lazer --test no_alloc`: all passes of `repeat_sliders` to 12 s, `begin_frame` + `finish_frame` + `emit` summed (the `STAGE_MS` line); the zero-allocation checks of that run hold too |
+| `song_select_scroll_mean_ms`, `song_select_scroll_p99_ms` | the ignored test `budget_song_select_scroll`: 3000 frames of wheel scrolling over the 82k-difficulty library, each frame timed |
+| `pp_nm_*`, `pp_hd_dt_fl_*` | `osu-pp` example `live_pp_bench` on `long_hard.osu`: all `next` calls of the live pp, and making the calculator |
+| `frame_off_*`, `frame_scaled_*` | `osu-app --mute --osu long_hard.osu --size 1920x1080` with `OSU_RS_BENCH=1` (the `bench:` line, median of the frames after the first quarter): paint + render + GPU idle, and the render CPU time, with screen scaling Off and Everything (a temp settings file through `OSU_RS_SETTINGS`) |
+| `play_peak_working_set_mb`, `play_peak_private_mb` | the same app on a 1280x720 play of `long_hard.osu` (frames 3 to 120 s), peak working set and peak private bytes read from the finished process |
+
+`--only playfield,scroll,pp,renderer,memory` picks groups; `--runs 10 --calibrate` prints min, median and max of every measure
+instead of a verdict (this is how a budget is set: the minimum of 10 runs plus a margin that covers the spread, written with the
+spread in `speed-budgets.json`). The ignored tests are not part of `cargo test` (`#[ignore]`); run one by hand with
+`cargo test --profile fasttest -p osu-lazer --test no_alloc -- --ignored --nocapture budget_song_select_scroll`.
+
+The measures are about the machine they were set on (12 threads, a busy PC while the budgets were set, see the notes in the
+JSON): on another PC, run `--calibrate` and change the numbers there, in the same commit as the code that moved them.
+
+`tools/bench/memrun.py [--json] -- <exe> <args>` runs a command and prints its peak working set and peak private bytes (MB,
+from the OS peak counters). Offscreen runs only: `osu-app --mute --osu <map> --png-dir <dir> --times ...` plays a map with no
+window; `--screen main-menu|song-select|player-loader|results` builds that screen. Neither plays sound, so audio buffers are
+not in these numbers. `OSU_RS_BENCH=1` skips writing the pictures. A heap profile by call site: build with
+`--features memprof` and set `OSU_RS_MEMPROF=<seconds>,<file>`.
+
