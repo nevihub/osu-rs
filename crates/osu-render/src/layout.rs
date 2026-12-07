@@ -53,9 +53,12 @@ pub struct ViewState {
     pub play: Option<[f32; 4]>,
     /// The colour outside `view` (premultiplied rgba); `None`: the renderer's background.
     pub backdrop: Option<[f32; 4]>,
+    /// The corner radius of `view` (lazer's `ScalingContainer.corner_radius` while it masks); 0: square corners. The frame is then drawn
+    /// into a texture and put on the surface under the framework's masking.
+    pub corner_radius: f32,
 }
 
-static VIEW: std::sync::Mutex<ViewState> = std::sync::Mutex::new(ViewState { view: None, play: None, backdrop: None });
+static VIEW: std::sync::Mutex<ViewState> = std::sync::Mutex::new(ViewState { view: None, play: None, backdrop: None, corner_radius: 0.0 });
 
 pub fn set_view_state(s: ViewState) {
     *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = s;

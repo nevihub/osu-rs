@@ -105,11 +105,13 @@ struct Anim {
     from: [f32; 4],
     to: [f32; 4],
     start: Option<Instant>,
+    /// the corner radius when the move began (`CornerRadius` is transformed from where it is)
+    radius_from: f32,
 }
 
 impl Anim {
     const fn new() -> Self {
-        Anim { from: [0.0, 0.0, 1.0, 1.0], to: [0.0, 0.0, 1.0, 1.0], start: None }
+        Anim { from: [0.0, 0.0, 1.0, 1.0], to: [0.0, 0.0, 1.0, 1.0], start: None, radius_from: 0.0 }
     }
 
     fn shown(&self) -> [f32; 4] {
@@ -126,10 +128,26 @@ impl Anim {
         }
     }
 
+    /// `sizableContainer.CornerRadius`: 10 while the rectangle is not the whole screen (`requiresMasking`), moved there with OutQuart, and back
+    /// to 0 with no easing when the rectangle returns to the whole screen.
+    // lazer: ScalingContainer.updateSize (`TransformTo(nameof(CornerRadius), requiresMasking ? corner_radius : 0, ..., requiresMasking ? OutQuart : None)`)
+    fn radius(&self) -> f32 {
+        let target = if is_full(self.to) { 0.0 } else { CORNER_RADIUS };
+        match self.start {
+            Some(t) => {
+                let x = (t.elapsed().as_secs_f64() * 1000.0 / DURATION_MS).min(1.0);
+                let p = if target > 0.0 { Easing::OutQuart.apply(x) } else { x } as f32;
+                self.radius_from + (target - self.radius_from) * p
+            }
+            None => target,
+        }
+    }
+
     fn go(&mut self, to: [f32; 4], animated: bool) {
         if to == self.to && (animated || self.start.is_none()) {
             return;
         }
+        self.radius_from = if animated { self.radius() } else { 0.0 };
         self.from = if animated { self.shown() } else { to };
         self.to = to;
         self.start = animated.then(Instant::now);
@@ -224,6 +242,11 @@ fn is_full(r: [f32; 4]) -> bool {
 pub fn ui_rect(window: [f32; 2]) -> Option<[f32; 4]> {
     let r = lock().ui.shown();
     (!is_full(r)).then(|| px(r, window))
+}
+
+/// The corner radius of the frame's rectangle now (`ui_rect`): lazer's masking while the rectangle is not the whole screen, 0 otherwise.
+pub fn ui_corner_radius() -> f32 {
+    lock().ui.radius()
 }
 
 /// The rectangle of the playfield in window pixels, or `None` while it fills the window (`Gameplay`).

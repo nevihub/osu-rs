@@ -128,6 +128,9 @@ pub struct Scene {
     /// and clipped to it, the rest of the surface is cleared. `None`: the whole surface. Not reset by `clear`; set it every frame.
     /// lazer: `ScalingContainer` (`ScalingMode.Everything`, `ExcludeOverlays`): the game fills the user's rectangle.
     pub view: Option<[f32; 4]>,
+    /// The corner radius of `view` (lazer's `ScalingContainer` masking); 0: square. Like `view`, not reset by `clear`; `ViewState::corner_radius`
+    /// is the process-wide one used when `view` is not set on the scene.
+    pub corner_radius: f32,
     /// Where the playfield goes (same units), when it is not the window: `ScalingMode.Gameplay`. Window-space shapes (the HUD) stay put.
     pub play_rect: Option<[f32; 4]>,
     /// The clear colour when `view` is set: the surface outside it (and the pixels of it nothing covers); `None`: the renderer's background.

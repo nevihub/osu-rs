@@ -73,8 +73,10 @@ fn frame_rectangle_matches_lazer() {
         let theirs = rect(&sizeable(&d, 6500.0));
         assert!(close(ours, theirs, 1.0), "{name}: ours {ours:?}, lazer {theirs:?}");
         assert_eq!(ss::play_rect([1280.0, 720.0]), None, "{name} leaves the playfield to the frame");
+        assert_eq!(ss::ui_corner_radius(), ss::CORNER_RADIUS, "{name}: the container masks with CornerRadius 10 while its rectangle is not the screen");
     }
     ss::set(Config::default());
+    assert_eq!(ss::ui_corner_radius(), 0.0, "a frame that fills the screen is not masked");
 }
 
 /// STRONG (OsuConfigManager.cs, BindableNumber.Precision): the settings are rounded to 0.01 as lazer's bindables do.

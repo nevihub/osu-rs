@@ -181,6 +181,9 @@ pub(crate) struct App {
     pause_hold: crate::play_keys::RetryHold,
     /// The mouse button that started a hold on the HUD's hold-for-menu button (its press and release do not reach the judge).
     hold_mouse: Option<Button>,
+    /// `HoldButton.Confirm` ran (the pause fired from the hold or from a press): the HUD button plays its confirm animation once. The value is
+    /// the progress then (1 after a hold, 0 for a press), taken by the next frame of the HUD.
+    hold_confirm: Option<f64>,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
     /// The `HitsoundVolume` the sounds were last scaled to.
@@ -627,6 +630,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         retry_hold: crate::play_keys::RetryHold::default(),
         pause_hold: crate::play_keys::RetryHold::default(),
         hold_mouse: None,
+        hold_confirm: None,
         sounds,
         hitsound_seen: crate::settings::hitsound_volume(),
         beats,
@@ -1278,6 +1282,9 @@ impl App {
                 return;
             }
             // stable: opens the pause menu (Continue, Retry, Back); leaving is from there.
+            if live {
+                self.hold_confirm = Some(0.0);
+            }
             return self.open_pause();
         }
         if code == keys.skip {
@@ -1755,6 +1762,7 @@ impl App {
         // adjustments (dialog, loader) move with this frame's clock
         if tick_retry_hold(&mut self.pause_hold, self.screen == Screen::Play, hold_now) {
             self.pause_hold = crate::play_keys::RetryHold::default();
+            self.hold_confirm = Some(1.0);
             self.open_pause();
         }
         crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
@@ -2002,7 +2010,7 @@ impl App {
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
-            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay() } };
+            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take() } };
             let started = Instant::now();
             h.update(self.judge.as_mut(), &view);
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);

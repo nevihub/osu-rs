@@ -5,6 +5,7 @@ mod offscreen;
 mod pictures;
 mod prewarm;
 mod rect_edges;
+mod rounded_view;
 mod sprite_run;
 mod stats_and_images;
 mod ui;

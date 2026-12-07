@@ -3,8 +3,10 @@
 //! lazer: osu.Game/Screens/Play/HUD/HoldForMenuButton.cs HoldForMenuButton, HoldForMenuButton.HoldButton,
 //! osu.Game/Screens/Play/HUDOverlay.cs HUDOverlay.CreateHoldForMenuButton
 //!
-//! Shortcuts: the confirm animation (`HoldButton.Confirm`: the overlay circle shrinks and comes back over 600 ms while the progress ring
-//! fades) is not modelled, the pause overlay opens at once over it; `IsDangerousAction` (a red tint and a shake) is not modelled, the gameplay
+//! The confirm animation (`HoldButton.Confirm`: the overlay circle shrinks over 100 ms and fades back in over 500 ms, the ring holds, drains
+//! and fades, the icon returns to its size) runs from [`HoldFrame::confirm`]; the host raises it when the pause fires.
+//!
+//! Shortcuts: `IsDangerousAction` (a red tint and a shake) is not modelled, the gameplay
 //! HUD's button is not dangerous; `touchActive` (touch input) is never on, so the button shows only for a hold, a hover (with
 //! `AlwaysShowHoldForMenuButton`) or the always-show fade by the pointer's distance. The hold itself (`HoldToConfirmContainer.Progress`,
 //! `BeginConfirm`, `AbortConfirm`) is the host's: it feeds the progress and the pointer each frame (`HoldFrame`).
@@ -26,6 +28,10 @@ pub struct HoldForMenuButton {
     /// `positionalAdjust`: the pointer's distance from the button over 100 units (1 until the pointer moved)
     positional_adjust: f32,
     last: Option<Instant>,
+    confirm: Option<Confirm>,
+    /// `HoldButton`'s `Progress.Value` as the last `update` saw it (the host's, or the drain after a confirm)
+    progress: f64,
+    overlay: NodeId,
 }
 
 /// What the host tells the button each frame.
@@ -39,6 +45,25 @@ pub struct HoldFrame {
     pub always_show: bool,
     /// `OsuSetting.UIHoldActivationDelay` (the text says "hold" above 0, "press" at 0)
     pub hold_delay: f64,
+    /// `HoldButton.Confirm` ran this frame: `Some(progress)`, 1 when a hold completed (`BeginConfirm`'s transform finished), 0 for a press that
+    /// confirms at once (`AlwaysRequireHoldingForPause` off). The button then plays its confirm animation and ignores `progress` meanwhile.
+    pub confirm: Option<f64>,
+}
+
+/// `HoldButton.Confirm`'s animation: the overlay circle `ScaleTo(0, 100)`, `Then().FadeOut().ScaleTo(1).FadeIn(500)`, then the icon
+/// `ScaleTo(1, 100)` and the ring `FadeOut(100)` (bound again after).
+const CONFIRM_SHRINK_MS: f64 = 100.0;
+const CONFIRM_FADE_IN_MS: f64 = 500.0;
+const CONFIRM_END_MS: f64 = 700.0;
+
+/// A confirm that is playing.
+#[derive(Clone, Copy)]
+struct Confirm {
+    start: Instant,
+    /// `Progress.Value` when `Confirm` ran: what `AbortConfirm` (inside `Confirm`) holds for 200 ms and drains over 200 ms (`InSine`)
+    progress: f64,
+    /// the icon's scale then (unbound from the progress)
+    icon_scale: f32,
 }
 
 /// `OsuColour.Gray1`
@@ -92,7 +117,12 @@ impl HoldForMenuButton {
         tree.set_auto_size_axes(root, Axes::BOTH);
         // LoadComplete without touch input: `Alpha = 0`
         tree.set_alpha(root, 0.0);
-        HoldForMenuButton { root, button, text, ring, icon, text_fade: None, hovered: false, positional_adjust: 1.0, last: None }
+        HoldForMenuButton { root, button, text, ring, icon, text_fade: None, hovered: false, positional_adjust: 1.0, last: None, confirm: None, progress: 0.0, overlay }
+    }
+
+    /// `HoldButton.pendingAnimation`: a confirm is playing (the button takes no new press meanwhile).
+    pub fn pending_animation(&self) -> bool {
+        self.confirm.is_some()
     }
 
     /// The button's rectangle in the tree's space (window pixels): x, y, width, height.
@@ -138,13 +168,55 @@ impl HoldForMenuButton {
                 self.text_fade = None;
             }
         }
-        // HoldButton.bind: `icon.Scale = 1 + progress * 0.2`; Update: `circularProgress.Progress = Progress.Value`
-        let k = 1.0 + f.progress as f32 * 0.2;
-        tree.set_scale(self.icon, v2(k, k));
-        tree.set_progress(self.ring, f.progress);
+        // HoldButton.Confirm (called by the host's `f.confirm`), then its animation
+        if let Some(p) = f.confirm.filter(|_| self.confirm.is_none()) {
+            let icon_scale = tree.node(self.icon).scale.x;
+            self.confirm = Some(Confirm { start: now, progress: p, icon_scale: if p > 0.0 { 1.0 + p as f32 * 0.2 } else { icon_scale } });
+        }
+        let ms = self.confirm.map(|c| now.duration_since(c.start).as_secs_f64() * 1000.0);
+        if ms.is_some_and(|m| m >= CONFIRM_END_MS) {
+            // `bind()` again and `circularProgress.FadeIn()`
+            self.confirm = None;
+            tree.set_alpha(self.ring, 1.0);
+            tree.set_alpha(self.overlay, 1.0);
+            tree.set_scale(self.overlay, v2(1.0, 1.0));
+        }
+        match (self.confirm, ms) {
+            (Some(c), Some(ms)) => {
+                // overlayCircle: ScaleTo(0, 100) (no easing), then FadeOut / ScaleTo(1) / FadeIn(500)
+                if ms < CONFIRM_SHRINK_MS {
+                    let k = (1.0 - ms / CONFIRM_SHRINK_MS) as f32;
+                    tree.set_scale(self.overlay, v2(k, k));
+                    tree.set_alpha(self.overlay, 1.0);
+                } else {
+                    tree.set_scale(self.overlay, v2(1.0, 1.0));
+                    tree.set_alpha(self.overlay, ((ms - CONFIRM_SHRINK_MS) / CONFIRM_FADE_IN_MS).min(1.0) as f32);
+                }
+                // `Progress.UnbindAll()`: the icon stops following the progress; once the overlay is back it `ScaleTo(1, 100)` and the ring `FadeOut(100)`
+                let back = ms - (CONFIRM_SHRINK_MS + CONFIRM_FADE_IN_MS);
+                let icon = if back > 0.0 { c.icon_scale + (1.0 - c.icon_scale) * (back / 100.0).min(1.0) as f32 } else { c.icon_scale };
+                tree.set_scale(self.icon, v2(icon, icon));
+                tree.set_alpha(self.ring, if back > 0.0 { (1.0 - back / 100.0).max(0.0) as f32 } else { 1.0 });
+                // AbortConfirm inside Confirm: the progress stays 200 ms, then goes to 0 over 200 ms (`InSine`)
+                self.progress = if c.progress > 0.0 {
+                    let drain = ((ms - 200.0) / 200.0).clamp(0.0, 1.0);
+                    c.progress * (1.0 - Easing::InSine.apply(drain))
+                } else {
+                    0.0
+                };
+            }
+            _ => {
+                // HoldButton.bind: `icon.Scale = 1 + progress * 0.2`
+                let k = 1.0 + f.progress as f32 * 0.2;
+                tree.set_scale(self.icon, v2(k, k));
+                self.progress = f.progress;
+            }
+        }
+        // Update: `circularProgress.Progress = Progress.Value`
+        tree.set_progress(self.ring, self.progress);
         // Update: fully visible while the text shows, a hold is going or the button is hovered; else by the always-show fade
         let alpha = tree.node(self.root).alpha;
-        let target = if tree.node(self.text).alpha > 0.0 || f.progress > 0.0 || self.hovered {
+        let target = if tree.node(self.text).alpha > 0.0 || self.progress > 0.0 || self.hovered {
             1.0
         } else if f.always_show {
             let goal = (1.0 - self.positional_adjust).clamp(0.0, 1.0);

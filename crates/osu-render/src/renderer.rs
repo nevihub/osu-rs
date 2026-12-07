@@ -3,7 +3,8 @@ use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Regi
 use crate::config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
 use crate::gpu_timer::GpuTimer;
 use crate::layout::Layout;
-use crate::scene::{Scene, SliderId, SpriteId};
+use crate::scene::{Blend, Scene, SliderId, SpriteId};
+use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
 use crate::slider::{SliderInst, SliderMesh, SliderVertex};
 use crate::text::TextAtlas;
 use crate::ui_gpu::UiGpu;
@@ -119,6 +120,10 @@ struct PassMode {
     clear: bool,
     /// the scene's own view rectangle and playfield rectangle apply (the `under` and `over` scenes cover the whole surface)
     use_view: bool,
+    /// the frame is drawn into the frame texture (`frame_pic`) at its origin, not onto the surface at the view's corner
+    offscreen: bool,
+    /// the clear colour is the view state's backdrop (a pass of an empty scene that clears behind a rounded frame)
+    backdrop_clear: bool,
 }
 
 /// The image of one frame, from [`Renderer::acquire`]. Hand it to [`Renderer::render_to`].
@@ -198,6 +203,8 @@ pub struct Renderer {
     fbs: Option<BufferGpu>,
     /// The pictures of `create_picture`; a removed one leaves `None`.
     pictures: Vec<Option<PictureGpu>>,
+    /// The picture a rounded frame is drawn into (index in `pictures`, size), see `prepare_rounded_frame`.
+    frame_pic: Option<(u32, [u32; 2])>,
     /// The containers whose content is being drawn (the pass targets above the window), and whether the pass of each was begun.
     target_stack: Vec<(u32, bool)>,
     /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
@@ -824,6 +831,7 @@ impl Renderer {
             ui_pending,
             fbs: None,
             pictures: Vec::new(),
+            frame_pic: None,
             target_stack: Vec::new(),
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
@@ -1594,26 +1602,55 @@ impl Renderer {
     /// A scene with an `under` or `over` scene is drawn in up to three passes over the same image, one submit each: `under` over the
     /// whole surface (clearing it), the scene itself in its view rectangle, `over` over the whole surface (see `Scene::under`).
     pub fn render_to(&mut self, frame: Frame, scene: &Scene) -> Result<FrameStats, RenderError> {
-        if scene.under.is_none() && scene.over.is_none() {
-            return self.render_pass(frame, scene, PassMode { first: true, last: true, clear: true, use_view: true });
+        let vs = crate::layout::view_state();
+        let (own_view, radius) = if scene.view.is_some() { (scene.view, scene.corner_radius) } else { (vs.view, vs.corner_radius) };
+        let round = radius > 0.0 && own_view.is_some();
+        if !round && scene.under.is_none() && scene.over.is_none() {
+            return self.render_pass(frame, scene, PassMode { first: true, last: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false });
         }
         let Frame { surface, view, acquire_time } = frame;
         let t0 = Instant::now();
-        let mut passes: Vec<(&Scene, bool)> = Vec::with_capacity(3);
-        if let Some(u) = scene.under.as_deref() {
-            passes.push((u, false));
+        // A rounded frame (lazer's `ScalingContainer` masking, `CornerRadius` 10) is drawn into a texture of its own and put on the surface
+        // as a quad under the framework's masking, which is what rounds and smooths its corners.
+        let blank = Scene::new();
+        let mut composite = Scene::new();
+        let mut frame_view = None;
+        if round
+            && let Some(v) = own_view
+            && view.is_some()
+        {
+            frame_view = self.prepare_rounded_frame(&mut composite, v, radius);
         }
-        passes.push((scene, true));
+        let rounded = frame_view.is_some();
+        // (scene, the scene's view applies, drawn into the frame texture, clears with the backdrop)
+        let mut passes: Vec<(&Scene, bool, bool, bool)> = Vec::with_capacity(4);
+        match scene.under.as_deref() {
+            Some(u) => passes.push((u, false, false, false)),
+            None if rounded => passes.push((&blank, false, false, true)),
+            None => {}
+        }
+        if rounded {
+            passes.push((scene, true, true, false));
+            passes.push((&composite, false, false, false));
+        } else {
+            passes.push((scene, true, false, false));
+        }
         if let Some(o) = scene.over.as_deref() {
-            passes.push((o, false));
+            passes.push((o, false, false, false));
         }
         let mut surface = surface;
         let (mut calls, mut instances, mut bytes) = (0, 0, 0);
         let n = passes.len();
-        for (k, (sc, use_view)) in passes.into_iter().enumerate() {
+        let mut cleared = false;
+        for (k, (sc, use_view, offscreen, backdrop_clear)) in passes.into_iter().enumerate() {
             let last = k + 1 == n;
-            let f = Frame { surface: if last { surface.take() } else { None }, view: view.clone(), acquire_time };
-            let mode = PassMode { first: k == 0, last, clear: k == 0, use_view };
+            let target = if offscreen { frame_view.clone() } else { view.clone() };
+            let f = Frame { surface: if last { surface.take() } else { None }, view: target, acquire_time };
+            let clear = offscreen || !cleared;
+            if !offscreen {
+                cleared = true;
+            }
+            let mode = PassMode { first: k == 0, last, clear, use_view, offscreen, backdrop_clear };
             let st = self.render_pass(f, sc, mode)?;
             calls += st.draw_calls;
             instances += st.instances;
@@ -1628,6 +1665,70 @@ impl Renderer {
             }
         }
         unreachable!("a frame has at least one pass")
+    }
+
+    /// Makes the frame texture (a picture of the surface's size and format that can be drawn into) and fills `composite` with the masked quad
+    /// that puts the frame on the surface. Returns the texture's view.
+    // lazer: osu.Game/Graphics/Containers/ScalingContainer.cs (the sizable container's `Masking` and `CornerRadius`), osu.Framework sh_Masking.h
+    fn prepare_rounded_frame(&mut self, composite: &mut Scene, view: [f32; 4], radius: f32) -> Option<wgpu::TextureView> {
+        let (w, h) = (self.width, self.height);
+        let x = view[0].clamp(0.0, w as f32 - 1.0).floor();
+        let y = view[1].clamp(0.0, h as f32 - 1.0).floor();
+        let (vw, vh) = (view[2].clamp(1.0, w as f32 - x).floor(), view[3].clamp(1.0, h as f32 - y).floor());
+        let stale = self.frame_pic.as_ref().is_none_or(|(_, size)| *size != [w, h]);
+        if stale {
+            if let Some((id, _)) = self.frame_pic.take() {
+                self.pictures[id as usize] = None;
+            }
+            let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("osu-render rounded frame"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let tv = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let group = ui.view_group(&self.device, &tv);
+            let pic = PictureGpu { texture, size: [w, h], group, _view: tv };
+            let index = match self.pictures.iter().position(Option::is_none) {
+                Some(i) => {
+                    self.pictures[i] = Some(pic);
+                    i
+                }
+                None => {
+                    self.pictures.push(Some(pic));
+                    self.pictures.len() - 1
+                }
+            };
+            if self.builder.picture_versions.len() <= index {
+                self.builder.picture_versions.resize(index + 1, 0);
+            }
+            self.frame_pic = Some((index as u32, [w, h]));
+        }
+        let (id, _) = self.frame_pic?;
+        let tv = self.pictures[id as usize].as_ref()?.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let info = MaskingInfo {
+            screen_space_aabb: [x as i32, y as i32, vw as i32, vh as i32],
+            masking_rect: [0.0, 0.0, vw, vh],
+            to_masking_space: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-x, -y, 1.0]],
+            corner_radius: radius,
+            corner_exponent: 2.0,
+            blend_range: 1.0,
+            alpha_exponent: 1.0,
+            ..Default::default()
+        };
+        composite.push_masking(&info);
+        let quad = Corners { tl: [x, y], tr: [x + vw, y], bl: [x, y + vh], br: [x + vw, y + vh] };
+        let mut q = UiQuad::new(UiTexture::Picture(crate::PictureId(id)), quad, Corners::splat([1.0, 1.0, 1.0, 1.0]));
+        q.texture_rect = Some([0.0, 0.0, vw / w as f32, vh / h as f32]);
+        q.blend = Blend::Alpha;
+        composite.ui_quad(&q);
+        composite.pop_masking();
+        Some(tv)
     }
 
     fn render_pass(&mut self, frame: Frame, scene: &Scene, mode: PassMode) -> Result<FrameStats, RenderError> {
@@ -1652,6 +1753,7 @@ impl Renderer {
             let y = v[1].clamp(0.0, self.height as f32 - 1.0).floor();
             [x, y, v[2].clamp(1.0, self.width as f32 - x).floor(), v[3].clamp(1.0, self.height as f32 - y).floor()]
         });
+        let vrect = if mode.offscreen { vrect.map(|v| [0.0, 0.0, v[2], v[3]]) } else { vrect };
         let (vw, vh) = vrect.map_or((self.width as f32, self.height as f32), |v| (v[2], v[3]));
         self.builder.window = [vw, vh];
         self.builder.view_origin = vrect.map_or([0.0; 2], |v| [v[0], v[1]]);
@@ -1695,7 +1797,7 @@ impl Renderer {
         // the frame's passes are several when containers are buffered: no timing then
         let timestamp_writes = if has_regions || !(mode.first && mode.last) { None } else { self.gpu_timer.as_mut().and_then(|t| t.begin_frame()) };
         {
-            let bg = if vrect.is_some() { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
+            let bg = if vrect.is_some() || mode.backdrop_clear { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
             let n = self.builder.batches.len();
             let mut i = 0usize;
             let mut main_begun = !mode.clear;

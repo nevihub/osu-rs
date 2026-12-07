@@ -1,8 +1,8 @@
 //! The HUD's hold-for-menu button: its ring fills clockwise from 12 o'clock with the hold's progress (`CircularProgress`, the framework's
 //! shader), the icon grows, and the button shows only for a hold, a hover with "always show" on, or the fade by the pointer's distance.
 //!
-//! lazer: osu.Game/Screens/Play/HUD/HoldForMenuButton.cs. Not compared with an oracle frame: the oracle's HUD runs with no pointer and no
-//! hold (its tree is compared in `hud_slice`, the shader against the spinner goldens).
+//! lazer: osu.Game/Screens/Play/HUD/HoldForMenuButton.cs. The button's tree and ring over a pointer approach, a hover, a hold and the confirm
+//! animation are compared with an oracle run in `hold_oracle`; these are the quick checks of the rules.
 
 use std::time::{Duration, Instant};
 

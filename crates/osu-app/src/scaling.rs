@@ -9,9 +9,8 @@
 //! `ExcludeOverlays` draws the overlays in `Scene::over` (the whole window, the pointer unmapped, see `hub::paint`); the outside of the frame is
 //! `Scene::under` (the dimmed `menu-background-N`, `paint_backdrop`); in `Gameplay` the playfield's host container masks to the rectangle
 //! with 10 px corners (`lazer_field`).
-// shortcut: the frame of `Everything` / `ExcludeOverlays` is clipped to its rectangle (viewport) with square corners, lazer's has the
-// container's 10 px rounded corners; upgrade with a corner pass over the frame (osu-render) or masking the screens' root. Also the old
-// stable-presentation screens read `hub::pointer()` in window pixels under `ExcludeOverlays`.
+// The frame has lazer's rounded corners: osu-render draws it into a texture and masks it (`ViewState::corner_radius`).
+// shortcut: the old stable-presentation screens read `hub::pointer()` in window pixels under `ExcludeOverlays`.
 //!
 //! lazer: osu.Game/Graphics/Containers/ScalingContainer.cs
 use osu_lazer::screen_scaling as ss;
@@ -24,10 +23,19 @@ use winit::event::WindowEvent;
 pub fn update(window: (u32, u32)) {
     let w = [window.0 as f32, window.1 as f32];
     let view = ss::ui_rect(w);
-    let state = ViewState { view, play: ss::play_rect(w), backdrop: None };
+    let state = view_state_of(w, view, ss::play_rect(w), ss::config().mode, ss::ui_corner_radius());
     if state != osu_render::view_state() {
         osu_render::set_view_state(state);
     }
+}
+
+/// The renderer's view state for the frame's rectangle `view` with the container's animated `CornerRadius` `radius` (lazer units).
+/// The sizable container's `CornerRadius` is in its parent's units: `Everything` is the root (screen pixels); `ExcludeOverlays` lies in the
+/// root container's `DrawSizePreservingFillContainer` (PROVEN against the oracle's corner pixels: 10 x 0.9375 at 1280x720, osu-render's
+/// `rounded_view` test).
+fn view_state_of(w: [f32; 2], view: Option<[f32; 4]>, play: Option<[f32; 4]>, mode: ss::ScalingMode, radius: f32) -> ViewState {
+    let units = if mode == ss::ScalingMode::ExcludeOverlays { crate::legacy::hud::hud_scale(w[0], w[1]) } else { 1.0 };
+    ViewState { view, play, backdrop: None, corner_radius: if view.is_some() { radius * units } else { 0.0 } }
 }
 
 /// A pointer event as the screens see it: positions relative to the frame's rectangle.
@@ -121,6 +129,15 @@ pub fn paint_preview(scene: &mut Scene, window: (u32, u32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frame_corner_radius_is_in_the_containers_parent_units() {
+        let rect = Some([256.0, 108.0, 768.0, 504.0]);
+        let radius = |mode, view| view_state_of([1280.0, 720.0], view, None, mode, ss::CORNER_RADIUS).corner_radius;
+        assert_eq!(radius(ss::ScalingMode::Everything, rect), 10.0);
+        assert_eq!(radius(ss::ScalingMode::ExcludeOverlays, rect), 10.0 * 0.9375);
+        assert_eq!(radius(ss::ScalingMode::Everything, None), 0.0, "a frame that fills the window is not masked");
+    }
 
     #[test]
     fn pointer_moves_into_the_view_only_while_one_is_set() {
