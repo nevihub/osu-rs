@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "note": "mod select, the enum setting's dropdown (target mod-select): select Mirror, open the customisation panel (hover), click the Reflection dropdown's header (the menu opens), hover the second row, Down and Up move the preselection, Down, Enter chooses (the menu closes); with the pointer over the closed header Up steps the value; click the header again, click the first row (chooses it); open again and click elsewhere in the panel (the menu closes).",
+  "events": [
+    {
+      "t": 4000,
+      "type": "move",
+      "x": 1788,
+      "y": 592,
+      "note": "over a column that is not in view: the click scrolls it in"
+    },
+    {
+      "t": 4100,
+      "type": "click",
+      "button": "left",
+      "note": "the first click scrolls the dimmed column into view (a panel is not hit)"
+    },
+    {
+      "t": 5000,
+      "type": "move",
+      "x": 1553,
+      "y": 592
+    },
+    {
+      "t": 5100,
+      "type": "click",
+      "button": "left"
+    },
+    {
+      "t": 5900,
+      "type": "move",
+      "x": 1498,
+      "y": 168
+    },
+    {
+      "t": 6000,
+      "type": "click",
+      "button": "left"
+    },
+    {
+      "t": 7000,
+      "type": "move",
+      "x": 1503,
+      "y": 330
+    },
+    {
+      "t": 7100,
+      "type": "click",
+      "button": "left",
+      "note": "opens the menu"
+    },
+    {
+      "t": 8000,
+      "type": "move",
+      "x": 1503,
+      "y": 413,
+      "note": "hovers the second row"
+    },
+    {
+      "t": 8500,
+      "type": "key",
+      "key": "Down"
+    },
+    {
+      "t": 9000,
+      "type": "key",
+      "key": "Up"
+    },
+    {
+      "t": 9500,
+      "type": "key",
+      "key": "Down"
+    },
+    {
+      "t": 10000,
+      "type": "key",
+      "key": "Enter",
+      "note": "chooses the preselected row, closes the menu"
+    },
+    {
+      "t": 10100,
+      "type": "move",
+      "x": 1503,
+      "y": 330,
+      "note": "back over the header, so the panel stays open"
+    },
+    {
+      "t": 11000,
+      "type": "move",
+      "x": 1503,
+      "y": 331
+    },
+    {
+      "t": 11500,
+      "type": "key",
+      "key": "Up",
+      "note": "the closed header steps the value up (Both to Vertical)"
+    },
+    {
+      "t": 12500,
+      "type": "click",
+      "button": "left",
+      "note": "opens the menu"
+    },
+    {
+      "t": 13000,
+      "type": "move",
+      "x": 1503,
+      "y": 385
+    },
+    {
+      "t": 13100,
+      "type": "click",
+      "button": "left",
+      "note": "chooses the first row"
+    },
+    {
+      "t": 13200,
+      "type": "move",
+      "x": 1503,
+      "y": 330
+    },
+    {
+      "t": 14000,
+      "type": "move",
+      "x": 1503,
+      "y": 331
+    },
+    {
+      "t": 14100,
+      "type": "click",
+      "button": "left",
+      "note": "opens the menu"
+    },
+    {
+      "t": 15000,
+      "type": "move",
+      "x": 1503,
+      "y": 250
+    },
+    {
+      "t": 15100,
+      "type": "click",
+      "button": "left",
+      "note": "a click elsewhere in the panel closes the menu"
+    }
+  ]
+}

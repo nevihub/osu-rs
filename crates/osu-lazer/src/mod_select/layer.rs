@@ -102,6 +102,18 @@ impl ModsLayer {
         self.open && self.overlay.key_down(tree, key, &mut self.pending)
     }
 
+    /// A key release while open (the overlay tracks the modifier keys).
+    pub fn key_up(&mut self, key: Key) {
+        if self.open {
+            self.overlay.key_up(key);
+        }
+    }
+
+    /// A key that has no `Key` (Home, End, Delete, Insert) while open: text editing and the dropdown's keys.
+    pub fn edit_key_down(&mut self, tree: &mut Tree, key: crate::text_edit::EditKey) -> bool {
+        self.open && self.overlay.edit_key_down(tree, key, &mut self.pending)
+    }
+
     /// Text typed while open (`TextInput`).
     pub fn text_input(&mut self, tree: &mut Tree, s: &str) {
         if self.open {

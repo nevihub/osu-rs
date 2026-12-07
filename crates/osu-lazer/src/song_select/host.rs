@@ -142,6 +142,9 @@ pub enum HostKey {
     Escape,
     F(u8),
     Shift,
+    /// either Control key (the text boxes' `PlatformAction`s: word jumps, Ctrl+A/C/V/X)
+    Ctrl,
+    Delete,
     Tab,
     Backspace,
     /// a letter key (`'A'` to `'Z'`, upper case)
@@ -425,20 +428,41 @@ impl SongSelectHost {
         if self.mods_open() {
             // `ModSelectOverlay`: `GlobalAction.ToggleModSelection` (F1) hides it; Back, Select, Tab, Backspace, the letters (text and the column
             // hotkeys) go to its own key handling; the screen under it gets nothing
-            if down {
-                if key == HostKey::F(1) {
-                    self.mods_close = true;
-                } else if let Some(k) = match key {
+            if down && key == HostKey::F(1) {
+                self.mods_close = true;
+            } else if let Some(m) = self.mods.as_mut() {
+                // the arrows, Home, End and Delete move the caret and the dropdown's rows; Shift and Ctrl are the modifiers of the text boxes
+                let k = match key {
                     HostKey::Escape => Some(Key::ESCAPE),
                     HostKey::Enter => Some(Key::ENTER),
                     HostKey::Space => Some(Key::SPACE),
                     HostKey::Tab => Some(Key::TAB),
                     HostKey::Backspace => Some(Key::parse("BackSpace")),
+                    HostKey::Up => Some(Key::parse("Up")),
+                    HostKey::Down => Some(Key::parse("Down")),
+                    HostKey::Left => Some(Key::parse("Left")),
+                    HostKey::Right => Some(Key::parse("Right")),
+                    HostKey::Shift => Some(Key::LSHIFT),
+                    HostKey::Ctrl => Some(Key::LCONTROL),
                     HostKey::Letter(c) if c.is_ascii_uppercase() => Some(Key::parse(&c.to_string())),
                     _ => None,
-                } && let Some(m) = self.mods.as_mut()
+                };
+                let edit = match key {
+                    HostKey::Home => Some(crate::text_edit::EditKey::Home),
+                    HostKey::End => Some(crate::text_edit::EditKey::End),
+                    HostKey::Delete => Some(crate::text_edit::EditKey::Delete),
+                    _ => None,
+                };
+                if let Some(k) = k {
+                    if down {
+                        m.key_down(&mut self.tree, k);
+                    } else {
+                        m.key_up(k);
+                    }
+                } else if let Some(e) = edit
+                    && down
                 {
-                    m.key_down(&mut self.tree, k);
+                    m.edit_key_down(&mut self.tree, e);
                 }
             }
             return;
@@ -458,6 +482,13 @@ impl SongSelectHost {
         if key == HostKey::Shift {
             self.shift = down;
             self.inputs.push(Input::Key(Key::LSHIFT, down));
+            return;
+        }
+        if key == HostKey::Ctrl {
+            self.inputs.push(Input::Key(Key::LCONTROL, down));
+            return;
+        }
+        if key == HostKey::Delete {
             return;
         }
         if down {

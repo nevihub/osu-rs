@@ -1,0 +1,197 @@
+{
+ "schema": 1,
+ "note": "mod select, search box editing (target mod-select): type 'hello world', caret Left, shift selection, Home/End, Ctrl word jumps, Ctrl+A / C / V / X, Delete, BackSpace and Delete at the ends of the text.",
+ "events": [
+  {
+   "t": 3000,
+   "type": "text",
+   "text": "hello world"
+  },
+  {
+   "t": 3500,
+   "type": "key",
+   "key": "Left"
+  },
+  {
+   "t": 3700,
+   "type": "key",
+   "key": "Left"
+  },
+  {
+   "t": 4000,
+   "type": "key_down",
+   "key": "ShiftLeft"
+  },
+  {
+   "t": 4050,
+   "type": "key",
+   "key": "Left"
+  },
+  {
+   "t": 4100,
+   "type": "key",
+   "key": "Left"
+  },
+  {
+   "t": 4150,
+   "type": "key_up",
+   "key": "ShiftLeft"
+  },
+  {
+   "t": 4500,
+   "type": "key",
+   "key": "Right",
+   "note": "a selection collapses"
+  },
+  {
+   "t": 5000,
+   "type": "key",
+   "key": "Home"
+  },
+  {
+   "t": 5500,
+   "type": "key",
+   "key": "End"
+  },
+  {
+   "t": 6000,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 6050,
+   "type": "key",
+   "key": "Left",
+   "note": "word jump"
+  },
+  {
+   "t": 6100,
+   "type": "key",
+   "key": "Left"
+  },
+  {
+   "t": 6150,
+   "type": "key",
+   "key": "Right"
+  },
+  {
+   "t": 6200,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 7000,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 7050,
+   "type": "key",
+   "key": "A",
+   "note": "select all"
+  },
+  {
+   "t": 7100,
+   "type": "key",
+   "key": "C",
+   "note": "copy"
+  },
+  {
+   "t": 7150,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 7500,
+   "type": "key",
+   "key": "Right",
+   "note": "collapse to the end"
+  },
+  {
+   "t": 8000,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 8050,
+   "type": "key",
+   "key": "V",
+   "note": "paste"
+  },
+  {
+   "t": 8100,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 9000,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 9010,
+   "type": "key_down",
+   "key": "ShiftLeft"
+  },
+  {
+   "t": 9050,
+   "type": "key",
+   "key": "Left",
+   "note": "select the word before the caret"
+  },
+  {
+   "t": 9100,
+   "type": "key_up",
+   "key": "ShiftLeft"
+  },
+  {
+   "t": 9110,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 9500,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 9550,
+   "type": "key",
+   "key": "X",
+   "note": "cut"
+  },
+  {
+   "t": 9600,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 10500,
+   "type": "key",
+   "key": "Home"
+  },
+  {
+   "t": 11000,
+   "type": "key",
+   "key": "Delete",
+   "note": "delete forward"
+  },
+  {
+   "t": 11500,
+   "type": "key",
+   "key": "BackSpace",
+   "note": "nothing before the caret"
+  },
+  {
+   "t": 12000,
+   "type": "key",
+   "key": "End"
+  },
+  {
+   "t": 12500,
+   "type": "key",
+   "key": "Delete",
+   "note": "nothing after the caret"
+  }
+ ]
+}

@@ -12,9 +12,9 @@
 //! no preset column in the oracle's overlay, so the menu never opens there. It is kept because the tree compare needs the node (the preset
 //! column builds its own menu).
 //!
-//! shortcut: the `TrianglesV2` of a column header draws no triangles; the enum setting's dropdown has no menu (a click cycles the value) and the
-//! seed's number box is plain (see `choice_item`, `SeedBox`);
-//! the select all button does not exist (lazer's `UserModSelectOverlay` has none); the preset column (`ModPresetColumn`, `preset_column.rs`) is built
+//! The enum setting's dropdown is the ported `OsuDropdown` (`osu_dropdown.rs`) and the seed's number box the ported `TextBox` (`text_box_view.rs`).
+//!
+//! shortcut: the select all button does not exist (lazer's `UserModSelectOverlay` has none); the preset column (`ModPresetColumn`, `preset_column.rs`) is built
 //! only when the host calls `enable_presets` (song select does, as lazer's `ShowPresets = true`; the oracle's slice does not); the customisation
 //! panel's slider and checkbox are the player loader's (`player_loader::widgets`), not `SettingsSlider`.
 
@@ -25,7 +25,11 @@ use super::presets::{default_name, ModPreset, PresetSource};
 use super::search::SearchBox;
 use crate::report::Reporter;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
-use crate::player_loader::widgets::{Env as WidgetEnv, Flag, IconButton, LoaderGlyphs, Num};
+use crate::osu_dropdown::{wire_rows, DropValue, DropdownEnv, OsuDropdown};
+use crate::dropdown_core::NavKey;
+use crate::player_loader::widgets::{item_label, Bound, CustomBound, Env as WidgetEnv, Flag, IconButton, ItemShell, LoaderGlyphs, Num};
+use crate::text_box_view::{TextBoxCfg, TextBoxView};
+use crate::text_edit::{number_filter, EditKey, KeyMods, TextEdit};
 use crate::player_loader::settings::{CheckItem, SliderItem};
 use crate::player_loader::Outbox;
 use crate::results::scroll::Scroll;
@@ -191,6 +195,10 @@ pub(super) struct Column {
     pub(super) dim: NodeId,
     /// `ColumnDimContainer.Active`
     pub(super) active: bool,
+    /// `ColumnDimContainer.IsHovered`, kept by the dim container's handler
+    pub(super) hovered: Rc<Cell<bool>>,
+    /// the hover state the dim colour was last set for (an inactive column: `GrayC` when hovered, else `Gray8`)
+    pub(super) hover_applied: bool,
     /// the items flow (`ModSearchContainer`)
     pub(super) items: NodeId,
 }
@@ -198,6 +206,8 @@ pub(super) struct Column {
 enum Control {
     Slider(SliderItem),
     Check(CheckItem),
+    Dropdown(Rc<OsuDropdown>, ItemShell),
+    Seed(Rc<SeedBox>),
 }
 
 struct Section {
@@ -260,6 +270,10 @@ pub struct ModSelect {
     preset: Option<PresetColumn>,
     /// the preset actions a key asked for, handled by the next `update`
     pending_presets: Vec<PresetAction>,
+    /// the modifier keys held (`InputState.Keyboard.Keys`)
+    mods: KeyMods,
+    /// the time of the last `update`, for the samples a key plays
+    now: f64,
 }
 
 fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
@@ -419,7 +433,7 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new() }
+        ModSelect { root, selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), mods: KeyMods::default(), now: 0.0 }
     }
 
     /// `ModSelectOverlay.PopIn`: the overlay fades in, the header and the search row slide in, the columns come from above and below one
@@ -616,6 +630,15 @@ impl ModSelect {
     /// `UpdateAfterChildren`: the search box's caret and placeholder, once the characters are laid out (run after the frame's layout).
     pub fn after_layout(&mut self, tree: &mut Tree) {
         self.search.update_after_children(tree);
+        for s in &self.custom.sections {
+            for ctl in &s.controls {
+                match ctl {
+                    Control::Seed(sb) => sb.update_after_children(tree),
+                    Control::Dropdown(d, _) => d.update_after_children(tree),
+                    _ => {}
+                }
+            }
+        }
         self.update_scroll_padding(tree);
     }
 
@@ -631,6 +654,7 @@ impl ModSelect {
 
     /// One frame: panel clicks, panel states, the scrolls and the customisation panel. `elapsed` is ms since the last frame.
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
+        self.now = now;
         if self.blur_at.is_some_and(|t| now >= t) {
             self.blur_at = None;
             self.set_text_box_focus(tree, false);
@@ -682,7 +706,9 @@ impl ModSelect {
     }
 
     /// `ColumnScrollContainer.Update`: the columns fully on screen (or being scrolled to) are active, the others fade to Gray8.
-    // shortcut: the hover colour of an inactive column (GrayC) is not applied, when hover on columns matters
+    // shortcut: an inactive column still takes its panels' input and its dim container's click does not scroll it into view (lazer:
+    // `ModSelectColumn.ReceivePositionalInputAtSubTree` is false while inactive, `ColumnDimContainer.OnClick` calls `ScrollIntoView(extraScroll: 140)`
+    // and drops the focus); upgrade with a subtree input block in osu-ui. The dropdown test's first click depends on it.
     fn update_column_activity(&mut self, tree: &mut Tree) {
         // lazer: ModSelectOverlay.cs ColumnScrollContainer.Update
         let scroll = &self.column_scroll;
@@ -712,9 +738,18 @@ impl ModSelect {
             let visible = almost_bigger(top_left, left_visible) && definitely_bigger(right_visible, bottom_right);
             let moving = almost_bigger(top_left, left_move) && definitely_bigger(right_move, bottom_right);
             let active = visible || moving;
-            if active != c.active {
+            let hovered = c.hovered.get();
+            if active != c.active || (!active && hovered != c.hover_applied) {
                 c.active = active;
-                let target = if active { Color4::WHITE } else { Color4::new(0.533_333_36, 0.533_333_36, 0.533_333_36, 1.0) };
+                c.hover_applied = hovered;
+                // lazer: ColumnDimContainer.updateState: White, else GrayC when hovered, else Gray8
+                let target = if active {
+                    Color4::WHITE
+                } else if hovered {
+                    Color4::new(0.8, 0.8, 0.8, 1.0)
+                } else {
+                    Color4::new(0.533_333_36, 0.533_333_36, 0.533_333_36, 1.0)
+                };
                 tree.apply_op(c.dim, Op::FadeColour { colour: ColourInfo::from_color4(target), duration: 800.0, easing: Easing::OutQuint });
             }
         }
@@ -789,10 +824,23 @@ impl ModSelect {
             for ctl in &s.controls {
                 match ctl {
                     Control::Slider(i) => {
+                        i.shell.revert.late_build(tree);
                         i.update(tree, now);
                         i.update_after_children(tree);
                     }
-                    Control::Check(i) => i.update(tree, now),
+                    Control::Check(i) => {
+                        i.shell.revert.late_build(tree);
+                        i.update(tree, now);
+                    }
+                    Control::Dropdown(d, shell) => {
+                        shell.revert.late_build(tree);
+                        d.update(tree, now);
+                        shell.update(tree);
+                    }
+                    Control::Seed(sb) => {
+                        sb.shell.revert.late_build(tree);
+                        sb.update(tree, now);
+                    }
                 }
             }
         }
@@ -867,7 +915,15 @@ pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow
     tree.set_width(hb, 1.0);
     tree.set_height(hb, COLUMN_HEADER_HEIGHT + PANEL_CORNER_RADIUS);
     tree.set_colour(hb, col(accent));
-    let tri = named(tree, header, "TrianglesV2");
+    // lazer: ModSelectColumn.cs (`triangles = new TrianglesV2 { Velocity = 0.7f, ClampAxes = Axes.Y }`), drawing from the framework's static `RNG`
+    let tri = tree.add(header, Kind::Triangles);
+    tree.set_type_name(tri, "TrianglesV2");
+    {
+        let st = tree.triangles_mut(tri);
+        st.velocity = 0.7;
+        st.clamp_axes = Axes::Y;
+    }
+    tree.set_triangles_rng(tri, Box::new(crate::rng::next_single));
     tree.set_relative_size_axes(tri, Axes::X);
     tree.set_width(tri, 1.0);
     tree.set_height(tri, COLUMN_HEADER_HEIGHT);
@@ -935,7 +991,27 @@ pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow
     tree.set_spacing(items, v2(0.0, 7.0));
     tree.set_padding(items, MarginPadding::all(7.0));
     // ModSelectColumn.Active starts true: white
-    Column { node: column, scroll, panels: Vec::new(), top, dim, active: true, items }
+    // lazer: ModSelectOverlay.cs ColumnDimContainer.OnHover / OnHoverLost (`updateState`); OnHover returns `Active.Value`
+    let hovered = Rc::new(Cell::new(false));
+    tree.set_input(dim, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    {
+        let h = hovered.clone();
+        input.set_handler(
+            dim,
+            Box::new(move |_tree, _ctx, ev| match &ev.kind {
+                EventKind::Hover => {
+                    h.set(true);
+                    false
+                }
+                EventKind::HoverLost => {
+                    h.set(false);
+                    false
+                }
+                _ => false,
+            }),
+        );
+    }
+    Column { node: column, scroll, panels: Vec::new(), top, dim, active: true, hovered, hover_applied: false, items }
 }
 
 fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> Customisation {
@@ -1045,6 +1121,9 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     tree.set_direction(flow, FillDirection::Vertical);
     tree.set_spacing(flow, v2(0.0, 8.0));
     tree.set_padding(flow, pad(0.0, 0.0, 0.0, 7.0));
+    // shortcut: a section whose controls animate (a dropdown's menu) keeps updating its children: osu-ui's incremental masking pass leaves the flow
+    // masked away from the frame the panel was still collapsed (see `osu-ui/src/mask.rs`), lazer's full pass does not; upgrade with the pass
+    tree.set_always_update_children(flow, true);
     let title_row = tree.add(flow, Kind::Container);
     tree.set_relative_size_axes(title_row, Axes::X);
     tree.set_width(title_row, 1.0);
@@ -1121,20 +1200,30 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
                 });
                 controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
             }
-            (SettingKind::Enum { values, .. }, SettingValue::Enum(v)) => {
-                choice_item(tree, input, flow, def.label, values, v, move |i| {
+            (SettingKind::Enum { values, default: default_name }, SettingValue::Enum(v)) => {
+                // lazer: ModSettingsEnumDropdown<T> (a `SettingsEnumDropdown<T>`): the label over an `OsuDropdown`
+                let dv = DropValue::new(v, values.iter().position(|x| *x == default_name).unwrap_or(0));
+                dv.on_change(move |i| {
                     let mut s = sel.borrow_mut();
                     s.states[index].values[si] = SettingValue::Enum(i);
                     s.changed();
                 });
+                let shell = ItemShell::new(tree, input, &env.widgets, flow, "ModSettingsEnumDropdown", Bound::Custom(dv.clone()), 16.0);
+                let denv = DropdownEnv { provider: GREEN, playback: env.widgets.playback.clone(), chevron_down: env.chevron_down.clone(), chevron_right: env.glyphs.chevron_right.clone() };
+                let dd = OsuDropdown::build(tree, input, shell.flow, "ModDropdownControl", values, dv, 200.0, &denv);
+                wire_rows(tree, input, &dd);
+                // `FlowContent.Insert(-1, labelText)` runs in the item's load, after the control was added
+                item_label(tree, shell.flow, def.label);
+                controls.push(Control::Dropdown(dd, shell));
             }
             (SettingKind::Seed, SettingValue::Seed(v)) => {
                 let slot = seed_focus.clone();
-                SeedBox::new(tree, input, flow, def.label, v, slot, move |seed| {
+                let sb = SeedBox::new(tree, input, &env.widgets, flow, def.label, v, slot, move |seed| {
                     let mut s = sel.borrow_mut();
                     s.states[index].values[si] = SettingValue::Seed(seed);
                     s.changed();
                 });
+                controls.push(Control::Seed(sb));
             }
             _ => {}
         }
@@ -1143,85 +1232,72 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     Some(Section { root, controls })
 }
 
-/// lazer: `ModSettingsEnumDropdown<T>` (a `SettingsEnumDropdown<T>`): the setting's label over a dropdown showing the value.
-// shortcut: the dropdown has no menu: a click shows the next value (and the first after the last), the header is a plain box without
-// the chevron or hover; upgrade by porting `OsuDropdown` / `OsuDropdownMenu` and comparing with an oracle customisation tree (none exists)
-fn choice_item(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, values: &'static [&'static str], current: usize, on_pick: impl Fn(usize) + 'static) -> NodeId {
-    let root = named(tree, parent, "ModSettingsEnumDropdown");
-    settings_item_frame(tree, root);
-    let flow = settings_item_flow(tree, root);
-    let l = text(tree, flow, label, style_body());
-    tree.set_layout_position(l, -1.0);
-    let header = tree.add(flow, Kind::Container);
-    tree.set_relative_size_axes(header, Axes::X);
-    tree.set_width(header, 1.0);
-    tree.set_height(header, 40.0);
-    tree.set_corner_radius(header, 5.0);
-    tree.set_masking(header, true);
-    let bg = fill_box(tree, header);
-    tree.set_colour(bg, col(GREEN.dark3()));
-    let shown = text(tree, header, values.get(current).copied().unwrap_or(""), font(Typeface::Torus, 14.0, FontWeight::Regular));
-    at(tree, shown, Anchor::CENTRE_LEFT);
-    tree.set_margin(shown, MarginPadding { left: 14.0, ..MarginPadding::ZERO });
-    tree.set_input(header, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    let cur = Cell::new(current);
-    input.set_handler(
-        header,
-        Box::new(move |tree, _ctx, ev| match ev.kind {
-            EventKind::Click { .. } => {
-                let next = (cur.get() + 1) % values.len().max(1);
-                cur.set(next);
-                tree.set_text(shown, values[next]);
-                on_pick(next);
-                true
-            }
-            EventKind::MouseDown { .. } | EventKind::DoubleClick { .. } => true,
-            _ => false,
-        }),
-    );
-    root
+/// A `Bindable<int?>`: the seed, or none.
+type Listener = Box<dyn Fn(Option<i32>)>;
+
+pub struct SeedCurrent {
+    value: Cell<Option<i32>>,
+    version: Cell<u64>,
+    listener: RefCell<Option<Listener>>,
 }
 
-/// A `SettingsItem`'s box: full width, grows with its content, 20 px each side (the revert button's column and the item's own padding).
-fn settings_item_frame(tree: &mut Tree, root: NodeId) {
-    tree.set_relative_size_axes(root, Axes::X);
-    tree.set_width(root, 1.0);
-    tree.set_auto_size_axes(root, Axes::Y);
-    tree.set_padding(root, MarginPadding { left: 20.0, right: 20.0, ..MarginPadding::ZERO });
+impl SeedCurrent {
+    fn new(value: Option<i32>) -> Rc<SeedCurrent> {
+        Rc::new(SeedCurrent { value: Cell::new(value), version: Cell::new(0), listener: RefCell::new(None) })
+    }
+
+    fn set(&self, v: Option<i32>) -> bool {
+        if v == self.value.get() {
+            return false;
+        }
+        self.value.set(v);
+        self.version.set(self.version.get() + 1);
+        if let Some(l) = self.listener.borrow().as_ref() {
+            l(v);
+        }
+        true
+    }
 }
 
-fn settings_item_flow(tree: &mut Tree, root: NodeId) -> NodeId {
-    let flow = tree.add(root, Kind::FillFlow);
-    tree.set_relative_size_axes(flow, Axes::X);
-    tree.set_width(flow, 1.0);
-    tree.set_auto_size_axes(flow, Axes::Y);
-    tree.set_spacing(flow, v2(0.0, 5.0));
-    flow
+impl CustomBound for SeedCurrent {
+    fn is_default(&self) -> bool {
+        self.value.get().is_none()
+    }
+
+    fn set_default(&self) {
+        self.set(None);
+    }
 }
 
-/// lazer: `SettingsNumberBox` (an `OutlinedNumberBox`, `CommitOnFocusLost`): digits only; the text is committed with Enter, or when the focus
+/// A reporter that drops everything (a change the program made, or a focus lost with no input event to play a sample for).
+struct Silent;
+
+impl Reporter for Silent {
+    fn report(&mut self, _kind: &str, _event: &str, _details: &[(&str, String)]) {}
+}
+
+/// lazer: `SettingsNumberBox` (an `OutlinedNumberBox`, `CommitOnFocusLost`): digits (and a leading minus sign) only, on the shared
+/// `TextBoxView` (caret, selection, clipboard, word jumps, error flash and key sounds). The text is committed with Enter, or when the focus
 /// leaves (Escape, another box, the panel closing). An empty box is "no seed"; text that is not an `int` is dropped on commit
 /// (`NotifyInputError`, then `Current.TriggerChange` restores the old text).
-// shortcut: no caret movement, selection or clipboard, the caret is a bar at the end of the text, and no error flash or key sounds; the
-// focus leaves on Enter, Escape, another box or the panel closing, not on any click elsewhere; upgrade with a ported `OutlinedTextBox`
+// shortcut: the focus leaves on Enter, Escape, another box or the panel closing, not on any click elsewhere in the panel (lazer's
+// FocusManager moves it); the colours of the outline and the selection are guesses (LEAD: `OutlinedTextBox` was not read for them)
 pub struct SeedBox {
-    text: RefCell<String>,
-    shown: NodeId,
+    shell: ItemShell,
+    view: RefCell<TextBoxView>,
     outline: NodeId,
-    focused: Cell<bool>,
-    /// the committed value
-    value: Cell<Option<i32>>,
-    commit: Box<dyn Fn(Option<i32>)>,
+    current: Rc<SeedCurrent>,
+    shown_version: Cell<u64>,
+    outline_focused: Cell<bool>,
 }
 
 impl SeedBox {
-    fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, value: Option<i32>, slot: Rc<RefCell<Option<Rc<SeedBox>>>>, commit: impl Fn(Option<i32>) + 'static) -> Rc<SeedBox> {
-        let root = named(tree, parent, "SettingsNumberBox");
-        settings_item_frame(tree, root);
-        let flow = settings_item_flow(tree, root);
-        let l = text(tree, flow, label, style_body());
-        tree.set_layout_position(l, -1.0);
-        let outer = tree.add(flow, Kind::Container);
+    #[allow(clippy::too_many_arguments)]
+    fn new(tree: &mut Tree, input: &mut InputManager, env: &WidgetEnv, parent: NodeId, label: &str, value: Option<i32>, slot: Rc<RefCell<Option<Rc<SeedBox>>>>, commit: impl Fn(Option<i32>) + 'static) -> Rc<SeedBox> {
+        let current = SeedCurrent::new(value);
+        *current.listener.borrow_mut() = Some(Box::new(commit));
+        let shell = ItemShell::new(tree, input, env, parent, "SettingsNumberBox", Bound::Custom(current.clone()), 16.0);
+        let outer = tree.add(shell.flow, Kind::Container);
         tree.set_relative_size_axes(outer, Axes::X);
         tree.set_width(outer, 1.0);
         tree.set_height(outer, 40.0);
@@ -1234,27 +1310,47 @@ impl SeedBox {
         tree.set_padding(inner, MarginPadding { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 });
         tree.set_corner_radius(inner, 4.0);
         tree.set_masking(inner, true);
-        let bg = fill_box(tree, inner);
-        tree.set_colour(bg, col(GREEN.dark3()));
+        let mut view = TextBoxView::build(
+            tree,
+            inner,
+            TextBoxCfg {
+                font: font(Typeface::Torus, 14.0, FontWeight::Regular),
+                font_size: 14.0,
+                background: GREEN.dark3(),
+                background_focused: GREEN.dark3(),
+                selection_colour: GREEN.light1(),
+                commit_colour: GREEN.light4(),
+                placeholder_text: String::new(),
+                placeholder_font: font(Typeface::Torus, 14.0, FontWeight::Regular),
+                placeholder_colour: GREEN.light4(),
+                placeholder_margin: 0.0,
+                placeholder_type: None,
+                placeholder_tween: false,
+                focused: false,
+                text_shear: 0.0,
+                caret_start_width: 0.0,
+            },
+        );
+        view.edit = TextEdit::new().with_filter(number_filter).with_length_limit(11);
         let initial = value.map(|v| v.to_string()).unwrap_or_default();
-        let shown = text(tree, inner, &initial, font(Typeface::Torus, 14.0, FontWeight::Regular));
-        at(tree, shown, Anchor::CENTRE_LEFT);
-        tree.set_margin(shown, MarginPadding { left: 13.0, ..MarginPadding::ZERO });
-        let me = Rc::new(SeedBox { text: RefCell::new(initial), shown, outline, focused: Cell::new(false), value: Cell::new(value), commit: Box::new(commit) });
+        view.set_text(tree, &initial, &mut Silent);
+        view.take_changes();
+        // `FlowContent.Insert(-1, labelText)` runs in the item's load, after the control was added
+        item_label(tree, shell.flow, label);
+        let me = Rc::new(SeedBox { shell, view: RefCell::new(view), outline, current, shown_version: Cell::new(0), outline_focused: Cell::new(false) });
         tree.set_input(outer, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let handle = me.clone();
         input.set_handler(
             outer,
             Box::new(move |tree, _ctx, ev| match ev.kind {
                 EventKind::Click { .. } => {
-                    if !handle.focused.get() {
+                    if !handle.has_focus() {
                         // the framework moves the focus: the box that had it commits
                         let before = slot.borrow_mut().replace(handle.clone());
                         if let Some(b) = before {
                             b.blur(tree);
                         }
-                        handle.focused.set(true);
-                        handle.show(tree);
+                        handle.view.borrow_mut().take_focus(tree);
                     }
                     true
                 }
@@ -1265,52 +1361,71 @@ impl SeedBox {
         me
     }
 
-    fn show(&self, tree: &mut Tree) {
-        let t = self.text.borrow();
-        let s = if self.focused.get() { format!("{t}|") } else { t.clone() };
-        tree.set_text(self.shown, &s);
-        let c = if self.focused.get() { GREEN.light1() } else { GREEN.light4() };
-        tree.set_colour(self.outline, col(c));
+    fn has_focus(&self) -> bool {
+        self.view.borrow().has_focus()
     }
 
-    /// `CanAddCharacter`: ASCII digits only.
-    fn type_text(&self, tree: &mut Tree, s: &str) {
-        {
-            let mut t = self.text.borrow_mut();
-            for ch in s.chars().filter(char::is_ascii_digit) {
-                // an `int` has at most ten digits
-                if t.len() < 10 {
-                    t.push(ch);
-                }
+    /// Typed text (`TextBox.OnTextInput`).
+    fn type_text(&self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
+        self.view.borrow_mut().insert(tree, s, to);
+    }
+
+    /// A `PlatformAction` key (arrows, Home, End, Delete, Backspace, Ctrl+A/C/V/X). Returns whether it was handled.
+    fn edit_key(&self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> bool {
+        self.view.borrow_mut().edit_key(tree, key, mods, to).0
+    }
+
+    /// Enter: `Commit`, then `OnCommit`.
+    fn enter(&self, tree: &mut Tree, to: &mut dyn Reporter) {
+        self.view.borrow_mut().commit(tree, to);
+        self.apply(tree, to);
+    }
+
+    /// `Current.Value` from the text: empty is no seed, an `int` is the seed, anything else flashes the box and the old text comes back.
+    fn apply(&self, tree: &mut Tree, to: &mut dyn Reporter) {
+        let text = self.view.borrow().text().to_string();
+        let parsed = if text.is_empty() { Some(None) } else { text.parse::<i32>().ok().map(Some) };
+        match parsed {
+            Some(v) => {
+                self.current.set(v);
+            }
+            None => {
+                let old = self.current.value.get().map(|v| v.to_string()).unwrap_or_default();
+                let mut view = self.view.borrow_mut();
+                view.notify_input_error(tree, to);
+                view.set_text(tree, &old, &mut Silent);
             }
         }
-        self.show(tree);
-    }
-
-    fn backspace(&self, tree: &mut Tree) {
-        self.text.borrow_mut().pop();
-        self.show(tree);
     }
 
     /// The focus leaves: `CommitOnFocusLost`.
     fn blur(&self, tree: &mut Tree) {
-        if !self.focused.replace(false) {
+        if !self.has_focus() {
             return;
         }
-        let parsed = {
-            let t = self.text.borrow();
-            if t.is_empty() { Some(None) } else { t.parse::<i32>().ok().map(Some) }
-        };
-        match parsed {
-            Some(v) if v != self.value.get() => {
-                self.value.set(v);
-                (self.commit)(v);
-            }
-            Some(_) => {}
-            // not an `int`: the old value comes back
-            None => *self.text.borrow_mut() = self.value.get().map(|v| v.to_string()).unwrap_or_default(),
+        self.view.borrow_mut().kill_focus(tree);
+        self.apply(tree, &mut Silent);
+    }
+
+    /// `Update`: the value changed from outside (the revert button), the outline follows the focus, the caret beats.
+    fn update(&self, tree: &mut Tree, now: f64) {
+        let mut view = self.view.borrow_mut();
+        if self.shown_version.get() != self.current.version.get() {
+            self.shown_version.set(self.current.version.get());
+            let t = self.current.value.get().map(|v| v.to_string()).unwrap_or_default();
+            view.set_text(tree, &t, &mut Silent);
         }
-        self.show(tree);
+        let focused = view.has_focus();
+        if self.outline_focused.replace(focused) != focused {
+            tree.set_colour(self.outline, col(if focused { GREEN.light1() } else { GREEN.light4() }));
+        }
+        view.update(tree, now);
+        drop(view);
+        self.shell.update(tree);
+    }
+
+    fn update_after_children(&self, tree: &mut Tree) {
+        self.view.borrow_mut().update_after_children(tree);
     }
 }
 
@@ -1337,7 +1452,8 @@ fn build_context_menu(tree: &mut Tree, input: &mut InputManager, parent: NodeId,
     tree.set_auto_size_axes(items, Axes::Y);
     tree.set_direction(items, FillDirection::Vertical);
     tree.set_padding(items, pad(4.0, 0.0, 4.0, 0.0));
-    // shortcut: the closed menu's scrollbar is shown at its minimum size (lazer never hides it before the first layout)
+    // lazer never hides the closed menu's scrollbar before the first layout: it shows at its minimum size, 10 x 10 with a draw height of 0 (PROVEN:
+    // `reference/golden/mod-select-dropdown/dropdown.json`, `OsuContextMenu`'s `OsuScrollbar`, equal to this one)
     tree.set_alpha(scroll.scrollbar, 1.0);
     let sub = tree.add(menu, Kind::Container);
     tree.set_name(sub, "Sub menu container");
@@ -1522,7 +1638,11 @@ impl ModSelect {
     pub fn text_input(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
         let seed = self.custom.seed_focus.borrow().clone();
         if let Some(sb) = seed {
-            sb.type_text(tree, s);
+            sb.type_text(tree, s, to);
+            return;
+        }
+        if self.open_dropdown().is_some() {
+            // shortcut: the dropdown's search bar does not filter the rows (see `osu_dropdown.rs`)
             return;
         }
         if self.search.insert(tree, s, to) {
@@ -1555,30 +1675,129 @@ impl ModSelect {
         true
     }
 
-    /// A key press while the overlay is open, as lazer routes it: the focused search box first, then the overlay's own `OnKeyDown`
-    /// (`Tab`), the `GlobalAction`s (`Select`, `Back`, `DeselectAllMods`) and the column hotkeys. Returns whether it was handled.
+    /// A key release while the overlay is open: only the modifier keys matter (`InputState.Keyboard.Keys`).
+    pub fn key_up(&mut self, key: Key) {
+        match key {
+            Key::LSHIFT | Key::RSHIFT => self.mods.shift = false,
+            Key::LCONTROL | Key::RCONTROL => self.mods.ctrl = false,
+            Key::LALT | Key::RALT => self.mods.alt = false,
+            _ => {}
+        }
+    }
+
+    /// A key press while the overlay is open, as lazer routes it: an open dropdown, the focused number box or search box (text editing),
+    /// then the overlay's own `OnKeyDown` (`Tab`), the `GlobalAction`s (`Select`, `Back`, `DeselectAllMods`) and the column hotkeys.
+    /// Returns whether it was handled.
     pub fn key_down(&mut self, tree: &mut Tree, key: Key, to: &mut dyn Reporter) -> bool {
+        self.key_down_edit(tree, Some(key), EditKey::parse(key.name()), to)
+    }
+
+    /// A key the framework's `Key` table of `osu-ui` has no entry for (Home, End, Delete, Insert): only the text editing and the
+    /// dropdown's keys use it.
+    pub fn edit_key_down(&mut self, tree: &mut Tree, edit: EditKey, to: &mut dyn Reporter) -> bool {
+        self.key_down_edit(tree, None, Some(edit), to)
+    }
+
+    /// The dropdown whose menu is open (`Dropdown` takes the keys while its search bar has the focus).
+    fn open_dropdown(&self) -> Option<Rc<OsuDropdown>> {
+        self.custom.sections.iter().flat_map(|s| s.controls.iter()).find_map(|c| match c {
+            Control::Dropdown(d, _) if d.is_open() => Some(d.clone()),
+            _ => None,
+        })
+    }
+
+    fn key_down_edit(&mut self, tree: &mut Tree, key: Option<Key>, edit: Option<EditKey>, to: &mut dyn Reporter) -> bool {
+        if let Some(k) = key
+            && k.is_modifier()
+        {
+            match k {
+                Key::LSHIFT | Key::RSHIFT => self.mods.shift = true,
+                Key::LCONTROL | Key::RCONTROL => self.mods.ctrl = true,
+                Key::LALT | Key::RALT => self.mods.alt = true,
+                _ => {}
+            }
+            return false;
+        }
+        let mods = self.mods;
         let focused = self.search.has_focus();
         let expanded = self.custom.expanded;
         let seed = self.custom.seed_focus.borrow().clone();
-        if let Some(sb) = seed {
-            // `OsuTextBox` keys of a focused number box
-            if key == Key::parse("BackSpace") {
-                sb.backspace(tree);
+        // an open dropdown menu: its search bar has the focus (`DropdownMenu.OnKeyDown`, the text box's Enter, Back)
+        if let Some(dd) = self.open_dropdown() {
+            let nav = match (key.map(Key::name), edit) {
+                (Some("Up"), _) => Some(NavKey::Up),
+                (Some("Down"), _) => Some(NavKey::Down),
+                (Some("Enter"), _) => Some(NavKey::Enter),
+                (Some("Escape"), _) => Some(NavKey::Escape),
+                (_, Some(EditKey::Home)) => Some(NavKey::Home),
+                (_, Some(EditKey::End)) => Some(NavKey::End),
+                _ => None,
+            };
+            if let Some(n) = nav {
+                dd.menu_key(n, self.now, to);
                 return true;
             }
-            if key == Key::ENTER {
-                sb.blur(tree);
-                self.custom.seed_focus.borrow_mut().take();
-                return true;
-            }
-            if key == Key::ESCAPE {
-                sb.blur(tree);
-                self.custom.seed_focus.borrow_mut().take();
-            } else if is_text_key(key) {
+            return edit.is_some() || key.is_some_and(is_text_key);
+        }
+        // `DropdownHeader.OnKeyDown`: Up and Down with the pointer over a closed dropdown's header
+        if expanded && let Some(name) = key.map(Key::name) && (name == "Up" || name == "Down") {
+            let by = if name == "Up" { -1 } else { 1 };
+            let hovered = self.custom.sections.iter().flat_map(|s| s.controls.iter()).find_map(|c| match c {
+                Control::Dropdown(d, _) if d.header_hovered() => Some(d.clone()),
+                _ => None,
+            });
+            if let Some(d) = hovered
+                && d.header_key(by)
+            {
                 return true;
             }
         }
+        if let Some(sb) = seed {
+            // `OsuTextBox` keys of a focused number box
+            if let Some(ek) = edit
+                && sb.edit_key(tree, ek, mods, to)
+            {
+                return true;
+            }
+            if edit == Some(EditKey::BackSpace) {
+                return true;
+            }
+            if key == Some(Key::ENTER) {
+                sb.enter(tree, to);
+                sb.blur(tree);
+                self.custom.seed_focus.borrow_mut().take();
+                return true;
+            }
+            if key == Some(Key::ESCAPE) {
+                sb.blur(tree);
+                self.custom.seed_focus.borrow_mut().take();
+            } else if key.is_some_and(is_text_key) || edit.is_some() {
+                return true;
+            }
+        }
+        // framework: ScrollContainer.OnPressed (`PlatformAction.MoveBackwardLine` / `MoveForwardLine`, bound to Home / End): the column scroll
+        // container always handles keyboard scrolling (`ReceivePositionalInputAt` is true) and sits before the text box in the key binding
+        // queue, so a plain Home or End scrolls the columns and never moves the caret (PROVEN: `reference/golden/mod-select-textbox`, 5000 and 5500 ms)
+        if let Some(ek @ (EditKey::Home | EditKey::End)) = edit
+            && !mods.shift
+            && !mods.ctrl
+            && !mods.alt
+        {
+            let extent = self.column_scroll.scrollable_extent(tree);
+            self.column_scroll.scroll_to(tree, if ek == EditKey::Home { 0.0 } else { extent }, true);
+            return true;
+        }
+        let Some(key) = key else {
+            // Home, End, Delete and Insert: text editing of the focused search box
+            if focused && let Some(ek) = edit {
+                let (handled, changed) = self.search.edit_key(tree, ek, mods, to);
+                if changed {
+                    self.apply_search_term(tree);
+                }
+                return handled;
+            }
+            return false;
+        };
         if key == Key::TAB {
             // lazer: ModSelectOverlay.OnKeyDown
             if !expanded {
@@ -1601,11 +1820,14 @@ impl ModSelect {
         }
         let backspace = Key::parse("BackSpace");
         if focused {
-            if key == backspace {
-                if self.search.backspace(tree, to) {
+            if let Some(ek) = edit {
+                let (handled, changed) = self.search.edit_key(tree, ek, mods, to);
+                if changed {
                     self.apply_search_term(tree);
                 }
-                return true;
+                if handled || key == backspace {
+                    return true;
+                }
             }
             if key == Key::ENTER {
                 return self.select_pressed();

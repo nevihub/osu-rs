@@ -17,6 +17,7 @@ use crate::song_select::host::{scaling_content, set_scaling};
 use crate::song_select::screen::Env as SongEnv;
 use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::*;
+use crate::text_edit::EditKey;
 use osu_ui::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -211,10 +212,22 @@ impl ModSelectSlice {
                     }
                 }
                 kind => {
+                    let name = e["key"].as_str().unwrap_or("");
+                    // Home, End, Delete and Insert have no entry in osu-ui's `Key` table: only text editing and the dropdown use them
+                    let only_edit = matches!(name, "Home" | "End" | "Delete" | "Insert");
                     if (kind == "key" || kind == "key_down") && !self.hidden {
-                        self.overlay.key_down(&mut self.tree, Key::parse(e["key"].as_str().expect("key name")), &mut self.pending);
+                        if only_edit {
+                            self.overlay.edit_key_down(&mut self.tree, EditKey::parse(name).expect("edit key"), &mut self.pending);
+                        } else {
+                            self.overlay.key_down(&mut self.tree, Key::parse(name), &mut self.pending);
+                        }
                     }
-                    script_input(&e, &mut inputs);
+                    if (kind == "key" || kind == "key_up") && !only_edit {
+                        self.overlay.key_up(Key::parse(name));
+                    }
+                    if !only_edit {
+                        script_input(&e, &mut inputs);
+                    }
                 }
             }
         }

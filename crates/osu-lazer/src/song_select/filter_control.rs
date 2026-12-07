@@ -11,6 +11,7 @@ use super::criteria::{FilterCriteria, GroupMode, SortMode};
 use super::data::CollectionInfo;
 use super::screen::{Env, SHEAR};
 use super::ui::{black_a, fill_box, font, hex_colour, named, sprite_icon, text, white_a};
+use crate::dropdown_core::DropState;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
@@ -217,26 +218,14 @@ pub(super) enum MenuItems<'a> {
     Collection(&'a [&'a str], f32),
 }
 
-/// What a dropdown's pointer interaction leaves for its owner: the menu is open, which row is chosen, whether the user chose one.
-///
-/// lazer: osu-framework Dropdown (header click toggles the menu, a row click selects it, a click elsewhere closes it).
-/// shortcut: no typing into a dropdown's search bar (`DropdownSearchTextBox`), no keyboard navigation of the open menu (framework `Menu`:
-/// Up/Down preselect, Enter/Space choose, Escape close, `Dropdown.OnKeyDown`) and no scrolling of a menu taller than its `MaxHeight` (it is
-/// cut off). Left open on purpose, not for lack of time to start: each of the three needs an oracle capture of an open dropdown driven by
-/// key, text and wheel events (`tools/lazer-oracle/scripts` has none for a dropdown yet) to be PROVEN, and the one menu that can exceed ten
-/// rows (the collection filter) is empty offline. Upgrade together with a collection library; the search text box of the song list itself
-/// (`SongSelectSearchTextBox`) does take typing (`FilterControl::type_text`).
-#[derive(Default)]
-pub(super) struct DropState {
-    open: Cell<bool>,
-    /// the user opened, hovered or chose something: until then the menu keeps the look the oracle shows for the unopened menu
-    touched: Cell<bool>,
-    selected: Cell<usize>,
-    hovered: Cell<Option<usize>>,
-    changed: Cell<bool>,
-    /// rows greyed out: they show but cannot be chosen
-    disabled: RefCell<Vec<bool>>,
-}
+// What a dropdown's pointer interaction leaves for its owner (the menu is open, which row is chosen, whether the user chose one) is the
+// `DropState` of `dropdown_core.rs`, which the mod customisation's dropdown shares.
+//
+// lazer: osu-framework Dropdown (header click toggles the menu, a row click selects it, a click elsewhere closes it).
+// shortcut: no typing into a dropdown's search bar (`DropdownSearchTextBox`), no keyboard routing from the song select host (the state
+// takes the keys, nothing sends them) and no scrolling of a menu taller than its `MaxHeight` (it is cut off). Each needs an oracle capture
+// of an open dropdown driven by key, text and wheel events to be PROVEN, and the one menu that can exceed ten rows (the collection filter)
+// is empty offline. Upgrade together with a collection library.
 
 struct RowParts {
     row: NodeId,
@@ -357,6 +346,7 @@ impl Dropdown {
 /// The rows of a menu, with their pointer handlers.
 fn build_rows(tree: &mut Tree, input: &mut InputManager, env: &Env, items: NodeId, labels: &[String], collection: bool, state: &Rc<DropState>) -> Vec<RowParts> {
     let n = labels.len();
+    state.count.set(n);
     let mut rows = Vec::with_capacity(n);
     for (i, label) in labels.iter().enumerate() {
         let parts = menu_item(tree, input, env, items, label, collection, i == 0, i + 1 == n);
@@ -366,27 +356,20 @@ fn build_rows(tree: &mut Tree, input: &mut InputManager, env: &Env, items: NodeI
             parts.row,
             Box::new(move |_tree, ctx, ev| match &ev.kind {
                 EventKind::Hover => {
-                    st.hovered.set(Some(i));
-                    st.touched.set(true);
+                    st.row_hover(i);
                     false
                 }
                 EventKind::HoverLost => {
-                    if st.hovered.get() == Some(i) {
-                        st.hovered.set(None);
-                    }
+                    st.row_hover_lost(i);
                     false
                 }
                 EventKind::Click { button: MouseButton::Left, .. } => {
-                    if st.disabled.borrow().get(i).copied().unwrap_or(false) {
+                    if st.is_disabled(i) {
                         return true;
                     }
-                    if st.selected.get() != i {
+                    if st.row_click(i) {
                         ctx.report("sample", "UI/select", &[]);
                     }
-                    st.selected.set(i);
-                    st.changed.set(true);
-                    st.open.set(false);
-                    st.touched.set(true);
                     true
                 }
                 _ => false,
@@ -481,8 +464,7 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
             click,
             Box::new(move |_tree, ctx, ev| match &ev.kind {
                 EventKind::Click { button: MouseButton::Left, .. } => {
-                    st.open.set(!st.open.get());
-                    st.touched.set(true);
+                    st.toggle();
                     ctx.report("sample", "UI/default-select", &[]);
                     true
                 }
@@ -499,6 +481,7 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
             Box::new(move |_tree, _ctx, ev| {
                 if matches!(ev.kind, EventKind::FocusLost { .. }) {
                     st.open.set(false);
+                    st.preselected.set(None);
                 }
                 false
             }),

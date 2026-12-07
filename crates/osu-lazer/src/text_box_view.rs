@@ -1,0 +1,516 @@
+//! The nodes and the drawing behaviour of lazer's `OsuTextBox` (the background, the `TextContainer` with its placeholder, `OsuCaret` and the
+//! character flow of `FallingDownContainer`s), driven by the editing model of `text_edit.rs`. The mod search box and the settings' number box
+//! are built on it.
+//!
+//! lazer: osu.Game/Graphics/UserInterface/OsuTextBox.cs (`OsuCaret`, `PlayFeedbackSample`, `GetDrawableCharacter`), osu-framework
+//! TextBox.cs (`AddCharacterToFlow`, `removeCharacters`, `updateCursorAndLayout`, `updateCaretVisibility`, `getPositionAt`), BasicTextBox.cs
+//! (`FallingDownContainer`, `NotifyInputError`, `OnTextCommitted`, the focus fades of the background)
+//!
+//! shortcut: the `OsuCaret`'s `CaretBeatSyncedContainer` beats at the oracle's default timing point (a beat every 1000 ms from 0, as
+//! `BeatSyncedContainer` finds it with no track), when a map's own timing matters.
+
+use crate::report::{Reporter, SamplePlay};
+use crate::rng;
+use crate::song_select::ui::*;
+use crate::text_edit::{Effect, EditKey, Feedback, KeyMods, TextEdit};
+use osu_ui::*;
+
+fn at(tree: &mut Tree, n: NodeId, a: Anchor) -> NodeId {
+    tree.set_anchor(n, a);
+    tree.set_origin(n, a);
+    n
+}
+
+fn col(c: Color4) -> ColourInfo {
+    ColourInfo::from_color4(c)
+}
+
+/// lazer: `OsuTextBox.LeftRightPadding`, `CaretWidth`, `caret_move_time`
+pub const LEFT_RIGHT_PADDING: f32 = 10.0;
+pub const CARET_WIDTH: f32 = 3.0;
+pub const CARET_MOVE_TIME: f64 = 60.0;
+/// lazer: `OsuTextBox.sampleLastPlaybackTime` guard
+const SAMPLE_GUARD_MS: f64 = 15.0;
+/// lazer: `BeatSyncedContainer` at the oracle's default control point
+const BEAT_LENGTH: f64 = 1000.0;
+
+/// lazer: OsuTextBox.PlayFeedbackSample (`Schedule`d, with the 15 ms guard and a pitch of `0.98 + RNG.NextDouble(0.04)`); `last` is the
+/// box's `sampleLastPlaybackTime`.
+pub fn play_feedback_sample(kind: Feedback, fraction: f64, now: f64, last: &mut f64, to: &mut dyn Reporter) {
+    if now < *last + SAMPLE_GUARD_MS {
+        return;
+    }
+    // `samples[RNG.Next(0, samples.Length)]`: four for a character, one for the rest (`Next(0, 1)` still draws)
+    let names = kind.sample_names();
+    let name = names[rng::next_int(names.len() as i32) as usize];
+    let mut play = SamplePlay::new(name);
+    let mut pitch = 0.98 + rng::next_double_max(0.04);
+    if kind == Feedback::SelectCharacter {
+        // `((double)SelectedText.Length / Math.Max(1, Text.Length)) * 0.15f`
+        pitch += fraction * f64::from(0.15f32);
+    }
+    play.frequency = pitch;
+    play.report(to);
+    *last = now;
+}
+
+/// How a box differs from the next one.
+pub struct TextBoxCfg {
+    /// `OsuTextBox.Font`: the font of every character
+    pub font: FontUsage,
+    /// `FontSize`: the height of the caret (`TextContainer.DrawSize.Y`)
+    pub font_size: f32,
+    /// the box's own height, to place `TextContainer` (`Height = 0.5`)
+    pub background: Color4,
+    pub background_focused: Color4,
+    pub selection_colour: Color4,
+    /// `OsuTextBox.BackgroundCommit` (`Highlight1`)
+    pub commit_colour: Color4,
+    pub placeholder_text: String,
+    pub placeholder_font: FontUsage,
+    pub placeholder_colour: Color4,
+    /// `Margin.Left` of the placeholder
+    pub placeholder_margin: f32,
+    /// the placeholder's `type_name` (lazer: `SearchPlaceholder`)
+    pub placeholder_type: Option<&'static str>,
+    /// `ShearedSearchTextBox.SearchPlaceholder`: `Show` / `Hide` tween the position and the alpha (a plain placeholder switches at once)
+    pub placeholder_tween: bool,
+    /// the box has the focus when it is built (`TakeFocus`)
+    pub focused: bool,
+    /// the shear a sheared parent puts on the text (`-SHEAR`)
+    pub text_shear: f32,
+    /// the caret's width when the box has no focus (`Caret.Width` before the first `DisplayAt`)
+    pub caret_start_width: f32,
+}
+
+pub struct TextBoxView {
+    pub root: NodeId,
+    pub background: NodeId,
+    pub text_container: NodeId,
+    pub placeholder: NodeId,
+    caret: NodeId,
+    beat: NodeId,
+    flow: NodeId,
+    cfg_selection_colour: Color4,
+    cfg_commit_colour: Color4,
+    cfg_font: FontUsage,
+    bg_unfocused: Color4,
+    bg_focused: Color4,
+    placeholder_tween: bool,
+    pub edit: TextEdit,
+    text: String,
+    chars: Vec<NodeId>,
+    focused: bool,
+    /// `CaretBeatSyncedContainer.hasSelection`: what the last `DisplayAt` told it
+    beat_has_selection: bool,
+    caret_visible: bool,
+    /// `cursorAndLayout` is invalid
+    layout_dirty: bool,
+    text_at_last_layout: usize,
+    text_container_pos_x: f32,
+    placeholder_text: String,
+    last_beat: i64,
+    sample_last_playback: f64,
+    now: f64,
+    /// `Current.Value` after each change since the last `take_changes`
+    changes: Vec<String>,
+    /// `OnCommit` since the last `take_commits`
+    commits: u32,
+}
+
+impl TextBoxView {
+    /// The nodes of an `OsuTextBox` under `root` (which the caller made and sized): the background, then the `TextContainer`.
+    pub fn build(tree: &mut Tree, root: NodeId, cfg: TextBoxCfg) -> TextBoxView {
+        let bg = fill_box(tree, root);
+        tree.set_colour(bg, col(if cfg.focused { cfg.background_focused } else { cfg.background }));
+        // TextContainer: Height 0.5, AutoSizeAxes X, Position (LeftRightPadding, 0)
+        let tc = tree.add(root, Kind::Container);
+        tree.set_relative_size_axes(tc, Axes::Y);
+        tree.set_auto_size_axes(tc, Axes::X);
+        tree.set_height(tc, 0.5);
+        at(tree, tc, Anchor::CENTRE_LEFT);
+        tree.set_position(tc, v2(LEFT_RIGHT_PADDING, 0.0));
+        if cfg.text_shear != 0.0 {
+            tree.set_shear(tc, v2(cfg.text_shear, 0.0));
+        }
+        let placeholder = text(tree, tc, &cfg.placeholder_text, cfg.placeholder_font);
+        if let Some(t) = cfg.placeholder_type {
+            tree.set_type_name(placeholder, t);
+        }
+        at(tree, placeholder, Anchor::CENTRE_LEFT);
+        tree.set_colour(placeholder, col(cfg.placeholder_colour));
+        if cfg.placeholder_margin != 0.0 {
+            tree.set_margin(placeholder, MarginPadding { left: cfg.placeholder_margin, ..MarginPadding::ZERO });
+        }
+        tree.set_shadow(placeholder, false);
+        let caret = named(tree, tc, "OsuCaret");
+        at(tree, caret, Anchor::CENTRE_LEFT);
+        tree.set_size(caret, v2(if cfg.focused { CARET_WIDTH } else { cfg.caret_start_width }, cfg.font_size));
+        if cfg.focused {
+            tree.set_position(caret, v2(-CARET_WIDTH / 2.0, 0.0));
+        } else {
+            // Caret.Hide: `FadeOut(200)` (invisible from the start)
+            tree.set_alpha(caret, 0.0);
+        }
+        let beat = named(tree, caret, "CaretBeatSyncedContainer");
+        tree.set_relative_size_axes(beat, Axes::BOTH);
+        tree.set_width(beat, 1.0);
+        tree.set_height(beat, 0.9);
+        at(tree, beat, Anchor::CENTRE_LEFT);
+        tree.set_masking(beat, true);
+        tree.set_corner_radius(beat, 1.0);
+        tree.set_alpha(beat, 0.7);
+        let _ = fill_box(tree, beat);
+        let flow = tree.add(tc, Kind::FillFlow);
+        at(tree, flow, Anchor::CENTRE_LEFT);
+        tree.set_direction(flow, FillDirection::Horizontal);
+        tree.set_auto_size_axes(flow, Axes::BOTH);
+        TextBoxView {
+            root,
+            background: bg,
+            text_container: tc,
+            placeholder,
+            caret,
+            beat,
+            flow,
+            cfg_selection_colour: cfg.selection_colour,
+            cfg_commit_colour: cfg.commit_colour,
+            cfg_font: cfg.font,
+            bg_unfocused: cfg.background,
+            bg_focused: cfg.background_focused,
+            placeholder_tween: cfg.placeholder_tween,
+            edit: TextEdit::new(),
+            text: String::new(),
+            chars: Vec::new(),
+            focused: cfg.focused,
+            beat_has_selection: false,
+            caret_visible: cfg.focused,
+            layout_dirty: false,
+            text_at_last_layout: 0,
+            text_container_pos_x: 0.0,
+            placeholder_text: cfg.placeholder_text,
+            last_beat: -1,
+            sample_last_playback: f64::MIN,
+            now: 0.0,
+            changes: Vec::new(),
+            commits: 0,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn has_focus(&self) -> bool {
+        self.focused
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.edit.has_selection()
+    }
+
+    /// `Current.Value` of every change since the last call.
+    pub fn take_changes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// `OnCommit` invocations since the last call.
+    pub fn take_commits(&mut self) -> u32 {
+        std::mem::take(&mut self.commits)
+    }
+
+    /// `TakeFocus` (`FocusManager.ChangeFocus(this)`): the caret shows, the background fades to its focused colour.
+    pub fn take_focus(&mut self, tree: &mut Tree) {
+        if self.focused {
+            return;
+        }
+        self.focused = true;
+        self.on_focus_background(tree);
+        self.update_caret_visibility(tree);
+    }
+
+    /// `KillFocus`
+    pub fn kill_focus(&mut self, tree: &mut Tree) {
+        if !self.focused {
+            return;
+        }
+        self.focused = false;
+        // BasicTextBox.OnFocusLost
+        if self.bg_focused != self.bg_unfocused {
+            tree.clear_transforms(self.background, None);
+            tree.set_colour(self.background, col(self.bg_focused));
+            tree.apply_op(self.background, Op::FadeColour { colour: col(self.bg_unfocused), duration: 200.0, easing: Easing::OutExpo });
+        }
+        self.update_caret_visibility(tree);
+    }
+
+    /// BasicTextBox.OnFocus
+    fn on_focus_background(&mut self, tree: &mut Tree) {
+        if self.bg_focused != self.bg_unfocused {
+            tree.clear_transforms(self.background, None);
+            tree.set_colour(self.background, col(self.bg_unfocused));
+            tree.apply_op(self.background, Op::FadeColour { colour: col(self.bg_focused), duration: 200.0, easing: Easing::Out });
+        }
+    }
+
+    /// lazer: TextBox.updateCaretVisibility (`isActive` is true: the window has focus)
+    fn update_caret_visibility(&mut self, tree: &mut Tree) {
+        // importantly, the caret stays visible when there is a selection
+        let visible = self.focused;
+        if self.caret_visible != visible {
+            self.caret_visible = visible;
+            if visible {
+                // Drawable.Show: `this.FadeIn()`
+                tree.apply_op(self.caret, Op::FadeIn { duration: 0.0, easing: Easing::None });
+            } else {
+                tree.apply_op(self.caret, Op::FadeOut { duration: 200.0, easing: Easing::None });
+            }
+            self.layout_dirty = true;
+        }
+    }
+
+    /// lazer: TextBox `SelectAll` (public; it needs the focus and plays no sample)
+    pub fn select_all(&mut self) -> bool {
+        if !self.focused {
+            return false;
+        }
+        self.edit.select_all();
+        self.layout_dirty = true;
+        true
+    }
+
+    /// `TextBox.handleTextInput` for text typed while focused. Returns whether the text changed.
+    pub fn insert(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) -> bool {
+        if !self.focused || s.is_empty() {
+            return false;
+        }
+        let before = self.text.clone();
+        self.edit.on_text_input(s);
+        self.apply_effects(tree, to);
+        self.text != before
+    }
+
+    /// A key that makes a `PlatformAction` while the box has the focus (`TextBox.OnPressed`). Returns `(handled, text changed)`.
+    pub fn edit_key(&mut self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> (bool, bool) {
+        if !self.focused {
+            return (false, false);
+        }
+        let before = self.text.clone();
+        let handled = self.edit.on_key(key, mods);
+        self.apply_effects(tree, to);
+        (handled, self.text != before)
+    }
+
+    /// `TextBox.Commit` (Enter): `OnTextCommitted` and `OnCommit`; the focus stays with the caller (`ReleaseFocusOnCommit`).
+    pub fn commit(&mut self, tree: &mut Tree, to: &mut dyn Reporter) {
+        self.edit.commit();
+        self.apply_effects(tree, to);
+        self.commits += 1;
+    }
+
+    /// `Text = value`: replaces the text, the characters appear at once. Returns whether it changed.
+    pub fn set_text(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) -> bool {
+        if self.text == s {
+            return false;
+        }
+        self.edit.set_text(s);
+        self.apply_effects(tree, to);
+        true
+    }
+
+    /// `NotifyInputError` from outside (`OutlinedNumberBox`: a number that is not an `int`).
+    pub fn notify_input_error(&mut self, tree: &mut Tree, to: &mut dyn Reporter) {
+        self.edit.notify_input_error();
+        self.apply_effects(tree, to);
+    }
+
+    /// Plays a sample of the box as `PlayFeedbackSample` does (used by owners that react to a key themselves).
+    pub fn feedback(&mut self, kind: Feedback, to: &mut dyn Reporter) {
+        self.play_feedback(kind, 0.0, to);
+    }
+
+    /// Replaces the placeholder's text (`PlaceholderText = ...`).
+    pub fn set_placeholder(&mut self, tree: &mut Tree, s: &str) {
+        if self.placeholder_text != s {
+            self.placeholder_text = s.to_string();
+            tree.set_text(self.placeholder, s);
+        }
+    }
+
+    /// Everything the edit queued, applied to the nodes in order.
+    fn apply_effects(&mut self, tree: &mut Tree, to: &mut dyn Reporter) {
+        for e in self.edit.take_effects() {
+            match e {
+                Effect::Insert { index, ch, instant } => self.add_character(tree, index, ch, instant),
+                Effect::Remove { index, chars, instant } => self.remove_characters(tree, index, &chars, instant),
+                Effect::TextChanged => {
+                    self.text = self.edit.text();
+                    self.changes.push(self.text.clone());
+                }
+                Effect::Feedback { kind, fraction } => self.play_feedback(kind, fraction, to),
+                Effect::InputError => {
+                    // BasicTextBox.NotifyInputError: `background.FlashColour(Color4.Red, 200)`
+                    tree.apply_op(self.background, Op::FlashColour { colour: col(Color4::new(1.0, 0.0, 0.0, 1.0)), duration: 200.0, easing: Easing::None });
+                }
+                Effect::Committed { .. } => {
+                    // BasicTextBox.OnTextCommitted (`ReleaseFocusOnCommit` is true: the unfocused colour)
+                    tree.set_colour(self.background, col(self.bg_unfocused));
+                    tree.clear_transforms(self.background, None);
+                    tree.apply_op(self.background, Op::FlashColour { colour: col(self.cfg_commit_colour), duration: 400.0, easing: Easing::None });
+                }
+                Effect::Layout => self.layout_dirty = true,
+            }
+        }
+        self.text = self.edit.text();
+    }
+
+    /// lazer: TextBox.AddCharacterToFlow + `Show` (a `FallingDownContainer`)
+    fn add_character(&mut self, tree: &mut Tree, index: usize, c: char, instant: bool) {
+        // the characters to the right make room: their depth follows their new index
+        for i in index..self.chars.len() {
+            tree.change_child_depth(self.chars[i], -((i + 1) as f32));
+        }
+        let ch = tree.add_with_depth(self.flow, Kind::Container, -(index as f32));
+        tree.set_type_name(ch, "FallingDownContainer");
+        tree.set_auto_size_axes(ch, Axes::BOTH);
+        let _ = text(tree, ch, &c.to_string(), self.cfg_font.clone());
+        // FallingDownContainer.Show: `this.FadeColour(col.Opacity(0)).FadeColour(col, caret_move_time * 2, Easing.Out)`
+        let s = tree.delay(ch, 0.0);
+        tree.seq_append_op(s, Op::FadeColour { colour: col(Color4::new(1.0, 1.0, 1.0, 0.0)), duration: 0.0, easing: Easing::None });
+        tree.seq_append_op(s, Op::FadeColour { colour: col(Color4::WHITE), duration: CARET_MOVE_TIME * 2.0, easing: Easing::Out });
+        if instant {
+            // `d => d.FinishTransforms()`
+            tree.finish_transforms(ch, None);
+        }
+        self.chars.insert(index, ch);
+    }
+
+    /// lazer: TextBox.removeCharacters: each character leaves the flow for the text container, falls and expires.
+    fn remove_characters(&mut self, tree: &mut Tree, index: usize, removed: &[char], instant: bool) {
+        let count = removed.len();
+        let flow_pos = tree.draw_position(self.flow);
+        let nodes: Vec<NodeId> = self.chars.drain(index..index + count).collect();
+        // positions first: taking a character out lays the flow out again
+        let places: Vec<(f32, f32)> = nodes.iter().map(|n| (tree.draw_position(*n).x + flow_pos.x, tree.draw_size(*n).y)).collect();
+        for (k, ch) in nodes.into_iter().enumerate() {
+            tree.remove(ch);
+            if instant {
+                continue;
+            }
+            let (x, height) = places[k];
+            let ghost = tree.add_with_depth(self.text_container, Kind::Container, -((index + k) as f32));
+            tree.set_type_name(ghost, "FallingDownContainer");
+            tree.set_auto_size_axes(ghost, Axes::BOTH);
+            let _ = text(tree, ghost, &removed[k].to_string(), self.cfg_font.clone());
+            tree.set_position(ghost, v2(x, flow_pos.y));
+            // FallingDownContainer.Hide: `this.FadeOut(200); this.MoveToY(DrawSize.Y, 200, Easing.InQuad)`, then `Expire()`
+            tree.apply_op(ghost, Op::FadeOut { duration: 200.0, easing: Easing::None });
+            tree.apply_op(ghost, Op::MoveToY { y: height, duration: 200.0, easing: Easing::InQuad });
+            tree.expire(ghost, false);
+        }
+        // reorder the depth of the characters after the removal
+        for i in index..self.chars.len() {
+            tree.change_child_depth(self.chars[i], -(i as f32));
+        }
+    }
+
+    /// lazer: OsuTextBox.PlayFeedbackSample (`Schedule`d, with the 15 ms guard and a pitch of `0.98 + RNG.NextDouble(0.04)`)
+    fn play_feedback(&mut self, kind: Feedback, fraction: f64, to: &mut dyn Reporter) {
+        play_feedback_sample(kind, fraction, self.now, &mut self.sample_last_playback, to);
+    }
+
+    /// `Update`: the caret's beat. `now` is the frame's time.
+    pub fn update(&mut self, tree: &mut Tree, now: f64) {
+        self.now = now;
+        // OsuCaret.CaretBeatSyncedContainer.OnNewBeat (`MinimumBeatLength = 300`: the control point's 1000 ms qualifies)
+        if now > 0.0 {
+            let k = (now / BEAT_LENGTH).floor() as i64;
+            if k > self.last_beat {
+                self.last_beat = k;
+                if !self.beat_has_selection {
+                    let delay = k as f64 * BEAT_LENGTH - now;
+                    let s = tree.delay(self.beat, delay);
+                    tree.seq_append_op(s, Op::FadeTo { alpha: 0.7, duration: 0.0, easing: Easing::None });
+                    tree.seq_append_op(s, Op::FadeTo { alpha: 0.4, duration: BEAT_LENGTH, easing: Easing::InOutSine });
+                }
+            }
+        }
+    }
+
+    /// `UpdateAfterChildren`: `updateCursorAndLayout` once the characters are laid out.
+    pub fn update_after_children(&mut self, tree: &mut Tree) {
+        if !self.layout_dirty {
+            return;
+        }
+        self.layout_dirty = false;
+        let count = self.chars.len();
+        let flow_x = tree.draw_position(self.flow).x;
+        let pos_at = |tree: &Tree, chars: &[NodeId], index: usize| -> f32 {
+            if index > 0 {
+                if index < chars.len() {
+                    return tree.draw_position(chars[index]).x + flow_x;
+                }
+                let d = chars[index - 1];
+                return tree.draw_position(d).x + tree.draw_size(d).x + flow_x;
+            }
+            0.0
+        };
+        let left = self.edit.selection_left();
+        let cursor_pos = if count > 0 { pos_at(tree, &self.chars, left) } else { 0.0 };
+        let cursor_pos_end = pos_at(tree, &self.chars, self.edit.selection_end());
+        let selection_width = self.edit.has_selection().then(|| pos_at(tree, &self.chars, self.edit.selection_right()) - cursor_pos);
+        let draw_width = tree.draw_size(self.root).x;
+        let rel = (cursor_pos_end - self.text_container_pos_x) / (draw_width - 2.0 * LEFT_RIGHT_PADDING);
+        if !(0.1..=0.9).contains(&rel) {
+            self.text_container_pos_x = cursor_pos_end - draw_width / 2.0 + LEFT_RIGHT_PADDING * 2.0;
+        }
+        let flow_w = tree.draw_size(self.flow).x;
+        self.text_container_pos_x = self.text_container_pos_x.clamp(0.0, (flow_w - draw_width + LEFT_RIGHT_PADDING * 2.0).max(0.0));
+        let x = LEFT_RIGHT_PADDING - self.text_container_pos_x;
+        if (tree.node(self.text_container).position.x - x).abs() > f32::EPSILON {
+            tree.apply_op(self.text_container, Op::MoveToX { x, duration: 300.0, easing: Easing::OutExpo });
+        }
+        if self.caret_visible {
+            self.display_at(tree, cursor_pos, selection_width);
+        }
+        if self.text_at_last_layout == 0 || count == 0 {
+            if count == 0 {
+                // Placeholder.Show
+                if self.placeholder_tween {
+                    tree.apply_op(self.placeholder, Op::MoveToY { y: 0.0, duration: 250.0, easing: Easing::OutQuint });
+                    tree.apply_op(self.placeholder, Op::FadeIn { duration: 250.0, easing: Easing::OutQuint });
+                } else {
+                    tree.apply_op(self.placeholder, Op::FadeIn { duration: 0.0, easing: Easing::None });
+                }
+            } else if self.placeholder_tween {
+                // Placeholder.Hide
+                tree.apply_op(self.placeholder, Op::MoveToY { y: 3.0, duration: 250.0, easing: Easing::OutQuint });
+                tree.apply_op(self.placeholder, Op::FadeOut { duration: 250.0, easing: Easing::OutQuint });
+            } else {
+                tree.apply_op(self.placeholder, Op::FadeOut { duration: 0.0, easing: Easing::None });
+            }
+        }
+        self.text_at_last_layout = count;
+    }
+
+    /// lazer: OsuCaret.DisplayAt
+    fn display_at(&mut self, tree: &mut Tree, x: f32, selection_width: Option<f32>) {
+        // CaretBeatSyncedContainer.HasSelection
+        self.beat_has_selection = selection_width.is_some();
+        if selection_width.is_some() {
+            tree.apply_op(self.beat, Op::FadeTo { alpha: 0.5, duration: 200.0, easing: Easing::Out });
+        }
+        match selection_width {
+            Some(w) => {
+                tree.apply_op(self.caret, Op::MoveTo { position: v2(x, 0.0), duration: 60.0, easing: Easing::Out });
+                tree.apply_op(self.caret, Op::ResizeWidthTo { width: w + CARET_WIDTH / 2.0, duration: CARET_MOVE_TIME, easing: Easing::Out });
+                tree.apply_op(self.caret, Op::FadeColour { colour: col(self.cfg_selection_colour), duration: 200.0, easing: Easing::Out });
+            }
+            None => {
+                tree.apply_op(self.caret, Op::MoveTo { position: v2(x - CARET_WIDTH / 2.0, 0.0), duration: 60.0, easing: Easing::Out });
+                tree.apply_op(self.caret, Op::ResizeWidthTo { width: CARET_WIDTH, duration: CARET_MOVE_TIME, easing: Easing::Out });
+                tree.apply_op(self.caret, Op::FadeColour { colour: col(Color4::WHITE), duration: 200.0, easing: Easing::Out });
+            }
+        }
+    }
+}

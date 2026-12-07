@@ -265,6 +265,17 @@ impl Flag {
 pub enum Bound {
     Num(Rc<Num>),
     Flag(Rc<Flag>),
+    /// any other bindable (a dropdown's, a number box's)
+    Custom(Rc<dyn CustomBound>),
+}
+
+/// A bindable that is neither a number nor a flag, for `RevertToDefaultButton`.
+pub trait CustomBound {
+    fn is_default(&self) -> bool;
+    fn disabled(&self) -> bool {
+        false
+    }
+    fn set_default(&self);
 }
 
 impl Bound {
@@ -272,6 +283,7 @@ impl Bound {
         match self {
             Bound::Num(n) => n.is_default(),
             Bound::Flag(f) => f.is_default(),
+            Bound::Custom(c) => c.is_default(),
         }
     }
 
@@ -279,6 +291,7 @@ impl Bound {
         match self {
             Bound::Num(n) => n.disabled.get(),
             Bound::Flag(f) => f.disabled.get(),
+            Bound::Custom(c) => c.disabled(),
         }
     }
 
@@ -286,6 +299,7 @@ impl Bound {
         match self {
             Bound::Num(n) => n.set_default(),
             Bound::Flag(f) => f.set_default(),
+            Bound::Custom(c) => c.set_default(),
         }
     }
 }
