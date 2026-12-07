@@ -8,7 +8,7 @@ use crate::layout::Layout;
 use crate::scene::{Blend, Scene, SliderId, SpriteId};
 use crate::ui::{Corners, MaskingInfo, UiQuad, UiTexture};
 use crate::slider::{SliderInst, SliderMesh, SliderVertex};
-use crate::text::TextAtlas;
+use crate::text::{TextAtlas, make_texture};
 use crate::ui_gpu::UiGpu;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -97,11 +97,6 @@ struct ImagePage {
     view: wgpu::TextureView,
     /// Width and height in texels of the page as pictures are placed on it (the shelf packing's square).
     size: u32,
-    /// The texture's own width and height: a power of two that covers every placed picture, grown (copying the old texels) when a
-    /// picture is placed past it, so a page that holds one small picture is not `size` squared in memory. Equal to `size` for a
-    /// page that is not 4096.
-    w: u32,
-    h: u32,
     /// Next free texel of the current row, top of the row, height of the tallest picture in it.
     x: u32,
     y: u32,
@@ -1017,7 +1012,7 @@ impl Renderer {
         let pages = self.image_pages.iter().flatten().count() as u32;
         ImageMemory {
             pages,
-            bytes: self.image_pages.iter().flatten().map(|p| p.w as u64 * p.h as u64 * 4).sum(),
+            bytes: self.image_pages.iter().flatten().map(|p| p.texture.width() as u64 * p.texture.height() as u64 * 4).sum(),
             images: self.builder.images.iter().filter(|r| r.w != 0).count() as u32,
         }
     }
@@ -1043,7 +1038,7 @@ impl Renderer {
         page.live += 1;
         self.fit_image_page(index, x + pw, y + ph);
         let page = self.image_pages[index].as_ref()?;
-        self.builder.images.push(ImageRect { page: index as u32 + 1, page_w: page.w as f32, page_h: page.h as f32, x: x + 1, y: y + 1, w: width, h: height });
+        self.builder.images.push(ImageRect { page: index as u32 + 1, page_w: page.texture.width() as f32, page_h: page.texture.height() as f32, x: x + 1, y: y + 1, w: width, h: height });
         Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
     }
 
@@ -1085,7 +1080,7 @@ impl Renderer {
         // a 4096 page starts small and grows with its pictures (`fit_image_page`)
         let (w, h) = if size == PAGE_SIZE { (PAGE_START, PAGE_START) } else { (size, size) };
         let (texture, view) = self.make_page_texture(w, h);
-        let page = Some(ImagePage { _mem: Tracked::new(Kind::ImagePages, texture_bytes(w, h, 4, 1)), texture, view, size, w, h, x: 0, y: 0, row_h: 0, live: 0 });
+        let page = Some(ImagePage { _mem: Tracked::new(Kind::ImagePages, texture_bytes(w, h, 4, 1)), texture, view, size, x: 0, y: 0, row_h: 0, live: 0 });
         match self.image_pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.image_pages[i] = page;
@@ -1103,16 +1098,7 @@ impl Renderer {
     }
 
     fn make_page_texture(&self, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("osu-render image page"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let texture = make_texture(&self.device, "osu-render image page", w, h);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
     }
@@ -1121,10 +1107,10 @@ impl Renderer {
     /// page holds. The uv of every picture on the page is divided by the new size (exact: powers of two).
     fn fit_image_page(&mut self, index: usize, need_x: u32, need_y: u32) {
         let Some(p) = self.image_pages[index].as_ref() else { return };
-        if p.size != PAGE_SIZE || (need_x <= p.w && need_y <= p.h) {
+        if p.size != PAGE_SIZE || (need_x <= p.texture.width() && need_y <= p.texture.height()) {
             return;
         }
-        let (w, h) = (p.w.max(need_x.next_power_of_two()).min(PAGE_SIZE), p.h.max(need_y.next_power_of_two()).min(PAGE_SIZE));
+        let (w, h) = (p.texture.width().max(need_x.next_power_of_two()).min(PAGE_SIZE), p.texture.height().max(need_y.next_power_of_two()).min(PAGE_SIZE));
         let (texture, view) = self.make_page_texture(w, h);
         if fill::log_level() > 0 {
             println!("fill: image page {index} grows to {w}x{h} (need {need_x}x{need_y})");
@@ -1132,15 +1118,13 @@ impl Renderer {
         let old = self.image_pages[index].as_mut().expect("page");
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo { texture: &old.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::Extent3d { width: old.w, height: old.h, depth_or_array_layers: 1 },
+            old.texture.as_image_copy(),
+            texture.as_image_copy(),
+            old.texture.size(),
         );
         self.queue.submit([encoder.finish()]);
         old.texture = texture;
         old.view = view;
-        old.w = w;
-        old.h = h;
         old._mem.set(texture_bytes(w, h, 4, 1));
         for r in self.builder.images.iter_mut().filter(|r| r.page as usize == index + 1) {
             r.page_w = w as f32;
@@ -1537,7 +1521,7 @@ impl Renderer {
         }
         self.rounded_scratch = (blank, composite);
         result?;
-        self.submit_frame(encoder, surface, true, &mut total);
+        self.submit_frame(encoder, surface, &mut total);
         total.cpu_time = t0.elapsed();
         Ok(total)
     }
@@ -1618,7 +1602,7 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let mut stats = self.record_pass(&mut encoder, &view, scene, mode, vs, acquire_time)?;
-        self.submit_frame(encoder, surface_tex, true, &mut stats);
+        self.submit_frame(encoder, surface_tex, &mut stats);
         stats.cpu_time = t0.elapsed();
         Ok(stats)
     }
@@ -1925,7 +1909,7 @@ impl Renderer {
 
     /// Ends a frame whose passes are recorded in `encoder`: the screenshot copy, the GPU timer, the one submit and the present.
     /// `timer`: the frame is one pass, which the GPU timer measured.
-    fn submit_frame(&mut self, mut encoder: wgpu::CommandEncoder, surface_tex: Option<wgpu::SurfaceTexture>, timer: bool, stats: &mut FrameStats) {
+    fn submit_frame(&mut self, mut encoder: wgpu::CommandEncoder, surface_tex: Option<wgpu::SurfaceTexture>, stats: &mut FrameStats) {
         let mut capture = None;
         if std::mem::take(&mut self.capture_requested) {
             let tex = match (&surface_tex, &self.target) {
@@ -1937,7 +1921,7 @@ impl Renderer {
                 capture = Some(Capture::encode(&self.device, &mut encoder, tex, (self.width, self.height), self.format));
             }
         }
-        if timer && let Some(t) = &mut self.gpu_timer {
+        if let Some(t) = &mut self.gpu_timer {
             t.resolve(&mut encoder);
         }
         self.belt.finish_and_recall_on_submit(&encoder);
@@ -1948,7 +1932,7 @@ impl Renderer {
             c.start_map();
             self.capture = Some(c);
         }
-        if timer && let Some(t) = &mut self.gpu_timer {
+        if let Some(t) = &mut self.gpu_timer {
             t.end_frame();
         }
         if let Some(t) = surface_tex {

@@ -16,22 +16,14 @@ const SLOTS: usize = 3;
 /// Passes timed in one frame; later passes of the frame are not timed.
 const MAX_PASSES: usize = 12;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
-    Free,
-    /// Encoded this frame, not yet submitted.
-    Recording,
-    /// Submitted; the readback map was requested.
-    Mapping,
-}
-
 struct Slot {
     queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
     /// 0 map pending, 1 mapped, 2 map failed.
     ready: Arc<AtomicU8>,
-    state: State,
+    /// Submitted; the readback map was requested and has not been collected yet.
+    mapping: bool,
     /// The kind of each timed pass, in order, and how many there are.
     kinds: [PassKind; MAX_PASSES],
     n: usize,
@@ -41,8 +33,6 @@ pub(crate) struct GpuTimer {
     slots: Vec<Slot>,
     /// Nanoseconds per timestamp tick.
     period: f32,
-    /// The newest completed result not handed out yet: `collect` gives each one exactly once.
-    fresh: Option<(Duration, [u64; PASS_KINDS])>,
     current: Option<usize>,
 }
 
@@ -68,61 +58,53 @@ impl GpuTimer {
                     mapped_at_creation: false,
                 }),
                 ready: Arc::new(AtomicU8::new(0)),
-                state: State::Free,
+                mapping: false,
                 kinds: [PassKind::Scene; MAX_PASSES],
                 n: 0,
             })
             .collect();
-        Self { slots, period: queue.get_timestamp_period(), fresh: None, current: None }
+        Self { slots, period: queue.get_timestamp_period(), current: None }
     }
 
     /// The newest result that has arrived since the last call, or `None` (a frame is never reported twice). Picks up finished
     /// readbacks first (does not block).
     pub fn collect(&mut self, device: &wgpu::Device) -> Option<(Duration, [u64; PASS_KINDS])> {
         let _ = device.poll(wgpu::PollType::Poll);
-        for s in &mut self.slots {
-            if s.state != State::Mapping {
-                continue;
-            }
+        let mut fresh = None;
+        for s in self.slots.iter_mut().filter(|s| s.mapping) {
             let done = s.ready.swap(0, Ordering::Acquire);
             if done == 0 {
                 continue;
             }
-            let ok = done == 1 && match s.readback.slice(..(16 * s.n) as u64).get_mapped_range() {
-                Ok(data) => {
-                    let mut per = [0u64; PASS_KINDS];
-                    for k in 0..s.n {
-                        let t0 = u64::from_le_bytes(data[16 * k..16 * k + 8].try_into().unwrap());
-                        let t1 = u64::from_le_bytes(data[16 * k + 8..16 * k + 16].try_into().unwrap());
-                        if t1 >= t0 {
-                            per[s.kinds[k] as usize] += ((t1 - t0) as f64 * self.period as f64) as u64;
-                        }
+            s.mapping = false;
+            if done != 1 {
+                continue;
+            }
+            let slice = s.readback.slice(..(16 * s.n) as u64);
+            if let Ok(data) = slice.get_mapped_range() {
+                let mut per = [0u64; PASS_KINDS];
+                for k in 0..s.n {
+                    let t0 = u64::from_le_bytes(data[16 * k..16 * k + 8].try_into().unwrap());
+                    let t1 = u64::from_le_bytes(data[16 * k + 8..16 * k + 16].try_into().unwrap());
+                    if t1 >= t0 {
+                        per[s.kinds[k] as usize] += ((t1 - t0) as f64 * self.period as f64) as u64;
                     }
-                    drop(data);
-                    self.fresh = Some((Duration::from_nanos(per.iter().sum()), per));
-                    true
                 }
-                Err(_) => false,
-            };
-            if ok {
+                drop(data);
+                fresh = Some((Duration::from_nanos(per.iter().sum()), per));
                 s.readback.unmap();
             }
-            s.state = State::Free;
         }
-        self.fresh.take()
+        fresh
     }
 
-    /// Takes a slot for the frame about to be recorded; false when all are busy (the frame is not timed).
-    pub fn begin_frame(&mut self) -> bool {
-        if let Some(stale) = self.current.take() {
-            // a frame that failed before its submit
-            self.slots[stale].state = State::Free;
+    /// Takes a slot for the frame about to be recorded; the frame is not timed when all are busy. A frame that failed before
+    /// its submit leaves its slot not mapping, so it is free again.
+    pub fn begin_frame(&mut self) {
+        self.current = self.slots.iter().position(|s| !s.mapping);
+        if let Some(i) = self.current {
+            self.slots[i].n = 0;
         }
-        let Some(i) = self.slots.iter().position(|s| s.state == State::Free) else { return false };
-        self.slots[i].state = State::Recording;
-        self.slots[i].n = 0;
-        self.current = Some(i);
-        true
     }
 
     /// The timestamp writes for the next render pass of this frame; `None` when the frame is not timed or has `MAX_PASSES`.
@@ -157,10 +139,9 @@ impl GpuTimer {
         if let Some(i) = self.current.take() {
             let s = &mut self.slots[i];
             if s.n == 0 {
-                s.state = State::Free;
                 return;
             }
-            s.state = State::Mapping;
+            s.mapping = true;
             let ready = s.ready.clone();
             s.readback.slice(..(16 * s.n) as u64).map_async(wgpu::MapMode::Read, move |r| {
                 ready.store(if r.is_ok() { 1 } else { 2 }, Ordering::Release);

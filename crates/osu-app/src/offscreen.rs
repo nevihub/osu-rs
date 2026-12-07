@@ -390,8 +390,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                     }
                 }
                 if let Some(last) = per.last() {
-                    let total: Vec<u64> = per.iter().map(|p| p.iter().sum()).collect();
-                    let mut sorted = total.clone();
+                    let mut sorted: Vec<u64> = per.iter().map(|p| p.iter().sum()).collect();
                     sorted.sort_unstable();
                     println!("gpu: time median {:.3} ms over {} frames; last frame by pass {:?}", sorted[sorted.len() / 2] as f64 / 1e6, per.len(), osu_render::PassKind::NAMES.iter().zip(last).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>());
                 }

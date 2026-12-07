@@ -34,12 +34,9 @@ pub(crate) struct TextAtlas {
     /// The bundled font, parsed (about 40 ms, 10 MB) when the first glyph is wanted.
     font: Option<fontdue::Font>,
     device: wgpu::Device,
-    /// The texture is 2048 wide and only as tall (a power of two, `height`) as the sprites need; the first glyph makes it the full
+    /// The texture is 2048 wide and only as tall (a power of two) as the sprites need; the first glyph makes it the full
     /// 2048 x 2048 (16 MB), because the glyphs start at row `SPRITE_ROWS`. Until a sprite or glyph needs it, `texture` is a 2 x 2
     /// white one, which is all the solid texel of untextured shapes reads.
-    grown: bool,
-    /// Rows of the texture once `grown`.
-    height: u32,
     /// Set when `view` was replaced by the grown texture's: the bind groups that hold the old one are made again.
     pub replaced: bool,
     cache: IdMap<Glyph>,
@@ -58,6 +55,20 @@ pub(crate) struct TextAtlas {
     sp_row_h: u32,
 }
 
+/// An RGBA8 texture that can be sampled, written to and copied from: the atlases and the image pages.
+pub(crate) fn make_texture(device: &wgpu::Device, label: &str, width: u32, height: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
 /// Parses the bundled font (about 30 ms): can run on any thread.
 pub(crate) fn parse_font() -> Option<fontdue::Font> {
     fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).ok()
@@ -66,13 +77,11 @@ pub(crate) fn parse_font() -> Option<fontdue::Font> {
 impl TextAtlas {
     /// `font`: the bundled font when already parsed (`parse_font`, on another thread), else parsed here.
     pub fn new(device: &wgpu::Device, font: Option<fontdue::Font>) -> Self {
-        let texture = Self::make_texture(device, 2, 2);
+        let texture = make_texture(device, "osu-render atlas", 2, 2);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             font,
             device: device.clone(),
-            grown: false,
-            height: 2,
             replaced: false,
             cache: IdMap::default(),
             mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::GlyphAtlas, 16),
@@ -90,45 +99,31 @@ impl TextAtlas {
         }
     }
 
-    fn make_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("osu-render atlas"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        })
-    }
-
     /// Makes the atlas texture (2048 wide) at least `rows` tall, in powers of two, copying what it holds. The rows a glyph or
     /// sprite is placed on do not change, and the uv of a sprite are divided by the current height (a power of two: exact), so what
     /// is drawn is the same as from the full 2048 x 2048 texture. Glyph uv are made after the texture is full height
     /// (`insert` asks for all rows first), so none is cached at a smaller one.
     fn grow(&mut self, queue: &wgpu::Queue, rows: u32) {
         let want = rows.next_power_of_two().clamp(64, ATLAS_SIZE);
-        if self.grown && want <= self.height {
+        // the 2 x 2 white texture is narrower than the atlas until the first sprite or glyph grows it
+        let grown = self.texture.width() == ATLAS_SIZE;
+        if grown && want <= self.texture.height() {
             return;
         }
-        let texture = Self::make_texture(&self.device, ATLAS_SIZE, want);
-        if self.grown {
+        let texture = make_texture(&self.device, "osu-render atlas", ATLAS_SIZE, want);
+        if grown {
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
             encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo { texture: &self.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::Extent3d { width: ATLAS_SIZE, height: self.height, depth_or_array_layers: 1 },
+                self.texture.as_image_copy(),
+                texture.as_image_copy(),
+                self.texture.size(),
             );
             queue.submit([encoder.finish()]);
         }
-        let first = !self.grown;
-        self.grown = true;
-        self.height = want;
         self.texture = texture;
         self.mem.set(crate::gpu_mem::texture_bytes(ATLAS_SIZE, want, 4, 1));
         self.view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        if first {
+        if !grown {
             self.init_solid(queue);
         }
         self.replaced = true;
@@ -136,7 +131,7 @@ impl TextAtlas {
 
     /// The texture has all its rows (so no uv of a frame is ever computed for a shorter one).
     pub fn is_full_height(&self) -> bool {
-        self.grown && self.height == ATLAS_SIZE
+        self.texture.height() == ATLAS_SIZE
     }
 
     /// Makes the texture full height now: `Builder::build` calls it before any uv of a frame that draws text is made, so a sprite
@@ -272,7 +267,7 @@ impl TextAtlas {
     /// Atlas uv rectangle `[u0, v0, u1, v1]` of part `src = [x, y, w, h]` (picture pixels) of a sprite.
     pub fn sprite_uv(&self, index: u32, src: [f32; 4]) -> Option<[f32; 4]> {
         let r = self.sprites.get(index as usize)?;
-        let (sw, sh) = (ATLAS_SIZE as f32, self.height as f32);
+        let (sw, sh) = (ATLAS_SIZE as f32, self.texture.height() as f32);
         let (x, y) = (r.x as f32 + src[0].clamp(0.0, r.w as f32), r.y as f32 + src[1].clamp(0.0, r.h as f32));
         let (x1, y1) = ((x + src[2]).min((r.x + r.w) as f32), (y + src[3]).min((r.y + r.h) as f32));
         Some([x / sw, y / sh, x1 / sw, y1 / sh])
