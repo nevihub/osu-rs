@@ -115,6 +115,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     println!("adapter: {}", r.adapter_name());
+    r.set_fill_stats(true);
     // lazer's screen scaling (the settings file's): the frame is laid out for the rectangle, the picture shows the whole surface
     let _ = crate::settings::current();
     crate::scaling::update((w, h));
@@ -376,6 +377,28 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             st
         };
         println!("{}: t={t:.0} ms, {} draw calls, {} instances", path.display(), stats.draw_calls, stats.instances);
+        if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
+            println!("{}", crate::diag::gpu_report_line(&stats, (w, h)));
+            // the GPU's time arrives a frame or two later: draw the same scene again with timing on and report the median
+            if r.set_gpu_timing(true) {
+                let mut per: Vec<[u64; osu_render::PASS_KINDS]> = Vec::new();
+                for _ in 0..40 {
+                    let st = r.render(&scene).map_err(|e| e.to_string())?;
+                    r.wait_idle();
+                    if st.gpu_time.is_some() {
+                        per.push(st.gpu_pass_ns);
+                    }
+                }
+                if let Some(last) = per.last() {
+                    let total: Vec<u64> = per.iter().map(|p| p.iter().sum()).collect();
+                    let mut sorted = total.clone();
+                    sorted.sort_unstable();
+                    println!("gpu: time median {:.3} ms over {} frames; last frame by pass {:?}", sorted[sorted.len() / 2] as f64 / 1e6, per.len(), osu_render::PassKind::NAMES.iter().zip(last).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>());
+                }
+            } else {
+                println!("gpu: time not measured (the adapter has no timestamp queries)");
+            }
+        }
     }
     if bench && !bench_ms.is_empty() {
         let med = |v: &mut Vec<f64>| {

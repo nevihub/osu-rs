@@ -1,6 +1,8 @@
 use crate::buffered::{BufferGpu, PARAM_STRIDE};
 use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PAGES_PER_SET, PASS_STRIDE, PICTURE_SET_BASE};
-use crate::config::{BackendPreference, FrameStats, PresentPreference, RenderConfig, RenderError};
+use crate::config::{BackendPreference, FrameStats, PassKind, PresentPreference, RenderConfig, RenderError};
+use crate::fill;
+use crate::gpu_mem::{texture_bytes, Kind, Tracked};
 use crate::gpu_timer::GpuTimer;
 use crate::layout::Layout;
 use crate::scene::{Blend, Scene, SliderId, SpriteId};
@@ -16,6 +18,7 @@ mod startup;
 
 /// A picture of `create_picture`: its texture and the UI shader's bind group showing it.
 struct PictureGpu {
+    _mem: Tracked,
     texture: wgpu::Texture,
     _view: wgpu::TextureView,
     size: [u32; 2],
@@ -26,6 +29,8 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth2
 /// The staging copy `write_image` keeps for the next picture, at most this many bytes.
 const IMAGE_SCRATCH_KEEP: usize = 1 << 20;
 /// Width and height of an image page unless a picture needs a bigger one.
+/// A 4096 page starts as a texture of this size and grows with its pictures (power-of-two sizes only, so texel positions divide exactly).
+const PAGE_START: u32 = 256;
 const PAGE_SIZE: u32 = 4096; // 2048 saved ~2 MiB in the menu but moved pictures within pages (uv rounding, up to 1/255); kept at 4096 so pictures stay identical.
 
 #[repr(C)]
@@ -41,13 +46,14 @@ pub(crate) struct GrowBuf {
     cap: u64,
     usage: wgpu::BufferUsages,
     label: &'static str,
+    mem: Tracked,
 }
 
 impl GrowBuf {
     pub(crate) fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
         let cap = 4096;
         let buf = Self::make(device, label, usage, cap);
-        Self { buf, cap, usage, label }
+        Self { buf, cap, usage, label, mem: Tracked::new(Kind::Buffers, cap) }
     }
 
     fn make(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, cap: u64) -> wgpu::Buffer {
@@ -79,16 +85,23 @@ impl GrowBuf {
         }
         self.buf = Self::make(device, self.label, self.usage, cap);
         self.cap = cap;
+        self.mem.set(cap);
         true
     }
 }
 
 /// One texture of pictures added with `Renderer::add_image`, packed in rows (shelves).
 struct ImagePage {
+    _mem: Tracked,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// Width and height in texels.
+    /// Width and height in texels of the page as pictures are placed on it (the shelf packing's square).
     size: u32,
+    /// The texture's own width and height: a power of two that covers every placed picture, grown (copying the old texels) when a
+    /// picture is placed past it, so a page that holds one small picture is not `size` squared in memory. Equal to `size` for a
+    /// page that is not 4096.
+    w: u32,
+    h: u32,
     /// Next free texel of the current row, top of the row, height of the tallest picture in it.
     x: u32,
     y: u32,
@@ -99,7 +112,7 @@ struct ImagePage {
 
 enum Target {
     Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, _window: Arc<winit::window::Window> },
-    Offscreen { texture: wgpu::Texture, view: wgpu::TextureView },
+    Offscreen { texture: wgpu::Texture, view: wgpu::TextureView, _mem: Tracked },
 }
 
 /// GPU memory held by pictures, from [`Renderer::image_memory`].
@@ -117,7 +130,6 @@ pub struct ImageMemory {
 #[derive(Clone, Copy)]
 struct PassMode {
     first: bool,
-    last: bool,
     /// the first pass clears the image, later ones draw over it
     clear: bool,
     /// the scene's own view rectangle and playfield rectangle apply (the `under` and `over` scenes cover the whole surface)
@@ -126,6 +138,8 @@ struct PassMode {
     offscreen: bool,
     /// the clear colour is the view state's backdrop (a pass of an empty scene that clears behind a rounded frame)
     backdrop_clear: bool,
+    /// what the GPU timer calls this pass
+    kind: PassKind,
 }
 
 /// The image of one frame, from [`Renderer::acquire`]. Hand it to [`Renderer::render_to`].
@@ -158,6 +172,7 @@ pub struct Renderer {
     /// The size `write_globals` last wrote (the surface, or `Scene::view`).
     globals_size: [f32; 2],
     depth_view: wgpu::TextureView,
+    _depth_mem: Tracked,
     cfg: RenderConfig,
     present_mode: Option<wgpu::PresentMode>,
     adapter_name: String,
@@ -169,6 +184,11 @@ pub struct Renderer {
     /// `Some` when the device has timestamp queries.
     gpu_timer: Option<GpuTimer>,
     gpu_timing: bool,
+    /// [`Renderer::set_fill_sampling`]: measure every nth pass (0: never).
+    fill_every: u32,
+    fill_tick: u32,
+    /// This pass measures its fill (decided at the start of `record_pass`).
+    fill_stats: bool,
     /// A screenshot of the next drawn frame was asked for ([`Renderer::request_capture`]).
     capture_requested: bool,
     /// Whether the swap chain's images can be copied from (the surface was configured with `COPY_SRC`).
@@ -219,7 +239,7 @@ pub struct Renderer {
 
 /// framework: BufferedContainerDrawNode.PopulateContents (`drawBlurredFrameBuffer`, `drawGrayscaleFrameBuffer`): each pass draws the
 /// current buffer into the next effect buffer with blending off.
-fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[EffectRec], r: &Region, stats: &mut FrameStats) {
+fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[EffectRec], r: &Region, stats: &mut FrameStats, mut timer: Option<&mut GpuTimer>, fill: bool) {
     let entry = &fbs.entries[&r.id];
     for k in 0..r.effect_count {
         let index = r.effect_first + k;
@@ -236,7 +256,7 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: timer.as_mut().and_then(|t| t.pass_writes(PassKind::Effect)),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -248,6 +268,26 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
         pass.set_bind_group(1, &entry.tex[src].as_ref().expect("source buffer").src_group, &[]);
         pass.draw(0..3, 0..1);
         stats.draw_calls += 1;
+        if fill {
+            stats.pass_px += u64::from(entry.size[0]) * u64::from(entry.size[1]);
+        }
+    }
+}
+
+/// Adds one drawn quad of `px` pixels to the fill numbers; a quad over half of its `target_px` is a big one (and is printed
+/// when `OSU_RENDER_FILL` is set).
+fn note_fill(stats: &mut FrameStats, px: f32, target_px: f32, what: &str, set: u32, alpha: f32) {
+    stats.fill_px += px as u64;
+    // OSU_RENDER_FILL=2 also lists every quad over 2 % of the target
+    if px >= target_px * 0.02 && px < target_px * 0.5 && fill::log_level() == 2 {
+        println!("fill: medium {what} set {set} {:.1}% alpha {alpha:.2}", 100.0 * px / target_px);
+    }
+    if px >= target_px * 0.5 {
+        stats.big_quads += 1;
+        stats.big_quad_px += px as u64;
+        if fill::log_level() > 0 {
+            println!("fill: big {what} set {set} {:.0}% of the target, alpha {alpha:.2}", 100.0 * px / target_px);
+        }
     }
 }
 
@@ -277,8 +317,8 @@ fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -
     chain.iter().copied().find(|m| supported.contains(m)).unwrap_or(Fifo)
 }
 
-fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
-    device
+fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::TextureView, Tracked) {
+    let view = device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render depth"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -289,7 +329,9 @@ fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
-        .create_view(&wgpu::TextureViewDescriptor::default())
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    // Depth24PlusStencil8: 4 bytes a texel on most drivers
+    (view, Tracked::new(Kind::Depth, texture_bytes(w, h, 4, 1)))
 }
 
 fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, h: u32) -> Target {
@@ -304,7 +346,7 @@ fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, 
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    Target::Offscreen { texture, view }
+    Target::Offscreen { texture, view, _mem: Tracked::new(Kind::Target, texture_bytes(w, h, 4, 1)) }
 }
 
 /// Where `w` x `h` texels would go in the page (rows from the top, left to right): the top-left texel, and the
@@ -550,9 +592,11 @@ impl Renderer {
             let (d, f, b) = (device.clone(), format, bgl.clone());
             std::thread::Builder::new().name("ui-pipelines".into()).spawn(move || UiGpu::new(&d, f, &b)).expect("spawn the UI pipeline thread")
         });
+        let (depth_view, _depth_mem) = depth_texture(&device, w, h);
         let layout = Layout::for_window(w as f32, h as f32);
         let mut r = Self {
-            depth_view: depth_texture(&device, w, h),
+            depth_view,
+            _depth_mem,
             shape_buf: GrowBuf::new(&device, "shape instances", wgpu::BufferUsages::VERTEX),
             slider_inst_buf: GrowBuf::new(&device, "slider instances", wgpu::BufferUsages::VERTEX),
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
@@ -581,6 +625,9 @@ impl Renderer {
             supported_present: Vec::new(),
             gpu_timer: None,
             gpu_timing: false,
+            fill_every: u32::from(fill::log_level() > 0),
+            fill_tick: 0,
+            fill_stats: false,
             capture_requested: false,
             capture_ok: true,
             capture: None,
@@ -644,7 +691,7 @@ impl Renderer {
                 self.target = offscreen_target(&self.device, self.format, w, h);
             }
         }
-        self.depth_view = depth_texture(&self.device, w, h);
+        (self.depth_view, self._depth_mem) = depth_texture(&self.device, w, h);
         self.builder.layout = Layout::for_window(w as f32, h as f32);
         self.globals_size = [w as f32, h as f32];
         self.write_globals();
@@ -677,6 +724,19 @@ impl Renderer {
         }
         self.present_mode = Some(mode);
         Some(mode)
+    }
+
+    /// Turns the fill numbers of [`FrameStats`] on or off (`fill_px`, `pass_px`, `big_quads`): they walk every instance
+    /// drawn, so they are off unless asked for (or the `OSU_RENDER_FILL` environment variable is set, which also prints each big
+    /// quad). On: every frame.
+    pub fn set_fill_stats(&mut self, on: bool) {
+        self.fill_every = u32::from(on);
+    }
+
+    /// Fill numbers on every `n`th pass only (0: off). A frame that is not measured reports `FrameStats::target_px == 0`, which the
+    /// diagnostics skip, so their averages stay averages over the measured frames.
+    pub fn set_fill_sampling(&mut self, n: u32) {
+        self.fill_every = n;
     }
 
     /// Turns GPU timing on or off ([`FrameStats::gpu_time`]). Returns whether it is on, which it cannot be when the
@@ -812,7 +872,7 @@ impl Renderer {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let group = ui.view_group(&self.device, &view);
-        let pic = PictureGpu { texture, size: [width, height], group, _view: view };
+        let pic = PictureGpu { _mem: Tracked::new(Kind::Pictures, texture_bytes(width, height, 4, 1)), texture, size: [width, height], group, _view: view };
         let index = match self.pictures.iter().position(Option::is_none) {
             Some(i) => {
                 self.pictures[i] = Some(pic);
@@ -957,7 +1017,7 @@ impl Renderer {
         let pages = self.image_pages.iter().flatten().count() as u32;
         ImageMemory {
             pages,
-            bytes: self.image_pages.iter().flatten().map(|p| p.size as u64 * p.size as u64 * 4).sum(),
+            bytes: self.image_pages.iter().flatten().map(|p| p.w as u64 * p.h as u64 * 4).sum(),
             images: self.builder.images.iter().filter(|r| r.w != 0).count() as u32,
         }
     }
@@ -979,10 +1039,11 @@ impl Renderer {
             }
         };
         let page = self.image_pages[index].as_mut()?;
-        let page_size = page.size as f32;
         let (x, y) = shelf_place(page, pw, ph)?;
         page.live += 1;
-        self.builder.images.push(ImageRect { page: index as u32 + 1, page_size, x: x + 1, y: y + 1, w: width, h: height });
+        self.fit_image_page(index, x + pw, y + ph);
+        let page = self.image_pages[index].as_ref()?;
+        self.builder.images.push(ImageRect { page: index as u32 + 1, page_w: page.w as f32, page_h: page.h as f32, x: x + 1, y: y + 1, w: width, h: height });
         Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
     }
 
@@ -1021,18 +1082,10 @@ impl Renderer {
 
     /// Creates an image page (in a freed slot when there is one) and returns its index.
     fn new_image_page(&mut self, size: u32) -> usize {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("osu-render image page"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let page = Some(ImagePage { texture, view, size, x: 0, y: 0, row_h: 0, live: 0 });
+        // a 4096 page starts small and grows with its pictures (`fit_image_page`)
+        let (w, h) = if size == PAGE_SIZE { (PAGE_START, PAGE_START) } else { (size, size) };
+        let (texture, view) = self.make_page_texture(w, h);
+        let page = Some(ImagePage { _mem: Tracked::new(Kind::ImagePages, texture_bytes(w, h, 4, 1)), texture, view, size, w, h, x: 0, y: 0, row_h: 0, live: 0 });
         match self.image_pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.image_pages[i] = page;
@@ -1047,6 +1100,53 @@ impl Renderer {
                 i
             }
         }
+    }
+
+    fn make_page_texture(&self, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("osu-render image page"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (texture, view)
+    }
+
+    /// Makes the texture of page `index` big enough for texels up to `(need_x, need_y)`: the next powers of two, copying what the
+    /// page holds. The uv of every picture on the page is divided by the new size (exact: powers of two).
+    fn fit_image_page(&mut self, index: usize, need_x: u32, need_y: u32) {
+        let Some(p) = self.image_pages[index].as_ref() else { return };
+        if p.size != PAGE_SIZE || (need_x <= p.w && need_y <= p.h) {
+            return;
+        }
+        let (w, h) = (p.w.max(need_x.next_power_of_two()).min(PAGE_SIZE), p.h.max(need_y.next_power_of_two()).min(PAGE_SIZE));
+        let (texture, view) = self.make_page_texture(w, h);
+        if fill::log_level() > 0 {
+            println!("fill: image page {index} grows to {w}x{h} (need {need_x}x{need_y})");
+        }
+        let old = self.image_pages[index].as_mut().expect("page");
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { texture: &old.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::Extent3d { width: old.w, height: old.h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        old.texture = texture;
+        old.view = view;
+        old.w = w;
+        old.h = h;
+        old._mem.set(texture_bytes(w, h, 4, 1));
+        for r in self.builder.images.iter_mut().filter(|r| r.page as usize == index + 1) {
+            r.page_w = w as f32;
+            r.page_h = h as f32;
+        }
+        self.invalidate_set(index);
     }
 
     /// Page `page` came or went: the bind group of its set must be made again.
@@ -1351,7 +1451,7 @@ impl Renderer {
         let (own_view, radius) = if scene.view.is_some() { (scene.view, scene.corner_radius) } else { (vs.view, vs.corner_radius) };
         let round = radius > 0.0 && own_view.is_some();
         if !round && scene.under.is_none() && scene.over.is_none() {
-            return self.render_pass(frame, scene, PassMode { first: true, last: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false }, &vs);
+            return self.render_pass(frame, scene, PassMode { first: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false, kind: PassKind::Scene }, &vs);
         }
         let Frame { surface, view, acquire_time } = frame;
         let t0 = Instant::now();
@@ -1369,7 +1469,8 @@ impl Renderer {
         };
         let rounded = frame_view.is_some();
         // (scene, the scene's view applies, drawn into the frame texture, clears with the backdrop)
-        let mut passes: [Option<(&Scene, bool, bool, bool)>; 4] = [None; 4];
+        type PassSpec<'a> = (&'a Scene, bool, bool, bool, PassKind);
+        let mut passes: [Option<PassSpec>; 4] = [None; 4];
         let mut n = 0;
         macro_rules! add {
             ($p:expr) => {{
@@ -1378,18 +1479,18 @@ impl Renderer {
             }};
         }
         match scene.under.as_deref() {
-            Some(u) => add!((u, false, false, false)),
-            None if rounded => add!((&blank, false, false, true)),
+            Some(u) => add!((u, false, false, false, PassKind::Under)),
+            None if rounded => add!((&blank, false, false, true, PassKind::Compose)),
             None => {}
         }
         if rounded {
-            add!((scene, true, true, false));
-            add!((&composite, false, false, false));
+            add!((scene, true, true, false, PassKind::Scene));
+            add!((&composite, false, false, false, PassKind::Compose));
         } else {
-            add!((scene, true, false, false));
+            add!((scene, true, false, false, PassKind::Scene));
         }
         if let Some(o) = scene.over.as_deref() {
-            add!((o, false, false, false));
+            add!((o, false, false, false, PassKind::Over));
         }
         // one encoder and one submit for all of them: the copies and passes run in the order they were recorded
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1397,7 +1498,7 @@ impl Renderer {
         let mut cleared = false;
         let mut result = Ok(());
         for (k, pass) in passes.iter().take(n).enumerate() {
-            let Some((sc, use_view, offscreen, backdrop_clear)) = *pass else { unreachable!("the first n passes are set") };
+            let Some((sc, use_view, offscreen, backdrop_clear, kind)) = *pass else { unreachable!("the first n passes are set") };
             let target = match (&frame_view, offscreen) {
                 (Some(fv), true) => fv,
                 _ => &view,
@@ -1406,7 +1507,7 @@ impl Renderer {
             if !offscreen {
                 cleared = true;
             }
-            let mode = PassMode { first: k == 0, last: k + 1 == n, clear, use_view, offscreen, backdrop_clear };
+            let mode = PassMode { first: k == 0, clear, use_view, offscreen, backdrop_clear, kind };
             match self.record_pass(&mut encoder, target, sc, mode, &vs, acquire_time) {
                 Ok(st) => {
                     total.draw_calls += st.draw_calls;
@@ -1415,11 +1516,17 @@ impl Renderer {
                     total.pipeline_switches += st.pipeline_switches;
                     total.fb_reused += st.fb_reused;
                     total.fb_redraws += st.fb_redraws;
+                    total.fill_px += st.fill_px;
+                    total.target_px = total.target_px.max(st.target_px);
+                    total.pass_px += st.pass_px;
+                    total.big_quads += st.big_quads;
+                    total.big_quad_px += st.big_quad_px;
                     total.phases.build += st.phases.build;
                     total.phases.upload += st.phases.upload;
                     total.phases.encode += st.phases.encode;
                     if k == 0 {
                         total.gpu_time = st.gpu_time;
+                        total.gpu_pass_ns = st.gpu_pass_ns;
                     }
                 }
                 Err(e) => {
@@ -1430,7 +1537,7 @@ impl Renderer {
         }
         self.rounded_scratch = (blank, composite);
         result?;
-        self.submit_frame(encoder, surface, false, &mut total);
+        self.submit_frame(encoder, surface, true, &mut total);
         total.cpu_time = t0.elapsed();
         Ok(total)
     }
@@ -1464,7 +1571,7 @@ impl Renderer {
             });
             let tv = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let group = ui.view_group(&self.device, &tv);
-            let pic = PictureGpu { texture, size: [w, h], group, _view: tv };
+            let pic = PictureGpu { _mem: Tracked::new(Kind::Pictures, texture_bytes(w, h, 4, 1)), texture, size: [w, h], group, _view: tv };
             let index = match self.pictures.iter().position(Option::is_none) {
                 Some(i) => {
                     self.pictures[i] = Some(pic);
@@ -1527,6 +1634,10 @@ impl Renderer {
         acquire_time: std::time::Duration,
     ) -> Result<FrameStats, RenderError> {
         let t_build = Instant::now();
+        self.fill_stats = self.fill_every != 0 && {
+            self.fill_tick = self.fill_tick.wrapping_add(1);
+            self.fill_tick.is_multiple_of(self.fill_every)
+        };
         for &h in &scene.lazy_used {
             if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
                 self.upload_lazy(h);
@@ -1577,22 +1688,26 @@ impl Renderer {
             fbs.ensure_params_group(&self.device);
         }
         let mut stats = FrameStats { bytes_uploaded: uploaded, acquire_time, ..Default::default() };
+        if self.fill_stats {
+            stats.target_px = u64::from(self.width) * u64::from(self.height);
+        }
         let t_encode = Instant::now();
         stats.phases.build = t_upload - t_build;
         stats.phases.upload = t_encode - t_upload;
         if mode.first
             && let Some(t) = &mut self.gpu_timer
         {
-            stats.gpu_time = t.collect(&self.device);
+            if let Some((total, per)) = t.collect(&self.device) {
+                stats.gpu_time = Some(total);
+                stats.gpu_pass_ns = per;
+            }
+            t.begin_frame();
         }
-        // the frame's passes are several when containers are buffered: no timing then
-        let timestamp_writes = if has_regions || !(mode.first && mode.last) { None } else { self.gpu_timer.as_mut().and_then(|t| t.begin_frame()) };
         {
             let bg = if vrect.is_some() || mode.backdrop_clear { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
             let n = self.builder.batches.len();
             let mut i = 0usize;
             let mut main_begun = !mode.clear;
-            let mut timestamp_writes = timestamp_writes;
             self.target_stack.clear();
             loop {
                 {
@@ -1617,6 +1732,17 @@ impl Renderer {
                             (v, wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: c[3] as f64 }, top.is_some_and(|t| t.1), None)
                         }
                     };
+                    // the pixels of the pass's target, and the fill numbers of its quads
+                    let (tw, th) = match top {
+                        Some((r, _)) => {
+                            let sz = self.fbs.as_ref().expect("frame buffers").entries[&self.builder.regions[r as usize].id].size;
+                            (sz[0] as f32, sz[1] as f32)
+                        }
+                        None => (self.width as f32, self.height as f32),
+                    };
+                    if self.fill_stats && !begun {
+                        stats.pass_px += (tw * th) as u64;
+                    }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some(if region.is_some() { "osu-render frame buffer" } else { "osu-render frame" }),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1626,7 +1752,7 @@ impl Renderer {
                             ops: wgpu::Operations { load: if begun { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(color_load) }, store: wgpu::StoreOp::Store },
                         })],
                         depth_stencil_attachment: depth_att,
-                        timestamp_writes: timestamp_writes.take(),
+                        timestamp_writes: self.gpu_timer.as_mut().and_then(|t| t.pass_writes(if region.is_some() { PassKind::Container } else { mode.kind })),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
@@ -1680,6 +1806,12 @@ impl Renderer {
                         pass.draw(0..4, first..first + count);
                         stats.draw_calls += 1;
                         stats.instances += count;
+                        if self.fill_stats {
+                            for s in &self.builder.shapes[first as usize..(first + count) as usize] {
+                                let px = fill::shape_px(s, tw, th);
+                                note_fill(&mut stats, px, tw * th, "shape", set, s.color[3]);
+                            }
+                        }
                     }
                     Batch::Ui { first, count, set, blend_mode } => {
                         // a picture that was removed since the frame was built draws nothing
@@ -1722,6 +1854,16 @@ impl Renderer {
                         pass.draw(0..6, first..first + count);
                         stats.draw_calls += 1;
                         stats.instances += count;
+                        if self.fill_stats {
+                            for q in &self.builder.ui[first as usize..(first + count) as usize] {
+                                let px = fill::ui_px(q, tw, th);
+                                let what = if set >= PICTURE_SET_BASE { "ui picture" } else if set >= FB_SET_BASE { "ui frame buffer" } else { "ui" };
+                                note_fill(&mut stats, px, tw * th, what, set, (q.colours[0][1] >> 16) as f32 / 65535.0);
+                                if px >= tw * th * 0.5 && fill::log_level() > 0 {
+                                    println!("fill:   quad ids {:#x} rgb {:?} pa {:?} pb {:?} coord {:?}", q.ids, [q.colours[0][0] & 0xffff, q.colours[0][0] >> 16, q.colours[0][1] & 0xffff], q.pa, q.pb, q.coord);
+                                }
+                            }
+                        }
                     }
                     Batch::Sliders { first, count } => {
                         if bound != 2 {
@@ -1770,7 +1912,7 @@ impl Renderer {
                 } else {
                     self.target_stack.pop();
                     let fbs = self.fbs.as_mut().expect("frame buffers");
-                    run_effects(encoder, fbs, &self.builder.effects, &r, &mut stats);
+                    run_effects(encoder, fbs, &self.builder.effects, &r, &mut stats, self.gpu_timer.as_mut(), self.fill_stats);
                     fbs.entries.get_mut(&r.id).expect("entry").drawn = Some(r.version);
                 }
                 i += 1;
@@ -1990,4 +2132,27 @@ fn hash_bytes_128(bytes: &[u8]) -> (usize, u64, u64) {
         h2 = (h2.rotate_left(5) ^ byte as u64).wrapping_mul(K2);
     }
     (bytes.len(), h1 ^ h2.rotate_right(17), h2 ^ h1.rotate_right(29))
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    /// One completed readback followed by polls with nothing new gives one sample, not one per poll.
+    #[test]
+    fn a_gpu_result_is_handed_out_once() {
+        let mut r = pollster::block_on(Renderer::new_offscreen(64, 64, RenderConfig::default())).expect("no usable GPU adapter");
+        if !r.set_gpu_timing(true) {
+            eprintln!("adapter {} has no TIMESTAMP_QUERY: nothing to check", r.adapter_name());
+            return;
+        }
+        r.render(&Scene::new()).unwrap();
+        r.wait_idle();
+        let (device, timer) = (r.device.clone(), r.gpu_timer.as_mut().expect("timer"));
+        let first = timer.collect(&device);
+        assert!(first.is_some(), "the finished readback is picked up");
+        for _ in 0..5 {
+            assert!(timer.collect(&device).is_none(), "the same frame is not reported again");
+        }
+    }
 }

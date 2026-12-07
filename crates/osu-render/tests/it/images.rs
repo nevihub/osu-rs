@@ -180,11 +180,12 @@ fn pages_beyond_one_bind_group_keep_draw_order() {
 #[test]
 fn page_sizes_follow_the_pictures() {
     let mut r = renderer(32, 32, [0.0, 0.0, 0.0, 1.0]);
+    // a standard page is a 4096 square to place pictures on, but its texture is only as big (powers of two) as they need
     r.add_image(&solid(100, 100, [1, 2, 3, 255]), 100, 100).unwrap();
-    assert_eq!(r.image_memory().bytes, 4096 * 4096 * 4);
+    assert_eq!(r.image_memory().bytes, 256 * 256 * 4);
     // With 4096 pages (the largest allowed), a 3000 px picture shares the first page.
     r.add_image(&solid(3000, 100, [1, 2, 3, 255]), 3000, 100).unwrap();
-    assert_eq!(r.image_memory().bytes, 4096 * 4096 * 4);
+    assert_eq!((r.image_memory().pages, r.image_memory().bytes), (1, 4096 * 256 * 4));
 }
 
 #[test]
@@ -286,4 +287,29 @@ fn page_added_after_first_render_draws() {
     r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
     assert!(near(px(&img, 36, 16), [0, 255, 0, 255], 2), "got {:?}", px(&img, 36, 16));
+}
+
+/// An image page is only as big as its pictures (powers of two), grows when a picture is placed past it, and a picture already on
+/// it draws the same bytes after the page grew (the uv are divided by exact powers of two).
+#[test]
+fn a_page_grows_with_its_pictures_and_keeps_pixels() {
+    let mut r = renderer(96, 96, BLUE_BG);
+    let tex: Vec<u8> = (0..37 * 29).flat_map(|i| [(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 255 - (i % 90) as u8]).collect();
+    let id = r.add_image(&tex, 37, 29).unwrap();
+    assert_eq!(r.image_memory().bytes, 256 * 256 * 4, "one small picture: a 256 x 256 texture, not 4096 x 4096");
+    let draw = |r: &mut Renderer| {
+        let mut s = Scene::new();
+        s.set_window_space(true);
+        s.image(id, [48.0, 48.0], [91.3, 70.7], 0.3, [1.0; 4], Blend::Alpha);
+        r.render(&s).unwrap();
+        r.read_pixels().unwrap()
+    };
+    let before = draw(&mut r);
+    // a wide picture and a tall one: the page becomes 4096 wide, then taller
+    r.add_image(&solid(3000, 40, [9, 9, 9, 255]), 3000, 40).unwrap();
+    r.add_image(&solid(60, 700, [9, 9, 9, 255]), 60, 700).unwrap();
+    assert_eq!(r.image_memory().pages, 1);
+    assert_eq!(r.image_memory().bytes, 4096 * 1024 * 4);
+    let after = draw(&mut r);
+    assert_eq!(before.as_raw(), after.as_raw());
 }

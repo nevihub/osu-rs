@@ -1,6 +1,6 @@
 //! Renders small scenes offscreen and checks pixels. Needs a GPU adapter; without one the test fails.
 
-use osu_render::{rgb8, Blend, RenderConfig, Renderer, Scene, SliderId};
+use osu_render::{rgb8, Align, Blend, RenderConfig, Renderer, Scene, SliderId};
 
 fn renderer(w: u32, h: u32) -> Renderer {
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
@@ -396,6 +396,42 @@ fn offscreen_adapter_is_the_requested_one() {
             assert!(name.contains("basic render") || name.contains("warp") || name.contains("llvmpipe"), "not a software adapter: {name}");
         } else {
             assert!(name.contains(&want.to_ascii_lowercase()), "{name} is not {want}");
+        }
+    }
+}
+
+/// A sprite drawn before the text that first grows the atlas in the same scene: its uv are made for the texture that is bound when
+/// it is drawn, so it shows its own texels (the same pixels as when the atlas was already full).
+#[test]
+fn a_sprite_before_the_first_text_samples_its_own_texels() {
+    let mut rgba = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            rgba.extend_from_slice(&[(x * 60) as u8, (y * 60) as u8, 200, 255]);
+        }
+    }
+    let draw = |text_first: bool| {
+        let mut r = renderer(320, 240);
+        let id = r.add_sprite(&rgba, 4, 4, true).expect("sprite fits");
+        let mut s = Scene::new();
+        if text_first {
+            s.text([10.0, 10.0], 20.0, [1.0; 4], Align::Left, "A");
+        }
+        s.sprite(id, [0.0, 0.0, 4.0, 4.0], [256.0, 192.0], [80.0, 80.0], 0.0, [1.0; 4], Blend::Alpha);
+        if !text_first {
+            s.text([10.0, 10.0], 20.0, [1.0; 4], Align::Left, "A");
+        }
+        r.render(&s).unwrap();
+        let c = r.playfield_to_screen([256.0, 192.0]);
+        (r.read_pixels().unwrap(), c)
+    };
+    // the text comes after the sprite (the atlas grows during this frame) and before it (grown by the time the sprite is made)
+    let (late, c) = draw(false);
+    let (early, _) = draw(true);
+    for dx in [-30.0, -10.0, 10.0, 30.0] {
+        for dy in [-30.0, 10.0, 30.0] {
+            let p = [c[0] + dx, c[1] + dy];
+            assert!(close(px(&late, p), px(&early, p), 1), "at {p:?}: {:?} vs {:?}", px(&late, p), px(&early, p));
         }
     }
 }

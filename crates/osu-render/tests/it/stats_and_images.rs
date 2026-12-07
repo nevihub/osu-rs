@@ -42,7 +42,9 @@ fn gpu_time_arrives_a_frame_or_two_later_and_only_when_on() {
         if st.gpu_time.is_some() && first.is_none() {
             first = Some(i);
         }
-        last = st.gpu_time;
+        if st.gpu_time.is_some() {
+            last = st.gpu_time;
+        }
         // Let the GPU run ahead only a little, as a presenting frame loop would.
         if i % 2 == 1 {
             r.wait_idle();
@@ -105,7 +107,9 @@ fn freeing_pictures_gives_pages_back() {
     let m = r.image_memory();
     println!("after adding: {m:?}");
     assert_eq!((m.pages, m.images), (2, 24));
-    let page_bytes = m.bytes / 2;
+    // the first page holds 16 pictures (4096 rows), the second 8 (2048 rows): a page's texture is as big as its pictures need
+    assert_eq!(m.bytes, (4096 * 4096 + 4096 * 2048) * 4);
+    let page_bytes = 4096 * 4096 * 4;
 
     // Freeing some does not drop a page that still holds pictures; the freed ones stop working.
     assert!(r.remove_image(ids[0]));

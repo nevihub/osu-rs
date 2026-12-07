@@ -1127,6 +1127,8 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         };
         // one renderer in this process: its atlas keeps the pictures, so the registry's pixel copies can go once uploaded
         osu_render::release_ui_pixels_after_upload(true);
+        // the overdraw numbers of the diagnostics: a walk over the frame's instances on every 32nd frame only
+        r.set_fill_sampling(32);
         let use_render_thread = self.args.render_thread || set.render_thread;
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
         println!("adapter: {} ({:?}), present mode: {:?}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), if use_render_thread { "on" } else { "off" });
@@ -1139,6 +1141,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "present_mode": r.present_mode().map(|m| format!("{m:?}")),
                 "surface_format": format!("{:?}", r.surface_format()),
                 "render_thread": use_render_thread,
+                "gpu_timestamps_supported": r.gpu_timing_supported(),
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
         );

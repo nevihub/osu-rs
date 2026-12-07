@@ -189,7 +189,10 @@ const GROUP_MAX: usize = 32;
 pub(crate) struct ImageRect {
     pub page: u32,
     /// Width and height of the page in texels.
-    pub page_size: f32,
+    /// The texture's width and height, which are what a texel position is divided by (a power of two for a page that grows, so
+    /// the quotient is exact and does not depend on how much of the page is allocated).
+    pub page_w: f32,
+    pub page_h: f32,
     pub x: u32,
     pub y: u32,
     pub w: u32,
@@ -295,10 +298,9 @@ impl FrameBuilder {
             return self.atlas.sprite_uv(index, src).map(|uv| (0, uv));
         }
         let r = self.images.get((index - IMAGE_BASE) as usize).filter(|r| r.w != 0)?;
-        let s = r.page_size;
         let (x, y) = (r.x as f32 + src[0].clamp(0.0, r.w as f32), r.y as f32 + src[1].clamp(0.0, r.h as f32));
         let (x1, y1) = ((x + src[2]).min((r.x + r.w) as f32), (y + src[3]).min((r.y + r.h) as f32));
-        Some((r.page, [x / s, y / s, x1 / s, y1 / s]))
+        Some((r.page, [x / r.page_w, y / r.page_h, x1 / r.page_w, y1 / r.page_h]))
     }
 
     /// Size in pixels of a sprite of either kind.
@@ -360,6 +362,10 @@ impl FrameBuilder {
         self.slab = 1.0 / scene.slider_count.max(1) as f32;
         if self.atlas.full {
             self.atlas.reset();
+        }
+        // Glyphs need the whole atlas texture: make it so before any sprite uv of this frame is divided by its height.
+        if !self.atlas.is_full_height() && scene.cmds.iter().any(|c| matches!(c, Cmd::Text { .. } | Cmd::Stable { .. })) {
+            self.atlas.ensure_full_height(queue);
         }
         // Keep what the previous frame drew: callers may draw it by id alone.
         self.arena.evict_over_budget(self.frame - 1, self.mesh_budget);

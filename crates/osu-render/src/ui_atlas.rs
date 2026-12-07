@@ -32,6 +32,7 @@ pub(crate) const PAGES_PER_SET: u32 = 8;
 const PAGE_PX: usize = UI_PAGE as usize;
 
 pub(crate) struct UiPage {
+    _mem: crate::gpu_mem::Tracked,
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     /// The page number the registry's placement gave it.
@@ -167,7 +168,7 @@ impl UiAtlas {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let levels = [vec![0u8; PAGE_PX * PAGE_PX * 4], vec![0u8; PAGE_PX * PAGE_PX], vec![0u8; PAGE_PX * PAGE_PX / 4]];
-        let page = Some(UiPage { texture, view, global, levels, live: 0 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(UI_PAGE, UI_PAGE, 4, MIP_LEVELS)), texture, view, global, levels, live: 0 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -253,6 +254,9 @@ impl UiAtlas {
         if w.max(h) > device.limits().max_texture_dimension_2d {
             return None;
         }
+        if crate::fill::log_level() > 0 {
+            println!("fill: standalone picture {w}x{h}, max alpha {} max rgb {}", data.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0), data.rgba.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2])).max().unwrap_or(0));
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render ui standalone picture"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -290,7 +294,7 @@ impl UiAtlas {
             upload(level, nw as u32, nh as u32, &out);
             (lw, lh, above) = (nw, nh, out);
         }
-        let page = Some(UiPage { texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], live: 1 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], live: 1 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;

@@ -238,6 +238,12 @@ pub struct PlayDiag {
     pub gpu: Hist,
     /// The swap chain's wait at the start of a frame (`Renderer::acquire`), which is not work.
     pub acquire: Hist,
+    /// The GPU time of each kind of render pass (`osu_render::PassKind`), when GPU timing is on.
+    pub gpu_pass: [Hist; osu_render::PASS_KINDS],
+    /// Fill numbers of the frames (`FrameStats::fill_px` and the rest): frames counted, then per measure the sum and the largest.
+    fill_frames: u64,
+    fill: [[u64; 2]; 4],
+    surface_px: u64,
     /// Summed over the frames: draw calls, pipeline switches, instances, bytes uploaded, UI quads' share left out.
     pub counts: [u64; 4],
     pub counts_max: [u64; 4],
@@ -340,6 +346,17 @@ impl PlayDiag {
         self.acquire.record_us(s.acquire_time.as_micros() as u64);
         if let Some(g) = s.gpu_time {
             self.gpu.record_us(g.as_micros() as u64);
+            for (h, ns) in self.gpu_pass.iter_mut().zip(s.gpu_pass_ns) {
+                h.record_us(ns / 1000);
+            }
+        }
+        if s.target_px > 0 {
+            self.fill_frames += 1;
+            self.surface_px = s.target_px;
+            for (f, v) in self.fill.iter_mut().zip([s.fill_px, s.pass_px, u64::from(s.big_quads), s.big_quad_px]) {
+                f[0] += v;
+                f[1] = f[1].max(v);
+            }
         }
     }
 
@@ -401,6 +418,25 @@ impl PlayDiag {
             m.insert("acquire_wait".into(), self.acquire.to_json());
             if self.gpu.count() > 0 {
                 m.insert("gpu_time".into(), self.gpu.to_json());
+                let names = osu_render::PassKind::NAMES;
+                m.insert("gpu_pass_time".into(), Value::Object(names.iter().zip(&self.gpu_pass).filter(|(_, h)| h.max_ms() > 0.0).map(|(n, h)| ((*n).to_string(), h.to_json())).collect()));
+            } else {
+                m.insert("gpu_time_note".into(), json!("not measured: GPU timing is off (set OSU_RS_GPU_TIMING=1 or open the stats overlay with Ctrl+F11) or the adapter has no timestamp queries (see session gfx.gpu_timestamps_supported)"));
+            }
+            if self.fill_frames > 0 {
+                let (n, area) = (self.fill_frames as f64, self.surface_px.max(1) as f64);
+                let f = |i: usize| json!({ "avg": r3(self.fill[i][0] as f64 / n / area), "max": r3(self.fill[i][1] as f64 / area) });
+                m.insert(
+                    "gpu_fill".into(),
+                    json!({
+                        "note": "in surface areas: quads = summed area of the shape and UI quads drawn (slider meshes not counted); passes = clears of the window and container buffers plus blur passes; big = quads covering half a target or more",
+                        "surface_px": self.surface_px,
+                        "quads_x_surface": f(0),
+                        "passes_x_surface": f(1),
+                        "big_quads": { "avg": r3(self.fill[2][0] as f64 / n), "max": self.fill[2][1] },
+                        "big_quads_x_surface": f(3),
+                    }),
+                );
             }
             let n = self.phases[0].count().max(1) as f64;
             let counts: Map<String, Value> = ["draw_calls", "pipeline_switches", "instances", "bytes_uploaded"]
@@ -438,6 +474,22 @@ impl PlayDiag {
             }),
         );
         m.insert("restarts".into(), json!(self.restarts));
+        let g = osu_render::gpu_memory();
+        m.insert(
+            "gpu_memory_mb".into(),
+            json!({
+                "note": "counted by osu-render from the sizes it asks for, at the end of the play; the swap chain's images (about 3 of the surface) and the driver's own use are not in it",
+                "total": mb(g.total()),
+                "ui_atlas_pages": mb(g.ui_pages),
+                "image_pages": mb(g.image_pages),
+                "glyph_atlas": mb(g.glyph_atlas),
+                "pictures": mb(g.pictures),
+                "container_buffers": mb(g.frame_buffers),
+                "depth_stencil": mb(g.depth),
+                "offscreen_target": mb(g.target),
+                "instance_and_mesh_buffers": mb(g.buffers),
+            }),
+        );
         m
     }
 }
@@ -815,6 +867,33 @@ pub fn process_cpu_ms() -> Option<f64> {
     None
 }
 
+/// One line of the GPU memory by kind and the last frame's fill numbers (`OSU_RS_GPU_REPORT=1` in an offscreen run).
+pub fn gpu_report_line(s: &osu_render::FrameStats, size: (u32, u32)) -> String {
+    let m = osu_render::gpu_memory();
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let area = f64::from(size.0) * f64::from(size.1);
+    format!(
+        "gpu: memory {:.1} MB (ui pages {:.1}, image pages {:.1}, glyph atlas {:.1}, pictures {:.1}, frame buffers {:.1}, depth {:.1}, target {:.1}, buffers {:.1}); fill {:.2}x quads + {:.2}x passes of {}x{}, {} big quads ({:.2}x), {} draws, {} instances",
+        mb(m.total()),
+        mb(m.ui_pages),
+        mb(m.image_pages),
+        mb(m.glyph_atlas),
+        mb(m.pictures),
+        mb(m.frame_buffers),
+        mb(m.depth),
+        mb(m.target),
+        mb(m.buffers),
+        s.fill_px as f64 / area,
+        s.pass_px as f64 / area,
+        size.0,
+        size.1,
+        s.big_quads,
+        s.big_quad_px as f64 / area,
+        s.draw_calls,
+        s.instances
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,6 +946,30 @@ mod tests {
             p.frame_interval(Duration::from_secs_f64(ms / 1000.0));
         }
         assert_eq!(p.over, [4, 3, 2]);
+    }
+
+    #[test]
+    fn gpu_pass_times_fill_and_memory_reach_the_json() {
+        let mut p = PlayDiag::default();
+        let mut s = osu_render::FrameStats { gpu_time: Some(Duration::from_micros(3000)), ..Default::default() };
+        s.gpu_pass_ns[osu_render::PassKind::Scene as usize] = 2_000_000;
+        s.gpu_pass_ns[osu_render::PassKind::Effect as usize] = 1_000_000;
+        s.target_px = 1000;
+        s.fill_px = 1500;
+        s.pass_px = 1000;
+        s.big_quads = 2;
+        s.big_quad_px = 1000;
+        p.render_phases(&s);
+        let m = p.to_json();
+        assert!(m["gpu_pass_time"]["scene"]["max_ms"].as_f64().unwrap() > 1.9);
+        assert!(m["gpu_pass_time"]["effect"].is_object());
+        assert!(m["gpu_pass_time"].get("under").is_none(), "passes that never ran are left out");
+        assert_eq!(m["gpu_fill"]["quads_x_surface"]["avg"], 1.5);
+        assert_eq!(m["gpu_fill"]["big_quads"]["max"], 2);
+        assert!(m["gpu_memory_mb"]["total"].is_number());
+        // without GPU timing the note says why there is no per-pass time
+        let m = PlayDiag::default().to_json();
+        assert!(m.get("gpu_pass_time").is_none());
     }
 
     #[test]

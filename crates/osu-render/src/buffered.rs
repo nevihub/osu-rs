@@ -180,6 +180,7 @@ pub(crate) struct FbTex {
     pub ui_group: wgpu::BindGroup,
     pub src_group: wgpu::BindGroup,
     _texture: wgpu::Texture,
+    _mem: crate::gpu_mem::Tracked,
 }
 
 /// The frame buffers of one container (`BufferedDrawNodeSharedData`): the main buffer and the two effect buffers.
@@ -336,7 +337,7 @@ impl BufferGpu {
                     ],
                 });
                 let ui_group = ui_group(&view);
-                e.tex[k] = Some(FbTex { view, ui_group, src_group, _texture: texture });
+                e.tex[k] = Some(FbTex { view, ui_group, src_group, _texture: texture, _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::FrameBuffers, crate::gpu_mem::texture_bytes(size[0], size[1], 4, 1)) });
                 // a fresh texture has nothing in it
                 e.drawn = None;
             }

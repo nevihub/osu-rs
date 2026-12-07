@@ -49,6 +49,28 @@ impl Default for RenderConfig {
     }
 }
 
+/// The kinds of render pass whose GPU time is reported separately ([`FrameStats::gpu_pass_ns`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassKind {
+    /// The scene itself: the window (or the rounded frame's texture) and the segments between its buffered containers.
+    Scene,
+    /// The `under` scene, over the whole surface.
+    Under,
+    /// The `over` scene, over the whole surface.
+    Over,
+    /// The pass that puts a rounded frame on the surface (and the empty scene that clears behind it).
+    Compose,
+    /// A buffered container's content drawn into its frame buffer.
+    Container,
+    /// A blur or grayscale pass of a buffered container.
+    Effect,
+}
+/// Number of [`PassKind`]s.
+pub const PASS_KINDS: usize = 6;
+impl PassKind {
+    pub const NAMES: [&'static str; PASS_KINDS] = ["scene", "under", "over", "compose", "container", "effect"];
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
     /// CPU time spent inside `render` (acquire wait, build, upload, encode, submit, present call); inside `render_to`
@@ -70,6 +92,23 @@ pub struct FrameStats {
     ///
     /// [`Renderer::set_gpu_timing`]: crate::Renderer::set_gpu_timing
     pub gpu_time: Option<std::time::Duration>,
+    /// The part of `gpu_time` each [`PassKind`] took, in nanoseconds (same frame as `gpu_time`; zeros when it is `None`).
+    /// Passes after the twelfth of a frame are not timed.
+    pub gpu_pass_ns: [u64; PASS_KINDS],
+    /// With [`Renderer::set_fill_stats`] on: the summed screen area, in pixels, of the shape and UI quads drawn (clamped to the
+    /// pass's target; slider meshes are not counted). Divide by the surface area for the overdraw factor.
+    ///
+    /// [`Renderer::set_fill_stats`]: crate::Renderer::set_fill_stats
+    pub fill_px: u64,
+    /// With fill stats on: the pixels of the surface (the unit of the overdraw factor).
+    pub target_px: u64,
+    /// With fill stats on: the pixels of the whole-target passes: each pass's clear (the window, a container's buffer) and every
+    /// blur or grayscale pass.
+    pub pass_px: u64,
+    /// With fill stats on: quads that cover at least half of their target, a background, a dim, a flash.
+    pub big_quads: u32,
+    /// With fill stats on: the pixels of those big quads.
+    pub big_quad_px: u64,
     /// Buffered containers whose frame buffers were redrawn this frame.
     pub fb_redraws: u32,
     /// Buffered containers drawn from the buffers of an earlier frame (their content had not changed).
