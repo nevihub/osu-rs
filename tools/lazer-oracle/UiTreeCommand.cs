@@ -125,6 +125,18 @@ namespace LazerOracle
         /// <summary>--pause-at ms (player targets): Player.Pause() is called at that time (the real pause, which a replay-less play allows).</summary>
         public static double? PauseAt;
 
+        /// <summary>--window-inactive (player-loader): GameHost.IsActive is held false for the whole run, as when the window is in the background; the loader then reads not-ready and shows "Loading paused...".</summary>
+        public static bool WindowInactive;
+
+        /// <summary>--results-flair (results): the screen is shown as after a play (a Player is cached for it, as <c>ResultsScreen.player</c> resolves), so the score panel plays its flair (the accuracy circle and the 3 s roll of the counters) and the retry button exists.</summary>
+        public static bool ResultsFlair;
+
+        /// <summary>--window-active-at ms (with --window-inactive): the window is active again from that time (ms after the screen is ready).</summary>
+        public static double? WindowActiveAt;
+
+        /// <summary>--freeze-player-load (player-loader): the stepped clock stands still while the loader's player is loading, so the load takes no screen time and a run is the same every time (without it the player's load ends at a wall-clock moment).</summary>
+        public static bool FreezePlayerLoad;
+
         /// <summary>--set-folder DIR (player targets): the files of DIR (the map's .osu given by --map, its pictures, sounds and skin.ini) are zipped into an .osz and imported into the scratch realm, and the player plays that imported set, so lazer's own
         /// <c>LegacyBeatmapSkin</c> and <c>BeatmapSkinProvidingContainer</c> serve the map's own skin files (a bare .osu has none).</summary>
         public static string? SetFolder;
@@ -729,6 +741,13 @@ namespace LazerOracle
 
                             var loader = new PlayerLoader(() => player);
                             root = loader;
+                            snapshotExtra = () =>
+                            {
+                                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+                                var cp = loader.CurrentPlayer;
+                                bool rg = (bool)typeof(PlayerLoader).GetProperty("ReadyForGameplay", any)!.GetValue(loader)!;
+                                return "\"loader\": {\"player_state\": \"" + (cp?.LoadState.ToString() ?? "none") + "\", \"ready_for_gameplay\": " + (rg ? "true" : "false") + ", \"host_active\": " + (Host.IsActive.Value ? "true" : "false") + "}";
+                            };
                             ready = () => loader.LoadState >= LoadState.Loaded && loader.IsCurrentScreen() && settled(loader);
                             RootDescription = "PlayerLoader (autoplay of the given map)";
                             deferredPush = () => stack.Push(loader);
@@ -1320,7 +1339,20 @@ namespace LazerOracle
 
                     case "results":
                     {
-                        Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
+                        stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
+                        if (ResultsFlair)
+                        {
+                            // a finished solo play: a SoloPlayer (not a ReplayPlayer) is what the results screen resolves; it is never loaded
+                            var flairPlayer = new SoloPlayer();
+                            Add(new DependencyProvidingContainer
+                            {
+                                RelativeSizeAxes = Axes.Both,
+                                CachedDependencies = new (Type, object)[] { (typeof(Player), flairPlayer) },
+                                Child = stack,
+                            });
+                        }
+                        else
+                            Add(stack);
                         var info = new ScoreInfo(map!.Working.BeatmapInfo, map.Ruleset.RulesetInfo)
                         {
                             Accuracy = 0.9654,
@@ -1333,7 +1365,7 @@ namespace LazerOracle
                             MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                         };
                         if (SyntheticHitEvents) info.HitEvents = syntheticHitEvents(map.Working, map.Ruleset.RulesetInfo);
-                        var screen = new osu.Game.Screens.Ranking.SoloResultsScreen(info);
+                        var screen = new osu.Game.Screens.Ranking.SoloResultsScreen(info) { AllowRetry = ResultsFlair }; // SubmittingPlayer.CreateResults sets AllowRetry = true
                         root = screen;
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
                         RootDescription = "SoloResultsScreen with a made-up ScoreInfo";
@@ -1560,6 +1592,12 @@ namespace LazerOracle
                     return;
                 }
 
+                if (WindowInactive && Host.IsActive is osu.Framework.Bindables.Bindable<bool> activeBindable)
+                {
+                    bool active = WindowActiveAt != null && startHostTime != null && Clock.CurrentTime - startHostTime.Value + 1e-6 >= WindowActiveAt.Value;
+                    if (activeBindable.Value != active) activeBindable.Value = active;
+                }
+
                 if (startHostTime == null && ready())
                 {
                     startHostTime = Clock.CurrentTime;
@@ -1582,6 +1620,9 @@ namespace LazerOracle
                 }
                 else if (startHostTime != null && TraceOn)
                     FreezeHost!.Frozen = screensLoading();
+
+                if (FreezePlayerLoad && startHostTime != null && root is PlayerLoader freezeLoader)
+                    FreezeHost!.Frozen = freezeLoader.CurrentPlayer?.LoadState == LoadState.Loading;
             }
 
             protected override void UpdateAfterChildren()

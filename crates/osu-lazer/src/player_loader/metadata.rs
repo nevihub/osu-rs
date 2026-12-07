@@ -251,11 +251,14 @@ impl MetadataDisplay {
         }
         self.user_blocked = value;
         if value {
-            // `using (BeginDelayedSequence(500))` delays `this`, not the child it animates
+            // `using (BeginDelayedSequence(500))`: recursive by default, so the child's transforms start 500 ms later (PROVEN against the
+            // oracle's `--window-inactive` capture, reference/golden/loader-inactive: the layer's alpha is 0 until 500 ms after the block)
+            tree.begin_delayed_sequence(self.root, 500.0, true);
             let s = tree.apply_op(self.blocking, Op::FadeIn { duration: 300.0, easing: Easing::Out });
             let s = tree.seq_then(s, 0.0);
             tree.seq_append_op(s, Op::FadeTo { alpha: 0.6, duration: 1000.0, easing: Easing::In });
             tree.seq_loop(s, 0.0);
+            tree.end_delayed_sequence(self.root, 500.0, true);
         } else {
             tree.apply_op(self.blocking, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
         }

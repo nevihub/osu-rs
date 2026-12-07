@@ -252,7 +252,7 @@ impl GameplayMenuOverlay {
 
 /// lazer: `double.FormatAccuracy()` = `ToLocalisableString("0.00%")`
 pub fn format_accuracy(accuracy: f64) -> String {
-    format!("{:.2}%", accuracy * 100.0)
+    crate::hud::util::format_accuracy(accuracy)
 }
 
 /// `new FailOverlay { OnRetry, OnQuit }` (`Header` is `GameplayMenuOverlayStrings.FailedHeader`, "failed"): no Continue button, `Back` presses the

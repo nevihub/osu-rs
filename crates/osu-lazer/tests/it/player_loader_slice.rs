@@ -410,3 +410,66 @@ fn a_short_reference_score_matches_the_oracle() {
     assert!(nodes_of(&s, "SettingsButton").is_empty());
     assert!(texts_of(&s).join(" ").contains("too  short"));
 }
+
+/// The window in the background: the oracle's `--window-inactive --freeze-player-load` runs (`reference/golden/loader-inactive/{a,b}`; `b` also
+/// `--window-active-at 2500`), 100 ms apart. The player is loaded, the loader is not ready for play, and the metadata display fades in its
+/// "Loading paused..." layer 500 ms after the block (lazer: PlayerLoader.Update, BeatmapMetadataDisplay.UserBlocked). The layer (`0.1.0.0.3.2`)
+/// must match at every snapshot; from 1100 ms (the loading spinner's fade-out and the rating chip's arrival, which the frozen oracle clock lets
+/// finish earlier, are over) only the known settings-pane nodes may differ, up to `last_compared` (the push of the player changes the tree).
+fn inactive_check(dir: &str, active_at: Option<f64>, count: u32, last_compared: f64) -> String {
+    let golden = root().join(format!("reference/golden/loader-inactive/{dir}/player-loader.json"));
+    if !golden.exists() {
+        skipped!("no golden {}", golden.display());
+        return String::new();
+    }
+    let times: Vec<f64> = (0..count).map(|i| f64::from(i) * 100.0).collect();
+    let Some(mut s) = slice_with(1920, 1080, &times, &linear(), 0.0, LoaderConfig::default()) else { return String::new() };
+    s.host.window_active = false;
+    let end = f64::from(count - 1) * 100.0;
+    let mut i = 0i64;
+    while i as f64 * 4.0 <= end {
+        let t = i as f64 * 4.0;
+        s.host.window_active = active_at.is_some_and(|at| t >= at);
+        s.step(t);
+        i += 1;
+    }
+    let dir_tmp = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    std::fs::create_dir_all(&dir_tmp).expect("temp dir");
+    let ours = dir_tmp.join(format!("pl-inactive-{dir}.json"));
+    s.write_document(&ours).expect("write the dump");
+    let (ok, text) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]).expect("python");
+    assert!(ok || !text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
+    let mut time = -1.0f64;
+    let mut seen = 0;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("tree t=") {
+            time = rest.split_whitespace().next().and_then(|t| t.parse().ok()).expect("time");
+            seen += 1;
+        } else if let Some(rest) = line.trim_start().strip_prefix('[') {
+            let (category, rest) = rest.split_once("] ").expect("category");
+            let (name, rest) = rest.split_once(" [p:").expect("name");
+            let path = rest.split_once(']').expect("path").0;
+            // before 1100 ms the whole metadata display is a few pixels off in geometry: the rating chip arrives in the oracle at a different
+            // moment (its difficulty calculation runs on a thread; the frozen clock lets it finish at once), and the display's auto size follows it
+            assert!(!path.starts_with("0.1.0.0.3.2") || time > last_compared || (category == "geometry" && time < 1100.0), "t={time}: the loading-paused layer differs: {line}\n{text}");
+            if (1100.0..=last_compared).contains(&time) {
+                assert!(known_steady(name, path), "t={time}: a node differs and is not known to: {line}\n{text}");
+            }
+        }
+    }
+    assert_eq!(seen, count, "snapshots compared:\n{text}");
+    format!("{:?}", s.events.iter().map(|(t, e)| (*t, format!("{e:?}"))).filter(|(_, e)| e.starts_with("Ready") || e.starts_with("UserBlocked")).collect::<Vec<_>>())
+}
+
+#[test]
+fn tree_player_loader_inactive_window() {
+    let events = inactive_check("a", None, 41, 4000.0);
+    assert!(!events.contains("Ready"), "no play while the window is inactive: {events}");
+}
+
+#[test]
+fn tree_player_loader_inactive_then_active_window() {
+    // active at 2500 ms: the layer fades out (500 ms OutQuint), the debounce of 500 ms runs, the player is pushed at about 3000 ms (compared to 3300 ms: the oracle then stops updating the loader, which its screen stack takes off once the player is in; the slice has no stack)
+    let events = inactive_check("b", Some(2500.0), 61, 3300.0);
+    assert!(events.contains("UserBlocked(true)") && events.contains("UserBlocked(false)") && events.contains("Ready"), "{events}");
+}

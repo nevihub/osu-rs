@@ -523,8 +523,7 @@ impl AccuracyCircle {
         let failed_s_rank_text = if is_failed_s_due_to_misses { Some(RankText::new(tree, root, ScoreRank::S)) } else { None };
         if with_flair {
             for name in [impact_sample_name(score.rank), "Results/score-tick", "Results/badge-dink", "Results/badge-dink-max", "Results/swoosh-up"] {
-                let n = drawable_sample(tree, root, name);
-                let _ = n;
+                poolable_sample(tree, root, name);
             }
         }
         AccuracyCircle {
@@ -612,14 +611,13 @@ impl AccuracyCircle {
                     continue;
                 }
                 let delay = inverse_easing(ACCURACY_TRANSFORM_EASING, (self.accuracy_x - VIRTUAL_SS_PERCENTAGE).min(accuracy) / target_accuracy) * ACCURACY_TRANSFORM_DURATION;
-                // using (BeginDelayedSequence(delay)) badge.Appear()
-                tree.begin_delayed_sequence(self.badges[bi].root, 0.0, false);
+                // using (BeginDelayedSequence(delay)) badge.Appear(), inside the circle's `BeginDelayedSequence(ACCURACY_TRANSFORM_DELAY)`
+                // (PROVEN: the oracle's badges fade in 450 ms after the first badge's own delay)
                 let at = base + delay;
                 let b = &self.badges[bi];
-                // the badge's own transforms start `delay` later: its transform delay is set around the call
-                tree.begin_delayed_sequence(b.root, delay, true);
+                tree.begin_delayed_sequence(b.root, ACCURACY_TRANSFORM_DELAY + delay, true);
                 b.appear(tree);
-                tree.end_delayed_sequence(b.root, delay, true);
+                tree.end_delayed_sequence(b.root, ACCURACY_TRANSFORM_DELAY + delay, true);
                 if self.with_flair {
                     self.cues.push((at, Cue::BadgeDink { index: badge_num, max: badge_num >= count - 1 }));
                     badge_num += 1;

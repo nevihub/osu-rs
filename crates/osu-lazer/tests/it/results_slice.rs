@@ -9,7 +9,7 @@ use osu_lazer::results::events::ResultsEvent;
 use osu_lazer::results::screen::ScreenConfig;
 use osu_lazer::results::slice::{oracle_score, ResultsSlice, SliceConfig};
 use osu_lazer::results::Config;
-use crate::common::{root};
+use crate::common::{python, root};
 
 fn slice(player: bool, with_events: bool, script: serde_json::Value, times: Vec<f64>) -> Option<ResultsSlice> {
     let assets = root().join(".assets/lazer");
@@ -179,4 +179,83 @@ fn the_heatmap_and_the_chart_match_the_oracle() {
         let want: Vec<&str> = golden["chart_texts"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
         assert_eq!(texts, want, "{map_name}: the chart's texts");
     }
+}
+
+/// The results screen as after a play (`--results-flair`: a `SoloPlayer` is cached, `AllowRetry`): the accuracy circle's rolls and the
+/// counters, compared with the oracle's tree (`reference/golden/results-flair/a`, 1280x720, 0 to 4500 ms, every 100 ms and every 20 ms
+/// from 760 to 1000) by `tools/ui-compare/ui_compare.py tree`: text exact, geometry, alpha and colour within the tolerances. The oracle's
+/// avatar (network, differs between two runs) is cut by `results_subset.py`. What still differs is listed in `flair_known`.
+#[test]
+fn tree_results_with_flair_matches_the_oracle() {
+    let golden = root().join("reference/golden/results-flair/a/results.json");
+    let assets = root().join(".assets/lazer");
+    let Some(py) = python() else {
+        skipped!("no python");
+        return;
+    };
+    if !golden.exists() || !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!("no golden or no .assets/lazer fonts");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("osu-rs-results-flair-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).expect("temp dir");
+    let subset = tmp.join("oracle.json");
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (ok, text) = run(&["crates/osu-lazer/check/results_subset.py", golden.to_str().expect("path"), subset.to_str().expect("path")]);
+    assert!(ok, "results_subset.py:\n{text}");
+    let mut times: Vec<f64> = (0..46).map(|i| f64::from(i) * 100.0).collect();
+    times.extend((760..1000).step_by(20).map(f64::from));
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let mut s = ResultsSlice::new(SliceConfig {
+        width: 1280,
+        height: 720,
+        snapshot_times: times.clone(),
+        assets,
+        script: serde_json::Value::Null,
+        score: oracle_score(),
+        screen: ScreenConfig { has_player: true, allow_retry: true, ..ScreenConfig::default() },
+        config: Config { prefer_unicode: false, prefer_24_hour: true },
+    });
+    s.run(4500.0);
+    let ours = tmp.join("ours.json");
+    s.write_document(&ours).expect("write the dump");
+    let (_, text) = run(&["tools/ui-compare/ui_compare.py", "tree", subset.to_str().expect("path"), ours.to_str().expect("path"), "--show", "100000"]);
+    assert!(!text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
+    let mut time = -1.0f64;
+    let mut seen = 0;
+    let mut unknown = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("tree t=") {
+            time = rest.split_whitespace().next().and_then(|t| t.parse().ok()).expect("time");
+            seen += 1;
+        } else if let Some(rest) = line.trim_start().strip_prefix('[') {
+            let (category, rest) = rest.split_once("] ").expect("category");
+            let (name, rest) = rest.split_once(" [p:").expect("name");
+            let path = rest.split_once(']').expect("path").0;
+            if !flair_known(category, name, path, time) {
+                unknown.push(format!("t={time} {line}"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(seen, times.len(), "snapshots compared:\n{text}");
+    assert!(unknown.is_empty(), "{} differences that are not known (first 20):\n{}", unknown.len(), unknown.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// The differences from the oracle that remain (each is invisible or tiny):
+/// * the oracle's avatar subtree (a network load whose fade differs between two oracle runs, and ours is the guest avatar);
+/// * `HotkeyRetryOverlay` (the app draws the hold-to-retry fade itself, `osu-app` menu_screen) and the applause sample lazer adds to the
+///   screen when it plays (audio plumbing nodes, no picture);
+/// * the oracle's `DrawableSample` nodes sit at the geometry of their first, unlaid-out frame until about 300 ms;
+/// * the vertical scroll bar's handle, 4 px of 4300, in the first 80 ms.
+fn flair_known(category: &str, name: &str, path: &str, time: f64) -> bool {
+    path.starts_with("0.0.0.0.0.0.0.0.0.1.0.0.0.0.0.0.0.0.1.0.0.0.0")
+        || name == "HotkeyRetryOverlay"
+        || (path.starts_with("0.2") && matches!(category, "structure") && matches!(name, "PoolableSkinnableSample" | "AudioContainer" | "Container") || name.starts_with("DrawableSample(Results/applause"))
+        || (name.starts_with("DrawableSample(") && category == "geometry" && time <= 300.0)
+        || (name == "Box" && path == "0.0.0.0.0.0.1.0" && category == "geometry" && time <= 80.0)
 }

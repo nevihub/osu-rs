@@ -257,7 +257,9 @@ impl Rolling {
         } else {
             let current = time - self.start;
             let duration = self.end - self.start;
-            if current == 0.0 {
+            // lazer: Transformable.UpdateTransforms applies a transform only from its start time on, so a counter whose roll is delayed
+            // (the results panel's `BeginDelayedSequence`) keeps showing what it showed until then
+            if time < self.start || current == 0.0 {
                 self.from
             } else if duration == 0.0 || time >= self.end {
                 self.to
@@ -478,17 +480,20 @@ impl TransformedValue {
     }
 }
 
-/// `double.FormatAccuracy()`: `value.ToString("0.00%")` of a fraction (rounded half away from zero, as .NET formats).
+/// `double.FormatAccuracy()`: `accuracy.FloorToDecimalDigits(4).ToString("0.00%")` of a fraction.
+// lazer: osu.Game/Utils/FormatUtils.cs FormatAccuracy, FloorToDecimalDigits (floor, so 89.9999 % never shows as 90.00 %; PROVEN by the
+// results panel's accuracy counter, whose oracle text reads 3.31 % where rounding says 3.32 %)
 pub fn format_accuracy(fraction: f64) -> String {
     Accuracy(fraction).to_string()
 }
 
-/// `(sign, whole, hundredths)` of `fraction.ToString("0.00%")`.
+/// `(sign, whole, hundredths)` of `fraction.FormatAccuracy()`.
 pub fn accuracy_parts(fraction: f64) -> (&'static str, i64, i64) {
-    let v = fraction * 100.0;
-    let scaled = (v.abs() * 100.0 + 0.5).floor();
-    let sign = if v < 0.0 && scaled > 0.0 { "-" } else { "" };
-    (sign, (scaled / 100.0).floor() as i64, (scaled % 100.0) as i64)
+    // `Math.Floor(value * 10^4) / 10^4`, then "0.00%": the hundredths of a percent are the floored integer
+    let scaled = (fraction * 10_000.0).floor();
+    let sign = if scaled < 0.0 { "-" } else { "" };
+    let n = scaled.abs();
+    (sign, (n / 100.0).floor() as i64, (n % 100.0) as i64)
 }
 
 /// `double.FormatAccuracy()` without an allocation of its own.

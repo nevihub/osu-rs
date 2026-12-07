@@ -119,7 +119,8 @@ pub struct PlayerLoaderScreen {
     hold_container: NodeId,
     idle: NodeId,
     sample_restart: SkinnableSound,
-    filters: Vec<NodeId>,
+    /// the two audio filters; `ContentOut`'s completion and `OnSuspending` both remove them, whichever comes first (lazer sets the field to null)
+    filters: std::rc::Rc<std::cell::RefCell<Vec<NodeId>>>,
     env: Env,
     pub out: Outbox,
     textures: HudTextures,
@@ -288,7 +289,7 @@ impl PlayerLoaderScreen {
             hold_container,
             idle,
             sample_restart,
-            filters: Vec::new(),
+            filters: Default::default(),
             env,
             out,
             textures,
@@ -419,7 +420,7 @@ impl PlayerLoaderScreen {
         for _ in 0..2 {
             let f = tree.add(self.root, Kind::Container);
             tree.set_type_name(f, "AudioFilter");
-            self.filters.push(f);
+            self.filters.borrow_mut().push(f);
         }
         // lazer: PlayerLoader.contentIn: lowPassFilter.CutoffTo(1000, 650, Easing.OutQuint)
         self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: 1000, duration: 650.0, easing: Easing::OutQuint }));
@@ -437,10 +438,10 @@ impl PlayerLoaderScreen {
         tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
         let s = tree.apply_op(self.content, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
         // OnComplete: the filters are removed (`RemoveAndDisposeImmediately`)
-        let filters = std::mem::take(&mut self.filters);
+        let filters = self.filters.clone();
         let out = self.out.clone();
         tree.seq_on_complete(s, move |tree, _| {
-            for f in filters {
+            for f in filters.borrow_mut().drain(..) {
                 tree.remove(f);
             }
             out.push(PlayerLoaderEvent::Filters(LoaderFilter::Remove));
@@ -492,7 +493,7 @@ impl PlayerLoaderScreen {
         // we're moving to player, so a period of silence is upcoming
         self.out.push(PlayerLoaderEvent::TrackStop);
         self.out.push(PlayerLoaderEvent::TrackVolume { value: 1.0, duration: 0.0, easing: Easing::None });
-        for f in self.filters.drain(..) {
+        for f in self.filters.borrow_mut().drain(..) {
             tree.remove(f);
         }
         // lowPassFilter?.RemoveAndDisposeImmediately(); highPassFilter?.RemoveAndDisposeImmediately()

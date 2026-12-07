@@ -96,6 +96,18 @@ pub fn drawable_sample(tree: &mut Tree, parent: NodeId, name: &str) -> NodeId {
     n
 }
 
+/// `new PoolableSkinnableSample(new SampleInfo(name))`: `PoolableSkinnableSample > AudioContainer > Container > DrawableSample`
+/// (the two inner containers fill their parent; lazer: osu.Game/Skinning/PoolableSkinnableSample.cs).
+pub fn poolable_sample(tree: &mut Tree, parent: NodeId, name: &str) -> NodeId {
+    let p = composite(tree, parent, "PoolableSkinnableSample");
+    let audio = composite(tree, p, "AudioContainer");
+    tree.set_relative_size_axes(audio, Axes::BOTH);
+    let inner = composite(tree, audio, "Container");
+    tree.set_relative_size_axes(inner, Axes::BOTH);
+    drawable_sample(tree, inner, name);
+    p
+}
+
 /// `long.ToString("N0")` / `ToString("#,0")` (invariant culture)
 pub fn thousands(v: i64) -> String {
     crate::hud::util::thousands(v)

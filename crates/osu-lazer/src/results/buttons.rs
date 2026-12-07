@@ -24,6 +24,8 @@ pub struct AnimatedButton {
     /// the animated button's content container (`Content`)
     pub content: NodeId,
     pub hover: NodeId,
+    /// false once the hover layer left the tree (a subclass that sets `Children` replaces `OsuAnimatedButton`'s own content)
+    hover_alive: Rc<Cell<bool>>,
     pub enabled: Rc<Cell<bool>>,
     clicks: Rc<RefCell<Vec<()>>>,
     /// frames since `LoadComplete` (`None` before it): the bottom panel is hidden until its fade starts, so the buttons load a frame in
@@ -72,7 +74,9 @@ impl AnimatedButton {
         tree.set_alpha(hover, 0.0);
 
         let clicks: Rc<RefCell<Vec<()>>> = Rc::default();
+        let hover_alive = Rc::new(Cell::new(true));
         {
+            let alive = hover_alive.clone();
             let sink = clicks.clone();
             let en = enabled.clone();
             tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
@@ -81,11 +85,15 @@ impl AnimatedButton {
                 Box::new(move |tree, _ctx, e| match e.kind {
                     // OnHover: hover.FadeIn(500, OutQuint)
                     EventKind::Hover => {
-                        tree.apply_op(hover, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
+                        if alive.get() {
+                            tree.apply_op(hover, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
+                        }
                         false
                     }
                     EventKind::HoverLost => {
-                        tree.apply_op(hover, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
+                        if alive.get() {
+                            tree.apply_op(hover, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
+                        }
                         false
                     }
                     // OnMouseDown: Content.ScaleTo(0.75, 2000, OutQuint)
@@ -99,7 +107,9 @@ impl AnimatedButton {
                     }
                     EventKind::Click { .. } => {
                         // OnClick: hover.FlashColour(FlashColour, 800, OutQuint)
-                        tree.apply_op(hover, Op::FlashColour { colour: col(Color4::new(1.0, 1.0, 1.0, 0.3)), duration: 800.0, easing: Easing::OutQuint });
+                        if alive.get() {
+                            tree.apply_op(hover, Op::FlashColour { colour: col(Color4::new(1.0, 1.0, 1.0, 0.3)), duration: 800.0, easing: Easing::OutQuint });
+                        }
                         if en.get() {
                             sink.borrow_mut().push(());
                         }
@@ -109,7 +119,14 @@ impl AnimatedButton {
                 }),
             );
         }
-        AnimatedButton { root, content, hover, enabled, clicks, loaded_frames: Cell::new(None), late: Cell::new(Late::Nothing), check: Cell::new(None), syncer: Cell::new(None) }
+        AnimatedButton { root, content, hover, hover_alive, enabled, clicks, loaded_frames: Cell::new(None), late: Cell::new(Late::Nothing), check: Cell::new(None), syncer: Cell::new(None) }
+    }
+
+    /// `Children = ...` on the button: the content's own children (the hover layer) are cleared before the subclass's are added.
+    fn replace_children(&self, tree: &mut Tree) {
+        if self.hover_alive.replace(false) {
+            tree.remove(self.hover);
+        }
     }
 
     /// `OsuAnimatedButton.LoadComplete`: `Enabled.BindValueChanged(... content.FadeColour(DimColour, 200, OutQuint), true)`, `FinishTransforms(true)`.
@@ -223,11 +240,13 @@ impl RetryButton {
     pub fn new(tree: &mut Tree, env: &mut Env, parent: NodeId, width: f32) -> RetryButton {
         let b = AnimatedButton::new(tree, env, parent, "RetryButton");
         tree.set_size(b.root, v2(width, 30.0));
+        // `Children = new Drawable[] { background, icon }` replaces the hover layer
+        b.replace_children(tree);
         let bg = tree.add_with_depth(b.content, Kind::Box, f32::MAX);
         rel_both(tree, bg);
         tree.set_size(bg, v2(1.0, 1.0));
-        // colours.Green
-        tree.set_colour(bg, col(hex("#b3d944")));
+        // colours.Green (lazer: OsuColour.Green = 88b300; GreenLight is b3d944)
+        tree.set_colour(bg, col(hex("#88b300")));
         let ic = osu_ui::icons::add_sprite_icon(tree, b.content, env.textures.redo.clone());
         centre(tree, ic);
         tree.set_size(ic, v2(13.0, 13.0));
