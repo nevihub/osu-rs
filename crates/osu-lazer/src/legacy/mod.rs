@@ -10,8 +10,11 @@
 //! - `circle`: `LegacyMainCirclePiece`, `LegacyApproachCircle` (and the slider head and tail pieces built on them).
 //! - `judgement`: `LegacyJudgementPieceOld` / `LegacyJudgementPieceNew` and the lighting.
 
+pub mod animation;
 pub mod circle;
 pub mod judgement;
 pub mod skin;
+pub mod slider;
+pub mod spinner;
 
-pub use skin::{LegacyFieldConfig, LegacyFieldSkin};
+pub use skin::{BallPics, CursorPics, Frames, LegacyFieldConfig, LegacyFieldSkin, SpinnerPics};

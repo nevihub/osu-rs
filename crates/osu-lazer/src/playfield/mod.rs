@@ -203,12 +203,16 @@ impl Playfield {
     pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, map: Arc<PlayableBeatmap>, skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
         let objects = &map.objects;
         let stage = Stage::new(tree, parent);
-        let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(), skin.is_triangles());
+        let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(),
+            // a file skin without a follow point shows `SkinnableDrawable`'s default (the same piece as the Triangles skin's)
+            skin.is_triangles() || skin.legacy.as_deref().is_some_and(|l| l.follow_point.is_none()),
+            skin.legacy.as_deref().and_then(|l| l.follow_point.clone()),
+        );
         let slots = (0..objects.len()).map(|_| Slot::Pending).collect();
         let mut pending: Vec<usize> = (0..objects.len()).collect();
         pending.sort_by(|&a, &b| (objects[a].start_time - objects[a].time_preempt).total_cmp(&(objects[b].start_time - objects[b].time_preempt)).then(a.cmp(&b)));
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
-        let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone());
+        let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone(), skin.legacy.as_deref());
         let len = objects.len();
         Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
     }

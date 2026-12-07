@@ -14,4 +14,6 @@ run() { name=$1; shift; "$X" ui-tree player --only-present --step-ms 4 --skin cl
 run linear   --map $M/linear.osu          --times 5856,6156,6272,6356,6556,6676,6816,6956
 run repeat   --map $M/repeat_sliders.osu  --times 2324,2632,2784,3008,3124,3384,3624,3924
 run spinner  --map $M/spinner_heavy.osu   --times 5156,5356,5756,6256,44156,44256,44800,45556
+# slider ticks (catmull.osu: the slider at 6275 has a tick at about 6575), gameplay time + 256
+run ticks    --map $M/catmull.osu         --times 6156,6556,6756,6856,6956,7156
 echo done

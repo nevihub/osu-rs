@@ -48,7 +48,7 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
 }
 
 /// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
-struct StackSource(osu_skin::SkinStack);
+pub(crate) struct StackSource(pub(crate) osu_skin::SkinStack);
 
 impl StackSource {
     fn image(t: &osu_skin::Texture) -> SkinImage {
@@ -71,6 +71,45 @@ impl LegacySkinSource for StackSource {
         let spec = osu_skin::AnimationSpec { apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
         let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
         Some(SkinAnimation { frames: anim.frames.iter().map(|t| StackSource::image(t)).collect(), frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+    }
+
+    fn frames_in(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
+        // `GetTextures(name, animatable: true, animationSeparator: sep)`: the numbered frames only (a plain image is `texture_in`)
+        self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten()?;
+        let spec = osu_skin::AnimationSpec { separator: sep, apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
+        let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
+        Some(SkinAnimation { frames: anim.frames.iter().map(|t| StackSource::image(t)).collect(), frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+    }
+
+    fn is_default_layer(&self, layer: usize) -> bool {
+        self.0.layer(layer).options().is_classic_default
+    }
+
+    /// The settings of the osu! ruleset's pieces over the chain (`ISkinSource.GetConfig`: the first source that answers).
+    fn field_config(&self) -> osu_lazer::legacy::LegacyFieldConfig {
+        let stack = &self.0;
+        let colour = |c: osu_skin::Colour| osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0);
+        let hit_circle = stack.font(osu_skin::Font::HitCircle);
+        let score = stack.font(osu_skin::Font::Score);
+        osu_lazer::legacy::LegacyFieldConfig {
+            version: Some(stack.version() as f32),
+            hit_circle_prefix: hit_circle.prefix,
+            hit_circle_overlap: hit_circle.overlap,
+            overlay_above_number: stack.config(|c| c.hit_circle_overlay_above_number()).is_none_or(|l| l.value),
+            combo_colours: stack.combo_colours().iter().map(|&c| colour(c)).collect(),
+            slider_border: colour(stack.slider_border()),
+            slider_track_override: stack.slider_track_override().map(colour),
+            slider_ball: stack.custom_colour("SliderBall").map_or(osu_ui::Color4::WHITE, |l| colour(l.value)),
+            allow_slider_ball_tint: stack.config(|c| c.allow_slider_ball_tint()).is_some_and(|l| l.value),
+            spinner_no_blink: stack.config(|c| c.spinner_no_blink()).is_some_and(|l| l.value),
+            spinner_background: colour(stack.spinner_background()),
+            score_prefix: score.prefix,
+            score_overlap: score.overlap,
+            cursor_expand: stack.cursor_expand(),
+            cursor_rotate: stack.cursor_rotate(),
+            cursor_centre: stack.cursor_centre(),
+            cursor_trail_rotate: stack.config(|c| c.cursor_trail_rotate()).is_none_or(|l| l.value),
+        }
     }
 
     fn config(&self) -> LegacyHudConfig {

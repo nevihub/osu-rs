@@ -1,9 +1,9 @@
-//! lazer's osu!standard playfield with the Argon skin (`osu_lazer::playfield`) in a play: the host side of its feed.
+//! lazer's osu!standard playfield with the Argon, Triangles or a file skin (`osu_lazer::playfield`) in a play: the host side of its feed.
 //!
-//! Under Presentation=Lazer with the Argon skin the play draws the hit objects (circles, sliders, spinners) as lazer's
+//! Under Presentation=Lazer the play draws the hit objects (circles, sliders, spinners) as lazer's
 //! `OsuPlayfield` builds them, on a node tree of its own, instead of the legacy painter of `playfield.rs`. The painter stays
-//! for Stable presentation, for file skins, for Hidden (not ported) and for the pieces `osu-lazer` has no port of yet: follow
-//! points, judgements and the cursor (see `frame::compose`).
+//! for Stable presentation and for the pieces `osu-lazer` has no port of yet (see `frame::compose`). A file skin builds lazer's
+//! legacy pieces (`osu_lazer::legacy`) from the skin chain (`StackSource`, the user's skin over lazer's classic skin).
 //!
 //! The judge stays the one of the play (`Judging`, backed by `osu_judge::Judge`): each frame the field takes the judgements it
 //! raised since the last frame (every judge update, input events included), runs one pass of lazer's playfield at the gameplay
@@ -105,17 +105,20 @@ impl FieldView<'_> {
     }
 }
 
-/// Whether a play draws lazer's playfield: Presentation=Lazer, the Argon skin and no file skin loaded.
+/// Whether a play draws lazer's playfield: Presentation=Lazer, and the Argon or Triangles skin or a file skin (`legacy_skin`: the play
+/// has one loaded, or will).
 pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, skin_choice: Option<&str>) -> bool {
     // OSU_RS_LEGACY_PLAYFIELD (any value) keeps the legacy painter, to measure one against the other.
     presentation == crate::settings::Presentation::Lazer
         && std::env::var_os("OSU_RS_LEGACY_PLAYFIELD").is_none()
-        && !legacy_skin
-        && matches!(crate::legacy::builtin_hud(skin_choice), Some(crate::legacy::BuiltinHud::Argon | crate::legacy::BuiltinHud::Triangles))
+        && (legacy_skin || matches!(crate::legacy::builtin_hud(skin_choice), Some(crate::legacy::BuiltinHud::Argon | crate::legacy::BuiltinHud::Triangles)))
 }
 
-/// The skin `choose` accepted: Triangles for the Triangles skin, else Argon.
-pub fn skin_kind(skin_choice: Option<&str>) -> SkinKind {
+/// The skin `choose` accepted: Legacy for a file skin, Triangles for the Triangles skin, else Argon.
+pub fn skin_kind(skin_choice: Option<&str>, file_skin: bool) -> SkinKind {
+    if file_skin {
+        return SkinKind::Legacy;
+    }
     match crate::legacy::builtin_hud(skin_choice) {
         Some(crate::legacy::BuiltinHud::Triangles) => SkinKind::Triangles,
         _ => SkinKind::Argon,
@@ -150,6 +153,8 @@ pub struct LazerField {
     triangles: Option<TrianglesTextures>,
     /// The skin of the play in progress (see [`LazerField::set_skin`]).
     skin: SkinKind,
+    /// The pictures of the file skin read last, by the name they were read for (`load_file_skin`).
+    legacy: Option<(String, Arc<osu_lazer::legacy::LegacyFieldSkin>)>,
     size: [f32; 2],
     built: Option<Built>,
     /// Reused each frame.
@@ -187,7 +192,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new(), prewarm_images }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), fail_active: false, hidden: false, extras: ModExtras::default(), light: None, live: Vec::new(), prewarm_images }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -198,6 +203,29 @@ impl LazerField {
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
     pub fn set_skin(&mut self, skin: SkinKind) {
         self.skin = skin;
+    }
+
+    /// Reads the pictures and settings of the file skin `choice` (`--skin`) named `name` from its chain (the skin over lazer's classic
+    /// skin), once per skin: the next play with the same skin reuses them.
+    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str) -> Result<(), String> {
+        if self.legacy.as_ref().is_some_and(|(n, _)| n == name) {
+            return Ok(());
+        }
+        let picked = crate::legacy::pick(choice)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
+        self.load_skin_stack(name, osu_skin::SkinStack::new(picked.user, picked.fallback))
+    }
+
+    /// The pictures and settings of a skin chain already opened, as the file skin `name`.
+    pub fn load_skin_stack(&mut self, name: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
+        let source = crate::lazer_hud::StackSource(stack);
+        let skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the playfield pictures of {name}: {e}"))?;
+        // A skin the ported pieces cannot draw yet is refused here, so the caller falls back to the painter instead of the play
+        // stopping at a `todo!` (playfield/spinner.rs, playfield/cursor.rs).
+        if let Some(missing) = unported_part(&skin) {
+            return Err(format!("the lazer playfield cannot draw {name} yet: {missing}"));
+        }
+        self.legacy = Some((name.to_string(), Arc::new(skin)));
+        Ok(())
     }
 
     /// The mods of the play the next playfield is built with: Hidden (the play's), Traceable and Flashlight (lazer: `OsuModHidden`,
@@ -390,8 +418,9 @@ impl LazerField {
         self.tree.set_colour(flash, ColourInfo::from_color4(Color4::new(1.0, 0.0, 0.0, 0.6)));
         self.tree.set_blending(flash, BlendingParameters::ADDITIVE);
         self.tree.set_alpha(flash, 0.0);
-        let skin = match (self.skin, &self.triangles) {
-            (SkinKind::Triangles, Some(t)) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
+        let skin = match (self.skin, &self.triangles, &self.legacy) {
+            (SkinKind::Legacy, _, Some((_, l))) => ArgonSkin::legacy(self.approach_circle.clone(), Arc::clone(l)),
+            (SkinKind::Triangles, Some(t), _) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
             _ => ArgonSkin::new(self.approach_circle.clone()).with_spinner_glow(self.spinner_glow.clone()),
         };
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
@@ -417,4 +446,17 @@ fn container(tree: &mut Tree, parent: NodeId) -> NodeId {
     tree.set_width(n, 1.0);
     tree.set_height(n, 1.0);
     n
+}
+
+/// What a file skin needs that the ported legacy pieces stop at with `todo!` (lazer falls back to the next skin's piece there), if anything.
+fn unported_part(skin: &osu_lazer::legacy::LegacyFieldSkin) -> Option<&'static str> {
+    if skin.spinner.is_none() {
+        Some("no spinner-top or spinner-background picture")
+    } else if skin.cursor.cursor.is_none() {
+        Some("no cursor picture")
+    } else if skin.cursor.trail.is_none() {
+        Some("no cursortrail picture")
+    } else {
+        None
+    }
 }

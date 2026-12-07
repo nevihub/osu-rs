@@ -19,8 +19,12 @@
 //! values of the last update, as lazer's `OnMouseMove` does.
 //!
 //! shortcut: a part whose fade factor is 0 (older than one fade duration, which lazer still sends to the shader until two) is not
-//! drawn (nothing changes in the frame: alpha 0 adds and blends nothing); `AllowPartRotation` is written (angle in radians) but no
-//! skin turns it on; `CursorScale` is 1 (see `cursor.rs`).
+//! drawn (nothing changes in the frame: alpha 0 adds and blends nothing); `CursorScale` is 1 (see `cursor.rs`).
+//!
+//! shortcut: `AllowPartRotation` (`LegacyCursorTrail` turns it on unless `CursorTrailRotate: 0`) rotates each part around its own position
+//! by `PartRotation` (the cursor's rotation) in `TrailDrawNode.Draw`; osu-render's `SpriteGeom::corners` has no angle, so the parts stay
+//! unrotated (a soft round blob in the classic skin, which looks the same; a skin with a lopsided trail picture shows the difference).
+//! Upgrade: add `sin` and `cos` to `SpriteGeom` (proposal for osu-render).
 
 use osu_render::{Blend, SpriteGeom, SpritePart, UiSpriteRun, UiTexture};
 use osu_ui::colour::BlendFactor;
@@ -28,8 +32,10 @@ use osu_ui::{NodeId, Texture, Tree, Vec2};
 
 /// lazer: CursorTrail.max_sprites
 const MAX_SPRITES: usize = 2048;
-/// lazer: CursorTrail.FadeDuration
+/// lazer: CursorTrail.FadeDuration (the default; `LegacyCursorTrail` overrides it)
 const FADE_DURATION: f64 = 300.0;
+/// lazer: LegacyCursorTrail.disjoint_trail_time_separation
+const DISJOINT_TRAIL_TIME_SEPARATION: f64 = 1000.0 / 60.0;
 /// lazer: CursorTrail.Update `fade_clock_reset_threshold`
 const FADE_CLOCK_RESET_THRESHOLD: f32 = 1_000_000.0;
 
@@ -95,14 +101,69 @@ fn length(v: Vec2) -> f32 {
     (v.x * v.x + v.y * v.y).sqrt()
 }
 
+/// What differs between the trails (`ArgonCursorTrail`, `DefaultCursorTrail`, `LegacyCursorTrail`): the virtual members of `CursorTrail`.
+#[derive(Clone, Copy, Debug)]
+pub struct TrailParams {
+    /// `FadeExponent`
+    pub fade_exponent: f32,
+    /// `IntervalMultiplier`
+    pub interval_multiplier: f32,
+    /// `FadeDuration`
+    pub fade_duration: f64,
+    /// `AvoidDrawingNearCursor`
+    pub avoid_near_cursor: bool,
+    /// `InterpolateMovements`
+    pub interpolate: bool,
+    /// `LegacyCursorTrail.DisjointTrail`: parts come every 1000 / 60 ms at the last mouse position, not along the movement
+    pub disjoint: bool,
+    /// `AllowPartRotation`
+    pub allow_part_rotation: bool,
+    /// `TrailOrigin` as a fraction of the texture
+    pub origin: [f32; 2],
+}
+
+impl TrailParams {
+    /// `ArgonCursorTrail` (`triangles`: `OsuCursorContainer.DefaultCursorTrail`)
+    pub fn skinned(triangles: bool) -> TrailParams {
+        TrailParams {
+            fade_exponent: if triangles { 1.7 } else { 4.0 },
+            interval_multiplier: if triangles { 1.0 } else { 0.4 },
+            fade_duration: FADE_DURATION,
+            avoid_near_cursor: false,
+            interpolate: true,
+            disjoint: false,
+            allow_part_rotation: false,
+            origin: [0.5, 0.5],
+        }
+    }
+
+    /// `LegacyCursorTrail`: `centre` is `CursorCentre`, `rotate` `CursorTrailRotate`.
+    // lazer: LegacyCursorTrail.cs (load and the overrides)
+    pub fn legacy(disjoint: bool, centre: bool, rotate: bool) -> TrailParams {
+        TrailParams {
+            fade_exponent: 1.0,
+            // `1 / Math.Max(cursorSize.Value, 1)`: the gameplay cursor size is 1
+            interval_multiplier: 1.0,
+            fade_duration: if disjoint { 150.0 } else { 500.0 },
+            avoid_near_cursor: !disjoint,
+            interpolate: !disjoint,
+            disjoint,
+            allow_part_rotation: rotate,
+            // `TrailOrigin = centre ? Centre : TopLeft` for a disjoint trail, else the default Centre
+            origin: if disjoint && !centre { [0.0, 0.0] } else { [0.5, 0.5] },
+        }
+    }
+}
+
 pub struct CursorTrail {
     /// the `Kind::Quads` node
     node: NodeId,
+    params: TrailParams,
+    /// `LegacyCursorTrail.currentPosition`: the last mouse position, in window pixels (a disjoint trail only)
+    current_position: Option<Vec2>,
+    /// `LegacyCursorTrail.lastTrailTime`
+    last_trail_time: f64,
     texture: Texture,
-    /// lazer: `FadeExponent` (ArgonCursorTrail 4, CursorTrail 1.7)
-    fade_exponent: f32,
-    /// lazer: `IntervalMultiplier` (ArgonCursorTrail 0.4, CursorTrail 1)
-    interval_multiplier: f32,
     parts: Box<[TrailPart; MAX_SPRITES]>,
     current_index: usize,
     /// lazer: `timeOffset` (the clock's time at `LoadComplete`; `None` until the first update)
@@ -124,16 +185,17 @@ pub struct CursorTrail {
 }
 
 impl CursorTrail {
-    /// `node` is the trail's `Kind::Quads` node. `triangles`: `DefaultCursorTrail` (the Triangles skin), else `ArgonCursorTrail`.
-    pub fn new(_tree: &mut Tree, node: NodeId, texture: Texture, triangles: bool) -> CursorTrail {
+    /// `node` is the trail's `Kind::Quads` node.
+    pub fn new(_tree: &mut Tree, node: NodeId, texture: Texture, params: TrailParams) -> CursorTrail {
         // room for every part's quad: the frame never allocates
         // (the sprite run takes its room on the first frame)
         let part = TrailPart { position: Vec2::ZERO, time: 0.0, scale: Vec2::ONE, invalidation_id: -1 };
         CursorTrail {
             node,
+            params,
+            current_position: None,
+            last_trail_time: 0.0,
             texture,
-            fade_exponent: if triangles { 1.7 } else { 4.0 },
-            interval_multiplier: if triangles { 1.0 } else { 0.4 },
             parts: vec![part; MAX_SPRITES].into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!("2048 parts")),
             current_index: 0,
             time_offset: None,
@@ -148,11 +210,26 @@ impl CursorTrail {
         }
     }
 
-    /// lazer: CursorTrail.OnMouseMove -> AddTrail. `screen` is the mouse's position in window pixels of the tree's root.
-    pub fn add_trail(&mut self, tree: &Tree, screen: Vec2) {
+    /// lazer: CursorTrail.OnMouseMove (`LegacyCursorTrail.OnMouseMove` for a disjoint trail: it only keeps the position). `screen` is the
+    /// mouse's position in window pixels of the tree's root.
+    pub fn on_mouse_move(&mut self, tree: &Tree, screen: Vec2) {
+        if self.params.disjoint {
+            // currentPosition = e.ScreenSpaceMousePosition; the base call is blocked, the trail is added from `Update`
+            self.current_position = Some(screen);
+        } else {
+            self.add_trail(tree, screen);
+        }
+    }
+
+    /// lazer: CursorTrail.AddTrail. `screen` is the mouse's position in window pixels of the tree's root.
+    fn add_trail(&mut self, tree: &Tree, screen: Vec2) {
         // position = ToLocalSpace(position)
         let position = tree.to_local_space(self.node, screen);
-        // InterpolateMovements is true
+        if !self.params.interpolate {
+            self.last_position = Some(position);
+            self.add_part(position);
+            return;
+        }
         let Some(last) = self.last_position else {
             self.last_position = Some(position);
             self.resampler.add_position(position);
@@ -164,9 +241,8 @@ impl CursorTrail {
             let distance = length(diff);
             let direction = diff / distance;
 
-            let interval = self.texture.display_width() * self.cursor_scale.x / 2.5 * self.interval_multiplier;
-            // AvoidDrawingNearCursor is false
-            let stop_at = distance;
+            let interval = self.texture.display_width() * self.cursor_scale.x / 2.5 * self.params.interval_multiplier;
+            let stop_at = distance - if self.params.avoid_near_cursor { interval } else { 0.0 };
 
             let mut d = interval;
             while d < stop_at {
@@ -189,12 +265,20 @@ impl CursorTrail {
     }
 
     /// lazer: CursorTrail.Update (after `LoadComplete`'s `resetTime`): the clock's time (ms) of this frame.
-    pub fn update(&mut self, now: f64) {
+    pub fn update(&mut self, tree: &Tree, now: f64) {
         self.clock_now = now;
         let offset = *self.time_offset.get_or_insert(now);
-        self.time = ((now - offset) / FADE_DURATION) as f32;
+        self.time = ((now - offset) / self.params.fade_duration) as f32;
         if self.time > FADE_CLOCK_RESET_THRESHOLD {
             self.reset_time();
+        }
+        // LegacyCursorTrail.Update: a disjoint trail adds a part at the last position every 1000 / 60 ms
+        if self.params.disjoint
+            && let Some(p) = self.current_position
+            && now - self.last_trail_time >= DISJOINT_TRAIL_TIME_SEPARATION
+        {
+            self.last_trail_time = now;
+            self.add_trail(tree, p);
         }
     }
 
@@ -222,14 +306,13 @@ impl CursorTrail {
             texture: UiTexture::Image(self.texture.image()),
             matrix: di.matrix.r,
             size: [self.texture.display_width(), self.texture.display_height()],
-            // originPosition: TrailOrigin is Centre
-            origin: [0.5, 0.5],
+            origin: self.params.origin,
             cursor_scale: [self.cursor_scale.x, self.cursor_scale.y],
             colours,
             blend,
         };
         let time = self.time;
-        let exponent = self.fade_exponent;
+        let exponent = self.params.fade_exponent;
         let slot = tree.sprite_run_mut(self.node);
         let run = slot.get_or_insert_with(|| UiSpriteRun { geom, parts: Vec::with_capacity(MAX_SPRITES) });
         run.geom = geom;

@@ -37,6 +37,7 @@ fn lerp(start: f64, end: f64, amount: f64) -> f64 {
 pub enum SpinnerPiece {
     Argon(ArgonSpinner),
     Default(DefaultSpinner),
+    Legacy(crate::legacy::spinner::LegacySpinner),
 }
 
 impl SpinnerPiece {
@@ -45,6 +46,7 @@ impl SpinnerPiece {
         match self {
             SpinnerPiece::Argon(a) => a.disc_piece,
             SpinnerPiece::Default(d) => d.disc_piece,
+            SpinnerPiece::Legacy(l) => l.root,
         }
     }
 
@@ -53,20 +55,23 @@ impl SpinnerPiece {
         match self {
             SpinnerPiece::Argon(a) => a.apply(timing),
             SpinnerPiece::Default(d) => d.apply(tree, timing),
+            SpinnerPiece::Legacy(l) => l.apply(tree, timing),
         }
     }
 
-    pub fn set_spins_per_minute(&self, tree: &mut Tree, spm: f64) {
+    pub fn set_spins_per_minute(&mut self, tree: &mut Tree, spm: f64) {
         match self {
             SpinnerPiece::Argon(a) => a.set_spins_per_minute(tree, spm),
             SpinnerPiece::Default(d) => d.set_spins_per_minute(tree, spm),
+            SpinnerPiece::Legacy(l) => l.set_spins_per_minute(tree, spm),
         }
     }
 
-    pub fn on_completed_spins_changed(&self, tree: &mut Tree, bonus_score: f64, max_bonus_score: f64) {
+    pub fn on_completed_spins_changed(&mut self, tree: &mut Tree, bonus_score: f64, max_bonus_score: f64) {
         match self {
             SpinnerPiece::Argon(a) => a.on_completed_spins_changed(tree, bonus_score, max_bonus_score),
             SpinnerPiece::Default(d) => d.on_completed_spins_changed(tree, bonus_score, max_bonus_score),
+            SpinnerPiece::Legacy(l) => l.on_completed_spins_changed(tree, bonus_score, max_bonus_score),
         }
     }
 
@@ -74,14 +79,23 @@ impl SpinnerPiece {
         match self {
             SpinnerPiece::Argon(a) => a.update(tree, f),
             SpinnerPiece::Default(d) => d.update(tree, f),
+            SpinnerPiece::Legacy(l) => l.update(tree, f),
         }
     }
 
     /// `time_completed`: `Result.TimeCompleted` (the Triangles disc re-colours from it)
-    pub fn update_state_transforms(&mut self, tree: &mut Tree, state: ArmedState, time_offset: f64, time_completed: Option<f64>) {
+    pub fn update_state_transforms(&mut self, tree: &mut Tree, state: ArmedState, time_offset: f64, time_completed: Option<f64>, hit_time: f64) {
         match self {
             SpinnerPiece::Argon(a) => a.update_state_transforms(tree, state, time_offset),
             SpinnerPiece::Default(d) => d.update_state_transforms(tree, state, time_offset, time_completed),
+            SpinnerPiece::Legacy(l) => l.update_state_transforms(tree, state, hit_time),
+        }
+    }
+
+    /// `ApplyCustomUpdateState` of a nested `DrawableSpinnerTick` (`bonus`: a `DrawableSpinnerBonusTick`): only the legacy pieces use it.
+    pub fn tick_state_transforms(&mut self, tree: &mut Tree, bonus: bool, state: ArmedState, hit_time: f64) {
+        if let SpinnerPiece::Legacy(l) = self {
+            l.tick_state_transforms(tree, bonus, state, hit_time);
         }
     }
 
@@ -89,6 +103,7 @@ impl SpinnerPiece {
         match self {
             SpinnerPiece::Argon(a) => a.update_circulars(tree),
             SpinnerPiece::Default(d) => d.update_circulars(tree),
+            SpinnerPiece::Legacy(_) => {}
         }
     }
 }

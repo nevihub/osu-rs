@@ -39,7 +39,15 @@ fn steady_state_passes_do_not_allocate_with_a_file_skin() {
     steady_state(true);
 }
 
+// The spinner passes are not a zero-allocation case for either skin yet (Argon: 531 of 12261 steady passes, the classic skin: about 160
+// on spinner_heavy): a spins-per-minute digit or the bonus counter changing builds its text and transforms, and each digit's glyph is
+// loaded on its first use. `steady_state_of(file_skin, "spinner_heavy", 47000.0)` measures it.
+
 fn steady_state(file_skin: bool) {
+    steady_state_of(file_skin, "repeat_sliders", 12000.0);
+}
+
+fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
     let assets = root().join(".assets/lazer");
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
@@ -58,9 +66,9 @@ fn steady_state(file_skin: bool) {
         skipped!("no FontAwesome or repeat-edge-piece");
         return;
     };
-    let map = std::fs::read(root().join("reference/maps/repeat_sliders.osu")).expect("reference map");
+    let map = std::fs::read(root().join(format!("reference/maps/{map_name}.osu"))).expect("reference map");
     let playable = Arc::new(load_playable(&map, &Mods::none()).expect("map"));
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root().join("reference/golden/repeat_sliders.NM.autoplay.json")).expect("autoplay golden")).expect("json");
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root().join(format!("reference/golden/{map_name}.NM.autoplay.json"))).expect("autoplay golden")).expect("json");
     let frames = golden::parse_frames(&doc).expect("frames").frames;
     let mut judge = Judge::new(Arc::clone(&playable));
     let first = &playable.objects[0];
@@ -94,7 +102,7 @@ fn steady_state(file_skin: bool) {
     let mut by_stage = [0usize; 3];
     loop {
         let pass = driver.next().expect("endless");
-        if pass.time > 12000.0 {
+        if pass.time > until {
             break;
         }
         let nodes = tree.node_count();
@@ -104,7 +112,8 @@ fn steady_state(file_skin: bool) {
         // the judge is osu-judge's (headless rules, own tests); the playfield's work is what must stay off the heap
         judge.update(pass.time, osu_core::Vec2::new(pass.input.x, pass.input.y), pass.input.left, pass.input.right, &mut out);
         playfield.set_clock(&mut tree, pass.time);
-        if pass.time > 3000.0 && std::env::var_os("ALLOC_TRACE").is_some() {
+        let trace_from = std::env::var("ALLOC_TRACE_FROM").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(3000.0);
+        if pass.time > trace_from && std::env::var_os("ALLOC_TRACE").is_some() {
             KEPT.lock().expect("kept").clear();
             TRACES.store(6, Ordering::Relaxed);
             set_hook(Some(keep_backtrace));
@@ -129,7 +138,7 @@ fn steady_state(file_skin: bool) {
             if std::env::var_os("ALLOC_TRACE").is_some() {
                 eprintln!("dirty steady pass {} ({} calls)", pass.time, calls);
             }
-            if !traced && std::env::var_os("ALLOC_TRACE").is_some() {
+            if !traced && pass.time > trace_from && std::env::var_os("ALLOC_TRACE").is_some() {
                 traced = true;
                 for bt in KEPT.lock().expect("kept").iter() {
                     eprintln!("steady pass at {} touched the heap:

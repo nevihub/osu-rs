@@ -18,6 +18,9 @@ use osu_core::{HitSample, NestedKind, Slider, SliderNested};
 use osu_judge::HitResult as JResult;
 use osu_ui::node::HitObjectInfo;
 use osu_ui::snapshot::SubtreeSnapshot;
+use crate::legacy::circle::{CircleKind, LegacyMainCirclePiece};
+use crate::legacy::slider::value_at;
+use crate::legacy::LegacyFieldSkin;
 use osu_ui::{v2, Anchor, Axes, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree};
 
 /// `DrawableSliderTick.ANIM_DURATION`
@@ -45,6 +48,12 @@ pub struct Nested {
     circulars: Vec<NodeId>,
     /// the Triangles skin's pieces
     triangles: bool,
+    /// a file skin's `LegacyMainCirclePiece` (the tail's and the repeat's `CirclePiece`)
+    legacy_piece: Option<LegacyMainCirclePiece>,
+    /// a file skin's `LegacyReverseArrow`: the sprite it animates, and whether the skin is of version 1 or older (`shouldRotate`)
+    legacy_arrow: Option<(NodeId, bool, bool)>,
+    /// the accent colour the file skin's pieces take when they are loaded (`LoadComplete` of the piece and of the reverse arrow)
+    legacy_accent: Option<Color4>,
 
     pub nested: SliderNested,
     span_duration: f64,
@@ -131,6 +140,7 @@ impl Nested {
         hit_animations: bool,
         assets: &PlayfieldAssets,
         triangles: bool,
+        legacy: Option<&LegacyFieldSkin>,
         vis: ObjectVisibility,
         depth: f32,
         pool: &mut NestedPool,
@@ -170,6 +180,9 @@ impl Nested {
             arrow_root: None,
             circulars: Vec::new(),
             triangles,
+            legacy_piece: None,
+            legacy_arrow: None,
+            legacy_accent: None,
             nested: *n,
             span_duration: slider.span_duration,
             slider_preempt,
@@ -202,16 +215,44 @@ impl Nested {
                 let cp = tree.add(sc, Kind::Container);
                 tree.set_type_name(cp, "SkinnableDrawable");
                 centre(tree, cp);
-                let empty = tree.add(cp, Kind::Container);
-                tree.set_type_name(empty, "EmptyDrawable");
-                centre(tree, empty);
+                if let Some(l) = legacy {
+                    // OsuLegacySkinTransformer: `SliderTailHitCircle` is `new LegacyMainCirclePiece("sliderendcircle", false)`
+                    let piece = LegacyMainCirclePiece::add(tree, cp, l, CircleKind::SliderTail, hit_animations);
+                    me.legacy_accent = Some(accent);
+                    me.legacy_piece = Some(piece);
+                } else {
+                    let empty = tree.add(cp, Kind::Container);
+                    tree.set_type_name(empty, "EmptyDrawable");
+                    centre(tree, empty);
+                }
                 tree.set_relative_size_axes(cp, Axes::BOTH);
                 me.circle_piece = Some(cp);
                 if n.kind == NestedKind::Repeat {
                     let arrow = tree.add(sc, Kind::Container);
                     tree.set_type_name(arrow, "SkinnableDrawable");
                     centre(tree, arrow);
-                    if triangles {
+                    if let Some(l) = legacy {
+                        // LegacyReverseArrow.load: an auto-sized container around one `Sprite` with the skin's `reversearrow`
+                        let ar = tree.add(arrow, Kind::Container);
+                        tree.set_type_name(ar, "LegacyReverseArrow");
+                        centre(tree, ar);
+                        let sprite = tree.add(ar, Kind::Sprite);
+                        centre(tree, sprite);
+                        let (texture, is_default) = match &l.reverse_arrow {
+                            Some((t, d)) => (Some(t.clone()), *d),
+                            None => (None, false),
+                        };
+                        // the size the auto size finds (see `KiaiFlashingDrawable::add`)
+                        if let Some(t) = &texture {
+                            tree.set_size(ar, v2(t.display_width(), t.display_height()));
+                        }
+                        tree.set_auto_size_axes(ar, Axes::BOTH);
+                        tree.set_texture(sprite, texture);
+                        tree.set_relative_size_axes(arrow, Axes::BOTH);
+                        me.arrow = Some(arrow);
+                        me.arrow_root = Some(ar);
+                        me.legacy_arrow = Some((sprite, l.config.version.is_some_and(|v| v <= 1.0), is_default));
+                    } else if triangles {
                         // DefaultReverseArrow: Size = OBJECT_DIMENSIONS, one SpriteIcon (ChevronRight, additive, relative size 0.35)
                         let ar = tree.add(arrow, Kind::Container);
                         tree.set_type_name(ar, "DefaultReverseArrow");
@@ -270,6 +311,14 @@ impl Nested {
                 let sc = tree.add(root, Kind::Container);
                 tree.set_type_name(sc, "SkinnableDrawable");
                 centre(tree, sc);
+                if let Some(l) = legacy {
+                    // OsuLegacySkinTransformer: `SliderScorePoint` is `GetAnimation("sliderscorepoint", false, false, maxSize: OBJECT_DIMENSIONS)`: a `Sprite`
+                    let sprite = tree.add(sc, Kind::Sprite);
+                    centre(tree, sprite);
+                    tree.set_texture(sprite, l.slider_score_point.clone());
+                    // a `SkinnableDrawable` is relative-sized to its parent
+                    tree.set_relative_size_axes(sc, Axes::BOTH);
+                } else {
                 let p = add_circular_container(tree, sc, &mut circulars);
                 tree.set_origin(p, Anchor::CENTRE);
                 let b = tree.add(p, Kind::Box);
@@ -288,6 +337,7 @@ impl Nested {
                     tree.set_border_colour(p, ColourInfo::from_color4(accent));
                     tree.set_always_present(b, true);
                     tree.set_alpha(b, 0.0);
+                }
                 }
                 me.scale_container = sc;
             }
@@ -331,7 +381,31 @@ impl Nested {
         } else {
             me.pending_load = false;
         }
+        if me.loaded {
+            me.apply_legacy_accent(tree);
+        }
         me
+    }
+
+    /// lazer: the `accentColour.BindValueChanged(.., true)` of `LegacyMainCirclePiece.LoadComplete` and `LegacyReverseArrow.LoadComplete`.
+    fn apply_legacy_accent(&mut self, tree: &mut Tree) {
+        let Some(accent) = self.legacy_accent.take() else { return };
+        if let Some(p) = &mut self.legacy_piece {
+            p.set_accent_colour(tree, accent);
+        }
+        if let Some((sprite, _, is_default)) = self.legacy_arrow {
+            // `arrow.Colour = textureIsDefaultSkin && c.R + c.G + c.B > 600 / 255f ? Color4.Black : Color4.White`
+            let dark = is_default && accent.r + accent.g + accent.b > 600.0 / 255.0;
+            tree.set_colour(sprite, ColourInfo::from_color4(if dark { Color4::BLACK } else { Color4::WHITE }));
+        }
+    }
+
+    /// `LegacyReverseArrow.Update`, which runs in the tree's update (before the auto size of the arrow reads the sprite's scale): for a repeat
+    /// that is alive and not judged (a judged one animates after the judgement of its pass, see `apply_result`).
+    pub fn update_legacy_arrow_early(&mut self, tree: &mut Tree, now: f64) {
+        if self.legacy_arrow.is_some() && !self.is_hit() && tree.node(self.root).is_alive {
+            self.update_legacy_arrow(tree, now);
+        }
     }
 
     /// lazer: DrawableHitObject.LoadComplete (`updateStateFromResult`), run by `Drawable.UpdateSubTree` when the object is first alive.
@@ -358,6 +432,7 @@ impl Nested {
         }
         if self.pending_load && alive {
             self.pending_load = false;
+            self.apply_legacy_accent(tree);
             self.loaded = true;
             let state = match self.result {
                 None => ArmedState::Idle,
@@ -478,11 +553,46 @@ impl Nested {
     /// Whether the reverse arrow's nodes are still in the tree. The tree frees a node whose lifetime has ended, and its id is then
     /// handed to the next node added, so a freed arrow must not be written to again.
     fn arrow_exists(&self, tree: &Tree) -> bool {
-        self.arrow_root.is_some_and(|ar| matches!(tree.node(ar).type_name, Some("ArgonReverseArrow" | "DefaultReverseArrow")))
+        self.arrow_root.is_some_and(|ar| matches!(tree.node(ar).type_name, Some("ArgonReverseArrow" | "DefaultReverseArrow" | "LegacyReverseArrow")))
+    }
+
+    /// The `LegacyReverseArrow` node of a repeat made for a file skin (what its proxy in the slider's overlay container shows).
+    pub fn reverse_arrow_node(&self) -> Option<NodeId> {
+        self.legacy_arrow.and(self.arrow_root)
+    }
+
+    /// lazer: LegacyReverseArrow.Update
+    fn update_legacy_arrow(&mut self, tree: &mut Tree, now: f64) {
+        let Some((arrow, should_rotate, _)) = self.legacy_arrow else { return };
+        if !self.arrow_exists(tree) {
+            return;
+        }
+        if now >= self.hit_state_update_time() && self.state == ArmedState::Hit {
+            let anim_duration = 300f64.min(self.span_duration);
+            let t = self.hit_state_update_time();
+            let s = value_at(now, 1.0, 1.4, t, t + anim_duration, Easing::Out);
+            tree.set_scale(arrow, v2(s, s));
+        } else {
+            const DURATION: f64 = 300.0;
+            const ROTATION: f32 = 5.625;
+            let loop_current_time = (now - self.animation_start) % DURATION;
+            // Reference: osu-stable HitCircleSliderEnd.cs#L79-L96
+            if should_rotate {
+                tree.set_rotation(arrow, value_at(loop_current_time, ROTATION, -ROTATION, 0.0, DURATION, Easing::None));
+                let s = value_at(loop_current_time, 1.3, 1.0, 0.0, DURATION, Easing::None);
+                tree.set_scale(arrow, v2(s, s));
+            } else {
+                let s = value_at(loop_current_time, 1.3, 1.0, 0.0, DURATION, Easing::Out);
+                tree.set_scale(arrow, v2(s, s));
+            }
+        }
     }
 
     /// lazer: ArgonReverseArrow.Update
     fn update_arrow(&mut self, tree: &mut Tree, now: f64) {
+        if self.legacy_arrow.is_some() {
+            return self.update_legacy_arrow(tree, now);
+        }
         if self.triangles {
             return self.update_default_arrow(tree, now);
         }
@@ -645,7 +755,11 @@ impl StateHooks for Nested {
         tree.set_hit_object(self.root, Some(self.info()));
     }
 
-    fn custom(&mut self, tree: &mut Tree, hit_time: f64, _state: ArmedState) {
+    fn custom(&mut self, tree: &mut Tree, hit_time: f64, state: ArmedState) {
+        // LegacyMainCirclePiece.updateStateTransforms (`ApplyCustomUpdateState`, subscribed before the mods')
+        if let Some(p) = &mut self.legacy_piece {
+            p.update_state_transforms(tree, hit_time, state);
+        }
         // DrawableSlider.DimmablePieces holds the tail (a DHO): `applyDimToDrawableHitObject` runs after each of its state updates
         if self.kind == NestedKind::Tail {
             apply_dim(tree, self.root, self.slider_preempt);

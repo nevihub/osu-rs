@@ -16,6 +16,8 @@
 
 use crate::argon::colour::color4_bytes;
 use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars};
+use crate::legacy::animation::TextureAnimation;
+use crate::legacy::Frames;
 use osu_core::{HitObject, HitObjectKind, PREEMPT_MIN};
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, Kind, NodeId, Op, Texture, Tree, Vec2};
 
@@ -36,6 +38,8 @@ struct Entry {
     /// the `CircularContainer`s of the connection's points (the Triangles skin's follow point) and the time the connection was built at
     circulars: Vec<NodeId>,
     born_time: f64,
+    /// the animated points of a file skin's multi-frame `followpoint` (`SkinnableTextureAnimation`)
+    anims: Vec<TextureAnimation>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +54,8 @@ pub struct FollowPointRenderer {
     chevron: Texture,
     /// the Triangles skin's follow point (`FollowPoint`'s default `CircularContainer` with a box) instead of the Argon one
     triangles: bool,
+    /// the file skin's follow point (`GetAnimation("followpoint", ...)`)
+    legacy: Option<Frames>,
     entries: Vec<Entry>,
     /// the entries not yet alive, by `(LifetimeStart, order added)` (`LifetimeEntryManager.futureEntries`)
     future: Vec<usize>,
@@ -64,7 +70,7 @@ impl FollowPointRenderer {
     /// `OsuPlayfield.FollowPoints` after `load` and `OnHitObjectAdded` for every object of the map.
     ///
     /// `root` is the `FollowPointRenderer` node; its first children are the two pools (`connectionPool`, `pointPool`).
-    pub fn new(tree: &mut Tree, root: NodeId, objects: &[HitObject], chevron: Texture, triangles: bool) -> FollowPointRenderer {
+    pub fn new(tree: &mut Tree, root: NodeId, objects: &[HitObject], chevron: Texture, triangles: bool, legacy: Option<Frames>) -> FollowPointRenderer {
         // load: InternalChildren = { connectionPool = new DrawablePool<FollowPointConnection>, pointPool = new DrawablePool<FollowPoint> }
         for _ in 0..2 {
             let pool = tree.add(root, Kind::Container);
@@ -73,7 +79,7 @@ impl FollowPointRenderer {
         let mut entries: Vec<Entry> = objects
             .iter()
             .enumerate()
-            .map(|(i, o)| Entry { start: i, end: None, life_start: o.start_time, life_end: o.start_time, state: State::Future, connection: None, circulars: Vec::new(), born_time: f64::MIN })
+            .map(|(i, o)| Entry { start: i, end: None, life_start: o.start_time, life_end: o.start_time, state: State::Future, connection: None, circulars: Vec::new(), born_time: f64::MIN, anims: Vec::new() })
             .collect();
         // addEntry for each object in order: the new entry's End is null and the previous entry's End is the new entry's Start
         for i in 0..entries.len().saturating_sub(1) {
@@ -82,7 +88,7 @@ impl FollowPointRenderer {
         }
         let mut future: Vec<usize> = (0..entries.len()).collect();
         future.sort_by(|&a, &b| entries[a].life_start.total_cmp(&entries[b].life_start).then(a.cmp(&b)));
-        FollowPointRenderer { root, chevron, triangles, entries, future, future_next: 0, active: Vec::new(), last_time: f64::MIN }
+        FollowPointRenderer { root, chevron, triangles, legacy, entries, future, future_next: 0, active: Vec::new(), last_time: f64::MIN }
     }
 
     /// `CheckChildrenLife` at `time` (`Time.Current` of the playfield's clock): entries that have become alive get a connection
@@ -117,9 +123,15 @@ impl FollowPointRenderer {
                     tree.remove(conn);
                 }
                 self.entries[i].circulars.clear();
+                self.entries[i].anims.clear();
                 self.active.remove(k);
             } else {
                 k += 1;
+            }
+        }
+        for &i in &self.active {
+            for a in &mut self.entries[i].anims {
+                a.update(tree, time);
             }
         }
     }
@@ -135,6 +147,7 @@ impl FollowPointRenderer {
                 tree.remove(conn);
             }
             e.circulars.clear();
+            e.anims.clear();
             e.state = State::Future;
             e.born_time = f64::MIN;
         }
@@ -147,7 +160,7 @@ impl FollowPointRenderer {
 
     /// lazer: FollowPointConnection.scheduleRefresh, run in the connection's first update (the scheduler runs before the children's
     /// update of the same frame, so the points exist, with their transforms, when this frame's transforms are applied).
-    fn build_connection(&mut self, tree: &mut Tree, objects: &[HitObject], entry: usize, _time: f64) -> NodeId {
+    fn build_connection(&mut self, tree: &mut Tree, objects: &[HitObject], entry: usize, time: f64) -> NodeId {
         let conn = tree.add(self.root, Kind::Container);
         tree.set_type_name(conn, "FollowPointConnection");
         let e = &self.entries[entry];
@@ -174,8 +187,9 @@ impl FollowPointRenderer {
             let point_end = (start_position.x + fraction * dx, start_position.y + fraction * dy);
             let (fade_in_time, fade_out_time) = get_fade_times(start, end, d as f32 / distance as f32);
 
-            let (fp, circular) = self.add_point(tree, conn);
+            let (fp, circular, anim) = self.add_point(tree, conn, time);
             self.entries[entry].circulars.extend(circular);
+            self.entries[entry].anims.extend(anim);
             tree.clear_transforms(fp, None);
             tree.set_position(fp, v2(point_start.0, point_start.1));
             tree.set_rotation(fp, rotation);
@@ -215,7 +229,7 @@ impl FollowPointRenderer {
 
     /// `FollowPoint` (a `PoolableDrawable` with `Origin = Centre`) holding a `SkinnableDrawable` with the skin's follow point. Also
     /// returns the `CircularContainer` of the Triangles skin's.
-    fn add_point(&self, tree: &mut Tree, parent: NodeId) -> (NodeId, Option<NodeId>) {
+    fn add_point(&self, tree: &mut Tree, parent: NodeId, time: f64) -> (NodeId, Option<NodeId>, Option<TextureAnimation>) {
         let fp = tree.add(parent, Kind::Container);
         tree.set_type_name(fp, "FollowPoint");
         tree.set_remove_when_not_alive(fp, false);
@@ -223,6 +237,24 @@ impl FollowPointRenderer {
         let skin = tree.add(fp, Kind::Container);
         tree.set_type_name(skin, "SkinnableDrawable");
         tree.set_relative_size_axes(skin, Axes::BOTH);
+        if let Some(frames) = &self.legacy {
+            // lazer: LegacySkinExtensions.GetAnimation: one frame is a plain `Sprite`, more are a `SkinnableTextureAnimation`
+            if let [frame] = frames.frames.as_slice() {
+                let sprite = tree.add(skin, Kind::Sprite);
+                tree.set_anchor(sprite, Anchor::CENTRE);
+                tree.set_origin(sprite, Anchor::CENTRE);
+                tree.set_texture(sprite, Some(frame.clone()));
+                tree.set_size(sprite, v2(frame.display_width(), frame.display_height()));
+                return (fp, None, None);
+            }
+            // `startAtCurrentTime: false` with no hit object time reference: the animation's clock runs from when the point is loaded.
+            // shortcut: lazer pools follow points and an animation's clock only runs while its point is alive, so a reused point carries on
+            // from where it stopped; here each point starts at its connection's build, upgrade with an oracle capture of an animated skin.
+            let anim = TextureAnimation::add(tree, skin, &frames.frames, frames.frame_length_ms, time);
+            tree.set_anchor(anim.root, Anchor::CENTRE);
+            tree.set_origin(anim.root, Anchor::CENTRE);
+            return (fp, None, Some(anim));
+        }
         if self.triangles {
             // the default of `SkinnableDrawable(FollowPoint, _ => new CircularContainer { Masking, AutoSizeAxes = Both, EdgeEffect = Glow
             // (white 0.2, radius 4), Child = new Box { Size = 8, Additive, Origin/Anchor = Centre, Alpha = 0.5 } })`
@@ -239,7 +271,7 @@ impl FollowPointRenderer {
             // SkinnableDrawable: the drawable is centred in its container
             tree.set_anchor(c, Anchor::CENTRE);
             tree.set_origin(c, Anchor::CENTRE);
-            return (fp, Some(c));
+            return (fp, Some(c), None);
         }
         // ArgonFollowPoint
         let argon = tree.add(skin, Kind::Container);
@@ -262,7 +294,7 @@ impl FollowPointRenderer {
                 tree.set_x(icon, 4.0);
             }
         }
-        (fp, None)
+        (fp, None, None)
     }
 
     /// Marks entries whose destination (or sole) object is excluded (skipped/judged before a seek) so they are never created.

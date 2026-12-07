@@ -17,9 +17,12 @@ use crate::argon::pieces::{add_circular_container, gradient_vertical, update_cir
 use crate::argon::samples::add_samples;
 use crate::argon::skin::ArgonSkin;
 use crate::argon::visibility::ObjectVisibility;
+use crate::argon::circle::CirclePieceKind;
 use crate::argon::{ArmedState, CircleInit, DrawableHitCircle, HitResult};
 use osu_core::{HitObject, HitObjectKind, NestedKind, Slider};
 use osu_judge::HitResult as JResult;
+use crate::legacy::slider::{body_accent, body_colours, LegacyBall, LegacyFollow};
+use crate::legacy::LegacyFieldSkin;
 use osu_ui::node::HitObjectInfo;
 use osu_ui::transform::Member;
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, Kind, NodeId, Op, Tree, Vec2};
@@ -72,6 +75,9 @@ struct Ball {
     ball_fill: NodeId,
     icon: NodeId,
     tracking: bool,
+    /// a file skin's `LegacySliderBall` and `LegacyFollowCircle`
+    lball: Option<LegacyBall>,
+    lfollow: Option<LegacyFollow>,
 }
 
 pub struct DrawableSlider {
@@ -89,6 +95,8 @@ pub struct DrawableSlider {
     ball: Ball,
     /// the Triangles skin's pieces (`DefaultSliderBody`, `DefaultFollowCircle`, `DefaultSliderBall`)
     triangles: bool,
+    /// a file skin's pieces (`LegacySliderBody`, `LegacyFollowCircle`, `LegacySliderBall`, `LegacyReverseArrow`, ...)
+    legacy: Option<Arc<LegacyFieldSkin>>,
     pub head: DrawableHitCircle,
     pub tail: Nested,
     pub repeats: Vec<Nested>,
@@ -157,10 +165,12 @@ impl DrawableSlider {
         tree.set_type_name(body_skin, "SkinnableDrawable");
         let body_node = tree.add(body_skin, Kind::Container);
         let triangles = skin.is_triangles();
-        tree.set_type_name(body_node, if triangles { "DefaultSliderBody" } else { "ArgonSliderBody" });
+        // a file skin's pieces (`OsuLegacySkinTransformer`); a skin without `hitcircle` provides none of them
+        let legacy = skin.legacy.clone().filter(|_| skin.is_legacy());
+        tree.set_type_name(body_node, if legacy.is_some() { "LegacySliderBody" } else if triangles { "DefaultSliderBody" } else { "ArgonSliderBody" });
         centre(tree, body_node);
         let path = tree.add(body_node, Kind::Path);
-        tree.set_type_name(path, if triangles { "DefaultDrawableSliderPath" } else { "DrawableSliderPath" });
+        tree.set_type_name(path, if legacy.is_some() { "LegacyDrawableSliderPath" } else if triangles { "DefaultDrawableSliderPath" } else { "DrawableSliderPath" });
         // `tailContainer.CreateProxy()`: lazer draws the tail here, under the ticks and repeats. The oracle dump leaves the proxy out
         // (it is not present), so this keeps the child index; linked to the tail container below.
         let tail_proxy = tree.add(shake, Kind::Container);
@@ -185,6 +195,22 @@ impl DrawableSlider {
         let follow_skin = tree.add(ball_root, Kind::Container);
         tree.set_type_name(follow_skin, "SkinnableDrawable");
         centre(tree, follow_skin);
+        let animation_start = obj.start_time - obj.time_preempt;
+        let (follow, follow_circle, follow_fill, lfollow) = if let Some(l) = legacy.as_ref() {
+            // OsuLegacySkinTransformer: `SliderFollowCircle` is a `LegacyFollowCircle` around the skin's animation, or nothing
+            match &l.follow_circle {
+                Some(frames) => {
+                    let lf = LegacyFollow::add(tree, follow_skin, frames, animation_start);
+                    (lf.root, lf.root, lf.root, Some(lf))
+                }
+                None => {
+                    let empty = tree.add(follow_skin, Kind::Container);
+                    tree.set_type_name(empty, "EmptyDrawable");
+                    centre(tree, empty);
+                    (empty, empty, empty, None)
+                }
+            }
+        } else {
         let follow = tree.add(follow_skin, Kind::Container);
         tree.set_type_name(follow, if triangles { "DefaultFollowCircle" } else { "ArgonFollowCircle" });
         centre(tree, follow);
@@ -203,11 +229,30 @@ impl DrawableSlider {
         tree.set_relative_size_axes(follow_fill, Axes::BOTH);
         tree.set_relative_size_axes(follow_circle, Axes::BOTH);
         tree.set_relative_size_axes(follow, Axes::BOTH);
+        (follow, follow_circle, follow_fill, None)
+        };
         tree.set_relative_size_axes(follow_skin, Axes::BOTH);
         let ball_skin = tree.add(ball_root, Kind::Container);
         tree.set_type_name(ball_skin, "SkinnableDrawable");
         centre(tree, ball_skin);
-        let (ball, ball_fill, icon) = if triangles {
+        let mut lball = None;
+        let (ball, ball_fill, icon) = if let Some(l) = legacy.as_ref() {
+            // OsuLegacySkinTransformer: `SliderBall` is a `LegacySliderBall` when the skin has `sliderb` or `sliderb0`, else nothing
+            match &l.slider_ball {
+                Some(pics) => {
+                    let b = LegacyBall::add(tree, ball_skin, pics, l.config.slider_ball, slider.velocity, animation_start);
+                    let r = b.root;
+                    lball = Some(b);
+                    (r, r, r)
+                }
+                None => {
+                    let empty = tree.add(ball_skin, Kind::Container);
+                    tree.set_type_name(empty, "EmptyDrawable");
+                    centre(tree, empty);
+                    (empty, empty, empty)
+                }
+            }
+        } else if triangles {
             // DefaultSliderBall (a CompositeDrawable) > CircularContainer (additive, border 10) > Box (additive, white, AlwaysPresent)
             let ball = tree.add(ball_skin, Kind::Container);
             tree.set_type_name(ball, "DefaultSliderBall");
@@ -281,7 +326,7 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, skin.vis, d, pool);
+            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, legacy.as_deref(), skin.vis, d, pool);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -300,6 +345,20 @@ impl DrawableSlider {
             }
         }
         let tail = tail.expect("a slider has a tail");
+        if legacy.is_some() {
+            // LegacySliderHeadHitCircle and LegacyReverseArrow add proxies of their overlay layer / themselves to `OverlayElementContainer`
+            // ("the overlay of the head is drawn over the other pieces"; the head's at `Depth = float.MinValue`)
+            if let CirclePieceKind::Legacy(p) = &head.piece {
+                let proxy = tree.add_with_depth(overlay, Kind::Container, f32::MIN);
+                tree.link_proxy(proxy, p.overlay_layer);
+            }
+            for r in &repeats {
+                if let Some(arrow) = r.reverse_arrow_node() {
+                    let proxy = tree.add(overlay, Kind::Container);
+                    tree.link_proxy(proxy, arrow);
+                }
+            }
+        }
 
         let body = Body {
             skin_node: body_skin,
@@ -316,7 +375,7 @@ impl DrawableSlider {
             snaking_in: true,
             snaking_out: true,
         };
-        let ball = Ball { root: ball_root, follow, follow_circle, follow_fill, ball_skin, ball, ball_fill, icon, tracking: false };
+        let ball = Ball { root: ball_root, follow, follow_circle, follow_fill, ball_skin, ball, ball_fill, icon, tracking: false, lball, lfollow };
 
         let mut s = DrawableSlider {
             root,
@@ -332,6 +391,7 @@ impl DrawableSlider {
             body,
             ball,
             triangles,
+            legacy: legacy.clone(),
             head,
             tail,
             repeats,
@@ -365,7 +425,10 @@ impl DrawableSlider {
         tree.set_hit_object(root, Some(s.info()));
         // FollowCircle.load / LoadComplete: `tracking.BindValueChanged(.., true)` then `onHitObjectApplied` then the state callback
         s.follow_initial(tree);
-        if recycled && triangles {
+        if recycled && legacy.is_some() {
+            // LegacySliderBall is not a DrawableHitObject either: it keeps the `FadeOut` of the last use until the new slider's start
+            tree.apply_op(s.ball.ball, Op::FadeTo { alpha: 0.0, duration: 0.0, easing: Easing::None });
+        } else if recycled && triangles {
             // DefaultSliderBall is not a DrawableHitObject either: it keeps what the last use left, a fade out (and, after a hit, a scale of
             // 1.4) that the new slider's own start undoes. PROVEN: oracle repeat_sliders.osu at 3924 ms has no DefaultSliderBall under the
             // not yet started slider at 2282.
@@ -390,7 +453,11 @@ impl DrawableSlider {
     /// lazer: SnakingSliderBody.Refresh (the load part) with PlaySliderBody / ArgonSliderBody.LoadComplete.
     fn load_body(&mut self, tree: &mut Tree, mesh_id: u64) {
         let b = &mut self.body;
-        if self.triangles {
+        if let Some(l) = &self.legacy {
+            // PlaySliderBody.load: `PathRadius = OBJECT_RADIUS * scale`; LegacySliderBody: the colours of `ColourAt` from the skin and the object
+            tree.set_path_radius(b.path, OBJECT_DIMENSIONS.x / 2.0 * self.scale);
+            Self::set_legacy_colours(tree, b.path, l, self.accent);
+        } else if self.triangles {
             // PlaySliderBody.load: `PathRadius = OBJECT_RADIUS * scale`, `BorderColour = White`, the body takes the object's accent colour;
             // DefaultDrawableSliderPath.ColourAt: the border (BorderSize 1) up to BORDER_PORTION, inside it an alpha from 0.8 at the edge
             // to 0.3 at the centre (linear in the position): the renderer's gradient body (`set_path_gradient`, `body_alpha_at`).
@@ -431,6 +498,12 @@ impl DrawableSlider {
         b.snaked_start = None;
         b.snaked_end = None;
         self.set_range(tree, 0.0, 0.0);
+    }
+
+    /// lazer: LegacySliderBody (`GetBorderColour`, `GetBodyAccentColour`) and LegacyDrawableSliderPath.ColourAt, see `crate::legacy::slider`.
+    fn set_legacy_colours(tree: &mut Tree, path: NodeId, l: &LegacyFieldSkin, accent: Color4) {
+        let (border, outer, inner, portion) = body_colours(l.config.slider_border, body_accent(l.config.slider_track_override, accent));
+        tree.set_path_gradient(path, border, outer, inner, portion);
     }
 
     /// lazer: SliderBody.DefaultDrawableSliderPath.ColourAt over the path's radius: the white border up to `BORDER_PORTION`, then the accent
@@ -485,6 +558,14 @@ impl DrawableSlider {
 
     fn apply_accent(&mut self, tree: &mut Tree) {
         let accent = self.accent;
+        if let Some(l) = &self.legacy {
+            // LegacySliderBody takes the accent colour (`AccentColour = GetBodyAccentColour`); LegacySliderBall tints with it when the skin allows
+            Self::set_legacy_colours(tree, self.body.path, l, accent);
+            if let (Some(b), true) = (&self.ball.lball, l.config.allow_slider_ball_tint) {
+                b.tint(tree, accent);
+            }
+            return;
+        }
         if self.triangles {
             // the Triangles pieces do not take the accent colour (the body does: `AccentColour = GetBodyAccentColour`)
             Self::set_triangles_colours(tree, self.body.path, accent);
@@ -571,6 +652,19 @@ impl DrawableSlider {
         }
         let seq = tree.begin_absolute_sequence(self.ball.follow, now.max(self.start_time), true);
         let f = self.ball.follow;
+        if self.legacy.is_some() {
+            // lazer: LegacyFollowCircle.OnSliderPress / OnSliderRelease (nothing)
+            if tracking {
+                let remaining = (self.hit_state_update_time() - now).max(0.0);
+                // Note that the scale adjust here is 2 instead of DrawableSliderBall.FOLLOW_AREA to match legacy behaviour.
+                let s = scale_to(tree, f, v2(1.0, 1.0), 0.0, Easing::None);
+                tree.seq_append_op(s, Op::ScaleTo { scale: v2(2.0, 2.0), duration: remaining.min(180.0), easing: Easing::Out });
+                tree.seq_append_op(s, Op::FadeTo { alpha: 0.0, duration: 0.0, easing: Easing::None });
+                tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: remaining.min(60.0), easing: Easing::None });
+            }
+            tree.end_absolute_sequence(seq);
+            return;
+        }
         if tracking {
             // OnSliderPress
             const DURATION: f64 = 300.0;
@@ -590,12 +684,31 @@ impl DrawableSlider {
 
     /// `LoadComplete` of the nested objects that came alive in this pass (see `Nested::load_complete`); before the tree's update.
     pub fn load_complete_nested(&mut self, tree: &mut Tree) {
+        // the file skin's pieces that work in the tree's update: LegacySliderBall.UpdateAfterChildren (undoes the rotation its parent had
+        // at the end of the frame before: the slider's own `UpdateAfterChildren` turns it after the tree's update) and the animations
+        if self.legacy.is_some() {
+            let now = tree.time_of(self.root);
+            if let Some(l) = &mut self.ball.lball {
+                let applied = tree.node(self.ball.ball_skin).rotation;
+                l.undo_rotation(tree, applied);
+                l.anim.update(tree, now);
+            }
+            if let Some(a) = self.ball.lfollow.as_mut().and_then(|f| f.anim.as_mut()) {
+                a.update(tree, now);
+            }
+        }
         self.tail.load_complete(tree);
         for r in &mut self.repeats {
             r.load_complete(tree);
         }
         for t in &mut self.ticks {
             t.load_complete(tree);
+        }
+        if self.legacy.is_some() {
+            let now = tree.time_of(self.root);
+            for r in &mut self.repeats {
+                r.update_legacy_arrow_early(tree, now);
+            }
         }
     }
 
@@ -619,6 +732,9 @@ impl DrawableSlider {
     /// lazer: FollowCircle.updateStateTransforms, for the state change of `d` (a nested object, or the slider).
     fn follow_on_nested_state(&mut self, tree: &mut Tree, kind: NestedKind, hit_time: f64, state: ArmedState) {
         let f = self.ball.follow;
+        if self.legacy.is_some() {
+            return self.legacy_follow_on_nested_state(tree, kind, hit_time, state);
+        }
         match state {
             ArmedState::Hit => match kind {
                 NestedKind::Tail => {
@@ -645,6 +761,40 @@ impl DrawableSlider {
             },
             // OnSliderBreak: the Argon follow circle does nothing
             ArmedState::Miss | ArmedState::Idle => {}
+        }
+    }
+
+    /// lazer: FollowCircle.updateStateTransforms with LegacyFollowCircle.OnSliderEnd / OnSliderTick / OnSliderBreak.
+    fn legacy_follow_on_nested_state(&mut self, tree: &mut Tree, kind: NestedKind, hit_time: f64, state: ArmedState) {
+        let f = self.ball.follow;
+        match (state, kind) {
+            (ArmedState::Hit, NestedKind::Tail) => {
+                // Use DrawableObject instead of local object because slider tail's HitStateUpdateTime is ~36ms before the actual slider end
+                let t = self.hit_state_update_time();
+                let seq = tree.begin_absolute_sequence(f, t, true);
+                // OnSliderEnd
+                let s = scale_to(tree, f, v2(1.6, 1.6), 200.0, Easing::Out);
+                tree.seq_append_op(s, Op::FadeOut { duration: 200.0, easing: Easing::In });
+                tree.end_absolute_sequence(seq);
+            }
+            (ArmedState::Hit, NestedKind::Tick | NestedKind::Repeat) => {
+                let seq = tree.begin_absolute_sequence(f, hit_time, true);
+                // OnSliderTick
+                if tree.node(f).scale.x >= 2.0 {
+                    let s = scale_to(tree, f, v2(2.2, 2.2), 0.0, Easing::None);
+                    tree.seq_append_op(s, Op::ScaleTo { scale: v2(2.0, 2.0), duration: 200.0, easing: Easing::None });
+                }
+                tree.end_absolute_sequence(seq);
+            }
+            (ArmedState::Miss, NestedKind::Tail | NestedKind::Tick | NestedKind::Repeat) => {
+                // ok to use the nested object's HitStateUpdateTime: on stable the break animation plays right when the tail is missed
+                let seq = tree.begin_absolute_sequence(f, hit_time, true);
+                // OnSliderBreak
+                let s = scale_to(tree, f, v2(4.0, 4.0), 100.0, Easing::None);
+                tree.seq_append_op(s, Op::FadeTo { alpha: 0.0, duration: 100.0, easing: Easing::None });
+                tree.end_absolute_sequence(seq);
+            }
+            _ => {}
         }
     }
 
@@ -715,7 +865,7 @@ impl DrawableSlider {
         let completion = ((now - self.start_time) / self.slider.duration()).clamp(0.0, 1.0);
         // ArgonSliderBall.Update runs with its children, before this slider's UpdateAfterChildren turns the ball: the fill undoes the
         // rotation of the previous frame (PROVEN: oracle linear.osu at 7992 ms, ball fill 178.28 against a parent rotation of -173.98)
-        if !self.triangles {
+        if !self.triangles && self.legacy.is_none() {
             let applied = tree.node(self.ball.ball_skin).rotation;
             tree.set_rotation(self.ball.ball_fill, -applied);
         }
@@ -914,7 +1064,10 @@ impl DrawableSlider {
     /// lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)`, `BorderColour = accent`: only the outline shows.
     fn traceable_body(&mut self, tree: &mut Tree) {
         let accent = self.accent;
-        if self.triangles {
+        if self.legacy.is_some() {
+            // LegacyDrawableSliderPath.ColourAt with `AccentColour = accent.Opacity(0)` and `BorderColour = accent`
+            tree.set_path_gradient(self.body.path, accent, opacity(accent, 0.0), opacity(accent, 0.0), crate::legacy::slider::BORDER_PORTION);
+        } else if self.triangles {
             // DefaultDrawableSliderPath.ColourAt: the body's alpha is `... * AccentColour.A`
             tree.set_path_gradient(self.body.path, accent, opacity(accent, 0.0), opacity(accent, 0.0), BORDER_PORTION);
         } else {
@@ -925,6 +1078,13 @@ impl DrawableSlider {
     }
 
     fn custom_ball(&mut self, tree: &mut Tree, hit_time: f64, state: ArmedState) {
+        if self.legacy.is_some() {
+            // LegacySliderBall.updateStateTransforms, the `HitStateUpdateTime` block: `this.FadeOut()`
+            let seq = tree.begin_absolute_sequence(self.ball.ball, hit_time, true);
+            fade_out(tree, self.ball.ball, 0.0, Easing::None);
+            tree.end_absolute_sequence(seq);
+            return;
+        }
         if self.triangles {
             // DefaultSliderBall.updateStateTransforms, the `HitStateUpdateTime` block
             const FADE_DURATION: f64 = 450.0;
@@ -954,6 +1114,11 @@ impl DrawableSlider {
 impl DrawableSlider {
     /// ArgonSliderBall.updateStateTransforms, the `StateUpdateTime` block.
     fn ball_state_start(&mut self, tree: &mut Tree) {
+        if self.legacy.is_some() {
+            // LegacySliderBall.updateStateTransforms, the `StateUpdateTime` block: `this.FadeIn()`
+            tree.apply_op(self.ball.ball, Op::FadeIn { duration: 0.0, easing: Easing::None });
+            return;
+        }
         if self.triangles {
             // DefaultSliderBall.updateStateTransforms, the `StateUpdateTime` block: `this.FadeIn().ScaleTo(1f)`
             tree.apply_op(self.ball.ball, Op::FadeIn { duration: 0.0, easing: Easing::None });

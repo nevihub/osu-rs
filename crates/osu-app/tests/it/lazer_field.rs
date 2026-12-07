@@ -75,8 +75,8 @@ fn autoplay(map: &Arc<PlayableBeatmap>, play: &mut PlayMode, field: &mut LazerFi
 fn the_skin_the_presentation_and_hidden_choose_the_playfield() {
     assert!(choose(Presentation::Lazer, false, Some("argon")));
     assert!(!choose(Presentation::Stable, false, Some("argon")), "Stable keeps the legacy painter");
-    assert!(!choose(Presentation::Lazer, true, Some("argon")), "a loaded file skin keeps the legacy painter");
-    assert!(!choose(Presentation::Lazer, true, Some("triangles")), "a loaded file skin keeps the legacy painter");
+    assert!(choose(Presentation::Lazer, true, Some("argon")), "a loaded file skin builds lazer's legacy pieces");
+    assert!(!choose(Presentation::Stable, true, None), "Stable keeps the legacy painter with a file skin too");
 }
 
 /// The Triangles skin builds lazer's playfield with the Triangles pieces: its tree is not the Argon one.
@@ -377,4 +377,33 @@ fn after_a_backward_frame_the_field_comes_back_to_the_same_tree() {
         let differ = plain.iter().zip(&with_back).filter(|(a, b)| a != b).count();
         assert_eq!(differ, 0, "{name}: {differ} of {} frames have a different tree after backward frames", plain.len());
     }
+}
+
+/// A file skin (lazer's classic skin, read from its folder as the app reads it) builds lazer's legacy pieces: the tree has the legacy
+/// types and is not the Argon one.
+#[test]
+fn a_file_skin_builds_the_legacy_playfield() {
+    let Some(dir) = osu_app::legacy::classic_dir() else {
+        eprintln!("skipped: lazer's classic skin folder is not here");
+        return;
+    };
+    let map = load("linear");
+    let t = map.objects[0].start_time;
+    let classic = || osu_skin::Skin::from_folder(&dir, osu_skin::SkinOptions { is_classic_default: true, ..Default::default() }).expect("classic skin");
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.load_skin_stack("classic", osu_skin::SkinStack::new(classic(), None)).expect("the file skin's pictures");
+    field.set_skin(SkinKind::Legacy);
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    play.frame(t - 400.0, &InputFrame::default());
+    field_at(&mut field, &mut play, &map, t - 400.0);
+    assert!(field.is_built());
+    let lines = dump(&field);
+    assert!(lines.iter().any(|l| l.contains("LegacyMainCirclePiece") || l.contains("LegacyCirclePiece") || l.contains("SkinnableDrawable")), "legacy pieces: {lines:?}");
+    let mut argon = LazerField::load(&assets()).expect("fields");
+    argon.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    play.frame(t - 400.0, &InputFrame::default());
+    field_at(&mut argon, &mut play, &map, t - 400.0);
+    assert_ne!(lines, dump(&argon), "the file skin's pieces differ from the Argon ones");
 }

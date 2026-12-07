@@ -142,7 +142,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         true if replay.is_some() => {
             let dir = crate::skin::asset_dir().ok_or("lazer's playfield needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut f = crate::lazer_field::LazerField::load(&dir)?;
-            f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref()));
+            if let Some(l) = &legacy {
+                f.load_file_skin(args.skin.as_deref(), &l.name)?;
+            }
+            f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref(), legacy.is_some()));
             f.set_mods(map.mods.hidden, args.extras);
             f.begin_play();
             Some(f)

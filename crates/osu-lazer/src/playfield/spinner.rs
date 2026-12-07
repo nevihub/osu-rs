@@ -30,6 +30,7 @@ use crate::argon::samples::{add_samples, add_sound_chain, clear_samples, fill_sa
 use crate::argon::spinner::{damp, ArgonSpinner, SpinnerFrame, SpinnerTiming};
 use crate::triangles::spinner::{DefaultSpinner, SpinnerPiece};
 use crate::argon::{ArgonSkin, ArmedState};
+use crate::legacy::spinner::LegacySpinner;
 use osu_core::{HitObject, HitObjectKind, Spinner};
 use osu_judge::{HitResult as JResult, Judgement, SpinnerView};
 use osu_ui::node::HitObjectInfo;
@@ -279,9 +280,15 @@ impl DrawableSpinner {
         let body = tree.add(aspect, Kind::Container);
         tree.set_type_name(body, "SkinnableDrawable");
         let spinner_timing = SpinnerTiming { start_time: obj.start_time, time_preempt: obj.time_preempt, duration: sp.duration, time_fade_in: obj.time_fade_in };
-        let piece = match &skin.triangles {
-            Some(textures) => SpinnerPiece::Default(DefaultSpinner::add(tree, body, spinner_timing, textures)),
-            None => SpinnerPiece::Argon(ArgonSpinner::add(tree, body, spinner_timing, skin.spinner_glow.as_ref())),
+        let piece = match (&skin.triangles, &skin.legacy) {
+            (Some(textures), _) => SpinnerPiece::Default(DefaultSpinner::add(tree, body, spinner_timing, textures)),
+            (None, Some(l)) => match &l.spinner {
+                Some(pics) => SpinnerPiece::Legacy(LegacySpinner::add(tree, body, spinner_timing, pics, &l.config)),
+                // shortcut: OsuLegacySkinTransformer returns null for the spinner body and lazer's skin chain falls back to the default
+                // skin's spinner; osu-rs stops instead, upgrade when a file skin without spinner pictures shows up
+                None => todo!("a legacy skin without spinner-top or spinner-background falls back to the default skin's spinner"),
+            },
+            (None, None) => SpinnerPiece::Argon(ArgonSpinner::add(tree, body, spinner_timing, skin.spinner_glow.as_ref())),
         };
         tree.set_relative_size_axes(body, Axes::BOTH);
         // SpinnerRotationTracker: a CircularContainer, `RelativeSizeAxes = Axes.Both`
@@ -379,7 +386,8 @@ impl DrawableSpinner {
         self.update_state(tree, ArmedState::Idle, true);
         // ArgonSpinnerDisc.LoadComplete: `ApplyCustomUpdateState += updateStateTransforms; updateStateTransforms(.., State.Value)`
         self.custom_enabled = true;
-        self.piece.update_state_transforms(tree, ArmedState::Idle, 0.0, None);
+        let hit_time = self.hit_state_update_time();
+        self.piece.update_state_transforms(tree, ArmedState::Idle, 0.0, None, hit_time);
         // ArgonSpinner.LoadComplete: `spinsPerMinute.BindValueChanged(.., true)`
         self.piece.set_spins_per_minute(tree, 0.0);
     }
@@ -432,6 +440,12 @@ impl DrawableSpinner {
     /// lazer: ApplyResult of tick `k` (`DrawableSpinnerTick.TriggerResult`).
     pub fn apply_tick_result(&mut self, tree: &mut Tree, k: usize, result: JResult, abs_time: f64) {
         self.ticks[k].apply_result(tree, result, abs_time);
+        // the tick's `ApplyCustomUpdateState` reaches the spinner's subscribers (`DrawableHitObject.onApplyCustomUpdateState`)
+        if self.custom_enabled {
+            let (bonus, state) = (self.ticks[k].bonus, self.ticks[k].state);
+            let hit_time = self.ticks[k].hit_state_update_time();
+            self.piece.tick_state_transforms(tree, bonus, state, hit_time);
+        }
     }
 
     /// The `StartTime` of tick `k` of the spinner (for the absolute time of its result).
@@ -469,6 +483,7 @@ impl DrawableSpinner {
             tracker_rotation,
             time_started: self.time_started,
             time_completed: self.time_completed,
+            hit_state_update_time: self.hit_state_update_time(),
         };
         self.piece.update(tree, &frame);
 
@@ -614,10 +629,10 @@ impl StateHooks for DrawableSpinner {
         tree.set_hit_object(self.root, Some(self.info()));
     }
 
-    fn custom(&mut self, tree: &mut Tree, _hit_time: f64, state: ArmedState) {
+    fn custom(&mut self, tree: &mut Tree, hit_time: f64, state: ArmedState) {
         if self.custom_enabled {
             let offset = self.abs_time.map_or(0.0, |t| t - self.end_time);
-            self.piece.update_state_transforms(tree, state, offset, self.time_completed);
+            self.piece.update_state_transforms(tree, state, offset, self.time_completed, hit_time);
         }
         // the mods' `ApplyCustomUpdateState` (subscribed when the drawable is added: before the first `UpdateState`)
         self.vis.apply_spinner(tree, self.root, self.end_time, self.timing.time_preempt);

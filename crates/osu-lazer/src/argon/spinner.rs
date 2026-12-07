@@ -55,6 +55,8 @@ pub struct SpinnerFrame {
     pub time_started: Option<f64>,
     /// `Result.TimeCompleted`
     pub time_completed: Option<f64>,
+    /// `DrawableHitObject.HitStateUpdateTime`
+    pub hit_state_update_time: f64,
 }
 
 /// What `updateStateTransforms` of the disc reads of the spinner.

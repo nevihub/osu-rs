@@ -75,9 +75,9 @@ kept in {}", dir.display());
     }
 }
 
-/// Hit circles, approach circles, combo numbers and judgements are ported; sliders, spinners, follow points and the cursor are not
-/// (see `legacy` and the report), so the other hit object and layer types stay out of the compare until they are.
-const COVERED: Option<&[&str]> = Some(&["DrawableHitCircle", "JudgementContainer"]);
+/// Hit circles, approach circles, combo numbers, judgements, sliders, spinners, follow points and the cursor are ported. The other
+/// hit object and layer types (smoke, spinner proxies) stay out of the compare until they are.
+const COVERED: Option<&[&str]> = Some(&["DrawableHitCircle", "JudgementContainer", "DrawableSlider", "DrawableSpinner", "FollowPointRenderer", "OsuCursorContainer"]);
 
 #[test]
 fn linear_matches_lazer() {
@@ -92,4 +92,9 @@ fn repeat_sliders_match_lazer() {
 #[test]
 fn spinner_matches_lazer() {
     check("spinner_heavy", "spinner", COVERED);
+}
+
+#[test]
+fn slider_ticks_match_lazer() {
+    check("catmull", "ticks", COVERED);
 }

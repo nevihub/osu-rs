@@ -47,6 +47,12 @@ impl KiaiFlashingDrawable {
     pub fn add(tree: &mut Tree, parent: NodeId, texture: Option<&Texture>) -> KiaiFlashingDrawable {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "LegacyKiaiFlashingDrawable");
+        // An auto-sized composite reads its size from its children whenever the size is asked for (`Width` / `Height`), also in a drawable
+        // that is not alive yet (a slider's tail before its time); osu-ui computes it in the update of an alive subtree only, so the size
+        // the update would find (the sprite's) is written first.
+        if let Some(t) = texture {
+            tree.set_size(root, v2(t.display_width(), t.display_height()));
+        }
         tree.set_auto_size_axes(root, Axes::BOTH);
         centre(tree, root);
         let sprite_with = |tree: &mut Tree| {

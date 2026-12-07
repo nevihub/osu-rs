@@ -64,6 +64,19 @@ pub trait LegacySkinSource {
     /// numbered frames `name-0`, `name-1`, ... when the source has `name-0`; `None` when it has not (a plain image is `texture_in`).
     fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation>;
     fn config(&self) -> LegacyHudConfig;
+    /// `GetTextures(name, animatable: true, animationSeparator: sep)` of one source: the numbered frames `name{sep}0`, `name{sep}1`, ...
+    /// when the source has `name{sep}0`; `None` when it has not. `sep` is `-` for most names and empty for `sliderb`.
+    fn frames_in(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
+        if sep == "-" {
+            self.animation_in(layer, name)
+        } else {
+            None
+        }
+    }
+    /// Whether the source is lazer's built-in classic skin (`DefaultLegacySkin`), not a skin the user installed.
+    fn is_default_layer(&self, _layer: usize) -> bool {
+        false
+    }
     /// The settings of the osu! ruleset's playfield pieces over the chain (see `crate::legacy`); the classic skin's by default.
     fn field_config(&self) -> crate::legacy::LegacyFieldConfig {
         crate::legacy::LegacyFieldConfig::default()
@@ -252,13 +265,21 @@ impl LegacySkinSource for FolderSkin {
         self.load_file(name)
     }
 
-    fn animation_in(&self, _layer: usize, name: &str) -> Option<SkinAnimation> {
-        self.load_file(&format!("{name}-0"))?;
+    fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
+        self.frames_in(layer, name, "-")
+    }
+
+    fn frames_in(&self, _layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
+        self.load_file(&format!("{name}{sep}0"))?;
         let mut frames = Vec::new();
-        while let Some(f) = self.load_file(&format!("{name}-{}", frames.len())) {
+        while let Some(f) = self.load_file(&format!("{name}{sep}{}", frames.len())) {
             frames.push(f);
         }
         Some(SkinAnimation { frames, frame_length_ms: 1000.0 / 60.0 })
+    }
+
+    fn is_default_layer(&self, _layer: usize) -> bool {
+        true
     }
 
     fn config(&self) -> LegacyHudConfig {

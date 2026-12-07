@@ -263,6 +263,9 @@ impl Capture {
         }
         let tree_root = tree.root();
         tree.set_size(tree_root, v2(width as f32, height as f32));
+        // lazer's gameplay clock starts at `Math.Min(0, GameplayStartTime)` and the player's drawables load there (the legacy cursor's spin
+        // starts at its `LoadComplete`; PROVEN: oracle repeat_sliders, whose rotation is 0 at -1968 ms)
+        tree.set_clock_time(ClockId(0), gameplay_start_time(Some((first.start_time, first.time_preempt))).min(0.0));
         let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), Arc::clone(&playable), skin, pf_assets, 0);
         playfield.set_visibility(visibility);
         // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)

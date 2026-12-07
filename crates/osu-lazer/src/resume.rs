@@ -126,7 +126,7 @@ pub fn add_resume_overlay(tree: &mut Tree, input: &mut InputManager, parent: Nod
     // lazer: OsuResumeOverlay.OsuClickToResumeCursor is an `OsuCursor` alone, with no trail: the reused cursor's trail is turned off and
     // given a blank 1x1 picture
     let blank = Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("a 1x1 picture fits a UI page");
-    let mut cursor = Cursor::add(tree, scale_container, false, blank);
+    let mut cursor = Cursor::add(tree, scale_container, false, blank, None);
     cursor.set_trail_enabled(false);
     tree.set_colour(cursor.cursor, ColourInfo::from_color4(orange()));
     let cursor_node = cursor.cursor;

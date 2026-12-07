@@ -108,8 +108,8 @@ enum Screen {
 /// `attach_lazer_field`), else the legacy painter's. Lazer's sliders are numbered from the map's own id base, so a map built again
 /// (another difficulty) never finds the meshes of the one before under its ids.
 fn start_prewarm(pf: &Playfield, args: &Args) -> crate::prewarm::Prewarm {
-    // the skin is not loaded yet: a file skin makes `choose` false by `builtin_hud`, as the attach has it from `legacy`
-    if crate::lazer_field::choose(crate::settings::presentation(), false, args.skin.as_deref()) {
+    // the skin is not loaded yet: a skin that is no built-in one is a file skin, as the attach has it from `legacy`
+    if crate::lazer_field::choose(crate::settings::presentation(), crate::legacy::builtin_hud(args.skin.as_deref()).is_none(), args.skin.as_deref()) {
         crate::prewarm::Prewarm::start_lazer(osu_lazer::playfield::slider_mesh_jobs(&pf.map.objects, pf.slider_id_base()))
     } else {
         crate::prewarm::Prewarm::start(pf.slider_jobs())
@@ -2437,7 +2437,6 @@ impl App {
 
     /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on
     /// the first such play of the run and kept in `kit`; each play builds only its playfield.
-    // shortcut: a file skin keeps the legacy painter; upgrade when lazer's legacy skin playfields are ported.
     fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
@@ -2468,7 +2467,14 @@ impl App {
                 }
             }
         };
-        field.set_skin(crate::lazer_field::skin_kind(self.args.skin.as_deref()));
+        if let Some(l) = &self.legacy
+            && let Err(e) = field.load_file_skin(self.args.skin.as_deref(), &l.name)
+        {
+            crate::diag_warn!("osu-app: lazer's playfield for the skin {} is not available ({e}); the legacy painter draws", l.name);
+            kit.lazer_field = Some(field);
+            return;
+        }
+        field.set_skin(crate::lazer_field::skin_kind(self.args.skin.as_deref(), self.legacy.is_some()));
         field.set_mods(self.pf.map.mods.hidden, self.args.extras);
         field.begin_play();
         r.prewarm_ui_images(field.prewarm_images());

@@ -14,7 +14,8 @@
 //! - the cursor scale (`GameplayCursorSize`, `AutoCursorSize`, `ModScaleAdjust`) is 1, lazer's default for the offline player.
 //! - the popped-out state (`PopOut`: fade to 0.05, scale 0.8) is not reached by a replay.
 
-use super::cursor_trail::CursorTrail;
+use super::cursor_trail::{CursorTrail, TrailParams};
+use crate::legacy::LegacyFieldSkin;
 use crate::argon::colour::{color4_bytes, darken, opacity};
 use crate::argon::pieces::{add_circle, add_circular_container, gradient_vertical, update_circulars};
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, EdgeEffect, EdgeEffectType, Kind, NodeId, Op, Texture, Tree, Vec2};
@@ -25,6 +26,22 @@ pub const SIZE: f32 = 28.0;
 const PRESSED_SCALE: f32 = 1.2;
 /// lazer: SkinnableCursor.released_scale
 const RELEASED_SCALE: f32 = 1.0;
+/// lazer: LegacyCursor.pressed_scale
+const LEGACY_PRESSED_SCALE: f32 = 1.3;
+/// lazer: LegacyCursor.REVOLUTION_DURATION
+const LEGACY_REVOLUTION_DURATION: f64 = 10000.0;
+
+/// How the skin's cursor expands and contracts (`SkinnableCursor.Expand` / `Contract`).
+#[derive(Clone, Copy)]
+struct ExpandStyle {
+    pressed: f32,
+    expand_duration: f64,
+    expand_easing: Easing,
+    contract_duration: f64,
+    contract_easing: Easing,
+    /// `OsuCursor.cursorExpand`: without it `Expand` does nothing (`Contract` still runs)
+    expands: bool,
+}
 
 pub struct Cursor {
     pub root: NodeId,
@@ -39,6 +56,9 @@ pub struct Cursor {
     trail: CursorTrail,
     /// the last mouse position the trail was given (a move event comes only when it changes)
     last_mouse: Option<(f32, f32)>,
+    expand: ExpandStyle,
+    /// `LegacyCursor`'s spin: the time its `LoadComplete` started it (`ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`)
+    spin_start: Option<f64>,
     circulars: Vec<NodeId>,
     /// lazer: OsuCursorContainer.downCount
     down_count: i32,
@@ -48,7 +68,8 @@ pub struct Cursor {
 
 impl Cursor {
     /// `OsuCursorContainer` as the oracle's tree has it, under `parent` (the playfield).
-    pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture) -> Cursor {
+    /// `legacy`: the file skin's pieces (`LegacyCursor`, `LegacyCursorTrail`, `LegacyCursorParticles`), else the Argon or Triangles ones.
+    pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>) -> Cursor {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "OsuCursorContainer");
         tree.set_relative_size_axes(root, Axes::BOTH);
@@ -65,7 +86,23 @@ impl Cursor {
         tree.set_always_present(trail, true);
         centre(tree, trail);
         tree.set_relative_size_axes(trail, Axes::BOTH);
-        if triangles {
+        // OsuLegacySkinTransformer: `LegacyCursorTrail` when the skin has `cursortrail`; the legacy skin without it has nothing of its own here
+        let (legacy_trail_texture, trail_params) = match legacy {
+            Some(l) => match &l.cursor.trail {
+                Some(t) => (Some(t.clone()), TrailParams::legacy(l.cursor.disjoint_trail, l.config.cursor_centre, l.config.cursor_trail_rotate)),
+                // shortcut: lazer falls back to the next skin's cursor trail (the default skin's); osu-rs stops, upgrade when a file skin
+                // without `cursortrail` shows up
+                None => todo!("a legacy skin without cursortrail falls back to the default skin's cursor trail"),
+            },
+            None => (None, TrailParams::skinned(triangles)),
+        };
+        if let (Some(l), Some(_)) = (legacy, &legacy_trail_texture) {
+            // LegacyCursorTrail: `Blending = disjoint ? Inherit : Additive`, `Texture.ScaleAdjust *= 1.6`; relative size, centre
+            tree.set_type_name(trail, "LegacyCursorTrail");
+            if !l.cursor.disjoint_trail {
+                tree.set_blending(trail, BlendingParameters::ADDITIVE);
+            }
+        } else if triangles {
             // DefaultCursorTrail.load: Texture = cursortrail, Scale = new Vector2(1 / Texture.ScaleAdjust)
             // PROVEN (oracle `--skin triangles`: scale 0.5): `Cursor/cursortrail` is a @2x texture, `ScaleAdjust` 2
             tree.set_type_name(trail, "DefaultCursorTrail");
@@ -90,9 +127,18 @@ impl Cursor {
         let particles = tree.add(fade, Kind::Container);
         tree.set_type_name(particles, "SkinnableDrawable");
         tree.set_relative_size_axes(particles, Axes::BOTH);
-        let empty = tree.add(particles, Kind::Container);
-        tree.set_type_name(empty, "EmptyDrawable");
-        centre(tree, empty);
+        if legacy.is_some_and(|l| l.cursor.particles) {
+            // LegacyCursorParticles: a `CompositeDrawable` whose two `ParticleSpewer`s (break and kiai) are not present until they are active
+            // shortcut: the spewers are not built, so no star particles fly during a break or a tracked kiai slider or spinner; upgrade
+            // when the particle spewer (`osu.Game/Graphics/ParticleSpewer.cs`) is ported
+            let p = tree.add(particles, Kind::Container);
+            tree.set_type_name(p, "LegacyCursorParticles");
+            centre(tree, p);
+        } else {
+            let empty = tree.add(particles, Kind::Container);
+            tree.set_type_name(empty, "EmptyDrawable");
+            centre(tree, empty);
+        }
 
         // GameplayCursorContainer / CursorContainer.load: Add(ActiveCursor = CreateCursor()), into `Content` (the fade container)
         let mut circulars = Vec::new();
@@ -108,7 +154,34 @@ impl Cursor {
         centre(tree, skinnable);
         tree.set_relative_size_axes(skinnable, Axes::BOTH);
 
-        let expand_target = if triangles {
+        let expand_target = if let Some(l) = legacy {
+            match (&l.cursor.cursor, &l.cursor.middle) {
+                (Some(cursor_tex), middle) => {
+                    // LegacyCursor: `Size = new Vector2(50)`, `Anchor = Origin = Centre`; two `NonPlayfieldSprite`s, `Origin = centre ? Centre : TopLeft`
+                    let root = tree.add(skinnable, Kind::Container);
+                    tree.set_type_name(root, "LegacyCursor");
+                    tree.set_size(root, v2(50.0, 50.0));
+                    centre(tree, root);
+                    let origin = if l.config.cursor_centre { Anchor::CENTRE } else { Anchor::TOP_LEFT };
+                    let mut sprite = |tex: &Texture| {
+                        let s = tree.add(root, Kind::Sprite);
+                        tree.set_type_name(s, "NonPlayfieldSprite");
+                        tree.set_texture(s, Some(tex.clone()));
+                        tree.set_anchor(s, Anchor::CENTRE);
+                        tree.set_origin(s, origin);
+                        s
+                    };
+                    let expand_target = sprite(cursor_tex);
+                    if let Some(m) = middle {
+                        sprite(m);
+                    }
+                    expand_target
+                }
+                // shortcut: lazer falls back to the next skin's cursor (the default skin's); osu-rs stops, upgrade when a file skin without
+                // `cursor` shows up
+                (None, _) => todo!("a legacy skin without a cursor picture falls back to the default skin's cursor"),
+            }
+        } else if triangles {
             add_default_cursor(tree, skinnable, &mut circulars)
         } else {
             // ArgonCursor
@@ -147,8 +220,19 @@ impl Cursor {
 
         // OsuCursor(): Size = SIZE (after the children, see `argon::pieces`)
         tree.set_size(cursor, v2(SIZE, SIZE));
-        let trail_state = CursorTrail::new(tree, trail, trail_texture, triangles);
-        Cursor { root, cursor, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, circulars, down_count: 0, left: false, right: false }
+        let trail_state = CursorTrail::new(tree, trail, legacy_trail_texture.unwrap_or(trail_texture), trail_params);
+        // LegacyCursor.LoadComplete: `if (spin) ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`
+        // shortcut: written as the value the looping transform `RotateTo(0).RotateTo(360, duration)` has at each frame (see `spin_rotation`),
+        // set before the tree's update, because osu-ui drops the loop's instant `RotateTo(0)` (it is applied and removed when added, and a
+        // sequence keeps no copy of it, as the framework's `TransformSequence` does) so the transform loop stops after one turn.
+        // Upgrade when osu-ui's `seq_loop` re-adds completed instant transforms (proposal for osu-ui).
+        let spin_start = legacy.filter(|l| l.config.cursor_rotate).map(|_| tree.time_of(expand_target));
+        let expand = match legacy {
+            // LegacyCursor.Expand / Contract (`OsuCursor.cursorExpand`: `CursorExpand`)
+            Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
+            None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
+        };
+        Cursor { root, cursor, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
@@ -160,7 +244,7 @@ impl Cursor {
         if self.last_mouse != Some((x, y)) {
             self.last_mouse = Some((x, y));
             let screen = tree.to_screen_space(self.fade, v2(x, y));
-            self.trail.add_trail(tree, screen);
+            self.trail.on_mouse_move(tree, screen);
         }
         for (button, now) in [(0, left), (1, right)] {
             let was = if button == 0 { self.left } else { self.right };
@@ -184,22 +268,34 @@ impl Cursor {
 
     /// lazer: OsuCursorContainer.updateExpandedState
     fn update_expanded_state(&self, tree: &mut Tree) {
+        let e = self.expand;
         if self.down_count > 0 {
             // OsuCursor.Expand (`cursorExpand` is true unless the skin says otherwise) -> SkinnableCursor.Expand
+            if !e.expands {
+                return;
+            }
             let s = tree.apply_op(self.expand_target, Op::ScaleTo { scale: v2(RELEASED_SCALE, RELEASED_SCALE), duration: 0.0, easing: Easing::None });
-            tree.seq_append_op(s, Op::ScaleTo { scale: v2(PRESSED_SCALE, PRESSED_SCALE), duration: 400.0, easing: Easing::OutElasticHalf });
+            tree.seq_append_op(s, Op::ScaleTo { scale: v2(e.pressed, e.pressed), duration: e.expand_duration, easing: e.expand_easing });
         } else {
             // SkinnableCursor.Contract
-            tree.apply_op(self.expand_target, Op::ScaleTo { scale: v2(RELEASED_SCALE, RELEASED_SCALE), duration: 400.0, easing: Easing::OutQuad });
+            tree.apply_op(self.expand_target, Op::ScaleTo { scale: v2(RELEASED_SCALE, RELEASED_SCALE), duration: e.contract_duration, easing: e.contract_easing });
         }
     }
 
     /// The update of `OsuCursorContainer` and the trail, before the tree's update: `trail.NewPartScale = ActiveCursor.CurrentExpandedScale`
     /// (what the expand target had after the last update, as the container's `Update` runs before its children's) and `CursorTrail.Update`
     /// (the trail's own clock, in ms).
-    pub fn pre_update(&mut self, tree: &Tree, trail_clock: f64) {
+    pub fn pre_update(&mut self, tree: &mut Tree, trail_clock: f64) {
         self.trail.new_part_scale = tree.node(self.expand_target).scale;
-        self.trail.update(trail_clock);
+        // `trail.PartRotation = ActiveCursor.CurrentRotation` (read before the spin of this frame, as the container updates first)
+        self.trail.part_rotation = tree.node(self.expand_target).rotation;
+        if let Some(start) = self.spin_start {
+            let now = tree.time_of(self.expand_target);
+            if let Some(r) = spin_rotation(start, now) {
+                tree.set_rotation(self.expand_target, r);
+            }
+        }
+        self.trail.update(tree, trail_clock);
     }
 
     /// `CursorTrail`'s draw node: the quads of the parts that have not faded, into the trail node (after the frame's update).
@@ -265,3 +361,19 @@ fn add_default_cursor(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeI
 
 /// osuTK `Color4.Pink`
 const PINK: Color4 = Color4::new(1.0, 0.7529412, 0.79607844, 1.0);
+
+/// The rotation `Spin(LEGACY_REVOLUTION_DURATION, Clockwise)` gives at `now` when it started at `start`: each turn is the transforms
+/// `RotateTo(0)` and `RotateTo(360, duration)` of one iteration, whose value `Interpolation.ValueAt` computes in `float`. `None` before it started.
+fn spin_rotation(start: f64, now: f64) -> Option<f32> {
+    if now < start {
+        return None;
+    }
+    let turn = ((now - start) / LEGACY_REVOLUTION_DURATION).floor();
+    let from = start + turn * LEGACY_REVOLUTION_DURATION;
+    let current = (now - from) as f32;
+    if current == 0.0 {
+        return Some(0.0);
+    }
+    let t = (current / LEGACY_REVOLUTION_DURATION as f32) as f64;
+    Some(360.0f32 * t as f32)
+}
