@@ -160,3 +160,49 @@ fn escape_goes_back_one_step() {
     s.run(1400.0);
     assert!(!s.panel.is_visible(&s.tree));
 }
+
+/// With osu-rs's own items (as the app shows the panel) the Input section has lazer's Tablet subsection, in lazer's order, all disabled, and
+/// building it changes no setting. The oracle compares above run without it (`app_extras: false`).
+#[test]
+fn the_tablet_subsection_is_shown_disabled_and_changes_nothing() {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let script = serde_json::json!({"events": [{"t": 100, "type": "move", "x": 119.5, "y": 161.71875}, {"t": 200, "type": "click", "button": "left"}]});
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, script };
+    let mut s = SettingsSlice::with_app_extras(cfg, oracle_model(), true);
+    s.run(3000.0);
+    let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let texts: Vec<&str> = nodes.iter().filter_map(|n| n["text"].as_str()).collect();
+    let captions = [
+        "Device: Tablet",
+        "Reset to full area",
+        "Conform to current game aspect ratio",
+        "X Offset",
+        "Y Offset",
+        "Rotation",
+        "0\u{ba}",
+        "270\u{ba}",
+        "Aspect Ratio",
+        "Lock aspect ratio",
+        "Width",
+        "Height",
+        "Tip pressure for click",
+    ];
+    // the captions are drawn a word at a time: compare the words
+    let words: Vec<&str> = texts.iter().flat_map(|t| t.split_whitespace()).collect();
+    let mut at = 0;
+    for c in captions {
+        let want: Vec<&str> = c.split(' ').collect();
+        let i = words[at..].windows(want.len()).position(|w| w == want.as_slice()).unwrap_or_else(|| panic!("no {c:?} after position {at}"));
+        at += i + want.len();
+    }
+    assert!(nodes.iter().any(|n| n["type"] == "TabletAreaSelection"));
+    for k in ["tablet_offset_x", "tablet_offset_y", "tablet_rotation", "tablet_aspect_ratio", "tablet_width", "tablet_height", "tablet_pressure"] {
+        assert!(s.panel.model.num(k).disabled.get(), "{k} is disabled");
+    }
+    assert!(s.panel.model.flag("tablet_aspect_lock").disabled.get());
+    assert!(s.panel.model.take_changes().is_empty(), "building the panel changes nothing");
+}

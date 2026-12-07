@@ -9,7 +9,7 @@
 //! multiplayer sections, the quick-action subsections of General (the update subsection is there with the app's extras), the `HintText` of every item but "Hit animations" (its icon and tooltip are shown), the hint notes of the mouse and
 //! installation items other than the installation one, and the sections of the other rulesets.
 
-use super::dropdown::{dropdown_item, settings_button, settings_button_ex, settings_note, ButtonOpts};
+use super::dropdown::{dropdown_item, fill, settings_button, settings_button_ex, settings_note, ButtonOpts};
 use super::form::*;
 use super::model::SettingsModel;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
@@ -146,6 +146,93 @@ fn button(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, labe
     settings_button_ex(tree, input, sx, flow, label, opts, Box::new(|| {}));
 }
 
+/// lazer: Sections/Input/TabletSettings.cs (an `InputSubsection` for `ITabletHandler`; `OsuGameBase` adds one per handler, after the mouse's).
+/// osu-rs has no tablet driver (decided by the user), so the header's switch is off and disabled and every item is drawn disabled at its default.
+// shortcut: lazer with no tablet shows `NoTabletMessage` and hides these items (it hides them with the switch off too); osu-rs shows them greyed out on purpose,
+// the area selection is only its `Background5` box (it draws nothing else without a tablet, and its text would divide by zero), and the handler is not ported;
+// upgrade when a tablet driver exists
+fn tablet_subsection(tree: &mut Tree, input: &mut InputManager, sx: &Sx, s: &mut Section, m: &SettingsModel) {
+    let sub = flow_named(tree, s.flow, "TabletSettings");
+    s.subsections.push(sub);
+    // lazer: InputSubsection.ToggleableHeader (toggleable, handler off): the text is `Foreground1` (`IsToggleable && !Current.Value`)
+    let head = named(tree, sub, "ToggleableHeader");
+    tree.set_relative_size_axes(head, Axes::X);
+    tree.set_width(head, 1.0);
+    tree.set_height(head, 41.0);
+    tree.set_padding(head, content_padding());
+    let sw = Switch::new(tree, sx, head, false);
+    anchor_origin(tree, sw.root, Anchor::CENTRE_LEFT);
+    tree.set_size(sw.root, v2(15.0, 22.0));
+    sw.update_state(tree, false, false, true, true);
+    tree.set_input(sw.root, InputProps::DEFAULT);
+    // lazer: `TabletSettingsStrings.Tablet` ("Tablet") inside `InputSettingsStrings.Device` ("Device: {0}")
+    let ht = text(tree, head, "Device: Tablet", font(Typeface::Torus, 18.0, FontWeight::SemiBold));
+    tree.set_colour(ht, col(sx.p.foreground1()));
+    // shortcut: the text sits 12 below the header's top where lazer's `ToggleableHeader` puts it (its own layout is not ported)
+    tree.set_position(ht, v2(18.0, 11.0));
+    // lazer: TabletSettings.FilterTerms adds "area"
+    s.header_terms.push("area".into());
+    let holder = tree.add(sub, Kind::Container);
+    tree.set_relative_size_axes(holder, Axes::X);
+    tree.set_width(holder, 1.0);
+    tree.set_auto_size_axes(holder, Axes::Y);
+    tree.set_margin(holder, pad(4.0, 0.0, 0.0, 0.0));
+    let items = vflow(tree, holder);
+    tree.set_masking(items, true);
+    tree.set_spacing(items, v2(0.0, 4.0));
+    // lazer: TabletAreaSelection: `RelativeSizeAxes = X, Height = 300`, `Padding = CONTENT_PADDING`, a masked `Background5` box (corner 5, exponent 2.5)
+    let area = named(tree, items, "TabletAreaSelection");
+    tree.set_relative_size_axes(area, Axes::X);
+    tree.set_width(area, 1.0);
+    tree.set_height(area, 300.0);
+    tree.set_padding(area, content_padding());
+    let boxed = tree.add(area, Kind::Container);
+    fill(tree, boxed);
+    tree.set_masking(boxed, true);
+    tree.set_corner_radius(boxed, 5.0);
+    tree.set_corner_exponent(boxed, 2.5);
+    let bg = fill_box(tree, boxed);
+    tree.set_colour(bg, col(sx.p.background5()));
+    // lazer: `DangerousSettingsButtonV2` "Reset to full area", `SettingsButtonV2` "Conform to current game aspect ratio"
+    button(tree, input, sx, items, "Reset to full area", ButtonOpts::DANGEROUS.disabled());
+    button(tree, input, sx, items, "Conform to current game aspect ratio", ButtonOpts::NORMAL.disabled());
+    num(tree, input, sx, items, m, ("X Offset", "tablet_offset_x"), SliderLabel::plain(2));
+    num(tree, input, sx, items, m, ("Y Offset", "tablet_offset_y"), SliderLabel::plain(2));
+    num(tree, input, sx, items, m, ("Rotation", "tablet_rotation"), SliderLabel::plain(0));
+    // lazer: RotationPresetButtons: `Height = 50`, `Padding = CONTENT_PADDING`, four `RotationButton`s (0, 90, 180, 270) with 10 between them
+    let presets = named(tree, items, "RotationPresetButtons");
+    tree.set_relative_size_axes(presets, Axes::X);
+    tree.set_width(presets, 1.0);
+    tree.set_height(presets, 50.0);
+    tree.set_padding(presets, content_padding());
+    let row = tree.add(presets, Kind::FillFlow);
+    fill(tree, row);
+    tree.set_direction(row, FillDirection::Horizontal);
+    for i in 0..4 {
+        // a grid of four columns with 10 between them: a quarter each, the gaps taken from the sides (7.5 in all per cell)
+        let left = 2.5 * i as f32;
+        let cell = tree.add(row, Kind::Container);
+        tree.set_relative_size_axes(cell, Axes::BOTH);
+        tree.set_size(cell, v2(0.25, 1.0));
+        tree.set_padding(cell, pad(0.0, 7.5 - left, 0.0, left));
+        let b = named(tree, cell, "RotationButton");
+        fill(tree, b);
+        tree.set_masking(b, true);
+        // RoundedButton: `CornerRadius = Height / 2`; the disabled colour of an `OsuButton`
+        tree.set_corner_radius(b, 25.0);
+        tree.set_colour(b, col(Color4::new(0.501_960_8, 0.501_960_8, 0.501_960_8, 1.0)));
+        let bg = fill_box(tree, b);
+        tree.set_colour(bg, col(sx.p.background3()));
+        let t = text(tree, b, &format!("{}º", i * 90), font(Typeface::Torus, 16.0, FontWeight::Bold));
+        anchor_origin(tree, t, Anchor::CENTRE);
+    }
+    num(tree, input, sx, items, m, ("Aspect Ratio", "tablet_aspect_ratio"), SliderLabel::plain(2));
+    flag(tree, input, sx, items, m, "Lock aspect ratio", "tablet_aspect_lock");
+    num(tree, input, sx, items, m, ("Width", "tablet_width"), SliderLabel::plain(2));
+    num(tree, input, sx, items, m, ("Height", "tablet_height"), SliderLabel::plain(2));
+    num(tree, input, sx, items, m, ("Tip pressure for click", "tablet_pressure"), SliderLabel::percent());
+}
+
 /// Builds the sections into `parent` (the `SearchContainer`) in lazer's order.
 pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, c: &SectionCtx) -> Vec<Section> {
     let m: &SettingsModel = c.model;
@@ -263,6 +350,10 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         choice(tree, input, sx, items, m, "Confine mouse cursor to window", "confine_mouse");
         flag(tree, input, sx, items, m, "Disable mouse wheel adjusting volume during gameplay", "mouse_disable_wheel");
         check_box_item(tree, input, sx, items, "Disable clicks during gameplay", m.disable_buttons.clone());
+        // osu-rs: lazer adds this subsection once per tablet handler; the oracle has none (its tablet state hides every item below), so the oracle compares never see it
+        if c.app_extras {
+            tablet_subsection(tree, input, sx, &mut s, m);
+        }
         out.push(s);
     }
     // User Interface

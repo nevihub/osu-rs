@@ -62,6 +62,11 @@ pub struct SettingsSlice {
 
 impl SettingsSlice {
     pub fn new(cfg: SliceConfig, model: Rc<SettingsModel>) -> SettingsSlice {
+        SettingsSlice::with_app_extras(cfg, model, false)
+    }
+
+    /// As [`SettingsSlice::new`], with osu-rs's own items (`app_extras`) too, as the app shows them.
+    pub fn with_app_extras(cfg: SliceConfig, model: Rc<SettingsModel>, app_extras: bool) -> SettingsSlice {
         let size = v2(cfg.width as f32, cfg.height as f32);
         rng::reseed(rng::ORACLE_SEED);
         let mut tree = Tree::new();
@@ -80,7 +85,7 @@ impl SettingsSlice {
             PanelOptions {
                 glyphs: SettingsGlyphs::load(&cfg.assets),
                 version: "1.0.0".into(),
-                app_extras: false,
+                app_extras,
                 key_resolver: resolver,
                 playback: LastHoverPlayback::default(),
                 shown: true,

@@ -20,7 +20,7 @@ fn pad(top: f32, right: f32, bottom: f32, left: f32) -> MarginPadding {
     MarginPadding { top, right, bottom, left }
 }
 
-fn fill(tree: &mut Tree, n: NodeId) {
+pub(super) fn fill(tree: &mut Tree, n: NodeId) {
     tree.set_relative_size_axes(n, Axes::BOTH);
     tree.set_width(n, 1.0);
     tree.set_height(n, 1.0);
