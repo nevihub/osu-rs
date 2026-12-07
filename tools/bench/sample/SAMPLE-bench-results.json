@@ -1,0 +1,3038 @@
+{
+ "schema": 1,
+ "sample": true,
+ "date": "2000-01-01",
+ "pc": {
+  "cpu": {
+   "Name": "SAMPLE CPU"
+  },
+  "gpu_driver": "SAMPLE GPU 0.0",
+  "ram_gb": 32,
+  "os": "SAMPLE Windows",
+  "desktop": [
+   1920,
+   1080
+  ],
+  "refresh_hz": 280
+ },
+ "presentmon": "PresentMon SAMPLE",
+ "assets": {
+  "install_mb": {
+   "osu-rs": 111,
+   "lazer": 222,
+   "stable": 99
+  },
+  "download_mb": {
+   "osu-rs": 7,
+   "lazer": 170
+  },
+  "source": "SAMPLE asset sizes"
+ },
+ "external": {
+  "audio_latency_ms": {
+   "osu-rs": {
+    "value": 8.0,
+    "note": "SAMPLE"
+   }
+  }
+ },
+ "click_to_photon": "not measured",
+ "scenarios": [
+  {
+   "id": "exclusive-unlimited",
+   "kind": "play",
+   "window_mode": "exclusive",
+   "cap": "unlimited",
+   "map_search": "gaster blaster",
+   "seconds": 60,
+   "settle_seconds": 5,
+   "rounds_requested": 8,
+   "clients": [
+    "osu-rs",
+    "lazer",
+    "stable"
+   ],
+   "order": [
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ]
+   ],
+   "complete": true,
+   "incomplete_reasons": [],
+   "failures": [],
+   "setup": {
+    "osu-rs": {
+     "exe": {
+      "path": "SAMPLE/osu-rs.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "exclusive",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "lazer": {
+     "exe": {
+      "path": "SAMPLE/lazer.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "exclusive",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "stable": {
+     "exe": {
+      "path": "SAMPLE/stable.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "default",
+     "window_mode_requested": "exclusive",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    }
+   },
+   "runs": [
+    {
+     "client": "osu-rs",
+     "round": 1,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.8809739386019816,
+      "p99": 1.1497222810451282,
+      "p99_9": 2.036224273529565,
+      "worst_0_1pct_mean": 2.4666001214402735
+     },
+     "avg_fps": 1106.347355840675,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 38232
+     },
+     "present_to_display_ms": {
+      "avg": 0.4003569151930922,
+      "p99": 0.7555995832104306
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 299.20374820394863,
+      "working_set_mb_peak": 324.32209159118497,
+      "cpu_percent_of_one_core_avg": 38.36285205337546
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 1,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.5855076843153628,
+      "p99": 2.701977862897676,
+      "p99_9": 4.583309929622196,
+      "worst_0_1pct_mean": 5.80073205451705
+     },
+     "avg_fps": 615.5864600472318,
+     "late_frames": {
+      "count": 76
+     },
+     "not_displayed_frames": {
+      "count": 30231
+     },
+     "present_to_display_ms": {
+      "avg": 8.394614084143797,
+      "p99": 17.971560415409556
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 824.7651780687567,
+      "working_set_mb_peak": 937.2489942464392,
+      "cpu_percent_of_one_core_avg": 107.68570214964844
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 1,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.9573106100028925,
+      "p99": 1.5266161097110469,
+      "p99_9": 2.73564989289825,
+      "worst_0_1pct_mean": 3.6327730708304133
+     },
+     "avg_fps": 1039.8391865670658,
+     "late_frames": {
+      "count": 9
+     },
+     "not_displayed_frames": {
+      "count": 35486
+     },
+     "present_to_display_ms": {
+      "avg": 0.49234385256354385,
+      "p99": 1.005729335885147
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 609.1571665793384,
+      "working_set_mb_peak": 669.9859199166789,
+      "cpu_percent_of_one_core_avg": 97.05958712819327
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 2,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.634636794850903,
+      "p99": 2.577408799368854,
+      "p99_9": 4.692948770137032,
+      "worst_0_1pct_mean": 6.061604541725499
+     },
+     "avg_fps": 628.5310085361913,
+     "late_frames": {
+      "count": 53
+     },
+     "not_displayed_frames": {
+      "count": 30883
+     },
+     "present_to_display_ms": {
+      "avg": 8.702974322404163,
+      "p99": 16.477956881873194
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 842.5006366646913,
+      "working_set_mb_peak": 924.9312627808714,
+      "cpu_percent_of_one_core_avg": 114.12651245130773
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 2,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 1.027533434732706,
+      "p99": 1.559284050858916,
+      "p99_9": 2.961338748757507,
+      "worst_0_1pct_mean": 3.3395876268670843
+     },
+     "avg_fps": 1009.9227550477842,
+     "late_frames": {
+      "count": 10
+     },
+     "not_displayed_frames": {
+      "count": 33782
+     },
+     "present_to_display_ms": {
+      "avg": 0.49933778602854834,
+      "p99": 0.9447048708456925
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 624.1717532420529,
+      "working_set_mb_peak": 689.2174932302856,
+      "cpu_percent_of_one_core_avg": 100.73025940277385
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 2,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.9405516036777359,
+      "p99": 1.173179641850126,
+      "p99_9": 2.046870887905678,
+      "worst_0_1pct_mean": 2.629443401656766
+     },
+     "avg_fps": 1100.559579222269,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 41360
+     },
+     "present_to_display_ms": {
+      "avg": 0.421344692565181,
+      "p99": 0.7975134403922859
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 301.96982646569614,
+      "working_set_mb_peak": 324.2008364442833,
+      "cpu_percent_of_one_core_avg": 40.80596808521769
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 3,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 1.0176554625433203,
+      "p99": 1.694674420377594,
+      "p99_9": 2.908166728300864,
+      "worst_0_1pct_mean": 3.4095301234795428
+     },
+     "avg_fps": 1013.8954646229289,
+     "late_frames": {
+      "count": 10
+     },
+     "not_displayed_frames": {
+      "count": 33329
+     },
+     "present_to_display_ms": {
+      "avg": 0.49770171717798595,
+      "p99": 0.9601658054687854
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 610.503975703147,
+      "working_set_mb_peak": 669.9682765593582,
+      "cpu_percent_of_one_core_avg": 102.6823298847252
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 3,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.8599687439780179,
+      "p99": 1.1636565360523556,
+      "p99_9": 1.9738279287519744,
+      "worst_0_1pct_mean": 2.7158836559274055
+     },
+     "avg_fps": 1169.99736373895,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 40198
+     },
+     "present_to_display_ms": {
+      "avg": 0.41840242366919256,
+      "p99": 0.8306508644322312
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 304.36781363638215,
+      "working_set_mb_peak": 327.07515805158346,
+      "cpu_percent_of_one_core_avg": 39.66118606884679
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 3,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.572884063743672,
+      "p99": 2.719868162085844,
+      "p99_9": 5.063653173483259,
+      "worst_0_1pct_mean": 5.748663052169599
+     },
+     "avg_fps": 650.2653261252126,
+     "late_frames": {
+      "count": 50
+     },
+     "not_displayed_frames": {
+      "count": 29200
+     },
+     "present_to_display_ms": {
+      "avg": 8.484661984948183,
+      "p99": 17.181811947613802
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 832.0282864084309,
+      "working_set_mb_peak": 905.6712995811121,
+      "cpu_percent_of_one_core_avg": 109.10841151237861
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 4,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.8858793858726304,
+      "p99": 1.2095531362137204,
+      "p99_9": 2.108743502126023,
+      "worst_0_1pct_mean": 2.659434021026425
+     },
+     "avg_fps": 1109.0494193289048,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 40705
+     },
+     "present_to_display_ms": {
+      "avg": 0.37859165887474194,
+      "p99": 0.8383551689655635
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 303.35963388847284,
+      "working_set_mb_peak": 334.9435740305751,
+      "cpu_percent_of_one_core_avg": 41.19149248478627
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 4,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.5793367501231237,
+      "p99": 2.5684813956839254,
+      "p99_9": 4.571637365977146,
+      "worst_0_1pct_mean": 6.0966884872937115
+     },
+     "avg_fps": 659.6516749203096,
+     "late_frames": {
+      "count": 44
+     },
+     "not_displayed_frames": {
+      "count": 29126
+     },
+     "present_to_display_ms": {
+      "avg": 8.155549251527539,
+      "p99": 16.67370945055398
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 824.9665402907129,
+      "working_set_mb_peak": 905.5286220990743,
+      "cpu_percent_of_one_core_avg": 106.1639142550737
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 4,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.9521757241627116,
+      "p99": 1.5738131050306379,
+      "p99_9": 2.640568297919825,
+      "worst_0_1pct_mean": 3.6572195984970044
+     },
+     "avg_fps": 986.4965603090476,
+     "late_frames": {
+      "count": 7
+     },
+     "not_displayed_frames": {
+      "count": 34133
+     },
+     "present_to_display_ms": {
+      "avg": 0.4908433727632221,
+      "p99": 0.9836996127433939
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 610.6464873229024,
+      "working_set_mb_peak": 691.5189993545004,
+      "cpu_percent_of_one_core_avg": 104.93102721704714
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 5,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.5934699761587074,
+      "p99": 2.594956412801876,
+      "p99_9": 4.561469565056352,
+      "worst_0_1pct_mean": 5.713575084058681
+     },
+     "avg_fps": 637.029473085594,
+     "late_frames": {
+      "count": 52
+     },
+     "not_displayed_frames": {
+      "count": 30987
+     },
+     "present_to_display_ms": {
+      "avg": 8.15466738273696,
+      "p99": 16.027115270932306
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 855.15311524859,
+      "working_set_mb_peak": 925.0443933207571,
+      "cpu_percent_of_one_core_avg": 106.11262792789
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 5,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 1.0051806911058536,
+      "p99": 1.5091921583530565,
+      "p99_9": 2.809444772155271,
+      "worst_0_1pct_mean": 3.7009705219419686
+     },
+     "avg_fps": 958.2224556722373,
+     "late_frames": {
+      "count": 10
+     },
+     "not_displayed_frames": {
+      "count": 34164
+     },
+     "present_to_display_ms": {
+      "avg": 0.4920019875056707,
+      "p99": 0.9600450441441204
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 626.7440601283704,
+      "working_set_mb_peak": 682.8891206036058,
+      "cpu_percent_of_one_core_avg": 102.79054891338177
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 5,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.8816038194651583,
+      "p99": 1.1601180009268586,
+      "p99_9": 2.074762699225663,
+      "worst_0_1pct_mean": 2.751296927784358
+     },
+     "avg_fps": 1066.002720074256,
+     "late_frames": {
+      "count": 4
+     },
+     "not_displayed_frames": {
+      "count": 41273
+     },
+     "present_to_display_ms": {
+      "avg": 0.4115139049780343,
+      "p99": 0.7737669910430323
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 300.2116646909221,
+      "working_set_mb_peak": 328.09342557228547,
+      "cpu_percent_of_one_core_avg": 38.11592060296546
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 6,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.9433524490506477,
+      "p99": 1.5576483594974138,
+      "p99_9": 2.719082586057966,
+      "worst_0_1pct_mean": 3.5808592155140513
+     },
+     "avg_fps": 948.0633732159853,
+     "late_frames": {
+      "count": 9
+     },
+     "not_displayed_frames": {
+      "count": 36530
+     },
+     "present_to_display_ms": {
+      "avg": 0.5292822834921717,
+      "p99": 1.05460007575856
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 616.6429699569743,
+      "working_set_mb_peak": 674.3742121713374,
+      "cpu_percent_of_one_core_avg": 97.26845826730728
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 6,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.8672442656492864,
+      "p99": 1.1574297643117761,
+      "p99_9": 2.0297759353850764,
+      "worst_0_1pct_mean": 2.7248962014198437
+     },
+     "avg_fps": 1067.5012682555255,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 40612
+     },
+     "present_to_display_ms": {
+      "avg": 0.41438289975278375,
+      "p99": 0.7601387346992365
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 301.9270278024587,
+      "working_set_mb_peak": 335.40905821568276,
+      "cpu_percent_of_one_core_avg": 41.129211536392354
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 6,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.648026968287448,
+      "p99": 2.593146216313328,
+      "p99_9": 4.614828509762442,
+      "worst_0_1pct_mean": 6.208177510334599
+     },
+     "avg_fps": 637.818842282143,
+     "late_frames": {
+      "count": 71
+     },
+     "not_displayed_frames": {
+      "count": 31415
+     },
+     "present_to_display_ms": {
+      "avg": 8.393755264970837,
+      "p99": 16.79882910845011
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 855.0123794172205,
+      "working_set_mb_peak": 932.3085586818406,
+      "cpu_percent_of_one_core_avg": 106.37004025969085
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 7,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.8597201436681694,
+      "p99": 1.1497657008549345,
+      "p99_9": 2.0971645029759776,
+      "worst_0_1pct_mean": 2.6956286183940454
+     },
+     "avg_fps": 1160.3797721094618,
+     "late_frames": {
+      "count": 4
+     },
+     "not_displayed_frames": {
+      "count": 41921
+     },
+     "present_to_display_ms": {
+      "avg": 0.407548878051329,
+      "p99": 0.7856391211671203
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 300.58392052784137,
+      "working_set_mb_peak": 325.12898684652475,
+      "cpu_percent_of_one_core_avg": 38.05697175262442
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 7,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.690410914029651,
+      "p99": 2.6466984969382352,
+      "p99_9": 4.815310683129056,
+      "worst_0_1pct_mean": 6.312209859641348
+     },
+     "avg_fps": 630.004038659673,
+     "late_frames": {
+      "count": 73
+     },
+     "not_displayed_frames": {
+      "count": 30978
+     },
+     "present_to_display_ms": {
+      "avg": 8.205263184074711,
+      "p99": 16.493743015185526
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 833.0436795297194,
+      "working_set_mb_peak": 914.4103359489561,
+      "cpu_percent_of_one_core_avg": 110.95080884982559
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 7,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.9711237754324252,
+      "p99": 1.5844504101288726,
+      "p99_9": 2.6760407553051704,
+      "worst_0_1pct_mean": 3.672207163652534
+     },
+     "avg_fps": 1017.8592744754792,
+     "late_frames": {
+      "count": 9
+     },
+     "not_displayed_frames": {
+      "count": 35292
+     },
+     "present_to_display_ms": {
+      "avg": 0.5242578064725224,
+      "p99": 0.9904753924850879
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 630.3594828916981,
+      "working_set_mb_peak": 682.0449831137598,
+      "cpu_percent_of_one_core_avg": 100.31824962435934
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 8,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.604513264432736,
+      "p99": 2.449835918786491,
+      "p99_9": 4.765511949533727,
+      "worst_0_1pct_mean": 5.771837678835983
+     },
+     "avg_fps": 664.5599953059248,
+     "late_frames": {
+      "count": 71
+     },
+     "not_displayed_frames": {
+      "count": 29017
+     },
+     "present_to_display_ms": {
+      "avg": 8.472962791111195,
+      "p99": 17.459394271712654
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 841.8975809967144,
+      "working_set_mb_peak": 917.5683003027661,
+      "cpu_percent_of_one_core_avg": 110.20183583973339
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 8,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 1.0066530249856296,
+      "p99": 1.6545803152701712,
+      "p99_9": 2.6676527641472556,
+      "worst_0_1pct_mean": 3.5253243761052597
+     },
+     "avg_fps": 1031.1199013036014,
+     "late_frames": {
+      "count": 8
+     },
+     "not_displayed_frames": {
+      "count": 35953
+     },
+     "present_to_display_ms": {
+      "avg": 0.5004628395075392,
+      "p99": 1.0074075263987772
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 626.4478299362323,
+      "working_set_mb_peak": 693.2526736310773,
+      "cpu_percent_of_one_core_avg": 99.43248393577439
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 8,
+     "present_mode": "Hardware: Independent Flip",
+     "present_interval_ms": {
+      "avg": 0.9121530115092017,
+      "p99": 1.2007996508425758,
+      "p99_9": 2.002918753384477,
+      "worst_0_1pct_mean": 2.6601320727950477
+     },
+     "avg_fps": 1117.5015492276527,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 39912
+     },
+     "present_to_display_ms": {
+      "avg": 0.421192054121848,
+      "p99": 0.8191249166893075
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 304.5184257813671,
+      "working_set_mb_peak": 335.8367837656072,
+      "cpu_percent_of_one_core_avg": 39.03836917647076
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    }
+   ],
+   "summary": {
+    "osu-rs": {
+     "frame_ms_avg": {
+      "n": 8,
+      "median": 0.88128887903357,
+      "p25": 0.8654253852314693,
+      "p75": 0.8924477922817732,
+      "min": 0.8597201436681694,
+      "max": 0.9405516036777359
+     },
+     "frame_ms_p99": {
+      "n": 8,
+      "median": 1.161887268489607,
+      "p25": 1.1555137484475657,
+      "p75": 1.1800846440982384,
+      "min": 1.1497222810451282,
+      "max": 1.2095531362137204
+     },
+     "frame_ms_p99_9": {
+      "n": 8,
+      "median": 2.0415475807176215,
+      "p25": 2.0230616398849266,
+      "p75": 2.0803631501632416,
+      "min": 1.9738279287519744,
+      "max": 2.108743502126023
+     },
+     "frame_ms_worst_0_1pct_mean": {
+      "n": 8,
+      "median": 2.677880345594547,
+      "p25": 2.6519363661840103,
+      "p75": 2.7181367923005153,
+      "min": 2.4666001214402735,
+      "max": 2.751296927784358
+     },
+     "avg_fps": {
+      "n": 8,
+      "median": 1107.69838758479,
+      "p25": 1092.295001480583,
+      "p75": 1128.221104948105,
+      "min": 1066.002720074256,
+      "max": 1169.99736373895
+     },
+     "frames_late": {
+      "n": 8,
+      "median": 3.0,
+      "p25": 3.0,
+      "p75": 3.25,
+      "min": 3,
+      "max": 4
+     },
+     "frames_not_displayed": {
+      "n": 8,
+      "median": 40658.5,
+      "p25": 40126.5,
+      "p75": 41294.75,
+      "min": 38232,
+      "max": 41921
+     },
+     "present_to_display_ms_avg": {
+      "n": 8,
+      "median": 0.41294840236540903,
+      "p25": 0.4057508873367698,
+      "p75": 0.4190998312823564,
+      "min": 0.37859165887474194,
+      "max": 0.421344692565181
+     },
+     "present_to_display_ms_p99": {
+      "n": 8,
+      "median": 0.7915762807797031,
+      "p25": 0.7703599269570833,
+      "p75": 0.8220064036250385,
+      "min": 0.7555995832104306,
+      "max": 0.8383551689655635
+     },
+     "working_set_mb_peak": {
+      "n": 8,
+      "median": 327.58429181193446,
+      "p25": 324.9272630326898,
+      "p75": 335.05994507685205,
+      "min": 324.2008364442833,
+      "max": 335.8367837656072
+     },
+     "working_set_mb_avg": {
+      "n": 8,
+      "median": 301.9484271340774,
+      "p25": 300.49085656861155,
+      "p75": 303.61167882545016,
+      "min": 299.20374820394863,
+      "max": 304.5184257813671
+     },
+     "cpu_percent_of_one_core_avg": {
+      "n": 8,
+      "median": 39.34977762265878,
+      "p25": 38.301119190772965,
+      "p75": 40.886778948011354,
+      "min": 38.05697175262442,
+      "max": 41.19149248478627
+     }
+    },
+    "lazer": {
+     "frame_ms_avg": {
+      "n": 8,
+      "median": 1.5989916202957217,
+      "p25": 1.583964950767303,
+      "p75": 1.6379843382100394,
+      "min": 1.572884063743672,
+      "max": 1.690410914029651
+     },
+     "frame_ms_p99": {
+      "n": 8,
+      "median": 2.594051314557602,
+      "p25": 2.5751769484476217,
+      "p75": 2.6605183384280955,
+      "min": 2.449835918786491,
+      "max": 2.719868162085844
+     },
+     "frame_ms_p99_9": {
+      "n": 8,
+      "median": 4.653888639949737,
+      "p25": 4.5803917887109336,
+      "p75": 4.777961632932559,
+      "min": 4.561469565056352,
+      "max": 5.063653173483259
+     },
+     "frame_ms_worst_0_1pct_mean": {
+      "n": 8,
+      "median": 5.931168298121275,
+      "p25": 5.766044022169387,
+      "p75": 6.124560743053934,
+      "min": 5.713575084058681,
+      "max": 6.312209859641348
+     },
+     "avg_fps": {
+      "n": 8,
+      "median": 637.4241576838685,
+      "p25": 629.6357811288026,
+      "p75": 652.6119133239869,
+      "min": 615.5864600472318,
+      "max": 664.5599953059248
+     },
+     "frames_late": {
+      "n": 8,
+      "median": 62.0,
+      "p25": 51.5,
+      "p75": 71.5,
+      "min": 44,
+      "max": 76
+     },
+     "frames_not_displayed": {
+      "n": 8,
+      "median": 30557.0,
+      "p25": 29181.5,
+      "p75": 30980.25,
+      "min": 29017,
+      "max": 31415
+     },
+     "present_to_display_ms_avg": {
+      "n": 8,
+      "median": 8.394184674557316,
+      "p25": 8.192834700937919,
+      "p75": 8.475887589570442,
+      "min": 8.15466738273696,
+      "max": 8.702974322404163
+     },
+     "present_to_display_ms_p99": {
+      "n": 8,
+      "median": 16.736269279502046,
+      "p25": 16.489796481857443,
+      "p75": 17.251207528638517,
+      "min": 16.027115270932306,
+      "max": 17.971560415409556
+     },
+     "working_set_mb_peak": {
+      "n": 8,
+      "median": 921.2497815418187,
+      "p25": 912.2255768569951,
+      "p75": 926.860434661028,
+      "min": 905.5286220990743,
+      "max": 937.2489942464392
+     },
+     "working_set_mb_avg": {
+      "n": 8,
+      "median": 837.4706302632169,
+      "p25": 830.2628498790014,
+      "p75": 845.6285723528237,
+      "min": 824.7651780687567,
+      "max": 855.15311524859
+     },
+     "cpu_percent_of_one_core_avg": {
+      "n": 8,
+      "median": 108.39705683101351,
+      "p25": 106.31850875853657,
+      "p75": 110.38907909225644,
+      "min": 106.11262792789,
+      "max": 114.12651245130773
+     }
+    },
+    "stable": {
+     "frame_ms_avg": {
+      "n": 8,
+      "median": 0.9881522332691395,
+      "p25": 0.9560268885428473,
+      "p75": 1.0094036343750523,
+      "min": 0.9433524490506477,
+      "max": 1.027533434732706
+     },
+     "frame_ms_p99": {
+      "n": 8,
+      "median": 1.566548577944777,
+      "p25": 1.5498902970508222,
+      "p75": 1.6019828864141972,
+      "min": 1.5091921583530565,
+      "max": 1.694674420377594
+     },
+     "frame_ms_p99_9": {
+      "n": 8,
+      "median": 2.727366239478108,
+      "p25": 2.6739437575156915,
+      "p75": 2.8341252611916694,
+      "min": 2.640568297919825,
+      "max": 2.961338748757507
+     },
+     "frame_ms_worst_0_1pct_mean": {
+      "n": 8,
+      "median": 3.6068161431722325,
+      "p25": 3.4963758129488305,
+      "p75": 3.6609664897858867,
+      "min": 3.3395876268670843,
+      "max": 3.7009705219419686
+     },
+     "avg_fps": {
+      "n": 8,
+      "median": 1011.9091098353565,
+      "p25": 979.428034149845,
+      "p75": 1021.1744311825098,
+      "min": 948.0633732159853,
+      "max": 1039.8391865670658
+     },
+     "frames_late": {
+      "n": 8,
+      "median": 9.0,
+      "p25": 8.75,
+      "p75": 10.0,
+      "min": 7,
+      "max": 10
+     },
+     "frames_not_displayed": {
+      "n": 8,
+      "median": 34728.0,
+      "p25": 34045.25,
+      "p75": 35602.75,
+      "min": 33329,
+      "max": 36530
+     },
+     "present_to_display_ms_avg": {
+      "n": 8,
+      "median": 0.4985197516032671,
+      "p25": 0.4922583862990756,
+      "p75": 0.506411581248785,
+      "min": 0.4908433727632221,
+      "max": 0.5292822834921717
+     },
+     "present_to_display_ms_p99": {
+      "n": 8,
+      "median": 0.9870875026142409,
+      "p25": 0.9601356151376191,
+      "p75": 1.0061488835135544,
+      "min": 0.9447048708456925,
+      "max": 1.05460007575856
+     },
+     "working_set_mb_peak": {
+      "n": 8,
+      "median": 682.4670518586828,
+      "p25": 673.2771391076727,
+      "p75": 689.7928697613393,
+      "min": 669.9682765593582,
+      "max": 693.2526736310773
+     },
+     "working_set_mb_avg": {
+      "n": 8,
+      "median": 620.4073615995136,
+      "p25": 610.6108594179636,
+      "p75": 626.5218874842668,
+      "min": 609.1571665793384,
+      "max": 630.3594828916981
+     },
+     "cpu_percent_of_one_core_avg": {
+      "n": 8,
+      "median": 100.5242545135666,
+      "p25": 98.89147751865761,
+      "p75": 102.70938464188934,
+      "min": 97.05958712819327,
+      "max": 104.93102721704714
+     }
+    }
+   }
+  },
+  {
+   "id": "borderless-unlimited",
+   "kind": "play",
+   "window_mode": "borderless",
+   "cap": "unlimited",
+   "map_search": "gaster blaster",
+   "seconds": 60,
+   "settle_seconds": 5,
+   "rounds_requested": 8,
+   "clients": [
+    "osu-rs",
+    "lazer",
+    "stable"
+   ],
+   "order": [
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ]
+   ],
+   "complete": false,
+   "incomplete_reasons": [
+    "stable: 5 of 8 rounds (SAMPLE: stable lost the focus; no key was sent)"
+   ],
+   "failures": [
+    {
+     "client": "stable",
+     "round": 6,
+     "reason": "SAMPLE: stable lost the focus; no key was sent"
+    },
+    {
+     "client": "stable",
+     "round": 7,
+     "reason": "SAMPLE: stable lost the focus; no key was sent"
+    },
+    {
+     "client": "stable",
+     "round": 8,
+     "reason": "SAMPLE: stable lost the focus; no key was sent"
+    }
+   ],
+   "setup": {
+    "osu-rs": {
+     "exe": {
+      "path": "SAMPLE/osu-rs.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "lazer": {
+     "exe": {
+      "path": "SAMPLE/lazer.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "stable": {
+     "exe": {
+      "path": "SAMPLE/stable.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "default",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    }
+   },
+   "runs": [
+    {
+     "client": "osu-rs",
+     "round": 1,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9064274911017532,
+      "p99": 1.2638304528979416,
+      "p99_9": 2.0815999480143694,
+      "worst_0_1pct_mean": 2.4867859439998177
+     },
+     "avg_fps": 1163.9611945469505,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 38290
+     },
+     "present_to_display_ms": {
+      "avg": 0.387550660405757,
+      "p99": 0.7590195936293768
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 302.03366574371876,
+      "working_set_mb_peak": 333.7479554266856,
+      "cpu_percent_of_one_core_avg": 41.588105731515064
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 1,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.533653751763589,
+      "p99": 2.6674294034299173,
+      "p99_9": 4.892307752750229,
+      "worst_0_1pct_mean": 5.742944878505451
+     },
+     "avg_fps": 597.5486508114278,
+     "late_frames": {
+      "count": 77
+     },
+     "not_displayed_frames": {
+      "count": 29159
+     },
+     "present_to_display_ms": {
+      "avg": 8.961554211497367,
+      "p99": 16.792444024423233
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 839.5719620396935,
+      "working_set_mb_peak": 942.1056489673489,
+      "cpu_percent_of_one_core_avg": 113.65689136431243
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 1,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9593759271857055,
+      "p99": 1.5868521890555467,
+      "p99_9": 2.8052432994222647,
+      "worst_0_1pct_mean": 3.4324287806223044
+     },
+     "avg_fps": 1037.8941808618943,
+     "late_frames": {
+      "count": 8
+     },
+     "not_displayed_frames": {
+      "count": 35778
+     },
+     "present_to_display_ms": {
+      "avg": 0.4711689756831436,
+      "p99": 1.0064860297369993
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 618.5233609247069,
+      "working_set_mb_peak": 668.8532764369617,
+      "cpu_percent_of_one_core_avg": 98.3149788914199
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 2,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.623793998187238,
+      "p99": 2.6038258327525985,
+      "p99_9": 4.549031496532273,
+      "worst_0_1pct_mean": 6.349259935776551
+     },
+     "avg_fps": 604.0961196126178,
+     "late_frames": {
+      "count": 77
+     },
+     "not_displayed_frames": {
+      "count": 28814
+     },
+     "present_to_display_ms": {
+      "avg": 8.26087555779039,
+      "p99": 16.0607599074247
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 849.3743136502811,
+      "working_set_mb_peak": 915.5156877643877,
+      "cpu_percent_of_one_core_avg": 105.92511115236245
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 2,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9906705017533193,
+      "p99": 1.678991452707253,
+      "p99_9": 2.9071769372065104,
+      "worst_0_1pct_mean": 3.398615786213414
+     },
+     "avg_fps": 1043.9239851605134,
+     "late_frames": {
+      "count": 11
+     },
+     "not_displayed_frames": {
+      "count": 35247
+     },
+     "present_to_display_ms": {
+      "avg": 0.512025046792797,
+      "p99": 0.9507354649416169
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 609.0266575085354,
+      "working_set_mb_peak": 687.1342479863885,
+      "cpu_percent_of_one_core_avg": 99.25317040795723
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 2,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.8538207222301045,
+      "p99": 1.2631223581017834,
+      "p99_9": 2.0322654815111743,
+      "worst_0_1pct_mean": 2.6941081205702737
+     },
+     "avg_fps": 1169.530193154505,
+     "late_frames": {
+      "count": 4
+     },
+     "not_displayed_frames": {
+      "count": 38266
+     },
+     "present_to_display_ms": {
+      "avg": 0.4174131985145846,
+      "p99": 0.7955622580134009
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 298.06982132741564,
+      "working_set_mb_peak": 330.70044636364605,
+      "cpu_percent_of_one_core_avg": 41.70667713628491
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 3,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9721431696012945,
+      "p99": 1.5288111615799034,
+      "p99_9": 2.8090434489131293,
+      "worst_0_1pct_mean": 3.3901431911737685
+     },
+     "avg_fps": 1049.1702274243623,
+     "late_frames": {
+      "count": 7
+     },
+     "not_displayed_frames": {
+      "count": 33426
+     },
+     "present_to_display_ms": {
+      "avg": 0.48210609492611,
+      "p99": 0.9774390884894172
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 615.1641338674048,
+      "working_set_mb_peak": 689.0791123963609,
+      "cpu_percent_of_one_core_avg": 97.89960834724359
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 3,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9000095687850788,
+      "p99": 1.1536175833266615,
+      "p99_9": 1.9632802453106861,
+      "worst_0_1pct_mean": 2.4496668894759095
+     },
+     "avg_fps": 1145.411783335101,
+     "late_frames": {
+      "count": 2
+     },
+     "not_displayed_frames": {
+      "count": 40932
+     },
+     "present_to_display_ms": {
+      "avg": 0.40245035814454017,
+      "p99": 0.7701878236634028
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 299.69712766221284,
+      "working_set_mb_peak": 335.73728548512713,
+      "cpu_percent_of_one_core_avg": 38.42512538010836
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 3,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.6612326669456092,
+      "p99": 2.5788394067647378,
+      "p99_9": 4.797120906311586,
+      "worst_0_1pct_mean": 6.24092203199776
+     },
+     "avg_fps": 633.1227566274772,
+     "late_frames": {
+      "count": 60
+     },
+     "not_displayed_frames": {
+      "count": 30563
+     },
+     "present_to_display_ms": {
+      "avg": 8.992089351223093,
+      "p99": 16.679117435851648
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 851.1648278536854,
+      "working_set_mb_peak": 931.6405708448448,
+      "cpu_percent_of_one_core_avg": 111.49574643773516
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 4,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.8897073525403388,
+      "p99": 1.1780475139423534,
+      "p99_9": 1.8930532488292247,
+      "worst_0_1pct_mean": 2.4845033973190755
+     },
+     "avg_fps": 1171.4566653891432,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 39022
+     },
+     "present_to_display_ms": {
+      "avg": 0.38383583297326607,
+      "p99": 0.7601105477799615
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 304.09522778220907,
+      "working_set_mb_peak": 334.8910992404702,
+      "cpu_percent_of_one_core_avg": 40.68217319163472
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 4,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.558131190202873,
+      "p99": 2.519570435405656,
+      "p99_9": 4.6808016917262725,
+      "worst_0_1pct_mean": 5.970806119244199
+     },
+     "avg_fps": 651.7858208722138,
+     "late_frames": {
+      "count": 58
+     },
+     "not_displayed_frames": {
+      "count": 29290
+     },
+     "present_to_display_ms": {
+      "avg": 8.971022264029864,
+      "p99": 17.964150915810606
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 841.5816653703954,
+      "working_set_mb_peak": 914.5547424160925,
+      "cpu_percent_of_one_core_avg": 115.12233447064665
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 4,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9771457501213543,
+      "p99": 1.5724641120666856,
+      "p99_9": 2.632359155421494,
+      "worst_0_1pct_mean": 3.450283174777285
+     },
+     "avg_fps": 1003.0520513865971,
+     "late_frames": {
+      "count": 9
+     },
+     "not_displayed_frames": {
+      "count": 33953
+     },
+     "present_to_display_ms": {
+      "avg": 0.5002841383708587,
+      "p99": 0.9405940637804732
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 614.1513834078811,
+      "working_set_mb_peak": 670.8084726941931,
+      "cpu_percent_of_one_core_avg": 98.99511170288926
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 5,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.5120000558767015,
+      "p99": 2.4510181738547203,
+      "p99_9": 4.687244866689219,
+      "worst_0_1pct_mean": 5.80762288794538
+     },
+     "avg_fps": 618.6465040522862,
+     "late_frames": {
+      "count": 61
+     },
+     "not_displayed_frames": {
+      "count": 30752
+     },
+     "present_to_display_ms": {
+      "avg": 8.660694546778927,
+      "p99": 17.440626617665917
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 852.7374473038643,
+      "working_set_mb_peak": 919.9165287703943,
+      "cpu_percent_of_one_core_avg": 108.08748229538985
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "stable",
+     "round": 5,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.0581674902089155,
+      "p99": 1.5326969246161126,
+      "p99_9": 2.8753163398495736,
+      "worst_0_1pct_mean": 3.560152168875902
+     },
+     "avg_fps": 1057.9160724001244,
+     "late_frames": {
+      "count": 11
+     },
+     "not_displayed_frames": {
+      "count": 36372
+     },
+     "present_to_display_ms": {
+      "avg": 0.5076399274599156,
+      "p99": 1.0280622548172353
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 627.7430291096673,
+      "working_set_mb_peak": 672.1603116013239,
+      "cpu_percent_of_one_core_avg": 100.23757284528519
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 5,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.9004720735355898,
+      "p99": 1.248231013454932,
+      "p99_9": 2.073122625379705,
+      "worst_0_1pct_mean": 2.701839645908618
+     },
+     "avg_fps": 1100.014841183995,
+     "late_frames": {
+      "count": 4
+     },
+     "not_displayed_frames": {
+      "count": 40732
+     },
+     "present_to_display_ms": {
+      "avg": 0.4092796544943654,
+      "p99": 0.7740743091715039
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 294.3739263154741,
+      "working_set_mb_peak": 325.15683021254824,
+      "cpu_percent_of_one_core_avg": 39.442829905733944
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 6,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.8573309788754193,
+      "p99": 1.2483582527711958,
+      "p99_9": 2.0140465391590245,
+      "worst_0_1pct_mean": 2.6398633378586047
+     },
+     "avg_fps": 1094.53204263941,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 39957
+     },
+     "present_to_display_ms": {
+      "avg": 0.37615908770213674,
+      "p99": 0.8285789649988019
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 302.97918444268447,
+      "working_set_mb_peak": 330.0392178911844,
+      "cpu_percent_of_one_core_avg": 40.14079925691909
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 6,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.6305855019464355,
+      "p99": 2.4646077111413116,
+      "p99_9": 4.936390077240335,
+      "worst_0_1pct_mean": 5.821579342653137
+     },
+     "avg_fps": 658.6337932901984,
+     "late_frames": {
+      "count": 52
+     },
+     "not_displayed_frames": {
+      "count": 30688
+     },
+     "present_to_display_ms": {
+      "avg": 8.199321877623728,
+      "p99": 17.48925032649831
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 855.9846991618531,
+      "working_set_mb_peak": 923.7763468662713,
+      "cpu_percent_of_one_core_avg": 108.70816524955734
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 7,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.8977330977196276,
+      "p99": 1.2264523050291385,
+      "p99_9": 2.0640728253962055,
+      "worst_0_1pct_mean": 2.6364958929228144
+     },
+     "avg_fps": 1092.396655490886,
+     "late_frames": {
+      "count": 2
+     },
+     "not_displayed_frames": {
+      "count": 38590
+     },
+     "present_to_display_ms": {
+      "avg": 0.388189133519483,
+      "p99": 0.8233488567062999
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 297.6530056555108,
+      "working_set_mb_peak": 330.89445441187485,
+      "cpu_percent_of_one_core_avg": 38.04987685329976
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 7,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.5156469147002194,
+      "p99": 2.5278571029262453,
+      "p99_9": 4.899072909305416,
+      "worst_0_1pct_mean": 6.138373324250722
+     },
+     "avg_fps": 612.0940467162918,
+     "late_frames": {
+      "count": 52
+     },
+     "not_displayed_frames": {
+      "count": 30050
+     },
+     "present_to_display_ms": {
+      "avg": 8.463956110441801,
+      "p99": 16.931331874765654
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 827.1816961867727,
+      "working_set_mb_peak": 938.5497817514381,
+      "cpu_percent_of_one_core_avg": 106.69175032845453
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "lazer",
+     "round": 8,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 1.6918001414573494,
+      "p99": 2.7361113543775595,
+      "p99_9": 4.522082566550398,
+      "worst_0_1pct_mean": 5.97045899253379
+     },
+     "avg_fps": 601.8946353869542,
+     "late_frames": {
+      "count": 77
+     },
+     "not_displayed_frames": {
+      "count": 29848
+     },
+     "present_to_display_ms": {
+      "avg": 8.264030384977053,
+      "p99": 16.408067928774443
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 854.9717325036675,
+      "working_set_mb_peak": 913.3077971568533,
+      "cpu_percent_of_one_core_avg": 110.89619604493181
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    },
+    {
+     "client": "osu-rs",
+     "round": 8,
+     "present_mode": "Composed: Flip",
+     "present_interval_ms": {
+      "avg": 0.8613079932088294,
+      "p99": 1.203465462607894,
+      "p99_9": 2.1086576807967785,
+      "worst_0_1pct_mean": 2.4853727827388803
+     },
+     "avg_fps": 1069.9954228306703,
+     "late_frames": {
+      "count": 3
+     },
+     "not_displayed_frames": {
+      "count": 41547
+     },
+     "present_to_display_ms": {
+      "avg": 0.4097601778621156,
+      "p99": 0.7742128258928451
+     },
+     "memory_cpu": {
+      "working_set_mb_avg": 304.7724683472048,
+      "working_set_mb_peak": 329.8170566648384,
+      "cpu_percent_of_one_core_avg": 38.09933761236266
+     },
+     "resolution": {
+      "window": [
+       1920,
+       1080
+      ],
+      "desktop": [
+       1920,
+       1080
+      ]
+     }
+    }
+   ],
+   "summary": {
+    "osu-rs": {
+     "frame_ms_avg": {
+      "n": 8,
+      "median": 0.8937202251299832,
+      "p25": 0.860313739625477,
+      "p75": 0.9001251949727065,
+      "min": 0.8538207222301045,
+      "max": 0.9064274911017532
+     },
+     "frame_ms_p99": {
+      "n": 8,
+      "median": 1.2373416592420352,
+      "p25": 1.1971109754415088,
+      "p75": 1.2520492791038427,
+      "min": 1.1536175833266615,
+      "max": 1.2638304528979416
+     },
+     "frame_ms_p99_9": {
+      "n": 8,
+      "median": 2.04816915345369,
+      "p25": 2.00135496569694,
+      "p75": 2.0752419560383712,
+      "min": 1.8930532488292247,
+      "max": 2.1086576807967785
+     },
+     "frame_ms_worst_0_1pct_mean": {
+      "n": 8,
+      "median": 2.561640918461316,
+      "p25": 2.485155436383929,
+      "p75": 2.653424533536522,
+      "min": 2.4496668894759095,
+      "max": 2.701839645908618
+     },
+     "avg_fps": {
+      "n": 8,
+      "median": 1122.713312259548,
+      "p25": 1093.998195852279,
+      "p75": 1165.353444198839,
+      "min": 1069.9954228306703,
+      "max": 1171.4566653891432
+     },
+     "frames_late": {
+      "n": 8,
+      "median": 3.0,
+      "p25": 2.75,
+      "p75": 3.25,
+      "min": 2,
+      "max": 4
+     },
+     "frames_not_displayed": {
+      "n": 8,
+      "median": 39489.5,
+      "p25": 38515.0,
+      "p75": 40782.0,
+      "min": 38266,
+      "max": 41547
+     },
+     "present_to_display_ms_avg": {
+      "n": 8,
+      "median": 0.39531974583201157,
+      "p25": 0.38662195354763423,
+      "p75": 0.40939978533630295,
+      "min": 0.37615908770213674,
+      "max": 0.4174131985145846
+     },
+     "present_to_display_ms_p99": {
+      "n": 8,
+      "median": 0.7741435675321745,
+      "p25": 0.7676685046925424,
+      "p75": 0.8025089076866256,
+      "min": 0.7590195936293768,
+      "max": 0.8285789649988019
+     },
+     "working_set_mb_peak": {
+      "n": 8,
+      "median": 330.7974503877605,
+      "p25": 329.9836775845979,
+      "p75": 334.0337413801318,
+      "min": 325.15683021254824,
+      "max": 335.73728548512713
+     },
+     "working_set_mb_avg": {
+      "n": 8,
+      "median": 300.86539670296577,
+      "p25": 297.96561740943946,
+      "p75": 303.2581952775656,
+      "min": 294.3739263154741,
+      "max": 304.7724683472048
+     },
+     "cpu_percent_of_one_core_avg": {
+      "n": 8,
+      "median": 39.79181458132652,
+      "p25": 38.343678438171935,
+      "p75": 40.908656326604806,
+      "min": 38.04987685329976,
+      "max": 41.70667713628491
+     }
+    },
+    "lazer": {
+     "frame_ms_avg": {
+      "n": 8,
+      "median": 1.5909625941950556,
+      "p25": 1.5291520424977467,
+      "p75": 1.6382472931962289,
+      "min": 1.5120000558767015,
+      "max": 1.6918001414573494
+     },
+     "frame_ms_p99": {
+      "n": 8,
+      "median": 2.5533482548454915,
+      "p25": 2.50582975433957,
+      "p75": 2.6197267254219283,
+      "min": 2.4510181738547203,
+      "max": 2.7361113543775595
+     },
+     "frame_ms_p99_9": {
+      "n": 8,
+      "median": 4.7421828865004025,
+      "p25": 4.647859142927773,
+      "p75": 4.893999041889026,
+      "min": 4.522082566550398,
+      "max": 4.936390077240335
+     },
+     "frame_ms_worst_0_1pct_mean": {
+      "n": 8,
+      "median": 5.9706325558889946,
+      "p25": 5.818090228976198,
+      "p75": 6.164010501187482,
+      "min": 5.742944878505451,
+      "max": 6.349259935776551
+     },
+     "avg_fps": {
+      "n": 8,
+      "median": 615.370275384289,
+      "p25": 603.5457485562019,
+      "p75": 637.7885226886614,
+      "min": 597.5486508114278,
+      "max": 658.6337932901984
+     },
+     "frames_late": {
+      "n": 8,
+      "median": 60.5,
+      "p25": 56.5,
+      "p75": 77.0,
+      "min": 52,
+      "max": 77
+     },
+     "frames_not_displayed": {
+      "n": 8,
+      "median": 29949.0,
+      "p25": 29257.25,
+      "p75": 30594.25,
+      "min": 28814,
+      "max": 30752
+     },
+     "present_to_display_ms_avg": {
+      "n": 8,
+      "median": 8.562325328610363,
+      "p25": 8.263241678180387,
+      "p75": 8.963921224630491,
+      "min": 8.199321877623728,
+      "max": 8.992089351223093
+     },
+     "present_to_display_ms_p99": {
+      "n": 8,
+      "median": 16.861887949594443,
+      "p25": 16.611355059082346,
+      "p75": 17.452782544874015,
+      "min": 16.0607599074247,
+      "max": 17.964150915810606
+     },
+     "working_set_mb_peak": {
+      "n": 8,
+      "median": 921.8464378183328,
+      "p25": 915.2754514273139,
+      "p75": 933.3678735714931,
+      "min": 913.3077971568533,
+      "max": 942.1056489673489
+     },
+     "working_set_mb_avg": {
+      "n": 8,
+      "median": 850.2695707519833,
+      "p25": 841.0792395377199,
+      "p75": 853.2960186038151,
+      "min": 827.1816961867727,
+      "max": 855.9846991618531
+     },
+     "cpu_percent_of_one_core_avg": {
+      "n": 8,
+      "median": 109.80218064724457,
+      "p25": 107.73854930365601,
+      "p75": 112.03603266937948,
+      "min": 105.92511115236245,
+      "max": 115.12233447064665
+     }
+    },
+    "stable": {
+     "frame_ms_avg": {
+      "n": 5,
+      "median": 0.9771457501213543,
+      "p25": 0.9721431696012945,
+      "p75": 0.9906705017533193,
+      "min": 0.9593759271857055,
+      "max": 1.0581674902089155
+     },
+     "frame_ms_p99": {
+      "n": 5,
+      "median": 1.5724641120666856,
+      "p25": 1.5326969246161126,
+      "p75": 1.5868521890555467,
+      "min": 1.5288111615799034,
+      "max": 1.678991452707253
+     },
+     "frame_ms_p99_9": {
+      "n": 5,
+      "median": 2.8090434489131293,
+      "p25": 2.8052432994222647,
+      "p75": 2.8753163398495736,
+      "min": 2.632359155421494,
+      "max": 2.9071769372065104
+     },
+     "frame_ms_worst_0_1pct_mean": {
+      "n": 5,
+      "median": 3.4324287806223044,
+      "p25": 3.398615786213414,
+      "p75": 3.450283174777285,
+      "min": 3.3901431911737685,
+      "max": 3.560152168875902
+     },
+     "avg_fps": {
+      "n": 5,
+      "median": 1043.9239851605134,
+      "p25": 1037.8941808618943,
+      "p75": 1049.1702274243623,
+      "min": 1003.0520513865971,
+      "max": 1057.9160724001244
+     },
+     "frames_late": {
+      "n": 5,
+      "median": 9,
+      "p25": 8.0,
+      "p75": 11.0,
+      "min": 7,
+      "max": 11
+     },
+     "frames_not_displayed": {
+      "n": 5,
+      "median": 35247,
+      "p25": 33953.0,
+      "p75": 35778.0,
+      "min": 33426,
+      "max": 36372
+     },
+     "present_to_display_ms_avg": {
+      "n": 5,
+      "median": 0.5002841383708587,
+      "p25": 0.48210609492611,
+      "p75": 0.5076399274599156,
+      "min": 0.4711689756831436,
+      "max": 0.512025046792797
+     },
+     "present_to_display_ms_p99": {
+      "n": 5,
+      "median": 0.9774390884894172,
+      "p25": 0.9507354649416169,
+      "p75": 1.0064860297369993,
+      "min": 0.9405940637804732,
+      "max": 1.0280622548172353
+     },
+     "working_set_mb_peak": {
+      "n": 5,
+      "median": 672.1603116013239,
+      "p25": 670.8084726941931,
+      "p75": 687.1342479863885,
+      "min": 668.8532764369617,
+      "max": 689.0791123963609
+     },
+     "working_set_mb_avg": {
+      "n": 5,
+      "median": 615.1641338674048,
+      "p25": 614.1513834078811,
+      "p75": 618.5233609247069,
+      "min": 609.0266575085354,
+      "max": 627.7430291096673
+     },
+     "cpu_percent_of_one_core_avg": {
+      "n": 5,
+      "median": 98.99511170288926,
+      "p25": 98.3149788914199,
+      "p75": 99.25317040795723,
+      "min": 97.89960834724359,
+      "max": 100.23757284528519
+     }
+    }
+   }
+  },
+  {
+   "id": "launch-warm",
+   "kind": "launch",
+   "window_mode": "borderless",
+   "cap": "unlimited",
+   "map_search": "gaster blaster",
+   "start": "warm",
+   "start_note": "SAMPLE",
+   "rounds_requested": 8,
+   "clients": [
+    "osu-rs",
+    "lazer",
+    "stable"
+   ],
+   "order": [
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ]
+   ],
+   "complete": true,
+   "incomplete_reasons": [],
+   "failures": [],
+   "setup": {
+    "osu-rs": {
+     "exe": {
+      "path": "SAMPLE/osu-rs.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "lazer": {
+     "exe": {
+      "path": "SAMPLE/lazer.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "stable": {
+     "exe": {
+      "path": "SAMPLE/stable.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "default",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    }
+   },
+   "runs": [
+    {
+     "client": "osu-rs",
+     "round": 1,
+     "launch_to_menu_s": 0.8553231424502757
+    },
+    {
+     "client": "lazer",
+     "round": 1,
+     "launch_to_menu_s": 2.398007066276529
+    },
+    {
+     "client": "stable",
+     "round": 1,
+     "launch_to_menu_s": 2.9852280901493566
+    },
+    {
+     "client": "lazer",
+     "round": 2,
+     "launch_to_menu_s": 2.3524682499060323
+    },
+    {
+     "client": "stable",
+     "round": 2,
+     "launch_to_menu_s": 2.8922121660773037
+    },
+    {
+     "client": "osu-rs",
+     "round": 2,
+     "launch_to_menu_s": 0.8859564131785151
+    },
+    {
+     "client": "stable",
+     "round": 3,
+     "launch_to_menu_s": 2.944823413612491
+    },
+    {
+     "client": "osu-rs",
+     "round": 3,
+     "launch_to_menu_s": 0.9306207930283188
+    },
+    {
+     "client": "lazer",
+     "round": 3,
+     "launch_to_menu_s": 2.280417931660201
+    },
+    {
+     "client": "osu-rs",
+     "round": 4,
+     "launch_to_menu_s": 0.9225660637054185
+    },
+    {
+     "client": "lazer",
+     "round": 4,
+     "launch_to_menu_s": 2.481386590716111
+    },
+    {
+     "client": "stable",
+     "round": 4,
+     "launch_to_menu_s": 2.886012404277655
+    },
+    {
+     "client": "lazer",
+     "round": 5,
+     "launch_to_menu_s": 2.5023357263727326
+    },
+    {
+     "client": "stable",
+     "round": 5,
+     "launch_to_menu_s": 3.063907069739077
+    },
+    {
+     "client": "osu-rs",
+     "round": 5,
+     "launch_to_menu_s": 0.9361409906789043
+    },
+    {
+     "client": "stable",
+     "round": 6,
+     "launch_to_menu_s": 2.9369498876926574
+    },
+    {
+     "client": "osu-rs",
+     "round": 6,
+     "launch_to_menu_s": 0.8884999799419042
+    },
+    {
+     "client": "lazer",
+     "round": 6,
+     "launch_to_menu_s": 2.374295851689865
+    },
+    {
+     "client": "osu-rs",
+     "round": 7,
+     "launch_to_menu_s": 0.9448913255207053
+    },
+    {
+     "client": "lazer",
+     "round": 7,
+     "launch_to_menu_s": 2.421402397292377
+    },
+    {
+     "client": "stable",
+     "round": 7,
+     "launch_to_menu_s": 2.958212797177022
+    },
+    {
+     "client": "lazer",
+     "round": 8,
+     "launch_to_menu_s": 2.3827326603334957
+    },
+    {
+     "client": "stable",
+     "round": 8,
+     "launch_to_menu_s": 2.932546575786744
+    },
+    {
+     "client": "osu-rs",
+     "round": 8,
+     "launch_to_menu_s": 0.8593441287074789
+    }
+   ],
+   "summary": {
+    "osu-rs": {
+     "launch_to_menu_s": {
+      "n": 8,
+      "median": 0.9055330218236614,
+      "p25": 0.8793033420607561,
+      "p75": 0.9320008424409651,
+      "min": 0.8553231424502757,
+      "max": 0.9448913255207053
+     },
+     "launch_to_first_present_s": null
+    },
+    "lazer": {
+     "launch_to_menu_s": {
+      "n": 8,
+      "median": 2.390369863305012,
+      "p25": 2.368838951243907,
+      "p75": 2.4363984456483103,
+      "min": 2.280417931660201,
+      "max": 2.5023357263727326
+     },
+     "launch_to_first_present_s": null
+    },
+    "stable": {
+     "launch_to_menu_s": {
+      "n": 8,
+      "median": 2.9408866506525744,
+      "p25": 2.9224629733593837,
+      "p75": 2.9649666204201055,
+      "min": 2.886012404277655,
+      "max": 3.063907069739077
+     },
+     "launch_to_first_present_s": null
+    }
+   }
+  },
+  {
+   "id": "launch-cold",
+   "kind": "launch",
+   "window_mode": "borderless",
+   "cap": "unlimited",
+   "map_search": "gaster blaster",
+   "start": "cold",
+   "start_note": "SAMPLE",
+   "rounds_requested": 8,
+   "clients": [
+    "osu-rs",
+    "lazer",
+    "stable"
+   ],
+   "order": [
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ],
+    [
+     "stable",
+     "osu-rs",
+     "lazer"
+    ],
+    [
+     "osu-rs",
+     "lazer",
+     "stable"
+    ],
+    [
+     "lazer",
+     "stable",
+     "osu-rs"
+    ]
+   ],
+   "complete": false,
+   "incomplete_reasons": [
+    "stable: 0 of 8 rounds"
+   ],
+   "failures": [],
+   "setup": {
+    "osu-rs": {
+     "exe": {
+      "path": "SAMPLE/osu-rs.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "lazer": {
+     "exe": {
+      "path": "SAMPLE/lazer.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "argon",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    },
+    "stable": {
+     "exe": {
+      "path": "SAMPLE/stable.exe",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "version": "0.0.0-sample"
+     },
+     "skin": "default",
+     "window_mode_requested": "borderless",
+     "cap_requested": "unlimited",
+     "map_search": "gaster blaster",
+     "gpu_driver": "SAMPLE GPU 0.0",
+     "refresh_hz": 280,
+     "desktop": [
+      1920,
+      1080
+     ]
+    }
+   },
+   "runs": [
+    {
+     "client": "osu-rs",
+     "round": 1,
+     "launch_to_menu_s": 1.5362735772748204
+    },
+    {
+     "client": "lazer",
+     "round": 1,
+     "launch_to_menu_s": 5.270684757438367
+    },
+    {
+     "client": "lazer",
+     "round": 2,
+     "launch_to_menu_s": 4.990667826934392
+    },
+    {
+     "client": "osu-rs",
+     "round": 2,
+     "launch_to_menu_s": 1.6696943821298058
+    },
+    {
+     "client": "osu-rs",
+     "round": 3,
+     "launch_to_menu_s": 1.559891954625891
+    },
+    {
+     "client": "lazer",
+     "round": 3,
+     "launch_to_menu_s": 4.980521287638565
+    },
+    {
+     "client": "osu-rs",
+     "round": 4,
+     "launch_to_menu_s": 1.6017540780491846
+    },
+    {
+     "client": "lazer",
+     "round": 4,
+     "launch_to_menu_s": 4.941823014053133
+    },
+    {
+     "client": "lazer",
+     "round": 5,
+     "launch_to_menu_s": 5.0354081353576685
+    },
+    {
+     "client": "osu-rs",
+     "round": 5,
+     "launch_to_menu_s": 1.6729864423605774
+    },
+    {
+     "client": "osu-rs",
+     "round": 6,
+     "launch_to_menu_s": 1.6614826488840717
+    },
+    {
+     "client": "lazer",
+     "round": 6,
+     "launch_to_menu_s": 5.259100756410093
+    },
+    {
+     "client": "osu-rs",
+     "round": 7,
+     "launch_to_menu_s": 1.6209433286190529
+    },
+    {
+     "client": "lazer",
+     "round": 7,
+     "launch_to_menu_s": 5.310846182604286
+    },
+    {
+     "client": "lazer",
+     "round": 8,
+     "launch_to_menu_s": 5.3247566421525026
+    },
+    {
+     "client": "osu-rs",
+     "round": 8,
+     "launch_to_menu_s": 1.6078765037100742
+    }
+   ],
+   "summary": {
+    "osu-rs": {
+     "launch_to_menu_s": {
+      "n": 8,
+      "median": 1.6144099161645635,
+      "p25": 1.591288547193361,
+      "p75": 1.6635355821955051,
+      "min": 1.5362735772748204,
+      "max": 1.6729864423605774
+     },
+     "launch_to_first_present_s": null
+    },
+    "lazer": {
+     "launch_to_menu_s": {
+      "n": 8,
+      "median": 5.147254445883881,
+      "p25": 4.988131192110435,
+      "p75": 5.280725113729847,
+      "min": 4.941823014053133,
+      "max": 5.3247566421525026
+     },
+     "launch_to_first_present_s": null
+    }
+   }
+  }
+ ]
+}

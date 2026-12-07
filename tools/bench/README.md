@@ -1,67 +1,123 @@
 # Benchmark: osu-rs, osu!lazer, osu! stable
 
-`run_bench.py` plays the same map with autoplay in each client and measures a fixed window of gameplay. Windows only,
-Python 3 standard library only.
+`run_bench.py` plays the same map with autoplay in each client, measures a fixed window of gameplay, and measures launch
+separately. Windows only, Python 3 standard library only. The code that does not touch Windows (round order, statistics,
+PresentMon CSV analysis, completeness) is in `bench_core.py`; `python -m unittest discover tools/bench` tests it and the
+chart script without starting a game.
 
-## Rerun
+## How the comparison is kept fair
+
+- **Interleaved rounds.** One invocation is one scenario. A round runs every client once; the order rotates each round
+  (round 1 osu-rs, lazer, stable; round 2 lazer, stable, osu-rs; round 3 stable, osu-rs, lazer; ...). `--rounds` defaults
+  to 9 (a multiple of 3 puts each client first, middle and last equally often) and the script refuses fewer than 8 unless
+  `--allow-few-rounds` (a check of the script, not a result). Drift from a warming PC, a background task or the file
+  cache then hits all clients alike instead of the client that ran last.
+- **Same map, window mode and cap.** All clients play the `--map-search` words; the scenario sets one window mode and one
+  frame cap and the script applies it to each client (osu-rs: temp settings file; lazer: `WindowMode` and `FrameSync` in the
+  portable `framework.ini`, restored after each run; stable: its own options, which the script never edits, so a mismatch
+  of frame limiter or fullscreen setting stops the run with the instruction). Exclusive fullscreen and borderless are
+  separate scenarios, run separately (`--scenario exclusive`, `--scenario borderless`).
+- **What each run records** (`setup` in `bench-results.json`): the present mode PresentMon reports (dominant in the window,
+  all modes kept), window and desktop resolution, refresh rate, requested cap and window mode, map search words, skin,
+  the client exe's SHA-256 and product version, the GPU and driver. The PC is recorded once: CPU, RAM, OS, power plan.
+- **Window mode is checked, not assumed.** Exclusive needs a non-composed present path; borderless needs a window the size
+  of the desktop. PresentMon cannot tell exclusive fullscreen from a borderless window that got Independent Flip, so the
+  result records what it saw and the chart footer prints it. A run that misses the mode does not count.
+- **Nothing hides a gap.** A client that is skipped or fails in some round, or runs in the wrong mode, makes the scenario
+  `incomplete` (exit code 2, reasons in `incomplete_reasons`, stated under the chart legend and in its footer). A client
+  with two failures and no good run is not tried again that scenario. There is no summary file that leaves it out.
+- **Median and spread.** Every metric is the median over the rounds with p25, p75, min and max and the round count.
+
+## Run it
 
 ```
-python tools/bench/run_bench.py --runs 5 --seconds 60 --out D:/bench-out
+python tools/bench/run_bench.py --scenario exclusive  --rounds 9 --out D:/bench-out      # gameplay, exclusive fullscreen
+python tools/bench/run_bench.py --scenario borderless --rounds 9 --out D:/bench-out      # gameplay, borderless (set stable to Borderless first)
+python tools/bench/run_bench.py --scenario launch --start warm --rounds 9 --out D:/bench-out
+python tools/bench/run_bench.py --scenario launch --start cold --cold-cmd "<empty the file cache>" --rounds 9 --out D:/bench-out
+python tools/readme/bench_chart.py D:/bench-out/bench-results.json --assets assets.json
 ```
 
-Default clients: `osu-rs,lazer,stable` (`--clients osu-rs,stable` picks some). `--out` defaults to a new temp folder; it
-must not be inside the repo. One JSON per run is written (`<client>-run<N>.json`, plus the raw PresentMon CSV in
-`<client>-run<N>/`), and `summary.json` holds the per-client median over the runs. A client that cannot be driven is
-skipped with a reason in `summary.json` under `skipped`; every wait has a timeout.
+`--out` defaults to a new temp folder and must not be inside the repo. Invocations with the same `--out` add their
+scenario to one `bench-results.json` (a rerun of a scenario replaces it); per-run folders hold the PresentMon CSV and
+`run.json`. `--cap vsync` runs the same scenarios with every client on vsync (the late-frame counts mean most there: with
+an unlimited cap most frames are never displayed). `--clients osu-rs,stable` runs a subset, which is then not the
+three-client comparison. The exact sequence for the quiet-PC session is in `QUIET-PC-QUEUE.md`.
 
 Before a real run:
 
 1. Quiet PC: close everything else, no other osu process running (lazer allows one instance, and the script refuses to
-   start while an `osu!.exe` is running; it only ever stops processes it started, by PID).
-2. PresentMon needs ETW access: run the shell as administrator, or be in the "Performance Log Users" group.
+   start a client while an `osu!.exe` is running; it only ever stops processes it started, by PID). Keyboard and mouse
+   stay untouched: keys go to the client window and the script stops a run if it loses the focus.
+2. PresentMon needs ETW access: an administrator shell, or the "Performance Log Users" group.
    `.tools/presentmon/PresentMon.exe` (2.6.1) is the default; `--presentmon` overrides.
-3. osu-rs: a release build at the repo root `osu-rs.exe` (or `--osu-rs path`).
-4. Do not touch the keyboard while a client plays: keys go to the client window and the script stops if it loses the
-   focus. `--shots` saves screenshots of the key steps into the run folder (debug aid; they hold game art, so keep them
-   out of git).
+3. osu-rs: a release build at the repo root `osu-rs.exe` (or `--osu-rs path`). osu-rs runs with `--mute` unless `--osu-rs-sound` is
+   given. The public run needs sound in all three (lazer and stable play it) and the user's yes, because it makes noise.
+4. Stable: in Options > Graphics set the frame limiter to Unlimited (or vsync for `--cap vsync`) and the layout to
+   Fullscreen for the exclusive scenario, Borderless for the borderless one. The script reads these keys and refuses to
+   start on a mismatch; it never writes the cfg.
+5. Same skin everywhere: osu-rs runs `--osu-rs-skin argon`; set lazer (portable copy) to its default Argon skin and stable to
+   its default skin. The skin used is in the footer (osu-rs and stable are read, lazer's is not).
+6. `assets.json`: `{"install_mb": {"osu-rs": N, "lazer": N, "stable": N}, "download_mb": {...}, "source": "release 0.x assets"}`,
+   the sizes of the release assets. The chart prints them as given; no timing run measures them.
+
+`--shots` saves screenshots of the key steps into the run folder (debug aid; they hold game art, so keep them out of git).
 
 ## Map
 
 Toby Fox - Megalovania (Camellia Remix) [Gaster Blaster] mapped by Twiggykun (beatmap set 1049699, 8.21 stars in lazer,
 998 circles, 719 sliders). The script searches for `gaster blaster` in every client (`--map-search` changes it; for
-osu-rs `--osu-rs-pick N` picks the Nth match). All three libraries must hold it.
+osu-rs `--osu-rs-pick N` picks the Nth match). All three libraries must hold it. The script cannot read back which map a
+client opened; it records the search words, and `--shots` shows the playing screen.
 
 ## What is measured
 
-Per run, over `--seconds` (default 60) of gameplay, starting `--settle` (5) seconds after play begins:
+Gameplay scenarios, per run, over `--seconds` (default 60) of gameplay, starting `--settle` (5) seconds after play begins:
 
-- From PresentMon, filtered by the client's process id: avg, p50, p99, p99.9 and max of `MsBetweenPresents`; avg and p99
-  of `MsUntilDisplayed` (only frames PresentMon could follow to the display have it, so it has fewer samples). The
-  present modes seen in the window are listed too.
+- From PresentMon, filtered by the client's process id, from `MsBetweenPresents`: avg, p50, p99, **p99.9 (the 0.1 % low)**,
+  the mean of the slowest 0.1 % of frames, max. From `MsUntilDisplayed`: avg and p99 (only frames PresentMon could follow
+  to the display have it). The present modes seen in the window.
+- **Frames not displayed** (PresentMon's `Dropped` column when it exists, else `MsUntilDisplayed` = NA) and **late
+  frames**: displayed frames whose `MsBetweenDisplayChange` is above 1.5 refresh periods (the refresh comes from Windows).
+  Both are counts over the window. Uncapped, most frames are never displayed on a high-refresh screen, so the first count
+  only says something with `--cap vsync`.
 - Peak and average working set and average CPU percent of one core (above 100 means more than one core), sampled once a
   second with Win32 calls through ctypes (`GetProcessMemoryInfo`, `GetProcessTimes`).
-- Launch time: process creation to the first present PresentMon saw (PresentMon runs from launch on).
-- Click-to-photon: needs a hardware sensor, reported as `not measured`.
+- Click-to-photon and key-to-hit-sound need hardware outside the PC; they are `not measured` here and in the chart unless
+  an `external` entry is put into the results file by hand.
 
-Same resolution and mode: all clients run at the desktop resolution. Autoplay in all three. Frame rate unlimited.
+### Launch (`--scenario launch`)
+
+"Launch" is the time from process creation to the **first frame of the usable main menu**. Cold and warm are separate scenarios.
+
+| Client | How the milestone is detected |
+|---|---|
+| osu-rs | The game's own stdout line `startup: interactive main menu N ms after process start` (printed when the menu takes input). The script times the moment the line arrives on its own clock; the game's own N is stored as `game_reported_menu_ms`. |
+| lazer, stable | They have no hook. The desktop is sampled about every 50 ms and the milestone is the first of three consecutive samples in which at least 80 % of a 12x12 point grid is not near black (their intros are mostly black, their menus draw a background over the whole screen). A pixel milestone is up to one sample late and reads the first drawn menu, not a signed-in one. It has not been checked against a real run yet: look at the first launch of each with a screenshot before trusting the numbers. |
+
+`launch_to_first_present_s` (process creation to the first present PresentMon saw) is stored next to it for reference.
+Launch runs in borderless only: GDI cannot read an exclusive fullscreen surface. **Cold** needs `--cold-cmd`, a command
+that empties the Windows file cache (needs admin, e.g. RAMMap `-Et`), which runs before every launch; without it the script
+refuses `--start cold` instead of measuring a warm start. **Warm** runs one unmeasured launch per client first so its files
+are in the cache.
 
 ## What each client needs
 
 - osu-rs: started with `<search words> --pick N --auto --skin argon`, with `OSU_RS_SETTINGS` pointing at a temp file
-  (borderless, unlimited frame rate, volumes as lazer's). Your `%APPDATA%\osu-rs\settings.json` is not touched. No
+  (window mode and cap of the scenario, volumes as lazer's). Your `%APPDATA%\osu-rs\settings.json` is not touched. No
   `--exit-after` (that flag forces a window); the script stops osu-rs by PID.
 - lazer: only the portable copy `--lazer-dir` (default `V:/lazer-bench/pkg/lib/app`). It keeps all its data in that
   folder because a `framework.ini` sits next to `osu!.exe` (osu-framework `DesktopGameHost`), so `%APPDATA%\osu` is never
-  opened. The script sets `WindowMode = Borderless` and `FrameSync = Unlimited` in that folder's `framework.ini` for the
-  run and restores the file afterwards (the old values are in the result under `notes`). Driving: P (logo), P (Play),
+  opened. The script sets `WindowMode` (Fullscreen or Borderless) and `FrameSync` (Unlimited or VSync) in that folder's
+  `framework.ini` for the run and restores the file afterwards (the old values are in the run's `notes`). Driving: P (logo), P (Play),
   P (Solo), type the search words, Ctrl+Enter (lazer's "start with autoplay"). Not signed in, lazer opens the account
   panel once; the script looks at pixels before every key, closes the panel with Escape, and sends no key while the
-  panel is open (so nothing is ever typed into the sign-in field).
-- stable: `C:\Games\osu!\osu!.exe` (`--stable`). Its `osu!.<user>.cfg` is never changed; only a few non-secret keys are
-  read and recorded under `notes`. If its frame limiter is not Unlimited or it is not in Borderless/Fullscreen the result
-  has an instruction (`stable_instruction`, `stable_window_mode_instruction`): set it yourself in Options > Graphics
-  and rerun. Driving: Escape closes the Options/sign-in panel that stable opens when nobody is signed in (only while
-  seen open), then P, P, P to song select, search words, Ctrl+Enter (autoplay), with the same pixel guard.
+  panel is open (so nothing is ever typed into the sign-in field). Before any key it also checks that the screen is not
+  black: if GDI cannot see the window (possible in exclusive fullscreen) these guards would be blind, so the run is
+  skipped and the scenario is incomplete.
+- stable: `C:\Games\osu!\osu!.exe` (`--stable`). Its `osu!.<user>.cfg` is never changed; a few non-secret keys are
+  read and recorded under `notes`. Driving: Escape closes the Options/sign-in panel that stable opens when nobody is signed
+  in (only while seen open), then P, P, P to song select, search words, Ctrl+Enter (autoplay), with the same pixel guard.
 
 Timing knobs (`--lazer-startup-wait`, `--stable-startup-wait`, `--lazer-play-wait`, `--stable-play-wait`,
 `--osu-rs-load`, `--settle`) exist because the menus have no hook to wait on; raise them on a slow disk.
@@ -71,7 +127,8 @@ Timing knobs (`--lazer-startup-wait`, `--stable-startup-wait`, `--lazer-play-wai
 - The window starts a fixed time after play begins, not at the same map time in every client (osu-rs has no seek used
   here either); the first minute of one map is compared, with a few seconds of start-up difference at most.
 - Pixel guards assume a 1920x1080-style layout with UI scale 100 %; on another setup they may refuse to type (safe) and
-  the client is skipped.
+  the client is skipped, which makes the scenario incomplete.
+- The key driving and the pixel launch milestone for lazer and stable have not been run in exclusive fullscreen yet.
 - Numbers from a busy PC mean little. Run on a quiet machine.
 
 # Paired A/B rig: osu-rs build A against build B
