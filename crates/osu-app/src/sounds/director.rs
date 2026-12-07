@@ -11,8 +11,8 @@
 //! - A slider loops its sliding samples from its start for as long as it is tracked, the balance following the
 //!   ball (`DrawableSlider.Update`).
 //! - A spinner loops its spinning sample from the first time `SpinnerRotationTracker.IsSpinning` is true; the volume
-//!   goes to 1 over 300 ms when spinning starts and to 0 over 240 ms when it stops, the loop stops 240 ms after
-//!   the spinner is judged, and the frequency follows the spin progress (`DrawableSpinner.Update`).
+//!   goes to 1 over 300 ms when spinning starts and to 0 over 240 ms when it stops, the volume snaps to 0 when the
+//!   spinner is judged (the hit state clears the children's transforms) and the loop stops 240 ms after, and the frequency follows the spin progress (`DrawableSpinner.Update`).
 //! - The combo break sound plays when the combo drops to 0 from more than 20, or the first time it drops at all
 //!   when `AlwaysPlayFirstComboBreak` is on (`ComboEffects`).
 //! - While play is paused, loops are stopped (`PausableSkinnableSound.SamplePlaybackDisabledChanged`); one-shots
@@ -397,6 +397,19 @@ impl Director {
             st.completed = view.completed_spins;
 
             let st = &mut self.spins[i];
+            // lazer: `DrawableHitObject.updateState` (the spinner's hit state, in the parent's `Update` that judges it) rewinds and clears every
+            // transform of the children (`ApplyTransformsAt(double.MinValue, true)` then `RemoveTransformsAfter`), which sets the spinning
+            // sample's `Volume` back to its initial 0 at once; the `isSpinning?.TriggerChange()` that follows only starts a fade of a volume that
+            // is already 0 (the rotation tracker, a child, flips `IsSpinning` to false later in this very pass). The loop is cut at the end, not faded.
+            if st.stop_at.is_nan()
+                && let Some((_, judged)) = judge.object_result(i)
+            {
+                st.from = 0.0;
+                st.to = 0.0;
+                st.t0 = time;
+                st.dur = 1.0;
+                st.stop_at = judged + SPIN_FADE_OUT_MS;
+            }
             let progress_before = std::mem::replace(&mut st.prev_progress, view.progress_unclamped);
             // lazer: IsSpinning is set before the disc catches up with the cursor, so it sees last update's disc.
             let spinnable = o.start_time <= time && o.end_time > time;
@@ -412,12 +425,7 @@ impl Director {
             }
             st.disc += ((f64::from(view.rotation) - f64::from(st.disc)) * (1.0 - DISC_DAMP.powf(dt))) as f32;
 
-            // lazer: the fade-out of the judged spinner ends by stopping the loop.
-            if st.stop_at.is_nan()
-                && let Some((_, judged)) = judge.object_result(i)
-            {
-                st.stop_at = judged + SPIN_FADE_OUT_MS;
-            }
+            // lazer: the judged spinner's `FadeOut(fade_out_duration).OnComplete` stops the loop (and `Expire` kills it then).
             if !st.stop_at.is_nan() && time >= st.stop_at {
                 st.requested = false;
                 st.done = true;

@@ -94,6 +94,28 @@ WAVs are bit-identical and whether the clocks (`gameplay_ms`) are. See the repor
 The map files are never printed or copied by the tool. Clips are in `CLIPS`; a clip is a map, mods, a replay kind (`auto` or `mixed`) and a
 gameplay start and length.
 
+## What it found, and the proof kept
+
+`crates/osu-app/tests/it/audio_compare.rs` compares osu-rs's render with `reference/golden/audio-compare.json`, which `make_golden.py` writes from
+lazer's own sound (each capture run twice, written only when both runs are bit-identical). It fails on the old behaviour (checked).
+
+- The music was 15 ms early: lazer's gameplay clock is the track's time plus the platform offset, `FramedBeatmapClock.WINDOWS_BASE_AUDIO_OFFSET` (15 ms, times
+  the rate), so the music is heard that much behind map time. The real game already does this (`Offsets`); only the render did not. It does now
+  (`LAZER_PLATFORM_OFFSET_MS` in `audio_render.rs`). Music offset 1x: -14.99 ms before, +0.006 ms after. A decode of the mp3 with ffmpeg (1105 samples skipped)
+  matches osu-rs sample for sample; lazer's own is that plus 15 ms: the decoder delay is not a difference.
+- The music was 1.94 dB too loud: lazer plays every track at 0.8 (`OsuGameBase.global_track_volume_adjust`). osu-rs's gain was 1.0 against a plain decode,
+  lazer's 0.7992. Now `GLOBAL_TRACK_VOLUME_ADJUST` in `osu-audio`'s mixer; the level difference is 0.00 dB at 1x, -0.3 to -0.4 dB with DT/HT.
+- The spinner: lazer cuts the spinning loop at the moment the spinner is judged (its hit state clears the children's transforms, so the loop's volume is back to
+  0); osu-rs faded it out over 240 ms, a second tone with a falling pitch after the spinner. Now cut (`director.rs`).
+- Clipping: float mixes pass 1.0 in lazer too (+3.1 dBFS peak on misses-spinner); osu-rs clamps at 1.0. Samples at or above 1.0 on misses-spinner: osu-rs 7230 before,
+  259 after, lazer 263.
+- Not fixed, with a rate mod: lazer's BASS_FX tempo stream makes the music sound earlier than the gameplay clock says. With a sound of bursts (1500 Hz, every 800 ms)
+  as the music, the burst arrives at map time (ours / lazer) +11.7 / -4.3 ms at 0.75x, +23.2 / +20.6 at 1.5x, +7.8 / -10.5 at 0.5x, +30.4 / +33.7 at 2x, against
+  the 15 ms times the rate that both should show; osu-rs is on that ideal at every rate (within 1 ms), lazer's offset is about 29.5 * rate - 25 ms (map time) away from
+  1x. Whether a real device behaves the same is not proven: a decision for the player, not a port.
+- Unmatched onsets in the bonus ticks of the spinner (about 90 ms apart, matched pairs 4 to 28 ms apart) remain; they are the bonus tick judgement times of the two
+  sides, not the loop.
+
 ## Not matched (so a difference here may not be a finding)
 
 - Output latency: neither side has a device here. Real play adds the device buffer to both.

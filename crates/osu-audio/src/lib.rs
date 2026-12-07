@@ -2093,7 +2093,7 @@ mod tests {
         for _ in 0..50 {
             level_before = rms(&dev.step());
         }
-        assert!((level_before - 0.3535).abs() < 0.01, "plain music rms {level_before}");
+        assert!((level_before - MUSIC_RMS).abs() < 0.01, "plain music rms {level_before}");
         let at_start = clock.now_ms();
         engine.start_fail_effect();
         // 2.6 s: the animation runs 2.5 s
@@ -2105,7 +2105,7 @@ mod tests {
             }
         }
         // 100 ms in the low-pass is at 22049 - 21749 * (1 - 0.96^3) = 20 kHz-ish: the 2 kHz sine only loses the half volume (0.5)
-        assert!((mid_level - 0.3535 * 0.5).abs() < 0.03, "level 100 ms into the fail {mid_level}");
+        assert!((mid_level - MUSIC_RMS * 0.5).abs() < 0.03, "level 100 ms into the fail {mid_level}");
         let stopped_at = clock.now_ms();
         // the music advanced the integral of the frequency ramp (1250 ms) plus the 10 ms the output delay keeps ahead
         let advance = stopped_at - at_start;
@@ -2130,7 +2130,7 @@ mod tests {
             AudioConfig::default(),
             FakeDeviceConfig { sample_rate, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
         );
-        // 10 s of a 5 kHz sine at 0.5: rms 0.3535
+        // 10 s of a 5 kHz sine at 0.5: rms 0.3535 (times the global track volume adjustment)
         let music: Vec<(f32, f32)> = (0..sample_rate * 10)
             .map(|n| {
                 let v = 0.5 * (2.0 * std::f32::consts::PI * 5000.0 * (n % sample_rate) as f32 / sample_rate as f32).sin();
@@ -2148,18 +2148,18 @@ mod tests {
             }
             last
         };
-        assert!((run(&mut dev, 30) - 0.3535).abs() < 0.01);
+        assert!((run(&mut dev, 30) - MUSIC_RMS).abs() < 0.01);
         // lazer: a duck's low-pass at 300 Hz takes the 5 kHz sine away
         engine.set_track_filters(300, 1);
         assert!(run(&mut dev, 30) < 0.01);
         // a high-pass at 300 Hz lets it through and a low-pass at 22049 is off again
         engine.set_track_filters(22049, 300);
-        assert!((run(&mut dev, 30) - 0.3535).abs() < 0.02);
+        assert!((run(&mut dev, 30) - MUSIC_RMS).abs() < 0.02);
         engine.set_track_filters(22049, 1);
-        assert!((run(&mut dev, 30) - 0.3535).abs() < 0.01);
+        assert!((run(&mut dev, 30) - MUSIC_RMS).abs() < 0.01);
         // the volume adjustment multiplies the music volume
         engine.set_track_volume(0.25);
-        assert!((run(&mut dev, 30) - 0.3535 * 0.25).abs() < 0.01);
+        assert!((run(&mut dev, 30) - MUSIC_RMS * 0.25).abs() < 0.01);
         // hit sounds come through in full whatever the track does
         engine.set_track_filters(300, 1);
         engine.play_sample(hit, 1.0);
@@ -2502,8 +2502,12 @@ mod tests {
         make_wav_f32_stereo(44_100, &frames)
     }
 
+    /// The rms of the 0.5 sine the tests play, as heard through lazer's global track volume adjustment.
+    const MUSIC_RMS: f32 = 0.3535 * crate::mixer::GLOBAL_TRACK_VOLUME_ADJUST;
+
+    /// The music position a ramp sample stands for (the ramp is scaled by lazer's global track volume adjustment).
     fn ramp_ms(v: f32) -> f64 {
-        f64::from(v) * 4.0e6 / 44.1
+        f64::from(v / crate::mixer::GLOBAL_TRACK_VOLUME_ADJUST) * 4.0e6 / 44.1
     }
 
     #[test]
@@ -2514,7 +2518,9 @@ mod tests {
         assert!((seg.starts_at_ms() - 10_000.0).abs() < 250.0, "starts near 10 s, got {}", seg.starts_at_ms());
         // The audio really is from there: the ramp's value at the first frame says which millisecond it is.
         let first = seg.buffer.frame(0).0;
-        assert!((ramp_ms(first) - seg.starts_at_ms()).abs() < 1.0, "first frame is at {} ms, said {}", ramp_ms(first), seg.starts_at_ms());
+        // (the buffer is the decoded file, before any volume)
+        let first_ms = ramp_ms(first * crate::mixer::GLOBAL_TRACK_VOLUME_ADJUST);
+        assert!((first_ms - seg.starts_at_ms()).abs() < 1.0, "first frame is at {first_ms} ms, said {}", seg.starts_at_ms());
         // A stop request ends the decode.
         assert!(AudioEngine::decode_music_segment(bytes.clone(), true, 0.0, 2_000.0, &|| true).is_err());
         // The whole track still loads as before.

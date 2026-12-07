@@ -498,7 +498,7 @@ fn first_difference(got: &[Rec], want: &[Rec]) -> String {
 }
 
 /// The spinner's loop: it starts only when the spinner was spun, its frequency follows the progress, it fades in
-/// and out and stops 240 ms after the spinner is judged.
+/// and out, goes silent at once when the spinner is judged and stops 240 ms after.
 fn check_spinners(map: &PlayableBeatmap, plan: &SoundPlan, trace: &[Update], events: &[TimedSound], case: &str) -> Result<(), String> {
     let by_time: HashMap<u64, &Update> = trace.iter().map(|u| (u.time.to_bits(), u)).collect();
     for (i, o) in map.objects.iter().enumerate() {
@@ -544,6 +544,10 @@ fn check_spinners(map: &PlayableBeatmap, plan: &SoundPlan, trace: &[Update], eve
             let want = (100_000.0f32 / 44_100.0).min(20_000.0f32 / 44_100.0 + progress * (40_000.0f32 / 44_100.0));
             if (ratio - want).abs() > 1e-6 {
                 return Err(format!("{case}: spinner {i} at {}: frequency {ratio}, expected {want}", e.time));
+            }
+            // lazer: the hit state clears the children's transforms, which puts the loop's volume back to 0 at once (DrawableHitObject.updateState)
+            if e.time >= judged && volume != 0.0 {
+                return Err(format!("{case}: spinner {i} at {}: volume {volume} after it was judged at {judged}, lazer cuts the loop there", e.time));
             }
             if volume > cue_volume + 1e-6 || volume < -1e-6 {
                 return Err(format!("{case}: spinner {i} at {}: volume {volume} outside 0..{cue_volume}", e.time));

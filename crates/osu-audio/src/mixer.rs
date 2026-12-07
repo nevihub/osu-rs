@@ -26,6 +26,8 @@ pub(crate) const MAX_SAMPLES: usize = 256;
 /// Number of one-shot voices. When all are busy a new play replaces the oldest
 /// voice of the same sample (or, if that sample has none, the oldest voice).
 pub(crate) const MAX_VOICES: usize = 64;
+/// lazer: `OsuGameBase.global_track_volume_adjust`: every track plays at this share of the music volume (PROVEN by the audio compare: 0.7992 against a plain decode).
+pub const GLOBAL_TRACK_VOLUME_ADJUST: f32 = 0.8;
 /// Music is rendered into the scratch buffer in chunks of this many frames.
 const MUSIC_CHUNK_FRAMES: usize = 1024;
 pub(crate) const CMD_QUEUE_CAPACITY: usize = 1024;
@@ -769,7 +771,8 @@ impl Mixer {
         for (slot, f) in self.high_pass.iter_mut().enumerate() {
             f.set_cutoff(self.track_fx.high(slot));
         }
-        let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed)) * self.track_fx.volume();
+        // lazer: `OsuGameBase.global_track_volume_adjust`, a `Volume` adjustment of 0.8 on every track
+        let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed)) * self.track_fx.volume() * GLOBAL_TRACK_VOLUME_ADJUST;
         let sfx_gain = master * f32::from_bits(self.volumes[2].load(Ordering::Relaxed));
 
         let base_segment_frames = self.segment_frames;

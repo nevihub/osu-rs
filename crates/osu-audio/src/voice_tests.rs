@@ -488,7 +488,7 @@ fn ramp_music(seconds: u32) -> Vec<u8> {
 }
 
 fn ramp_ms(v: f32) -> f64 {
-    f64::from(v) * 4.0e6 / 44.1
+    f64::from(v / crate::mixer::GLOBAL_TRACK_VOLUME_ADJUST) * 4.0e6 / 44.1
 }
 
 #[test]

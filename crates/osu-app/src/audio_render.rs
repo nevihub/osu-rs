@@ -11,13 +11,15 @@
 //!   sidecar `<file>.json` lists both for every read, and `rate`.
 //! - The run starts at the lead-in start (the clock moves from there) and goes on until gameplay time `--to`.
 //! - `--audio-music <file>` is the music (decoded whole before the clock starts); without it the play has hit sounds only.
-//! - Hit sound volume and the other volumes are lazer's defaults (a fresh lazer storage, as the oracle runs on), not the user's.
+//! - Hit sound volume and the other volumes are lazer's defaults (a fresh lazer storage, as the oracle runs on), not the user's; so is the platform
+//!   offset (15 ms, no experimental WASAPI), which puts the music behind the map time as lazer's gameplay clock does.
 //!
 //! Output: the WAV (32-bit float) and `<file>.json`.
 
 use crate::args::Args;
 use crate::input::{InputFrame, Judging};
 use crate::loader::Loaded;
+use crate::offsets::Offsets;
 use crate::offscreen::{load_replay, Replay};
 use crate::play::PlayMode;
 use crate::playfield::Playfield;
@@ -28,6 +30,8 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// lazer: `FramedBeatmapClock.WINDOWS_BASE_AUDIO_OFFSET`, the platform offset of a fresh lazer storage (no experimental WASAPI).
+const LAZER_PLATFORM_OFFSET_MS: f64 = 15.0;
 /// The rate lazer's own BASS mixers run at.
 pub const SAMPLE_RATE: u32 = 44_100;
 /// The frame where mixer read `step` starts: `round(step * step_ms * rate)`, so the reads never drift from the step grid.
@@ -100,7 +104,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     for u in &report.undecodable {
         eprintln!("hit sound file that does not decode (plays as silence): {u}");
     }
-    audio.seek(lead_in);
+    // lazer: `FramedBeatmapClock` adds the platform offset (`WINDOWS_BASE_AUDIO_OFFSET`, scaled by the rate) to the track's time to get
+    // gameplay time, so the music is heard that much later than the map time says. The real game does the same through `Offsets`.
+    let offsets = Offsets { fixed_ms: LAZER_PLATFORM_OFFSET_MS, ..Offsets::default() };
+    audio.seek(offsets.audio_time(lead_in, rate));
     audio.play();
     let clock = audio.clock();
 
@@ -115,7 +122,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         let (a, b) = (frames_at(step, step_ms), frames_at(step + 1, step_ms));
         // the virtual time of this read, so the audio clock is where the samples are
         dev.set_time_ns((a as u128 * 1_000_000_000 / u128::from(SAMPLE_RATE)) as u64);
-        let t = clock.now_ms();
+        let t = offsets.map_time(clock.now_ms(), rate);
         if t > until {
             break;
         }

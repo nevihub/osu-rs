@@ -1,5 +1,6 @@
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
 mod appfix;
+mod audio_compare;
 mod break_time;
 mod classic_skin_compare;
 mod hitsounds;
