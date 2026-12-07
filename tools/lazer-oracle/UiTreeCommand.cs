@@ -67,6 +67,55 @@ namespace LazerOracle
 
         public static string? ScalingRect;
 
+        /// <summary>--setting Name=Value,Name=Value (player targets): OsuSetting names (HitLighting=off), or OsuRulesetSetting names with the prefix `osu:`
+        /// (osu:SnakingInSliders=off). on/off/true/false are booleans, anything else is a float.</summary>
+        public static string? Settings;
+
+        static readonly List<Action<osu.Game.Rulesets.IRulesetConfigCache>> pendingRulesetSettings = new();
+
+        /// <summary>Applies the `osu:` settings of --setting once the RulesetConfigCache has loaded (before the screen is pushed).</summary>
+        static void applyRulesetSettings(osu.Game.Rulesets.IRulesetConfigCache rulesetCache)
+        {
+            foreach (var a in pendingRulesetSettings) a(rulesetCache);
+            pendingRulesetSettings.Clear();
+        }
+
+        static void applySettings(OsuConfigManager config)
+        {
+            if (Settings == null) return;
+
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+
+            foreach (string pair in Settings.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] kv = pair.Split('=', 2);
+                if (kv.Length != 2) throw new ArgumentException($"--setting must look like Name=Value, got {pair}.");
+                string name = kv[0].Trim(), value = kv[1].Trim();
+                object typed = value.ToLowerInvariant() switch
+                {
+                    "on" or "true" => true,
+                    "off" or "false" => false,
+                    _ => float.Parse(value, inv),
+                };
+
+                if (name.StartsWith("osu:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var setting = Enum.Parse<osu.Game.Rulesets.Osu.Configuration.OsuRulesetSetting>(name.Substring(4), true);
+                    var value2 = typed;
+                    pendingRulesetSettings.Add(cache =>
+                    {
+                        var rc = (osu.Game.Rulesets.Osu.Configuration.OsuRulesetConfigManager)cache.GetConfigFor(new OsuRuleset())!;
+                        if (value2 is bool b2) rc.SetValue(setting, b2); else rc.SetValue(setting, (float)value2);
+                    });
+                }
+                else
+                {
+                    var setting = Enum.Parse<OsuSetting>(name, true);
+                    if (typed is bool b) config.SetValue(setting, b); else config.SetValue(setting, (float)typed);
+                }
+            }
+        }
+
         /// <summary>--hold-button: OsuSetting.AlwaysShowHoldForMenuButton on (the hold-for-menu button shows without a pointer move).</summary>
         public static bool HoldButton;
 
@@ -686,6 +735,7 @@ namespace LazerOracle
                     case "player-loader":
                     {
                         applyScalingOptions(LocalConfig);
+                        applySettings(LocalConfig);
                         var extraMods = LoadedMap.ParseModCodes(ExtraMods).Select(code => LoadedMap.CreateModWithSettings(new OsuRuleset(), code)).ToArray();
                         SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() }.Concat(extraMods).ToArray();
                         stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
@@ -1606,6 +1656,7 @@ namespace LazerOracle
                 {
                     var push = deferredPush;
                     deferredPush = null;
+                    applyRulesetSettings(Dependencies.Get<osu.Game.Rulesets.IRulesetConfigCache>());
                     push();
                 }
 

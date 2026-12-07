@@ -263,6 +263,18 @@ pub struct Settings {
     pub beatmap_skins: bool,
     /// Esc must be held to pause a play (lazer: `OsuSetting.AlwaysRequireHoldingForPause`, default off).
     pub require_hold: bool,
+    /// lazer: `OsuRulesetSetting.SnakingInSliders` (default on).
+    pub snaking_in: bool,
+    /// lazer: `OsuRulesetSetting.SnakingOutSliders` (default on).
+    pub snaking_out: bool,
+    /// lazer: `OsuRulesetSetting.HitAnimations` (default on).
+    pub hit_animations: bool,
+    /// lazer: `OsuRulesetSetting.ShowCursorTrail` (default on).
+    pub cursor_trail: bool,
+    /// lazer: `OsuSetting.IncreaseFirstObjectVisibility` (default on).
+    pub first_object_vis: bool,
+    /// lazer: `OsuSetting.ComboColourNormalisationAmount` (0 to 1, default 0.2).
+    pub combo_norm: f32,
     /// The playfield's border (lazer: `OsuRulesetSetting.PlayfieldBorderStyle`): 0 None, 1 Corners, 2 Full.
     pub playfield_border: u8,
     /// The first combo break of a play always makes its sound (lazer: `AlwaysPlayFirstComboBreak`); `None`: lazer's `game.ini`.
@@ -340,6 +352,12 @@ impl Default for Settings {
             classic_score: false,
             cursor_rotation: true,
             fade_playfield: true,
+            snaking_in: true,
+            snaking_out: true,
+            hit_animations: true,
+            cursor_trail: true,
+            first_object_vis: true,
+            combo_norm: 0.2,
             playfield_border: 0,
             require_hold: false,
             beatmap_colours: true,
@@ -432,6 +450,12 @@ impl Settings {
             "beatmap_colours": self.beatmap_colours,
             "beatmap_skins": self.beatmap_skins,
             "fade_playfield_when_health_low": self.fade_playfield,
+            "snaking_in_sliders": self.snaking_in,
+            "snaking_out_sliders": self.snaking_out,
+            "hit_animations": self.hit_animations,
+            "show_cursor_trail": self.cursor_trail,
+            "increase_first_object_visibility": self.first_object_vis,
+            "combo_colour_normalisation": self.combo_norm,
             "playfield_border_style": PLAYFIELD_BORDER_NAMES[self.playfield_border.min(2) as usize],
             "positional_hitsounds_level": self.positional,
             "beatmap_hitsounds": self.beatmap_hitsounds,
@@ -606,6 +630,24 @@ impl Settings {
         }
         if let Some(b) = flag("fade_playfield_when_health_low") {
             s.fade_playfield = b;
+        }
+        if let Some(b) = flag("snaking_in_sliders") {
+            s.snaking_in = b;
+        }
+        if let Some(b) = flag("snaking_out_sliders") {
+            s.snaking_out = b;
+        }
+        if let Some(b) = flag("hit_animations") {
+            s.hit_animations = b;
+        }
+        if let Some(b) = flag("show_cursor_trail") {
+            s.cursor_trail = b;
+        }
+        if let Some(b) = flag("increase_first_object_visibility") {
+            s.first_object_vis = b;
+        }
+        if let Some(n) = v.get("combo_colour_normalisation").and_then(Value::as_f64) {
+            s.combo_norm = (n as f32).clamp(0.0, 1.0);
         }
         if let Some(m) = v.get("playfield_border_style").and_then(Value::as_str) {
             s.playfield_border = ["none", "corners", "full"].iter().position(|n| m.eq_ignore_ascii_case(n)).unwrap_or(0) as u8;

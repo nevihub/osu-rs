@@ -72,7 +72,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--beatmap-skins" or "--beatmap-colours")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -232,6 +232,7 @@ namespace LazerOracle
                     UiTreeCommand.ScalingRect = options.GetValueOrDefault("--scaling-rect");
                     UiTreeCommand.HoldButton = options.ContainsKey("--hold-button");
                     UiTreeCommand.BeatmapSkins = options.TryGetValue("--beatmap-skins", out var bmSkins) ? bmSkins.Equals("on", StringComparison.OrdinalIgnoreCase) : null;
+                    UiTreeCommand.Settings = options.GetValueOrDefault("--setting");
                     UiTreeCommand.BeatmapColours = options.TryGetValue("--beatmap-colours", out var bmColours) ? bmColours.Equals("on", StringComparison.OrdinalIgnoreCase) : null;
                 {
                     var inv = System.Globalization.CultureInfo.InvariantCulture;

@@ -329,7 +329,7 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, assets, triangles, legacy.as_deref(), skin.vis, d, pool);
+            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, d, pool);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -375,8 +375,8 @@ impl DrawableSlider {
             size: Vec2::ZERO,
             snaked_start: None,
             snaked_end: None,
-            snaking_in: true,
-            snaking_out: true,
+            snaking_in: skin.snaking_in,
+            snaking_out: skin.snaking_out,
         };
         let ball = Ball { root: ball_root, follow, follow_circle, follow_fill, ball_skin, ball, ball_fill, icon, tracking: false, lball, lfollow };
 

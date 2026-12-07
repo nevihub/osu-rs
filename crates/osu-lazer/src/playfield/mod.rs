@@ -137,6 +137,8 @@ pub struct Playfield {
     proxies: Vec<Option<NodeId>>,
     /// the judgements on screen (lazer: `OsuPlayfield.judgementLayer` and `judgementAboveHitObjectLayer`)
     judgements: Judgements,
+    /// lazer: `Playfield.DisplayJudgements` (default true; Bubbles turns it off)
+    pub display_judgements: bool,
     /// results raised in this pass whose judgement is added when the pass's hit objects are done (`OsuPlayfield.onNewResult` runs in
     /// their update, after the judgement layer's)
     queued: Vec<Judged>,
@@ -221,7 +223,7 @@ impl Playfield {
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone(), skin.legacy.as_deref());
         let len = objects.len();
         let border = border::PlayfieldBorder::add(tree, stage.border_container, map.difficulty.cs);
-        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -335,6 +337,11 @@ impl Playfield {
     /// Turns the cursor trail's drawing off or on (measurements; it is on).
     pub fn set_trail_enabled(&mut self, on: bool) {
         self.cursor.set_trail_enabled(on);
+    }
+
+    /// `OsuRulesetSetting.ShowCursorTrail` (see `Cursor::set_show_trail`).
+    pub fn set_show_cursor_trail(&mut self, tree: &mut Tree, show: bool) {
+        self.cursor.set_show_trail(tree, show);
     }
 
     /// How many cursor trail parts the last frame draws (tests, `playfield_check`).
@@ -540,6 +547,10 @@ impl Playfield {
 
     /// lazer: OsuPlayfield.onNewResult: the judgement of a displayed result.
     fn show_judgement(&mut self, j: &Judgement) {
+        // `!judgedObject.DisplayResult || !DisplayJudgements.Value`
+        if !self.display_judgements {
+            return;
+        }
         let o = &self.map.objects[j.index];
         // judgementPooler.Get returns null for a result without a pool
         if !judgement::is_pooled(j.result) {
@@ -558,7 +569,7 @@ impl Playfield {
             (_, _) => (o.stacked_position(), o.end_time + j.time_offset),
         };
         let accent = self.skin.accent(o.combo_index, o.combo_index_with_offsets);
-        let judged = Judged { result: j.result, time, position, scale: o.scale, accent, triangles: self.skin.is_triangles(), legacy: self.skin.legacy.clone() };
+        let judged = Judged { result: j.result, time, position, scale: o.scale, accent, triangles: self.skin.is_triangles(), legacy: self.skin.legacy.clone(), hit_lighting: self.skin.hit_lighting };
         self.queued.push(judged);
     }
 

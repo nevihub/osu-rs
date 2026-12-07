@@ -245,7 +245,7 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("cursor_during_touch", false, false),
     flag_spec("win_key", true, false),
     // the first-object visibility of Hidden is fixed on
-    flag_spec("first_object_vis", true, false),
+    flag_spec("first_object_vis", true, true),
     // GameplayScrollWheelHandling: osu-rs's play does not take the wheel for the volume, so there is nothing to disable
     flag_spec("mouse_disable_wheel", false, false),
     // beatmap offsets are not adjusted from play
@@ -259,10 +259,10 @@ pub const FLAGS: &[FlagSpec] = &[
     // the stats overlay (Ctrl+F11) takes the place of lazer's FPS counter
     flag_spec("show_fps", false, false),
     // OsuRulesetSetting: the playfield's options are fixed at lazer's defaults
-    flag_spec("snaking_in", true, false),
-    flag_spec("snaking_out", true, false),
-    flag_spec("hit_animations", true, false),
-    flag_spec("cursor_trail", true, false),
+    flag_spec("snaking_in", true, true),
+    flag_spec("snaking_out", true, true),
+    flag_spec("hit_animations", true, true),
+    flag_spec("cursor_trail", true, true),
     flag_spec("cursor_ripples", false, false),
     // osu-rs: lazer has no such setting (it logs in). Off: osu-rs makes no network request. Shown only with `app_extras`.
     flag_spec("online_downloads", false, true),
@@ -282,7 +282,7 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("positional", 0.2, 0.0, 1.0, 0.01, true, true),
     // the play's picture is not blurred
     num_spec("blur", 0.0, 0.0, 1.0, 0.01, false, false),
-    num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, false),
+    num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, true),
     // the pointer is read raw: there is no sensitivity
     num_spec("sensitivity", 1.0, 0.1, 6.0, 0.01, false, false),
     // lazer: `UIScale` (1, 0.8, 1.6, 0.01), `osu_lazer::ui_scale`

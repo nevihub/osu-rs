@@ -121,6 +121,11 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "beatmap_skins" => s.beatmap_skins = *v,
             "fade_playfield" => s.fade_playfield = *v,
             "show_hold_button" => s.show_hold_button = *v,
+            "snaking_in" => s.snaking_in = *v,
+            "snaking_out" => s.snaking_out = *v,
+            "hit_animations" => s.hit_animations = *v,
+            "cursor_trail" => s.cursor_trail = *v,
+            "first_object_vis" => s.first_object_vis = *v,
             // a control of a feature osu-rs does not have is disabled and never reports a change
             other => debug_assert!(false, "no setting behind the flag {other}"),
         },
@@ -133,6 +138,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "scaling_size_x" => s.scaling_size[0] = (*v as f32).clamp(0.2, 1.0),
             "scaling_size_y" => s.scaling_size[1] = (*v as f32).clamp(0.2, 1.0),
             "scaling_dim" => s.scaling_dim = (*v as f32).clamp(0.5, 1.0),
+            "combo_norm" => s.combo_norm = (*v as f32).clamp(0.0, 1.0),
             "positional" => s.positional = Some((*v as f32).clamp(0.0, 1.0)),
             other => debug_assert!(false, "no setting behind the slider {other}"),
         },
@@ -242,6 +248,12 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.num("scaling_size_y").set_silent(s.scaling_size[1] as f64);
     m.num("scaling_dim").set_silent(s.scaling_dim as f64);
     m.flag("show_hold_button").set_silent(s.show_hold_button);
+    m.flag("snaking_in").set_silent(s.snaking_in);
+    m.flag("snaking_out").set_silent(s.snaking_out);
+    m.flag("hit_animations").set_silent(s.hit_animations);
+    m.flag("cursor_trail").set_silent(s.cursor_trail);
+    m.flag("first_object_vis").set_silent(s.first_object_vis);
+    m.num("combo_norm").set_silent(s.combo_norm as f64);
     sync_scaling_rows(m, s.scaling_mode.min(3) as usize);
     m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
     m.choice("random_algorithm").set_silent(usize::from(s.true_random));
@@ -778,6 +790,30 @@ mod tests {
         // nothing else moved
         let d = Settings::default();
         assert_eq!((s.master, s.hitsound, s.key_right.clone(), s.presentation), (d.master, d.hitsound, d.key_right, d.presentation));
+    }
+
+    /// The osu! ruleset rows, the combo colour slider and the visual impairment row are real settings: they reach `Settings`, are enabled in the
+    /// overlay (osu-rs has the feature behind them) and survive the settings file.
+    #[test]
+    fn gameplay_rows_write_settings_and_are_enabled() {
+        let mut s = Settings::default();
+        let (m, skins, frames) = model_for(&s);
+        for key in ["snaking_in", "snaking_out", "hit_animations", "cursor_trail", "first_object_vis"] {
+            assert!(!m.flag(key).disabled.get(), "{key} is enabled");
+            m.flag(key).set(false);
+        }
+        assert!(!m.num("combo_norm").disabled.get());
+        m.num("combo_norm").set(0.65);
+        let changes = m.take_changes();
+        assert_eq!(changes.len(), 6);
+        for c in &changes {
+            assert!(apply_change(&mut s, c, &skins, &frames), "{c:?}");
+        }
+        assert_eq!((s.snaking_in, s.snaking_out, s.hit_animations, s.cursor_trail, s.first_object_vis), (false, false, false, false, false));
+        assert!((s.combo_norm - 0.65).abs() < 1e-6);
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.snaking_in, back.snaking_out, back.hit_animations, back.cursor_trail, back.first_object_vis), (false, false, false, false, false));
+        assert!((back.combo_norm - 0.65).abs() < 1e-6);
     }
 
     /// The overlay opens on the settings in force.

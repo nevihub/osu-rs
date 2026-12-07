@@ -518,10 +518,23 @@ impl LazerField {
         skin.sample_lengths = self.sample_lengths.clone();
         // lazer: `Player` binds `rulesetSkinProvider.BeatmapColours` to the setting (read at the play's start; shortcut: not live)
         skin.use_map_colours = crate::settings::beatmap_colours();
+        // lazer: `OsuSetting.HitLighting`, read by the main circle piece when it loads and by each judgement when it animates
+        let cfg = crate::settings::current();
+        skin.hit_lighting = cfg.hit_lighting;
+        // lazer: `OsuRulesetConfigManager` (read when each drawable loads) and `ComboColourNormalisationAmount`
+        skin.hit_animations = cfg.hit_animations;
+        skin.snaking_in = cfg.snaking_in;
+        skin.snaking_out = cfg.snaking_out;
+        skin.combo_colour_normalisation = cfg.combo_norm;
         let assets = PlayfieldAssets { angle_right: self.angle_right.clone(), angle_double_right: self.angle_double_right.clone(), chevron_right: self.chevron_right.clone(), repeat_edge_piece: self.repeat_edge_piece.clone(), cursor_trail: self.cursor_trail.clone() };
         let mut playfield = Playfield::new(&mut self.tree, host, ClockId(0), Arc::clone(v.map), skin, assets, v.mesh_id_base);
         playfield.exclude(&left_out);
-        playfield.set_visibility(self.extras.visibility(self.hidden));
+        // lazer: `OsuSetting.IncreaseFirstObjectVisibility` (`ModWithVisibilityAdjustment`)
+        let mut vis = self.extras.visibility(self.hidden);
+        vis.increase_first_object_visibility = cfg.first_object_vis;
+        playfield.set_visibility(vis);
+        // lazer: `OsuCursorContainer` fades the trail to 0 when `ShowCursorTrail` is off (shortcut: no 200 ms fade, the trail has no parts at the play's start)
+        playfield.set_show_cursor_trail(&mut self.tree, cfg.cursor_trail);
         // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)
         let flashlight = self.extras.flashlight.map(|_| {
             let node = flashlight::add_node(&mut self.tree, content);

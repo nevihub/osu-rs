@@ -169,6 +169,33 @@ pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>,
     out
 }
 
+/// The gameplay settings a capture can change, the ones the oracle's `--setting` sets (lazer's defaults).
+#[derive(Clone, Copy, Debug)]
+pub struct PlaySettings {
+    /// `OsuSetting.HitLighting`
+    pub hit_lighting: bool,
+    /// `OsuRulesetSetting.HitAnimations`
+    pub hit_animations: bool,
+    /// `OsuRulesetSetting.SnakingInSliders`
+    pub snaking_in: bool,
+    /// `OsuRulesetSetting.SnakingOutSliders`
+    pub snaking_out: bool,
+    /// `OsuSetting.IncreaseFirstObjectVisibility`
+    pub first_object_vis: bool,
+    /// `OsuSetting.ComboColourNormalisationAmount`
+    pub combo_norm: f32,
+    /// `Playfield.DisplayJudgements`
+    pub display_judgements: bool,
+    /// `OsuRulesetSetting.ShowCursorTrail`
+    pub cursor_trail: bool,
+}
+
+impl Default for PlaySettings {
+    fn default() -> Self {
+        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true }
+    }
+}
+
 /// A map played by lazer's autoplay replay through the playfield.
 pub struct Capture {
     pub tree: Tree,
@@ -214,11 +241,26 @@ impl Capture {
 
     /// `with_mods` for a map given as text and a replay given as frames (`name`: what the fitted RNG draws are keyed by).
     pub fn from_parts(map: &str, map_bytes: &[u8], frames: Vec<osu_judge::ReplayFrame>, width: u32, height: u32, kind: SkinKind, codes: &str) -> Capture {
+        Self::from_parts_with(map, map_bytes, frames, width, height, kind, codes, &PlaySettings::default())
+    }
+
+    /// `with_mods` with the gameplay settings of the oracle's `--setting` (lazer's defaults are `PlaySettings::default()`).
+    pub fn with_settings(map: &str, width: u32, height: u32, kind: SkinKind, codes: &str, cfg: &PlaySettings) -> Capture {
+        let root = root();
+        let map_bytes = std::fs::read(root.join(format!("reference/maps/{map}.osu"))).expect("reference map");
+        let frames_doc: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join(format!("reference/golden/{map}.NM.autoplay.json"))).expect("autoplay golden")).expect("autoplay json");
+        let frames = golden::parse_frames(&frames_doc).expect("autoplay frames").frames;
+        Self::from_parts_with(map, &map_bytes, frames, width, height, kind, codes, cfg)
+    }
+
+    /// `from_parts` with gameplay settings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts_with(map: &str, map_bytes: &[u8], frames: Vec<osu_judge::ReplayFrame>, width: u32, height: u32, kind: SkinKind, codes: &str, cfg: &PlaySettings) -> Capture {
         let root = root();
         // (osu-core knows the difficulty and rate mods; the others change what is drawn only)
         let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(*c, "HR" | "EZ" | "DT" | "HT" | "HD") || c.starts_with("CL") || c.starts_with("TP")).collect();
         let mods = Mods::from_codes(&core_codes.join("+")).expect("mod codes");
-        let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: true, target_practice: codes.contains("TP") };
+        let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: cfg.first_object_vis, target_practice: codes.contains("TP") };
         let playable = Arc::new(load_playable(map_bytes, &mods).expect("map"));
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];
@@ -244,6 +286,12 @@ impl Capture {
                 ArgonSkin::legacy(approach, Arc::new(legacy))
             }
         };
+        let mut skin = skin;
+        skin.hit_lighting = cfg.hit_lighting;
+        skin.hit_animations = cfg.hit_animations;
+        skin.snaking_in = cfg.snaking_in;
+        skin.snaking_out = cfg.snaking_out;
+        skin.combo_colour_normalisation = cfg.combo_norm;
         let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
         let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
 
@@ -268,6 +316,8 @@ impl Capture {
         tree.set_clock_time(ClockId(0), gameplay_start_time(Some((first.start_time, first.time_preempt))).min(0.0));
         let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), Arc::clone(&playable), skin, pf_assets, 0);
         playfield.set_visibility(visibility);
+        playfield.display_judgements = cfg.display_judgements;
+        playfield.set_show_cursor_trail(&mut tree, cfg.cursor_trail);
         // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)
         let flashlight_node = codes.contains("FL").then(|| {
             let node = crate::playfield::flashlight::add_node(&mut tree, tree_root);

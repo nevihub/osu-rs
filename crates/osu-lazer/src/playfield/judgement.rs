@@ -16,8 +16,8 @@
 //! When its lifetime ends, `Judgements::prune` detaches both, clears transforms and restores initial state, and returns the subtree
 //! to its `HitResult` pool.
 //!
-//! shortcut: `HitLighting` is on (lazer's default) and `DisplayJudgements` too; neither is a setting here. Upgrade when the settings
-//! screen has them.
+//! `OsuSetting.HitLighting` arrives as `Judged::hit_lighting` (read per judgement, as `DrawableOsuJudgement.ApplyHitAnimations` reads
+//! the config when the animation starts); `Playfield::display_judgements` is lazer's `Playfield.DisplayJudgements`.
 
 use crate::argon::pieces::{add_circle, add_ring_piece, update_circulars};
 use crate::hud::util::colour_for_hit_result;
@@ -110,6 +110,7 @@ struct Pending {
     time: f64,
     position: osu_core::Vec2,
     accent: Color4,
+    hit_lighting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +146,8 @@ pub struct Judged {
     pub triangles: bool,
     /// the file skin's pieces
     pub legacy: Option<Arc<LegacyFieldSkin>>,
+    /// `config.Get<bool>(OsuSetting.HitLighting)`
+    pub hit_lighting: bool,
 }
 
 impl Judgements {
@@ -205,7 +208,7 @@ impl Judgements {
         tree.attach(layer, item.root);
         tree.attach(above, item.proxy);
         tree.change_child_depth(item.proxy, (-j.time) as f32);
-        self.shown.push(Shown { item, result, born_pass: pass, load_due: false, pending: Some(Pending { time: j.time, position: j.position, accent: j.accent }) });
+        self.shown.push(Shown { item, result, born_pass: pass, load_due: false, pending: Some(Pending { time: j.time, position: j.position, accent: j.accent, hit_lighting: j.hit_lighting }) });
     }
 
     /// `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` of the judgements added in an earlier pass: the layer's
@@ -231,8 +234,9 @@ impl Judgements {
             tree.set_lifetime(root, p.time, f64::MAX);
             let seq = tree.begin_absolute_sequence(root, p.time, true);
             if is_hit(result) {
-                // DrawableOsuJudgement.ApplyHitAnimations (hit lighting on)
+                // DrawableOsuJudgement.ApplyHitAnimations
                 tree.set_alpha(lighting, 0.0);
+                if p.hit_lighting {
                 let q = tree.apply_op(lighting, Op::ScaleTo { scale: v2(0.8, 0.8), duration: 0.0, easing: Easing::None });
                 tree.seq_append_op(q, Op::ScaleTo { scale: v2(1.2, 1.2), duration: 600.0, easing: Easing::Out });
                 let q = tree.apply_op(lighting, Op::FadeIn { duration: 200.0, easing: Easing::None });
@@ -241,6 +245,7 @@ impl Judgements {
                 tree.seq_append_op(q, Op::FadeOut { duration: 1000.0, easing: Easing::None });
                 // extend the lifetime to cover lighting fade
                 tree.set_lifetime(root, p.time, tree.latest_transform_end_time(lighting));
+                }
             }
             let drawable = match s.item.content {
                 Body::Empty(e) => e,
@@ -625,6 +630,7 @@ mod tests {
             accent: Color4::WHITE,
             triangles: false,
             legacy: None,
+            hit_lighting: true,
         };
         judgements.show(&mut tree, layer, above, 1, &j1);
         assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 19);

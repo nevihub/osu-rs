@@ -29,6 +29,7 @@ mod results_pixels;
 mod results_slice;
 mod screen_scaling;
 mod scroll_drag;
+mod settings_effects;
 mod settings_pixels;
 mod settings_slice;
 mod slider_meshes;

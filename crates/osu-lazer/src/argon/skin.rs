@@ -40,6 +40,10 @@ pub struct ArgonSkin {
     pub hit_lighting: bool,
     /// lazer: `OsuRulesetSetting.HitAnimations` (default `true`).
     pub hit_animations: bool,
+    /// lazer: `OsuRulesetSetting.SnakingInSliders` (default `true`).
+    pub snaking_in: bool,
+    /// lazer: `OsuRulesetSetting.SnakingOutSliders` (default `true`).
+    pub snaking_out: bool,
     /// lazer: `ArgonSkin.Configuration.ComboColours` (or the Triangles skin's, `SkinConfiguration.DEFAULT_COMBO_COLOURS`).
     pub combo_colours: Vec<Color4>,
     /// lazer: OsuConfigManager `OsuSetting.ComboColourNormalisationAmount` (default 0.2).
@@ -66,19 +70,19 @@ pub struct ArgonSkin {
 
 impl ArgonSkin {
     pub fn new(approach_circle: Texture) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, use_map_colours: false, map_combo_colours: Vec::new(), triangles: None, legacy: None, spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, use_map_colours: false, map_combo_colours: Vec::new(), triangles: None, legacy: None, spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
     }
 
     /// The Triangles (default) skin with lazer's default settings (what the oracle's `--skin triangles` run has).
     pub fn triangles(approach_circle: Texture, textures: TrianglesTextures) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, use_map_colours: false, map_combo_colours: Vec::new(), triangles: Some(textures), legacy: None, spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, use_map_colours: false, map_combo_colours: Vec::new(), triangles: Some(textures), legacy: None, spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
     }
 
     /// A file skin: its combo colours (`SkinConfiguration.ComboColours`) and pictures. `approach_circle` is lazer's own resource, unused by
     /// the legacy pieces.
     pub fn legacy(approach_circle: Texture, skin: std::sync::Arc<crate::legacy::LegacyFieldSkin>) -> ArgonSkin {
         let combo_colours = skin.config.combo_colours.clone();
-        ArgonSkin { kind: SkinKind::Legacy, approach_circle, hit_lighting: true, hit_animations: true, combo_colours, combo_colour_normalisation: 0.2, use_map_colours: false, map_combo_colours: Vec::new(), triangles: None, legacy: Some(skin), spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Legacy, approach_circle, hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, combo_colours, combo_colour_normalisation: 0.2, use_map_colours: false, map_combo_colours: Vec::new(), triangles: None, legacy: Some(skin), spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
     }
 
     /// The combo colour of an object: the map's own colours by `ComboIndexWithOffsets` when the beatmap skin provides them, else the skin's by

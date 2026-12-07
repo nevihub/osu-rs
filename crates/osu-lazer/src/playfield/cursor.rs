@@ -348,6 +348,14 @@ impl Cursor {
         self.trail.enabled = on;
     }
 
+    /// `OsuRulesetSetting.ShowCursorTrail`: lazer's `cursorTrail.FadeTo(show ? 1 : 0, 200)` on the trail's `SkinnableDrawable`.
+    /// shortcut: no 200 ms fade, the alpha is set at once (the trail has no parts at a play's start); upgrade when the setting changes live.
+    pub fn set_show_trail(&mut self, tree: &mut Tree, show: bool) {
+        let wrapper = tree.node(self.trail_node).parent.expect("the trail's SkinnableDrawable");
+        tree.set_alpha(wrapper, if show { 1.0 } else { 0.0 });
+        self.trail.enabled = show;
+    }
+
     /// Trail parts drawn in the last built frame (tests).
     pub fn trail_drawn(&self, tree: &Tree) -> usize {
         self.trail.drawn(tree)

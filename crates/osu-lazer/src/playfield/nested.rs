@@ -60,6 +60,7 @@ pub struct Nested {
     /// the slider's `TimePreempt` (`ApplyRepeatFadeIn` delays by a third of it)
     slider_preempt: f64,
     hit_animations: bool,
+    snaking_in: bool,
     /// Hidden and Traceable, and the numbers of the slider's head they fade by
     vis: ObjectVisibility,
     head_fade: HeadFade,
@@ -138,6 +139,7 @@ impl Nested {
         slider_preempt: f64,
         accent: Color4,
         hit_animations: bool,
+        snaking_in: bool,
         assets: &PlayfieldAssets,
         triangles: bool,
         legacy: Option<&LegacyFieldSkin>,
@@ -189,6 +191,7 @@ impl Nested {
             span_duration: slider.span_duration,
             slider_preempt,
             hit_animations,
+            snaking_in,
             vis,
             head_fade: slider.nested.iter().find(|h| h.kind == NestedKind::Head).map_or(HeadFade { start_time: n.start_time, time_preempt: n.time_preempt, time_fade_in: n.time_fade_in }, |h| HeadFade { start_time: h.start_time, time_preempt: h.time_preempt, time_fade_in: h.time_fade_in }),
             combo_index,
@@ -674,12 +677,12 @@ impl StateHooks for Nested {
         match self.kind {
             NestedKind::Tail => {
                 base_initial(tree, self.root);
-                apply_repeat_fade_in(tree, self.circle_piece.unwrap(), self.nested.time_fade_in, true, self.nested.span_index, self.span_duration, self.slider_preempt);
+                apply_repeat_fade_in(tree, self.circle_piece.unwrap(), self.nested.time_fade_in, self.snaking_in, self.nested.span_index, self.span_duration, self.slider_preempt);
             }
             NestedKind::Repeat => {
                 base_initial(tree, self.root);
-                apply_repeat_fade_in(tree, self.circle_piece.unwrap(), self.nested.time_fade_in, true, self.nested.span_index, self.span_duration, self.slider_preempt);
-                apply_repeat_fade_in(tree, self.arrow.unwrap(), 150.0, true, self.nested.span_index, self.span_duration, self.slider_preempt);
+                apply_repeat_fade_in(tree, self.circle_piece.unwrap(), self.nested.time_fade_in, self.snaking_in, self.nested.span_index, self.span_duration, self.slider_preempt);
+                apply_repeat_fade_in(tree, self.arrow.unwrap(), 150.0, self.snaking_in, self.nested.span_index, self.span_duration, self.slider_preempt);
             }
             NestedKind::Tick => {
                 // this.FadeOut().FadeIn(ANIM_DURATION); this.ScaleTo(0.5f).ScaleTo(1f, ANIM_DURATION * 4, Easing.OutElasticHalf)
