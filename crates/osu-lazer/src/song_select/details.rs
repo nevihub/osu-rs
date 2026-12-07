@@ -387,12 +387,12 @@ impl DetailsArea {
     }
 
     /// lazer: ShearAligningWrapper.Update of both wrappers and WedgeSelector.updateDisplay (the strip under the selected tab).
-    pub fn update(&mut self, tree: &mut Tree) {
+    pub fn update(&mut self, tree: &mut Tree, dt: f64) {
         for i in 0..self.wrappers.len() {
             super::screen::update_shear_aligning(tree, self.wrappers[i]);
         }
         for dd in &self.dropdowns {
-            dd.update(tree);
+            dd.update(tree, dt);
         }
         // WedgeSelector.updateDisplay: strip.MoveToX(SelectedTab.Text.ToSpaceOfOtherDrawable(Vector2.Zero, this).X, 300, OutQuint), strip.ResizeWidthTo(SelectedTab.Text.Width, 0)
         let (tab, text) = self.tabs[self.selected];

@@ -21,4 +21,7 @@ run song-select-events song-select --map "$M/linear.osu" --times 0,1600,2700,400
   --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
 # drag the carousel: left mouse (content, flick, no click), right mouse (absolute scroll); the times are frame times (multiples of 4 ms)
 run song-select-drag song-select --map "$M/linear.osu" --times 0,900,1448,1648,2700,3948,4800,6100,6300,6600,8000,8452,8696,9000,9600   --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
+# the collection dropdown opened over 14 rows (12 made-up collections): wheel, typed search, Down/Up, PageDown, Home, End, Escape, Enter. The golden
+# keeps the dropdown's rows and the sets the carousel shows; the loading layer after a filter finishes in wall time, so the rest of a dump differs between runs
+run song-select-dropdown song-select --map "$M/linear.osu" --times 1600,2400,3200,3800,4800,5300,5900,6400,6800,7300,7900,8500,9200,10000,10800,11800,13000,13800,14600,15400,16200 --collections 12 --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
 exit $fail

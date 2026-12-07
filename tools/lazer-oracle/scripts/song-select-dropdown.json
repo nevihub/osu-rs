@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "note": "song select, target song-select with --import-maps (5 sets, 8 difficulties) and --collections 12 (the collection dropdown lists 12 collections + All beatmaps + Manage collections = 14 rows, taller than its MaxHeight of 200): open the collection dropdown with a click, scroll its menu with the wheel, type a search term (the rows are filtered), Backspace, move the preselection with Down/Up/PageDown/End/Home, Escape (clears the term, then closes), type again and Enter (chooses the first match, filters the carousel)",
+  "events": [
+    { "t": 1500, "type": "move", "to": "CollectionDropdown", "note": "pointer over the collection dropdown's header" },
+    { "t": 1700, "type": "click", "button": "left", "note": "open the menu: the search text box takes the focus" },
+    { "t": 2600, "type": "move", "to": "DrawableCollectionMenuItem", "nth": 3, "note": "pointer over a row (it is preselected)" },
+    { "t": 2800, "type": "scroll", "dy": -1, "note": "wheel: the menu scrolls (14 rows, MaxHeight 200)" },
+    { "t": 3400, "type": "scroll", "dy": -2 },
+    { "t": 4200, "type": "scroll", "dy": 3, "note": "wheel up" },
+    { "t": 5000, "type": "text", "text": "e", "note": "typed into the search text box: rows without an e leave the flow" },
+    { "t": 5600, "type": "text", "text": "a", "note": "'ea': Streams, Easy maps..." },
+    { "t": 6200, "type": "key", "key": "Down", "note": "the preselection moves over the visible rows" },
+    { "t": 6600, "type": "key", "key": "Up" },
+    { "t": 7000, "type": "key", "key": "BackSpace", "note": "'e' again" },
+    { "t": 7600, "type": "key", "key": "PageDown", "note": "last visible row" },
+    { "t": 8200, "type": "key", "key": "Home", "note": "MoveToListStart or the text box's caret" },
+    { "t": 8800, "type": "key", "key": "Escape", "note": "Dropdown.Back: the term is cleared first, the menu stays open" },
+    { "t": 9600, "type": "key", "key": "End", "note": "the last row, scrolled into view" },
+    { "t": 10400, "type": "key", "key": "Up", "note": "one up: Manage collections is the last row, this is the last collection" },
+    { "t": 11200, "type": "key", "key": "Enter", "note": "chooses that collection and closes the menu: the carousel is filtered" },
+    { "t": 12200, "type": "move", "to": "CollectionDropdown", "note": "back over the header" },
+    { "t": 12400, "type": "click", "button": "left", "note": "the header again: the menu opens" },
+    { "t": 13400, "type": "text", "text": "zzz", "note": "no row matches" },
+    { "t": 14200, "type": "key", "key": "Down", "note": "no visible row" },
+    { "t": 15000, "type": "key", "key": "Escape", "note": "clears the term" },
+    { "t": 15800, "type": "key", "key": "Escape", "note": "closes the menu" }
+  ]
+}

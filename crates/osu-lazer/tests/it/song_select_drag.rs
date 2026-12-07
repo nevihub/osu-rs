@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 #[path = "../../examples/song_select_check.rs"]
 #[allow(dead_code)]
-mod check;
+pub mod check;
 
 /// The panels of a dump's snapshot: `(type, top edge)` of every present `Panel...` node, by top edge.
 fn panels(nodes: &Value) -> Vec<(String, f64)> {

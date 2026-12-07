@@ -230,6 +230,11 @@ fn fake_index(root: &Path, sets: usize) -> serde_json::Value {
         if n % 4 != 0 {
             s["date_added_ms"] = serde_json::json!(1_650_000_000_000i64 + n as i64);
         }
+        if n % 3 != 1 {
+            s["tags"] = serde_json::json!(format!("tag{n} \u{30bf}\u{30b0} vocaloid"));
+            s["song_source"] = serde_json::json!(format!("Source {n}"));
+            s["user_tags"] = serde_json::json!(["speed", format!("u{n}")]);
+        }
         out.push(s);
     }
     serde_json::json!({
@@ -268,6 +273,11 @@ fn cache_round_trip_equals_the_json_load() {
     // Files are read through the restored root and file lists.
     let some = second.search("")[0];
     assert_eq!(second.read_file(some.set, "AUDIO.mp3").unwrap(), b"audio bytes");
+    // the metadata the search matches survives the cache (an older index has none: empty)
+    assert_eq!(second.sets()[0].tags, "tag0 \u{30bf}\u{30b0} vocaloid");
+    assert_eq!(second.sets()[0].song_source, "Source 0");
+    assert_eq!(second.sets()[0].user_tags, ["speed", "u0"]);
+    assert!(second.sets()[1].tags.is_empty() && second.sets()[1].user_tags.is_empty());
     assert_eq!(second.sets()[1].difficulties[0].preview_time_ms, None);
     assert_eq!(second.sets()[0].difficulties[0].preview_time_ms, Some(30_000));
 }
@@ -332,6 +342,19 @@ fn real_index_cache_equals_the_json_load() {
     assert_same(&plain, &cached);
     assert_same(&built, &cached);
     assert!(cached.sets().len() > 100, "the real library has sets");
+}
+
+#[test]
+fn imported_sets_carry_their_tags_and_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let mut lib = Library::open(None, &songs).unwrap();
+    let osu = "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:V\nSource:Some Game: Part 2\nTags:alpha beta  gamma\n\n[HitObjects]\n256,192,1000,1,0\n";
+    let osz = tmp.path().join("t.osz");
+    write_osz(&osz, &[("m.osu", osu.as_bytes().to_vec())]);
+    let id = lib.import_osz(&osz).unwrap();
+    assert_eq!(lib.sets()[id.0].tags, "alpha beta  gamma");
+    assert_eq!(lib.sets()[id.0].song_source, "Some Game: Part 2");
 }
 
 #[test]

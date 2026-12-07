@@ -70,6 +70,10 @@ namespace LazerOracle
         /// Fixed users, ranks, totals and mods; the dates are about 3.5 days, 2.5 hours and 200 days old, so the rows read "3 days ago", "2 hours ago" and "6 months ago".</summary>
         public static string? ExtraScores;
 
+        /// <summary>--collections N (song-select targets): N collections are written to the scratch realm (the collection dropdown lists them). Their names are the first N of a fixed list;
+        /// collection i holds every third imported difficulty (by MD5 hash, ordinal), starting at i % 3, so each holds some of them.</summary>
+        public static string? ExtraCollections;
+
         /// <summary>--replay frames.json (player targets): the play is these frames (a `perturb` or `autoplay` file) instead of the autoplay's own, so objects can be missed.</summary>
         public static string? ReplayFile;
 
@@ -1146,6 +1150,8 @@ namespace LazerOracle
                                 Beatmap.Value = wb;
                                 if (ExtraScores != null)
                                     addLocalScores(set.Beatmaps.First().ID, ExtraScores);
+                                if (ExtraCollections != null)
+                                    addCollections(ExtraCollections);
                                 stack!.Push(screen);
                                 return false;
                             }
@@ -1188,6 +1194,23 @@ namespace LazerOracle
                 }
 
                 if (TraceOn) setupTrace();
+            }
+
+            /// <summary>--collections: writes N collections into the realm of this run (`BeatmapCollection` with the MD5 hashes of the imported difficulties that fall in it).</summary>
+            private void addCollections(string spec)
+            {
+                int count = int.Parse(spec, System.Globalization.CultureInfo.InvariantCulture);
+                string[] names = { "Favourites", "Practice", "To farm", "Streams", "Jumps", "Old school", "Relax", "Hard maps", "Easy maps", "Marathons", "Tech", "Speed", "Chill", "Anime", "Rock", "Vocaloid", "Classic", "Memes" };
+                var realm = (RealmAccess)typeof(OsuGameBase).GetField("realm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(this)!;
+                realm.Write(r =>
+                {
+                    var hashes = r.All<BeatmapInfo>().ToList().Select(b => b.MD5Hash).Where(h => !string.IsNullOrEmpty(h)).OrderBy(h => h, StringComparer.Ordinal).ToList();
+                    for (int i = 0; i < Math.Min(count, names.Length); i++)
+                    {
+                        var members = hashes.Where((h, j) => j % 3 == i % 3).ToList();
+                        r.Add(new osu.Game.Collections.BeatmapCollection(names[i], members));
+                    }
+                });
             }
 
             /// <summary>--scores: writes the made-up scores into the realm of this run (ScoreInfo with realm-managed beatmap and ruleset, as a finished play leaves them).</summary>

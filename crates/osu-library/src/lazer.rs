@@ -28,6 +28,13 @@ struct RawSet {
     title: String,
     artist: String,
     creator: String,
+    /// `BeatmapMetadata.Tags`, `Source`, `UserTags`; absent in older indexes.
+    #[serde(default)]
+    tags: String,
+    #[serde(default)]
+    song_source: String,
+    #[serde(default)]
+    user_tags: Vec<String>,
     #[serde(default)]
     date_added_ms: Option<i64>,
     #[serde(deserialize_with = "pairs")]
@@ -114,6 +121,9 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
             online_id: s.online_id,
             date_added_ms: s.date_added_ms,
             source: Source::Lazer,
+            tags: s.tags,
+            song_source: s.song_source,
+            user_tags: s.user_tags,
             difficulties: s
                 .difficulties
                 .into_iter()

@@ -170,6 +170,9 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
         online_id: None,
         date_added_ms: None,
         source: Source::Imported,
+        tags: String::new(),
+        song_source: String::new(),
+        user_tags: Vec::new(),
         difficulties: Vec::new(),
         files: SetFiles::Dir { dir: dir.to_path_buf(), names: Vec::new() },
     };
@@ -185,6 +188,8 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             set.artist = h.artist;
             set.creator = h.creator;
             set.online_id = h.set_id;
+            set.tags = h.tags;
+            set.song_source = h.song_source;
         }
         set.difficulties.push(Difficulty {
             name: h.version,

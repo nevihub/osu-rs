@@ -1667,6 +1667,7 @@ name = "osu-lazer"
 version = "0.1.0"
 dependencies = [
  "image",
+ "md5",
  "memchr",
  "osu-core",
  "osu-judge",

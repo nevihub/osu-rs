@@ -27,6 +27,7 @@ mod settings_slice;
 mod slider_meshes;
 mod song_select_collections;
 mod song_select_details;
+mod song_select_dropdown;
 mod song_select_drag;
 mod song_select_score_menu;
 mod song_select_footer;

@@ -1641,8 +1641,9 @@ impl ModSelect {
             sb.type_text(tree, s, to);
             return;
         }
-        if self.open_dropdown().is_some() {
-            // shortcut: the dropdown's search bar does not filter the rows (see `osu_dropdown.rs`)
+        if let Some(dd) = self.open_dropdown() {
+            // the dropdown's search bar: typed text filters the rows
+            dd.type_text(tree, s, to);
             return;
         }
         if self.search.insert(tree, s, to) {
@@ -1734,10 +1735,15 @@ impl ModSelect {
                 _ => None,
             };
             if let Some(n) = nav {
-                dd.menu_key(n, self.now, to);
+                dd.menu_key(tree, n, self.now, to);
                 return true;
             }
-            return edit.is_some() || key.is_some_and(is_text_key);
+            // the search text box's editing keys (`TextBox.OnPressed`)
+            if let Some(ek) = edit {
+                dd.search_key(tree, ek, mods, to);
+                return true;
+            }
+            return key.is_some_and(is_text_key);
         }
         // `DropdownHeader.OnKeyDown`: Up and Down with the pointer over a closed dropdown's header
         if expanded && let Some(name) = key.map(Key::name) && (name == "Up" || name == "Down") {

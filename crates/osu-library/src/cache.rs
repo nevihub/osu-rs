@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 4; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP
+const VERSION: u32 = 5; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.
@@ -154,6 +154,12 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
         o.str(&s.creator);
         o.opt_u64(s.online_id);
         o.opt_i64(s.date_added_ms);
+        o.str(&s.tags);
+        o.str(&s.song_source);
+        o.u32(s.user_tags.len() as u32);
+        for t in &s.user_tags {
+            o.str(t);
+        }
         let SetFiles::Lazer(files) = &s.files else { return None };
         o.str(files.blob());
         o.u32(s.difficulties.len() as u32);
@@ -299,6 +305,13 @@ fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
         let creator = i.str()?;
         let online_id = i.opt(|i| i.u64())?;
         let date_added_ms = i.opt(|i| i.i64())?;
+        let tags = i.str()?;
+        let song_source = i.str()?;
+        let nut = i.count(4)?;
+        let mut user_tags = Vec::with_capacity(nut);
+        for _ in 0..nut {
+            user_tags.push(i.str()?);
+        }
         let blob = i.str()?;
         // `name\0hash\0` pairs: an even number of NULs, and the blob ends with one.
         if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
@@ -332,6 +345,9 @@ fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
             online_id,
             date_added_ms,
             source: Source::Lazer,
+            tags,
+            song_source,
+            user_tags,
             difficulties,
             files: SetFiles::Lazer(files),
         });

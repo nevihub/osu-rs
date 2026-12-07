@@ -90,6 +90,8 @@ fn choosing_a_collection_filters_the_carousel() {
     // open the menu with a click on the header, choose "Alpha"
     let header = find(&h.tree, dd, "ClickHandler")[0];
     click(&mut h, &mut t, header);
+    // the menu opens over 300 ms (`OsuDropdownMenu.UpdateSize`): its rows are clicked once it is open
+    run(&mut h, &mut t, 500.0);
     let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
     click(&mut h, &mut t, rows[1]);
     run(&mut h, &mut t, 1500.0);
@@ -99,6 +101,7 @@ fn choosing_a_collection_filters_the_carousel() {
 
     // the greyed-out "Manage collections..." row cannot be chosen
     click(&mut h, &mut t, header);
+    run(&mut h, &mut t, 500.0);
     let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
     click(&mut h, &mut t, rows[3]);
     run(&mut h, &mut t, 1000.0);

@@ -811,6 +811,9 @@ mod tests {
             cmp!(creator);
             cmp!(online_id);
             cmp!(date_added_ms);
+            cmp!(tags);
+            cmp!(song_source);
+            cmp!(user_tags);
             cmp!(files);
             if w.difficulties.len() != g.difficulties.len() {
                 note(format!("set {i} difficulty count: oracle {} rust {}", w.difficulties.len(), g.difficulties.len()));

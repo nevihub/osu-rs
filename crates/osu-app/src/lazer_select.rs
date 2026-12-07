@@ -61,8 +61,8 @@ pub fn read_fonts(assets: &Path) -> Result<FontStore, String> {
 
 /// The library as song select's sets: set `i` of the library is set `i` of the carousel and difficulty `j` is difficulty `j`, so a carousel
 /// id is a library id.
-// shortcut: the library has no tags, ranked status or dates besides `date_added`; those read as their defaults. AR/CS/OD/HP come from the
-// library for every difficulty (lazer's stored `BeatmapDifficulty`, or the `.osu` header for imported and stable sets), so filters on them
+// shortcut: the library has no ranked status or dates besides `date_added`, and no unicode title or artist; those read as their defaults.
+// AR/CS/OD/HP come from the library for every difficulty (lazer's stored `BeatmapDifficulty`, or the `.osu` header for imported and stable sets), so filters on them
 // (`ar>9`) see the real numbers before any difficulty is selected.
 pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
     lib.sets()
@@ -72,6 +72,10 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
             let mut set = SetInfo::new(i as u64, &s.title, &s.artist, &s.creator);
             set.online_id = s.online_id.map_or(-1, |o| o as i32);
             set.date_added_ms = s.date_added_ms.unwrap_or(0);
+            // lazer: BeatmapMetadata.Tags, Source and UserTags: what the search and `tag=` / `source=` filters read
+            set.tags = s.tags.clone();
+            set.source = s.song_source.clone();
+            set.user_tags = s.user_tags.clone();
             set.status = match s.source {
                 Source::Lazer | Source::Imported | Source::Stable => OnlineStatus::None,
             };

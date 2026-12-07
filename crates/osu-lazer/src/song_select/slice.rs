@@ -289,6 +289,33 @@ impl SongSelectSlice {
                 inputs.push(Input::Scroll { delta: v2(dx as f32, dy as f32), precise: false });
                 own.push(json!({ "t": t, "kind": "input", "input": "scroll", "dx": num(dx), "dy": num(dy), "script_t": num(script_t) }));
             }
+            "text" => {
+                let text = e["text"].as_str().expect("text");
+                self.screen.type_text(&mut self.tree, text);
+                own.push(json!({ "t": t, "kind": "input", "input": "text", "text": text, "script_t": num(script_t) }));
+            }
+            // an open dropdown menu has the focus (its search text box): the keys of its menu and of the text box
+            "key" if self.screen.filter.dropdown_open() && matches!(e["key"].as_str(), Some("Up" | "Down" | "PageUp" | "PageDown" | "Home" | "End" | "Enter" | "Escape" | "BackSpace")) => {
+                let name = e["key"].as_str().expect("key name");
+                use crate::dropdown_core::NavKey;
+                match name {
+                    "BackSpace" => self.screen.backspace(&mut self.tree),
+                    _ => {
+                        let nav = match name {
+                            "Up" => NavKey::Up,
+                            "Down" => NavKey::Down,
+                            "PageUp" => NavKey::PageUp,
+                            "PageDown" => NavKey::PageDown,
+                            "Home" => NavKey::Home,
+                            "End" => NavKey::End,
+                            "Enter" => NavKey::Enter,
+                            _ => NavKey::Escape,
+                        };
+                        self.screen.filter.dropdown_key(&self.tree, nav);
+                    }
+                }
+                own.push(json!({ "t": t, "kind": "input", "input": "key", "key": name, "script_t": num(script_t) }));
+            }
             "key" => {
                 let name = e["key"].as_str().expect("key name");
                 let key = Key::parse(name);

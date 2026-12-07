@@ -7,6 +7,10 @@ pub(crate) struct Header {
     pub title: String,
     pub artist: String,
     pub creator: String,
+    /// `[Metadata] Tags:`
+    pub tags: String,
+    /// `[Metadata] Source:`
+    pub song_source: String,
     pub version: String,
     pub set_id: Option<u64>,
     pub background: String,
@@ -30,6 +34,8 @@ impl Default for Header {
             title: String::new(),
             artist: String::new(),
             creator: String::new(),
+            tags: String::new(),
+            song_source: String::new(),
             version: String::new(),
             set_id: None,
             background: String::new(),
@@ -75,6 +81,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
                     "Title" => h.title = v.to_string(),
                     "Artist" => h.artist = v.to_string(),
                     "Creator" => h.creator = v.to_string(),
+                    "Tags" => h.tags = v.to_string(),
+                    "Source" => h.song_source = v.to_string(),
                     "Version" => h.version = v.to_string(),
                     "BeatmapSetID" => h.set_id = v.parse().ok().filter(|&n: &u64| n > 0),
                     _ => {}

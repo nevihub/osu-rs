@@ -58,6 +58,8 @@ pub struct SongSelectScreen {
     right_gradient: NodeId,
     /// `filterDebounce`: ms left until the queued criteria are applied
     filter_countdown: Option<f64>,
+    /// the last frame's step (ms), for the dropdown menus' scroll containers
+    last_dt: f64,
     /// `filterDebounce == null`
     first_filter_done: bool,
     /// `debounceQueuedSelection` and `debounceElapsedTime`
@@ -263,6 +265,7 @@ impl SongSelectScreen {
             wrappers: vec![title_wrapper, details_wrapper],
             right_gradient: right_gradient_node,
             filter_countdown: None,
+            last_dt: 0.0,
             first_filter_done: true,
             queued: None,
             queued_elapsed: 0.0,
@@ -280,10 +283,17 @@ impl SongSelectScreen {
 
     /// Typed text goes to the search box (`HoldFocus`).
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
+        // an open dropdown menu has the focus: its search text box takes the text
+        if self.filter.dropdown_type(s) {
+            return;
+        }
         self.filter.type_text(tree, s);
     }
 
     pub fn backspace(&mut self, tree: &mut Tree) {
+        if self.filter.dropdown_backspace() {
+            return;
+        }
         self.filter.backspace(tree);
     }
 
@@ -427,6 +437,7 @@ impl SongSelectScreen {
     /// `key_held`: any keyboard key is down (the selection debounce doubles).
     pub fn update(&mut self, tree: &mut Tree, dt: f64, key_held: bool) -> Vec<ScreenEvent> {
         self.clock += dt;
+        self.last_dt = dt;
         self.wedge.update(tree, self.clock);
         // the criteria the controls made
         if self.filter.take_dirty() {
@@ -526,8 +537,9 @@ impl SongSelectScreen {
         for &w in &self.wrappers {
             update_shear_aligning(tree, w);
         }
-        self.details.update(tree);
-        self.filter.update(tree);
+        self.details.update(tree, self.last_dt);
+        let dt = self.last_dt;
+        self.filter.update(tree, dt);
         let _ = (self.details_wrapper, self.title_wrapper);
     }
 }

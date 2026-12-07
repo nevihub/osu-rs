@@ -14,7 +14,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSSTB\0";
-const VERSION: u32 = 2; // 2: AR, CS, OD, HP
+const VERSION: u32 = 3; // 2: AR, CS, OD, HP; 3: tags and source
 const END: u64 = 0x4F53_5253_5354_4221;
 
 /// What was read from one set folder.
@@ -26,6 +26,8 @@ pub(crate) struct FolderRec {
     pub title: String,
     pub artist: String,
     pub creator: String,
+    pub tags: String,
+    pub song_source: String,
     pub online_id: Option<u64>,
     /// osu!standard difficulties only (empty for a folder without any); `osu_ref` is the `.osu` file name.
     pub diffs: Vec<Difficulty>,
@@ -113,7 +115,7 @@ fn mtime_ns(m: &std::fs::Metadata) -> u64 {
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
 fn scan_folder(songs: &Path, name: &str, mtime_ns: u64) -> FolderRec {
     let dir = songs.join(name);
-    let mut rec = FolderRec { name: name.to_string(), mtime_ns, title: String::new(), artist: String::new(), creator: String::new(), online_id: None, diffs: Vec::new() };
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns, title: String::new(), artist: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
     let Ok(rd) = std::fs::read_dir(&dir) else { return rec };
     let mut files: Vec<String> = rd
         .filter_map(Result::ok)
@@ -132,6 +134,8 @@ fn scan_folder(songs: &Path, name: &str, mtime_ns: u64) -> FolderRec {
             rec.title = h.title;
             rec.artist = h.artist;
             rec.creator = h.creator;
+            rec.tags = h.tags;
+            rec.song_source = h.song_source;
             rec.online_id = h.set_id;
         }
         rec.diffs.push(Difficulty {
@@ -269,6 +273,9 @@ pub(crate) fn to_set(songs: &Path, r: FolderRec) -> Option<BeatmapSet> {
         online_id: r.online_id,
         date_added_ms: None,
         source: Source::Stable,
+        tags: r.tags,
+        song_source: r.song_source,
+        user_tags: Vec::new(),
         difficulties: r.diffs,
         files: SetFiles::Folder(songs.join(&r.name)),
     })
@@ -286,6 +293,8 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
         o.str(&r.title);
         o.str(&r.artist);
         o.str(&r.creator);
+        o.str(&r.tags);
+        o.str(&r.song_source);
         o.opt_u64(r.online_id);
         o.u32(r.diffs.len() as u32);
         for d in &r.diffs {
@@ -323,7 +332,7 @@ fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
     for _ in 0..n {
         let name = i.str()?;
         let mtime_ns = i.u64()?;
-        let (title, artist, creator) = (i.str()?, i.str()?, i.str()?);
+        let (title, artist, creator, tags, song_source) = (i.str()?, i.str()?, i.str()?, i.str()?, i.str()?);
         let online_id = i.opt(|i| i.u64())?;
         let nd = i.count(30)?;
         let mut diffs = Vec::with_capacity(nd);
@@ -345,7 +354,7 @@ fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
                 osu_ref: i.str()?,
             });
         }
-        recs.push(FolderRec { name, mtime_ns, title, artist, creator, online_id, diffs });
+        recs.push(FolderRec { name, mtime_ns, title, artist, creator, tags, song_source, online_id, diffs });
     }
     (i.at == i.b.len()).then_some(recs)
 }

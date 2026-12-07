@@ -68,7 +68,8 @@ namespace LazerOracle
                     files.Add((name, file.DynamicApi.Get<string>("Hash")));
                 }
 
-                string? title = null, artist = null, creator = null;
+                string? title = null, artist = null, creator = null, tags = null, songSource = null;
+                List<string>? userTags = null;
                 var diffs = new List<string>();
 
                 foreach (IRealmObject map in set.DynamicApi.GetList<IRealmObject>("Beatmaps"))
@@ -82,6 +83,10 @@ namespace LazerOracle
                     title ??= meta.DynamicApi.Get<string>("Title");
                     artist ??= meta.DynamicApi.Get<string>("Artist");
                     creator ??= meta.DynamicApi.Get<IEmbeddedObject>("Author").DynamicApi.Get<string>("Username");
+                    // BeatmapMetadata.Tags / Source / UserTags of the first osu!standard difficulty (what song select's search and its `tag=` filter read)
+                    tags ??= meta.DynamicApi.Get<string>("Tags");
+                    songSource ??= meta.DynamicApi.Get<string>("Source");
+                    userTags ??= meta.DynamicApi.GetList<string>("UserTags").ToList();
 
                     diffs.Add(JsonOut.Compact(w =>
                     {
@@ -138,6 +143,14 @@ namespace LazerOracle
                     w.WriteString("title", title);
                     w.WriteString("artist", artist);
                     w.WriteString("creator", creator);
+                    w.WriteString("tags", tags ?? string.Empty);
+                    w.WriteString("song_source", songSource ?? string.Empty);
+                    w.WriteStartArray("user_tags");
+
+                    foreach (string tag in userTags ?? new List<string>())
+                        w.WriteStringValue(tag);
+
+                    w.WriteEndArray();
                     w.WriteNumber("date_added_ms", set.DynamicApi.Get<DateTimeOffset>("DateAdded").ToUnixTimeMilliseconds());
                     w.WriteStartObject("files");
 

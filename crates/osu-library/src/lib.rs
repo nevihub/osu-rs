@@ -94,6 +94,12 @@ pub struct BeatmapSet {
     /// Lazer's `BeatmapSetInfo.DateAdded` as milliseconds since 1970; `None` for imported sets and older indexes.
     pub date_added_ms: Option<i64>,
     pub source: Source,
+    /// lazer: `BeatmapMetadata.Tags` of the first osu!standard difficulty (space separated); empty when unknown (an older index).
+    pub tags: String,
+    /// lazer: `BeatmapMetadata.Source` (the song's origin: a game, a series); empty when unknown.
+    pub song_source: String,
+    /// lazer: `BeatmapMetadata.UserTags` (assigned online; empty for a library that never saw them).
+    pub user_tags: Vec<String>,
     pub difficulties: Vec<Difficulty>,
     pub(crate) files: SetFiles,
 }

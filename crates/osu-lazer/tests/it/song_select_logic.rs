@@ -132,6 +132,30 @@ fn search_matches_difficulty_names_metadata_and_tags() {
     assert_eq!(f("").0, 7);
 }
 
+/// lazer: `BeatmapCarouselFilterMatching` (a plain term is looked up in the metadata's author, artist, title, source and tags; `UserTags`
+/// have their own `tag=` filter): the library's tags, source and user tags reach the search.
+#[test]
+fn search_matches_the_tags_the_source_and_the_user_tags() {
+    let mut sets = sample();
+    sets[0].tags = "vocaloid jpop".into();
+    sets[1].source = "Rhythm Game Two".into();
+    sets[2].user_tags = vec!["speed".into(), "farm".into()];
+    let mut c = carousel(sets);
+    let mut f = |text: &str| {
+        let mut cr = FilterCriteria::new();
+        cr.apply_queries(text);
+        c.filter(cr);
+        titles(&c)
+    };
+    assert_eq!(f("vocaloid"), ["beta"]);
+    assert_eq!(f("JPOP"), ["beta"], "ignoring case");
+    assert_eq!(f("rhythm two"), ["Alpha"], "every word, in the source");
+    assert_eq!(f("source=\"rhythm game\""), ["Alpha"]);
+    assert_eq!(f("tag=speed"), ["alpha"], "a user tag");
+    assert!(f("tag=vocaloid").is_empty(), "the mapper's tags are not user tags");
+    assert!(f("speed").is_empty(), "a plain term does not look in the user tags");
+}
+
 #[test]
 fn a_single_matching_set_selects_its_first_difficulty() {
     let mut c = carousel(sample());

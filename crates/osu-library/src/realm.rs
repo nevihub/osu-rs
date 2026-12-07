@@ -623,6 +623,10 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     let d_author = meta_t.col("Author", T_LINK, false, None)?;
     let d_preview = meta_t.col("PreviewTime", T_INT, false, Some(false))?;
     let d_audio = meta_t.col("AudioFile", T_STRING, false, None)?;
+    // lazer: BeatmapMetadata `Source`, `Tags` and `UserTags` (a list of strings; a file older than the column has none)
+    let d_source = meta_t.col("Source", T_STRING, false, None)?;
+    let d_tags = meta_t.col("Tags", T_STRING, false, None)?;
+    let d_user_tags = meta_t.col("UserTags", T_STRING, true, None).ok();
     let d_bg = meta_t.col("BackgroundFile", T_STRING, false, None)?;
 
     let u_name = user_t.col("Username", T_STRING, false, None)?;
@@ -660,6 +664,9 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
             let mut title: Option<String> = None;
             let mut artist: Option<String> = None;
             let mut creator: Option<String> = None;
+            let mut tags = String::new();
+            let mut song_source = String::new();
+            let mut user_tags: Vec<String> = Vec::new();
             let mut diffs = Vec::new();
             for key in list_keys(file, sets_t.list_root(li, s_maps, row)?)? {
                 let (ml, mr) = maps_idx.find(key).ok_or_else(|| missing("Beatmap", key))?;
@@ -671,6 +678,11 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 let Some(mk) = maps_t.link(ml, m_meta, mr)? else { return bad("a beatmap without metadata") };
                 let (dl, dr) = meta_idx.find(mk).ok_or_else(|| missing("BeatmapMetadata", mk))?;
                 if title.is_none() {
+                    tags = meta_t.strings(dl, d_tags)?.string(dr)?;
+                    song_source = meta_t.strings(dl, d_source)?.string(dr)?;
+                    if let Some(c) = d_user_tags {
+                        user_tags = list_strings(file, meta_t.list_root(dl, c, dr)?)?;
+                    }
                     title = Some(meta_t.strings(dl, d_title)?.string(dr)?);
                 }
                 if artist.is_none() {
@@ -732,6 +744,9 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 online_id: u64::try_from(online_id).ok().filter(|&i| i > 0),
                 date_added_ms: timestamp(&added, file, row)?,
                 source: Source::Lazer,
+                tags,
+                song_source,
+                user_tags,
                 difficulties: diffs,
                 files: SetFiles::Lazer(LazerFiles::from_blob(blob)),
             });

@@ -6,6 +6,7 @@
 //!
 //! lazer: osu.Game/OsuGame.cs (ScalingContainer under the game's screen stack), osu.Game/Graphics/Containers/ScalingContainer.cs
 
+use crate::dropdown_core::NavKey;
 use super::carousel::{Action, Sound};
 use super::data::SetInfo;
 use super::footer::{Footer, FooterEvent};
@@ -466,6 +467,30 @@ impl SongSelectHost {
                 }
             }
             return;
+        }
+        // an open dropdown menu has the focus (its search text box): the keys that move its preselection, commit it or go `Back`
+        // (`DropdownMenu.OnKeyDown`, `TextBox.OnCommit`, `Dropdown.Back`) go to it and not to the carousel
+        if self.screen.filter.dropdown_open() {
+            let nav = match key {
+                HostKey::Up => Some(NavKey::Up),
+                HostKey::Down => Some(NavKey::Down),
+                HostKey::PageUp => Some(NavKey::PageUp),
+                HostKey::PageDown => Some(NavKey::PageDown),
+                HostKey::Home => Some(NavKey::Home),
+                HostKey::End => Some(NavKey::End),
+                HostKey::Enter => Some(NavKey::Enter),
+                HostKey::Escape => Some(NavKey::Escape),
+                _ => None,
+            };
+            if let Some(n) = nav {
+                if down {
+                    self.screen.filter.dropdown_key(&self.tree, n);
+                }
+                return;
+            }
+            if matches!(key, HostKey::Left | HostKey::Right | HostKey::Space) {
+                return;
+            }
         }
         // `Popover.OnKeyDown` (Escape) and `FooterButtonOptions.Popover.OnKeyDown` (Number1 to Number9) while the popover is open
         if self.options_open() {

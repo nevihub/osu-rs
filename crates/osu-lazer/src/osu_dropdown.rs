@@ -7,20 +7,23 @@
 //!
 //! The interaction state is `dropdown_core::DropState` (the song select's `ShearedDropdown` shares it); this draws it.
 //!
-//! shortcut: no typing in the search bar (the hidden search text box is built and takes the focus while the menu is open, as lazer's does,
-//! but typed text does not filter the rows), when a dropdown with many rows matters; no disabled state of the whole dropdown
-//! (`Current.Disabled`), no `AlwaysShowSearchBar`.
+//! Typing into the open menu goes to the search text box and filters the rows (`SearchContainer`, see `DropState::set_search`); the wheel
+//! scrolls a menu taller than its `MaxHeight`, and the keys scroll the preselected row into view.
+//!
+//! shortcut: the search text box stays hidden while it holds text (lazer fades `OsuDropdownSearchBar` in over the header; the oracle has not
+//! been compared with that look), no disabled state of the whole dropdown (`Current.Disabled`), no `AlwaysShowSearchBar`.
 
 use crate::dropdown_core::{DropState, NavKey};
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
 use crate::player_loader::widgets::CustomBound;
-use crate::report::Reporter;
+use crate::report::{Pending, Reporter};
 use crate::results::scroll::Scroll;
 use crate::song_select::menu::{build_menu, MenuParts};
 use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::*;
 use crate::text_box_view::{play_feedback_sample, TextBoxCfg, TextBoxView};
-use crate::text_edit::Feedback;
+use crate::scroll_drag::ScrollCmd;
+use crate::text_edit::{EditKey, Feedback, KeyMods};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -119,7 +122,7 @@ struct Row {
 }
 
 /// Replaces `build_menu`'s static scroll container by the ported `Scroll`, keeping the node order (the items flow goes in its content).
-fn swap_in_scroll(tree: &mut Tree, input: &mut InputManager, parts: &MenuParts) -> (Scroll, NodeId) {
+pub(crate) fn swap_in_scroll(tree: &mut Tree, input: &mut InputManager, parts: &MenuParts) -> (Scroll, NodeId) {
     let contents = parts.contents;
     // the static scroll container (after the background box) goes, the ported one takes its place
     tree.remove(parts.scroll);
@@ -169,6 +172,8 @@ pub struct OsuDropdown {
     scroll_content: NodeId,
     /// `OsuScrollContainer` of the menu
     scroll: RefCell<Scroll>,
+    /// the row that `PreselectItem` moved to: `ScrollIntoView` once it is laid out
+    scroll_row: Cell<Option<usize>>,
     prev_now: Cell<f64>,
     /// the "Sub menu container" of the menu: `Menu.openSubmenuFor` fills it at the first hover of a row
     sub_container: NodeId,
@@ -282,13 +287,27 @@ impl OsuDropdown {
         // the menu is `build_menu`'s with the ported scroll container (its scroll bar shows and hides as lazer's does)
         let parts = build_menu(tree, flow, "OsuDropdownMenu", "SearchableItemsFlow", p.background5(), CORNER_RADIUS, false);
         let (scroll, items) = swap_in_scroll(tree, input, &parts);
+        // `ScrollContainer.OnScroll`: the wheel over the menu scrolls it
+        {
+            let drag = scroll.handle.clone();
+            input.set_handler(
+                scroll.root,
+                Box::new(move |tree, _ctx, ev| match ev.kind {
+                    EventKind::Scroll { delta, precise } => {
+                        drag.push(ScrollCmd::Wheel { delta: delta.y, precise });
+                        true
+                    }
+                    _ => drag.handle(tree, ev),
+                }),
+            );
+        }
         rel(tree, parts.menu, Axes::X);
         tree.set_height(parts.menu, 0.0);
         tree.set_alpha(parts.menu, 0.0);
                 tree.set_padding(items, MarginPadding { left: MENU_PADDING, right: MENU_PADDING, top: MENU_PADDING, bottom: MENU_PADDING });
         let state = Rc::new(DropState::default());
         state.report_samples.set(true);
-        state.count.set(labels.len());
+        state.set_labels(&labels.iter().map(|l| l.to_string()).collect::<Vec<_>>());
         state.selected.set(value.get());
         let selected = value.get();
         let mut rows = Vec::new();
@@ -316,6 +335,7 @@ impl OsuDropdown {
             sub_built: Cell::new(false),
             prev_now: Cell::new(0.0),
             scroll: RefCell::new(scroll),
+            scroll_row: Cell::new(None),
             rows,
             labels: labels.iter().map(|s| s.to_string()).collect(),
             max_height,
@@ -393,7 +413,15 @@ impl OsuDropdown {
     pub fn update_after_children(&self, tree: &mut Tree) {
         self.search.borrow_mut().update_after_children(tree);
         let elapsed = (self.now_seen.get() - self.prev_now.replace(self.now_seen.get())).max(0.0);
+        if let Some(row) = self.scroll_row.take() {
+            self.scroll_into_view(tree, row);
+        }
         self.scroll.borrow_mut().update_after_children(tree, elapsed);
+    }
+
+    /// `Menu.UpdateSize`: the rows that pass the search, capped at `MaxHeight`.
+    fn open_height(&self) -> f32 {
+        (self.state.visible_rows().len() as f32 * ROW_HEIGHT + 2.0 * MENU_PADDING).min(self.max_height)
     }
 
     /// The pointer is over the header: its Up and Down keys step the value while the menu is closed.
@@ -401,9 +429,69 @@ impl OsuDropdown {
         self.header_hovered.get()
     }
 
+    /// The keys of the menu's scroll container: PageUp and PageDown scroll a page, Home and End go to the start and the end.
+    fn scroll_key(&self, tree: &Tree, key: NavKey) -> bool {
+        let mut scroll = self.scroll.borrow_mut();
+        let page = scroll.displayable_content(tree) as f64;
+        let target = scroll.target;
+        match key {
+            NavKey::PageUp => scroll.scroll_to(tree, target - page, true),
+            NavKey::PageDown => scroll.scroll_to(tree, target + page, true),
+            NavKey::Home => scroll.scroll_to(tree, 0.0, true),
+            NavKey::End => {
+                let extent = scroll.scrollable_extent(tree);
+                scroll.scroll_to(tree, extent, true);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// lazer: `ScrollContainer.ScrollIntoView(row)` (animated, no extra scroll).
+    fn scroll_into_view(&self, tree: &Tree, row: usize) {
+        let Some(r) = self.rows.get(row) else { return };
+        let (rq, cq) = (tree.screen_space_draw_quad(r.row), tree.screen_space_draw_quad(self.scroll_content));
+        let draw_h = tree.draw_size(self.scroll_content).y;
+        let scale = if draw_h > 0.0 { (cq.br.y - cq.tl.y) / draw_h } else { 1.0 };
+        if scale <= 0.0 {
+            return;
+        }
+        let min = ((rq.tl.y - cq.tl.y) / scale) as f64;
+        let max = ((rq.br.y - cq.tl.y) / scale) as f64;
+        let mut scroll = self.scroll.borrow_mut();
+        let displayable = scroll.displayable_content(tree) as f64;
+        let current = scroll.current;
+        if min < current || (max - min) > displayable {
+            scroll.scroll_to(tree, min, true);
+        } else if max > current + displayable {
+            scroll.scroll_to(tree, max - displayable, true);
+        }
+    }
+
+    /// Text typed while the menu is open goes to the search text box (`DropdownSearchBar`), and its text is the search term.
+    pub fn type_text(&self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
+        if self.search.borrow_mut().insert(tree, s, to) {
+            self.sync_search();
+        }
+    }
+
+    /// A text editing key (Backspace, Delete, the arrows, Home, End) of the search text box. Returns whether it was handled.
+    pub fn search_key(&self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> bool {
+        let (handled, changed) = self.search.borrow_mut().edit_key(tree, key, mods, to);
+        if changed {
+            self.sync_search();
+        }
+        handled
+    }
+
+    fn sync_search(&self) {
+        let term = self.search.borrow().text().to_string();
+        self.state.set_search(&term);
+    }
+
     /// A key while the menu is open (`DropdownMenu.OnKeyDown`, the search text box's Enter and Escape). Returns whether it was handled.
-    pub fn menu_key(&self, key: NavKey, now: f64, to: &mut dyn Reporter) -> bool {
-        let handled = self.state.key(key);
+    pub fn menu_key(&self, tree: &Tree, key: NavKey, now: f64, to: &mut dyn Reporter) -> bool {
+        let handled = self.state.key(key) || self.scroll_key(tree, key);
         // `Commit()` closes the menu in `OnCommit` (`dropdown-close`) and then plays the confirm sample of `OnTextCommitted`
         self.flush_samples(to);
         if key == NavKey::Enter {
@@ -477,6 +565,8 @@ impl OsuDropdown {
             a.open = Some(open);
             if open {
                 a.was_opened = true;
+                // `Menu.updateState`: `ContentContainer.ScrollToStart(false)`
+                self.scroll.borrow_mut().scroll_to(tree, 0.0, false);
                 for n in [self.items, self.scroll_content] {
                     tree.set_auto_size_axes(n, Axes::Y);
                 }
@@ -484,11 +574,34 @@ impl OsuDropdown {
             } else if a.was_opened {
                 tree.apply_op(self.menu, Op::FadeOut { duration: MENU_TIME, easing: Easing::OutQuint });
             }
-            let h = if open { (self.rows.len() as f32 * ROW_HEIGHT + 2.0 * MENU_PADDING).min(self.max_height) } else { 0.0 };
+            let h = if open { self.open_height() } else { 0.0 };
             if !(first && !open) {
                 tree.apply_op(self.menu, Op::ResizeHeightTo { height: h, duration: MENU_TIME, easing: Easing::OutQuint });
                 tree.apply_op(self.chevron, Op::ScaleTo { scale: if open { v2(1.0, -1.0) } else { v2(1.0, 1.0) }, duration: MENU_TIME, easing: Easing::OutQuint });
             }
+        }
+        // the search term changed (typed, cleared, or reset by the menu closing): the text box follows, the rows that do not match leave
+        // the flow, the menu resizes
+        {
+            let term = st.search_text();
+            let mut s = self.search.borrow_mut();
+            if s.text() != term {
+                s.set_text(tree, &term, &mut Pending::default());
+            }
+        }
+        if st.take_filter_changed() {
+            for (i, r) in self.rows.iter().enumerate() {
+                let alpha = if st.is_visible(i) { 1.0 } else { 0.0 };
+                if tree.node(r.row).alpha != alpha {
+                    tree.set_alpha(r.row, alpha);
+                }
+            }
+            if open && a.open == Some(true) {
+                tree.apply_op(self.menu, Op::ResizeHeightTo { height: self.open_height(), duration: MENU_TIME, easing: Easing::OutQuint });
+            }
+        }
+        if let Some(row) = st.take_scroll_to() {
+            self.scroll_row.set(Some(row));
         }
         // the rows
         if st.touched.get() || a.rows.iter().any(Option::is_some) || true {
