@@ -317,7 +317,7 @@ pub(crate) fn lower_priority() {
 }
 
 #[cfg(not(windows))]
-fn lower_priority() {}
+pub(crate) fn lower_priority() {}
 
 impl Library {
     /// Puts new star ratings (from [`StarWorker::drain`]) into the library. An update whose md5 no longer matches the
