@@ -825,20 +825,29 @@ impl Mixer {
             if probe.is_none() {
                 self.stats.sample_levels.idle(now_ns);
             }
-            for (i, v) in self.voices.iter_mut().enumerate() {
-                if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
-                    let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
-                    if probe == Some(i) {
-                        let tap = &mut self.probe_scratch[..n * 2];
-                        tap.fill(0.0);
-                        add_voice(v, sample, tap, n, 1.0, 1.0);
-                        self.stats.sample_levels.push(tap, now_ns, self.device_rate);
-                        for (o, s) in bus.chunks_exact_mut(2).zip(tap.chunks_exact(2)) {
-                            o[0] += s[0] * gl;
-                            o[1] += s[1] * gr;
+            if let Some(probe) = probe {
+                for (i, v) in self.voices.iter_mut().enumerate() {
+                    if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
+                        let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
+                        if probe == i {
+                            let tap = &mut self.probe_scratch[..n * 2];
+                            tap.fill(0.0);
+                            add_voice(v, sample, tap, n, 1.0, 1.0);
+                            self.stats.sample_levels.push(tap, now_ns, self.device_rate);
+                            for (o, s) in bus.chunks_exact_mut(2).zip(tap.chunks_exact(2)) {
+                                o[0] += s[0] * gl;
+                                o[1] += s[1] * gr;
+                            }
+                        } else {
+                            add_voice(v, sample, bus, n, gl, gr);
                         }
-                    } else {
-                        add_voice(v, sample, bus, n, gl, gr);
+                    }
+                }
+            } else {
+                // nothing is watched (the usual case): no per-voice test
+                for v in self.voices.iter_mut() {
+                    if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
+                        add_voice(v, sample, bus, n, v.gain_l * sfx_gain, v.gain_r * sfx_gain);
                     }
                 }
             }

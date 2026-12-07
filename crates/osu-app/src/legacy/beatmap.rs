@@ -19,6 +19,45 @@ fn prefixes_of(osu: &[u8]) -> FontPrefixes {
     FontPrefixes::with(&[c.hit_circle_prefix(), c.get_string("ScorePrefix"), c.get_string("ComboPrefix")])
 }
 
+/// The keys of the `.osu` format (`[General]`, `[Editor]`, `[Metadata]`, `[Difficulty]`): none of them is a skin setting.
+const OSU_KEYS: &[&str] = &[
+    "AudioFilename", "AudioLeadIn", "AudioHash", "PreviewTime", "Countdown", "SampleSet", "StackLeniency", "Mode", "LetterboxInBreaks",
+    "StoryFireInFront", "UseSkinSprites", "AlwaysShowPlayfield", "OverlayPosition", "SkinPreference", "EpilepsyWarning", "CountdownOffset",
+    "SpecialStyle", "WidescreenStoryboard", "SamplesMatchPlaybackRate", "Bookmarks", "DistanceSpacing", "BeatDivisor", "GridSize",
+    "TimelineZoom", "Title", "TitleUnicode", "Artist", "ArtistUnicode", "Creator", "Version", "Source", "Tags", "BeatmapID", "BeatmapSetID",
+    "HPDrainRate", "CircleSize", "OverallDifficulty", "ApproachRate", "SliderMultiplier", "SliderTickRate",
+];
+
+/// The lines of the `.osu` a skin lookup could read as a setting, sorted: every `key: value` line is one of its `skin.ini`, but a setting is a
+/// bare word (the lines of `[TimingPoints]`, `[Events]` and `[HitObjects]` have commas and numbers) that the format itself does not use.
+fn skin_settings(c: &SkinConfig) -> Vec<(&str, &str)> {
+    let word = |k: &str| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let mut v: Vec<(&str, &str)> = c.values.iter().filter(|(k, _)| word(k) && !OSU_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    v.sort_unstable();
+    v
+}
+
+/// `[Colours]` entries, or a name, an author or a version the `.osu` sets as a skin.
+fn has_colours_or_names(c: &SkinConfig) -> bool {
+    !c.custom_combo_colours.is_empty() || !c.custom_colours.is_empty() || c.name.is_some() || c.author.is_some() || c.legacy_version != Some(1.0)
+}
+
+/// Names what the map's skin answers, and nothing else: the settings, the pictures read and the two flags. Two difficulties of one set,
+/// and two maps with no skin, share it, so the loaded pictures are not read again for the next map.
+fn content_key(osu: &[u8], files: &[(String, Vec<u8>)], skins: bool, colours: bool) -> String {
+    use std::fmt::Write;
+    let c = SkinConfig::parse(osu);
+    let mut s = format!("{}{}", u8::from(skins), u8::from(colours));
+    let _ = write!(s, "|{:?}|{:?}|{:?}|{:?}|{:?}", c.name, c.author, c.legacy_version, c.custom_combo_colours, skin_settings(&c));
+    let mut colours_sorted: Vec<_> = c.custom_colours.iter().collect();
+    colours_sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let _ = write!(s, "|{colours_sorted:?}");
+    for (n, b) in files {
+        let _ = write!(s, "|{n}:{}", osu_core::golden::md5_hex(b));
+    }
+    format!("map:{}", osu_core::golden::md5_hex(s.as_bytes()))
+}
+
 /// The map's skin for a play with the settings now (`BeatmapSkins`, `BeatmapColours`).
 ///
 /// With a file skin the map's pictures go before it. With a built-in skin (Argon, Triangles) lazer's classic skin is inserted behind the
@@ -53,7 +92,9 @@ pub fn for_play_with(skin: Option<&str>, osu: &[u8], names: &[String], read: &dy
         m.classic_colours = true;
         return Some(m);
     }
-    MapSkin::read(osu, names, read, skins, colours)
+    // A map with no skin of its own (the usual one) leaves the chain as the user's skin alone: the loaded pictures are not keyed by its md5, so
+    // the next map reuses them instead of reading the user's skin again.
+    MapSkin::read(osu, names, read, skins, colours).filter(|m| !m.is_inert())
 }
 
 /// The user's skin chain for a play with `map`: [`super::pick`], or lazer's classic skin alone when the map's skin sits over a built-in skin.
@@ -95,7 +136,7 @@ impl MapSkin {
                 }
             }
         }
-        let key = format!("map:{}:{}{}", osu_core::golden::md5_hex(osu), u8::from(skins), u8::from(colours));
+        let key = content_key(osu, &files, skins, colours);
         Some(MapSkin { key, osu: osu.to_vec(), files, skins, colours, classic: false, classic_colours: false })
     }
 
@@ -111,6 +152,17 @@ impl MapSkin {
     /// The number of pictures the map carries for the player.
     pub fn pictures(&self) -> usize {
         self.files.len()
+    }
+
+    /// The map's skin answers nothing a lookup could ask: no pictures, no `[Colours]`, and no `[General]`/`[Fonts]` line a skin setting
+    /// reads (every `key: value` line of the `.osu` is a setting of its `skin.ini`, so the keys of the format itself are set aside). With
+    /// it in the chain every lookup falls through to the user's skin, as without it; lazer's `LegacyBeatmapSkin` of such a map is empty.
+    pub fn is_inert(&self) -> bool {
+        if !self.files.is_empty() {
+            return false;
+        }
+        let c = SkinConfig::parse(&self.osu);
+        !has_colours_or_names(&c) && skin_settings(&c).is_empty()
     }
 
     /// lazer: `OsuLegacySkinTransformer.IsProvidingLegacyResources` of the map's skin: `HasFont(LegacyFont.Combo)` (the picture
@@ -159,6 +211,81 @@ mod tests {
 
     fn empty_user() -> Skin {
         Skin::from_files("user", FileSet::new(), SkinOptions::default()).unwrap()
+    }
+
+    const PLAIN_A: &str = "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\nSampleSet: Normal\n\n[Metadata]\nTitle:A\nVersion:Easy\nTags:x y\n\n[Difficulty]\nCircleSize:4\n\n[Events]\n0,0,\"bg.jpg\",0,0\nSample,1000,0,\"x.wav\",70\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n";
+    const PLAIN_B: &str = "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\nSampleSet: Soft\n\n[Metadata]\nTitle:A\nVersion:Hard\n\n[Difficulty]\nCircleSize:5\n\n[HitObjects]\n100,100,2000,1,0,0:0:0:0:\n256,192,3000,1,0,0:0:0:0:\n";
+
+    /// A map with no skin of its own (no pictures, no `[Colours]`, no skin setting) adds nothing to the chain, and two maps with the same skin
+    /// are named alike, so changing the map does not read the user's skin again.
+    #[test]
+    fn a_map_without_a_skin_leaves_the_chain_alone_and_equal_skins_share_a_key() {
+        let names: Vec<String> = ["audio.mp3", "bg.jpg", "sb/x.png"].iter().map(|s| s.to_string()).collect();
+        let read = |n: &str| Some(n.as_bytes().to_vec());
+        let a = MapSkin::read(PLAIN_A.as_bytes(), &names, &read, true, true).unwrap();
+        let b = MapSkin::read(PLAIN_B.as_bytes(), &names, &read, true, true).unwrap();
+        assert!(a.is_inert() && b.is_inert());
+        assert_eq!(a.key(), b.key(), "the difficulty and the timing of the map do not change what its skin answers");
+        // what a lookup could ask makes it count: a picture, a colour, a setting, a font prefix
+        let pic = MapSkin::read(PLAIN_A.as_bytes(), &["hitcircle.png".to_string()], &read, true, true).unwrap();
+        assert!(!pic.is_inert() && pic.key() != a.key());
+        let colour = format!("{PLAIN_A}\n[Colours]\nSliderBorder: 1,2,3\n");
+        let c = MapSkin::read(colour.as_bytes(), &names, &read, true, true).unwrap();
+        assert!(!c.is_inert() && c.key() != a.key());
+        let setting = PLAIN_A.replace("[General]\n", "[General]\nCursorRotate: 0\n");
+        let s = MapSkin::read(setting.as_bytes(), &names, &read, true, true).unwrap();
+        assert!(!s.is_inert() && s.key() != a.key());
+        let fonts = format!("{PLAIN_A}\n[Fonts]\nHitCirclePrefix: foo\n");
+        assert!(!MapSkin::read(fonts.as_bytes(), &names, &read, true, true).unwrap().is_inert());
+        // the same pictures under another difficulty are one skin
+        let pic_b = MapSkin::read(PLAIN_B.as_bytes(), &["hitcircle.png".to_string()], &read, true, true).unwrap();
+        assert_eq!(pic.key(), pic_b.key());
+    }
+
+    /// Time of one reload of the user's skin chain (the lazer HUD and playfield pictures), which each map change paid three times before
+    /// maps without a skin of their own were left out of the chain. Run: `cargo test --profile fasttest -p osu-app --lib -- --ignored map_switch --nocapture`
+    /// (needs `.assets/lazer-classic`).
+    #[test]
+    #[ignore = "a timing, run by hand"]
+    fn map_switch_timing() {
+        use crate::lazer_hud::StackSource;
+        use std::time::Instant;
+        let Some(classic) = super::super::classic_skin() else {
+            eprintln!("SKIPPED: no .assets/lazer-classic");
+            return;
+        };
+        drop(classic);
+        let names: Vec<String> = Vec::new();
+        let read = |_: &str| None;
+        let reload = |map: Option<&MapSkin>| {
+            let t = Instant::now();
+            let p = super::super::pick_classic_for_builtin().unwrap();
+            let stack = match map {
+                Some(m) => m.stack(p.user, p.fallback),
+                None => osu_skin::SkinStack::new(p.user, p.fallback),
+            };
+            let mut tree = osu_ui::Tree::new();
+            let source = StackSource(stack);
+            let hud = osu_lazer::hud::legacy::LegacyHudSkin::load(&mut tree, &source, "skin:timing");
+            let field = osu_lazer::legacy::LegacyFieldSkin::load(&mut tree, &source, "skin:timing");
+            (t.elapsed().as_secs_f64() * 1000.0, hud.is_ok(), field.is_ok())
+        };
+        let mut times: Vec<f64> = (0..5).map(|_| reload(None).0).collect();
+        times.sort_by(|a, b| a.total_cmp(b));
+        let (ms, hud_ok, field_ok) = reload(None);
+        eprintln!("one reload of the user's skin chain: median {:.1} ms (min {:.1}, max {:.1}); hud loaded {hud_ok}, field loaded {field_ok}", times[2], times[0], times[4]);
+        // the map changes: the key the caches compare, before (md5 of the map) and after
+        let a = MapSkin::read(PLAIN_A.as_bytes(), &names, &read, true, true).unwrap();
+        let b = MapSkin::read(PLAIN_B.as_bytes(), &names, &read, true, true).unwrap();
+        let old_key = |osu: &str| format!("map:{}:11", osu_core::golden::md5_hex(osu.as_bytes()));
+        let reloads_before = usize::from(old_key(PLAIN_A) != old_key(PLAIN_B)) * 3;
+        let reloads_after = if for_play_with_inert(&a) == for_play_with_inert(&b) { 0 } else { 3 };
+        eprintln!("map change A -> B: {reloads_before} reloads before ({:.1} ms), {reloads_after} after ({:.1} ms); load of the chain took {ms:.1} ms", reloads_before as f64 * ms, reloads_after as f64 * ms);
+    }
+
+    /// The cache key of the chain for a play of `m` as the app builds it (`app::skin_key`): the map's name only when its skin is in the chain.
+    fn for_play_with_inert(m: &MapSkin) -> Option<String> {
+        (!m.is_inert()).then(|| m.key())
     }
 
     #[test]

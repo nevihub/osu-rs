@@ -170,8 +170,8 @@ impl Skills {
         }
     }
 
-    /// lazer: OsuDifficultyCalculator.CreateDifficultyAttributes, for the objects `counts` and `legacy` hold.
-    fn attributes(&mut self, counts: &Counts, legacy: &legacy::LegacyPrefix) -> DiffAttributes {
+    /// The skills' sums for the objects added so far.
+    fn sums(&mut self) -> Sums {
         let (aim, aim_without_sliders, speed, reading, flashlight) = (&mut self.aim, &mut self.aim_without_sliders, &mut self.speed, &mut self.reading, &self.flashlight);
 
         let aim_difficulty_value = aim.difficulty_value();
@@ -179,22 +179,61 @@ impl Skills {
         let speed_difficulty_value = speed.difficulty_value();
         let reading_difficulty_value = reading.difficulty_value();
 
-        let aim_difficult_strain_count = aim.count_top_weighted_strains(aim_difficulty_value);
-        let speed_difficult_strain_count = speed.count_top_weighted_object_difficulties(speed_difficulty_value);
+        let (aim_difficult_strain_count, _) = aim.count_top_weighted(aim_difficulty_value);
+        let (speed_difficult_strain_count, speed_top_weighted_slider_count) = speed.count_top_weighted(speed_difficulty_value);
         let reading_difficult_note_count = reading.count_top_weighted_object_difficulties(reading_difficulty_value);
 
         let speed_notes = speed.relevant_object_count();
 
-        let aim_no_sliders_top_weighted_slider_count = aim_without_sliders.count_top_weighted_sliders(aim_no_sliders_difficulty_value);
-        let aim_no_sliders_difficult_strain_count = aim_without_sliders.count_top_weighted_strains(aim_no_sliders_difficulty_value);
+        let (aim_no_sliders_difficult_strain_count, aim_no_sliders_top_weighted_slider_count) = aim_without_sliders.count_top_weighted(aim_no_sliders_difficulty_value);
+
+        let difficult_sliders = aim.get_difficult_sliders();
+
+        Sums {
+            aim_difficulty_value,
+            aim_no_sliders_difficulty_value,
+            speed_difficulty_value,
+            reading_difficulty_value,
+            aim_difficult_strain_count,
+            speed_difficult_strain_count,
+            reading_difficult_note_count,
+            speed_notes,
+            aim_no_sliders_top_weighted_slider_count,
+            aim_no_sliders_difficult_strain_count,
+            speed_top_weighted_slider_count,
+            difficult_sliders,
+            flashlight_difficulty_value: flashlight.as_ref().map(|f| f.difficulty_value()),
+        }
+    }
+
+    /// lazer: OsuDifficultyCalculator.CreateDifficultyAttributes, for the objects `counts` and `legacy` hold.
+    fn attributes(&mut self, counts: &Counts, legacy: &legacy::LegacyPrefix) -> DiffAttributes {
+        let sums = self.sums();
+        Self::attributes_of(&sums, counts, legacy)
+    }
+
+    fn attributes_of(sums: &Sums, counts: &Counts, legacy: &legacy::LegacyPrefix) -> DiffAttributes {
+        let Sums {
+            aim_difficulty_value,
+            aim_no_sliders_difficulty_value,
+            speed_difficulty_value,
+            reading_difficulty_value,
+            aim_difficult_strain_count,
+            speed_difficult_strain_count,
+            reading_difficult_note_count,
+            speed_notes,
+            aim_no_sliders_top_weighted_slider_count,
+            aim_no_sliders_difficult_strain_count,
+            speed_top_weighted_slider_count,
+            difficult_sliders,
+            flashlight_difficulty_value,
+        } = *sums;
+
         let aim_top_weighted_slider_factor =
             aim_no_sliders_top_weighted_slider_count / mmax(1.0, aim_no_sliders_difficult_strain_count - aim_no_sliders_top_weighted_slider_count);
 
-        let speed_top_weighted_slider_count = speed.count_top_weighted_sliders(speed_difficulty_value);
         let speed_top_weighted_slider_factor =
             speed_top_weighted_slider_count / mmax(1.0, speed_difficult_strain_count - speed_top_weighted_slider_count);
-
-        let difficult_sliders = aim.get_difficult_sliders();
 
         let aim_rating = calculate_aim_difficulty_rating(aim_difficulty_value);
         let aim_no_sliders_rating = calculate_aim_difficulty_rating(aim_no_sliders_difficulty_value);
@@ -204,7 +243,7 @@ impl Skills {
         let speed_rating = calculate_difficulty_rating(speed_difficulty_value);
         let reading_rating = calculate_difficulty_rating(reading_difficulty_value);
 
-        let flashlight_rating = flashlight.as_ref().map(|f| calculate_difficulty_rating(f.difficulty_value()));
+        let flashlight_rating = flashlight_difficulty_value.map(calculate_difficulty_rating);
 
         let base_aim_performance = difficulty_to_performance_cubic(aim_rating);
         let base_speed_performance = difficulty_to_performance_cubic(speed_rating);
@@ -241,6 +280,24 @@ impl Skills {
             maximum_legacy_combo_score: legacy.maximum_combo_score(),
         }
     }
+}
+
+/// What the skills sum up for the objects so far (the inputs of `CreateDifficultyAttributes`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sums {
+    aim_difficulty_value: f64,
+    aim_no_sliders_difficulty_value: f64,
+    speed_difficulty_value: f64,
+    reading_difficulty_value: f64,
+    aim_difficult_strain_count: f64,
+    speed_difficult_strain_count: f64,
+    reading_difficult_note_count: f64,
+    speed_notes: f64,
+    aim_no_sliders_top_weighted_slider_count: f64,
+    aim_no_sliders_difficult_strain_count: f64,
+    speed_top_weighted_slider_count: f64,
+    difficult_sliders: f64,
+    flashlight_difficulty_value: Option<f64>,
 }
 
 /// What the objects of a (prefix of a) beatmap count.
@@ -438,5 +495,87 @@ pub fn apply_freeze_frame(objects: &mut [osu_core::HitObject]) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bits(s: &Sums) -> Vec<u64> {
+        let f = |x: f64| x.to_bits();
+        vec![
+            f(s.aim_difficulty_value),
+            f(s.aim_no_sliders_difficulty_value),
+            f(s.speed_difficulty_value),
+            f(s.reading_difficulty_value),
+            f(s.aim_difficult_strain_count),
+            f(s.speed_difficult_strain_count),
+            f(s.reading_difficult_note_count),
+            f(s.speed_notes),
+            f(s.aim_no_sliders_top_weighted_slider_count),
+            f(s.aim_no_sliders_difficult_strain_count),
+            f(s.speed_top_weighted_slider_count),
+            f(s.difficult_sliders),
+            s.flashlight_difficulty_value.map_or(0, f),
+        ]
+    }
+
+    /// The same sums made from everything recorded so far, as lazer's loop makes them (the code before they were incremental).
+    /// Run after [`Skills::sums`] (which adds the unfinished section to the aim peaks once).
+    fn full_recomputation(s: &mut Skills) -> Sums {
+        let aim_difficulty_value = s.aim.ref_difficulty_value();
+        let aim_no_sliders_difficulty_value = s.aim_without_sliders.ref_difficulty_value();
+        let speed_difficulty_value = s.speed.ref_difficulty_value();
+        let reading_difficulty_value = s.reading.ref_difficulty_value();
+        Sums {
+            aim_difficulty_value,
+            aim_no_sliders_difficulty_value,
+            speed_difficulty_value,
+            reading_difficulty_value,
+            aim_difficult_strain_count: s.aim.ref_count_top_weighted_strains(aim_difficulty_value),
+            speed_difficult_strain_count: s.speed.ref_count_top_weighted_object_difficulties(speed_difficulty_value),
+            reading_difficult_note_count: s.reading.ref_count_top_weighted_object_difficulties(reading_difficulty_value),
+            speed_notes: s.speed.ref_relevant_object_count(),
+            aim_no_sliders_top_weighted_slider_count: s.aim_without_sliders.ref_count_top_weighted_sliders(aim_no_sliders_difficulty_value),
+            aim_no_sliders_difficult_strain_count: s.aim_without_sliders.ref_count_top_weighted_strains(aim_no_sliders_difficulty_value),
+            speed_top_weighted_slider_count: s.speed.ref_count_top_weighted_sliders(speed_difficulty_value),
+            difficult_sliders: s.aim.ref_get_difficult_sliders(),
+            flashlight_difficulty_value: s.flashlight.as_ref().map(|f| f.ref_difficulty_value()),
+        }
+    }
+
+    /// Every object of several maps, under several mods: the incremental sums equal the full recomputation bit for bit.
+    #[test]
+    fn incremental_sums_equal_the_full_recomputation_bit_for_bit() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps");
+        let mods_list = [
+            ("NM", DiffMods::NONE),
+            ("HD", DiffMods { hidden: true, ..DiffMods::NONE }),
+            ("DT+FL", DiffMods { clock_rate: 1.5, flashlight: true, ..DiffMods::NONE }),
+            ("HR+HD+FL", DiffMods { hard_rock: true, hidden: true, flashlight: true, ..DiffMods::NONE }),
+            ("RX", DiffMods { relax: true, ..DiffMods::NONE }),
+            ("AP", DiffMods { autopilot: true, ..DiffMods::NONE }),
+            ("TD+HT", DiffMods { touch_device: true, clock_rate: 0.75, ..DiffMods::NONE }),
+        ];
+        let mut checked = 0usize;
+        let mut maps = 0usize;
+        for name in ["long_hard.osu", "stacks.osu", "repeat_sliders.osu", "snd_spin.osu"] {
+            let Ok(osu) = std::fs::read(dir.join(name)) else { continue };
+            maps += 1;
+            for (label, mods) in &mods_list {
+                let beatmap = playable(&osu, mods).unwrap();
+                let mut timed = Timed::new(beatmap, mods);
+                let mut i = 0usize;
+                while timed.step() {
+                    let fast = timed.skills.sums();
+                    let full = full_recomputation(&mut timed.skills);
+                    assert_eq!(bits(&fast), bits(&full), "{name} {label} after object {i}: {fast:?} against {full:?}");
+                    i += 1;
+                    checked += 1;
+                }
+            }
+        }
+        assert!(maps == 0 || checked > 1000, "only {checked} objects checked");
     }
 }
