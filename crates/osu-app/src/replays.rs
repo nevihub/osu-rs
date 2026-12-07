@@ -45,9 +45,39 @@ fn is_override(code: &str) -> bool {
     ["CS", "AR", "OD", "HP"].iter().any(|p| code.starts_with(p) && code[2..].chars().next().is_some_and(|c| c.is_ascii_digit()))
 }
 
+/// `AngleSharpness` -> `angle_sharpness`.
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The JSON value of a setting written as text: a boolean, a whole number or a number when it reads as one, else the text.
+fn setting_value(v: &str) -> serde_json::Value {
+    if let Ok(b) = v.parse::<bool>() {
+        serde_json::json!(b)
+    } else if let Ok(n) = v.parse::<i64>() {
+        serde_json::json!(n)
+    } else if let Some(n) = v.parse::<f64>().ok().filter(|n| n.is_finite()) {
+        serde_json::json!(n)
+    } else {
+        serde_json::json!(v)
+    }
+}
+
 /// lazer: `APIMod`s of a saved play. The difficulty overrides become one Difficulty Adjust (`DA`), the speed a `speed_change` of the
-/// speed mod (a speed other than the mod's own gets a Double Time or Half Time that carries it).
-pub fn api_mods(codes: &[String], rate: f64) -> Vec<ApiMod> {
+/// speed mod (a speed other than the mod's own gets a Double Time or Half Time that carries it). `specs` (`ScoreRecord::mod_specs`) give the
+/// other settings: Random's seed, Mirror's reflection, Hidden's `only_fade_approach_circles` ... so the replay plays the map it was played on.
+pub fn api_mods(codes: &[String], rate: f64, specs: &[String]) -> Vec<ApiMod> {
     let mut out: Vec<ApiMod> = Vec::new();
     let mut da: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     let mut has_speed = false;
@@ -66,6 +96,9 @@ pub fn api_mods(codes: &[String], rate: f64) -> Vec<ApiMod> {
             continue;
         }
         let mut settings = BTreeMap::new();
+        for (k, v) in crate::scores::spec_settings(specs, c).unwrap_or_default() {
+            settings.insert(snake_case(k), setting_value(v));
+        }
         if matches!(c.as_str(), "DT" | "NC" | "HT" | "DC") {
             has_speed = true;
             settings.insert("speed_change".to_string(), serde_json::json!(rate));
@@ -94,7 +127,7 @@ pub fn osr_of(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) ->
     osr.max_combo = rec.max_combo.min(u32::from(u16::MAX)) as u16;
     osr.total_score = rec.score.min(i32::MAX as u64) as i32;
     osr.perfect = rec.miss == 0;
-    let mods = api_mods(&rec.mods, rec.rate);
+    let mods = api_mods(&rec.mods, rec.rate, &rec.mod_specs);
     osr.legacy_mods = legacy_mod_bits(&mods.iter().map(|m| m.acronym.as_str()).collect::<Vec<_>>());
     let statistics = BTreeMap::from([
         ("great".to_string(), rec.great as i32),
@@ -145,9 +178,14 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
         _ => legacy_mod_codes(osr.legacy_mods).into_iter().map(|c| ApiMod { acronym: c.to_string(), settings: BTreeMap::new() }).collect(),
     };
     let mut codes: Vec<String> = Vec::new();
-    let (mut rate, mut nightcore) = (None, false);
+    let (mut rate, mut nightcore, mut only_fade) = (None, false, false);
     for m in &list {
         match m.acronym.as_str() {
+            // osu-core's Hidden has no settings: this one is the playfield's (`ModExtras`)
+            "HD" => {
+                only_fade = m.settings.get("only_fade_approach_circles").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                codes.push("HD".to_string());
+            }
             "DT" | "NC" | "HT" | "DC" => {
                 let faster = matches!(m.acronym.as_str(), "DT" | "NC");
                 nightcore |= matches!(m.acronym.as_str(), "NC" | "DC");
@@ -159,6 +197,7 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
     }
     let (core, mut extras) = ModExtras::split_codes(&codes.join("+"))?;
     extras.nightcore = nightcore;
+    extras.only_fade_approach_circles = only_fade;
     let mut mods = Mods::from_codes(&core).map_err(|e| format!("the replay's mods: {e}"))?;
     if let Some(r) = rate {
         mods.rate = r;
@@ -200,6 +239,7 @@ mod tests {
             tail_miss: 1,
             max_basic: 105,
             mods: vec![],
+            mod_specs: Vec::new(),
             rate: 1.0,
             offset_fixed_ms: 0.0,
             offset_beatmap_ms: 0.0,
@@ -226,6 +266,22 @@ mod tests {
         assert_eq!(s.mods.rate, 1.3);
         assert_eq!(s.mods.overrides.ar, Some(9.5));
         assert_eq!(s.mods.overrides.cs, Some(5.0));
+    }
+
+    #[test]
+    fn a_saved_plays_map_mod_settings_come_back_in_its_replay() {
+        let mut rec = record();
+        rec.mods = ["HD", "RD"].iter().map(|s| s.to_string()).collect();
+        rec.mod_specs = vec!["HD:OnlyFadeApproachCircles=true".into(), "RD:Seed=77;AngleSharpness=9".into()];
+        let again = Osr::decode(&osr_of(&rec, &[ReplayFrame { time: 0.0, x: 1.0, y: 2.0, left: false, right: false }], 14).encode().unwrap()).unwrap();
+        let s = setup_of(&again).unwrap();
+        assert_eq!(s.mods.random.map(|r| (r.seed, r.angle_sharpness)), Some((77, 9.0)));
+        assert!(s.mods.hidden && s.extras.only_fade_approach_circles);
+        let mut mirrored = record();
+        mirrored.mods = vec!["MR".into()];
+        mirrored.mod_specs = vec!["MR:Reflection=Vertical".into()];
+        let again = Osr::decode(&osr_of(&mirrored, &[ReplayFrame { time: 0.0, x: 1.0, y: 2.0, left: false, right: false }], 14).encode().unwrap()).unwrap();
+        assert_eq!(setup_of(&again).unwrap().mods.mirror.map(|m| m.reflection), Some(osu_core::MirrorType::Vertical));
     }
 
     #[test]

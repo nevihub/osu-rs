@@ -232,3 +232,55 @@ fn objects_match_lazer_golden_files() {
         failed_files
     );
 }
+
+/// Largest absolute difference between two JSON trees of the same shape (every number, whatever its key).
+fn max_abs_diff(a: &Value, b: &Value, at: &str, worst: &mut (f64, String)) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            assert_eq!(x.len(), y.len(), "{at}: field count");
+            for (k, v) in x {
+                max_abs_diff(v, y.get(k).unwrap_or_else(|| panic!("{at}.{k}: missing in ours")), &format!("{at}.{k}"), worst);
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            assert_eq!(x.len(), y.len(), "{at}: array length");
+            for (i, (p, q)) in x.iter().zip(y).enumerate() {
+                max_abs_diff(p, q, &format!("{at}[{i}]"), worst);
+            }
+        }
+        (Value::Number(p), Value::Number(q)) => {
+            let d = (p.as_f64().unwrap() - q.as_f64().unwrap()).abs();
+            if d > worst.0 {
+                *worst = (d, at.to_owned());
+            }
+        }
+        _ => assert_eq!(a, b, "{at}"),
+    }
+}
+
+/// Random after a vertical flip (Hard Rock, Mirror) agrees with lazer down to the last bit of a `float` (what is left is the
+/// double printing of `f32` values, ~1e-13), on every map. The files are `*.HR+RD_Seed=5_AngleSharpness=9.objects.json` and
+/// `*.MR_Reflection=Vertical+RD_Seed=5_AngleSharpness=9.objects.json`. Before the fix (a flipped zero kept its sign, which lazer's
+/// `PathControlPoint.Position` setter does not do) sliders ended up to 7e-4 px away, and the star rating 1e-7.
+#[test]
+fn random_after_a_vertical_flip_matches_lazer_to_the_last_bit() {
+    let root = repo_root();
+    let golden_dir = root.join("reference/golden");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&golden_dir).unwrap().filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.contains(".HR+RD_Seed=5_AngleSharpness=9.objects.json") || name.contains(".MR_Reflection=Vertical+RD_Seed=5_AngleSharpness=9.objects.json")) {
+            continue;
+        }
+        let (map, mods_code) = split_name(&name);
+        let bytes = std::fs::read(root.join("reference/maps").join(format!("{map}.osu"))).unwrap();
+        let golden: Value = serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+        let mods = Mods::from_codes(&mods_of_tag(&mods_code)).unwrap();
+        let ours = objects_json(&load_playable(&bytes, &mods).unwrap(), &md5_hex(&bytes));
+        let mut worst = (0.0, String::new());
+        max_abs_diff(&golden, &ours, &name, &mut worst);
+        assert!(worst.0 <= 1e-9, "{name}: largest difference {:e} at {}", worst.0, worst.1);
+        checked += 1;
+    }
+    assert_eq!(checked, 20, "expected 10 maps x 2 mod sets; run `make-golden.ps1 -Stage mods`");
+}

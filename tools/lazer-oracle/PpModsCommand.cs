@@ -44,10 +44,10 @@ namespace LazerOracle
             // Blinds and Traceable
             "BL+DT", "BL+HR", "BL+EZ", "BL+NF", "BL+HD", "BL+TC", "BL+DT+HR+HD", "BL+CL", "BL+SO", "BL+TD", "BL+DA:ApproachRate=9",
             "TC+HR", "TC+DT", "TC+DT+HR", "TC+EZ", "TC+DA:ApproachRate=11;ExtendedLimits=true",
-            // the map mods with rate and visibility. Two things the list leaves out on purpose, both osu-core's (proposals in the helper's report):
-            // Hidden is written before Target Practice because lazer applies the mods in list order and osu-core always does Hidden, Random, Target
-            // Practice; and Random with Hard Rock differs by ~1e-7 (slider ends up to 7e-4 px off after both flip the path).
-            "MR+DT", "MR+HD+FL", "MR:Reflection=Both+DT+HD", "RD:Seed=11+DT", "RD:Seed=12+HD", "RD:Seed=5;AngleSharpness=9+EZ", "RD:Seed=6+DA:CircleSize=6", "RD:Seed=7+DT", "HD+TP:Seed=22+FL", "TP:Seed=21+DT", "TP:Seed=23+NF",
+            // the map mods with rate and visibility. Mod order: lazer's difficulty cache sorts mods by acronym and the mod screen by type, so Hidden
+            // always comes before Random and Target Practice, which is the order osu-core applies them in; Random after Hard Rock or a vertical Mirror
+            // is the case that once differed by ~1e-7 (a flipped zero kept its sign).
+            "MR+DT", "MR+HD+FL", "MR:Reflection=Both+DT+HD", "RD:Seed=11+DT", "RD:Seed=12+HD", "RD:Seed=5;AngleSharpness=9+EZ", "RD:Seed=6+DA:CircleSize=6", "RD:Seed=7+DT", "RD:Seed=5;AngleSharpness=9+HR", "RD:Seed=1+HR+DT", "MR:Reflection=Vertical+RD:Seed=8;AngleSharpness=4", "HR+TP:Seed=9", "HD+TP:Seed=22+FL", "TP:Seed=21+DT", "TP:Seed=23+NF",
             // the other mods change nothing, alone or among changing ones
             "SO+DT", "SO+HD+NF", "NF+HR", "NF+EZ+HT", "SD+HR+DT+HD", "PF+HD", "ST+HD+DT", "AL+HD", "SG+DT", "AC+HD", "SV2+HD+DT", "SV2+NF", "SV2+HR+FL", "AT+HD+DT", "CN+DT",
             "WG+HD", "SI+FL", "NS+HD+DT", "BR+HR", "FR+DT", "FR+HR+NF", "BU+HD", "SY+FL", "DP+DT", "BM+HD", "MU+HR", "AD+FL", "RP+HD", "AS+HR", "WU+HR", "WD+HR",

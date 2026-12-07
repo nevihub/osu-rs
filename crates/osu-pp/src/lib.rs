@@ -51,6 +51,26 @@ impl std::fmt::Display for PpError {
 
 impl std::error::Error for PpError {}
 
+/// The settings of the mods that `bits` and the plain fields of [`Mods`] leave out, as a hashable key (floats as their bits): a cache of
+/// ratings keyed on the mods (lazer's `DifficultyCacheLookup` compares each mod's settings) tells two seeds, two reflections or two
+/// Magnetised strengths apart with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ModSettingsKey {
+    plain_rate: bool,
+    classic: bool,
+    blinds: bool,
+    score_v2: bool,
+    freeze_frame: bool,
+    magnetised: Option<u32>,
+    deflate: Option<u32>,
+    /// Mirror's reflection: 0 horizontal, 1 vertical, 2 both.
+    mirror: Option<u8>,
+    /// Random's seed and angle sharpness.
+    random: Option<(i32, u32)>,
+    /// Target Practice's seed and metronome.
+    target_practice: Option<(i32, bool)>,
+}
+
 /// Mods and practice overrides that change difficulty.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Mods {
@@ -92,7 +112,7 @@ pub struct Mods {
 impl Mods {
     /// The legacy bits of the mods that change the map (lazer's `LegacyMods`): no calculator reads them, but `bits` is what the song select's
     /// rating cache is keyed on, so a Random, Mirror or Target Practice play does not get the rating of the plain map. The map mods' settings are
-    /// not in the key (shortcut: two seeds or two reflections of one map share a cached rating until `osu-library`'s `ModsKey` holds them).
+    /// in `osu-library`'s `ModsKey` through [`Mods::settings_key`].
     pub const RANDOM_BIT: u32 = 1 << 21;
     pub const TARGET_BIT: u32 = 1 << 23;
     pub const SCORE_V2_BIT: u32 = 1 << 29;
@@ -125,6 +145,26 @@ impl Mods {
         target_practice: None,
         freeze_frame: false,
     };
+
+    /// See [`ModSettingsKey`].
+    pub fn settings_key(&self) -> ModSettingsKey {
+        ModSettingsKey {
+            plain_rate: self.plain_rate,
+            classic: self.classic,
+            blinds: self.blinds,
+            score_v2: self.score_v2,
+            freeze_frame: self.freeze_frame,
+            magnetised: self.magnetised.map(f32::to_bits),
+            deflate: self.deflate.map(f32::to_bits),
+            mirror: self.mirror.map(|m| match m.reflection {
+                osu_core::MirrorType::Horizontal => 0,
+                osu_core::MirrorType::Vertical => 1,
+                osu_core::MirrorType::Both => 2,
+            }),
+            random: self.random.map(|r| (r.seed, r.angle_sharpness.to_bits())),
+            target_practice: self.target_practice.map(|t| (t.seed, t.metronome)),
+        }
+    }
 
     /// Adds the mod `acronym` with `settings` (lazer's setting names, as `APIMod` writes them: `approach_rate`, or `ApproachRate`; the value as
     /// text) to the set, as lazer's calculators read it (see the module docs for which mods they read). A setting left out is lazer's default.
@@ -181,7 +221,7 @@ impl Mods {
                 self.bits |= Self::SCORE_V2_BIT;
             }
             "FR" => self.freeze_frame = true,
-            "CL" => self.classic = boolean("noslideheadaccuracy", true)?,
+            "CL" => self.classic = boolean("nosliderheadaccuracy", true)?,
             "MG" => self.magnetised = Some(single("attractionstrength")?.unwrap_or(0.5)),
             "DF" => self.deflate = Some(single("startscale")?.unwrap_or(2.0)),
             "DA" => {

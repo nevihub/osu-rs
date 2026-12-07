@@ -94,7 +94,16 @@ pub(crate) fn sync_slider_positions(obj: &mut HitObject) {
 /// lazer: OsuHitObjectGenerationUtils.modifySlider.
 fn modify_slider(obj: &mut HitObject, f: impl Fn(PathControlPoint) -> PathControlPoint) {
     if let HitObjectKind::Slider(s) = &mut obj.kind {
-        s.path = s.path.map_control_points(f);
+        // lazer: `PathControlPoint.Position`'s setter returns when `value == position`, and `-0f == 0f`, so a component that
+        // stays equal keeps its bits (a flipped zero does not become -0).
+        s.path = s.path.map_control_points(|p| {
+            let q = f(p);
+            if q.position == p.position {
+                p
+            } else {
+                q
+            }
+        });
     }
     sync_slider_positions(obj);
 }

@@ -253,9 +253,9 @@ impl Mods {
                         match k {
                             "Reflection" => {
                                 reflection = match v.to_ascii_lowercase().as_str() {
-                                    "horizontal" => MirrorType::Horizontal,
-                                    "vertical" => MirrorType::Vertical,
-                                    "both" => MirrorType::Both,
+                                    "horizontal" | "0" => MirrorType::Horizontal,
+                                    "vertical" | "1" => MirrorType::Vertical,
+                                    "both" | "2" => MirrorType::Both,
                                     other => return Err(Error::InvalidMods(format!("Mirror Reflection needs Horizontal, Vertical or Both, got {other:?}"))),
                                 }
                             }

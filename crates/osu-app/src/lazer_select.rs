@@ -1265,6 +1265,14 @@ mod star_tests {
         // the cache keys of a plain and a mirrored rating differ
         let mr = osu_menu::PlayOptions { map_mods: osu_menu::MapModOptions { mirror: Some(0), ..Default::default() }, ..Default::default() };
         assert_ne!(osu_library::ModsKey::from(&pp_mods(&mr).0), osu_library::ModsKey::from(&osu_pp::Mods::NOMOD));
+        // two seeds, two reflections and two angle sharpnesses of one map are three different ratings in the cache
+        let key = |o: &osu_menu::PlayOptions| osu_library::ModsKey::from(&pp_mods(o).0);
+        let rd_of = |seed: i32, sharp: f32| osu_menu::PlayOptions { map_mods: osu_menu::MapModOptions { random: Some(osu_menu::RandomOptions { seed: Some(seed), angle_sharpness: sharp }), ..Default::default() }, ..Default::default() };
+        assert_eq!(key(&rd_of(7, 7.0)), key(&rd_of(7, 7.0)));
+        assert_ne!(key(&rd_of(7, 7.0)), key(&rd_of(8, 7.0)));
+        assert_ne!(key(&rd_of(7, 7.0)), key(&rd_of(7, 9.0)));
+        let mr_of = |r: u8| osu_menu::PlayOptions { map_mods: osu_menu::MapModOptions { mirror: Some(r), ..Default::default() }, ..Default::default() };
+        assert_ne!(key(&mr_of(0)), key(&mr_of(1)));
         let nf = osu_menu::PlayOptions { no_fail: true, blinds: true, assist: osu_menu::AssistOptions { spun_out: true, ..Default::default() }, ..Default::default() };
         assert_eq!(pp_mods(&nf), (osu_pp::Mods::NOMOD, false));
     }

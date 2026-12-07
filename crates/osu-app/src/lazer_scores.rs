@@ -67,6 +67,21 @@ fn rank_name(n: i64) -> &'static str {
     }
 }
 
+/// `ACRONYM:Property=value;...` for the settings of one mod of lazer's JSON (`snake_case` names, any value), in the form of
+/// `ScoreRecord::mod_specs`. `None` for a mod with no settings.
+fn spec_of(acronym: &str, settings: &Value) -> Option<String> {
+    let object = settings.as_object().filter(|o| !o.is_empty())?;
+    let pascal = |k: &str| k.split('_').map(|w| w.chars().next().map(|c| c.to_ascii_uppercase().to_string() + &w[c.len_utf8()..]).unwrap_or_default()).collect::<String>();
+    let parts: Vec<String> = object
+        .iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{}={s}", pascal(k)),
+            other => format!("{}={other}", pascal(k)),
+        })
+        .collect();
+    Some(format!("{acronym}:{}", parts.join(";")))
+}
+
 /// A score row of lazer as the record osu-rs lists. `None` for a score without a date or difficulty.
 // shortcut: the title, difficulty name, offsets and hit errors of a record are empty (lazer's score row has none of them); the rows and
 // the results panels read none of the first two. The mods are the acronyms with the speed as `rate` and the Difficulty Adjust values as overrides.
@@ -78,7 +93,7 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
     let stats: Value = serde_json::from_str(&s.statistics_json).unwrap_or(Value::Null);
     let max: Value = serde_json::from_str(&s.maximum_statistics_json).unwrap_or(Value::Null);
     let mods: Value = serde_json::from_str(&s.mods_json).unwrap_or(Value::Null);
-    let (mut codes, mut rate) = (Vec::new(), 1.0);
+    let (mut codes, mut rate, mut mod_specs) = (Vec::new(), 1.0, Vec::new());
     for m in mods.as_array().into_iter().flatten() {
         let Some(acronym) = m["acronym"].as_str() else { continue };
         let setting = |k: &str| m["settings"].get(k).and_then(Value::as_f64);
@@ -96,6 +111,9 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
             _ => {}
         }
         codes.push(acronym.to_string());
+        if let Some(spec) = spec_of(acronym, &m["settings"]) {
+            mod_specs.push(spec);
+        }
     }
     let basic = ["great", "ok", "meh", "miss", "large_tick_hit", "large_tick_miss", "slider_tail_hit", "small_tick_hit", "perfect"];
     let max_basic: u32 = basic.iter().map(|k| count(&max, k)).sum();
@@ -119,6 +137,7 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
         tail_miss: count(&max, "slider_tail_hit").saturating_sub(count(&stats, "slider_tail_hit")),
         max_basic,
         mods: codes,
+        mod_specs,
         rate,
         offset_fixed_ms: 0.0,
         offset_beatmap_ms: 0.0,
@@ -161,6 +180,18 @@ mod tests {
         assert_eq!(r.mods, ["HD", "DT", "AR9.5"]);
         assert_eq!(r.rate, 1.3);
         assert_eq!((r.rank.as_str(), r.passed), ("A", true));
+        // a speed or Difficulty Adjust keeps no entry besides its own codes; the mods with settings keep them
+        assert!(r.mod_specs.iter().all(|s| s.starts_with("DT:") || s.starts_with("DA:")));
+    }
+
+    #[test]
+    fn a_lazer_scores_mod_settings_are_kept() {
+        let r = record_of(&row(r#"[{"acronym":"HD","settings":{"only_fade_approach_circles":true}},{"acronym":"RD","settings":{"seed":5,"angle_sharpness":9.0}},{"acronym":"MR","settings":{"reflection":1}},{"acronym":"NF","settings":{}}]"#)).unwrap();
+        assert_eq!(r.mods, ["HD", "RD", "MR", "NF"]);
+        assert_eq!(r.mod_specs, ["HD:OnlyFadeApproachCircles=true", "RD:Seed=5;AngleSharpness=9.0", "MR:Reflection=1"]);
+        let mut seen = crate::scores::spec_settings(&r.mod_specs, "RD").unwrap();
+        seen.sort();
+        assert_eq!(seen, [("AngleSharpness", "9.0"), ("Seed", "5")]);
     }
 
     #[test]

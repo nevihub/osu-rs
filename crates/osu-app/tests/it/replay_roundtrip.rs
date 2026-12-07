@@ -38,6 +38,7 @@ fn record(md5: &str, mods: &[&str], rate: f64) -> osu_app::scores::ScoreRecord {
         tail_miss: 0,
         max_basic: 0,
         mods: mods.iter().map(|m| m.to_string()).collect(),
+        mod_specs: Vec::new(),
         rate,
         offset_fixed_ms: 0.0,
         offset_beatmap_ms: 0.0,

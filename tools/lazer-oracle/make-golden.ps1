@@ -197,6 +197,12 @@ if ($Stage -in 'judge', 'classic', 'assist', 'mods') {
                 & $dotnet $dll objects (Join-Path $maps "$name.osu") --mods $spec -o $out | Out-Null
                 if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
             }
+            # objects only (no judge files): Random after a vertical flip (HR, Mirror), where lazer's PathControlPoint keeps a zero's sign; Hidden with Target Practice (lazer's mod order: the oracle sorts by acronym like BeatmapDifficultyCache, the mod screen by type, both put Hidden first)
+            foreach ($spec in @('HR+RD:Seed=5;AngleSharpness=9', 'MR:Reflection=Vertical+RD:Seed=5;AngleSharpness=9', 'HD+TP:Seed=22')) {
+                $out = Join-Path $golden "$name.$(ConvertTo-ModsTag $spec).objects.json"
+                & $dotnet $dll objects (Join-Path $maps "$name.osu") --mods $spec -o $out | Out-Null
+                if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
+            }
                 }
         & $dotnet $dll mod-probe -o (Join-Path $golden 'mod-probe.json') | Out-Null
         if ($LASTEXITCODE -ne 0) { $failed += 'mod-probe.json' } else { $written++ }

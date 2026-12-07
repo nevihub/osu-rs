@@ -39,6 +39,8 @@ pub struct ModsKey {
     hp: Option<u32>,
     traceable: bool,
     hd_only_fade_approach_circles: bool,
+    /// Every other setting of the mods (Random's seed, Mirror's reflection, Magnetised's strength ...): two seeds of one map are two ratings.
+    settings: osu_pp::ModSettingsKey,
 }
 
 impl From<&osu_pp::Mods> for ModsKey {
@@ -52,6 +54,7 @@ impl From<&osu_pp::Mods> for ModsKey {
             hp: m.hp.map(f32::to_bits),
             traceable: m.traceable,
             hd_only_fade_approach_circles: m.hd_only_fade_approach_circles,
+            settings: m.settings_key(),
         }
     }
 }

@@ -795,9 +795,9 @@ fn local_offset_secs(_utc_now: i64) -> i64 {
 /// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
 /// a perfect play with its mods, and the map's circle size after the mods (the accuracy heatmap's radius). `None` when the map cannot be
 /// calculated.
-// shortcut: the mods of a record are its codes, so the settings are lazer's defaults: Hidden's "only fade approach circles", Magnetised,
-// Deflate and the like are not known, and neither are the seeds of Random and Target Practice (and Mirror's axes), so those three rate the
-// plain map; upgrade when the record keeps the settings. Classic ("CL") counts as lazer's default, the "no slider head accuracy" setting on.
+// The mods' settings come from the record's `mod_specs` (Hidden's "only fade approach circles", Classic, Magnetised, Deflate, the seeds of
+// Random and Target Practice, Mirror's axes). shortcut: a record with no spec for a mod (a line saved before the specs, an import without
+// settings) gets lazer's defaults, and Mirror, Random and Target Practice without their settings rate the plain map.
 pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(PerformanceBreakdown, f32)> {
     let mut mods = osu_pp::Mods::NOMOD;
     for code in &rec.mods {
@@ -815,9 +815,10 @@ pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(Performan
                 continue;
             }
         }
-        // every code of lazer's osu! ruleset is known to the calculator; Mirror, Random and Target Practice need settings the record has not
-        if !matches!(code.as_str(), "MR" | "RD" | "TP") {
-            let _ = mods.apply_code(code, &[]);
+        // every code of lazer's osu! ruleset is known to the calculator; Mirror, Random and Target Practice need the settings of the record
+        let settings = crate::scores::spec_settings(&rec.mod_specs, code).unwrap_or_default();
+        if !matches!(code.as_str(), "MR" | "RD" | "TP") || !settings.is_empty() {
+            let _ = mods.apply_code(code, &settings);
         }
     }
     if (rec.rate - 1.0).abs() > 1e-9 {
@@ -919,6 +920,58 @@ mod tests {
         assert_eq!(ev[0].result, HitResult::Great);
     }
 
+    /// A Random, Mirror or Target Practice play is rated on the map it was played on: the seed and the axis are in the record.
+    #[test]
+    fn a_record_rates_its_own_random_seed_mirror_axis_and_hidden_setting() {
+        let osu = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/maps/catmull.osu")).unwrap();
+        let rec = |mods: &[&str], specs: &[&str]| ScoreRecord {
+            md5: "m".into(),
+            set_id: None,
+            title: "t".into(),
+            difficulty: "d".into(),
+            date_ms: 1,
+            score: 0,
+            accuracy: 0.97,
+            max_combo: 200,
+            great: 300,
+            ok: 10,
+            meh: 2,
+            miss: 1,
+            tick_hit: 0,
+            tick_miss: 0,
+            tail_hit: 0,
+            tail_miss: 0,
+            max_basic: 0,
+            mods: mods.iter().map(|s| s.to_string()).collect(),
+            mod_specs: specs.iter().map(|s| s.to_string()).collect(),
+            rate: 1.0,
+            offset_fixed_ms: 0.0,
+            offset_beatmap_ms: 0.0,
+            offset_extra_ms: 0.0,
+            passed: true,
+            rank: "A".into(),
+            unstable_rate: None,
+            hit_errors: Vec::new(),
+            hit_results: Vec::new(),
+            spinner: Default::default(),
+        };
+        let total = |r: &ScoreRecord| performance_breakdown(r, &osu).unwrap().0.perfect_total;
+        let plain = total(&rec(&[], &[]));
+        let (a, b) = (total(&rec(&["RD"], &["RD:Seed=1"])), total(&rec(&["RD"], &["RD:Seed=2"])));
+        assert!(a != b && a != plain, "two seeds rate two maps: {a} {b} {plain}");
+        assert_eq!(a, total(&rec(&["RD"], &["RD:Seed=1;AngleSharpness=7"])));
+        let (h, v) = (total(&rec(&["MR"], &["MR:Reflection=Horizontal"])), total(&rec(&["MR"], &["MR:Reflection=Vertical"])));
+        assert!(h != plain || v != plain, "a mirrored map is not the plain one");
+        let (t1, t2) = (total(&rec(&["TP"], &["TP:Seed=1"])), total(&rec(&["TP"], &["TP:Seed=2"])));
+        assert!(t1 != plain && t1 != t2);
+        // Hidden's setting changes the rating
+        let hd = total(&rec(&["HD"], &[]));
+        let hd_only = total(&rec(&["HD"], &["HD:OnlyFadeApproachCircles=true"]));
+        assert!(hd != hd_only && hd != plain);
+        // without the settings the three map mods rate the plain map (a record from before the settings)
+        assert_eq!(total(&rec(&["RD"], &[])), plain);
+    }
+
     #[test]
     fn overrides_are_not_mods_and_auto_leads() {
         let m = acronyms(&["HD".into(), "AR9.0".into(), "DT".into()], true);
@@ -946,6 +999,7 @@ mod tests {
             tail_miss: 1,
             max_basic: 0,
             mods: vec!["HD".into()],
+            mod_specs: Vec::new(),
             rate: 1.0,
             offset_fixed_ms: 0.0,
             offset_beatmap_ms: 0.0,

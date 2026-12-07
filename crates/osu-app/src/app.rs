@@ -1024,6 +1024,7 @@ impl App {
             tail_miss: sm.tail_miss,
             max_basic: sm.max_basic,
             mods,
+            mod_specs: crate::scores::mod_specs_of(&self.mods, self.args.extras.only_fade_approach_circles),
             rate: self.rate,
             offset_fixed_ms: self.offsets.fixed_ms,
             offset_beatmap_ms: self.offsets.beatmap_ms,

@@ -50,6 +50,11 @@ pub struct ScoreRecord {
     pub max_basic: u32,
     /// Mod codes (`HD`, `DT`...), the speed mods included.
     pub mods: Vec<String>,
+    /// The settings of the mods whose settings change the map or its rating, one entry per mod in the form osu-core reads
+    /// (`RD:Seed=5;AngleSharpness=9`, `MR:Reflection=Vertical`, `TP:Seed=3;Metronome=true`, `HD:OnlyFadeApproachCircles=true`,
+    /// `CL:NoSliderHeadAccuracy=false`, `MG:AttractionStrength=0.9`: lazer's property names). A mod with no entry has lazer's defaults.
+    /// Empty: not recorded (a line written before this field existed), or no such mod.
+    pub mod_specs: Vec<String>,
     /// The play speed.
     pub rate: f64,
     /// Offsets in force (see `offsets.rs`): platform + global (x rate), the map's own, and the run's extra.
@@ -98,6 +103,42 @@ pub fn silver_mods<S: AsRef<str>>(codes: &[S]) -> bool {
     codes.iter().any(|c| matches!(c.as_ref(), "HD" | "FL"))
 }
 
+/// The `mod_specs` of a play: the settings of Hidden, Classic, Mirror, Random and Target Practice (the mods whose settings change the map or
+/// its rating), in lazer's property names. `only_fade_approach_circles` is Hidden's setting, which osu-core's `Mods` does not hold.
+pub fn mod_specs_of(mods: &osu_core::Mods, only_fade_approach_circles: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    if mods.hidden {
+        v.push(format!("HD:OnlyFadeApproachCircles={only_fade_approach_circles}"));
+    }
+    if let Some(c) = mods.classic {
+        v.push(format!(
+            "CL:NoSliderHeadAccuracy={};ClassicNoteLock={};AlwaysPlayTailSample={};FadeHitCircleEarly={};ClassicHealth={}",
+            c.no_slider_head_accuracy, c.classic_note_lock, c.always_play_tail_sample, c.fade_hit_circle_early, c.classic_health
+        ));
+    }
+    if let Some(m) = mods.mirror {
+        let name = match m.reflection {
+            osu_core::MirrorType::Horizontal => "Horizontal",
+            osu_core::MirrorType::Vertical => "Vertical",
+            osu_core::MirrorType::Both => "Both",
+        };
+        v.push(format!("MR:Reflection={name}"));
+    }
+    if let Some(r) = mods.random {
+        v.push(format!("RD:Seed={};AngleSharpness={}", r.seed, r.angle_sharpness));
+    }
+    if let Some(t) = mods.target_practice {
+        v.push(format!("TP:Seed={};Metronome={}", t.seed, t.metronome));
+    }
+    v
+}
+
+/// The settings `specs` hold for the mod `acronym`, as (name, value) pairs; `None` when no entry names that mod.
+pub fn spec_settings<'a>(specs: &'a [String], acronym: &str) -> Option<Vec<(&'a str, &'a str)>> {
+    let spec = specs.iter().find(|s| s.split(':').next() == Some(acronym))?;
+    Some(spec.split_once(':').map_or("", |(_, rest)| rest).split(';').filter_map(|a| a.split_once('=')).collect())
+}
+
 /// CRC-32 (the zip one) of `data`.
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
@@ -133,6 +174,7 @@ impl ScoreRecord {
             "tail_hit": self.tail_hit, "tail_miss": self.tail_miss,
             "max_basic": self.max_basic,
             "mods": self.mods,
+            "mod_specs": self.mod_specs,
             "rate": self.rate,
             "offset_fixed_ms": self.offset_fixed_ms,
             "offset_beatmap_ms": self.offset_beatmap_ms,
@@ -176,6 +218,7 @@ impl ScoreRecord {
             Some(v) if v.len() == 4 && v.iter().all(Option::is_some) => SpinnerCounts { small_hit: v[0].unwrap_or(0), small_max: v[1].unwrap_or(0), large_hit: v[2].unwrap_or(0), large_max: v[3].unwrap_or(0) },
             _ => SpinnerCounts::default(),
         };
+        let mod_specs: Vec<String> = d.get("mod_specs").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         Some(ScoreRecord {
             md5: s("md5")?.to_ascii_lowercase(),
             set_id: d.get("set_id").and_then(Value::as_u64),
@@ -195,6 +238,7 @@ impl ScoreRecord {
             tail_miss: n("tail_miss")?,
             max_basic: n("max_basic").unwrap_or(0),
             mods: d.get("mods")?.as_array()?.iter().map(|m| m.as_str().map(str::to_string)).collect::<Option<_>>()?,
+            mod_specs,
             rate: f("rate")?,
             offset_fixed_ms: f("offset_fixed_ms")?,
             offset_beatmap_ms: f("offset_beatmap_ms")?,
@@ -497,6 +541,7 @@ mod tests {
             tail_miss: 1,
             max_basic: 357,
             mods: vec!["HD".into(), "DT".into()],
+            mod_specs: Vec::new(),
             rate: 1.5,
             offset_fixed_ms: -10.0,
             offset_beatmap_ms: 12.1,
@@ -508,6 +553,34 @@ mod tests {
             hit_results: vec![4, 4, 4],
             spinner: SpinnerCounts { small_hit: 20, small_max: 24, large_hit: 3, large_max: 5 },
         }
+    }
+
+    /// The settings of the map mods are in the line, and a line written before them (no `mod_specs`) still reads, with none.
+    #[test]
+    fn the_mod_settings_of_a_play_are_saved_and_old_lines_still_read() {
+        let mods = osu_core::Mods::from_codes("HD+MR:Reflection=Vertical+RD:Seed=5;AngleSharpness=9.5").unwrap();
+        let specs = mod_specs_of(&mods, true);
+        assert_eq!(specs, ["HD:OnlyFadeApproachCircles=true", "MR:Reflection=Vertical", "RD:Seed=5;AngleSharpness=9.5"]);
+        let mut rec = sample("aaaa", 5, 1, true);
+        rec.mod_specs = specs;
+        assert_eq!(ScoreRecord::from_line(&rec.to_line()), Some(rec.clone()));
+        assert_eq!(spec_settings(&rec.mod_specs, "RD"), Some(vec![("Seed", "5"), ("AngleSharpness", "9.5")]));
+        assert_eq!(spec_settings(&rec.mod_specs, "TP"), None);
+        // an old line: the same JSON without the field (and its checksum)
+        let line = rec.to_line();
+        let text = line.split_once(' ').unwrap().1;
+        let mut d: serde_json::Value = serde_json::from_str(text).unwrap();
+        d.as_object_mut().unwrap().remove("mod_specs");
+        let old = d.to_string();
+        let old_line = format!("{:08x} {old}", crc32(old.as_bytes()));
+        let back = ScoreRecord::from_line(&old_line).unwrap();
+        assert!(back.mod_specs.is_empty());
+        assert_eq!(back.mods, rec.mods);
+        // Target Practice and Classic
+        let more = osu_core::Mods::from_codes("TP:Seed=3;Metronome=false+CL:NoSliderHeadAccuracy=false").unwrap();
+        let specs = mod_specs_of(&more, false);
+        assert!(specs.contains(&"TP:Seed=3;Metronome=false".to_string()));
+        assert!(specs.iter().any(|s| s.starts_with("CL:NoSliderHeadAccuracy=false;")));
     }
 
     fn temp_path(name: &str) -> (tempfile::TempDir, PathBuf) {
