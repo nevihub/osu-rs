@@ -13,6 +13,7 @@ such nodes by path and the playfield sits deeper in lazer's player tree than in 
 comparison keys them by class, type and start time).
 """
 import json
+import os
 import sys
 
 HIT_OBJECT_TYPES = ("DrawableHitCircle", "DrawableSlider", "DrawableSpinner")
@@ -21,6 +22,14 @@ LAYER_TYPES = ("FollowPointRenderer", "JudgementContainer", "OsuCursorContainer"
 
 def in_tree(path, root):
     return path == root or path.startswith(root + ".")
+
+
+ONLY = os.environ.get("OSU_LAZER_PF_ONLY")
+ONLY = ONLY.split(",") if ONLY else None
+
+
+def allowed(ty):
+    return ONLY is None or ty in ONLY
 
 
 def kept_nodes(nodes):
@@ -35,7 +44,7 @@ def kept_nodes(nodes):
             playfield = path
         if layer is not None and not in_tree(path, layer):
             layer = None
-        if layer is None and root is None and n["type"] in LAYER_TYPES and playfield is not None and path.startswith(playfield + "."):
+        if layer is None and root is None and n["type"] in LAYER_TYPES and allowed(n["type"]) and playfield is not None and path.startswith(playfield + "."):
             layer = path
             cursor = n["type"] == "OsuCursorContainer"
         if layer is not None:
@@ -43,7 +52,7 @@ def kept_nodes(nodes):
             n["path"] = ("cursor" + path[len(layer):]) if cursor else ("pf" + path[len(playfield):])
             out.append(n)
             continue
-        if n["type"] in HIT_OBJECT_TYPES and n.get("hit_object") is not None and (root is None or not path.startswith(root + ".")):
+        if n["type"] in HIT_OBJECT_TYPES and allowed(n["type"]) and n.get("hit_object") is not None and (root is None or not path.startswith(root + ".")):
             root = path if n.get("present") else None
         elif root is not None and not path.startswith(root + "."):
             root = None
@@ -62,7 +71,6 @@ def main(argv):
         s["nodes"] = kept_nodes(s["nodes"])
         s["node_count"] = len(s["nodes"])
     d["root"] = "hit object subtrees and playfield layers of: " + str(d.get("root", ""))
-    import os
     os.makedirs(os.path.dirname(os.path.abspath(argv[2])), exist_ok=True)
     with open(argv[2], "w", encoding="utf-8") as f:
         json.dump(d, f)

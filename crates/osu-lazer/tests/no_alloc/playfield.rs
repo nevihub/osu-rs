@@ -30,6 +30,16 @@ fn keep_backtrace(_n: usize) {
 
 #[test]
 fn steady_state_passes_do_not_allocate() {
+    steady_state(false);
+}
+
+/// The same with lazer's classic file skin (`SkinKind::Legacy`: hit circles, numbers, approach circles and judgements are its pieces).
+#[test]
+fn steady_state_passes_do_not_allocate_with_a_file_skin() {
+    steady_state(true);
+}
+
+fn steady_state(file_skin: bool) {
     let assets = root().join(".assets/lazer");
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
@@ -60,7 +70,19 @@ fn steady_state_passes_do_not_allocate() {
     tree.set_fonts(fonts);
     let r = tree.root();
     tree.set_size(r, v2(1920.0, 1080.0));
-    let mut playfield = Playfield::new(&mut tree, r, ClockId(0), Arc::clone(&playable), ArgonSkin::new(approach), pf_assets, 0);
+    let skin = if file_skin {
+        let folder = root().join(".assets/lazer-classic");
+        if !folder.join("hitcircle@2x.png").exists() {
+            skipped!(".assets/lazer-classic is missing");
+            return;
+        }
+        let src = osu_lazer::hud::legacy::FolderSkin::new(folder);
+        let legacy = osu_lazer::legacy::LegacyFieldSkin::load(&mut tree, &src, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures");
+        ArgonSkin::legacy(approach, Arc::new(legacy))
+    } else {
+        ArgonSkin::new(approach)
+    };
+    let mut playfield = Playfield::new(&mut tree, r, ClockId(0), Arc::clone(&playable), skin, pf_assets, 0);
     let mut gpu = Scene::new();
     let mut emitter = Emitter::new();
     let mut out: Vec<Judgement> = Vec::new();

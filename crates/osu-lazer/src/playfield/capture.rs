@@ -69,7 +69,11 @@ pub const LAYER_TYPES: [&str; 3] = ["FollowPointRenderer", "JudgementContainer",
 
 /// The hit object subtrees of the tree and the follow point and judgement layers of the playfield, as the oracle writes them with
 /// `--only-present` (a node that is not present is left out with everything under it).
-pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>) -> Vec<String> {
+///
+/// `only`: keeps only those hit object and layer types (a check of a port that is not finished; `check/subset_objects.py` reads
+/// `OSU_LAZER_PF_ONLY` with the same list for the golden). `None` keeps them all.
+pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>, only: Option<&[String]>) -> Vec<String> {
+    let allowed = |ty: &str| only.as_ref().is_none_or(|o| o.iter().any(|t| t == ty));
     let mut all = Vec::new();
     osu_ui::dump::dump_node(tree, tree.root(), &|id| osu_ui::dump::lifetime_state(tree, id), &mut all);
     let mut out = Vec::new();
@@ -90,7 +94,7 @@ pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>)
         if layer.as_ref().is_some_and(|l| path != *l && !path.starts_with(&format!("{l}."))) {
             layer = None;
         }
-        if layer.is_none() && top.is_none() && LAYER_TYPES.contains(&ty) && playfield.as_ref().is_some_and(|p| path.starts_with(&format!("{p}."))) {
+        if layer.is_none() && top.is_none() && LAYER_TYPES.contains(&ty) && allowed(ty) && playfield.as_ref().is_some_and(|p| path.starts_with(&format!("{p}."))) {
             layer = Some(path.clone());
             layer_is_cursor = ty == "OsuCursorContainer";
             skip = None;
@@ -112,7 +116,7 @@ pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>)
             out.push(v.to_string());
             continue;
         }
-        if v.get("hit_object").is_some() && matches!(ty, "DrawableHitCircle" | "DrawableSlider" | "DrawableSpinner") && top.as_ref().is_none_or(|t| !path.starts_with(&format!("{t}."))) {
+        if v.get("hit_object").is_some() && matches!(ty, "DrawableHitCircle" | "DrawableSlider" | "DrawableSpinner") && allowed(ty) && top.as_ref().is_none_or(|t| !path.starts_with(&format!("{t}."))) {
             top = Some(path.clone());
             top_ho = v["hit_object"].to_string();
             skip = None;
@@ -183,6 +187,8 @@ pub struct Capture {
     window: [f32; 2],
     live: Vec<crate::playfield::flashlight::LiveSlider>,
     stale: HashMap<String, serde_json::Value>,
+    /// the hit object and layer types a snapshot keeps (`None`: all), see `object_lines`
+    pub only: Option<Vec<String>>,
 }
 
 impl Capture {
@@ -218,6 +224,8 @@ impl Capture {
         let first = &playable.objects[0];
         let driver = ReplayPasses::new(&frames, first.start_time, first.time_preempt, STEP_MS);
 
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts());
         let mut textures = TextureStore::new(assets(), "resources", 2.0);
         let approach = textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer");
         let skin = match kind {
@@ -229,6 +237,12 @@ impl Capture {
                 let asterisk = crate::triangles::load_asterisk(&fa).expect("asterisk glyph");
                 ArgonSkin::triangles(approach, TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() })
             }
+            SkinKind::Legacy => {
+                // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
+                let folder = crate::hud::legacy::FolderSkin::new(root.join(".assets/lazer-classic"));
+                let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures");
+                ArgonSkin::legacy(approach, Arc::new(legacy))
+            }
         };
         let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
         let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
@@ -239,7 +253,7 @@ impl Capture {
         crate::rng::reseed(crate::rng::ORACLE_SEED);
         // (the Triangles skin's pieces draw from seeded generators, and its judgements from none)
         let predraws = match (kind, map) {
-            (SkinKind::Triangles, _) => 0,
+            (SkinKind::Triangles | SkinKind::Legacy, _) => 0,
             (_, "linear" | "spinner_heavy") => 14,
             (_, "repeat_sliders") => 10,
             _ => 10,
@@ -247,8 +261,6 @@ impl Capture {
         for _ in 0..predraws {
             crate::rng::next_single();
         }
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts());
         let tree_root = tree.root();
         tree.set_size(tree_root, v2(width as f32, height as f32));
         let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), Arc::clone(&playable), skin, pf_assets, 0);
@@ -262,7 +274,7 @@ impl Capture {
         });
         let flashlight = codes.contains("FL").then(|| crate::playfield::flashlight::Flashlight::new(crate::playfield::flashlight::FlashlightSettings::default()));
         let breaks = BreakTracker::new(gameplay_start_time(Some((first.start_time, first.time_preempt))), playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new() }
+        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new(), only: None }
     }
 
     /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
@@ -309,7 +321,7 @@ impl Capture {
                 }
                 // SpriteText.Size computes the characters when it is read (the oracle reads every node)
                 self.tree.flush_text();
-                let lines = object_lines(&self.tree, &mut self.stale);
+                let lines = object_lines(&self.tree, &mut self.stale, self.only.as_deref());
                 self.playfield.finish_frame(&mut self.tree);
                 return lines;
             }

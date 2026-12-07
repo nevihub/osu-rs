@@ -1,0 +1,302 @@
+//! The legacy judgement pieces: `LegacyJudgementPieceOld`, `LegacyJudgementPieceNew` (with its `ParticleExplosion`),
+//! `LegacyJudgementPieceSliderTickHit`, and the `lighting` sprite.
+//!
+//! lazer: osu.Game/Skinning/LegacyJudgementPieceOld.cs, LegacyJudgementPieceNew.cs, osu.Game/Graphics/ParticleExplosion.cs,
+//! osu.Game.Rulesets.Osu/Skinning/Legacy/LegacyJudgementPieceSliderTickHit.cs, OsuLegacySkinTransformer.cs
+//! (`SkinComponentLookup<HitResult>`), osu.Game/Skinning/LegacySkin.cs (`getJudgementAnimation`, `getParticleTexture`).
+//!
+//! shortcut: a judgement whose skin has numbered frames (`hit300-0`, ...) shows its first frame (no `TextureAnimation` clock), and
+//! plays none of the pieces' transforms, as lazer does for an animation; upgrade with a frame clock.
+
+use super::skin::LegacyFieldSkin;
+use osu_judge::HitResult;
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Easing, Kind, NodeId, Op, Texture, Tree};
+
+/// `particleCount` and `duration` of `new ParticleExplosion(particleTexture, 150, 1600)`
+const PARTICLE_COUNT: usize = 150;
+const PARTICLE_DURATION: f64 = 1600.0;
+
+/// lazer: HitResultExtensions.IsMiss
+pub fn is_miss(result: HitResult) -> bool {
+    matches!(result, HitResult::IgnoreMiss | HitResult::Miss | HitResult::SmallTickMiss | HitResult::LargeTickMiss | HitResult::ComboBreak)
+}
+
+/// lazer: ParticleExplosion.ParticlePart
+#[derive(Clone, Copy, Debug)]
+pub struct ParticlePart {
+    pub distance: f32,
+    pub duration: f64,
+    pub direction: f32,
+}
+
+/// lazer: the `ParticleExplosion` of a `LegacyJudgementPieceNew`: its node and what its draw node reads.
+pub struct Particles {
+    pub node: NodeId,
+    pub texture: Texture,
+    /// `startTime`: where `Restart` found the transform start time
+    pub start_time: f64,
+    pub parts: Vec<ParticlePart>,
+}
+
+impl Particles {
+    /// lazer: ParticleExplosion.Restart (`startTime`, the fade, and 150 new parts drawn from the framework's `RNG`).
+    pub fn restart(&mut self, tree: &mut Tree) {
+        self.start_time = tree.transform_start_time(self.node);
+        tree.apply_op(self.node, Op::FadeOutFromOne { duration: PARTICLE_DURATION, easing: Easing::None });
+        self.parts.clear();
+        for _ in 0..PARTICLE_COUNT {
+            // `distance = RNG.NextSingle(0.5f)`, `duration = RNG.NextDouble(availableDuration / 3, availableDuration)`,
+            // `direction = RNG.NextSingle(0, MathF.PI * 2)`
+            let distance = crate::rng::next_single() * 0.5;
+            let duration = crate::rng::next_double_range(PARTICLE_DURATION / 3.0, PARTICLE_DURATION);
+            let direction = crate::rng::next_single() * (std::f32::consts::PI * 2.0);
+            self.parts.push(ParticlePart { distance, duration, direction });
+        }
+    }
+}
+
+/// How the judgement of a result is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PieceStyle {
+    /// `LegacyJudgementPieceOld`
+    Old,
+    /// `LegacyJudgementPieceNew` (the skin has the result's particle texture)
+    New,
+    /// `LegacyJudgementPieceSliderTickHit`
+    TickHit,
+}
+
+/// One built legacy judgement body (the `Drawable` of the `SkinnableDrawable`).
+pub struct LegacyBody {
+    pub style: PieceStyle,
+    pub piece: NodeId,
+    /// the sprite (or first frame) of the judgement text
+    pub main: NodeId,
+    /// `temporaryOldStyle` of a new piece: the old piece, and its sprite
+    pub temporary: Option<(NodeId, NodeId)>,
+    pub particles: Option<Particles>,
+    /// the node `GetAboveHitObjectsProxiedContent` proxies: the old piece, the temporary old piece of a new one, or the tick sprite
+    pub above: NodeId,
+    /// more than one frame: no transforms (the animation plays them)
+    pub animated: bool,
+    /// `LoadComplete` has run (the judgement was in the tree once)
+    loaded: bool,
+}
+
+fn centre(tree: &mut Tree, n: NodeId) {
+    tree.set_anchor(n, Anchor::CENTRE);
+    tree.set_origin(n, Anchor::CENTRE);
+}
+
+/// What `OsuLegacySkinTransformer` / `LegacySkin` give for `result`: `None` when the skin has no component (the default judgement is
+/// shown).
+pub fn style_for(skin: &LegacyFieldSkin, result: HitResult) -> Option<PieceStyle> {
+    match result {
+        HitResult::LargeTickHit | HitResult::SliderTailHit => {
+            // `getSliderPointTexture`: only a skin older than version 2 has one
+            let old = skin.config.version.is_some_and(|v| v < 2.0);
+            let tex = if result == HitResult::LargeTickHit { &skin.slider_point_30 } else { &skin.slider_point_10 };
+            (old && tex.is_some()).then_some(PieceStyle::TickHit)
+        }
+        HitResult::Miss | HitResult::LargeTickMiss | HitResult::IgnoreMiss | HitResult::Meh | HitResult::Ok | HitResult::Great => {
+            let pics = skin.judgement(result_name(result))?;
+            if pics.particle.is_some() { Some(PieceStyle::New) } else { Some(PieceStyle::Old) }
+        }
+        _ => None,
+    }
+}
+
+/// The key of `LegacyFieldSkin::judgements`.
+fn result_name(result: HitResult) -> &'static str {
+    match result {
+        HitResult::Miss => "Miss",
+        HitResult::LargeTickMiss => "LargeTickMiss",
+        HitResult::IgnoreMiss => "IgnoreMiss",
+        HitResult::Meh => "Meh",
+        HitResult::Ok => "Ok",
+        _ => "Great",
+    }
+}
+
+/// `new LegacyJudgementPieceOld(result, createMainDrawable, finalScale, forceTransforms)`: its node and the main sprite.
+fn add_old(tree: &mut Tree, parent: NodeId, frame: &Texture) -> (NodeId, NodeId) {
+    let piece = tree.add(parent, Kind::Container);
+    tree.set_type_name(piece, "LegacyJudgementPieceOld");
+    tree.set_auto_size_axes(piece, Axes::BOTH);
+    centre(tree, piece);
+    let main = tree.add(piece, Kind::Sprite);
+    tree.set_texture(main, Some(frame.clone()));
+    (piece, main)
+}
+
+/// Builds the body of `result` under `parent` (the `SkinnableDrawable`), or `None` when the skin gives none.
+pub fn create(tree: &mut Tree, parent: NodeId, skin: &LegacyFieldSkin, result: HitResult) -> Option<LegacyBody> {
+    let style = style_for(skin, result)?;
+    if style == PieceStyle::TickHit {
+        let tex = if result == HitResult::LargeTickHit { skin.slider_point_30.clone() } else { skin.slider_point_10.clone() };
+        let sprite = tree.add(parent, Kind::Sprite);
+        tree.set_type_name(sprite, "LegacyJudgementPieceSliderTickHit");
+        tree.set_texture(sprite, tex);
+        centre(tree, sprite);
+        return Some(LegacyBody { style, piece: sprite, main: sprite, temporary: None, particles: None, above: sprite, animated: false, loaded: true });
+    }
+    let pics = skin.judgement(result_name(result))?;
+    let frame = pics.frames.first()?.clone();
+    let animated = pics.frames.len() > 1;
+    if style == PieceStyle::Old {
+        let (piece, main) = add_old(tree, parent, &frame);
+        return Some(LegacyBody { style, piece, main, temporary: None, particles: None, above: piece, animated, loaded: true });
+    }
+    // LegacyJudgementPieceNew
+    let piece = tree.add(parent, Kind::Container);
+    tree.set_type_name(piece, "LegacyJudgementPieceNew");
+    tree.set_auto_size_axes(piece, Axes::BOTH);
+    centre(tree, piece);
+    let main = tree.add(piece, Kind::Sprite);
+    tree.set_texture(main, Some(frame.clone()));
+    centre(tree, main);
+    let particle_texture = pics.particle.clone().expect("a new-style piece has a particle texture");
+    // `ParticleExplosion(particleTexture, 150, 1600) { Size = 140, Depth = float.MaxValue, Anchor/Origin = Centre }`, additive
+    let node = tree.add_with_depth(piece, Kind::Sprite, f32::MAX);
+    tree.set_type_name(node, "ParticleExplosion");
+    tree.set_texture(node, Some(particle_texture.clone()));
+    tree.set_size(node, v2(140.0, 140.0));
+    centre(tree, node);
+    tree.set_blending(node, BlendingParameters::ADDITIVE);
+    let particles = Particles { node, texture: particle_texture, start_time: 0.0, parts: Vec::with_capacity(PARTICLE_COUNT) };
+    // (`ParticleExplosion.LoadComplete` calls `Restart()` when the judgement is first added to the tree: see `load_complete`)
+    let mut temporary = None;
+    let mut above = piece;
+    if !is_miss(result) {
+        // `temporaryOldStyle = new LegacyJudgementPieceOld(result, createMainDrawable, 1.05f, true) { Blending = Additive, Centre }`
+        let (old, old_main) = add_old(tree, piece, &frame);
+        tree.set_blending(old, BlendingParameters::ADDITIVE);
+        centre(tree, old);
+        temporary = Some((old, old_main));
+        above = old;
+    }
+    Some(LegacyBody { style, piece, main, temporary, particles: Some(particles), above, animated, loaded: false })
+}
+
+/// `LegacyJudgementPieceOld.PlayAnimation`, inside the sequence the caller began at the result's time.
+fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f32>, final_scale: f32, force_transforms: bool, animated: bool) {
+    const FADE_IN_LENGTH: f64 = 120.0;
+    const FADE_OUT_DELAY: f64 = 500.0;
+    const FADE_OUT_LENGTH: f64 = 600.0;
+    tree.apply_op(piece, Op::FadeInFromZero { duration: FADE_IN_LENGTH, easing: Easing::None });
+    let s = tree.delay(piece, FADE_OUT_DELAY);
+    tree.seq_append_op(s, Op::FadeOut { duration: FADE_OUT_LENGTH, easing: Easing::None });
+
+    // legacy judgements don't play any transforms if they are an animation.... UNLESS they are the temporary displayed judgement from new piece.
+    if animated && !force_transforms {
+        return;
+    }
+    let scale = |s: f32, duration: f64, easing: Easing| Op::ScaleTo { scale: v2(s, s), duration, easing };
+    if is_miss(result) {
+        if result != HitResult::Miss {
+            // missed ticks / slider end don't get the normal animation
+            tree.apply_op(piece, scale(1.2, 0.0, Easing::None));
+            tree.apply_op(piece, scale(1.0, 100.0, Easing::In));
+            let s = tree.delay(piece, FADE_OUT_DELAY / 2.0);
+            tree.seq_append_op(s, Op::FadeOut { duration: FADE_OUT_LENGTH, easing: Easing::None });
+        } else {
+            tree.apply_op(piece, scale(1.6, 0.0, Easing::None));
+            tree.apply_op(piece, scale(1.0, 100.0, Easing::In));
+            if version.is_some_and(|v| v > 1.0) {
+                tree.apply_op(piece, Op::MoveTo { position: v2(0.0, -5.0), duration: 0.0, easing: Easing::None });
+                tree.apply_op(piece, Op::MoveToOffset { offset: v2(0.0, 80.0), duration: FADE_OUT_DELAY + FADE_OUT_LENGTH, easing: Easing::In });
+            }
+            // RNG.NextSingle(-8.6f, 8.6f)
+            let rotation = -8.6f32 + crate::rng::next_single() * (8.6f32 - -8.6f32);
+            tree.apply_op(piece, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+            let q = tree.apply_op(piece, Op::RotateTo { rotation, duration: FADE_IN_LENGTH, easing: Easing::None });
+            let q = tree.seq_then(q, 0.0);
+            tree.seq_append_op(q, Op::RotateTo { rotation: rotation * 2.0, duration: FADE_OUT_DELAY + FADE_OUT_LENGTH - FADE_IN_LENGTH, easing: Easing::In });
+        }
+    } else {
+        let q = tree.apply_op(piece, scale(0.6, 0.0, Easing::None));
+        let q = tree.seq_then(q, 0.0);
+        let q = tree.seq_append_op(q, scale(1.1, FADE_IN_LENGTH * 0.8, Easing::None)); // t = 0.8
+        let q = tree.seq_then(q, 0.0);
+        let q = tree.seq_delay(q, FADE_IN_LENGTH * 0.2); // t = 1.0
+        let q = tree.seq_append_op(q, scale(0.9, FADE_IN_LENGTH * 0.2, Easing::None)); // t = 1.2
+        let q = tree.seq_then(q, 0.0);
+        // stable dictates scale of 0.9->1 over time 1.0 to 1.4, but we are already at 1.2, so the value is forced to 0.95 first
+        let q = tree.seq_append_op(q, scale(0.95, 0.0, Easing::None));
+        tree.seq_append_op(q, scale(final_scale, FADE_IN_LENGTH * 0.2, Easing::None)); // t = 1.4
+    }
+}
+
+/// `IAnimatableJudgement.PlayAnimation` of the body, inside the absolute sequence the caller began at the result's time.
+pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, result: HitResult) {
+    let version = skin.config.version;
+    match body.style {
+        PieceStyle::TickHit => {
+            // LegacyJudgementPieceSliderTickHit.PlayAnimation
+            let q = tree.apply_op(body.piece, Op::MoveToOffset { offset: v2(0.0, -10.0), duration: 300.0, easing: Easing::Out });
+            let q = tree.seq_then(q, 0.0);
+            tree.seq_append_op(q, Op::FadeOut { duration: 60.0, easing: Easing::None });
+        }
+        PieceStyle::Old => play_old(tree, body.piece, result, version, 1.0, false, body.animated),
+        PieceStyle::New => {
+            const FADE_IN_LENGTH: f64 = 120.0;
+            const FADE_OUT_DELAY: f64 = 500.0;
+            const FADE_OUT_LENGTH: f64 = 600.0;
+            if let Some(p) = body.particles.as_mut() {
+                // start the particles already some way into their animation to break cluster away from centre
+                tree.begin_delayed_sequence(p.node, -100.0, true);
+                p.restart(tree);
+                tree.end_delayed_sequence(p.node, -100.0, true);
+            }
+            tree.apply_op(body.piece, Op::FadeInFromZero { duration: FADE_IN_LENGTH, easing: Easing::None });
+            let s = tree.delay(body.piece, FADE_OUT_DELAY);
+            tree.seq_append_op(s, Op::FadeOut { duration: FADE_OUT_LENGTH, easing: Easing::None });
+            // new style non-miss judgements show the original style temporarily, with additive colour
+            if let Some((old, _)) = body.temporary {
+                play_old(tree, old, result, version, 1.05, true, body.animated);
+                // Hide() => this.FadeOut()
+                tree.apply_op(old, Op::FadeOut { duration: 0.0, easing: Easing::None });
+                let s = tree.delay(old, -16.0);
+                let s = tree.seq_append_op(s, Op::FadeTo { alpha: 0.5, duration: 56.0, easing: Easing::Out });
+                let s = tree.seq_then(s, 0.0);
+                tree.seq_append_op(s, Op::FadeOut { duration: 300.0, easing: Easing::None });
+            }
+            // legacy judgements don't play any transforms if they are an animation
+            if body.animated {
+                return;
+            }
+            tree.apply_op(body.main, Op::ScaleTo { scale: v2(0.9, 0.9), duration: 0.0, easing: Easing::None });
+            tree.apply_op(body.main, Op::ScaleTo { scale: v2(1.05, 1.05), duration: FADE_OUT_DELAY + FADE_OUT_LENGTH, easing: Easing::None });
+        }
+    }
+}
+
+/// `ParticleExplosion.LoadComplete` (`Restart()`), in the frame the judgement is first added to the tree: after `PrepareForUse` ran
+/// `PlayAnimation`, outside its sequence. The particles start again from the clock's time.
+pub fn load_complete(tree: &mut Tree, body: &mut LegacyBody) {
+    if std::mem::replace(&mut body.loaded, true) {
+        return;
+    }
+    if let Some(p) = body.particles.as_mut() {
+        p.restart(tree);
+    }
+}
+
+/// The node whose `LatestTransformEndTime` is the judgement's own lifetime (`JudgementBody.Drawable`).
+pub fn body_node(body: &LegacyBody) -> NodeId {
+    body.piece
+}
+
+/// `ApplyTransformsAt(double.MinValue)` of a pooled judgement: the body is back at what its constructor made.
+pub fn reset(tree: &mut Tree, body: &LegacyBody) {
+    for n in [Some(body.piece), body.temporary.map(|t| t.0)].into_iter().flatten() {
+        tree.set_alpha(n, 1.0);
+        tree.set_scale(n, v2(1.0, 1.0));
+        tree.set_position(n, v2(0.0, 0.0));
+        tree.set_rotation(n, 0.0);
+    }
+    tree.set_scale(body.main, v2(1.0, 1.0));
+    if let Some(p) = &body.particles {
+        tree.set_alpha(p.node, 1.0);
+    }
+}

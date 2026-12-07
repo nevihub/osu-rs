@@ -40,16 +40,16 @@ pub struct LegacyFontStore {
     pub overlap: f32,
 }
 
-/// The names the glyphs of each of the three fonts of a skin have in lazer's texture store (`score-0@2x`), by character: the namer of
+/// The names the glyphs of each of the four fonts of a skin have in lazer's texture store (`score-0@2x`), by character: the namer of
 /// `FontStore::name_last_font_textures` is a plain `fn`, so it reads them from here.
-static NAMES: Mutex<[Option<HashMap<char, String>>; 3]> = Mutex::new([None, None, None]);
+static NAMES: Mutex<[Option<HashMap<char, String>>; 4]> = Mutex::new([None, None, None, None]);
 
 fn glyph_texture_name<const SLOT: usize>(c: char) -> String {
     NAMES.lock().ok().and_then(|g| g[SLOT].as_ref().and_then(|m| m.get(&c).cloned())).unwrap_or_else(|| format!("legacy-font-{SLOT}-{}", lookup_name(c)))
 }
 
 impl LegacyFontStore {
-    /// `LegacyGlyphStore` of `prefix` over the skin chain. `slot` (0 score, 1 combo, 2 score entry) keeps the atlas names of the fonts apart.
+    /// `LegacyGlyphStore` of `prefix` over the skin chain. `slot` (0 score, 1 combo, 2 score entry, 3 hit circle number) keeps the atlas names of the fonts apart.
     pub fn build(tree: &mut Tree, src: &dyn LegacySkinSource, prefix: &str, overlap: f32, slot: usize) -> Result<LegacyFontStore, FontError> {
         let mut found: Vec<(char, SkinImage)> = Vec::new();
         for c in GLYPHS.chars() {
@@ -122,6 +122,7 @@ impl LegacyFontStore {
         let namer: fn(char) -> String = match slot {
             0 => glyph_texture_name::<0>,
             1 => glyph_texture_name::<1>,
+            3 => glyph_texture_name::<3>,
             _ => glyph_texture_name::<2>,
         };
         store.name_last_font_textures(UiStore::Textures, namer);

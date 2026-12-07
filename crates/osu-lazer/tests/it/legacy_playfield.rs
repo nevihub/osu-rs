@@ -1,0 +1,95 @@
+//! The legacy (file skin) playfield, lazer's "classic" skin, against lazer's own `Player` (oracle `ui-tree player --skin classic
+//! --step-ms 4`, goldens in `reference/golden/ui/legacy-playfield`, made by `check/capture_legacy_playfield.sh`): our tree at each
+//! snapshot's gameplay time, reduced to the hit object subtrees, must match the oracle's with `ui_compare.py tree` at its own
+//! tolerances (geometry 0.5 px at 1920 px, colour and alpha 1/255, text, texture and paint order exact). The replay is lazer's
+//! autoplay (`reference/golden/<map>.NM.autoplay.json`). No GPU needed.
+//!
+//! Skips (and says so) when the goldens, `.assets/lazer`, `.assets/lazer-classic`, the reference maps or python are missing.
+
+use osu_lazer::argon::SkinKind;
+use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json_skin, Capture};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use crate::common::python;
+
+fn out_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("osu-lazer-legacy-playfield-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn run(py: &str, args: &[&Path]) -> Result<String, String> {
+    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if out.status.success() { Ok(text) } else { Err(text) }
+}
+
+/// `map`: the reference map (and its autoplay golden); `golden`: the oracle dump's name in `legacy-playfield`.
+/// `only`: the hit object and layer types that are ported and checked so far (`None`: all of them).
+fn check(map: &str, golden: &str, only: Option<&[&str]>) {
+    let dump = root().join(format!("reference/golden/ui/legacy-playfield/{golden}.json"));
+    let ok = dump.exists()
+        && assets().join("Fonts.Torus.Torus-Regular.bin").exists()
+        && root().join(".assets/lazer-classic/hitcircle@2x.png").exists()
+        && root().join(format!("reference/maps/{map}.osu")).exists()
+        && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
+    let Some(py) = python().filter(|_| ok) else {
+        skipped!("python, {} or the lazer assets are missing", dump.display());
+        return;
+    };
+    let dir = out_dir(golden);
+    let subset = dir.join("golden-subset.json");
+    let mut subset_cmd = Command::new(py);
+    subset_cmd.arg("-I").arg(root().join("crates/osu-lazer/check/subset_objects.py")).arg(&dump).arg(&subset);
+    if let Some(only) = only {
+        subset_cmd.env("OSU_LAZER_PF_ONLY", only.join(","));
+    }
+    let made = subset_cmd.output().expect("python runs");
+    assert!(made.status.success(), "subset of the golden: {}", String::from_utf8_lossy(&made.stderr));
+
+    let snaps = oracle_snaps(&dump);
+    let mut cap = Capture::with_skin(map, 1920, 1080, SkinKind::Legacy);
+    cap.only = only.map(|o| o.iter().map(|t| t.to_string()).collect());
+    let mut json = String::new();
+    for (i, s) in snaps.iter().enumerate() {
+        let lines = cap.advance_to(s.gameplay);
+        json.push_str(&snapshot_json_skin("classic", map, 1920, 1080, s, "", &lines, i == 0));
+    }
+    json.push_str("]}");
+    let ours = dir.join("ours.json");
+    std::fs::write(&ours, json).expect("write ours");
+
+    let result = run(py, &[&root().join("tools/ui-compare/ui_compare.py"), Path::new("tree"), &subset, &ours]);
+    match result {
+        Ok(text) => {
+            eprintln!("{map}: {}", text.lines().last().unwrap_or(""));
+            // OSU_LAZER_KEEP=1 keeps both dumps and prints the whole comparison
+            if std::env::var_os("OSU_LAZER_KEEP").is_some() {
+                eprintln!("{text}
+kept in {}", dir.display());
+            } else {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        Err(e) => panic!("{map}: tree check against {} failed (ours kept in {}):\n{e}", dump.display(), dir.display()),
+    }
+}
+
+/// Hit circles, approach circles, combo numbers and judgements are ported; sliders, spinners, follow points and the cursor are not
+/// (see `legacy` and the report), so the other hit object and layer types stay out of the compare until they are.
+const COVERED: Option<&[&str]> = Some(&["DrawableHitCircle", "JudgementContainer"]);
+
+#[test]
+fn linear_matches_lazer() {
+    check("linear", "linear", COVERED);
+}
+
+#[test]
+fn repeat_sliders_match_lazer() {
+    check("repeat_sliders", "repeat", COVERED);
+}
+
+#[test]
+fn spinner_matches_lazer() {
+    check("spinner_heavy", "spinner", COVERED);
+}

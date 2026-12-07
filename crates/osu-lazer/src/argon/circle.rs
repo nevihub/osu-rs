@@ -17,6 +17,7 @@ use super::pieces::{add_default_approach_circle, update_circulars, OBJECT_DIMENS
 use super::samples::add_samples;
 use super::skin::ArgonSkin;
 use super::visibility::ObjectVisibility;
+use crate::legacy::circle::{add_approach_circle, CircleKind, LegacyMainCirclePiece};
 use crate::triangles::main_circle_piece::MainCirclePiece as TrianglesMainCirclePiece;
 use osu_core::{HitObject, HitObjectKind, HitWindows};
 use osu_ui::node::HitObjectInfo;
@@ -90,6 +91,8 @@ pub enum CirclePieceKind {
     Argon(ArgonMainCirclePiece),
     /// lazer: Skinning/Default/MainCirclePiece (the Triangles skin's)
     Triangles(TrianglesMainCirclePiece),
+    /// lazer: Skinning/Legacy/LegacyMainCirclePiece (a file skin's)
+    Legacy(LegacyMainCirclePiece),
 }
 
 impl CirclePieceKind {
@@ -98,6 +101,7 @@ impl CirclePieceKind {
         match self {
             CirclePieceKind::Argon(p) => p.set_index_in_combo(tree, index),
             CirclePieceKind::Triangles(p) => p.set_index_in_combo(tree, index),
+            CirclePieceKind::Legacy(p) => p.set_index_in_combo(tree, index),
         }
     }
 
@@ -106,6 +110,7 @@ impl CirclePieceKind {
         match self {
             CirclePieceKind::Argon(p) => p.set_accent_colour(tree, colour),
             CirclePieceKind::Triangles(p) => p.set_accent_colour(tree, colour),
+            CirclePieceKind::Legacy(p) => p.set_accent_colour(tree, colour),
         }
     }
 
@@ -115,6 +120,7 @@ impl CirclePieceKind {
         match self {
             CirclePieceKind::Argon(p) => p.rebuild_state_transforms(tree, hit_state_update_time, state),
             CirclePieceKind::Triangles(p) => p.update_state_transforms(tree, state_update_time, hit_state_update_time, state),
+            CirclePieceKind::Legacy(p) => p.update_state_transforms(tree, hit_state_update_time, state),
         }
     }
 
@@ -123,6 +129,7 @@ impl CirclePieceKind {
         match self {
             CirclePieceKind::Argon(p) => p.update_state_transforms(tree, hit_state_update_time, state),
             CirclePieceKind::Triangles(p) => p.update_state_transforms(tree, state_update_time, hit_state_update_time, state),
+            CirclePieceKind::Legacy(p) => p.update_state_transforms(tree, hit_state_update_time, state),
         }
     }
 
@@ -257,6 +264,11 @@ impl DrawableHitCircle {
         tree.set_type_name(circle_piece, "SkinnableDrawable");
         centre(tree, circle_piece);
         let mut piece = match &skin.triangles {
+            _ if skin.is_legacy() => {
+                let legacy = skin.legacy.as_ref().expect("a legacy skin has its pictures");
+                let kind = if obj.kind == "SliderHeadCircle" { CircleKind::SliderHead } else { CircleKind::HitCircle };
+                CirclePieceKind::Legacy(LegacyMainCirclePiece::add(tree, circle_piece, legacy, kind, skin.hit_animations))
+            }
             Some(textures) if skin.is_triangles() => CirclePieceKind::Triangles(TrianglesMainCirclePiece::add(tree, circle_piece, obj.start_time, obj.kind, textures, &mut circulars)),
             _ => CirclePieceKind::Argon(ArgonMainCirclePiece::add(tree, circle_piece, obj.outer_fill, skin.hit_lighting, &mut circulars)),
         };
@@ -264,7 +276,10 @@ impl DrawableHitCircle {
         let approach_circle = tree.add(shake_container, Kind::Container);
         tree.set_type_name(approach_circle, "ProxyableSkinnableDrawable");
         centre(tree, approach_circle);
-        let approach_sprite = add_default_approach_circle(tree, approach_circle, &skin.approach_circle);
+        let approach_sprite = match &skin.legacy {
+            Some(legacy) if skin.is_legacy() => add_approach_circle(tree, approach_circle, legacy),
+            _ => add_default_approach_circle(tree, approach_circle, &skin.approach_circle),
+        };
         centre(tree, approach_sprite);
         tree.set_relative_size_axes(approach_circle, Axes::BOTH);
         tree.set_alpha(approach_circle, 0.0);

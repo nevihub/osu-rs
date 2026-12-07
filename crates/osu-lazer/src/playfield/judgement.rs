@@ -23,7 +23,10 @@ use crate::argon::pieces::{add_circle, add_ring_piece, update_circulars};
 use crate::hud::util::colour_for_hit_result;
 use crate::text::add_osu_sprite_text;
 use osu_judge::HitResult;
+use crate::legacy::judgement::LegacyBody;
+use crate::legacy::LegacyFieldSkin;
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, FontWeight, Kind, NodeId, Op, OsuFont, Tree, Typeface};
+use std::sync::Arc;
 
 /// DrawableJudgement.judgement_size
 const JUDGEMENT_SIZE: f32 = 128.0;
@@ -85,6 +88,9 @@ struct PooledJudgement {
     content: Body,
     circulars: Vec<NodeId>,
     triangles: bool,
+    /// the file skin the body was made for, and the body (`Body::Legacy`)
+    legacy: Option<Arc<LegacyFieldSkin>>,
+    lbody: Option<LegacyBody>,
 }
 
 /// One shown judgement.
@@ -95,6 +101,8 @@ struct Shown {
     /// what `PrepareForUse` still has to do: lazer's pool hands the drawable over in the update of the hit object, after the judgement
     /// layer's update of this frame, so it sits in the tree unloaded (`Ready`, not alive, at the origin) until the layer's next update.
     pending: Option<Pending>,
+    /// the legacy body's `LoadComplete` (particle restart) is due at the next pass's clock
+    load_due: bool,
 }
 
 /// What `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` act on.
@@ -111,6 +119,8 @@ enum Body {
     Text { piece: NodeId, text: NodeId, ring: Option<NodeId> },
     /// The Triangles skin's `OsuJudgementPiece` (nothing is proxied above the hit objects)
     Default { piece: NodeId, text: NodeId },
+    /// A file skin's piece: `PooledJudgement::lbody`
+    Legacy,
 }
 
 /// The judgements on screen and their per-`HitResult` pools (lazer: `JudgementPooler<DrawableOsuJudgement>`).
@@ -133,11 +143,13 @@ pub struct Judged {
     pub accent: Color4,
     /// the Triangles skin's pieces
     pub triangles: bool,
+    /// the file skin's pieces
+    pub legacy: Option<Arc<LegacyFieldSkin>>,
 }
 
 impl Judgements {
     /// Pre-creates detached judgement subtrees per `HitResult` (lazer: `JudgementPooler.load` / `DrawableJudgementPool : base(20)`).
-    pub fn prewarm(&mut self, tree: &mut Tree, triangles: bool) {
+    pub fn prewarm(&mut self, tree: &mut Tree, triangles: bool, legacy: Option<&Arc<LegacyFieldSkin>>) {
         const INITIAL: [(HitResult, usize); POOL_COUNT] = [
             (HitResult::Great, 20),
             (HitResult::Ok, 4),
@@ -152,7 +164,7 @@ impl Judgements {
             let slot = pool_index(result);
             self.pools[slot].reserve(count);
             for _ in 0..count {
-                self.pools[slot].push(create_pooled(tree, result, triangles));
+                self.pools[slot].push(create_pooled(tree, result, triangles, legacy));
             }
         }
     }
@@ -175,13 +187,13 @@ impl Judgements {
         let result = j.result;
         let slot = pool_index(result);
         let item = match self.pools[slot].pop() {
-            Some(pooled) if pooled.triangles == j.triangles => pooled,
+            Some(pooled) if pooled.triangles == (j.triangles || j.legacy.is_some()) && same_skin(pooled.legacy.as_ref(), j.legacy.as_ref()) => pooled,
             Some(stale) => {
                 tree.dispose(stale.proxy);
                 tree.dispose(stale.root);
-                create_pooled(tree, result, j.triangles)
+                create_pooled(tree, result, j.triangles, j.legacy.as_ref())
             }
-            None => create_pooled(tree, result, j.triangles),
+            None => create_pooled(tree, result, j.triangles, j.legacy.as_ref()),
         };
 
         // DrawablePool.Get resets lifetime before Apply; DrawableOsuJudgement.Apply sets Scale
@@ -193,14 +205,22 @@ impl Judgements {
         tree.attach(layer, item.root);
         tree.attach(above, item.proxy);
         tree.change_child_depth(item.proxy, (-j.time) as f32);
-        self.shown.push(Shown { item, result, born_pass: pass, pending: Some(Pending { time: j.time, position: j.position, accent: j.accent }) });
+        self.shown.push(Shown { item, result, born_pass: pass, load_due: false, pending: Some(Pending { time: j.time, position: j.position, accent: j.accent }) });
     }
 
     /// `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` of the judgements added in an earlier pass: the layer's
     /// update in the next frame loads them. Call it at the start of a pass, before the hit objects are updated.
     pub fn start_pending(&mut self, tree: &mut Tree) {
         for s in self.shown.iter_mut() {
+            if std::mem::take(&mut s.load_due)
+                && let Some(body) = s.item.lbody.as_mut()
+            {
+                crate::legacy::judgement::load_complete(tree, body);
+            }
+        }
+        for s in self.shown.iter_mut() {
             let Some(p) = s.pending.take() else { continue };
+            let legacy_skin = s.item.legacy.clone();
             let (result, root, lighting) = (s.result, s.item.root, s.item.lighting);
             // Lighting.SetColourFrom: `targetResult.IsHit && !targetResult.Type.IsTick() ? AccentColour : Color4.Transparent`
             let colour = if is_hit(result) && !is_tick(result) { p.accent } else { Color4::new(1.0, 1.0, 1.0, 0.0) };
@@ -224,6 +244,11 @@ impl Judgements {
             }
             let drawable = match s.item.content {
                 Body::Empty(e) => e,
+                Body::Legacy => {
+                    let body = s.item.lbody.as_mut().expect("a legacy judgement has its body");
+                    crate::legacy::judgement::play(tree, body, legacy_skin.as_ref().expect("a legacy judgement has its skin"), result);
+                    crate::legacy::judgement::body_node(body)
+                }
                 Body::Default { piece, text } => {
                     // OsuJudgementPiece.PlayAnimation
                     if result != HitResult::Miss {
@@ -280,6 +305,8 @@ impl Judgements {
                 tree.set_lifetime(root, p.time, last);
             }
             tree.end_absolute_sequence(seq);
+            // the judgement is loaded when the layer next updates, after `runAnimation`
+            s.load_due = s.item.lbody.is_some();
         }
     }
 
@@ -326,7 +353,9 @@ impl Judgements {
 /// Builds a detached, loaded `DrawableOsuJudgement` subtree and its `ProxyDrawable` for `result`.
 ///
 /// lazer: `JudgementPooler.DrawableJudgementPool.CreateNewDrawable`, `DrawableJudgement.load`, `DrawableOsuJudgement.load`.
-fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool) -> PooledJudgement {
+fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool, legacy: Option<&Arc<LegacyFieldSkin>>) -> PooledJudgement {
+    // a file skin without a piece for the result shows lazer's default judgement, which the Triangles skin draws
+    let triangles = triangles || legacy.is_some();
     let root = tree.new_detached(Kind::Container);
     tree.set_type_name(root, "DrawableOsuJudgement");
     tree.set_origin(root, Anchor::CENTRE);
@@ -346,7 +375,9 @@ fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool) -> PooledJ
     tree.set_relative_size_axes(body, Axes::BOTH);
     // OsuArgonSkinTransformer: LargeTickHit and SliderTailHit have no Argon piece, so `CreateDefaultJudgement` runs: a tick that is
     // hit shows nothing. IgnoreMiss and LargeTickMiss are the dot, everything else the text with the ring explosion.
+    let lbody = legacy.and_then(|l| crate::legacy::judgement::create(tree, body, l, result));
     let content = match result {
+        _ if lbody.is_some() => Body::Legacy,
         HitResult::LargeTickHit | HitResult::SliderTailHit => {
             Body::Empty(add_empty(tree, body))
         }
@@ -404,8 +435,18 @@ fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool) -> PooledJ
     tree.set_relative_size_axes(lighting, Axes::BOTH);
     tree.set_blending(lighting, BlendingParameters::ADDITIVE);
     tree.set_alpha(lighting, 0.0);
-    let empty = add_empty(tree, lighting);
-    centre(tree, empty);
+    match legacy.and_then(|l| l.lighting.clone()) {
+        // SkinnableLighting("lighting"): a `SkinnableSprite` that draws the skin's picture
+        Some(texture) => {
+            let sprite = tree.add(lighting, Kind::Sprite);
+            tree.set_texture(sprite, Some(texture));
+            centre(tree, sprite);
+        }
+        None => {
+            let empty = add_empty(tree, lighting);
+            centre(tree, empty);
+        }
+    }
 
     // the content proxied above the hit objects: `IAnimatableJudgement.GetAboveHitObjectsProxiedContent`
     match content {
@@ -418,6 +459,9 @@ fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool) -> PooledJ
         }
         // DefaultJudgementPiece.GetAboveHitObjectsProxiedContent => null
         Body::Default { .. } => {}
+        Body::Legacy => {
+            tree.create_proxy(above_content, lbody.as_ref().expect("a legacy judgement has its body").above);
+        }
     }
 
     // the sizes come last: the relative children were added while the parent had no size (see `argon::pieces`)
@@ -430,7 +474,7 @@ fn create_pooled(tree: &mut Tree, result: HitResult, triangles: bool) -> PooledJ
     tree.load_now(root);
     tree.load_now(proxy);
 
-    PooledJudgement { root, proxy, lighting, content, circulars, triangles }
+    PooledJudgement { root, proxy, lighting, content, circulars, triangles, legacy: legacy.cloned(), lbody }
 }
 
 /// Clears all transforms and restores the initial pre-animation state before returning a judgement to its pool.
@@ -444,6 +488,10 @@ fn reset_for_pool(tree: &mut Tree, item: &PooledJudgement) {
     tree.set_scale(item.lighting, v2(1.0, 1.0));
     match item.content {
         Body::Empty(_) => {}
+        Body::Legacy => {
+            let body = item.lbody.as_ref().expect("a legacy judgement has its body");
+            crate::legacy::judgement::reset(tree, body);
+        }
         Body::Dot(dot) => {
             let piece = tree.node(dot).parent.expect("the dot's piece");
             tree.set_alpha(piece, 1.0);
@@ -467,6 +515,15 @@ fn reset_for_pool(tree: &mut Tree, item: &PooledJudgement) {
                 tree.set_alpha(ring, 1.0);
             }
         }
+    }
+}
+
+/// Whether two pooled judgements were made for the same file skin (or both for none).
+fn same_skin(a: Option<&Arc<LegacyFieldSkin>>, b: Option<&Arc<LegacyFieldSkin>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
     }
 }
 
@@ -557,7 +614,7 @@ mod tests {
         let layer = tree.add(root, Kind::Container);
         let above = tree.add(root, Kind::Container);
         let mut judgements = Judgements::default();
-        judgements.prewarm(&mut tree, false);
+        judgements.prewarm(&mut tree, false, None);
         assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 20);
 
         let j1 = Judged {
@@ -567,6 +624,7 @@ mod tests {
             scale: 1.0,
             accent: Color4::WHITE,
             triangles: false,
+            legacy: None,
         };
         judgements.show(&mut tree, layer, above, 1, &j1);
         assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 19);

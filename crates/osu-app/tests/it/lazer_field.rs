@@ -58,7 +58,7 @@ fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &Arc<PlayableBeatmap>,
 
 /// The hit object subtrees of the field's tree, as the oracle dump has them.
 fn dump(f: &LazerField) -> Vec<String> {
-    object_lines(f.tree(), &mut HashMap::new())
+    object_lines(f.tree(), &mut HashMap::new(), None)
 }
 
 /// Plays `map` with the perfect autoplay up to map time `to` in steps of `step` ms; the field is fed each frame.

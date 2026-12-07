@@ -64,6 +64,10 @@ pub trait LegacySkinSource {
     /// numbered frames `name-0`, `name-1`, ... when the source has `name-0`; `None` when it has not (a plain image is `texture_in`).
     fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation>;
     fn config(&self) -> LegacyHudConfig;
+    /// The settings of the osu! ruleset's playfield pieces over the chain (see `crate::legacy`); the classic skin's by default.
+    fn field_config(&self) -> crate::legacy::LegacyFieldConfig {
+        crate::legacy::LegacyFieldConfig::default()
+    }
 
     /// `ISkinSource.GetTexture(name)`: the first source that has it.
     fn texture(&self, name: &str) -> Option<SkinImage> {

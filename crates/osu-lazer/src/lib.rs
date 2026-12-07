@@ -21,6 +21,7 @@ pub mod fps_counter;
 pub mod dialog_slice;
 pub mod hover;
 pub mod hud;
+pub mod legacy;
 pub mod main_menu;
 pub mod mod_select;
 pub mod overlay;
