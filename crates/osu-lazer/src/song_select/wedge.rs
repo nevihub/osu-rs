@@ -5,7 +5,7 @@
 //! osu.Game/Beatmaps/Drawables/BeatmapSetOnlineStatusPill.cs, osu.Game/Overlays/MarqueeContainer.cs
 //!
 //! shortcut: the marquee does not scroll (titles that overflow are cut, the lazer marquee scrolls them); the clock, metronome and heart glyphs
-//! (`OsuIcon`) are not loaded so those icons keep their size and draw nothing; the favourite button and the play count are the offline
+//! (`OsuIcon`) come from `Glyphs`; the favourite button and the play count are the offline
 //! (logged out, no online lookup) state; upgrade with the app's `OsuIcon` store and a marquee in osu-ui.
 
 use super::data::{DifficultyInfo, SetInfo};
@@ -128,7 +128,7 @@ fn loading_spinner(tree: &mut Tree, parent: NodeId, size: f32) -> NodeId {
 ///
 /// `content` is `Some` for the parts every statistic shares; `click` adds the `OsuClickableContainer` of the favourite button.
 #[allow(clippy::too_many_arguments)]
-fn statistic(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, type_name: &'static str, background: bool, left_padding: f32, min_size: f32, spinner: f32, click: bool) -> (NodeId, NodeId) {
+fn statistic(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, type_name: &'static str, background: bool, left_padding: f32, min_size: f32, spinner: f32, click: bool, icon: Option<Texture>) -> (NodeId, NodeId) {
     let content = env.provider.content2();
     let root = named(tree, parent, type_name);
     tree.set_auto_size_axes(root, Axes::BOTH);
@@ -167,12 +167,12 @@ fn statistic(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeI
         let heart = named(tree, flow, "HeartIcon");
         tree.set_size(heart, v2(18.0, 18.0));
         centre_left(tree, heart);
-        let inner = tree.add(heart, Kind::Container);
-        tree.set_type_name(inner, "SpriteIcon");
+        // lazer: HeartIcon, `Icon = FontAwesome.Regular.Heart` (relative size: the glyph's size is only taken when `Size` is zero)
+        let inner = osu_ui::icons::add_sprite_icon(tree, heart, icon);
         rel(tree, inner, Axes::BOTH);
         centre(tree, inner);
     } else {
-        let icon = sprite_icon(tree, flow, None, 18.0);
+        let icon = sprite_icon(tree, flow, icon, 18.0);
         centre_left(tree, icon);
         tree.set_colour(icon, col(content));
     }
@@ -342,13 +342,13 @@ impl TitleWedge {
         tree.set_height(stats, 30.0);
         tree.set_spacing(stats, v2(2.0, 0.0));
         tree.set_shear(stats, v2(-SHEAR.x, 0.0));
-        let (play, play_text) = statistic(tree, input, env, stats, "StatisticPlayCount", true, WEDGE_CONTENT_MARGIN, 50.0, 14.0, false);
+        let (play, play_text) = statistic(tree, input, env, stats, "StatisticPlayCount", true, WEDGE_CONTENT_MARGIN, 50.0, 14.0, false, env.glyphs.play.clone());
         tree.set_margin(play, MarginPadding { left: -WEDGE_CONTENT_MARGIN, ..MarginPadding::default() });
         tree.set_text(play_text, "-");
-        let (_fav, fav_text) = statistic(tree, input, env, stats, "FavouriteButton", true, 10.0, 25.0, 12.0, true);
+        let (_fav, fav_text) = statistic(tree, input, env, stats, "FavouriteButton", true, 10.0, 25.0, 12.0, true, env.glyphs.heart_regular.clone());
         tree.set_text(fav_text, "-");
-        let (_len, duration) = statistic(tree, input, env, stats, "Statistic", false, 10.0, 0.0, 14.0, false);
-        let (bpm_root, bpm) = statistic(tree, input, env, stats, "Statistic", false, 10.0, 0.0, 14.0, false);
+        let (_len, duration) = statistic(tree, input, env, stats, "Statistic", false, 10.0, 0.0, 14.0, false, env.glyphs.clock.clone());
+        let (bpm_root, bpm) = statistic(tree, input, env, stats, "Statistic", false, 10.0, 0.0, 14.0, false, env.glyphs.metronome.clone());
         tree.set_margin(bpm_root, MarginPadding { left: 5.0, ..MarginPadding::default() });
 
         // the difficulty display

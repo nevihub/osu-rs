@@ -376,9 +376,14 @@ impl TextBoxView {
 
     /// lazer: TextBox.AddCharacterToFlow + `Show` (a `FallingDownContainer`)
     fn add_character(&mut self, tree: &mut Tree, index: usize, c: char, instant: bool) {
-        // the characters to the right make room: their depth follows their new index
-        for i in index..self.chars.len() {
-            tree.change_child_depth(self.chars[i], -((i + 1) as f32));
+        // remove all characters to the right, give them the depth that makes room, add the new one, then add them back: the flow orders its
+        // children by child id, so this is what puts the new character in the middle
+        let right: Vec<NodeId> = self.chars[index..].to_vec();
+        for &c in &right {
+            tree.detach(c);
+        }
+        for (k, &c) in right.iter().enumerate() {
+            tree.set_detached_depth(c, -((index + k + 1) as f32));
         }
         let ch = tree.add_with_depth(self.flow, Kind::Container, -(index as f32));
         tree.set_type_name(ch, "FallingDownContainer");
@@ -392,17 +397,10 @@ impl TextBoxView {
             // `d => d.FinishTransforms()`
             tree.finish_transforms(ch, None);
         }
-        self.chars.insert(index, ch);
-        self.order_chars(tree, index);
-    }
-
-    /// The flow lays its children out by layout position and then by the order they were added. lazer removes the characters right of an
-    /// insertion and adds them back after the new one (`AddCharacterToFlow`), which gives them later child ids; the layout position of
-    /// each character (its index) gives the same order without re-adding the nodes.
-    fn order_chars(&self, tree: &mut Tree, from: usize) {
-        for (i, c) in self.chars.iter().enumerate().skip(from) {
-            tree.set_layout_position(*c, i as f32);
+        for &c in &right {
+            tree.attach(self.flow, c);
         }
+        self.chars.insert(index, ch);
     }
 
     /// lazer: TextBox.removeCharacters: each character leaves the flow for the text container, falls and expires.
@@ -432,7 +430,6 @@ impl TextBoxView {
         for i in index..self.chars.len() {
             tree.change_child_depth(self.chars[i], -(i as f32));
         }
-        self.order_chars(tree, index);
     }
 
     /// lazer: OsuTextBox.PlayFeedbackSample (`Schedule`d, with the 15 ms guard and a pitch of `0.98 + RNG.NextDouble(0.04)`)

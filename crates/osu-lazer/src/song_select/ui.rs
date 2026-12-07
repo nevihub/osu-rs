@@ -31,6 +31,12 @@ pub struct Glyphs {
     pub eraser: Option<Texture>,
     /// `OsuIcon.RulesetOsu` (`OsuRuleset.CreateIcon`)
     pub ruleset_osu: Option<Texture>,
+    /// `OsuIcon.Play`, `OsuIcon.Clock`, `OsuIcon.Metronome` (the title wedge's statistics)
+    pub play: Option<Texture>,
+    pub clock: Option<Texture>,
+    pub metronome: Option<Texture>,
+    /// `FontAwesome.Regular.Heart` (the favourite button)
+    pub heart_regular: Option<Texture>,
 }
 
 impl Glyphs {
@@ -55,6 +61,10 @@ impl Glyphs {
             times_circle: store.solid('\u{f057}'),
             eraser: store.solid('\u{f12d}'),
             ruleset_osu: store.osu_icon("RulesetOsu"),
+            play: store.osu_icon("play"),
+            clock: store.osu_icon("clock"),
+            metronome: store.osu_icon("metronome"),
+            heart_regular: store.font_awesome("FontAwesome-Regular", '\u{f004}'),
         }
     }
 }

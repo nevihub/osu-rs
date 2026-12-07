@@ -114,6 +114,12 @@ impl Tree {
         self.after_unlink_pooled(child);
     }
 
+    /// framework: `Drawable.Depth = depth` of a drawable that is not in a hierarchy (taken out by `detach`, before it is added again).
+    pub fn set_detached_depth(&mut self, id: NodeId, depth: f32) {
+        assert!(self.nodes[id.0 as usize].parent.is_none(), "inside a parent: use change_child_depth");
+        self.nodes[id.0 as usize].depth = depth;
+    }
+
     /// `Drawable.Dispose` of a drawable that is not in a hierarchy: frees its slots.
     pub fn dispose(&mut self, id: NodeId) {
         assert!(self.nodes[id.0 as usize].parent.is_none() && id != NodeId(0), "dispose a detached drawable: detach it first");

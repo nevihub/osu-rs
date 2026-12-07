@@ -459,8 +459,10 @@ pub struct LazerSelect {
     pub host: SongSelectHost,
     lib: Arc<Library>,
     bg: Background,
-    /// the main menu's picture: the same beatmap's, sharp and full size (read only while the main menu shows)
+    /// the main menu's picture: lazer's `BackgroundScreenDefault` one, `Menu/menu-background-N`, sharp
     menu_bg: Background,
+    /// `BackgroundScreenDefault.currentDisplay` (picture `currentDisplay % 8 + 1`); `None` until the main menu first shows
+    menu_display: Option<u32>,
     beat: BeatTracker,
     map: Rc<RefCell<MapRead>>,
     pub samples: SampleBank,
@@ -503,6 +505,7 @@ impl LazerSelect {
             lib,
             bg: Background::new(BG_BUFFER_ID),
             menu_bg: Background::new(MENU_BG_BUFFER_ID),
+            menu_display: None,
             beat: BeatTracker::default(),
             map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None })),
             samples: SampleBank::new(Some(assets.clone())),
@@ -768,11 +771,10 @@ impl LazerSelect {
         self.manual = Some(ms);
     }
 
-    /// Shows `px` (straight RGBA, `size` pixels) as the picture behind the screens, in both the song select's and the main menu's
-    /// background: the default background of the oracle's hosts, which have no beatmap picture.
+    /// Shows `px` (straight RGBA, `size` pixels) as the song select's picture: the default background of the oracle's hosts, which
+    /// have no beatmap picture.
     pub fn set_default_picture(&mut self, host: &mut crate::render_thread::RenderHost, rgba: &[u8], size: [u32; 2]) {
         self.bg.show_now(host, rgba, size);
-        self.menu_bg.show_now(host, rgba, size);
     }
 
     /// The picture alone at the grey level `b`, for the loader and the results screen.
@@ -791,15 +793,28 @@ impl LazerSelect {
         self.menu_bg.draw_with(scene, w, h, b);
     }
 
-    /// Asks for the selected beatmap's sharp picture and advances its loading and cross-fade, while the main menu shows.
+    /// The main menu's picture: a guest has no supporter background source, so lazer's `BackgroundScreenDefault` shows
+    /// `Textures/Menu/menu-background-{currentDisplay % 8 + 1}` whatever the beatmap is (seasonal backgrounds need the online
+    /// config). Picks `currentDisplay` on the first call (`RNG.Next(0, 8)`) and loads the picture when it is not shown.
+    // lazer: BackgroundScreenDefault.LoadComplete / createBackground / getBackgroundTextureName
+    // shortcut: the new picture replaces the old at once (lazer loads it 500 ms later and fades the old one out over 800 ms),
+    // and `Next()` (on returning to the menu) is not ported; upgrade with the background fade work.
     pub fn pump_menu_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
         let (_, dt) = self.lap();
-        if let Some((s, d)) = self.host.screen.selected {
-            self.menu_bg.want(&self.lib, s, d);
+        let display = *self.menu_display.get_or_insert_with(|| osu_lazer::rng::next_int_range(0, 8) as u32);
+        if self.menu_bg.shown.is_none()
+            && let Some((px, size)) = menu_background_picture(&self.assets, display)
+        {
+            self.menu_bg.show_now(host, &px, size);
         }
         self.menu_bg.pump_host(host, dt);
         self.follow_settings();
         self.bg.pump_host(host, dt);
+    }
+
+    /// Sets `BackgroundScreenDefault.currentDisplay` (the offscreen pictures show the oracle's).
+    pub fn set_menu_display(&mut self, display: u32) {
+        self.menu_display = Some(display);
     }
 
     /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).
@@ -814,6 +829,13 @@ impl LazerSelect {
         self.bg.draw(scene, w, h);
         self.host.draw(scene);
     }
+}
+
+/// `Textures/Menu/menu-background-{display % 8 + 1}` as straight RGBA.
+pub(crate) fn menu_background_picture(assets: &Path, display: u32) -> Option<(Vec<u8>, [u32; 2])> {
+    let img = image::open(assets.join(format!("Textures.Menu.menu-background-{}.jpg", display % 8 + 1))).ok()?.to_rgba8();
+    let size = [img.width(), img.height()];
+    Some((img.into_raw(), size))
 }
 
 fn find_md5(lib: &Library, md5: &str) -> Option<(u32, u16)> {

@@ -8,6 +8,7 @@
 //!
 //! Matches the oracle's setup: the one map `--osu` is imported from a temp `.osz` and is the selected beatmap; the background is lazer's
 //! default one (`Textures/Backgrounds/bg1`, the one the oracle's screens show when the map has no picture of its own); the main menu
+//! shows `Textures/Menu/menu-background-7` (`BackgroundScreenDefault`; the oracle's draw); the main menu
 //! has no intro, no toolbar and no music; the results screen shows the oracle's made-up score; `--scores N` writes the oracle's
 //! first N made-up local scores into the song select's ranking list.
 //!
@@ -113,6 +114,8 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
         "main-menu" => {
             let mut menu = LazerMenu::new(lazer_select::read_fonts(assets)?, assets, size);
             menu.skip_intro();
+            // the oracle's `BackgroundScreenDefault.currentDisplay` (its picture is menu-background-7)
+            sel.set_menu_display(6);
             let src = BeatSource::default();
             menu.set_manual_clock(0.0);
             menu.frame(&src);
@@ -123,7 +126,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                     menu.set_manual_clock(at);
                     sel.set_manual_clock(at);
                     menu.frame(&src);
-                    sel.pump_picture(&mut host);
+                    sel.pump_menu_picture(&mut host);
                 }
                 last = t;
                 scene.clear();
@@ -137,6 +140,15 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
             // lazer: the selected beatmap is the imported one (`select` is not used: it would ask the library for a picture)
             sel.host.screen.model.set_current_beatmap(Some((0, 0)));
             sel.host.screen.set_global_beatmap(&mut sel.host.tree, Some((0, 0)));
+            // the window's background rater gives an imported map its star rating; here it is waited for (the oracle's map has lazer's)
+            {
+                let worker = osu_library::StarWorker::start(&lib, work);
+                let began = std::time::Instant::now();
+                while !worker.is_finished() && began.elapsed().as_secs() < 30 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                sel.apply_stars(&worker.drain());
+            }
             if args.scores > 0 {
                 let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                 let take = (args.scores as usize).min(ORACLE_SCORES.len());

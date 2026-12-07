@@ -373,6 +373,9 @@ impl Tree {
 
     /// `LoadComplete` and `Update` of a present `TrianglesV2` (called by `update_subtree`).
     pub(crate) fn update_triangles(&mut self, id: NodeId, elapsed: f64) {
+        if !self.triangles_mut(id).started {
+            self.settle_auto_sizes_above(id);
+        }
         let ds = self.draw_size(id);
         let st = self.triangles_mut(id);
         if st.legacy.is_some() {
@@ -400,6 +403,42 @@ impl Tree {
         }
         st.update(ds, elapsed);
         self.inv_geo(id);
+    }
+}
+
+impl Tree {
+    /// framework: the `Width` / `Height` / `Size` getters of an `AutoSizeAxes` composite run `updateChildrenSizeDependencies` first, so
+    /// `LoadComplete` of a drawable inside one (`TrianglesV2` resets from `DrawSize` there) sees the size the children ask for, not the
+    /// zero of a frame that has not run `UpdateAfterChildren` yet. Settles the stale auto sizes on the way up, outermost first, each one
+    /// with the stale auto sizes below it, children first.
+    // shortcut: only `update_triangles` asks (the framework does it on every size read); upgrade when another drawable reads its size in `LoadComplete`.
+    fn settle_auto_sizes_above(&mut self, id: NodeId) {
+        let mut chain = Vec::new();
+        let mut at = self.nodes[id.0 as usize].parent;
+        while let Some(a) = at {
+            chain.push(a);
+            at = self.nodes[a.0 as usize].parent;
+        }
+        for &a in chain.iter().rev() {
+            if self.nodes[a.0 as usize].auto_size_axes != Axes::NONE && self.nodes[a.0 as usize].autosize_dirty {
+                self.settle_auto_sizes_below(a);
+            }
+        }
+    }
+
+    fn settle_auto_sizes_below(&mut self, id: NodeId) {
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].alive.len() {
+            let c = self.nodes[id.0 as usize].alive[i];
+            i += 1;
+            let n = &self.nodes[c.0 as usize];
+            if n.kind.is_composite() && n.is_present() && n.autosize_dirty {
+                self.settle_auto_sizes_below(c);
+            }
+        }
+        self.update_auto_size(id);
+        self.nodes[id.0 as usize].autosize_dirty = false;
+        self.sync_busy(id);
     }
 }
 

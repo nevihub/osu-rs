@@ -13,7 +13,7 @@
 use super::filter_control::{centre, rel, sheared_button, sheared_dropdown, wedge_background, Dropdown, MenuItems};
 use super::menu::{context_menu, osu_scroll_container};
 use super::screen::{shear_aligning_wrapper, Env, SHEAR};
-use super::ui::{circle, col, font, named};
+use super::ui::{circle, col, font, gradient_v, named};
 use super::wedge::WEDGE_CONTENT_MARGIN;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
@@ -772,9 +772,15 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     tree.set_alpha(fore, 0.4);
     tree.set_colour(fore, col(p.background5()));
     fades.push(HoverFade { node: fore, idle: col(p.background5()), hover: col(lift(p.background5())) });
-    // the cover's gradient (no cover picture offline)
-    let cover = fill_box(tree, inner);
-    tree.set_colour(cover, gradient_h(Color4::new(1.0, 1.0, 1.0, 0.1), Color4::new(0.133, 0.165, 0.153, 1.0)));
+    // lazer: BeatmapLeaderboardScore's `CoverBackground` (`Colour = GradientHorizontal(White.Opacity(0.5), 222A27)`) with no cover picture offline:
+    // `Users/CoverBackground.Cover` shows a `Box` with `GradientVertical(Black.Opacity(0.1), Black.Opacity(0.75))`, so the gradients multiply to a black
+    // wash that is clearer at the top left
+    let cover = tree.add(inner, Kind::Container);
+    tree.set_type_name(cover, "CoverBackground");
+    rel(tree, cover, Axes::BOTH);
+    tree.set_colour(cover, gradient_h(Color4::new(1.0, 1.0, 1.0, 0.5), Color4::new(0.133, 0.165, 0.153, 1.0)));
+    let cover_box = fill_box(tree, cover);
+    tree.set_colour(cover_box, gradient_v(Color4::new(0.0, 0.0, 0.0, 0.1), Color4::new(0.0, 0.0, 0.0, 0.75)));
 
     // lazer: the avatar cell of the row's grid: `UpdateableAvatar` (`DelayedLoadWrapper` > `ClickableAvatar` > content > `DrawableAvatar`) in a
     // 50 x 50 masked container; there is no online user, so the avatar shows `Online/avatar-guest`

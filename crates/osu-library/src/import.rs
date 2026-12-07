@@ -198,7 +198,8 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
             length_ms: h.length_ms,
             bpm: h.bpm,
             star_rating: None,
-            md5: None,
+            // lazer's `MD5Hash` of the file: the star rater and the md5 lookups (collections, scores) need it
+            md5: Some(format!("{:x}", md5::compute(&bytes))),
             last_played_ms: None,
             preview_time_ms: h.preview_time_ms,
             approach_rate: h.approach_rate,
