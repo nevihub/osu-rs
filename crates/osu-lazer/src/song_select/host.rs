@@ -78,6 +78,7 @@ fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId
 pub fn scaling_content(tree: &mut Tree, root: NodeId) -> NodeId {
     let sizeable = container(tree, root, "SizeableAlwaysInputContainer");
     let scaling = container(tree, sizeable, "ScalingDrawSizePreservingFillContainer");
+    crate::ui_scale::apply(tree, scaling);
     let content = container(tree, scaling, "Container");
     let size = tree.node(root).size;
     set_scaling(tree, content, size);

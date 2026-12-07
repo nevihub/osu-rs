@@ -1,4 +1,8 @@
-//! F12 (stable's `keyScreenshot`): saves the frame on screen as `%USERPROFILE%\Pictures\osu-rs\screenshot<NNN>.png`.
+//! F12 (stable's `keyScreenshot`, lazer's `GlobalAction.TakeScreenshot`): saves the frame on screen.
+//!
+//! The lazer presentation saves as `ScreenshotManager` does: `%APPDATA%\osu-rs\screenshots\osu_yyyy-MM-dd_HH-mm-ss[-n].jpg` (osu-rs's own
+//! data folder, lazer's `screenshots` sub folder and file names), JPEG at quality 92 or PNG as the setting says, and the notification
+//! text `NotificationsStrings.ScreenshotSaved`. The stable presentation keeps stable's `%USERPROFILE%\Pictures\osu-rs\screenshot<NNN>.png`.
 //!
 //! The copy runs on the GPU inside the frame after the key (`Renderer::request_capture`); the window thread only
 //! queues it. A worker thread waits for the GPU, encodes the PNG and writes it, then leaves a message for the notice.
@@ -36,7 +40,9 @@ pub fn before_frame(r: &mut Renderer) {
 /// Hands a finished GPU capture to a worker thread to encode and save as PNG.
 pub fn spawn_save(cap: osu_render::Capture) {
     let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
-        let msg = match cap.finish().map_err(|e| e.to_string()).and_then(|img| save(&img)) {
+        let lazer = crate::settings::current().presentation == crate::settings::Presentation::Lazer;
+        let msg = match cap.finish().map_err(|e| e.to_string()).and_then(|img| if lazer { save_lazer(&img) } else { save(&img) }) {
+            Ok(path) if lazer => saved_text(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
             Ok(path) => format!("screenshot saved: {}", path.display()),
             Err(e) => format!("screenshot failed: {e}"),
         };
@@ -101,9 +107,89 @@ fn save_in(dir: &Path, img: &image::RgbaImage) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// lazer: `NotificationsStrings.ScreenshotSaved`.
+pub fn saved_text(filename: &str) -> String {
+    format!("Screenshot saved! Click to view.\n{filename}")
+}
+
+/// lazer: `ScreenshotManager`'s `jpeg_quality`.
+const JPEG_QUALITY: u8 = 92;
+
+/// lazer: `storage.GetStorageForDirectory("screenshots")` in osu-rs's own data folder (next to its settings file).
+pub fn lazer_folder() -> Option<PathBuf> {
+    Some(crate::settings::file_path()?.parent()?.join("screenshots"))
+}
+
+/// lazer: `ScreenshotManager.getWritableStream`: `osu_{yyyy-MM-dd_HH-mm-ss}.{ext}`, then `-1`, `-2`, ... while the name exists.
+// lazer: osu.Game/Graphics/ScreenshotManager.cs ScreenshotManager.getWritableStream
+pub fn lazer_name(stamp: &str, ext: &str, exists: impl Fn(&str) -> bool) -> String {
+    let plain = format!("osu_{stamp}.{ext}");
+    if !exists(&plain) {
+        return plain;
+    }
+    (1u64..).map(|i| format!("osu_{stamp}-{i}.{ext}")).find(|n| !exists(n)).expect("names run out")
+}
+
+fn stamp_now() -> String {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLocalTime only reads the clock.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+    #[cfg(not(windows))]
+    {
+        "0000-00-00_00-00-00".to_string()
+    }
+}
+
+fn save_lazer(img: &image::RgbaImage) -> Result<PathBuf, String> {
+    let dir = lazer_folder().ok_or("no settings folder")?;
+    save_lazer_in(&dir, img, crate::settings::current().screenshot_png, &stamp_now())
+}
+
+fn save_lazer_in(dir: &Path, img: &image::RgbaImage, png: bool, stamp: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(lazer_name(stamp, if png { "png" } else { "jpg" }, |n| dir.join(n).exists()));
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+    let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = std::io::BufWriter::new(file);
+    if png {
+        rgb.write_to(&mut out, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))?;
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
+            .encode_image(&rgb)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazer_names_and_text() {
+        let taken = ["osu_2026-12-07_10-00-00.jpg", "osu_2026-12-07_10-00-00-1.jpg"];
+        let exists = |n: &str| taken.contains(&n);
+        assert_eq!(lazer_name("2026-12-07_10-00-00", "jpg", exists), "osu_2026-12-07_10-00-00-2.jpg");
+        assert_eq!(lazer_name("2026-12-07_10-00-00", "png", exists), "osu_2026-12-07_10-00-00.png");
+        assert_eq!(saved_text("a.jpg"), "Screenshot saved! Click to view.\na.jpg");
+    }
+
+    #[test]
+    fn lazer_saves_jpg_and_png() {
+        let dir = std::env::temp_dir().join(format!("osu-rs-shot-lazer-{}", std::process::id()));
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]));
+        let j = save_lazer_in(&dir, &img, false, "2026-12-07_10-00-00").unwrap();
+        let p = save_lazer_in(&dir, &img, true, "2026-12-07_10-00-00").unwrap();
+        assert_eq!(j.file_name().unwrap(), "osu_2026-12-07_10-00-00.jpg");
+        assert_eq!(p.file_name().unwrap(), "osu_2026-12-07_10-00-00.png");
+        let back = image::open(&j).unwrap().to_rgb8();
+        assert!(back.get_pixel(3, 3).0[0].abs_diff(200) < 6);
+        assert_eq!(image::open(&p).unwrap().to_rgb8().get_pixel(3, 3).0, [200, 100, 50]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn names_count_up_from_the_highest() {

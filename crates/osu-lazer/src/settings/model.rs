@@ -253,7 +253,7 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("legacy_audio", false, false),
     // no storyboard videos
     flag_spec("hw_video", true, false),
-    // screenshots are PNG files of the frame (F12)
+    // the menu cursor is the system cursor, which is never in the captured frame (osu-rs does not draw lazer's menu cursor picture)
     flag_spec("screenshot_cursor", false, false),
     // the stats overlay (Ctrl+F11) takes the place of lazer's FPS counter
     flag_spec("show_fps", false, false),
@@ -301,8 +301,8 @@ pub const NUMS: &[NumSpec] = &[
 
 pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"], 2, false),
-    choice_spec("background_source", &["Skin", "Beatmap", "Beatmap (with storyboard / video)"], 0, false),
-    choice_spec("seasonal", &["Always", "Sometimes", "Never"], 1, false),
+    choice_spec("background_source", &["Skin", "Beatmap", "Beatmap (with storyboard / video)"], 0, true),
+    choice_spec("seasonal", &["Always", "Sometimes", "Never"], 1, true),
     // BeatmapCarousel.NextRandom
     // General > Updates. lazer: `ReleaseStream` (Lazer, Tachyon); osu-rs's releases are the stable ones, or those and the betas
     choice_spec("release_stream", &["Release", "Beta"], 1, true),
@@ -313,7 +313,7 @@ pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, false),
     choice_spec("screen_scaling", &["Off", "Everything", "Excluding overlays", "Gameplay"], 0, false),
     choice_spec("threading", &["Single thread", "Multithreaded"], 1, false),
-    choice_spec("screenshot_format", &["JPG (web-friendly)", "PNG (lossless)"], 0, false),
+    choice_spec("screenshot_format", &["JPG (web-friendly)", "PNG (lossless)"], 0, true),
     choice_spec("audio_device", &["Default"], 0, false),
     choice_spec("playfield_border", &["None", "Corners", "Full"], 0, false),
 ];

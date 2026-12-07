@@ -267,6 +267,7 @@ impl LazerListing {
         self.tree.set_clock_time(ClockId(0), t);
         // lazer: `overlayOffsetContainer.Padding.Top = toolbarOffset`: the overlay sits below the toolbar
         let inset = osu_lazer::screen_fx::layout().top_inset;
+        osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.set_padding(self.content, MarginPadding { left: 0.0, top: inset, right: 0.0, bottom: 0.0 });
         if self.first {
             self.first = false;

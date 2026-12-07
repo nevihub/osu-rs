@@ -245,6 +245,7 @@ impl PlayMenus {
         let t = self.now();
         if self.is_active() {
             self.last_active = t;
+        osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         }
         self.tree.set_clock_time(ClockId(0), t);
         let inputs = std::mem::take(&mut self.inputs);

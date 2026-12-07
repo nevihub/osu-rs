@@ -99,6 +99,7 @@ pub fn layout() -> ScreenLayout {
 pub fn apply_layout(tree: &mut osu_ui::Tree, content: osu_ui::NodeId) {
     use osu_ui::{v2, Color4, ColourInfo, MarginPadding, SrgbColour};
     let l = layout();
+    crate::ui_scale::refresh(tree, content);
     tree.set_padding(content, MarginPadding { left: 0.0, top: l.top_inset, right: 0.0, bottom: 0.0 });
     tree.set_position(content, v2(l.shift_px, 0.0));
     tree.set_colour(content, ColourInfo::single(SrgbColour(Color4::new(l.grey, l.grey, l.grey, 1.0))));

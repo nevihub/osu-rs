@@ -254,6 +254,14 @@ pub struct Settings {
     pub check_updates: bool,
     /// The release stream (lazer: `OsuSetting.ReleaseStream`): `true` also offers the `-beta` releases, `false` only the others.
     pub release_beta: bool,
+    /// lazer: `OsuSetting.ScreenshotFormat`: `true` saves PNG, `false` JPG (lazer's default, quality 92).
+    pub screenshot_png: bool,
+    /// lazer: `OsuSetting.IntroSequence` as an index: Circles 0, Welcome 1, Triangles 2 (default), Random 3.
+    pub intro_sequence: u8,
+    /// lazer: `OsuSetting.MenuBackgroundSource` as an index: Skin 0 (default), Beatmap 1, BeatmapWithStoryboard 2 (read as Beatmap).
+    pub background_source: u8,
+    /// lazer: `OsuSetting.SeasonalBackgroundMode` as an index: Always 0, Sometimes 1 (default), Never 2.
+    pub seasonal: u8,
     /// The toolbar clock shows 24-hour time (lazer: `Prefer24HourTime`, whose default follows the system culture; osu-rs starts with 24 hours).
     pub prefer_24_hour: bool,
     /// The toolbar clock's look: the `ToolbarClockDisplayMode` name (lazer: `ToolbarClockDisplayMode`, default `Full`).
@@ -310,6 +318,10 @@ impl Default for Settings {
             prefer_24_hour: true,
             check_updates: true,
             release_beta: true,
+            screenshot_png: false,
+            intro_sequence: 2,
+            background_source: 0,
+            seasonal: 1,
             clock_mode: "Full".into(),
             online_downloads: false,
             mirror_url: osu_mirror::DEFAULT_BASE_URL.into(),
@@ -371,6 +383,10 @@ impl Settings {
             "prefer_24_hour_time": self.prefer_24_hour,
             "check_for_updates": self.check_updates,
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
+            "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
+            "intro_sequence": name_at(&["Circles", "Welcome", "Triangles", "Random"], self.intro_sequence),
+            "menu_background_source": name_at(&["Skin", "Beatmap", "BeatmapWithStoryboard"], self.background_source),
+            "seasonal_background_mode": name_at(&["Always", "Sometimes", "Never"], self.seasonal),
             "toolbar_clock_display_mode": self.clock_mode,
             "online_downloads": self.online_downloads,
             "mirror_url": self.mirror_url,
@@ -517,6 +533,22 @@ impl Settings {
         }
         if let Some(r) = v.get("release_stream").and_then(Value::as_str) {
             s.release_beta = !r.eq_ignore_ascii_case("release");
+        }
+        let pick = |key: &str, names: &[&str]| {
+            let r = v.get(key).and_then(Value::as_str)?;
+            names.iter().position(|n| n.eq_ignore_ascii_case(r)).map(|i| i as u8)
+        };
+        if let Some(i) = pick("screenshot_format", &["Jpg", "Png"]) {
+            s.screenshot_png = i == 1;
+        }
+        if let Some(i) = pick("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"]) {
+            s.intro_sequence = i;
+        }
+        if let Some(i) = pick("menu_background_source", &["Skin", "Beatmap", "BeatmapWithStoryboard"]) {
+            s.background_source = i;
+        }
+        if let Some(i) = pick("seasonal_background_mode", &["Always", "Sometimes", "Never"]) {
+            s.seasonal = i;
         }
         s
     }
@@ -735,6 +767,11 @@ static SAMPLE_VOLUME: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HITSOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3F19_999A);
 static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
 
+/// The name at `i` (the last one for an index past the end).
+fn name_at<'a>(names: &[&'a str], i: u8) -> &'a str {
+    names[usize::from(i).min(names.len() - 1)]
+}
+
 /// Copies the values the lock-free readers use.
 fn publish(s: &Settings) {
     SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
@@ -746,7 +783,6 @@ fn publish(s: &Settings) {
     STABLE_RULES.store(s.stable_rules, Ordering::Relaxed);
     MENU_CURSOR.store(s.menu_cursor_size.to_bits(), Ordering::Relaxed);
     HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
-    osu_lazer::ui_scale::set(s.ui_scale);
     osu_lazer::mod_select::overlay::set_global_hotkey_style(if s.mod_hotkeys_classic {
         osu_lazer::mod_select::overlay::ModSelectHotkeyStyle::Classic
     } else {
@@ -791,6 +827,7 @@ fn cell() -> &'static Mutex<Settings> {
             None => Settings::default(),
         };
         publish(&s);
+        osu_lazer::ui_scale::set(s.ui_scale);
         Mutex::new(s)
     })
 }
@@ -862,6 +899,8 @@ pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut g = cell().lock().expect("settings lock");
     f(&mut g);
     publish(&g);
+    // lazer: ScalingContainer animates a changed UIScale (500 ms OutQuart)
+    osu_lazer::ui_scale::set_animated(g.ui_scale);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     g.clone()
 }

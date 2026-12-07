@@ -133,6 +133,14 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "score_display" => s.classic_score = *i == 1,
             // lazer: ReleaseStream: Release, Beta
             "release_stream" => s.release_beta = *i == 1,
+            // lazer: ScreenshotFormat: Jpg, Png
+            "screenshot_format" => s.screenshot_png = *i == 1,
+            // lazer: IntroSequence: Circles, Welcome, Triangles, Random
+            "intro_sequence" => s.intro_sequence = (*i).min(3) as u8,
+            // lazer: BackgroundSource: Skin, Beatmap, BeatmapWithStoryboard
+            "background_source" => s.background_source = (*i).min(2) as u8,
+            // lazer: SeasonalBackgroundMode: Always, Sometimes, Never
+            "seasonal" => s.seasonal = (*i).min(2) as u8,
             other => debug_assert!(false, "no setting behind the dropdown {other}"),
         },
     }
@@ -194,6 +202,10 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
     m.flag("check_updates").set_silent(s.check_updates);
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
+    m.choice("screenshot_format").set_silent(usize::from(s.screenshot_png));
+    m.choice("intro_sequence").set_silent(usize::from(s.intro_sequence));
+    m.choice("background_source").set_silent(usize::from(s.background_source));
+    m.choice("seasonal").set_silent(usize::from(s.seasonal));
     m.flag("online_downloads").set_silent(s.online_downloads);
     m.flag("always_first_combo_break").set_silent(s.first_combo_break.unwrap_or(base.always_play_first_combo_break));
     m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
@@ -454,6 +466,7 @@ impl LazerSettings {
         self.tree.set_clock_time(ClockId(0), t);
         // lazer: `overlayOffsetContainer.Padding.Top = toolbarOffset`: the panel sits below the toolbar
         let inset = osu_lazer::screen_fx::layout().top_inset;
+        osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.set_padding(self.content, MarginPadding { left: 0.0, top: inset, right: 0.0, bottom: 0.0 });
         if self.first {
             self.first = false;
@@ -795,6 +808,23 @@ mod tests {
         // the ones that are wired are enabled
         assert!(!m.flag("menu_voice").disabled.get() && !m.num("hold_delay").disabled.get() && !m.choice("random_algorithm").disabled.get());
         assert!(!m.choice("score_display").disabled.get());
+    }
+
+    /// The screenshot format and the two background choices are wired to the settings (lazer: `ScreenshotFormat`, `MenuBackgroundSource`,
+    /// `SeasonalBackgroundMode`); the intro sequence and the menu cursor in screenshots are not.
+    #[test]
+    fn screenshot_and_background_choices_are_wired() {
+        let (m, skins, frames) = model_for(&Settings::default());
+        for key in ["screenshot_format", "background_source", "seasonal"] {
+            assert!(!m.choice(key).disabled.get(), "{key}");
+        }
+        assert!(m.choice("intro_sequence").disabled.get() && m.flag("screenshot_cursor").disabled.get());
+        assert!(m.choice("screenshot_format").set(1) && m.choice("background_source").set(2) && m.choice("seasonal").set(0));
+        let mut s = Settings::default();
+        for c in m.take_changes() {
+            assert!(apply_change(&mut s, &c, &skins, &frames));
+        }
+        assert!(s.screenshot_png && s.background_source == 2 && s.seasonal == 0);
     }
 
     /// The overlay's pop in and pop out sounds are handed to the host, panned left as lazer's `SettingsPanel` does (skipped without `.assets/lazer`).

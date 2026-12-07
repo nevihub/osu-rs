@@ -184,6 +184,8 @@ impl LazerToolbar {
             }
         }
         self.toolbar.update(&mut self.tree, local_time(), t);
+        let content = self.content();
+        osu_lazer::ui_scale::refresh(&mut self.tree, content);
         self.tree.update();
         let (shift, grey) = self.fx.update(t, dt, SETTINGS_WIDTH);
         screen_fx::set_layout(ScreenLayout { top_inset: self.toolbar.offset(&self.tree), shift_px: shift * ui_scale(self.size), grey });

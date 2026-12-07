@@ -205,12 +205,12 @@ namespace LazerOracle
                 new SettingsItemV2(new FormEnumDropdown<BackgroundSource>
                 {
                     Caption = UserInterfaceStrings.BackgroundSource,
-                    Current = Oracle.Off(config.GetBindable<BackgroundSource>(OsuSetting.MenuBackgroundSource)),
+                    Current = config.GetBindable<BackgroundSource>(OsuSetting.MenuBackgroundSource),
                 }),
                 new SettingsItemV2(new FormEnumDropdown<SeasonalBackgroundMode>
                 {
                     Caption = UserInterfaceStrings.SeasonalBackgrounds,
-                    Current = Oracle.Off(config.GetBindable<SeasonalBackgroundMode>(OsuSetting.SeasonalBackgroundMode)),
+                    Current = config.GetBindable<SeasonalBackgroundMode>(OsuSetting.SeasonalBackgroundMode),
                 })
             };
         }
@@ -625,7 +625,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormEnumDropdown<ScreenshotFormat>
                 {
                     Caption = GraphicsSettingsStrings.ScreenshotFormat,
-                    Current = Oracle.Off(config.GetBindable<ScreenshotFormat>(OsuSetting.ScreenshotFormat))
+                    Current = config.GetBindable<ScreenshotFormat>(OsuSetting.ScreenshotFormat)
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {
