@@ -163,3 +163,30 @@ fn shown_stars_follow_the_cache_and_leave_the_stored_rating_alone() {
     s.screen.apply_shown_stars(&mut s.tree, &[(set, d, None)]);
     assert_eq!(s.screen.model.shown_stars(set, d), stored, "back to the stored rating");
 }
+
+/// lazer: Panel.ReceivePositionalInputAt: a panel takes input only inside TopLevelContent (the part of its box left of it, `CORNER_RADIUS` wide, does not).
+#[test]
+fn panel_input_is_limited_to_its_visible_content() {
+    let Some(s) = settled_slice() else { return };
+    let mut stack = vec![s.screen.root];
+    let mut checked = 0;
+    while let Some(n) = stack.pop() {
+        let node = s.tree.node(n);
+        stack.extend(node.children.iter().copied());
+        if node.type_name != Some("PanelBeatmapSet") || !node.is_present() {
+            continue;
+        }
+        let top_level = node.children[0];
+        let q = s.tree.screen_space_draw_quad(top_level);
+        let mid = (q.tl.y + q.br.y) / 2.0;
+        let root = s.tree.screen_space_draw_quad(n);
+        // the box of the panel reaches left of the content
+        assert!(root.tl.x < q.tl.x - 1.0, "root {} content {}", root.tl.x, q.tl.x);
+        let outside = osu_ui::v2((root.tl.x + q.tl.x) / 2.0, mid);
+        let inside = osu_ui::v2((q.tl.x + q.br.x) / 2.0, mid);
+        assert!(!s.tree.receive_positional_input_at(n, outside), "left of the content must not hit");
+        assert!(s.tree.receive_positional_input_at(n, inside));
+        checked += 1;
+    }
+    assert!(checked > 0, "no set panel on screen");
+}

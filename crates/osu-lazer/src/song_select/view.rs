@@ -6,7 +6,7 @@
 //! lazer: osu.Game/Screens/Select/BeatmapCarousel.cs BeatmapCarousel (GetDrawableForDisplay)
 //! lazer: osu-framework Graphics/Containers/ScrollContainer.cs ScrollContainer.UpdateAfterChildren (scroll bar size and place)
 
-use super::carousel::{Carousel, Model};
+use super::carousel::{Carousel, Model, SCROLLBAR_PADDING_BOTTOM, SCROLLBAR_PADDING_TOP};
 use super::panel::*;
 use super::panel_beatmap::BeatmapPanel;
 use super::panel_group::GroupPanel;
@@ -21,7 +21,6 @@ use std::collections::HashMap;
 /// lazer: Carousel.ScrollContainer: `SCROLL_BAR_WIDTH` of osu-framework's ScrollContainer
 const SCROLL_BAR_WIDTH: f32 = 10.0;
 const EXPANDED_SIZE_RATIO: f32 = 2.0;
-const SCROLLBAR_PADDING: f32 = 5.0;
 
 enum Kinded {
     Set(SetPanel),
@@ -357,6 +356,9 @@ impl CarouselView {
             let x = offset_x(dist, half);
             let y = (self.live[i].draw_y - current) as f32;
             tree.set_position(node, v2(x, y));
+            // lazer: Panel.ReceivePositionalInputAt (TopLevelContent's rectangle, grown by the carousel's input lenience above and below)
+            let top_level = self.live[i].core().top_level;
+            tree.set_hit_test(node, HitTest::Inflated { target: Some(top_level), margin: MarginPadding { top: item.lenience_above, bottom: item.lenience_below, ..MarginPadding::default() } });
             let selected = sel_item == Some(item_index);
             let keyboard = key_item == Some(item_index);
             let expanded = item.expanded;
@@ -424,7 +426,7 @@ impl CarouselView {
         } else {
             let bar_h = tree.draw_size(self.scrollbar).y as f64;
             let movement = (displayable as f64 - bar_h).max(0.0);
-            (SCROLLBAR_PADDING as f64 + (movement - (SCROLLBAR_PADDING + SCROLLBAR_PADDING) as f64) * (model.scroll.current / extent)) as f32
+            (SCROLLBAR_PADDING_TOP + (movement - (SCROLLBAR_PADDING_TOP + SCROLLBAR_PADDING_BOTTOM)) * (model.scroll.current / extent)) as f32
         };
         tree.set_y(self.scrollbar, y);
     }
@@ -599,6 +601,8 @@ impl CarouselView {
     fn free_panel(&mut self, tree: &mut Tree, live: Live) {
         let node = live.core().root;
         tree.detach(node);
+        // Panel.ReceivePositionalInputAt with no item: TopLevelContent alone
+        tree.set_hit_test(node, HitTest::Delegate(live.core().top_level));
         let mut live = live;
         live.core_mut().free_after_use(tree);
         match live.panel {

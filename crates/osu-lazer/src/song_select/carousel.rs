@@ -163,8 +163,10 @@ const DISTANCE_DECAY_CLAMPING: f64 = 0.012;
 const CLAMP_EXTENSION: f64 = 500.0;
 /// `ScrollContainer.ScrollDistance`
 const SCROLL_DISTANCE: f64 = 80.0;
-/// `Carousel.ScrollContainer.ScrollbarPaddingTop` and `ScrollbarPaddingBottom`
-pub const SCROLLBAR_PADDING: f64 = 5.0;
+/// `Carousel.ScrollContainer.ScrollbarPaddingTop` (5)
+pub const SCROLLBAR_PADDING_TOP: f64 = 5.0;
+/// `Carousel.ScrollContainer.ScrollbarPaddingBottom` (5), set to 70 by `BeatmapCarousel` ("account for the osu! logo being in the way")
+pub const SCROLLBAR_PADDING_BOTTOM: f64 = 70.0;
 
 impl ScrollModel {
     fn new() -> Self {
@@ -263,7 +265,7 @@ impl DragScroll for ScrollModel {
         if movement.abs() < 1e-7 {
             return 0.0;
         }
-        (self.extent() * ((position as f64 - SCROLLBAR_PADDING) / (movement - (SCROLLBAR_PADDING + SCROLLBAR_PADDING)))) as f32
+        (self.extent() * ((position as f64 - SCROLLBAR_PADDING_TOP) / (movement - (SCROLLBAR_PADDING_TOP + SCROLLBAR_PADDING_BOTTOM)))) as f32
     }
     fn scrollbar_size(&self) -> f32 {
         self.scrollbar_size

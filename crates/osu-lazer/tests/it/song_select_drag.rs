@@ -3,8 +3,8 @@
 //! (`tools/ui-compare/capture-events.sh`; two fresh runs were identical, trees and pixels).
 //!
 //! The panels' places are compared (`PanelBeatmapSet` and the like, every present one, sorted by their top edge); the oracle's dump has the
-//! whole screen, so the nodes are not matched by path. The right-mouse scroll's first frames and the scrollbar drag are looser than the
-//! rest: see the notes in the test.
+//! whole screen, so the nodes are not matched by path. The carousel's scrollbar thumb is compared too. Every frame is within 0.5 px, the scrollbar drag (left press
+//! on the bar at 8500) and the settled right-mouse absolute scroll included; the one exception is noted in the test.
 
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
@@ -50,12 +50,7 @@ fn dragging_the_list_follows_lazer() {
     slice.run(times.iter().cloned().fold(0.0, f64::max));
     let ours = slice.document("song-select-drag");
 
-    // the frames of the right mouse press: the first ones are a few pixels off (see below), the others are checked
-    const ABSOLUTE_SCROLL_FRAMES: std::ops::RangeInclusive<f64> = 6300.0..=6600.0;
-    // the scrollbar drag (left press at 8500): checked for its direction only (see below)
-    const SCROLLBAR_FRAMES: std::ops::RangeInclusive<f64> = 8800.0..=f64::MAX;
     let mut checked = 0;
-    let mut before_bar = None;
     for (g, o) in golden["snapshots"].as_array().unwrap().iter().zip(ours["snapshots"].as_array().unwrap()) {
         let t = g["time"].as_f64().unwrap();
         // t = 0: the panels are not made yet in the first frame of the slice
@@ -64,21 +59,18 @@ fn dragging_the_list_follows_lazer() {
         }
         let (a, b) = (panels(&g["nodes"]), panels(&o["nodes"]));
         assert_eq!(a.len(), b.len(), "t={t}: panels {} vs {}", a.len(), b.len());
-        if SCROLLBAR_FRAMES.contains(&t) {
-            // shortcut: the song list's scrollbar thumb is not where lazer's is at rest (at the end of the list lazer's thumb is 65 px
-            // above the end of its track, ours at the end; its travel per scrolled pixel is 0.364, ours 0.472: lazer's thumb maths see a
-            // `ScrollableExtent` of about 783 where the panels stop at 605, which this port has not explained), so a bar drag lands
-            // elsewhere (the panels' top edge 45 px against 8 px, from the same start). Direction only until that is found.
-            let (start, end) = (before_bar.unwrap(), (a[0].1, b[0].1));
-            assert!(end.0 > start + 10.0 && end.1 > start + 10.0, "t={t}: the list scrolls back toward its start: {start:?} -> {end:?}");
-            checked += 1;
-            continue;
+        // shortcut: the first frame of the right-mouse press (t=6300) is a few pixels off: lazer's list has moved 1.87 times as far toward
+        // the target as ours after that frame (about 7.8 ms of the 0.02 decay against our 4 ms step); the frames after it and the settled
+        // list are exact. Upgrade when the oracle's frame timing around an animated scroll is understood.
+        let tolerance = if t == 6300.0 { 6.0 } else { 0.5 };
+        // the carousel's scrollbar thumb (the `ScrollBar` of the song list's `ScrollContainer`): top and bottom edge
+        let thumb = |nodes: &Value| {
+            nodes.as_array().unwrap().iter().find(|n| n["type"] == "ScrollBar" && n["path"].as_str().unwrap().ends_with("1.1.0.1.0.0.1")).map(|n| (n["quad"][1].as_f64().unwrap(), n["quad"][5].as_f64().unwrap()))
+        };
+        if t >= 900.0 {
+            let (want, got) = (thumb(&g["nodes"]).unwrap(), thumb(&o["nodes"]).unwrap());
+            assert!((want.0 - got.0).abs() <= tolerance && (want.1 - got.1).abs() <= tolerance, "t={t}: scrollbar thumb {want:?} vs {got:?}");
         }
-        before_bar = Some(a[0].1);
-        // shortcut: lazer's absolute scroll goes to a target farther from the press than ours for the first 300 ms of the right-mouse
-        // press (the numbers fit `ScrollTo` with decay 0.02 and a target of about 365 against our 312.4: the same thumb maths as above, with
-        // `ScrollableExtent` 783 for `FromScrollbarPosition`); both settle on the same place, `t=8000` is exact.
-        let tolerance = if ABSOLUTE_SCROLL_FRAMES.contains(&t) { 6.0 } else { 0.5 };
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x.0, y.0, "t={t}: panel types");
             assert!((x.1 - y.1).abs() <= tolerance, "t={t}: {} top edge {} vs {} (tolerance {tolerance})", x.0, x.1, y.1);
