@@ -1159,8 +1159,10 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             let s = w.inner_size();
             crate::scaling::update((s.width, s.height));
         }
+        // `ExcludeOverlays`: the overlays see the pointer in window pixels, the screens in their rectangle
+        let raw = if crate::scaling::overlays_unscaled() { crate::scaling::copy_pointer(&event) } else { None };
         let event = crate::scaling::remap(event);
-        if self.hub_event(&event) {
+        if self.hub_event(raw.as_ref().unwrap_or(&event)) {
             return;
         }
         let redraw = matches!(event, WindowEvent::RedrawRequested);

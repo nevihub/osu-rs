@@ -23,6 +23,7 @@ mod pointer_cursor;
 mod player_loader_pixels;
 mod player_loader_slice;
 mod results_slice;
+mod screen_scaling;
 mod scroll_drag;
 mod settings_pixels;
 mod settings_slice;

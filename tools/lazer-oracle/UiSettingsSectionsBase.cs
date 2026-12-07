@@ -342,7 +342,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormEnumDropdown<ScalingMode>
                 {
                     Caption = GraphicsSettingsStrings.ScreenScaling,
-                    Current = Oracle.Off(osuConfig.GetBindable<ScalingMode>(OsuSetting.Scaling)),
+                    Current = osuConfig.GetBindable<ScalingMode>(OsuSetting.Scaling),
                 })
                 {
                     Keywords = new[] { "scale", "letterbox" },

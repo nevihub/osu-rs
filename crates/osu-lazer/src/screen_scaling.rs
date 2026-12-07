@@ -8,8 +8,8 @@
 //! Which container takes which mode (lazer: `OsuGame` builds `ScalingContainer(Everything)` around the game, `ScalingContainer(ExcludeOverlays)`
 //! around the screen stack, `Player.createGameplayComponents` a `ScalingContainer(Gameplay)` around the ruleset):
 //! - `Everything`: the whole frame.
-//! - `ExcludeOverlays`: the screens. // shortcut: osu-app composes the screens and the overlays (toolbar, settings, volume) in one `Scene`,
-//!   and a viewport covers a whole scene, so the overlays scale with the screens as in `Everything`; upgrade with a per-batch viewport in osu-render.
+//! - `ExcludeOverlays`: the screens. The host draws the overlays (toolbar, settings, volume) in a scene of their own over the whole window
+//!   (`osu_render::Scene::over`).
 //! - `Gameplay`: the playfield and the cursor (not the HUD, which lies in `createOverlayComponents`).
 use std::sync::Mutex;
 use std::time::Instant;
@@ -18,6 +18,8 @@ use osu_ui::Easing;
 
 /// `ScalingContainer.TRANSITION_DURATION`
 const DURATION_MS: f64 = 500.0;
+/// `ScalingContainer.corner_radius`: the corners of a scaled container
+pub const CORNER_RADIUS: f32 = 10.0;
 /// `LayoutSettings.showPreview`: `preview.FadeOutFromOne(1500)`
 pub const PREVIEW_MS: f64 = 1500.0;
 
@@ -65,14 +67,18 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The values as `OsuConfigManager`'s bindables hold them: clamped to their range and rounded to their `Precision` of 0.01
+    /// (PROVEN: the oracle with `--scaling-rect 0.2,0.1,0.6,0.7`, position y 0.1 / 0.3 = 0.3333, puts the rectangle at y = 71.28 = 0.33 * 0.3 * 720).
+    // lazer: osu.Game/Configuration/OsuConfigManager.cs (ScalingSizeX/Y, ScalingPositionX/Y, ScalingBackgroundDim), osu.Framework BindableNumber.Precision
     pub fn clamped(mut self) -> Self {
+        let precise = |v: f32, min: f32, max: f32| ((v.clamp(min, max) as f64 / 0.01).round() * 0.01) as f32;
         for v in &mut self.size {
-            *v = v.clamp(0.2, 1.0);
+            *v = precise(*v, 0.2, 1.0);
         }
         for v in &mut self.pos {
-            *v = v.clamp(0.0, 1.0);
+            *v = precise(*v, 0.0, 1.0);
         }
-        self.dim = self.dim.clamp(0.5, 1.0);
+        self.dim = precise(self.dim, 0.5, 1.0);
         self
     }
 
@@ -138,9 +144,26 @@ struct State {
     play: Anim,
     /// when the preview box was last asked for
     preview: Option<Instant>,
+    bg: BgFade,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { config: Config { mode: ScalingMode::Off, size: [0.8, 0.8], pos: [0.5, 0.5], dim: 0.9 }, ui: Anim::new(), play: Anim::new(), preview: None });
+/// The background stack of the top `ScalingContainer`: shown while `requires_background`, faded in and out over 500 ms.
+#[derive(Clone, Copy)]
+struct BgFade {
+    on: bool,
+    /// when `on` last changed, and the stack's alpha then
+    since: Option<(Instant, f32)>,
+    /// when the `ScalingBackgroundScreen` was first made (it fades in from zero over 4 s, once)
+    born: Option<Instant>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    config: Config { mode: ScalingMode::Off, size: [0.8, 0.8], pos: [0.5, 0.5], dim: 0.9 },
+    ui: Anim::new(),
+    play: Anim::new(),
+    preview: None,
+    bg: BgFade { on: false, since: None, born: None },
+});
 
 fn lock() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -206,22 +229,46 @@ pub fn ui_rect(window: [f32; 2]) -> Option<[f32; 4]> {
 /// The rectangle of the playfield in window pixels, or `None` while it fills the window (`Gameplay`).
 pub fn play_rect(window: [f32; 2]) -> Option<[f32; 4]> {
     let r = lock().play.shown();
-    (!is_full(r)).then(|| px(r, window))
+    // not rounded to whole pixels: the playfield's layout and mask take any rectangle (lazer: the container's float rectangle)
+    (!is_full(r)).then(|| [r[0] * window[0], r[1] * window[1], (r[2] * window[0]).max(1.0), (r[3] * window[1]).max(1.0)])
 }
 
-/// The outside of the frame's rectangle: `ScalingContainer`'s background stack is the default menu background in `Colour = Gray(1 - dim)`
-/// (`Color4.Black` with `FadeColour(OsuColour.Gray(1.0f - dim))`), faded in over 500 ms. Premultiplied rgba, or `None` while no background shows.
-// shortcut: lazer draws `BackgroundScreenDefault` (a picture or triangles) there, osu-rs a flat colour of what that picture averages to
-// (the default triangles background is near black, so the colour is dark): upgrade by drawing the menu background outside the rectangle.
-pub fn backdrop() -> Option<[f32; 4]> {
-    let s = lock();
-    let c = s.config;
-    if !c.requires_background() {
+/// The outside of the frame's rectangle: `ScalingContainer`'s background stack, the default menu background (`BackgroundScreenDefault`, drawn
+/// by the host: `Textures/Menu/menu-background-N`) with `Colour = Gray(1 - dim)` (it starts as `Color4.Black` and `FadeColour`s over 500 ms
+/// OutQuint), the stack faded in or out over 500 ms (`FadeIn`, `FadeOut`) and the screen inside it `FadeInFromZero(4000, OutQuint)` once.
+/// `Some((grey, alpha))` while it shows: the picture is drawn with the colour `grey` and the opacity `alpha`.
+// lazer: osu.Game/Graphics/Containers/ScalingContainer.cs ScalingContainer.updateSize, ScalingBackgroundScreen.OnEntering
+pub fn backdrop() -> Option<(f32, f32)> {
+    let mut s = lock();
+    let want = s.config.requires_background();
+    let dim = s.config.dim;
+    let now = Instant::now();
+    let stack = |bg: &BgFade| -> f32 {
+        let Some((t, from)) = bg.since else { return if bg.on { 1.0 } else { 0.0 } };
+        let p = ((now - t).as_secs_f64() * 1000.0 / DURATION_MS).min(1.0) as f32;
+        if bg.on {
+            from + (1.0 - from) * p
+        } else {
+            from * (1.0 - p)
+        }
+    };
+    if want != s.bg.on {
+        let from = stack(&s.bg);
+        s.bg.on = want;
+        s.bg.since = Some((now, from));
+        if want && s.bg.born.is_none() {
+            s.bg.born = Some(now);
+        }
+    }
+    let alpha = stack(&s.bg);
+    if alpha <= 0.0 {
         return None;
     }
-    // the fade from the screen's own: the rectangle has left the full window
-    let g = (1.0 - c.dim) * 0.1;
-    Some([g, g, g, 1.0])
+    let born = s.bg.born.unwrap_or(now);
+    let screen = Easing::OutQuint.apply(((now - born).as_secs_f64() * 1000.0 / 4000.0).min(1.0)) as f32;
+    let since_on = s.bg.since.map_or(1.0, |(t, _)| ((now - t).as_secs_f64() * 1000.0 / DURATION_MS).min(1.0));
+    let grey = (1.0 - dim) * if s.bg.on { Easing::OutQuint.apply(since_on) as f32 } else { 1.0 };
+    Some((grey, alpha * screen))
 }
 
 /// The preview box: its rectangle (the user's, a `ScalingContainer` with no target mode) in window pixels and its alpha (a white `Box` of

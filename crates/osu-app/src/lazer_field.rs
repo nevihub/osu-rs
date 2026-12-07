@@ -424,6 +424,13 @@ impl LazerField {
                 let s = crate::settings::current();
                 b.playfield.set_cursor_scale(&mut self.tree, Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs));
             }
+            // lazer: ScalingContainer.updateSize: a container whose rectangle is not the whole screen masks its content, 10 px corners
+            // (the fail animation keeps its own masking while it runs)
+            let scaled = osu_render::view_state().play.is_some();
+            if !self.fail_active && self.tree.node(b.host).masking != scaled {
+                self.tree.set_masking(b.host, scaled);
+            }
+            self.tree.set_corner_radius(b.host, if scaled { osu_lazer::screen_scaling::CORNER_RADIUS } else { 0.0 });
             b.playfield.set_border_style(&mut self.tree, osu_lazer::playfield::border::PlayfieldBorderStyle::from_index(crate::settings::playfield_border() as usize));
             // lazer: KiaiGameplayFountains.Update (a `BeatSyncedContainer` on the gameplay clock; `StarFountains` turns it on)
             if let Some(f) = b.fountains.as_mut() {

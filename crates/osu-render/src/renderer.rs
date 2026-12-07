@@ -110,6 +110,17 @@ pub struct ImageMemory {
     pub images: u32,
 }
 
+/// Which pass of a frame `render_pass` draws.
+#[derive(Clone, Copy)]
+struct PassMode {
+    first: bool,
+    last: bool,
+    /// the first pass clears the image, later ones draw over it
+    clear: bool,
+    /// the scene's own view rectangle and playfield rectangle apply (the `under` and `over` scenes cover the whole surface)
+    use_view: bool,
+}
+
 /// The image of one frame, from [`Renderer::acquire`]. Hand it to [`Renderer::render_to`].
 pub struct Frame {
     surface: Option<wgpu::SurfaceTexture>,
@@ -1579,7 +1590,47 @@ impl Renderer {
 
     /// Draws `scene` into `frame` (from [`acquire`](Self::acquire)) and presents it. `FrameStats::cpu_time` counts
     /// only this call; the wait is in `FrameStats::acquire_time`.
+    ///
+    /// A scene with an `under` or `over` scene is drawn in up to three passes over the same image, one submit each: `under` over the
+    /// whole surface (clearing it), the scene itself in its view rectangle, `over` over the whole surface (see `Scene::under`).
     pub fn render_to(&mut self, frame: Frame, scene: &Scene) -> Result<FrameStats, RenderError> {
+        if scene.under.is_none() && scene.over.is_none() {
+            return self.render_pass(frame, scene, PassMode { first: true, last: true, clear: true, use_view: true });
+        }
+        let Frame { surface, view, acquire_time } = frame;
+        let t0 = Instant::now();
+        let mut passes: Vec<(&Scene, bool)> = Vec::with_capacity(3);
+        if let Some(u) = scene.under.as_deref() {
+            passes.push((u, false));
+        }
+        passes.push((scene, true));
+        if let Some(o) = scene.over.as_deref() {
+            passes.push((o, false));
+        }
+        let mut surface = surface;
+        let (mut calls, mut instances, mut bytes) = (0, 0, 0);
+        let n = passes.len();
+        for (k, (sc, use_view)) in passes.into_iter().enumerate() {
+            let last = k + 1 == n;
+            let f = Frame { surface: if last { surface.take() } else { None }, view: view.clone(), acquire_time };
+            let mode = PassMode { first: k == 0, last, clear: k == 0, use_view };
+            let st = self.render_pass(f, sc, mode)?;
+            calls += st.draw_calls;
+            instances += st.instances;
+            bytes += st.bytes_uploaded;
+            if last {
+                let mut st = st;
+                st.draw_calls = calls;
+                st.instances = instances;
+                st.bytes_uploaded = bytes;
+                st.cpu_time = t0.elapsed();
+                return Ok(st);
+            }
+        }
+        unreachable!("a frame has at least one pass")
+    }
+
+    fn render_pass(&mut self, frame: Frame, scene: &Scene, mode: PassMode) -> Result<FrameStats, RenderError> {
         let t0 = Instant::now();
         let Frame { surface: surface_tex, view, acquire_time } = frame;
         let Some(view) = view else {
@@ -1596,7 +1647,7 @@ impl Renderer {
         }
         // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size
         let vs = crate::layout::view_state();
-        let vrect = scene.view.or(vs.view).map(|v| {
+        let vrect = if mode.use_view { scene.view.or(vs.view) } else { None }.map(|v| {
             let x = v[0].clamp(0.0, self.width as f32 - 1.0).floor();
             let y = v[1].clamp(0.0, self.height as f32 - 1.0).floor();
             [x, y, v[2].clamp(1.0, self.width as f32 - x).floor(), v[3].clamp(1.0, self.height as f32 - y).floor()]
@@ -1604,7 +1655,7 @@ impl Renderer {
         let (vw, vh) = vrect.map_or((self.width as f32, self.height as f32), |v| (v[2], v[3]));
         self.builder.window = [vw, vh];
         self.builder.view_origin = vrect.map_or([0.0; 2], |v| [v[0], v[1]]);
-        let layout = match (scene.play_rect.or(vs.play), vrect) {
+        let layout = match (if mode.use_view { scene.play_rect.or(vs.play) } else { None }, vrect) {
             (Some(r), _) => Layout::for_rect(r),
             _ => Layout::for_window(vw, vh),
         };
@@ -1636,16 +1687,18 @@ impl Renderer {
         let t_encode = Instant::now();
         stats.phases.build = t_upload - t_build;
         stats.phases.upload = t_encode - t_upload;
-        if let Some(t) = &mut self.gpu_timer {
+        if mode.first
+            && let Some(t) = &mut self.gpu_timer
+        {
             stats.gpu_time = t.collect(&self.device);
         }
         // the frame's passes are several when containers are buffered: no timing then
-        let timestamp_writes = if has_regions { None } else { self.gpu_timer.as_mut().and_then(|t| t.begin_frame()) };
+        let timestamp_writes = if has_regions || !(mode.first && mode.last) { None } else { self.gpu_timer.as_mut().and_then(|t| t.begin_frame()) };
         {
             let bg = if vrect.is_some() { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
             let n = self.builder.batches.len();
             let mut i = 0usize;
-            let mut main_begun = false;
+            let mut main_begun = !mode.clear;
             let mut timestamp_writes = timestamp_writes;
             self.target_stack.clear();
             loop {
@@ -1829,7 +1882,7 @@ impl Renderer {
             debug_assert!(self.target_stack.is_empty(), "a container was left open");
         }
         let mut capture = None;
-        if std::mem::take(&mut self.capture_requested) {
+        if mode.last && std::mem::take(&mut self.capture_requested) {
             let tex = match (&surface_tex, &self.target) {
                 (Some(t), _) if self.capture_ok => Some(&t.texture),
                 (None, Target::Offscreen { texture, .. }) => Some(texture),
@@ -1839,7 +1892,10 @@ impl Renderer {
                 capture = Some(Capture::encode(&self.device, &mut encoder, tex, (self.width, self.height), self.format));
             }
         }
-        if let Some(t) = &mut self.gpu_timer {
+        if mode.first
+            && mode.last
+            && let Some(t) = &mut self.gpu_timer
+        {
             t.resolve(&mut encoder);
         }
         self.belt.finish_and_recall_on_submit(&encoder);
@@ -1851,7 +1907,10 @@ impl Renderer {
             c.start_map();
             self.capture = Some(c);
         }
-        if let Some(t) = &mut self.gpu_timer {
+        if mode.first
+            && mode.last
+            && let Some(t) = &mut self.gpu_timer
+        {
             t.end_frame();
         }
         if let Some(t) = surface_tex {

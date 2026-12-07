@@ -6,9 +6,17 @@
 //! lands where the picture is. The playfield rectangle (`Gameplay`) places only the playfield and the cursor (`Layout::for_rect`); the
 //! judging maps the pointer through that same layout (`Renderer::screen_to_playfield`), so the cursor and the hits stay exact in it.
 //!
+//! `ExcludeOverlays` draws the overlays in `Scene::over` (the whole window, the pointer unmapped, see `hub::paint`); the outside of the frame is
+//! `Scene::under` (the dimmed `menu-background-N`, `paint_backdrop`); in `Gameplay` the playfield's host container masks to the rectangle
+//! with 10 px corners (`lazer_field`).
+// shortcut: the frame of `Everything` / `ExcludeOverlays` is clipped to its rectangle (viewport) with square corners, lazer's has the
+// container's 10 px rounded corners; upgrade with a corner pass over the frame (osu-render) or masking the screens' root. Also the old
+// stable-presentation screens read `hub::pointer()` in window pixels under `ExcludeOverlays`.
+//!
 //! lazer: osu.Game/Graphics/Containers/ScalingContainer.cs
 use osu_lazer::screen_scaling as ss;
-use osu_render::{Scene, ViewState};
+use osu_render::{Corners, PictureId, Scene, UiQuad, UiTexture, ViewState};
+use std::sync::Mutex;
 use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
 
@@ -16,7 +24,7 @@ use winit::event::WindowEvent;
 pub fn update(window: (u32, u32)) {
     let w = [window.0 as f32, window.1 as f32];
     let view = ss::ui_rect(w);
-    let state = ViewState { view, play: ss::play_rect(w), backdrop: if view.is_some() { ss::backdrop() } else { None } };
+    let state = ViewState { view, play: ss::play_rect(w), backdrop: None };
     if state != osu_render::view_state() {
         osu_render::set_view_state(state);
     }
@@ -50,13 +58,63 @@ pub fn layout(window: [f32; 2]) -> osu_render::Layout {
     osu_render::current_layout((window[0] as u32, window[1] as u32))
 }
 
-/// The preview box of `LayoutSettings.showPreview`: a half-transparent white box of the playfield's rectangle that fades over 1.5 s.
-/// Window pixels, drawn above the frame (lazer adds it to the game).
-// shortcut: a plain box; lazer's has the container's 10 px rounded corners (`ScalingContainer.corner_radius`), upgrade with a masked quad
+/// True while `ExcludeOverlays` has the screens in a rectangle: the toolbar, settings, volume and the other overlays then take the whole
+/// window (their own scene, `Scene::over`) and the pointer as the window gives it.
+pub fn overlays_unscaled() -> bool {
+    ss::config().mode == ss::ScalingMode::ExcludeOverlays && osu_render::view_state().view.is_some()
+}
+
+/// A copy of a pointer move, for the overlays to see in window pixels when the screens' event is remapped.
+pub fn copy_pointer(event: &WindowEvent) -> Option<WindowEvent> {
+    match event {
+        WindowEvent::CursorMoved { device_id, position } => Some(WindowEvent::CursorMoved { device_id: *device_id, position: *position }),
+        _ => None,
+    }
+}
+
+/// `ScalingContainer.ScalingBackgroundScreen` (a `BackgroundScreenDefault`: `Textures/Menu/menu-background-N`, N picked at random once):
+/// the picture over the whole window, at the grey level and opacity `osu_lazer::screen_scaling::backdrop` gives, in `scene.under`, behind
+/// the scaled frame. `create` uploads the picture the first time.
+// lazer: osu.Game/Graphics/Containers/ScalingContainer.cs, osu.Game/Screens/Menu/BackgroundScreenDefault.cs
+pub fn paint_backdrop(scene: &mut Scene, window: (u32, u32), create: impl FnOnce(&[u8], u32, u32) -> Option<PictureId>) {
+    static PICTURE: Mutex<Option<(PictureId, [u32; 2])>> = Mutex::new(None);
+    if osu_render::view_state().view.is_none() {
+        return;
+    }
+    let Some((grey, alpha)) = ss::backdrop() else { return };
+    let mut slot = PICTURE.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        let display = osu_lazer::rng::next_int_range(0, 8) as u32;
+        let Some((px, size)) = crate::lazer_select::menu_background_picture(&assets, display) else { return };
+        let Some(id) = create(&px, size[0], size[1]) else { return };
+        *slot = Some((id, size));
+    }
+    let Some((id, size)) = *slot else { return };
+    let (w, h) = (window.0 as f32, window.1 as f32);
+    let (pw, ph) = (size[0] as f32, size[1] as f32);
+    // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
+    let k = (w / pw).max(h / ph);
+    let (vis_w, vis_h) = (w / k, h / k);
+    let mut under = Scene::new();
+    under.set_window_space(true);
+    under.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
+    let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
+    let mut q = UiQuad::new(UiTexture::Picture(id), rect, Corners::splat([grey, grey, grey, alpha]));
+    q.texture_rect = Some([(pw - vis_w) / 2.0 / pw, (ph - vis_h) / 2.0 / ph, vis_w / pw, vis_h / ph]);
+    q.blend = osu_render::Blend::Alpha;
+    under.ui_quad(&q);
+    scene.under = Some(Box::new(under));
+}
+
+/// The preview box of `LayoutSettings.showPreview`: a half-transparent white box of the playfield's rectangle that fades over 1.5 s, with the
+/// `ScalingContainer`'s 10 px rounded corners. Window pixels, drawn above the frame (lazer adds it to the game).
+// lazer: osu.Game/Overlays/Settings/Sections/Graphics/LayoutSettings.cs showPreview, ScalingContainer.corner_radius
 pub fn paint_preview(scene: &mut Scene, window: (u32, u32)) {
     let Some((r, a)) = ss::preview([window.0 as f32, window.1 as f32]) else { return };
     scene.set_window_space(true);
-    scene.rect([r[0], r[1]], [r[2], r[3]], [1.0, 1.0, 1.0, a]);
+    let (c, size) = ([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], [r[2], r[3]]);
+    scene.pill(c, size, 0.0, ss::CORNER_RADIUS, [1.0, 1.0, 1.0, a], 0.0, [0.0; 4], 0.0, 0.0, osu_render::Blend::Alpha);
     scene.set_window_space(false);
 }
 

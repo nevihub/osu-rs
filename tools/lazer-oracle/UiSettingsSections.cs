@@ -454,7 +454,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = GameplaySettingsStrings.AlwaysShowHoldForMenuButton,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.AlwaysShowHoldForMenuButton)),
+                    Current = config.GetBindable<bool>(OsuSetting.AlwaysShowHoldForMenuButton),
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {

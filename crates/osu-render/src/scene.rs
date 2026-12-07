@@ -132,6 +132,10 @@ pub struct Scene {
     pub play_rect: Option<[f32; 4]>,
     /// The clear colour when `view` is set: the surface outside it (and the pixels of it nothing covers); `None`: the renderer's background.
     pub backdrop: Option<[f32; 4]>,
+    /// A scene drawn first over the whole surface (clearing it), under this scene's `view`: what shows around a scaled frame.
+    pub under: Option<Box<Scene>>,
+    /// A scene drawn last over the whole surface, ignoring `view` and `play_rect`: what screen scaling leaves unscaled (lazer's overlays).
+    pub over: Option<Box<Scene>>,
 }
 
 fn blend_flag(b: Blend) -> bool {
@@ -159,6 +163,8 @@ impl Scene {
         self.buffered.clear();
         self.buffered_stack.clear();
         self.window = false;
+        self.under = None;
+        self.over = None;
     }
 
     pub fn is_empty(&self) -> bool {

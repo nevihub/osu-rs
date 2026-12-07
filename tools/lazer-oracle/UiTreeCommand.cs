@@ -60,6 +60,39 @@ namespace LazerOracle
         /// <summary>--hud-only (pixel compare of the HUD): the background and the ruleset are not drawn.</summary>
         public static bool HudOnly;
 
+        /// <summary>--scaling Off|Everything|ExcludeOverlays|Gameplay: OsuSetting.Scaling. With --scaling-rect x,y,w,h (screen fractions of the scaled rectangle) it also sets
+        /// ScalingSizeX/Y = w, h and ScalingPositionX/Y = x / (1 - w), y / (1 - h), as ScalingContainer.updateSize reads them. ExcludeOverlays wraps the screen stack in a
+        /// ScalingContainer(ExcludeOverlays) as OsuGame does.</summary>
+        public static string? Scaling;
+
+        public static string? ScalingRect;
+
+        /// <summary>--hold-button: OsuSetting.AlwaysShowHoldForMenuButton on (the hold-for-menu button shows without a pointer move).</summary>
+        public static bool HoldButton;
+
+        static void applyScalingOptions(OsuConfigManager LocalConfig)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+
+            if (Scaling != null)
+            {
+                LocalConfig.SetValue(OsuSetting.Scaling, Enum.Parse<ScalingMode>(Scaling, true));
+
+                if (ScalingRect != null)
+                {
+                    double[] r = ScalingRect.Split(',').Select(t => double.Parse(t, inv)).ToArray();
+                    if (r.Length != 4) throw new ArgumentException($"--scaling-rect must be x,y,w,h, got {ScalingRect}.");
+                    LocalConfig.SetValue(OsuSetting.ScalingSizeX, (float)r[2]);
+                    LocalConfig.SetValue(OsuSetting.ScalingSizeY, (float)r[3]);
+                    LocalConfig.SetValue(OsuSetting.ScalingPositionX, r[2] < 1 ? (float)(r[0] / (1 - r[2])) : 0.5f);
+                    LocalConfig.SetValue(OsuSetting.ScalingPositionY, r[3] < 1 ? (float)(r[1] / (1 - r[3])) : 0.5f);
+                }
+            }
+
+            if (HoldButton)
+                LocalConfig.SetValue(OsuSetting.AlwaysShowHoldForMenuButton, true);
+        }
+
         /// <summary>--playfield-only (pixel compare of the playfield): the background and the HUD are not drawn, so a pixel compare sees the ruleset's playfield (hit objects, cursor and trail) over black.</summary>
         public static bool PlayfieldOnly;
 
@@ -592,9 +625,15 @@ namespace LazerOracle
                     case "player":
                     case "player-loader":
                     {
+                        applyScalingOptions(LocalConfig);
                         var extraMods = LoadedMap.ParseModCodes(ExtraMods).Select(code => LoadedMap.CreateModWithSettings(new OsuRuleset(), code)).ToArray();
                         SelectedMods.Value = new osu.Game.Rulesets.Mods.Mod[] { new OsuModAutoplay() }.Concat(extraMods).ToArray();
-                        Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
+                        stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
+                        // OsuGame wraps the screen stack in ScalingContainer(ExcludeOverlays); the Everything one is the host's (CreateScalingContainer)
+                        if (Scaling != null && Scaling.Equals("ExcludeOverlays", StringComparison.OrdinalIgnoreCase))
+                            Add(new ScalingContainer(ScalingMode.ExcludeOverlays) { Child = stack });
+                        else
+                            Add(stack);
                         if (HudOnly || PlayfieldOnly)
                         {
                             // --hud-only / --playfield-only: the screen's background is not drawn, so a pixel compare sees the HUD (or the playfield) over black

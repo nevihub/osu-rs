@@ -72,11 +72,17 @@ fn gpu_timing_env() -> bool {
 /// Draws the options panel and the stats overlay on top of `scene`. Costs nothing but two flag checks while both are
 /// hidden. Call it after the screen has built its scene and before `Renderer::render`.
 pub fn paint(scene: &mut Scene, r: &mut Renderer) {
-    crate::lazer_listing::paint(scene, r.size());
-    crate::lazer_settings::paint(scene, r.size());
-    crate::lazer_toolbar::paint(scene, r.size());
-    crate::lazer_volume::paint(scene, r.size());
-    crate::updater::paint(scene, r.size());
+    // lazer's `ExcludeOverlays`: the overlays are drawn over the whole window, after the scaled screens
+    let split = crate::scaling::overlays_unscaled();
+    let mut over = Scene::new();
+    let size = if split { r.surface_size() } else { r.size() };
+    crate::scaling::paint_backdrop(scene, r.surface_size(), |px, w, h| r.create_picture(px, w, h));
+    let target: &mut Scene = if split { &mut over } else { &mut *scene };
+    crate::lazer_listing::paint(target, size);
+    crate::lazer_settings::paint(target, size);
+    crate::lazer_toolbar::paint(target, size);
+    crate::lazer_volume::paint(target, size);
+    crate::updater::paint(target, size);
     // A frame whose screen did not call `feed_tablet` is read here, a little after it read input.
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
@@ -90,25 +96,31 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
             h.gpu_on = r.set_gpu_timing(want);
         }
         if h.options.visible() {
-            h.options.paint(scene, r, h.pointer);
+            h.options.paint(target, r, h.pointer);
         }
         if h.overlay.visible() {
-            let size = r.size();
-            h.overlay.paint(scene, size, h.pointer);
+            h.overlay.paint(target, size, h.pointer);
         }
     });
+    if split {
+        scene.over = Some(Box::new(over));
+    }
 }
 
 /// Like [`paint`], for screens owning a [`crate::render_thread::RenderHost`]. Never touches the render thread while
 /// the options panel is closed and GPU timing has not toggled.
 pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost) {
-    let size = host.size();
+    let split = crate::scaling::overlays_unscaled();
+    let mut over = Scene::new();
+    let size = if split { host.window_size() } else { host.size() };
     crate::scaling::paint_preview(scene, host.window_size());
-    crate::lazer_listing::paint(scene, size);
-    crate::lazer_settings::paint(scene, size);
-    crate::lazer_toolbar::paint(scene, size);
-    crate::lazer_volume::paint(scene, size);
-    crate::updater::paint(scene, size);
+    crate::scaling::paint_backdrop(scene, host.window_size(), |px, w, h| host.with_renderer(|r| r.create_picture(px, w, h)));
+    let target: &mut Scene = if split { &mut over } else { &mut *scene };
+    crate::lazer_listing::paint(target, size);
+    crate::lazer_settings::paint(target, size);
+    crate::lazer_toolbar::paint(target, size);
+    crate::lazer_volume::paint(target, size);
+    crate::updater::paint(target, size);
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
             h.feed_tablet(crate::rawinput::qpc_now());
@@ -120,12 +132,15 @@ pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost
             h.gpu_on = host.set_gpu_timing(want);
         }
         if h.options.visible() {
-            host.with_renderer(|r| h.options.paint(scene, r, h.pointer));
+            host.with_renderer(|r| h.options.paint(target, r, h.pointer));
         }
         if h.overlay.visible() {
-            h.overlay.paint(scene, size, h.pointer);
+            h.overlay.paint(target, size, h.pointer);
         }
     });
+    if split {
+        scene.over = Some(Box::new(over));
+    }
 }
 
 /// The audio side for the overlay, once per frame by the screen that has an engine. Does nothing while the overlay
