@@ -34,6 +34,18 @@ Run this before the repo goes public. Goal: hear every criticism before Reddit d
 | "Will it keep up with lazer updates?" | developers | Lazer version is pinned (`reference/upstream.lock`); updating means re-running the oracle and fixing what it flags. Write this down. |
 | "The code is a mess or impossible to contribute to" | developers | Add a CONTRIBUTING page, an architecture overview (crates and owners from AGENTS.md) and tidy commit history. |
 
+## Gaps from the 2026-12-06 reviews (Claude Sonnet and GPT-6.2 Astra)
+
+To do before claiming "1:1 and faster" in public, worst risk first:
+
+1. Input to judge at several frame schedules: the same timed presses, releases and cursor samples through the real input path at different frame rates and with a delayed frame, compared with lazer's judgements, score and sound events.
+2. A coverage record per release: which oracle checks ran on that commit (screen, skin, size, rule/tree/pixel), what each excluded, and that none was skipped.
+3. Benchmarks: the three clients interleaved over 8 or more rounds on the same map, mode and cap (`run_bench.py` runs one client's rounds before the next); the chart drawn by a script from the accepted raw results; every speed limit in `LAZER-PORT.md` measured, cold and warm start apart.
+4. Audio and click-to-photon from outside the PC (a key contact and a microphone or light sensor) for all three clients; until then the README's audio cell stays osu-rs only and says what it measures.
+5. A test job on GitHub that regenerates lazer's answers from ppy's public package on a made-up map and runs the tests, so outsiders can reproduce a green run.
+6. Beta testers each get a setup and a scenario (integrated graphics, 60 Hz and high refresh, tablet and mouse, shared and exclusive audio, a legacy skin) and play the same section in lazer and osu-rs at matched offsets.
+7. Docs: contact ppy about the resource download and fonts; "What it is not" near the top of the README; CONTRIBUTING.md; SHA-256 of each asset in the release notes; whether replays can pass as real plays.
+
 ## Must be done before launch
 
 - [x] The game reads the lazer library and extracts lazer's resources (including the Torus and Venera fonts, which may not be redistributed) from the player's install on first launch; the release bundles no ppy assets (done 2026-12-06: lazer is optional; without it the first launch downloads ppy's NuGet packages)

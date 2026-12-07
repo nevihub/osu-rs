@@ -7,7 +7,7 @@
 
 osu!lazer's gameplay, rewritten in Rust for steadier frames and lower latency.
 
-osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It needs no osu! login and never sends anything to osu! servers. Beatmap downloads are off until you turn them on in the settings: then the beatmap listing searches a third-party beatmap mirror (catboy.best by default), shows the maps' pictures from osu!'s public image server, and saves the maps you pick.
+osu-rs is an unofficial practice client for osu!standard. It plays osu!standard maps with lazer's rules and look, and it adds practice tools. It needs no osu! login and never sends scores, replays or account data to osu! servers. Beatmap downloads are off until you turn them on in the settings: then the beatmap listing searches a third-party beatmap mirror (catboy.best by default), shows the maps' pictures from osu!'s public image server, and saves the maps you pick.
 
 ## Performance
 
@@ -28,7 +28,7 @@ osu-rs is an unofficial practice client for osu!standard. It plays osu!standard 
 
 <sub><i>¹ With exclusive audio; 8.1 ms shared. ² Of one core.</i></sub>
 
-<sub><i>These are beta numbers from one PC. Lazer's frame-to-display time includes Windows composing its frames. A fair rerun on a quiet PC, with a script you can run yourself, comes before the 1.0 release.</i></sub>
+<sub><i>Beta numbers, not yet verified: one PC, daytime runs, and lazer ran composed by Windows while osu-rs ran in exclusive fullscreen, so the frame-to-display row is not a like-for-like comparison. A fair rerun on a quiet PC, with a script you can run yourself, comes before the 1.0 release.</i></sub>
 
 ## Practice tools
 
