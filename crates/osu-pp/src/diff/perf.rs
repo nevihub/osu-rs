@@ -2,9 +2,9 @@
 //!
 //! lazer: osu.Game.Rulesets.Osu/Difficulty/OsuPerformanceCalculator.cs (CreatePerformanceAttributes and its helpers)
 //!
-//! shortcut: the legacy score miss estimate (`OsuLegacyScoreMissCalculator`, used only for Classic scores with a legacy total score) is not
-//! ported; the combo-based estimate is used, so a classic score from stable can differ. Blinds is not representable here. Upgrade when
-//! either matters.
+//! lazer: osu.Game.Rulesets.Osu/Difficulty/OsuLegacyScoreMissCalculator.cs (the miss estimate of a Classic score with a legacy total score)
+//!
+//! shortcut: Blinds is not representable here (its bonuses are not ported). Upgrade when it can be selected.
 
 use super::util::*;
 use super::{flashlight_difficulty_to_performance, sum_cognition_difficulty, PERFORMANCE_BASE_MULTIPLIER, PERFORMANCE_NORM_EXPONENT};
@@ -30,6 +30,8 @@ pub struct PerfScore {
     /// Classic with "no slider head accuracy".
     pub classic_slider_accuracy: bool,
     pub score_v2: bool,
+    /// lazer: `ScoreInfo.LegacyTotalScore`, the total score of a score set on stable (`None` for every score this client makes).
+    pub legacy_total_score: Option<i64>,
 }
 
 /// lazer: OsuPerformanceAttributes.
@@ -42,6 +44,8 @@ pub struct PerfAttributes {
     pub reading: f64,
     pub effective_miss_count: f64,
     pub combo_based_estimated_miss_count: f64,
+    /// lazer: `ScoreBasedEstimatedMissCount`, set when the legacy score miss calculator ran.
+    pub score_based_estimated_miss_count: Option<f64>,
     pub aim_estimated_slider_breaks: f64,
     pub speed_estimated_slider_breaks: f64,
     pub speed_deviation: Option<f64>,
@@ -106,7 +110,15 @@ pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods, attributes: &DiffAt
     };
 
     let combo_based = c.combo_based_estimated_miss_count();
-    c.effective_miss = combo_based;
+    let mut score_based = None;
+    if score.classic_slider_accuracy && !score.score_v2 && score.legacy_total_score.is_some_and(|t| t > 0) {
+        let v = c.legacy_score_miss_count(mods);
+        score_based = Some(v);
+        c.effective_miss = v;
+    } else {
+        // Use combo-based miss count if this isn't a legacy score
+        c.effective_miss = combo_based;
+    }
     c.effective_miss = mmax(f64::from(score.miss), c.effective_miss);
     c.effective_miss = mmin(f64::from(c.total_hits()), c.effective_miss);
     c.effective_miss = mmax(0.0, c.effective_miss);
@@ -147,6 +159,7 @@ pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods, attributes: &DiffAt
         reading,
         effective_miss_count: c.effective_miss,
         combo_based_estimated_miss_count: combo_based,
+        score_based_estimated_miss_count: score_based,
         aim_estimated_slider_breaks: c.aim_breaks,
         speed_estimated_slider_breaks: c.speed_breaks,
         speed_deviation: c.speed_deviation,
@@ -356,6 +369,164 @@ impl Calc<'_> {
         } else {
             mmin(pow(f64::from(self.score_max_combo), 0.8) / pow(f64::from(self.a.max_combo), 0.8), 1.0)
         }
+    }
+}
+
+/// The legacy score miss calculator (lazer: OsuLegacyScoreMissCalculator).
+impl Calc<'_> {
+    /// lazer: OsuLegacyScoreMissCalculator.Calculate (only called with a positive `LegacyTotalScore`).
+    fn legacy_score_miss_count(&self, mods: &DiffMods) -> f64 {
+        let a = self.a;
+        let Some(legacy_total_score) = self.s.legacy_total_score else { return 0.0 };
+        if a.max_combo == 0 || legacy_total_score == 0 {
+            return 0.0;
+        }
+
+        let score_v1_multiplier = a.legacy_score_base_multiplier * self.legacy_score_multiplier(mods);
+        let relevant_combo_per_object = self.relevant_score_combo_per_object();
+
+        let maximum_miss_count = self.maximum_combo_based_miss_count();
+
+        let score_obtained_during_max_combo = self.score_at_combo(f64::from(self.s.max_combo), relevant_combo_per_object, score_v1_multiplier);
+        let remaining_score = legacy_total_score as f64 - score_obtained_during_max_combo;
+
+        if remaining_score <= 0.0 {
+            return maximum_miss_count;
+        }
+
+        let remaining_combo = f64::from(a.max_combo as i32 - self.s.max_combo);
+        let expected_remaining_score = self.score_at_combo(remaining_combo, relevant_combo_per_object, score_v1_multiplier);
+
+        let score_based_miss_count = expected_remaining_score / remaining_score;
+
+        // If there's less then one miss detected - let combo-based miss count decide if this is FC or not
+        let score_based_miss_count = mmax(score_based_miss_count, 1.0);
+
+        // Cap result by very harsh version of combo-based miss count
+        mmin(score_based_miss_count, maximum_miss_count)
+    }
+
+    /// lazer: OsuLegacyScoreMissCalculator.calculateScoreAtCombo
+    fn score_at_combo(&self, combo: f64, relevant_combo_per_object: f64, score_v1_multiplier: f64) -> f64 {
+        let a = self.a;
+        let total_hits = self.total_hits();
+
+        let estimated_objects = combo / relevant_combo_per_object - 1.0;
+
+        // The combo portion of ScoreV1 follows arithmetic progression
+        // Therefore, we calculate the combo portion of score using the combo per object and our current combo.
+        let mut combo_score = if relevant_combo_per_object > 0.0 {
+            (2.0 * (relevant_combo_per_object - 1.0) + (estimated_objects - 1.0) * relevant_combo_per_object) * estimated_objects / 2.0
+        } else {
+            0.0
+        };
+
+        // We then apply the accuracy and ScoreV1 multipliers to the resulting score.
+        combo_score *= self.s.accuracy * 300.0 / 25.0 * score_v1_multiplier;
+
+        let objects_hit = f64::from(total_hits - self.s.miss) * combo / f64::from(a.max_combo);
+
+        // Score also has a non-combo portion we need to create the final score value.
+        let non_combo_score = (300.0 + a.nested_score_per_object) * self.s.accuracy * objects_hit;
+
+        combo_score + non_combo_score
+    }
+
+    /// lazer: OsuLegacyScoreMissCalculator.calculateRelevantScoreComboPerObject
+    fn relevant_score_combo_per_object(&self) -> f64 {
+        let a = self.a;
+        let mut combo_score = a.maximum_legacy_combo_score;
+
+        // We then reverse apply the ScoreV1 multipliers to get the raw value.
+        combo_score /= 300.0 / 25.0 * a.legacy_score_base_multiplier;
+
+        // Reverse the arithmetic progression to work out the amount of combo per object based on the score.
+        let max_combo = a.max_combo as i32;
+        // `(attributes.MaxCombo - 2) * attributes.MaxCombo` is int arithmetic in lazer
+        let mut result = f64::from(max_combo.wrapping_sub(2).wrapping_mul(max_combo));
+        result /= mmax(f64::from(max_combo) + 2.0 * (combo_score - 1.0), 1.0);
+
+        result
+    }
+
+    /// lazer: OsuLegacyScoreMissCalculator.calculateMaximumComboBasedMissCount
+    fn maximum_combo_based_miss_count(&self) -> f64 {
+        let a = self.a;
+        let count_miss = self.s.miss;
+
+        if a.slider_count == 0 {
+            return f64::from(count_miss);
+        }
+
+        let total_imperfect_hits = self.total_imperfect();
+
+        let mut miss_count = 0.0;
+
+        // If sliders in the map are hard - it's likely for player to drop sliderends
+        // If map has easy sliders - it's more likely for player to sliderbreak
+        let likely_missed_sliderend_portion = 0.04 + 0.06 * pow(mmin(a.aim_top_weighted_slider_factor, 1.0), 2.0);
+
+        // Consider that full combo is maximum combo minus dropped slider tails since they don't contribute to combo but also don't break it
+        // In classic scores we can't know the amount of dropped sliders so we estimate it
+        let full_combo_threshold = f64::from(a.max_combo) - mmin(4.0 + likely_missed_sliderend_portion * f64::from(a.slider_count), f64::from(a.slider_count));
+
+        if f64::from(self.s.max_combo) < full_combo_threshold {
+            miss_count = pow(full_combo_threshold / mmax(1.0, f64::from(self.s.max_combo)), 2.5);
+        }
+
+        // In classic scores there can't be more misses than a sum of all non-perfect judgements
+        miss_count = mmin(miss_count, f64::from(total_imperfect_hits));
+
+        // Every slider has *at least* 2 combo attributed in classic mechanics.
+        // If they broke on a slider with a tick, then this still works since they would have lost at least 2 combo (the tick and the end)
+        // Using this as a max means a score that loses 1 combo on a map can't possibly have been a slider break.
+        // It must have been a slider end.
+        let max_possible_slider_breaks = (a.slider_count as i32).min((a.max_combo as i32 - self.s.max_combo) / 2);
+
+        let slider_breaks = miss_count - f64::from(count_miss);
+
+        if slider_breaks > f64::from(max_possible_slider_breaks) {
+            miss_count = f64::from(count_miss) + f64::from(max_possible_slider_breaks);
+        }
+
+        miss_count
+    }
+
+    /// lazer: OsuLegacyScoreMissCalculator.getLegacyScoreMultiplier (and OsuLegacyScoreSimulator.GetLegacyScoreMultiplier): the product over the
+    /// mods, in the order of the switch below (lazer takes them in the score's mod order, which only matters in the last digit).
+    // shortcut: Half Time and Daycore (the rate below 1) and Double Time and Nightcore (above 1) are told apart from the rate alone.
+    fn legacy_score_multiplier(&self, mods: &DiffMods) -> f64 {
+        let score_v2 = self.s.score_v2;
+        let mut multiplier = 1.0;
+
+        if self.s.relax || self.s.autopilot {
+            return 0.0;
+        }
+        if self.s.no_fail {
+            multiplier *= if score_v2 { 1.0 } else { 0.5 };
+        }
+        if mods.easy {
+            multiplier *= 0.5;
+        }
+        if mods.clock_rate < 1.0 {
+            multiplier *= 0.3;
+        }
+        if mods.hidden {
+            multiplier *= 1.06;
+        }
+        if mods.hard_rock {
+            multiplier *= if score_v2 { 1.10 } else { 1.06 };
+        }
+        if mods.clock_rate > 1.0 {
+            multiplier *= if score_v2 { 1.20 } else { 1.12 };
+        }
+        if mods.flashlight {
+            multiplier *= 1.12;
+        }
+        if self.s.spun_out {
+            multiplier *= 0.9;
+        }
+        multiplier
     }
 }
 

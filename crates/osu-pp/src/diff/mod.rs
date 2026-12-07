@@ -7,11 +7,14 @@
 //! lazer: osu.Game.Rulesets.Osu/Difficulty/OsuDifficultyCalculator.cs (CreateDifficultyAttributes, CreateDifficultyHitObjects, CreateSkills)
 //! lazer: osu.Game/Rulesets/Difficulty/DifficultyCalculator.cs (Calculate)
 //!
-//! shortcut: the legacy score attributes (`OsuLegacyScoreSimulator`, `NestedScorePerObject`, ...) are not computed: they feed the
-//! performance calculation only, never the star rating. Mods other than rate, EZ, HR, HD, FL and difficulty adjust (TD, RX, AP,
-//! Magnetised, Deflate) are not representable here. Upgrade when a mod that needs them can be selected.
+//! The legacy score attributes (`OsuLegacyScoreSimulator`, `NestedScorePerObject`, ...) are in `legacy`; [`Timed`] is
+//! `CalculateTimed`, the difficulty after N objects.
+//!
+//! shortcut: mods other than rate, EZ, HR, HD, FL and difficulty adjust (TD, RX, AP, Magnetised, Deflate) are not representable here.
+//! Upgrade when a mod that needs them can be selected.
 
 mod eval;
+mod legacy;
 pub mod perf;
 mod object;
 mod skills;
@@ -68,6 +71,12 @@ pub struct DiffAttributes {
     pub hit_circle_count: u32,
     pub slider_count: u32,
     pub spinner_count: u32,
+    /// lazer: `NestedScorePerObject`, the average score per object of the sliders' nested objects and the spinners (stable's score v1).
+    pub nested_score_per_object: f64,
+    /// lazer: `LegacyScoreBaseMultiplier` (the map's "peppy stars").
+    pub legacy_score_base_multiplier: f64,
+    /// lazer: `MaximumLegacyComboScore` (the combo part of stable's score v1 for a full combo).
+    pub maximum_legacy_combo_score: f64,
 }
 
 /// lazer: OsuPerformanceCalculator.PERFORMANCE_BASE_MULTIPLIER
@@ -97,110 +106,243 @@ fn sum_cognition_difficulty(reading: f64, flashlight: f64) -> f64 {
     norm(PERFORMANCE_NORM_EXPONENT, &[reading, flashlight * (flashlight / reading).clamp(0.25, 1.0)])
 }
 
-/// lazer: DifficultyCalculator.Calculate, for the playable beatmap `beatmap` (already built for the mods' difficulty changes).
-pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods) -> DiffAttributes {
-    let map = &beatmap.objects;
-    let clock_rate = mods.clock_rate;
+/// The skills of `OsuDifficultyCalculator.CreateSkills`.
+struct Skills {
+    aim: skills::Aim,
+    aim_without_sliders: skills::Aim,
+    speed: skills::Speed,
+    reading: skills::Reading,
+    flashlight: Option<skills::Flashlight>,
+}
 
-    // lazer: CreateDifficultyHitObjects. The first jump is formed by the first two hitobjects of the map.
+impl Skills {
+    /// lazer: CreateSkills (`object_count` is the whole beatmap's `HitObjects.Count`, as the flashlight skill takes it)
+    fn new(object_count: usize, mods: &DiffMods) -> Self {
+        let hidden_fades_body = mods.hidden && !mods.hidden_only_fade_approach_circles;
+        Self {
+            aim: skills::Aim::new(true),
+            aim_without_sliders: skills::Aim::new(false),
+            speed: skills::Speed::new(),
+            reading: skills::Reading::new(hidden_fades_body),
+            flashlight: mods.flashlight.then(|| skills::Flashlight::new(object_count, mods.hidden, hidden_fades_body)),
+        }
+    }
+
+    fn process(&mut self, objects: &Objects, i: usize) {
+        self.aim.process(objects, i);
+        self.aim_without_sliders.process(objects, i);
+        self.speed.process(objects, i);
+        self.reading.process(objects, i);
+        if let Some(f) = self.flashlight.as_mut() {
+            f.process(objects, i);
+        }
+    }
+
+    /// lazer: OsuDifficultyCalculator.CreateDifficultyAttributes, for the objects `counts` and `legacy` hold.
+    fn attributes(&mut self, counts: &Counts, legacy: &legacy::LegacyPrefix) -> DiffAttributes {
+        let (aim, aim_without_sliders, speed, reading, flashlight) = (&mut self.aim, &mut self.aim_without_sliders, &mut self.speed, &mut self.reading, &self.flashlight);
+
+        let aim_difficulty_value = aim.difficulty_value();
+        let aim_no_sliders_difficulty_value = aim_without_sliders.difficulty_value();
+        let speed_difficulty_value = speed.difficulty_value();
+        let reading_difficulty_value = reading.difficulty_value();
+
+        let aim_difficult_strain_count = aim.count_top_weighted_strains(aim_difficulty_value);
+        let speed_difficult_strain_count = speed.count_top_weighted_object_difficulties(speed_difficulty_value);
+        let reading_difficult_note_count = reading.count_top_weighted_object_difficulties(reading_difficulty_value);
+
+        let speed_notes = speed.relevant_object_count();
+
+        let aim_no_sliders_top_weighted_slider_count = aim_without_sliders.count_top_weighted_sliders(aim_no_sliders_difficulty_value);
+        let aim_no_sliders_difficult_strain_count = aim_without_sliders.count_top_weighted_strains(aim_no_sliders_difficulty_value);
+        let aim_top_weighted_slider_factor =
+            aim_no_sliders_top_weighted_slider_count / mmax(1.0, aim_no_sliders_difficult_strain_count - aim_no_sliders_top_weighted_slider_count);
+
+        let speed_top_weighted_slider_count = speed.count_top_weighted_sliders(speed_difficulty_value);
+        let speed_top_weighted_slider_factor =
+            speed_top_weighted_slider_count / mmax(1.0, speed_difficult_strain_count - speed_top_weighted_slider_count);
+
+        let difficult_sliders = aim.get_difficult_sliders();
+
+        let aim_rating = calculate_aim_difficulty_rating(aim_difficulty_value);
+        let aim_no_sliders_rating = calculate_aim_difficulty_rating(aim_no_sliders_difficulty_value);
+
+        let slider_factor = if aim_difficulty_value > 0.0 { aim_no_sliders_rating / aim_rating } else { 1.0 };
+
+        let speed_rating = calculate_difficulty_rating(speed_difficulty_value);
+        let reading_rating = calculate_difficulty_rating(reading_difficulty_value);
+
+        let flashlight_rating = flashlight.as_ref().map(|f| calculate_difficulty_rating(f.difficulty_value()));
+
+        let base_aim_performance = difficulty_to_performance_cubic(aim_rating);
+        let base_speed_performance = difficulty_to_performance_cubic(speed_rating);
+        let base_reading_performance = difficulty_to_performance_cubic(reading_rating);
+
+        let base_flashlight_performance = flashlight_rating.map_or(0.0, flashlight_difficulty_to_performance);
+
+        let base_cognition_performance = sum_cognition_difficulty(base_reading_performance, base_flashlight_performance);
+
+        let base_performance = norm(PERFORMANCE_NORM_EXPONENT, &[base_aim_performance, base_speed_performance, base_cognition_performance]);
+
+        let star_rating = calculate_star_rating(base_performance);
+
+        DiffAttributes {
+            star_rating,
+            max_combo: counts.max_combo,
+            aim_difficulty: aim_rating,
+            aim_difficult_slider_count: difficult_sliders,
+            speed_difficulty: speed_rating,
+            speed_note_count: speed_notes,
+            flashlight_difficulty: flashlight_rating,
+            reading_difficulty: reading_rating,
+            slider_factor,
+            aim_difficult_strain_count,
+            speed_difficult_strain_count,
+            reading_difficult_note_count,
+            aim_top_weighted_slider_factor,
+            speed_top_weighted_slider_factor,
+            hit_circle_count: counts.hit_circles,
+            slider_count: counts.sliders,
+            spinner_count: counts.spinners,
+            nested_score_per_object: legacy.nested_score_per_object(),
+            legacy_score_base_multiplier: legacy.base_multiplier(),
+            maximum_legacy_combo_score: legacy.maximum_combo_score(),
+        }
+    }
+}
+
+/// What the objects of a (prefix of a) beatmap count.
+#[derive(Default)]
+struct Counts {
+    max_combo: u32,
+    hit_circles: u32,
+    sliders: u32,
+    spinners: u32,
+}
+
+impl Counts {
+    fn add(&mut self, o: &osu_core::HitObject) {
+        match &o.kind {
+            HitObjectKind::Circle => {
+                self.hit_circles += 1;
+                self.max_combo += 1;
+            }
+            // lazer: `beatmap.GetMaxCombo()`: every judgement that affects the combo (a slider's head, ticks, repeats and tail)
+            HitObjectKind::Slider(s) => {
+                self.sliders += 1;
+                self.max_combo += s.nested.len() as u32;
+            }
+            HitObjectKind::Spinner(_) => {
+                self.spinners += 1;
+                self.max_combo += 1;
+            }
+        }
+    }
+}
+
+/// lazer: CreateDifficultyHitObjects. The first jump is formed by the first two hitobjects of the map.
+fn difficulty_objects(map: &[osu_core::HitObject], clock_rate: f64) -> Vec<object::Dho> {
     let mut d = Vec::with_capacity(map.len().saturating_sub(1));
     for _ in 1..map.len() {
         let o = object::build(map, &d, clock_rate);
         d.push(o);
     }
-    let objects = Objects { map, d };
+    d
+}
 
-    let hidden_fades_body = mods.hidden && !mods.hidden_only_fade_approach_circles;
+/// lazer: DifficultyCalculator.Calculate, for the playable beatmap `beatmap` (already built for the mods' difficulty changes).
+pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods) -> DiffAttributes {
+    let map = &beatmap.objects;
+    let objects = Objects { map, d: difficulty_objects(map, mods.clock_rate) };
 
-    // lazer: CreateSkills
-    let mut aim = skills::Aim::new(true);
-    let mut aim_without_sliders = skills::Aim::new(false);
-    let mut speed = skills::Speed::new();
-    let mut reading = skills::Reading::new(hidden_fades_body);
-    let mut flashlight = mods.flashlight.then(|| skills::Flashlight::new(map.len(), mods.hidden, hidden_fades_body));
+    let mut skills = Skills::new(map.len(), mods);
 
     if map.is_empty() {
-        return DiffAttributes { flashlight_difficulty: flashlight.is_some().then_some(0.0), ..DiffAttributes::default() };
+        return DiffAttributes { flashlight_difficulty: skills.flashlight.is_some().then_some(0.0), ..DiffAttributes::default() };
     }
 
     for i in 0..objects.d.len() {
-        aim.process(&objects, i);
-        aim_without_sliders.process(&objects, i);
-        speed.process(&objects, i);
-        reading.process(&objects, i);
-        if let Some(f) = flashlight.as_mut() {
-            f.process(&objects, i);
-        }
+        skills.process(&objects, i);
     }
 
-    // lazer: OsuDifficultyCalculator.CreateDifficultyAttributes
-    let aim_difficulty_value = aim.difficulty_value();
-    let aim_no_sliders_difficulty_value = aim_without_sliders.difficulty_value();
-    let speed_difficulty_value = speed.difficulty_value();
-    let reading_difficulty_value = reading.difficulty_value();
+    let mut counts = Counts::default();
+    let mut legacy = legacy::LegacyPrefix::new(legacy::peppy_stars(beatmap));
+    for o in map {
+        counts.add(o);
+        legacy.add(o);
+    }
 
-    let aim_difficult_strain_count = aim.count_top_weighted_strains(aim_difficulty_value);
-    let speed_difficult_strain_count = speed.count_top_weighted_object_difficulties(speed_difficulty_value);
-    let reading_difficult_note_count = reading.count_top_weighted_object_difficulties(reading_difficulty_value);
+    skills.attributes(&counts, &legacy)
+}
 
-    let speed_notes = speed.relevant_object_count();
+/// lazer: DifficultyCalculator.CalculateTimed, one object at a time: the difficulty after the first N objects of the beatmap, which
+/// `PerformancePointsCounter` reads for the pp of a play so far. The skills take the objects as lazer's loop feeds them, and each
+/// [`Timed::advance`] makes the attributes of the next object, so a play pays for them as it goes.
+pub struct Timed {
+    beatmap: PlayableBeatmap,
+    d: Vec<object::Dho>,
+    skills: Skills,
+    /// Difficulty objects processed so far (lazer: `currentIndex`).
+    processed: usize,
+    /// Objects added to the prefix so far.
+    added: usize,
+    counts: Counts,
+    legacy: legacy::LegacyPrefix,
+}
 
-    let aim_no_sliders_top_weighted_slider_count = aim_without_sliders.count_top_weighted_sliders(aim_no_sliders_difficulty_value);
-    let aim_no_sliders_difficult_strain_count = aim_without_sliders.count_top_weighted_strains(aim_no_sliders_difficulty_value);
-    let aim_top_weighted_slider_factor =
-        aim_no_sliders_top_weighted_slider_count / mmax(1.0, aim_no_sliders_difficult_strain_count - aim_no_sliders_top_weighted_slider_count);
+impl Timed {
+    /// `beatmap` is built for the score's mods (see [`playable`]).
+    pub fn new(beatmap: PlayableBeatmap, mods: &DiffMods) -> Self {
+        let d = difficulty_objects(&beatmap.objects, mods.clock_rate);
+        let skills = Skills::new(beatmap.objects.len(), mods);
+        let legacy = legacy::LegacyPrefix::new(legacy::peppy_stars(&beatmap));
+        Self { beatmap, d, skills, processed: 0, added: 0, counts: Counts::default(), legacy }
+    }
 
-    let speed_top_weighted_slider_count = speed.count_top_weighted_sliders(speed_difficulty_value);
-    let speed_top_weighted_slider_factor =
-        speed_top_weighted_slider_count / mmax(1.0, speed_difficult_strain_count - speed_top_weighted_slider_count);
+    /// The playable beatmap the attributes are for.
+    pub fn beatmap(&self) -> &PlayableBeatmap {
+        &self.beatmap
+    }
 
-    let count_of = |f: fn(&HitObjectKind) -> bool| map.iter().filter(|o| f(&o.kind)).count() as u32;
-    let hit_circle_count = count_of(|k| matches!(k, HitObjectKind::Circle));
-    let slider_count = count_of(|k| matches!(k, HitObjectKind::Slider(_)));
-    let spinner_count = count_of(|k| matches!(k, HitObjectKind::Spinner(_)));
+    /// Objects of the beatmap: the number of times [`Timed::advance`] gives attributes.
+    pub fn len(&self) -> usize {
+        self.beatmap.objects.len()
+    }
 
-    let difficult_sliders = aim.get_difficult_sliders();
+    pub fn is_empty(&self) -> bool {
+        self.beatmap.objects.is_empty()
+    }
 
-    let aim_rating = calculate_aim_difficulty_rating(aim_difficulty_value);
-    let aim_no_sliders_rating = calculate_aim_difficulty_rating(aim_no_sliders_difficulty_value);
+    /// Adds the next object to the prefix and feeds the skills the difficulty objects that ended by its end time.
+    fn step(&mut self) -> bool {
+        let Some(obj) = self.beatmap.objects.get(self.added) else { return false };
+        self.counts.add(obj);
+        self.legacy.add(obj);
+        let end_time = obj.end_time;
+        self.added += 1;
 
-    let slider_factor = if aim_difficulty_value > 0.0 { aim_no_sliders_rating / aim_rating } else { 1.0 };
+        let objects = Objects { map: &self.beatmap.objects, d: std::mem::take(&mut self.d) };
+        // `difficultyObjects[currentIndex].BaseObject.GetEndTime() <= obj.GetEndTime()`
+        while self.processed < objects.d.len() && objects.base(self.processed).end_time <= end_time {
+            self.skills.process(&objects, self.processed);
+            self.processed += 1;
+        }
+        self.d = objects.d;
+        true
+    }
 
-    let speed_rating = calculate_difficulty_rating(speed_difficulty_value);
-    let reading_rating = calculate_difficulty_rating(reading_difficulty_value);
+    /// The attributes after the next object (`TimedDifficultyAttributes.Attributes` of that object); `None` once every object has been added.
+    pub fn advance(&mut self) -> Option<DiffAttributes> {
+        self.step().then(|| self.skills.attributes(&self.counts, &self.legacy))
+    }
 
-    let flashlight_rating = flashlight.as_ref().map(|f| calculate_difficulty_rating(f.difficulty_value()));
-
-    let base_aim_performance = difficulty_to_performance_cubic(aim_rating);
-    let base_speed_performance = difficulty_to_performance_cubic(speed_rating);
-    let base_reading_performance = difficulty_to_performance_cubic(reading_rating);
-
-    let base_flashlight_performance = flashlight_rating.map_or(0.0, flashlight_difficulty_to_performance);
-
-    let base_cognition_performance = sum_cognition_difficulty(base_reading_performance, base_flashlight_performance);
-
-    let base_performance = norm(PERFORMANCE_NORM_EXPONENT, &[base_aim_performance, base_speed_performance, base_cognition_performance]);
-
-    let star_rating = calculate_star_rating(base_performance);
-
-    DiffAttributes {
-        star_rating,
-        max_combo: max_combo(beatmap),
-        aim_difficulty: aim_rating,
-        aim_difficult_slider_count: difficult_sliders,
-        speed_difficulty: speed_rating,
-        speed_note_count: speed_notes,
-        flashlight_difficulty: flashlight_rating,
-        reading_difficulty: reading_rating,
-        slider_factor,
-        aim_difficult_strain_count,
-        speed_difficult_strain_count,
-        reading_difficult_note_count,
-        aim_top_weighted_slider_factor,
-        speed_top_weighted_slider_factor,
-        hit_circle_count,
-        slider_count,
-        spinner_count,
+    /// Adds every object left and gives the attributes after the last one (without making those of the ones skipped); `None` when none is left.
+    pub fn last(&mut self) -> Option<DiffAttributes> {
+        if self.added >= self.len() {
+            return None;
+        }
+        while self.step() {}
+        Some(self.skills.attributes(&self.counts, &self.legacy))
     }
 }
 
@@ -214,18 +356,6 @@ fn calculate_difficulty_rating(difficulty_value: f64) -> f64 {
 
 fn calculate_star_rating(base_performance: f64) -> f64 {
     (base_performance * PERFORMANCE_BASE_MULTIPLIER).cbrt()
-}
-
-/// lazer: `beatmap.GetMaxCombo()`: every judgement that affects the combo (circles, spinners, and a slider's head, ticks, repeats and tail).
-fn max_combo(beatmap: &PlayableBeatmap) -> u32 {
-    beatmap
-        .objects
-        .iter()
-        .map(|o| match &o.kind {
-            HitObjectKind::Slider(s) => s.nested.len() as u32,
-            _ => 1,
-        })
-        .sum()
 }
 
 /// The playable beatmap of `osu` for the difficulty-changing mods in `mods` (lazer: `WorkingBeatmap.GetPlayableBeatmap`).

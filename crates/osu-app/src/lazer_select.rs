@@ -471,7 +471,7 @@ type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>
 pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
     let changes_difficulty = (options.speed - 1.0).abs() > 1e-9 || options.easy || options.hard_rock || options.hidden || options.traceable || options.flashlight || options.ar.is_some() || options.cs.is_some() || options.od.is_some() || options.hp.is_some();
     let bits = if options.easy { 2 } else { 0 } | if options.hidden { 8 } else { 0 } | if options.hard_rock { 16 } else { 0 } | if options.flashlight { 1024 } else { 0 };
-    let mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles };
+    let mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles, ..osu_pp::Mods::NOMOD };
     (mods, changes_difficulty)
 }
 

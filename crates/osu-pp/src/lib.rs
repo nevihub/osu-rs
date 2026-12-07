@@ -3,20 +3,18 @@
 //! Headless: reads `.osu` bytes, no window, no sound, no files.
 //!
 //! - [`stars`] and [`attributes`]: star rating and skill ratings of a map with mods, ported from lazer's `OsuDifficultyCalculator`
-//!   (module [`diff`], MIT; `rosu-pp` 4.0.1 follows lazer of October 2025 and no longer matches). PROVEN against the oracle command
+//!   (module [`diff`], MIT). PROVEN against the oracle command
 //!   `stars` (`reference/golden/<map>.stars.json`, test `tests/stars_golden.rs`).
-//! - [`LivePp`]: performance points after N judged objects, for the HUD, from `rosu-pp` (MIT; ported up to lazer commit 28c846b,
-//!   2025-10-13).
+//! - [`performance_breakdown`] and [`LivePp`]: performance points, ported from lazer's `OsuPerformanceCalculator` (and, for Classic
+//!   scores with a legacy total score, `OsuLegacyScoreMissCalculator`) onto the same difficulty code. PROVEN against the oracle commands
+//!   `perf` (`reference/golden/<map>.perf.json`, `tests/perf_golden.rs`) and `pp-state` (`reference/golden/<map>.pp-state.json`,
+//!   `tests/pp_state_golden.rs`: the difficulty after N objects as `PerformancePointsCounter` reads it, and the pp of made-up scores of those).
 //!
-//! shortcut: the live pp still uses rosu-pp's performance calculator and its own difficulty attributes (October 2025 model), so it
-//! does not match lazer 2026.1203's pp. Port `OsuPerformanceCalculator` onto [`diff`] to fix it.
+//! shortcut: Blinds is not ported (its pp bonuses), and a map is refused as too suspicious only by its object count and length (rosu-pp
+//! also looked at note density and sliders); upgrade when either matters.
 
 pub mod diff;
 
-use rosu_pp::any::ScoreState;
-use rosu_pp::model::mode::GameMode;
-use rosu_pp::model::mods::rosu_mods::{GameMod, GameMode as RosuMode, GameModIntermode, GameModsIntermode};
-use rosu_pp::{Beatmap, Difficulty, GradualPerformance};
 
 /// Why a calculation was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +23,7 @@ pub enum PpError {
     Decode(String),
     /// The map is not osu!standard.
     NotStandard,
-    /// rosu-pp judged the map too expensive to calculate (a map built to hang a calculator).
+    /// The map is too long or has too many objects to calculate (a map built to hang a calculator).
     TooSuspicious,
 }
 
@@ -57,10 +55,12 @@ pub struct Mods {
     pub traceable: bool,
     /// Hidden's "only fade approach circles" setting (needs `HD` in `bits`).
     pub hd_only_fade_approach_circles: bool,
+    /// Classic (`CL`) with lazer's default settings, "no slider head accuracy" on: it has no legacy mod bit.
+    pub classic: bool,
 }
 
 impl Mods {
-    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false };
+    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false, classic: false };
 
     /// The mods as lazer's difficulty calculator takes them. The rate is `clock_rate`, or from the legacy bits (DT, NC 1.5; HT 0.75).
     fn diff_mods(&self) -> diff::DiffMods {
@@ -82,54 +82,36 @@ impl Mods {
         }
     }
 
-    /// rosu-pp's calculator for these mods (used for the live pp only).
-    fn difficulty(&self) -> Difficulty {
-        let mut d = Difficulty::new().lazer(true);
-        d = if self.traceable || self.hd_only_fade_approach_circles {
-            // The mods with their settings (rosu-pp reads TC and Hidden's setting only from lazer-style mods).
-            let mut mods = GameModsIntermode::from_bits(self.bits);
-            if self.traceable {
-                mods.insert(GameModIntermode::Traceable);
-            }
-            let mut mods = mods.with_mode(RosuMode::Osu);
-            for m in mods.iter_mut() {
-                if let GameMod::HiddenOsu(hd) = m {
-                    hd.only_fade_approach_circles = Some(self.hd_only_fade_approach_circles);
-                }
-            }
-            d.mods(mods)
-        } else {
-            d.mods(self.bits)
-        };
-        if let Some(c) = self.clock_rate {
-            d = d.clock_rate(c);
+    /// What the performance calculator reads of the mods (lazer: `score.Mods`), for a score with no result yet.
+    fn perf_score(&self) -> diff::perf::PerfScore {
+        diff::perf::PerfScore {
+            no_fail: self.bits & 1 != 0,
+            relax: self.bits & 128 != 0,
+            spun_out: self.bits & 4096 != 0,
+            autopilot: self.bits & 8192 != 0,
+            traceable: self.traceable,
+            classic_slider_accuracy: self.classic,
+            ..diff::perf::PerfScore::default()
         }
-        if let Some(v) = self.ar {
-            d = d.ar(v, true);
-        }
-        if let Some(v) = self.cs {
-            d = d.cs(v, true);
-        }
-        if let Some(v) = self.od {
-            d = d.od(v, true);
-        }
-        if let Some(v) = self.hp {
-            d = d.hp(v, true);
-        }
-        d
     }
 }
 
-fn decode(osu: &[u8]) -> Result<Beatmap, PpError> {
-    let map = Beatmap::from_bytes(osu).map_err(|e| PpError::Decode(e.to_string()))?;
-    if map.mode != GameMode::Osu {
-        return Err(PpError::NotStandard);
+/// The playable beatmap of `osu` for `mods`, refused when it is not osu!standard, empty or too big to calculate.
+fn load(osu: &[u8], mods: &diff::DiffMods) -> Result<osu_core::PlayableBeatmap, PpError> {
+    let beatmap = diff::playable(osu, mods).map_err(|e| match e {
+        osu_core::Error::Unsupported(m) if m.starts_with("beatmap is for game mode") => PpError::NotStandard,
+        e => PpError::Decode(e.to_string()),
+    })?;
+    let [first, .., last] = beatmap.objects.as_slice() else {
+        return if beatmap.objects.is_empty() { Err(PpError::Decode("no hit objects".into())) } else { Ok(beatmap) };
+    };
+    // rosu-pp's `check_suspicion` limits (object count and length)
+    const MAX_OBJECTS: usize = 500_000;
+    const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+    if beatmap.objects.len() > MAX_OBJECTS || last.start_time - first.start_time > DAY_MS {
+        return Err(PpError::TooSuspicious);
     }
-    if map.hit_objects.is_empty() {
-        return Err(PpError::Decode("no hit objects".into()));
-    }
-    map.check_suspicion().map_err(|_| PpError::TooSuspicious)?;
-    Ok(map)
+    Ok(beatmap)
 }
 
 /// The star rating of the map in `osu` (the bytes of a `.osu` file) with `mods`: lazer's `OsuDifficultyCalculator`.
@@ -167,9 +149,8 @@ pub struct Breakdown {
 /// lazer: `PerformanceBreakdownChart.computePerformance` (with `BeatmapDifficultyCache.computeDifficulty`'s perfect score): the pp of
 /// `score` on the map in `osu` with `mods`, and of a perfect play (every object a great, every nested object hit, the full combo).
 pub fn performance_breakdown(osu: &[u8], mods: &Mods, score: &diff::perf::PerfScore) -> Result<Breakdown, PpError> {
-    decode(osu)?;
     let d = mods.diff_mods();
-    let beatmap = diff::playable(osu, &d).map_err(|e| PpError::Decode(e.to_string()))?;
+    let beatmap = load(osu, &d)?;
     let a = diff::calculate(&beatmap, &d);
     let performance = diff::perf::calculate(&beatmap, &d, &a, score);
     let objects = (a.hit_circle_count + a.slider_count + a.spinner_count) as i32;
@@ -190,10 +171,8 @@ pub fn performance_breakdown(osu: &[u8], mods: &Mods, score: &diff::perf::PerfSc
 
 /// The difficulty attributes of the map in `osu` with `mods`, from lazer's `OsuDifficultyCalculator` (see [`diff`]).
 pub fn attributes(osu: &[u8], mods: &Mods) -> Result<Attributes, PpError> {
-    // rosu-pp decodes first: it refuses other game modes and maps built to hang a calculator
-    decode(osu)?;
     let d = mods.diff_mods();
-    let beatmap = diff::playable(osu, &d).map_err(|e| PpError::Decode(e.to_string()))?;
+    let beatmap = load(osu, &d)?;
     let a = diff::calculate(&beatmap, &d);
     Ok(Attributes {
         stars: a.star_rating,
@@ -213,7 +192,7 @@ pub fn attributes(osu: &[u8], mods: &Mods) -> Result<Attributes, PpError> {
 
 /// What has been judged so far, for [`LivePp::next`]. `max_combo` is the highest combo reached so far (not the
 /// current one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Judged {
     pub max_combo: u32,
     pub n300: u32,
@@ -224,50 +203,99 @@ pub struct Judged {
     pub slider_end_hits: u32,
     /// Slider ticks and repeats hit.
     pub large_tick_hits: u32,
+    /// Slider ticks and repeats missed (lazer: `LargeTickMiss`).
+    pub large_tick_misses: u32,
+    /// lazer: `ScoreProcessor.Accuracy`. `None` takes it from the counts, as the oracle's `perf` shapes do (a 300 is 1, a 100 a third, a 50 a sixth).
+    pub accuracy: Option<f64>,
+    /// lazer: `ScoreInfo.LegacyTotalScore`: the total score of a score set on stable and imported (`None` for a play of this client). With
+    /// Classic's slider setting it makes the miss estimate come from the score (`OsuLegacyScoreMissCalculator`).
+    pub legacy_total_score: Option<i64>,
+}
+
+impl Judged {
+    fn accuracy(&self) -> f64 {
+        self.accuracy.unwrap_or_else(|| {
+            let judged = self.n300 + self.n100 + self.n50 + self.misses;
+            if judged == 0 { 1.0 } else { (f64::from(self.n300) * 300.0 + f64::from(self.n100) * 100.0 + f64::from(self.n50) * 50.0) / (f64::from(judged) * 300.0) }
+        })
+    }
 }
 
 /// Performance points after each judged object, one calculator per play. Make it when the play starts (it decodes
-/// the map and computes the difficulty once), then call [`LivePp::next`] after every object is judged.
+/// the map and builds the difficulty objects once), then call [`LivePp::next`] after every object is judged: the difficulty after N objects
+/// is made as the play reaches it, as lazer's `PerformancePointsCounter` reads it from `CalculateTimed`.
 pub struct LivePp {
-    gradual: GradualPerformance,
-    objects: usize,
+    timed: diff::Timed,
+    mods: diff::DiffMods,
+    /// The mods' part of the score.
+    score: diff::perf::PerfScore,
+    /// The attributes of the last object counted.
+    current: Option<diff::DiffAttributes>,
 }
 
 impl LivePp {
     pub fn new(osu: &[u8], mods: &Mods) -> Result<Self, PpError> {
-        let map = decode(osu)?;
-        let gradual = mods.difficulty().gradual_performance(&map);
-        let objects = gradual.len();
-        Ok(Self { gradual, objects })
+        let d = mods.diff_mods();
+        let beatmap = load(osu, &d)?;
+        Ok(Self { timed: diff::Timed::new(beatmap, &d), mods: d, score: mods.perf_score(), current: None })
     }
 
     /// Hit objects the calculator will take (one `next` call per object).
     pub fn objects(&self) -> usize {
-        self.objects
+        self.timed.len()
     }
 
     /// PP of the play so far, after one more object was judged. `None` once every object has been counted.
     /// Call it once per object, in order; `judged` is the whole state so far, not a delta.
     pub fn next(&mut self, judged: Judged) -> Option<f64> {
-        self.gradual.next(state(judged)).map(|a| a.pp())
+        let attributes = self.timed.advance()?;
+        let pp = self.pp(&attributes, judged);
+        self.current = Some(attributes);
+        Some(pp)
     }
 
     /// Skips ahead to the final object and gives the PP of `judged`. `None` when nothing is left to count.
     pub fn last(&mut self, judged: Judged) -> Option<f64> {
-        self.gradual.last(state(judged)).map(|a| a.pp())
+        let attributes = self.timed.last()?;
+        let pp = self.pp(&attributes, judged);
+        self.current = Some(attributes);
+        Some(pp)
     }
-}
 
-fn state(j: Judged) -> ScoreState {
-    ScoreState {
-        max_combo: j.max_combo,
-        osu_large_tick_hits: j.large_tick_hits,
-        slider_end_hits: j.slider_end_hits,
-        n300: j.n300,
-        n100: j.n100,
-        n50: j.n50,
-        misses: j.misses,
-        ..ScoreState::new()
+    /// The difficulty attributes after the objects counted so far (`None` before the first).
+    pub fn attributes(&self) -> Option<&diff::DiffAttributes> {
+        self.current.as_ref()
+    }
+
+    /// PP of another state of the play at the objects counted so far (the same attributes as the last [`LivePp::next`]); `None` before the first.
+    pub fn current(&self, judged: Judged) -> Option<f64> {
+        self.current_performance(judged).map(|p| p.total)
+    }
+
+    /// [`LivePp::current`] with every attribute of lazer's `OsuPerformanceAttributes`.
+    pub fn current_performance(&self, judged: Judged) -> Option<diff::perf::PerfAttributes> {
+        self.current.as_ref().map(|a| self.performance(a, judged))
+    }
+
+    /// lazer: `PerformancePointsCounter.onJudgementChanged`: `performanceCalculator.Calculate(scoreInfo, attributes).Total`.
+    fn pp(&self, attributes: &diff::DiffAttributes, j: Judged) -> f64 {
+        self.performance(attributes, j).total
+    }
+
+    fn performance(&self, attributes: &diff::DiffAttributes, j: Judged) -> diff::perf::PerfAttributes {
+        let score = diff::perf::PerfScore {
+            accuracy: j.accuracy(),
+            max_combo: j.max_combo as i32,
+            great: j.n300 as i32,
+            ok: j.n100 as i32,
+            meh: j.n50 as i32,
+            miss: j.misses as i32,
+            slider_tail_hit: j.slider_end_hits as i32,
+            large_tick_miss: j.large_tick_misses as i32,
+            legacy_total_score: j.legacy_total_score,
+            ..self.score
+        };
+        diff::perf::calculate(self.timed.beatmap(), &self.mods, attributes, &score)
     }
 }
 
@@ -302,7 +330,7 @@ mod tests {
             pp
         };
         let perfect = Judged { max_combo: 10, n300: 10, ..Judged::default() };
-        // TC has no legacy bit and rosu-pp reads it only in the performance calculation (its own note): only the flag reaches it
+        // TC has no legacy bit: the flag reaches the difficulty and the performance side
         let (plain, traced) = (pp_of(Mods::NOMOD, perfect), pp_of(Mods { traceable: true, ..Mods::NOMOD }, perfect));
         assert!(traced > plain, "TC adds a reading bonus: {plain} {traced}");
         // NF's multiplier needs misses to show

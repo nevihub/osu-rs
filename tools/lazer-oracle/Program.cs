@@ -16,6 +16,7 @@ namespace LazerOracle
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
               perf          <map.osu> -o <out.json>   (OsuPerformanceCalculator on made-up scores: mod sets times score shapes, and the perfect play)
+              pp-state      <map.osu> -o <out.json>   (the pp counter: timed difficulty attributes after N objects, OsuPerformanceCalculator on made-up scores of them, classic scores with a legacy total score)
               stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
               library-index [--data <lazer data folder>] -o <out.json>
               skin-index    [--data <lazer data folder>] -o <out.json>
@@ -200,6 +201,8 @@ namespace LazerOracle
                 case "stars": StarsCommand.Run(onePositional("map file"), outPath()); return 0;
 
                 case "perf": PerfCommand.Run(onePositional("map file"), outPath()); return 0;
+
+                case "pp-state": PpStateCommand.Run(onePositional("map file"), outPath()); return 0;
 
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 

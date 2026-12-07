@@ -180,6 +180,9 @@ impl PpFeed {
                 misses,
                 slider_end_hits: s.count(HitResult::SliderTailHit),
                 large_tick_hits: s.count(HitResult::LargeTickHit),
+                large_tick_misses: s.count(HitResult::LargeTickMiss),
+                accuracy: Some(s.accuracy()),
+                legacy_total_score: None,
             };
             for _ in self.fed..judged {
                 let _ = self.tx.send(state);
@@ -195,10 +198,9 @@ impl PpFeed {
 }
 
 /// The play's mods as `osu-pp` takes them (legacy bits, the rate, the overrides, Traceable).
-// lazer: OsuPerformanceCalculator reads NF (the miss multiplier), HD, TC and FL (the bonuses) from `score.Mods`, and the difficulty calculator
-// HD, TC and FL for the ratings; Sudden Death and Perfect change nothing in either, so they are not passed. rosu-pp ports both.
-// shortcut: rosu-pp 4.0.1 has no Classic NoSliderHeadAccuracy (lazer's usingClassicSliderAccuracy in OsuPerformanceCalculator), so the live pp of a
-// Classic play rates sliders as non-classic; upgrade when osu-pp can pass the flag.
+// lazer: OsuPerformanceCalculator reads NF (the miss multiplier), SO, RX, AP, HD, TC, FL and Classic's NoSliderHeadAccuracy (lazer's
+// usingClassicSliderAccuracy) from `score.Mods`, and the difficulty calculator HD, TC and FL for the ratings; Sudden Death and Perfect
+// change nothing in either, so they are not passed.
 fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
     let mut bits = 0;
     if extras.no_fail {
@@ -216,6 +218,15 @@ fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
     if m.hard_rock {
         bits |= 16;
     }
+    if m.assist.relax {
+        bits |= 128;
+    }
+    if m.assist.spun_out {
+        bits |= 4096;
+    }
+    if m.assist.autopilot {
+        bits |= 8192;
+    }
     osu_pp::Mods {
         bits,
         clock_rate: ((m.rate - 1.0).abs() > 1e-9).then_some(m.rate),
@@ -225,6 +236,7 @@ fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
         hp: m.overrides.hp,
         traceable: extras.traceable,
         hd_only_fade_approach_circles: m.hidden && extras.only_fade_approach_circles,
+        classic: m.classic.is_some_and(|c| c.no_slider_head_accuracy),
     }
 }
 

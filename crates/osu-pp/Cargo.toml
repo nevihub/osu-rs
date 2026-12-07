@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 osu-core = { path = "../osu-core" }
-rosu-pp = "4.0.1"
 
 [dev-dependencies]
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
