@@ -20,7 +20,7 @@
 //! The intro (`intro`: `IntroTriangles`, checked by `intro_slice`) runs before the screen is entered; the logo's visualiser bars are drawn
 //! (`OsuLogo::build_bars`, amplitudes checked against the oracle in `main_menu_slice`).
 //!
-//! Not ported (listed in the report): the song ticker, the kiai fountains, the tips and the online banner (its visibility is reported),
+//! Not ported (listed in the report): the song ticker, the tips and the online banner (its visibility is reported),
 //! the supporter display, the seasonal lighting, `ConfirmExitDialog` (an event), the login overlay, the mobile disclaimer, the icon
 //! shadow, `PresentBeatmap`, the toolbar.
 

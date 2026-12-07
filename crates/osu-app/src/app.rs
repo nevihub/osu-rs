@@ -238,6 +238,8 @@ pub(crate) struct App {
     lazer_hud: Option<crate::lazer_hud::LazerHud>,
     /// lazer's playfield, when this play draws it (Presentation=Lazer with the Argon skin); its fonts live in the `Kit`.
     lazer_field: Option<crate::lazer_field::LazerField>,
+    /// The star fountains' samples (`KiaiGameplayFountains`)
+    fountain_audio: crate::fountain_audio::FountainAudio,
     /// lazer's pause, fail and click-to-resume overlays, built when the first one is wanted (see [`crate::lazer_play`]).
     lazer_play: Option<crate::lazer_play::PlayMenus>,
     /// The fail animation of a Presentation=Lazer play started at this moment (`FailAnimationContainer.Start`).
@@ -637,6 +639,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         legacy: None,
         lazer_hud: None,
         lazer_field: None,
+        fountain_audio: Default::default(),
         window: None,
         renderer: None,
         scene: Scene::new(),
@@ -1905,6 +1908,13 @@ impl App {
             let break_time = self.pf.is_break_time(t);
             f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
+            if self.paused {
+                f.stop_fountain_sounds();
+            }
+            let sounds = f.take_fountain_sounds();
+            if !sounds.is_empty() && !self.args.mute {
+                self.fountain_audio.apply(&self.audio, self.args.skin.as_deref(), &sounds);
+            }
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {

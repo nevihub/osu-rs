@@ -26,6 +26,8 @@ pub enum MainMenuEvent {
     ExitConfirmRequested,
     /// A sample of lazer's resources (`Menu/...`, `UI/...`) to play: name, volume, frequency as lazer's `SampleChannel` had them.
     Sound(SamplePlay),
+    /// `StarFountainSounds`: a call on the fountains' shoot or loop sample.
+    Fountain(crate::star_fountain::FountainSound),
     /// `ScrollAdjustsVolume`: the volume overlay's `Adjust(IncreaseVolume, delta, precise)`.
     AdjustVolume { delta: f32, precise: bool },
     /// The menu music's tracks: `MenuMusic` asked to play (`MainMenu` hands control back after a screen) or the hold-to-exit overlay

@@ -218,8 +218,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("mod_search_active", true, false),
     // SongSelect: the picture behind is blurred
     flag_spec("song_select_blur", false, true),
-    // KiaiGameplayFountains are not ported
-    flag_spec("star_fountains", true, false),
+    // KiaiGameplayFountains (the player reads it)
+    flag_spec("star_fountains", true, true),
     // ComboEffects
     flag_spec("always_first_combo_break", true, true),
     // FailingLayer's fade option is fixed on

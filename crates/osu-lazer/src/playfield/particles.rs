@@ -311,55 +311,59 @@ impl CursorParticles {
     pub fn build_quads(&self, tree: &mut Tree) {
         let time = self.last_time.unwrap_or(0.0);
         for s in [&self.break_spewer, &self.kiai_spewer] {
-            let di = tree.draw_info(s.node);
-            let ci = tree.draw_colour_info(s.node);
-            let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
-            let present = tree.node(s.node).is_present();
-            let (w, h) = (self.texture.display_width(), self.texture.display_height());
-            let current_time = time as f32;
-            let max_duration = s.max_duration as f32;
-            let quads = tree.quads_mut(s.node);
-            quads.clear();
-            if !present {
-                continue;
-            }
-            for p in &s.particles {
-                if p.duration == 0.0 {
-                    continue;
-                }
-                let time_since_start = current_time - p.start_time;
-                // ignore particles from the future (a seek in a replay)
-                if time_since_start < 0.0 {
-                    continue;
-                }
-                let alpha = p.alpha_at_time(time_since_start);
-                if alpha <= 0.0 {
-                    continue;
-                }
-                let pos = p.position_at_time(time_since_start, GRAVITY, max_duration);
-                let scale = p.scale_at_time(time_since_start);
-                let angle = p.angle_at_time(time_since_start);
-                let (width, height) = (w * scale, h * scale);
-                let (left, top) = (pos.x - width / 2.0, pos.y - height / 2.0);
-                let centre = v2(left + width / 2.0, top + height / 2.0);
-                let (cos, sin) = (angle.cos(), angle.sin());
-                let at = |x: f32, y: f32| {
-                    let rx = centre.x + (x - centre.x) * cos + (y - centre.y) * sin;
-                    let ry = centre.y + (y - centre.y) * cos - (x - centre.x) * sin;
-                    let w = di.matrix.transform(v2(rx, ry));
-                    [w.x, w.y]
-                };
-                let colour = ci.colour.multiply_alpha(alpha);
-                let colours = Corners { bl: colour.bl.0.to_array(), br: colour.br.0.to_array(), tr: colour.tr.0.to_array(), tl: colour.tl.0.to_array() };
-                let mut q = UiQuad::new(
-                    UiTexture::Image(self.texture.image()),
-                    Corners { tl: at(left, top), tr: at(left + width, top), bl: at(left, top + height), br: at(left + width, top + height) },
-                    colours,
-                );
-                q.blend = blend;
-                quads.push(q);
-            }
+            blit_particles(tree, s.node, &self.texture, &s.particles, time as f32, GRAVITY, s.max_duration as f32);
         }
+    }
+}
+
+/// lazer: ParticleSpewer.ParticleSpewerDrawNode.Blit: the quads of `particles` at `current_time`, into `node`'s `Kind::Quads` leaf (cleared
+/// first; nothing while the node is not present). Shared by the cursor particles and the star fountains.
+pub(crate) fn blit_particles(tree: &mut Tree, node: NodeId, texture: &Texture, particles: &[FallingParticle], current_time: f32, gravity: f32, max_duration: f32) {
+    let di = tree.draw_info(node);
+    let ci = tree.draw_colour_info(node);
+    let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
+    let present = tree.node(node).is_present();
+    let (w, h) = (texture.display_width(), texture.display_height());
+    let quads = tree.quads_mut(node);
+    quads.clear();
+    if !present {
+        return;
+    }
+    for p in particles {
+        if p.duration == 0.0 {
+            continue;
+        }
+        let time_since_start = current_time - p.start_time;
+        // ignore particles from the future (a seek in a replay)
+        if time_since_start < 0.0 {
+            continue;
+        }
+        let alpha = p.alpha_at_time(time_since_start);
+        if alpha <= 0.0 {
+            continue;
+        }
+        let pos = p.position_at_time(time_since_start, gravity, max_duration);
+        let scale = p.scale_at_time(time_since_start);
+        let angle = p.angle_at_time(time_since_start);
+        let (width, height) = (w * scale, h * scale);
+        let (left, top) = (pos.x - width / 2.0, pos.y - height / 2.0);
+        let centre = v2(left + width / 2.0, top + height / 2.0);
+        let (cos, sin) = (angle.cos(), angle.sin());
+        let at = |x: f32, y: f32| {
+            let rx = centre.x + (x - centre.x) * cos + (y - centre.y) * sin;
+            let ry = centre.y + (y - centre.y) * cos - (x - centre.x) * sin;
+            let w = di.matrix.transform(v2(rx, ry));
+            [w.x, w.y]
+        };
+        let colour = ci.colour.multiply_alpha(alpha);
+        let colours = Corners { bl: colour.bl.0.to_array(), br: colour.br.0.to_array(), tr: colour.tr.0.to_array(), tl: colour.tl.0.to_array() };
+        let mut q = UiQuad::new(
+            UiTexture::Image(texture.image()),
+            Corners { tl: at(left, top), tr: at(left + width, top), bl: at(left, top + height), br: at(left + width, top + height) },
+            colours,
+        );
+        q.blend = blend;
+        quads.push(q);
     }
 }
 

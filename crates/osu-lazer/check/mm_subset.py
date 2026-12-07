@@ -3,7 +3,7 @@
 Run isolated:  python -I crates/osu-lazer/check/mm_subset.py <oracle dump.json> <out.json> [--keep-all]
 
 Dropped subtrees (not ported, listed in the report):
-  - the children of the root (`MainMenu`) of these types: SongTicker, KiaiMenuFountains, FillFlowContainer (the tips and the online banner),
+  - the children of the root (`MainMenu`) of these types: SongTicker, FillFlowContainer (the tips and the online banner),
     SupporterDisplay;
   - every `IntroSequence` (the logo's own intro animation).
 The paths of the nodes that stay are re-indexed so the siblings are contiguous again (`0.10` becomes `0.6` once `0.6`..`0.9` are gone).
@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-ROOT_CHILD_TYPES = {"SongTicker", "KiaiMenuFountains", "FillFlowContainer", "SupporterDisplay"}
+ROOT_CHILD_TYPES = {"SongTicker", "FillFlowContainer", "SupporterDisplay"}
 ANY_TYPES = {"IntroSequence"}
 
 

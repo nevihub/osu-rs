@@ -224,6 +224,8 @@ pub struct Settings {
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
     pub menu_voice: bool,
+    /// The star fountains at kiai time in play (lazer: `StarFountains`, default on).
+    pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
     pub song_select_blur: bool,
     /// The random button picks any beatmap, repeats allowed (lazer: `RandomSelectAlgorithm.Random`); off: never repeats until all were picked.
@@ -286,6 +288,7 @@ impl Default for Settings {
             menu_cursor_size: 1.0,
             hold_delay: 200.0,
             menu_voice: true,
+            star_fountains: true,
             song_select_blur: true,
             true_random: false,
             classic_score: false,
@@ -342,6 +345,7 @@ impl Settings {
             "menu_cursor_size": self.menu_cursor_size,
             "ui_hold_activation_delay": self.hold_delay,
             "menu_voice": self.menu_voice,
+            "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
             "random_select_true_random": self.true_random,
             // lazer: game.ini's ScoreDisplayMode, the `ScoringMode` name
@@ -442,6 +446,9 @@ impl Settings {
         let flag = |k: &str| v.get(k).and_then(Value::as_bool);
         if let Some(b) = flag("menu_voice") {
             s.menu_voice = b;
+        }
+        if let Some(b) = flag("star_fountains") {
+            s.star_fountains = b;
         }
         if let Some(b) = flag("show_unicode") {
             s.show_unicode = b;
@@ -692,6 +699,7 @@ static STABLE_RULES: AtomicBool = AtomicBool::new(true);
 static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
+static STAR_FOUNTAINS: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
 static PREFER_24: AtomicBool = AtomicBool::new(true);
@@ -713,6 +721,7 @@ fn publish(s: &Settings) {
     MENU_CURSOR.store(s.menu_cursor_size.to_bits(), Ordering::Relaxed);
     HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
+    STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     SHOW_UNICODE.store(s.show_unicode, Ordering::Relaxed);
     PREFER_24.store(s.prefer_24_hour, Ordering::Relaxed);
@@ -910,6 +919,12 @@ pub fn hold_delay() -> f64 {
 pub fn frame_limit() -> FrameLimit {
     let _ = cell();
     FrameLimit::from_bits(FRAME_LIMIT.load(Ordering::Relaxed))
+}
+
+/// Whether the star fountains shoot at kiai time in play (lazer: `StarFountains`).
+pub fn star_fountains() -> bool {
+    let _ = cell();
+    STAR_FOUNTAINS.load(Ordering::Relaxed)
 }
 
 /// Whether the intro plays its welcome voice (lazer: `MenuVoice`).

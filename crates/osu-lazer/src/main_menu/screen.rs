@@ -2,19 +2,20 @@
 //!
 //! lazer: osu.Game/Screens/Menu/MainMenu.cs MainMenu (load, OnEntering, LogoArriving, LogoSuspending, OnSuspending, OnResuming, OnExiting)
 //!
-//! Not ported (nodes absent, listed in the report): `SongTicker`, `KiaiMenuFountains`, `MenuTipDisplay`, `OnlineMenuBanner` (its
+//! Not ported (nodes absent, listed in the report): `SongTicker`, `MenuTipDisplay`, `OnlineMenuBanner` (its
 //! visibility changes are still reported to the trace), `SupporterDisplay`, `MainMenuSeasonalLighting` (an `EmptyDrawable` here),
 //! `ConfirmExitDialog` (an event asks the app to show it), the intro sequence, the login overlay and the mobile disclaimer.
 //!
 //! The screen is headless: it changes the tree and tells the app what to do through [`MainMenuEvent`]s.
 
-use super::beat::BeatSource;
+use super::beat::{BeatSource, BeatSynced};
 use super::button::ButtonSystemState;
 use super::button_system::{ButtonSystem, MenuConfig, FADE_OUT_DURATION};
 use super::events::{Assets, MainMenuEvent, Outbox};
 use super::logo::OsuLogo;
 use super::misc::{add_scroll_adjusts_volume, HoldToExit, Parallax, SideFlashes};
 use crate::report::{Pending, Reporter};
+use crate::star_fountain::{FountainKind, KiaiFountains};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -65,6 +66,9 @@ struct Inner {
     last_time: Cell<Option<f64>>,
     /// the side flashes' delayed fade-in on resume
     side_fade_in_at: Cell<Option<f64>>,
+    /// `KiaiMenuFountains` (absent without its texture) and its `BeatSyncedContainer` state
+    fountains: RefCell<Option<KiaiFountains>>,
+    fountain_beat: RefCell<BeatSynced>,
     /// reports made outside a handler, until the host flushes them
     pending: RefCell<Pending>,
 }
@@ -98,7 +102,9 @@ impl MainMenuScreen {
         tree.set_relative_size_axes(logo_target, Axes::BOTH);
         tree.set_size(logo_target, v2(1.0, 1.0));
         let side = SideFlashes::new(tree, root);
-        // shortcut: no SongTicker, KiaiMenuFountains, bottom elements (tips, online banner) and SupporterDisplay nodes; upgrade when ported
+        // shortcut: no SongTicker, bottom elements (tips, online banner) and SupporterDisplay nodes; upgrade when ported
+        // `SeasonalUIConfig.ENABLED ? Empty() : new KiaiMenuFountains()` (its texture is lazer's `Menu/fountain-star`)
+        let fountains = assets.texture("Menu/fountain-star").map(|t| KiaiFountains::add(tree, root, FountainKind::Menu, t));
         // `holdToExitGameOverlay?.CreateProxy()`
         tree.create_proxy(root, hold.node());
 
@@ -122,6 +128,8 @@ impl MainMenuScreen {
             is_idle: Cell::new(false),
             last_time: Cell::new(None),
             side_fade_in_at: Cell::new(None),
+            fountains: RefCell::new(fountains),
+            fountain_beat: RefCell::new(BeatSynced::new(0.0)),
             pending: RefCell::new(Pending::default()),
         });
         let screen = MainMenuScreen(inner);
@@ -246,7 +254,11 @@ impl MainMenuScreen {
         tree.apply_op(i.parallax.root, Op::MoveTo { position: v2(-800.0, 0.0), duration: FADE_OUT_DURATION, easing: Easing::InSine });
         tree.apply_op(i.side.node(), Op::FadeOut { duration: 64.0, easing: Easing::OutQuint });
         // bottomElementsFlow, supporterDisplay: not ported
-        // samplePlaybackDisabled.Value = true: the app stops the kiai fountain samples (there are none here)
+        // samplePlaybackDisabled.Value = true: the kiai fountain samples stop
+        if let Some(f) = i.fountains.borrow_mut().as_mut() {
+            f.stop_sounds();
+        }
+        self.flush_fountain_sounds();
     }
 
     /// lazer: MainMenu.LogoArriving (resuming) and OnResuming: the pushed screen exited.
@@ -265,6 +277,28 @@ impl MainMenuScreen {
         i.buttons.stop_sample_playback();
         i.out.play(rep, "Menu/reappear-swoosh", 1.0);
         // ApplyToBackground(Next), EnsurePlayingSomething, ShowNextTip, the bottom elements: app side or not ported
+    }
+
+    /// `KiaiMenuFountains.Update` (a `BeatSyncedContainer`): the effect point of the music at its clock. shortcut: the sounds always play
+    /// (lazer skips them while the window is in the background, `host.IsActive`); upgrade when the app tells the screen about focus.
+    fn update_fountains(&self, tree: &mut Tree, src: &BeatSource, time: f64, rate: f64) {
+        let i = &self.0;
+        if let Some(f) = i.fountains.borrow_mut().as_mut() {
+            let mut beat = i.fountain_beat.borrow_mut();
+            beat.update(src, time, rate);
+            f.update(tree, time, beat.effect.kiai, beat.effect.time, src.clock_time, true, true);
+        }
+        self.flush_fountain_sounds();
+    }
+
+    /// The fountains' sample calls to the app.
+    fn flush_fountain_sounds(&self) {
+        let i = &self.0;
+        if let Some(f) = i.fountains.borrow_mut().as_mut() {
+            for s in f.take_sounds() {
+                i.out.push(MainMenuEvent::Fountain(s));
+            }
+        }
     }
 
     /// `host.SuspendToBackground` is not used: Back is handled by the hold overlay. Mouse or key activity (any input): resets the idle timer.
@@ -343,6 +377,7 @@ impl MainMenuScreen {
         }
         i.logo.update(tree, src, rep, time, rate);
         i.side.update(tree, src, time, rate);
+        self.update_fountains(tree, src, time, rate);
         if let Some(at) = i.side_fade_in_at.get()
             && time >= at
         {
@@ -382,5 +417,9 @@ impl MainMenuScreen {
         self.0.buttons.finish_frame(tree);
         // the visualiser's draw node reads the final layout
         self.0.logo.build_bars(tree);
+        // the fountains' particles (the spewers' draw nodes read the final matrix)
+        if let Some(f) = self.0.fountains.borrow().as_ref() {
+            f.build_quads(tree);
+        }
     }
 }

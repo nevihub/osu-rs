@@ -192,6 +192,8 @@ pub enum MenuAction {
     /// The goodbye ended: close the game.
     Exit,
     Sound(HostSample),
+    /// `StarFountainSounds`: a call on the fountains' shoot or loop sample.
+    Fountain(osu_lazer::star_fountain::FountainSound),
     AdjustVolume { delta: f32, precise: bool },
     /// The hold-to-exit overlay dims the audio to this factor.
     HoldVolume(f64),
@@ -456,6 +458,7 @@ impl LazerMenu {
                 }
                 MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(),
                 MainMenuEvent::Sound(s) => out.push(MenuAction::Sound(HostSample { name: s.name, frequency: s.frequency, volume: s.volume, balance: s.balance })),
+                MainMenuEvent::Fountain(f) => out.push(MenuAction::Fountain(f)),
                 MainMenuEvent::AdjustVolume { delta, precise } => out.push(MenuAction::AdjustVolume { delta, precise }),
                 MainMenuEvent::HoldVolume(v) => out.push(MenuAction::HoldVolume(v)),
                 MainMenuEvent::ButtonSystemState(s) => {

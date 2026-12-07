@@ -570,6 +570,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     beat: BeatSource,
     /// The preview music's output levels, read once per frame into `beat`.
     levels: osu_audio::MusicLevels,
+    /// The star fountains' samples (`KiaiMenuFountains`)
+    fountain_audio: crate::fountain_audio::FountainAudio,
     /// The difficulty `beat` has the control points of.
     beat_of: Option<DifficultyRef>,
     /// The hold-to-exit overlay's volume factor (`HoldToConfirmOverlay`).
@@ -642,6 +644,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             screen: LazerScreen::Select,
             beat: BeatSource::default(),
             levels: osu_audio::MusicLevels::default(),
+            fountain_audio: Default::default(),
             beat_of: None,
             hold_volume: 1.0,
             script_release: None,
@@ -1173,6 +1176,16 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             MenuAction::Sound(s) => {
                 if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.as_ref()) {
                     m.samples.play(e, &s);
+                }
+            }
+            MenuAction::Fountain(f) => {
+                // lazer: KiaiMenuFountains.Shoot plays the sounds only `if (host.IsActive.Value)` (background windows stay quiet)
+                let starts = matches!(f, osu_lazer::star_fountain::FountainSound::Shoot | osu_lazer::star_fountain::FountainSound::LoopStart);
+                if let Some(e) = self.preview.engine.as_ref()
+                    && (self.window_active || !starts)
+                {
+                    let skin = crate::settings::current().skin;
+                    self.fountain_audio.apply(e, skin.as_deref(), &[f]);
                 }
             }
             // lazer: `ScrollAdjustsVolume` -> `VolumeOverlay.Adjust(IncreaseVolume, delta, precise)`

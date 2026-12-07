@@ -36,6 +36,7 @@ mod song_select_menu_open;
 mod song_select_score_rows;
 mod song_select_scores;
 mod spinner_pool;
+mod star_fountain;
 mod spinner_glow_pixels;
 mod tooltip;
 mod toolbar_slice;

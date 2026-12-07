@@ -103,6 +103,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         }
         SettingChange::Flag(key, v) => match *key {
             "menu_voice" => s.menu_voice = *v,
+            "star_fountains" => s.star_fountains = *v,
             "song_select_blur" => s.song_select_blur = *v,
             "show_unicode" => s.show_unicode = *v,
             "prefer_24_hour" => s.prefer_24_hour = *v,
@@ -178,6 +179,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     *m.key_right.borrow_mut() = choice_of(&s.key_right);
     let base = lazer_audio();
     m.flag("menu_voice").set_silent(s.menu_voice);
+    m.flag("star_fountains").set_silent(s.star_fountains);
     m.flag("auto_cursor_size").set_silent(s.auto_cursor_size);
     m.flag("song_select_blur").set_silent(s.song_select_blur);
     m.flag("show_unicode").set_silent(s.show_unicode);

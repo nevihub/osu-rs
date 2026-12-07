@@ -128,6 +128,11 @@ pub fn next_int(max: i32) -> i32 {
     SHARED.with(|r| r.borrow_mut().next_int(max))
 }
 
+/// `RNG.Next(minValue, maxValue)`
+pub fn next_int_range(min: i32, max: i32) -> i32 {
+    next_int(max - min) + min
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

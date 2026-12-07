@@ -41,6 +41,7 @@ pub mod screen_fx;
 pub mod scroll_drag;
 pub mod selection;
 pub mod spm;
+pub mod star_fountain;
 pub mod settings;
 pub mod slice;
 pub mod song_select;
