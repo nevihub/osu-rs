@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="460" height="984" viewBox="0 0 460 984" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="460" height="984" rx="10" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="993" viewBox="0 0 460 993" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="460" height="993" rx="10" fill="#ffffff"/>
 <text x="20" y="32" font-size="18" font-weight="600" fill="#0b0b0b">Roadmap</text>
 <circle cx="26" cy="52" r="6" fill="#257de0"/>
 <text x="38" y="56" font-size="13" fill="#0b0b0b">Done</text>
@@ -27,43 +27,44 @@
 <text x="50" y="312" font-size="12.5" fill="#0b0b0b">Legacy skins and beatmap skins; offset graph, music</text>
 <text x="50" y="329" font-size="12.5" fill="#0b0b0b">ducking</text>
 <path d="M230.0,353 V368" stroke="#8c959f" stroke-width="2" fill="none"/><path d="M225.0,367 L230.0,373 L235.0,367 z" fill="#8c959f"/>
-<rect x="20" y="378" width="420" height="229" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<rect x="20" y="378" width="420" height="212" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
 <rect x="20" y="378" width="420" height="5" rx="2.5" fill="#f47230"/>
 <circle cx="42" cy="408" r="6" fill="#f47230"/>
 <text x="56" y="413" font-size="15" font-weight="600" fill="#0b0b0b">Now</text>
 <circle cx="40" cy="438" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="442" font-size="12.5" fill="#0b0b0b">A 273-row checklist of everything lazer shows: 27%</text>
+<text x="50" y="442" font-size="12.5" fill="#0b0b0b">A 256-row checklist of everything lazer shows: 39%</text>
 <text x="50" y="459" font-size="12.5" fill="#0b0b0b">proven against lazer, the rest being checked</text>
 <circle cx="40" cy="481" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="485" font-size="12.5" fill="#0b0b0b">The Fun mods, cursor ripples, and the last screen</text>
-<text x="50" y="502" font-size="12.5" fill="#0b0b0b">differences</text>
-<circle cx="40" cy="524" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="528" font-size="12.5" fill="#0b0b0b">Speed: undoing the cost of new features; frame pacing</text>
-<text x="50" y="545" font-size="12.5" fill="#0b0b0b">and vsync</text>
-<circle cx="40" cy="567" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="571" font-size="12.5" fill="#0b0b0b">Testing: a play-test checklist before each release; code</text>
-<text x="50" y="588" font-size="12.5" fill="#0b0b0b">signing through SignPath</text>
-<path d="M230.0,612 V627" stroke="#8c959f" stroke-width="2" fill="none"/><path d="M225.0,626 L230.0,632 L235.0,626 z" fill="#8c959f"/>
-<rect x="20" y="637" width="420" height="186" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
-<rect x="20" y="637" width="420" height="5" rx="2.5" fill="#8c959f"/>
-<circle cx="42" cy="667" r="6" fill="#8c959f"/>
-<text x="56" y="672" font-size="15" font-weight="600" fill="#0b0b0b">Next</text>
-<circle cx="40" cy="697" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="701" font-size="12.5" fill="#0b0b0b">Beta testers on different PCs: a weak laptop, tablet and</text>
-<text x="50" y="718" font-size="12.5" fill="#0b0b0b">keyboard players</text>
-<circle cx="40" cy="740" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="744" font-size="12.5" fill="#0b0b0b">Quiet-PC benchmark against lazer and stable, audio</text>
-<text x="50" y="761" font-size="12.5" fill="#0b0b0b">latency included</text>
-<circle cx="40" cy="783" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="787" font-size="12.5" fill="#0b0b0b">osu-rs extras, off by default; speed work: menu frame</text>
-<text x="50" y="804" font-size="12.5" fill="#0b0b0b">cap, PGO build, fallback renderer for old GPUs</text>
-<path d="M230.0,828 V843" stroke="#8c959f" stroke-width="2" fill="none"/><path d="M225.0,842 L230.0,848 L235.0,842 z" fill="#8c959f"/>
-<rect x="20" y="853" width="420" height="109" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
-<rect x="20" y="853" width="420" height="5" rx="2.5" fill="#8c959f"/>
-<circle cx="42" cy="883" r="6" fill="#8c959f"/>
-<text x="56" y="888" font-size="15" font-weight="600" fill="#0b0b0b">Later</text>
-<circle cx="40" cy="913" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="917" font-size="12.5" fill="#0b0b0b">Stable look and stable rules, as a switch</text>
-<circle cx="40" cy="939" r="2.5" fill="#6b6b6b"/>
-<text x="50" y="943" font-size="12.5" fill="#0b0b0b">1.0 release once every tester report is fixed</text>
+<text x="50" y="485" font-size="12.5" fill="#0b0b0b">Cursor ripples and the last screen differences</text>
+<circle cx="40" cy="507" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="511" font-size="12.5" fill="#0b0b0b">Speed: undoing the cost of new features; frame pacing</text>
+<text x="50" y="528" font-size="12.5" fill="#0b0b0b">and vsync</text>
+<circle cx="40" cy="550" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="554" font-size="12.5" fill="#0b0b0b">Testing: a play-test checklist before each release; code</text>
+<text x="50" y="571" font-size="12.5" fill="#0b0b0b">signing through SignPath</text>
+<path d="M230.0,595 V610" stroke="#8c959f" stroke-width="2" fill="none"/><path d="M225.0,609 L230.0,615 L235.0,609 z" fill="#8c959f"/>
+<rect x="20" y="620" width="420" height="186" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<rect x="20" y="620" width="420" height="5" rx="2.5" fill="#8c959f"/>
+<circle cx="42" cy="650" r="6" fill="#8c959f"/>
+<text x="56" y="655" font-size="15" font-weight="600" fill="#0b0b0b">Next</text>
+<circle cx="40" cy="680" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="684" font-size="12.5" fill="#0b0b0b">Beta testers on different PCs: a weak laptop, tablet and</text>
+<text x="50" y="701" font-size="12.5" fill="#0b0b0b">keyboard players</text>
+<circle cx="40" cy="723" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="727" font-size="12.5" fill="#0b0b0b">Quiet-PC benchmark against lazer and stable, audio</text>
+<text x="50" y="744" font-size="12.5" fill="#0b0b0b">latency included</text>
+<circle cx="40" cy="766" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="770" font-size="12.5" fill="#0b0b0b">osu-rs extras, off by default; speed work: menu frame</text>
+<text x="50" y="787" font-size="12.5" fill="#0b0b0b">cap, PGO build, fallback renderer for old GPUs</text>
+<path d="M230.0,811 V826" stroke="#8c959f" stroke-width="2" fill="none"/><path d="M225.0,825 L230.0,831 L235.0,825 z" fill="#8c959f"/>
+<rect x="20" y="836" width="420" height="135" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<rect x="20" y="836" width="420" height="5" rx="2.5" fill="#8c959f"/>
+<circle cx="42" cy="866" r="6" fill="#8c959f"/>
+<text x="56" y="871" font-size="15" font-weight="600" fill="#0b0b0b">Later</text>
+<circle cx="40" cy="896" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="900" font-size="12.5" fill="#0b0b0b">Stable look and stable rules, as a switch</text>
+<circle cx="40" cy="922" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="926" font-size="12.5" fill="#0b0b0b">Linux support</text>
+<circle cx="40" cy="948" r="2.5" fill="#6b6b6b"/>
+<text x="50" y="952" font-size="12.5" fill="#0b0b0b">1.0 release once every tester report is fixed</text>
 </svg>

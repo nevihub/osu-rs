@@ -17,8 +17,8 @@ STAGES = [
         "Legacy skins and beatmap skins; offset graph, music ducking",
     ]),
     ("Now", "now", [
-        "A 273-row checklist of everything lazer shows: 27% proven against lazer, the rest being checked",
-        "The Fun mods, cursor ripples, and the last screen differences",
+        "A 256-row checklist of everything lazer shows: 39% proven against lazer, the rest being checked",
+        "Cursor ripples and the last screen differences",
         "Speed: undoing the cost of new features; frame pacing and vsync",
         "Testing: a play-test checklist before each release; code signing through SignPath",
     ]),
@@ -29,6 +29,7 @@ STAGES = [
     ]),
     ("Later", "later", [
         "Stable look and stable rules, as a switch",
+        "Linux support",
         "1.0 release once every tester report is fixed",
     ]),
 ]
