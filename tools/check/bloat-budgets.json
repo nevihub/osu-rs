@@ -1,0 +1,23 @@
+{
+  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message.",
+  "budgets": {
+    "exe_mb": 18.28,
+    "deps_total": 366,
+    "deps_duplicated": 6,
+    "unused_deps": 0,
+    "big_files": 3,
+    "shortcuts": 261,
+    "own_lines.osu-app": 9336,
+    "own_lines.osu-audio": 8226,
+    "own_lines.osu-core": 376,
+    "own_lines.osu-judge": 73,
+    "own_lines.osu-lazer": 10186,
+    "own_lines.osu-library": 2067,
+    "own_lines.osu-menu": 4454,
+    "own_lines.osu-render": 4192,
+    "own_lines.osu-skin": 2224,
+    "own_lines.osu-stretch": 870,
+    "own_lines.osu-ui": 6844,
+    "own_lines.osu-update": 885
+  }
+}

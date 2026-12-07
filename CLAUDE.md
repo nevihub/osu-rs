@@ -25,3 +25,7 @@ Before committing a large or risky diff (lock-free or unsafe code, renderer pass
 ## Orchestrator: speed watch
 
 After merging a change to the playfield, HUD, renderer, fonts, audio or `osu-app`, run `bash tools/check/speed-budget.sh` before the commit. When a measure misses its budget, or peak working set in play rises more than 5 % over the budget file's figure, start a Neon audit of the diff that caused it: `delegate_task`, `role: "review"`, provider `antigravity`, model `gemini-4-neon`, `thought_level: medium`, asked for the cause with file and line. Verify its claims by measuring before acting; a reading-only claim stays a LEAD. Raise a budget only with a number from a quiet-PC run and a line in the commit saying why.
+
+## Orchestrator: bloat watch
+
+At every merge, run `bash tools/check/bloat-budget.sh` (seconds): exe size, dependencies (total, duplicated, unused through `cargo machete`), source files over 2,500 lines, our own non-ported lines per crate, and `shortcut:` notes, against `tools/check/bloat-budgets.json`. When a measure goes over, start a review of the diff that caused it: `delegate_task`, `role: "review"`, provider `codex`, model `gpt-6.2-sol`, `reasoningEffort: high`, asked for what can be deleted, merged or moved without changing behaviour, with file and line. Verify each claim before acting. A file past 2,500 lines also gets the `improve-codebase-architecture` review offered to the user. Raise a budget only with a reason in the commit message.
