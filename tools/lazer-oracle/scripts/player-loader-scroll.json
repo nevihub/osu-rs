@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "player loader (target player-loader, 1920x1080): the wheel over the settings pane scrolls it (ScrollContainer.OnScroll: ScrollDistance 80 per notch, animated); a notch up goes back; a scroll over the left of the screen (the metadata, no scroll container there) scrolls nothing",
+  "events": [
+    { "t": 1000, "type": "move", "x": 1800, "y": 300, "note": "pointer over the settings pane" },
+    { "t": 1500, "type": "scroll", "dy": -3, "note": "wheel down: the pane scrolls 3 x 80 px" },
+    { "t": 3000, "type": "scroll", "dy": 1, "note": "wheel up one notch" },
+    { "t": 4000, "type": "move", "x": 300, "y": 300, "note": "pointer left of the pane" },
+    { "t": 4300, "type": "scroll", "dy": -2, "note": "nothing there scrolls" }
+  ]
+}

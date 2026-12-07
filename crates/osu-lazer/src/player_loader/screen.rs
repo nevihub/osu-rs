@@ -16,7 +16,7 @@
 //!
 //! Not ported (the report lists them): the mute and low battery notifications, the score processing notice disclaimer (online), the
 //! hold-to-exit button's hold logic (it is built, hidden while `allow_user_exit`), the high performance session, the leaderboard fetch,
-//! the touch-device portrait mode, the timing graph of `BeatmapOffsetControl`, scrolling of the settings pane.
+//! the touch-device portrait mode, the timing graph of `BeatmapOffsetControl`.
 
 use super::disclaimer::{disclaimer_texts, Disclaimer};
 use super::events::*;
@@ -242,10 +242,26 @@ impl PlayerLoaderScreen {
         tree.set_relative_size_axes(scroll, Axes::BOTH);
         tree.set_size(scroll, v2(1.0, 1.0));
         // the `OsuScrollContainer` of the settings: the content and the scrollbar that fades in when the content is taller than the pane
-        // shortcut: the wheel does not scroll the pane (`ScrollContainer.OnScroll`; dragging does); upgrade with the wheel handler of
-        // `Scroll` (`ScrollCmd::Wheel`) once the settings groups say which of them take the wheel themselves
         let pane_scroll = crate::results::scroll::Scroll::on(tree, input, scroll, false);
         let scroll_content = pane_scroll.content;
+        // lazer: ScrollContainer.OnScroll (the vertical container takes the wheel while its content has alive children; the settings
+        // inside that take the wheel themselves, such as an open dropdown, are deeper in the tree and get the event first)
+        {
+            let h = pane_scroll.handle.clone();
+            input.set_handler(
+                scroll,
+                Box::new(move |tree, _ctx, e| match e.kind {
+                    EventKind::Scroll { delta, precise } => {
+                        if tree.node(scroll_content).alive.is_empty() {
+                            return false;
+                        }
+                        h.push(crate::scroll_drag::ScrollCmd::Wheel { delta: delta.y, precise });
+                        true
+                    }
+                    _ => h.handle(tree, e),
+                }),
+            );
+        }
         tree.set_width(scroll_content, 1.0);
         tree.set_masking(scroll, true);
         tree.set_corner_radius(scroll, 0.0);

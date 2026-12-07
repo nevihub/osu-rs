@@ -263,6 +263,8 @@ pub struct Settings {
     pub beatmap_skins: bool,
     /// Esc must be held to pause a play (lazer: `OsuSetting.AlwaysRequireHoldingForPause`, default off).
     pub require_hold: bool,
+    /// Wheel does not adjust the volume during gameplay unless it is paused or Alt is held (lazer: `OsuSetting.MouseDisableWheel`, default off).
+    pub mouse_disable_wheel: bool,
     /// lazer: `OsuRulesetSetting.SnakingInSliders` (default on).
     pub snaking_in: bool,
     /// lazer: `OsuRulesetSetting.SnakingOutSliders` (default on).
@@ -362,6 +364,7 @@ impl Default for Settings {
             combo_norm: 0.2,
             playfield_border: 0,
             require_hold: false,
+            mouse_disable_wheel: false,
             beatmap_colours: true,
             beatmap_skins: true,
             positional: None,
@@ -450,6 +453,7 @@ impl Settings {
             "score_display_mode": if self.classic_score { "Classic" } else { "Standardised" },
             "cursor_rotation": self.cursor_rotation,
             "always_require_holding_for_pause": self.require_hold,
+            "mouse_disable_wheel": self.mouse_disable_wheel,
             "beatmap_colours": self.beatmap_colours,
             "beatmap_skins": self.beatmap_skins,
             "fade_playfield_when_health_low": self.fade_playfield,
@@ -628,6 +632,9 @@ impl Settings {
         }
         if let Some(b) = flag("always_require_holding_for_pause") {
             s.require_hold = b;
+        }
+        if let Some(b) = flag("mouse_disable_wheel") {
+            s.mouse_disable_wheel = b;
         }
         if let Some(b) = flag("cursor_rotation") {
             s.cursor_rotation = b;
@@ -921,6 +928,7 @@ const PLAYFIELD_BORDER_NAMES: [&str; 3] = ["None", "Corners", "Full"];
 static BEATMAP_COLOURS: AtomicBool = AtomicBool::new(true);
 static BEATMAP_SKINS: AtomicBool = AtomicBool::new(true);
 static REQUIRE_HOLD: AtomicBool = AtomicBool::new(false);
+static MOUSE_DISABLE_WHEEL: AtomicBool = AtomicBool::new(false);
 static SHOW_HOLD_BUTTON: AtomicBool = AtomicBool::new(false);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
@@ -964,6 +972,7 @@ fn publish(s: &Settings) {
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
     REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
+    MOUSE_DISABLE_WHEEL.store(s.mouse_disable_wheel, Ordering::Relaxed);
     SHOW_HOLD_BUTTON.store(s.show_hold_button, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
     BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
@@ -1246,6 +1255,12 @@ pub fn beatmap_skins() -> bool {
 pub fn show_hold_button() -> bool {
     let _ = cell();
     SHOW_HOLD_BUTTON.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuSetting.MouseDisableWheel`.
+pub fn mouse_disable_wheel() -> bool {
+    let _ = cell();
+    MOUSE_DISABLE_WHEEL.load(Ordering::Relaxed)
 }
 
 pub fn require_hold() -> bool {

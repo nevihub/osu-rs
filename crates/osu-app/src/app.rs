@@ -26,7 +26,7 @@ use osu_render::Scene;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::Window;
@@ -2688,6 +2688,22 @@ impl App {
                 {
                     let cursor = r.screen_to_playfield([position.x as f32, position.y as f32]);
                     self.winit_event(InputKind::Move { cursor });
+                }
+            }
+            // lazer: Screens/Play/GameplayScrollWheelHandling. While the gameplay clock is paused the wheel adjusts the volume; while it runs it
+            // does too, unless `MouseDisableWheel` is on (then the scroll is swallowed; Alt+scroll was taken by the global handler already).
+            WindowEvent::MouseWheel { delta, .. } if matches!(self.screen, Screen::Play | Screen::Pause | Screen::Fail) => {
+                let (n, precise) = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (y, false),
+                    MouseScrollDelta::PixelDelta(p) => (p.y as f32 / 40.0, true),
+                };
+                let paused = self.screen != Screen::Play;
+                if n != 0.0 && (paused || !crate::settings::mouse_disable_wheel()) {
+                    let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {
+                        let (w, h) = r.size();
+                        [w as f32, h as f32]
+                    });
+                    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, n, precise, window);
                 }
             }
             WindowEvent::Focused(false) => {

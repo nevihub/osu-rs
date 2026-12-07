@@ -68,6 +68,8 @@ pub struct SongSelectScreen {
     /// `Beatmap.Value` (the global beatmap), as `(set, difficulty)`
     pub selected: Option<(u32, u16)>,
     out: Vec<ScreenEvent>,
+    /// what the `ScrollAdjustsVolume` handler collected since the last drain
+    volume_out: std::rc::Rc<std::cell::RefCell<Vec<ScreenEvent>>>,
     clock: f64,
     queued_wedge: Option<(u32, u16)>,
     /// what the wedge shows now, kept to show a mod-adjusted star rating that arrives later
@@ -116,6 +118,8 @@ pub enum ScreenEvent {
     Exit,
     /// a carousel sample
     Sound(super::carousel::Sound),
+    /// `ScrollAdjustsVolume`: the volume overlay's `Adjust(IncreaseVolume, delta, precise)`
+    AdjustVolume { delta: f32, precise: bool },
 }
 
 /// The keys the screen's own bindings use (the carousel's keys go to `Carousel::on_action`).
@@ -169,6 +173,23 @@ impl SongSelectScreen {
         // SongSelect.load: AddRangeInternal
         let volume = named(tree, root, "ScrollAdjustsVolume");
         tree.set_relative_size_axes(volume, Axes::BOTH);
+        tree.set_size(volume, v2(1.0, 1.0));
+        tree.set_input(volume, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let volume_out: std::rc::Rc<std::cell::RefCell<Vec<ScreenEvent>>> = Default::default();
+        {
+            // lazer: ScrollAdjustsVolume.OnScroll
+            let out = volume_out.clone();
+            input.set_handler(
+                volume,
+                Box::new(move |_tree, _ctx, ev| match &ev.kind {
+                    EventKind::Scroll { delta, precise } if delta.y != 0.0 => {
+                        out.borrow_mut().push(ScreenEvent::AdjustVolume { delta: delta.y, precise: *precise });
+                        true
+                    }
+                    _ => false,
+                }),
+            );
+        }
         let _lookup = named(tree, root, "RealmPopulatingOnlineLookupSource");
         let main = tree.add(root, Kind::Container);
         tree.set_relative_size_axes(main, Axes::BOTH);
@@ -271,6 +292,7 @@ impl SongSelectScreen {
             queued_elapsed: 0.0,
             selected: None,
             out: Vec::new(),
+            volume_out,
             clock: 0.0,
             queued_wedge: None,
             wedge_data: None,
@@ -489,7 +511,9 @@ impl SongSelectScreen {
         if let Some(q) = self.queued_wedge.take() {
             self.set_global_beatmap(tree, Some(q));
         }
-        std::mem::take(&mut self.out)
+        let mut out = std::mem::take(&mut self.out);
+        out.append(&mut self.volume_out.borrow_mut());
+        out
     }
 
     /// lazer: SongSelect.newItemsPresented, updateNoResultsPlaceholder

@@ -117,6 +117,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "auto_cursor_size" => s.auto_cursor_size = *v,
             "cursor_rotation" => s.cursor_rotation = *v,
             "require_hold" => s.require_hold = *v,
+            "mouse_disable_wheel" => s.mouse_disable_wheel = *v,
             "beatmap_colours" => s.beatmap_colours = *v,
             "beatmap_skins" => s.beatmap_skins = *v,
             "fade_playfield" => s.fade_playfield = *v,
@@ -224,6 +225,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("auto_cursor_size").set_silent(s.auto_cursor_size);
     m.flag("cursor_rotation").set_silent(s.cursor_rotation);
     m.flag("require_hold").set_silent(s.require_hold);
+    m.flag("mouse_disable_wheel").set_silent(s.mouse_disable_wheel);
     m.flag("beatmap_colours").set_silent(s.beatmap_colours);
     m.flag("beatmap_skins").set_silent(s.beatmap_skins);
     m.flag("fade_playfield").set_silent(s.fade_playfield);
@@ -895,7 +897,7 @@ mod tests {
     #[test]
     fn controls_without_a_feature_are_disabled() {
         let (m, ..) = model_for(&Settings::default());
-        for key in ["menu_tips", "key_overlay", "mouse_disable_wheel"] {
+        for key in ["menu_tips", "key_overlay"] {
             let f = m.flag(key);
             assert!(f.disabled.get(), "{key}");
             assert!(!f.set(!f.get()), "{key}");
@@ -903,7 +905,7 @@ mod tests {
         assert!(!m.num("ui_scale").disabled.get() && m.num("ui_scale").set(1.2));
         assert!(m.choice("hud_mode").disabled.get());
         // the gameplay settings that are wired now: they are enabled and apply_change stores them
-        for key in ["cursor_rotation", "fade_playfield", "require_hold", "beatmap_colours"] {
+        for key in ["cursor_rotation", "fade_playfield", "require_hold", "beatmap_colours", "mouse_disable_wheel"] {
             assert!(!m.flag(key).disabled.get(), "{key}");
         }
         assert!(!m.choice("playfield_border").disabled.get());

@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 70, PORTED 121, PARTIAL 65, MISSING 17 (273 rows); OUT 10 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 73, PORTED 123, PARTIAL 62, MISSING 15 (273 rows); OUT 10 rows, not counted.
 
-**PROVEN share of in-scope rows:** 25.6 % (70 of 273). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 26.7 % (73 of 273). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -57,7 +57,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Footer: back, mods, random, options buttons | PROVEN | `song_select_footer.rs` (`ui/song-select-footer`) |
 | Footer: random button, Shift "Rewind" text | PARTIAL | `song_select/footer.rs:452`: "`FooterButtonRandom.updateText` (the shift-held \"Rewind\" text) is not ported" |
 | Footer: mod display expansion on hover | PARTIAL | `song_select/footer_mods.rs:9`: "hovering the mod display does not expand it" |
-| Wedge: title marquee | PARTIAL | `song_select/wedge.rs:7`: "the marquee does not scroll (titles that overflow are cut)" |
+| Wedge: title marquee | PROVEN | `song_select_marquee.rs` (golden `song-select-marquee/oracle.json`, map `long-title.osu`: title and artist marquee boxes at 800 to 8000 ms within 0.5 px) |
 | Beatmap background | PARTIAL | `song_select/background.rs:20`: blur sigma depends on window height (see main menu row) |
 | Beatmap pulse box (beat sync) | PORTED | `song_select/slice.rs` (`PulsatingBox`) |
 | No-results placeholder | PARTIAL | `song_select/placeholder.rs:83`: "the links ... are plain text" |
@@ -180,7 +180,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Click-to-resume cursor (pause) | PARTIAL | `resume.rs:13`: "only the mouse buttons resume (`OsuAction.LeftButton` / `RightButton` also come from the hit keys in lazer)" |
 | Gameplay keys (hit keys) | PARTIAL | `settings/keys.rs:6`: "only the two osu! gameplay buttons are listed" |
 | Hit policy (start-time ordering) | PORTED | index `StartTimeOrderedHitPolicy.cs` to `judge.rs` |
-| Mouse-wheel volume adjust | MISSING | no match in `crates/osu-app/src` or `crates/osu-lazer/src` (lazer `Overlays/Settings/Sections/Input/`) |
+| Mouse-wheel volume adjust | PORTED | Alt+wheel and the overlay: `lazer_volume.rs`; main menu and loader: `ScrollAdjustsVolume` nodes; song select: `song_select/screen.rs` (`song_select_volume.rs`); gameplay: `GameplayScrollWheelHandling` in `app.rs` `window_event` (STRONG: `ScrollAdjustsVolume.cs`, `GameplayScrollWheelHandling.cs`; no oracle volume probe) |
 
 ## HUD
 
@@ -227,7 +227,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Loader: background, title and metadata | PROVEN | `player_loader_pixels.rs` (`ui/player-loader/*`); `player_loader_slice.rs` (`player-loader.json`) |
 | Loader: inactive state | PROVEN | `player_loader_inactive_pixels.rs` (`loader-inactive`) |
 | Loader: settings pane (offset, volume) | PARTIAL | `player_loader/settings.rs:357`: "the link ... has no `DrawableLinkCompiler`" |
-| Loader: wheel scroll on pane | PARTIAL | `player_loader/screen.rs:245`: "the wheel does not scroll the pane" |
+| Loader: wheel scroll on pane | PROVEN | `player_loader_scroll.rs` (golden `loader-scroll/player-loader.json`, script `player-loader-scroll.json`: the content's top edge through the overscroll and spring back, within 1 px) |
 | Loader: track preview and sounds | PORTED | `player_loader/` (no golden) |
 
 ## Results
@@ -236,7 +236,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 |---|---|---|
 | Results: layout and timing | PROVEN | `results_slice.rs` (`results-flair/a/results.json`); `results_pixels.rs` (`results-px/a`) |
 | Results: accuracy circle | PARTIAL | `results/accuracy.rs:222`: "`HideAlphaDiscrepancies` (true in lazer) is off" |
-| Results: rank badge and tick sounds | PARTIAL | `results/accuracy.rs:11`: "their volume and frequency" differ |
+| Results: rank badge and tick sounds | PROVEN | `results_sounds.rs` (golden `results-sounds/results-flair-trace.json`: every swoosh, dink, tick and impact with its time, volume and frequency; the applause time is wall-clock in the oracle and is not compared) |
 | Results: statistics panel | PORTED | `results/stat_items.rs`, `results/statistics.rs` |
 | Results: statistics unranked mods | PARTIAL | `results/statistics.rs:208`: "the unranked mods ... are listed by acronym" |
 | Results: hit error distribution graph | PORTED | index `HitEventTimingDistributionGraph.cs` to `stat_items.rs` |
@@ -280,7 +280,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Adjust gameplay cursor size automatically | PORTED | `settings/sections.rs` |
 | Setting: Disable Windows key during gameplay | PORTED | `settings/sections.rs` |
 | Setting: Disable clicks during gameplay | PORTED | `settings/sections.rs` |
-| Setting: Disable mouse wheel volume adjust | MISSING | no match in `crates/osu-app/src`, `crates/osu-lazer/src` |
+| Setting: Disable mouse wheel volume adjust | PORTED | `settings.rs` (`mouse_disable_wheel`), `lazer_settings.rs`, rule in `app.rs` `window_event` (STRONG: `GameplayScrollWheelHandling.cs`: swallowed while the clock runs, Alt and a paused clock still adjust) |
 | Setting: High precision mouse | PORTED | raw input in `crates/osu-app/src/app.rs` (`raw_input`); no oracle compare |
 | Setting: Confine mouse cursor to window | PORTED | `settings/sections.rs` |
 | Setting: Rotate cursor when dragging | PORTED | `settings/sections.rs` |

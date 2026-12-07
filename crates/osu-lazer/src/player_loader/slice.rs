@@ -63,6 +63,8 @@ pub struct PlayerLoaderSlice {
     /// every event the screen gave the app, with its time
     pub events: Vec<(f64, PlayerLoaderEvent)>,
     pub host: LoaderInput,
+    /// the input of the next frame (a test's script feeds it before each `step`)
+    pub pending_inputs: Vec<Input>,
 }
 
 fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
@@ -136,6 +138,7 @@ impl PlayerLoaderSlice {
             stars_pending: Some(beatmap.stars),
             events: Vec::new(),
             host: LoaderInput::default(),
+            pending_inputs: Vec::new(),
         }
     }
 
@@ -176,7 +179,8 @@ impl PlayerLoaderSlice {
 
     fn frame(&mut self, t: f64) {
         self.tree.set_clock_time(ClockId(0), t);
-        self.input.update(&mut self.tree, t, &[]);
+        let inputs = std::mem::take(&mut self.pending_inputs);
+        self.input.update(&mut self.tree, t, &inputs);
         let mut pending = Pending::default();
         self.screen.update(&mut self.tree, &self.input, &self.host, &self.beat, &mut pending, t);
         if let Some(stars) = self.stars_pending

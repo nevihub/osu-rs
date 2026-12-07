@@ -8,9 +8,8 @@
 //! `osu-ui` transform (`Progress` of a `CircularProgress`) are moved by a [`Timeline`] each frame. The sounds `withFlair` plays go out
 //! through the [`Outbox`] as `ResultsEvent::Sound`.
 //!
-//! shortcut: the rank-badge and tick samples are played at the moments lazer's scheduler would run them, but their volume and frequency
-//! ramps (`VolumeTo`, `FrequencyTo`) are reported at their value when played, as a `SamplePlay`; upgrade when the app plays them
-//! through the sample channel with ramps.
+//! The tick sample's `VolumeTo` and `FrequencyTo` ramps are reported at their value when a tick plays, as a `SamplePlay` (PROVEN against the
+//! oracle's trace, `results_sounds.rs`; a play already under way does not follow the ramp after it started).
 
 use super::data::{accuracy_cutoff_from_rank, adjust_rank, ResultsScore, ScoreRank};
 use super::events::Outbox;
@@ -459,7 +458,7 @@ enum Cue {
     BadgeDink { index: usize, max: bool },
     RankImpact,
     Applause,
-    StartTicking,
+    StartTicking(f64),
 }
 
 pub struct AccuracyCircle {
@@ -490,6 +489,10 @@ pub struct AccuracyCircle {
     is_ticking: bool,
     tick_rate: Timeline,
     last_tick_playback_time: f64,
+    /// the frame the tick sample's `FrequencyTo` and `VolumeTo` ramps started, and the frequency they reach above 1 (`targetAccuracy`)
+    tick_ramp: Option<(f64, f64)>,
+    /// the time of the frame before this one: the sample's own transforms ran then (see `update`)
+    previous_frame: f64,
     mods: Vec<String>,
     loaded: bool,
 }
@@ -581,6 +584,8 @@ impl AccuracyCircle {
             is_ticking: false,
             tick_rate: Timeline::new(0.0),
             last_tick_playback_time: 0.0,
+            tick_ramp: None,
+            previous_frame: f64::NEG_INFINITY,
             mods: score.mods.clone(),
             loaded: false,
         }
@@ -627,10 +632,10 @@ impl AccuracyCircle {
         self.accuracy_progress.add(base, ACCURACY_TRANSFORM_DURATION, target_accuracy, ACCURACY_TRANSFORM_EASING);
 
         if self.with_flair {
-            self.cues.push((base, Cue::StartTicking));
-            // score_tick_debounce_rate_start 18 -> end 300 over the duration (OutSine)
-            self.tick_rate.add(base, 0.0, 18.0, Easing::None);
-            self.tick_rate.add(base, ACCURACY_TRANSFORM_DURATION, 300.0, Easing::OutSine);
+            self.cues.push((base, Cue::StartTicking(target_accuracy)));
+            // `TransformBindableTo(tickPlaybackRate, 18)` has no duration, so it has applied when the 300 ms-rate ramp (OutSine) reads its
+            // start value (PROVEN: the oracle's second tick comes 24 ms after the first, not 4)
+            self.tick_rate = Timeline::new(18.0);
         }
 
         let mut badge_num = 0usize;
@@ -726,10 +731,17 @@ impl AccuracyCircle {
             match cue {
                 Cue::Swoosh => {
                     let mut p = SamplePlay::new("Results/swoosh-up");
-                    p.volume = 0.4;
+                    // `const double swoosh_volume = 0.4f`
+                    p.volume = f64::from(0.4f32);
                     out.play_sample(rep, p);
                 }
-                Cue::StartTicking => self.is_ticking = true,
+                Cue::StartTicking(target) => {
+                    // `scoreTickSound.FrequencyTo(1 + targetAccuracy, 3000, OutSine)` and `VolumeTo(0.6f).Then().VolumeTo(1.0f, 3000, OutSine)`
+                    // start in the frame the scheduled callback runs
+                    self.tick_ramp = Some((now, target));
+                    self.tick_rate.add(now, ACCURACY_TRANSFORM_DURATION, 300.0, Easing::OutSine);
+                    self.is_ticking = true;
+                }
                 Cue::BadgeDink { index, max } => {
                     let mut p = SamplePlay::new(if max { "Results/badge-dink-max" } else { "Results/badge-dink" });
                     p.frequency = 1.0 + index as f64 * 0.05;
@@ -745,10 +757,17 @@ impl AccuracyCircle {
         self.tick_rate.update(now);
         if self.is_ticking && now - self.last_tick_playback_time >= self.tick_rate.value() {
             let mut p = SamplePlay::new("Results/score-tick");
-            p.frequency = 1.0 + self.accuracy_progress.value().min(1.0);
+            // The sample is a child that applies its transforms after this `Update` ran, so a play reads what they gave in the frame before
+            // (PROVEN: the oracle's ticks in `reference/golden/results-sounds`: 0.6 and 1 at the first, then ramps that began one frame
+            // after the tick that started them).
+            let (start, target) = self.tick_ramp.unwrap_or((now, 0.0));
+            let x = Easing::OutSine.apply(((self.previous_frame - start) / ACCURACY_TRANSFORM_DURATION).clamp(0.0, 1.0));
+            p.volume = f64::from(0.6f32) + (f64::from(1.0f32) - f64::from(0.6f32)) * x;
+            p.frequency = 1.0 + target * x;
             out.play_sample(rep, p);
             self.last_tick_playback_time = now;
         }
+        self.previous_frame = now;
     }
 }
 

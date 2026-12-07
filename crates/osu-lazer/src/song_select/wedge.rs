@@ -4,9 +4,8 @@
 //! lazer: osu.Game/Screens/Select/BeatmapTitleWedge.cs, BeatmapTitleWedge.DifficultyDisplay.cs, BeatmapTitleWedge.DifficultyStatisticsDisplay.cs,
 //! osu.Game/Beatmaps/Drawables/BeatmapSetOnlineStatusPill.cs, osu.Game/Overlays/MarqueeContainer.cs
 //!
-//! shortcut: the marquee does not scroll (titles that overflow are cut, the lazer marquee scrolls them); the clock, metronome and heart glyphs
-//! (`OsuIcon`) come from `Glyphs`; the favourite button and the play count are the offline
-//! (logged out, no online lookup) state; upgrade with the app's `OsuIcon` store and a marquee in osu-ui.
+//! shortcut: the clock, metronome and heart glyphs (`OsuIcon`) come from `Glyphs`; the favourite button and the play count are the offline
+//! (logged out, no online lookup) state; upgrade with the app's `OsuIcon` store.
 
 use super::data::{DifficultyInfo, SetInfo};
 use super::filter_control::{centre, centre_left, col, rel, wedge_background};
@@ -79,8 +78,8 @@ struct StatisticBar {
 pub struct TitleWedge {
     pub root: NodeId,
     wrappers: Vec<NodeId>,
-    title: NodeId,
-    artist: NodeId,
+    title: Marquee,
+    artist: Marquee,
     pill_text: NodeId,
     pill_box: NodeId,
     duration: NodeId,
@@ -266,7 +265,7 @@ fn stat_row(tree: &mut Tree, display: NodeId, labels: &[&str], auto: bool, p: &s
 
 /// A shear aligning wrapper around a link: `OsuHoverContainer` with the marquee.
 #[allow(clippy::too_many_arguments)]
-fn marquee_line(tree: &mut Tree, input: &mut InputManager, env: &Env, wrapper: NodeId, height: f32, margin: MarginPadding, f: FontUsage, value: &str) -> NodeId {
+fn marquee_line(tree: &mut Tree, input: &mut InputManager, env: &Env, wrapper: NodeId, height: f32, margin: MarginPadding, f: FontUsage, value: &str) -> Marquee {
     let c = tree.add(wrapper, Kind::Container);
     rel(tree, c, Axes::X);
     tree.set_height(c, height);
@@ -290,7 +289,57 @@ fn marquee_line(tree: &mut Tree, input: &mut InputManager, env: &Env, wrapper: N
     let t = text(tree, mflow, value, f.clone());
     let dup = text(tree, mflow, value, f);
     tree.set_alpha(dup, 0.0);
-    t
+    Marquee { container: marquee, flow: mflow, main: t, filler: dup, spacing: 50.0, dirty: true, last: None }
+}
+
+/// lazer: Overlays/MarqueeContainer (`AllowScrolling` true, `InitialMoveDelay` 1000, `NonOverflowingContentAnchor` TopLeft). `Cached scrollCached`
+/// is the `dirty` flag plus the widths it was last evaluated at (`drawSizeLayout` and `RequiredParentSizeToFit` invalidations of the flow).
+struct Marquee {
+    container: NodeId,
+    flow: NodeId,
+    main: NodeId,
+    filler: NodeId,
+    spacing: f32,
+    dirty: bool,
+    last: Option<(f32, f32)>,
+}
+
+impl Marquee {
+    /// `CreateContent`: new content, so the scroll is evaluated again.
+    fn set_text(&mut self, tree: &mut Tree, value: &str) {
+        tree.set_text(self.main, value);
+        tree.set_text(self.filler, value);
+        self.dirty = true;
+    }
+
+    /// lazer: MarqueeContainer.UpdateAfterChildren
+    fn update(&mut self, tree: &mut Tree) {
+        let main_w = tree.draw_size(self.main).x;
+        let own_w = tree.draw_size(self.container).x;
+        if !self.dirty && self.last == Some((main_w, own_w)) {
+            return;
+        }
+        let overflow = main_w - own_w;
+        if overflow > 0.0 {
+            tree.set_alpha(self.filler, 1.0);
+            tree.set_anchor(self.flow, Anchor::TOP_LEFT);
+            tree.set_origin(self.flow, Anchor::TOP_LEFT);
+            let target = main_w + self.spacing;
+            tree.clear_transforms(self.flow, None);
+            let s = tree.apply_op(self.flow, Op::MoveToX { x: 0.0, duration: 0.0, easing: Easing::None });
+            tree.seq_delay(s, 1000.0);
+            tree.seq_append_op(s, Op::MoveToX { x: -target, duration: target as f64 * 1000.0 / 50.0, easing: Easing::None });
+            tree.seq_loop(s, 0.0);
+        } else {
+            tree.set_alpha(self.filler, 0.0);
+            tree.clear_transforms(self.flow, None);
+            tree.apply_op(self.flow, Op::MoveToX { x: 0.0, duration: 300.0, easing: Easing::OutQuint });
+            tree.set_anchor(self.flow, Anchor::TOP_LEFT);
+            tree.set_origin(self.flow, Anchor::TOP_LEFT);
+        }
+        self.dirty = false;
+        self.last = Some((main_w, own_w));
+    }
 }
 
 impl TitleWedge {
@@ -450,8 +499,8 @@ impl TitleWedge {
 
     /// lazer: BeatmapTitleWedge.updateDisplay and the difficulty display's `updateDisplay`.
     pub fn set_beatmap(&mut self, tree: &mut Tree, d: &WedgeData, now: f64) {
-        tree.set_text(self.title, &d.title);
-        tree.set_text(self.artist, &d.artist);
+        self.title.set_text(tree, &d.title);
+        self.artist.set_text(tree, &d.artist);
         tree.set_text(self.pill_text, &d.status);
         tree.set_text(self.duration, &format_length(d.length_ms));
         tree.set_text(self.bpm, &format!("{}", d.bpm.round() as i64));
@@ -480,6 +529,8 @@ impl TitleWedge {
     /// lazer: StarRatingDisplay's animation, ShearAligningWrapper.Update, DifficultyStatisticsDisplay.updateStatisticsSizing.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.star.update(tree, now);
+        self.title.update(tree);
+        self.artist.update(tree);
         for i in 0..self.wrappers.len() {
             update_shear_aligning(tree, self.wrappers[i]);
         }

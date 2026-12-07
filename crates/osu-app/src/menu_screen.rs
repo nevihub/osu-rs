@@ -1717,6 +1717,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             // `AddToSearch` is handled inside the song select host (it fills the search box); a creator's profile page is online
             HostEvent::Details(osu_lazer::song_select::details::DetailsEvent::AddToSearch(_) | osu_lazer::song_select::details::DetailsEvent::OpenUserProfile(_)) => {}
+            // lazer: `ScrollAdjustsVolume` -> `VolumeOverlay.Adjust(IncreaseVolume, delta, precise)`
+            HostEvent::Screen(ScreenEvent::AdjustVolume { delta, precise }) => {
+                let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {
+                    let (w, h) = r.size();
+                    [w as f32, h as f32]
+                });
+                crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, delta, precise, window);
+            }
             HostEvent::Screen(_) | HostEvent::Footer(_) => {}
         }
     }

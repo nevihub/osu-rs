@@ -246,8 +246,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("win_key", true, false),
     // the first-object visibility of Hidden is fixed on
     flag_spec("first_object_vis", true, true),
-    // GameplayScrollWheelHandling: osu-rs's play does not take the wheel for the volume, so there is nothing to disable
-    flag_spec("mouse_disable_wheel", false, false),
+    // GameplayScrollWheelHandling: the play's wheel adjusts the volume unless this is on (then only while paused, or with Alt)
+    flag_spec("mouse_disable_wheel", false, true),
     // beatmap offsets are not adjusted from play
     flag_spec("auto_offset", false, false),
     // osu-rs plays through its own engine: no BASS legacy mode
