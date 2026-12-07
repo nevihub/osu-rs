@@ -60,9 +60,9 @@ def oracle_exe():
 
 
 def app_exe():
-    exe = os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-w2/fasttest/osu-app.exe")
+    exe = os.environ.get("OSU_APP_EXE", "V:/cargo-target/osu-rs-orch/fasttest/osu-app.exe")
     if not os.path.exists(exe):
-        sys.exit(f"osu-app exe missing: {exe}\nbuild: CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w2 cargo build --profile fasttest -p osu-app --bin osu-app (or set OSU_APP_EXE)")
+        sys.exit(f"osu-app exe missing: {exe}\nbuild: CARGO_TARGET_DIR=V:/cargo-target/osu-rs-orch cargo build --profile fasttest -p osu-app --bin osu-app (or set OSU_APP_EXE)")
     return exe
 
 
@@ -75,9 +75,14 @@ def capture_player(c, out, fps, size):
     ours_json = os.path.join(out, "ours.json")
     oracle_json = os.path.join(out, "oracle.json")
     base = [app_exe(), "--mute", "--osu", mp, "--skin", skin, "--size", size, "--fixture", out, "--fixture-name", "ours"]
+    # our app reads its look from the settings file: a temp one with lazer's look, never the player's own settings
+    settings = os.path.join(out, "settings.json")
+    with open(settings, "w") as f:
+        json.dump({"presentation": "lazer"}, f)
+    oenv = dict(os.environ, OSU_RS_SETTINGS=settings)
     # pass 1 (one picture): only the lead-in start of our clock
     t0 = time.time()
-    run(base + ["--times", f"{times[0]:g}"])
+    run(base + ["--times", f"{times[0]:g}"], oenv)
     secs_ours = time.time() - t0
     lead = json.load(open(ours_json))["lead_in_start"]
     env = dict(os.environ)
@@ -91,7 +96,7 @@ def capture_player(c, out, fps, size):
     osnaps = sorted((s for s in json.load(open(oracle_json))["snapshots"] if s["time"] != gf.BG_TIME_MS), key=lambda s: s["time"])
     exact = [s["gameplay_time"] for s in osnaps]  # our side draws the gameplay times the oracle really had
     t0 = time.time()
-    run(base + ["--times", ",".join(f"{t:.4f}" for t in exact)])
+    run(base + ["--times", ",".join(f"{t:.4f}" for t in exact)], oenv)
     secs_ours += time.time() - t0
     usnaps = sorted(json.load(open(ours_json))["snapshots"], key=lambda s: s["time"])
     if len(usnaps) != len(osnaps):
@@ -144,6 +149,7 @@ def main():
     ap.add_argument("--clips", default=",".join(DEFAULT_SET), help="comma list of: " + ", ".join(CLIPS))
     ap.add_argument("--out", default=os.path.join(os.environ.get("TEMP", "/tmp"), "osu-rs-video-compare"))
     ap.add_argument("--fps", type=int, default=60)
+    ap.add_argument("--slow", type=int, default=1, help="play the video N times slower (a video model that samples 1 frame per second then sees every fps/N-th frame)")
     ap.add_argument("--size", default="1280x720", help="capture size WxH, the same for both sides")
     ap.add_argument("--start", type=float, help="override the clip start (ms)")
     ap.add_argument("--dur", type=float, help="override the clip length (ms)")
@@ -167,11 +173,11 @@ def main():
         lz, us, stamps, s_ours, s_oracle = capture_player(c, out, a.fps, a.size)
         mp4 = os.path.join(a.out, f"{name}.mp4")
         t0 = time.time()
-        stitch(lz, us, stamps, a.fps, mp4, os.path.join(out, "stitch"), h)
+        stitch(lz, us, stamps, a.fps / a.slow, mp4, os.path.join(out, "stitch"), h)
         s_stitch = time.time() - t0
         if not a.keep:
             shutil.rmtree(os.path.join(out, "stitch"), ignore_errors=True)
-        print(f"{name}: {len(lz)} frames, {len(lz) / a.fps:.2f} s, {mp4} (capture: osu-rs {s_ours:.1f} s, lazer {s_oracle:.1f} s, stitch {s_stitch:.1f} s)")
+        print(f"{name}: {len(lz)} frames, {len(lz) * a.slow / a.fps:.2f} s (x{a.slow} slower), {mp4} (capture: osu-rs {s_ours:.1f} s, lazer {s_oracle:.1f} s, stitch {s_stitch:.1f} s)")
 
 
 if __name__ == "__main__":
