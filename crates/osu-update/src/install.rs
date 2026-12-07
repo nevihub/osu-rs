@@ -39,6 +39,9 @@ pub fn install_kind(exe: &Path) -> InstallKind {
 /// Runs the downloaded setup silently and returns at once; the setup carries on after this process has exited.
 ///
 /// `relaunch`: the setup starts osu-rs again when it is done (the `[Run]` entry of the script that checks `/RELAUNCH=1`).
+///
+/// The setup starts by path: a caller that checked it keeps an [`crate::updater::open_locked`] handle open across this call,
+/// so the file cannot be changed between the check and the start.
 pub fn run_installer(setup: &Path, relaunch: bool) -> io::Result<()> {
     let mut cmd = std::process::Command::new(setup);
     cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CLOSEAPPLICATIONS"]);
@@ -73,8 +76,13 @@ fn detach(_cmd: &mut std::process::Command) {}
 /// every other file replaces the file of that name in `exe`'s folder. A file that exists is renamed to `<name>.osu-rs-old` first. When
 /// something fails, the renames are undone and the new files that were put in are removed.
 pub fn swap_portable(zip: &Path, exe: &Path) -> Result<(), InstallError> {
+    swap_portable_file(fs::File::open(zip)?, exe)
+}
+
+/// Like [`swap_portable`] for a zip that is already open, so the caller can hash and unpack the very same handle.
+pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError> {
     let dir = exe.parent().ok_or_else(|| io::Error::other("the exe has no folder"))?;
-    let mut archive = zip::ZipArchive::new(io::BufReader::new(fs::File::open(zip)?))?;
+    let mut archive = zip::ZipArchive::new(io::BufReader::new(zip))?;
     // the package may be one folder deep (`osu-rs-portable/osu-rs.exe`)
     let mut names: Vec<(usize, PathBuf)> = Vec::new();
     for i in 0..archive.len() {

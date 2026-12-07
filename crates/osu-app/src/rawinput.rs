@@ -19,10 +19,13 @@
 use crate::timed::Button;
 use std::time::Instant;
 
+
 /// What the input thread saw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RawKind {
-    Button { button: Button, down: bool },
+    /// `client` is the cursor (window pixels) when the button changed, so a press is judged where it happened
+    /// even when the `Move` events before it were dropped.
+    Button { button: Button, down: bool, client: [i32; 2] },
     /// The cursor, in window pixels (client coordinates).
     Move { client: [i32; 2] },
 }
@@ -41,13 +44,41 @@ pub const QUEUE_CAPACITY: usize = 16384;
 /// Moves are dropped when fewer than this many slots are free, so a flood of them never crowds out a button.
 const KEEP_FREE_FOR_BUTTONS: usize = 1024;
 
+/// Entries of the game thread's drain buffer (`App::drain_input`): a round takes events while two more entries fit
+/// (a button adds its position and itself), so the buffer never grows.
+pub const DRAIN_BATCH: usize = 1024;
+
+/// Counters shared by the input thread and the game thread.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Overflow {
+    /// Events dropped because the queue was full (moves first).
+    pub dropped: std::sync::atomic::AtomicU64,
+}
+
+/// Queues `ev` from the input thread. Moves are refused when fewer than `KEEP_FREE_FOR_BUTTONS` slots are free, so the
+/// last 1,024 slots are for buttons only. A button therefore fails to push only if 1,024 or more button events pile up
+/// undrained, which a human cannot do (a few per second against a drain every frame); that failure is only counted.
+/// Allocation-free.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn push_event(out: &mut rtrb::Producer<RawEvent>, o: &Overflow, ev: RawEvent) {
+    use std::sync::atomic::Ordering;
+    if matches!(ev.kind, RawKind::Move { .. }) && out.slots() < KEEP_FREE_FOR_BUTTONS {
+        o.dropped.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if out.push(ev).is_err() {
+        o.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub use imp::{qpc_now, qpc_ticks_per_ms, QpcBase, RawInput};
 
 #[cfg(windows)]
 mod imp {
-    use super::{RawEvent, RawKind, KEEP_FREE_FOR_BUTTONS, QUEUE_CAPACITY};
+    use super::{push_event, Overflow, RawEvent, RawKind, QUEUE_CAPACITY};
     use crate::timed::Button;
-    use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -142,7 +173,7 @@ mod imp {
     struct Shared {
         /// The game window; events are kept only while it is the foreground window.
         hwnd: AtomicIsize,
-        dropped: AtomicU64,
+        over: Overflow,
     }
 
     /// The input thread and the queue it feeds. Dropping it stops the thread.
@@ -165,7 +196,7 @@ mod imp {
         /// Windows refuses the window or the registration.
         pub fn start(wake: impl Fn() + Send + 'static) -> Result<RawInput, String> {
             let (producer, queue) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
-            let shared = Arc::new(Shared { hwnd: AtomicIsize::new(0), dropped: AtomicU64::new(0) });
+            let shared = Arc::new(Shared { hwnd: AtomicIsize::new(0), over: Overflow::default() });
             let (tx, rx) = mpsc::channel::<Result<u32, String>>();
             let thread_shared = Arc::clone(&shared);
             let thread = std::thread::Builder::new()
@@ -200,7 +231,7 @@ mod imp {
 
         /// Events dropped because the queue was full (moves first).
         pub fn dropped(&self) -> u64 {
-            self.shared.dropped.load(Ordering::Relaxed)
+            self.shared.over.dropped.load(Ordering::Relaxed)
         }
 
         pub fn base(&self) -> &QpcBase {
@@ -289,14 +320,7 @@ mod imp {
     }
 
     fn push(out: &mut rtrb::Producer<RawEvent>, shared: &Shared, ev: RawEvent) {
-        let is_move = matches!(ev.kind, RawKind::Move { .. });
-        if is_move && out.slots() < KEEP_FREE_FOR_BUTTONS {
-            shared.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        if out.push(ev).is_err() {
-            shared.dropped.fetch_add(1, Ordering::Relaxed);
-        }
+        push_event(out, &shared.over, ev);
     }
 
     /// The cursor in the game window's client pixels, if the game window is the foreground window.
@@ -347,10 +371,9 @@ mod imp {
             };
             let Some(client) = cursor_client(shared) else { return };
             let down = u32::from(kb.Flags) & RI_KEY_BREAK == 0;
-            // The position first, like for a click: a key pressed before any mouse move of this play is judged where
-            // the cursor really is, not at the play's initial [0,0].
-            push(out, shared, RawEvent { qpc, kind: RawKind::Move { client } });
-            push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down } });
+            // The button carries the cursor itself: a key pressed before any mouse move of this play, or after a
+            // flood of dropped moves, is judged where the cursor really is.
+            push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client } });
             woke = true;
         } else if ri.header.dwType == RIM_TYPEMOUSE.0 {
             // SAFETY: the header says this report is a mouse one, so the `mouse` member is the one that was written.
@@ -377,7 +400,7 @@ mod imp {
             push(out, shared, RawEvent { qpc, kind: RawKind::Move { client } });
             for (f, button, down) in buttons {
                 if flags & f != 0 {
-                    push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down } });
+                    push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client } });
                     woke = true;
                 }
             }
@@ -470,5 +493,40 @@ mod tests {
         let back = q - base.counter_frequency() / 200;
         let d = base.instant_of(q).duration_since(base.instant_of(back)).as_secs_f64() * 1000.0;
         assert!((d - 5.0).abs() < 0.01, "{d}");
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn mv(i: i32) -> RawEvent {
+        RawEvent { qpc: i64::from(i), kind: RawKind::Move { client: [i, i] } }
+    }
+    fn btn(button: Button, down: bool, at: [i32; 2]) -> RawEvent {
+        RawEvent { qpc: 0, kind: RawKind::Button { button, down, client: at } }
+    }
+
+    #[test]
+    fn a_flooded_queue_keeps_every_button_with_its_position() {
+        let (mut p, mut c) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
+        let o = Overflow::default();
+        for i in 0..(QUEUE_CAPACITY as i32 * 2) {
+            push_event(&mut p, &o, mv(i));
+        }
+        assert_eq!(p.slots(), KEEP_FREE_FOR_BUTTONS - 1, "moves stop just under the reserve");
+        assert!(o.dropped.load(Ordering::Relaxed) > 0);
+        let dropped = o.dropped.load(Ordering::Relaxed);
+        push_event(&mut p, &o, btn(Button::MouseLeft, true, [123, 456]));
+        push_event(&mut p, &o, btn(Button::MouseLeft, false, [124, 457]));
+        assert_eq!(o.dropped.load(Ordering::Relaxed), dropped, "no button was dropped");
+        let mut buttons = Vec::new();
+        while let Ok(e) = c.pop() {
+            if let RawKind::Button { down, client, .. } = e.kind {
+                buttons.push((down, client));
+            }
+        }
+        assert_eq!(buttons, vec![(true, [123, 456]), (false, [124, 457])]);
     }
 }

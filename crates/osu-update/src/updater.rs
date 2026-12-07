@@ -43,6 +43,25 @@ pub struct Ready {
     pub version: Version,
     pub file: PathBuf,
     pub kind: InstallKind,
+    /// The SHA-256 (lowercase hex) the file was verified against at download; checked again right before it runs.
+    pub sha256: String,
+}
+
+impl Ready {
+    /// Hashes the file now and compares with the digest it was downloaded against, so a file changed on disk since the
+    /// download is never run.
+    pub fn verify(&self) -> Result<(), UpdateError> {
+        self.check(hash_file(&self.file)?)
+    }
+
+    /// Compares an already computed digest with the expected one.
+    pub fn check(&self, got: String) -> Result<(), UpdateError> {
+        if got == self.sha256 {
+            Ok(())
+        } else {
+            Err(UpdateError::DigestMismatch { want: self.sha256.clone(), got })
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,7 +141,7 @@ pub fn run(http: &dyn Http, cfg: &Config, status: &Mutex<Status>, cancel: &Atomi
     match download(http, cfg, &update, cancel, &mut |received, total| {
         *lock(status) = Status::Downloading { version: update.version.clone(), received, total };
     }) {
-        Ok(file) => set(Status::Ready(Ready { version: update.version, file, kind: update.kind })),
+        Ok(file) => set(Status::Ready(Ready { version: update.version, file, kind: update.kind, sha256: update.asset.sha256.clone().unwrap_or_default() })),
         Err(_) => set(Status::Failed),
     }
 }
@@ -223,12 +242,29 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-fn hash_file(p: &Path) -> io::Result<String> {
+/// Opens `p` for reading so that nobody else can write, rename or delete it while the handle lives (Windows share mode:
+/// read only). Hashing through this handle and keeping it open until the file is used closes the gap between check and use.
+pub fn open_locked(p: &Path) -> io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0x0000_0001); // FILE_SHARE_READ: others may read (and execute) it, not write, rename or delete it
+    }
+    o.open(p)
+}
+
+pub fn hash_file(p: &Path) -> io::Result<String> {
+    hash_reader(&mut fs::File::open(p)?)
+}
+
+/// SHA-256 (lowercase hex) of everything `r` yields from its current position.
+pub fn hash_reader(r: &mut impl io::Read) -> io::Result<String> {
     let mut h = Sha256::new();
-    let mut f = fs::File::open(p)?;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = io::Read::read(&mut f, &mut buf)?;
+        let n = r.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -245,5 +281,27 @@ pub fn clean_work_dir(work_dir: &Path, current: &Version) {
         if p.is_dir() && e.file_name().to_str().and_then(Version::parse).is_some_and(|v| v <= *current) {
             let _ = fs::remove_dir_all(&p);
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_file_cannot_be_written_renamed_or_deleted_but_can_be_read() {
+        let dir = std::env::temp_dir().join(format!("osu-rs-open-locked-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("setup.exe");
+        fs::write(&p, b"setup").unwrap();
+        let held = open_locked(&p).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&p).is_err(), "write refused");
+        assert!(fs::rename(&p, dir.join("other.exe")).is_err(), "rename refused");
+        assert!(fs::remove_file(&p).is_err(), "delete refused");
+        assert_eq!(fs::read(&p).unwrap(), b"setup", "others may still read");
+        drop(held);
+        fs::remove_file(&p).unwrap();
+        let _ = fs::remove_dir(&dir);
     }
 }

@@ -740,3 +740,31 @@ fn screen_scaling_frames_never_allocate_in_every_mode() {
     ss::set(Config { mode: ScalingMode::Off, size: [0.8, 0.8], pos: [0.5, 0.5], dim: 0.9 });
     osu_app::scaling::update(r.surface_size());
 }
+
+/// The raw-input queue and the drain buffer: 1,022 moves and one press (which adds a position entry and itself, 1,024
+/// in all) fill the drain buffer exactly and never grow it; pushing and popping never touch the heap.
+#[test]
+fn raw_input_queue_and_drain_buffer_never_allocate() {
+    use osu_app::rawinput::{push_event, Overflow, RawEvent, RawKind, DRAIN_BATCH, QUEUE_CAPACITY};
+    use osu_app::timed::Button;
+    let (mut p, mut c) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
+    let o = Overflow::default();
+    let mut buf: Vec<RawEvent> = Vec::with_capacity(DRAIN_BATCH);
+    let cap = buf.capacity();
+    let (_, calls) = count(|| {
+        for i in 0..1022 {
+            push_event(&mut p, &o, RawEvent { qpc: i, kind: RawKind::Move { client: [i as i32, 0] } });
+        }
+        push_event(&mut p, &o, RawEvent { qpc: 2000, kind: RawKind::Button { button: Button::Z, down: true, client: [5, 6] } });
+        while buf.len() + 2 <= DRAIN_BATCH {
+            let Ok(e) = c.pop() else { break };
+            if let RawKind::Button { client, .. } = e.kind {
+                buf.push(RawEvent { qpc: e.qpc, kind: RawKind::Move { client } });
+            }
+            buf.push(e);
+        }
+    });
+    assert_eq!(buf.len(), 1024, "all of it fits");
+    assert_eq!(buf.capacity(), cap);
+    assert_eq!(calls, 0, "no heap call");
+}

@@ -551,17 +551,23 @@ pub fn finish() {
 }
 
 /// Applies `ready`. `exe` is the running exe (for a portable copy: the file to swap, and what to start again).
-pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) {
+/// Returns false when it refused because the file no longer matches its download digest.
+pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) -> bool {
     println!("update: applying {} ({}){}", ready.version, ready.file.display(), if restart { ", restarting" } else { "" });
     match ready.kind {
         InstallKind::Installed => {
+            // The setup starts by path, so the hashed handle stays open (others may not write, rename or delete the file)
+            // until the setup has been started.
+            let Some(_held) = open_checked(ready) else { return false };
             if let Err(e) = osu_update::install::run_installer(&ready.file, restart) {
                 crate::diag_warn!("update: the installer did not start: {e}");
             }
         }
         InstallKind::Portable => {
-            let Some(exe) = exe else { return };
-            match osu_update::install::swap_portable(&ready.file, exe) {
+            let Some(exe) = exe else { return true };
+            // One locked handle: the zip that was hashed is the zip that is unpacked, and nobody can change it in between.
+            let Some(file) = open_checked(ready) else { return false };
+            match osu_update::install::swap_portable_file(file, exe) {
                 Ok(()) => {
                     if restart && let Err(e) = osu_update::install::relaunch(exe) {
                         crate::diag_warn!("update: could not start the new version: {e}");
@@ -569,6 +575,36 @@ pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) {
                 }
                 Err(e) => crate::diag_warn!("update: the swap failed, the old version stays: {e}"),
             }
+        }
+    }
+    true
+}
+
+/// Opens the download locked against writes, hashes it through that handle and rewinds it; None (logged) when it cannot be
+/// opened or no longer matches its digest.
+fn open_checked(ready: &Ready) -> Option<std::fs::File> {
+    let mut file = match osu_update::updater::open_locked(&ready.file) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::diag_warn!("update: cannot open {}: {e}", ready.file.display());
+            return None;
+        }
+    };
+    let got = osu_update::updater::hash_reader(&mut file).and_then(|h| std::io::Seek::rewind(&mut file).map(|()| h));
+    let checked = match got {
+        Ok(h) => ready.check(h),
+        Err(e) => Err(e.into()),
+    };
+    verified(ready, checked).then_some(file)
+}
+
+/// Logs a failed digest check; true when the file may be used.
+fn verified(ready: &Ready, r: Result<(), osu_update::updater::UpdateError>) -> bool {
+    match r {
+        Ok(()) => true,
+        Err(e) => {
+            crate::diag_warn!("update: refusing to apply {}: {e}", ready.file.display());
+            false
         }
     }
 }
@@ -585,7 +621,21 @@ mod tests {
     }
 
     fn ready() -> Status {
-        Status::Ready(Ready { version: Version::parse("2026.1208.0-beta").unwrap(), file: "x".into(), kind: InstallKind::Installed })
+        Status::Ready(Ready { version: Version::parse("2026.1208.0-beta").unwrap(), file: "x".into(), kind: InstallKind::Installed, sha256: String::new() })
+    }
+
+    #[test]
+    fn apply_refuses_a_file_changed_after_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("setup.exe");
+        std::fs::write(&file, b"the real installer").unwrap();
+        let sha256 = osu_update::updater::hash_file(&file).unwrap();
+        let ready = Ready { version: Version::parse("2026.1208.0-beta").unwrap(), file: file.clone(), kind: InstallKind::Portable, sha256 };
+        assert!(ready.verify().is_ok());
+        std::fs::write(&file, b"tampered").unwrap();
+        let exe = dir.path().join("osu-rs.exe");
+        assert!(!apply(&ready, false, Some(&exe)), "a tampered file is refused");
+        assert!(!exe.exists(), "and nothing was swapped");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::loader::Loaded;
 use crate::offsets::{self, LazerOffsets, OffsetStore, Offsets};
 use crate::play::PlayMode;
 use crate::probe;
-use crate::rawinput::{self, QpcBase, RawInput, RawKind};
+use crate::rawinput::{self, QpcBase, RawInput, RawKind, DRAIN_BATCH};
 use crate::playfield::{DrawCtx, Playfield};
 use crate::practice::{self, Knob, SectionLoop};
 use crate::skin::Assets;
@@ -709,7 +709,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         qpc: raw.as_ref().map_or_else(QpcBase::new, |r| *r.base()),
         raw,
         feeder: Feeder::new(),
-        events: Vec::with_capacity(1024),
+        events: Vec::with_capacity(DRAIN_BATCH),
     };
     Ok(Box::new(app))
 }
@@ -818,26 +818,40 @@ impl App {
             return;
         }
         let mut events = std::mem::take(&mut self.events);
-        events.clear();
-        while let Some(e) = raw.pop() {
-            let time_ms = self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(e.qpc)), self.rate);
-            let kind = match e.kind {
-                RawKind::Button { button, down } => {
-                    if hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, button, down) {
-                        continue;
+        // At most DRAIN_BATCH entries per round, and a button can add two (its position, then itself), so the buffer
+        // never grows; a longer queue is fed in several rounds, in order.
+        let mut done = false;
+        while !done {
+            events.clear();
+            while events.len() + 2 <= DRAIN_BATCH {
+                let Some(e) = self.raw.as_mut().and_then(RawInput::pop) else {
+                    done = true;
+                    break;
+                };
+                let time_ms = self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(e.qpc)), self.rate);
+                let kind = match e.kind {
+                    RawKind::Button { button, down, client } => {
+                        if hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, button, down) {
+                            continue;
+                        }
+                        // The press carries its own cursor, so it is judged there whatever happened to the moves.
+                        if self.screen == PlayPhase::Play && let Some(r) = self.renderer.as_ref() {
+                            let cursor = r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32]));
+                            events.push(TimedInput { time_ms, kind: InputKind::Move { cursor }, stamp_qpc: e.qpc });
+                        }
+                        InputKind::Button { button, down }
                     }
-                    InputKind::Button { button, down }
-                }
-                // The menus use winit's pointer; only the play judges the cursor from here.
-                RawKind::Move { .. } if self.screen != PlayPhase::Play => continue,
-                RawKind::Move { client } => {
-                    let Some(r) = self.renderer.as_ref() else { continue };
-                    InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32])) }
-                }
-            };
-            events.push(TimedInput { time_ms, kind, stamp_qpc: e.qpc });
+                    // The menus use winit's pointer; only the play judges the cursor from here.
+                    RawKind::Move { .. } if self.screen != PlayPhase::Play => continue,
+                    RawKind::Move { client } => {
+                        let Some(r) = self.renderer.as_ref() else { continue };
+                        InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32])) }
+                    }
+                };
+                events.push(TimedInput { time_ms, kind, stamp_qpc: e.qpc });
+            }
+            self.feed_events(&events);
         }
-        self.feed_events(&events);
         self.events = events;
     }
 
