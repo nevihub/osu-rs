@@ -464,9 +464,7 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         slider_item(tree, input, sx, flow, "Master", m.master.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Music", m.music.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Effect", m.effects.clone(), SliderLabel::percent());
-        if m.hitsound_listed.get() {
-            slider_item(tree, input, sx, flow, "Hitsound", m.hitsound.clone(), SliderLabel::percent());
-        }
+        slider_item(tree, input, sx, flow, "Hitsound", m.hitsound.clone(), SliderLabel::percent());
         let flow = sub(tree, sx, &mut s, "OracleOffsetSettings", "Offset Adjustment");
         slider_item(tree, input, sx, flow, "Audio offset", m.offset.clone(), SliderLabel::with_unit(" ms", 0));
         flag(tree, input, sx, flow, m, "Adjust beatmap offset automatically", "auto_offset");

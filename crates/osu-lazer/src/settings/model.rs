@@ -325,8 +325,6 @@ pub struct SettingsModel {
     pub music: Rc<Num>,
     pub effects: Rc<Num>,
     pub hitsound: Rc<Num>,
-    /// Whether the Audio section lists the "Hitsound" slider (lazer does; the settings goldens made before the oracle had it do not: `oracle_model` turns it off until they are re-made).
-    pub hitsound_listed: std::cell::Cell<bool>,
     /// `OsuSetting.AudioOffset`: -500 to 500 ms
     pub offset: Rc<Num>,
     /// `OsuSetting.DimLevel`: 0 to 1 (precision 0.01)
@@ -427,7 +425,6 @@ impl SettingsModel {
             effects: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::EffectVolume),
             // OsuConfigManager: `HitsoundVolume` (0.6, 0, 1, 0.01)
             hitsound: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::HitsoundVolume),
-            hitsound_listed: std::cell::Cell::new(true),
             // OsuConfigManager: `AudioOffset` (0, -500, 500), `DimLevel` (0.7, 0, 1, 0.01), `GameplayCursorSize` (1, 0.1f, 2f, 0.01f)
             offset: num(0.0, -500.0, 500.0, 1.0, false, SettingChange::AudioOffset),
             dim: num(0.7, 0.0, 1.0, 0.01, false, SettingChange::BackgroundDim),
