@@ -1,0 +1,50 @@
+# video-compare
+
+Side-by-side mp4 clips, lazer left and osu-rs right, of the same screen over the same time, so a video model can list
+visible differences in motion (fades, easing, pop-ins, flicker, missing pieces). The clips are for finding leads, not for
+proof: the checks in `docs/LAZER-PORT.md` stay the proof.
+
+```sh
+python tools/video-compare/video_compare.py                      # the default set, 60 fps, 3 s, 1280x720
+python tools/video-compare/video_compare.py --clips player --start 5000 --dur 2000 --fps 30 --size 1920x1080
+```
+
+Run from the repository root. Output goes to `%TEMP%/osu-rs-video-compare` (`--out` changes it), one `<clip>.mp4`
+plus a folder `<clip>/` with both sides' dumps and PNGs. Each clip prints one line: frames, seconds, path, and how long
+each side took to capture.
+
+## What it needs
+
+- The built oracle (`ORACLE_EXE`, default `V:/cargo-target/ui-shot-bin/lazer-oracle.exe`) and the project .NET
+  (`DOTNET_ROOT`, default `.tools/dotnet`). Build: `.tools/dotnet/dotnet.exe build tools/lazer-oracle -c Release -o V:/cargo-target/ui-shot-bin`.
+- A built `osu-app` (`OSU_APP_EXE`, default `V:/cargo-target/osu-rs-w2/fasttest/osu-app.exe`):
+  `cargo build --profile fasttest -p osu-app --bin osu-app` with that `CARGO_TARGET_DIR`.
+- `ffmpeg` with libass (for the burned-in text) on PATH. The run needs a GPU for the oracle's window (hidden) and ours.
+- Every run of our app passes `--mute`.
+
+## How the two sides line up
+
+The player clips use `tools/ui-compare/gameplay_fixture.py`'s clock: the oracle's `time` is `gameplay - lead_in + 256`
+on its 4 ms grid, and our fixture then draws the gameplay times the oracle really had, so both halves show the same
+moment. At 60 fps the frame spacing is 16.67 ms and the oracle's grid is 4 ms, so a frame may be up to 2 ms off its
+nominal time on both halves alike; the burned-in `t = ... ms` is the real gameplay time of that frame.
+Capture size and skin are passed to both sides. The oracle draws over lazer's background picture and we draw over black,
+so the background differs: ignore it.
+
+## Default set
+
+| clip | screen | map | state |
+|---|---|---|---|
+| `main-menu` | main menu | | skipped |
+| `song-select` | song select | linear.osu | skipped |
+| `player-loader` | player loader | linear.osu | skipped |
+| `player` | player, argon skin, gameplay 5400-8400 ms (first object at 6016) | linear.osu | made |
+| `player-spinner` | player, argon skin, 43900-46900 ms (circles, sliders, a spinner) | spinner_heavy.osu | made |
+| `results` | results | linear.osu | skipped |
+
+Skipped: osu-app can draw only gameplay offscreen (`--png`, `--png-dir`, `--fixture`; `offscreen.rs`, `fixture.rs`).
+The menu screens exist as osu-lazer slices that write tree dumps, and as pixel tests, but there is no command that writes
+their frames. The script prints that reason instead of making a half video. `linear.osu` has its one spinner at 98088 ms;
+use `--start 97500` to see it.
+To add a screen: give `OURS_OFFSCREEN` the target and a `capture_<screen>` function that returns the same lists as
+`capture_player`.
