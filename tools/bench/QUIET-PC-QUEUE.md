@@ -58,3 +58,8 @@ the exclusive column stays as measured for osu-rs only.
 
 Not measured by this script, so "not measured" in the chart unless filled into `external` of the results by hand: click to photon
 and key to hit sound (need a contact and a light sensor or microphone, `docs/LAUNCH-AUDIT.md` gap 4).
+
+## Also queued (2026-12-07)
+
+- **Font lookup A/B.** Commit 9021ef4 (fonts load lazily, about 33 MB less in play) measured 3.6 % slower on the Argon playfield and 5.4 % on a file skin in one busy-PC A/B, and no slower in a second busy-PC run. Settle it: build 9021ef4~1 and HEAD into two build folders, then alternate `python -I tools/check/speed_budget.py --runs 5 --calibrate --skip-build --only playfield,scroll` between them, 3 rounds each, and compare minimums.
+- **Speed budgets.** Re-set `tools/check/speed-budgets.json` from `--runs 10 --calibrate` on the quiet PC (they were set while other builds ran).
