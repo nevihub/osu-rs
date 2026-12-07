@@ -231,15 +231,27 @@ fn the_offset_does_not_move_when_it_is_disabled() {
     assert!(!s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::OffsetChanged(_))), "{:?}", s.events);
 }
 
-// ---- BeatmapOffsetControl's reference score (no oracle capture: `// shortcut`, see below) ----
+// ---- BeatmapOffsetControl's reference score, against the oracle's `player-loader --reference-score` captures ----
+//
+// `crates/osu-lazer/check/capture_player_loader_reference.sh` makes `reference/golden/ui/player-loader/{ref,ref-offset,ref-few}` (1080p, 0, 100, 500
+// and 1000 ms; later frames carry the player's loading spinner, whose rotation is wall-time dependent in the oracle). The score is the oracle's
+// made-up one: `n` timed hits at offset `mean + 2 * ((k % 41) - 20)` (Great under 25 ms, Ok under 50, else Meh).
 
-fn timed_event(offset: f64) -> osu_lazer::results::data::HitEvent {
-    osu_lazer::results::data::HitEvent { time_offset: offset, result: osu_judge::HitResult::Great, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
-}
-
-/// 60 hits, 5 ms late on average: the median is 5.
-fn reference_events() -> Vec<osu_lazer::results::data::HitEvent> {
-    (0..60).map(|i| timed_event(5.0 + (i % 7) as f64 - 3.0)).collect()
+fn reference_events(hits: usize, mean: f64) -> Vec<osu_lazer::results::data::HitEvent> {
+    use osu_judge::HitResult;
+    (0..hits)
+        .map(|k| {
+            let offset = mean + 2.0 * ((k % 41) as f64 - 20.0);
+            let result = if offset.abs() < 25.0 {
+                HitResult::Great
+            } else if offset.abs() < 50.0 {
+                HitResult::Ok
+            } else {
+                HitResult::Meh
+            };
+            osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
+        })
+        .collect()
 }
 
 fn nodes_of(s: &PlayerLoaderSlice, type_name: &str) -> Vec<serde_json::Value> {
@@ -250,60 +262,151 @@ fn texts_of(s: &PlayerLoaderSlice) -> Vec<String> {
     s.dump().iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|v| v["text"].as_str().map(str::to_string)).collect()
 }
 
-// shortcut: no oracle capture of `BeatmapOffsetControl` with a reference score (the ui-tree host would need a ScoreInfo with hit
-// events in `SessionStatics.LastLocalUserScore`); the layout is checked against lazer's source: graph 50 high, then the average hit
-// error, then the calibrate button. Upgrade with an oracle `player-loader --reference-score` capture.
-#[test]
-fn reference_score_shows_the_graph_the_average_error_and_the_button() {
-    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
-    s.run(1000.0);
-    assert!(nodes_of(&s, "HitEventTimingDistributionGraph").is_empty());
-    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&reference_events());
-    assert_eq!(score.as_ref().map(|r| r.median_hit_error), Some(5.0));
+/// The slice with the oracle's reference score of `hits` hits (8 ms late on average) set before the first frame, run to 1000 ms with the
+/// snapshots at 0, 100, 500 and 1000; `step` is the offset change `(delta, time)` made before the frame at that time. `on_frame` runs
+/// after every frame.
+pub(crate) fn reference_slice_with(hits: usize, step: Option<(f64, f64)>, on_frame: &mut dyn FnMut(&PlayerLoaderSlice)) -> Option<PlayerLoaderSlice> {
+    let mut s = slice_with(1920, 1080, &[0.0, 100.0, 500.0, 1000.0], &linear(), 1.0e6, LoaderConfig::default())?;
+    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&reference_events(hits, 8.0));
     s.screen.set_reference_score(&mut s.tree, &mut s.input, score);
-    for i in 1..=60 {
-        s.step(1000.0 + i as f64 * 4.0);
+    let mut i = 0i64;
+    loop {
+        let t = i as f64 * osu_lazer::player_loader::slice::STEP_MS;
+        if t > 1000.0 {
+            break;
+        }
+        if let Some((delta, at)) = step
+            && t >= at
+            && s.time() < at
+        {
+            s.screen.adjust_offset(delta);
+        }
+        s.step(t);
+        on_frame(&s);
+        i += 1;
     }
-    let graph = nodes_of(&s, "HitEventTimingDistributionGraph");
-    assert_eq!(graph.len(), 1);
-    assert_eq!(graph[0]["draw_size"][1].as_f64(), Some(50.0), "{}", graph[0]);
-    assert_eq!(nodes_of(&s, "AverageHitError").len(), 1);
-    assert_eq!(nodes_of(&s, "SettingsButton").len(), 1);
-    // the mean offset is 5 ms late
-    let texts = texts_of(&s);
-    assert!(texts.iter().any(|t| t.ends_with("ms late")), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "Previous play"));
+    Some(s)
+}
+
+fn reference_slice(hits: usize, step: Option<(f64, f64)>) -> Option<PlayerLoaderSlice> {
+    reference_slice_with(hits, step, &mut |_| {})
+}
+
+/// The golden without its `DrawableLinkCompiler`s (and their children), the paths after each shifted down by one.
+// shortcut: the slice has no `DrawableLinkCompiler` (`LinkFlow.FlowingChildren` leaves it out of the layout, which osu-ui's flow cannot do:
+// proposal for osu-ui, `Tree::flowing_children` skips a node named `DrawableLinkCompiler`); upgrade by comparing the golden as it is.
+fn without_link_compilers(golden: &Path, out: &Path) {
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(golden).expect("golden")).expect("json");
+    for snap in doc["snapshots"].as_array_mut().expect("snapshots") {
+        let nodes = snap["nodes"].as_array().expect("nodes").clone();
+        // (parent path, index) of each compiler
+        let compilers: Vec<(String, usize)> = nodes
+            .iter()
+            .filter(|n| n["type"] == "DrawableLinkCompiler")
+            .map(|n| {
+                let (parent, idx) = n["path"].as_str().expect("path").rsplit_once('.').expect("a compiler has a parent");
+                (parent.to_string(), idx.parse().expect("index"))
+            })
+            .collect();
+        let mut kept = Vec::new();
+        for mut n in nodes {
+            let mut parts: Vec<String> = n["path"].as_str().expect("path").split('.').map(str::to_string).collect();
+            let mut dropped = false;
+            for (parent, idx) in &compilers {
+                let depth = parent.split('.').count();
+                if parts.len() > depth && parts[..depth].join(".") == *parent {
+                    let here: usize = parts[depth].parse().expect("index");
+                    if here == *idx {
+                        dropped = true;
+                    } else if here > *idx {
+                        parts[depth] = (here - 1).to_string();
+                    }
+                }
+            }
+            if !dropped {
+                n["path"] = serde_json::json!(parts.join("."));
+                kept.push(n);
+            }
+        }
+        snap["node_count"] = serde_json::json!(kept.len());
+        snap["nodes"] = serde_json::Value::Array(kept);
+    }
+    std::fs::write(out, serde_json::to_string(&doc).expect("serialise")).expect("write");
+}
+
+/// Compares the slice with `golden` (a folder of `reference/golden/ui/player-loader`) and returns the failing nodes `(time, category, name, path)`.
+fn compare_to(s: &PlayerLoaderSlice, golden: &str) -> Vec<(f64, String, String, String)> {
+    let golden_path = root().join(format!("reference/golden/ui/player-loader/{golden}/player-loader.json"));
+    assert!(golden_path.exists(), "no golden {}", golden_path.display());
+    let dir_tmp = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    std::fs::create_dir_all(&dir_tmp).expect("temp dir");
+    let ours = dir_tmp.join(format!("pl-ref-{golden}.json"));
+    s.write_document(&ours).expect("write the dump");
+    let theirs = dir_tmp.join(format!("pl-ref-{golden}-golden.json"));
+    without_link_compilers(&golden_path, &theirs);
+    let (ok, text) = python(&["tools/ui-compare/ui_compare.py", "tree", theirs.to_str().expect("path"), ours.to_str().expect("path"), "--show", "2000"]).expect("python");
+    assert!(ok || !text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
+    assert!(text.lines().any(|l| l.starts_with("RESULT: ")), "ui_compare.py printed no RESULT line:\n{text}");
+    let mut time = -1.0f64;
+    let mut fails = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("tree t=") {
+            time = rest.split_whitespace().next().and_then(|t| t.parse().ok()).expect("time");
+        } else if let Some(rest) = line.trim_start().strip_prefix('[') {
+            let (category, rest) = rest.split_once("] ").expect("category");
+            let (name, rest) = rest.split_once(" [p:").expect("name");
+            fails.push((time, category.to_string(), name.to_string(), rest.split_once(']').expect("path").0.to_string()));
+        }
+    }
+    fails
+}
+
+/// The path of the offset control's reference part in the golden (the node after the slider, in the control's flow).
+fn reference_part(golden: &str) -> String {
+    let path = root().join(format!("reference/golden/ui/player-loader/{golden}/player-loader.json"));
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("json");
+    let nodes = doc["snapshots"].as_array().expect("snapshots").last().expect("snapshot")["nodes"].as_array().expect("nodes").clone();
+    let control = nodes.iter().find(|n| n["type"] == "BeatmapOffsetControl").expect("BeatmapOffsetControl")["path"].as_str().expect("path").to_string();
+    // control.0 = the flow, flow.0 = the slider, flow.1 = the reference container
+    format!("{control}.0.1")
+}
+
+fn check_reference(golden: &str, s: &PlayerLoaderSlice) {
+    let fails = compare_to(s, golden);
+    let part = reference_part(golden);
+    let in_part = |f: &&(f64, String, String, String)| f.3 == part || f.3.starts_with(&format!("{part}."));
+    // once the screen has settled (1000 ms) the reference part is exact, and so is everything else except what `tree_check` knows
+    // (the revert buttons, the metadata grid) and the pane's scrollbar: its fade restarts with every change of the content's height,
+    // and the oracle's groups grow partway through their 250 ms auto size, which the slice does not reproduce (`tree_check`), so the
+    // fade stands about 1.7 ms apart (alpha 0.589 in the oracle, 0.597 here, in a 200 ms fade)
+    let scrollbar_fade = |f: &(f64, String, String, String)| f.3.starts_with("0.3.0.0.1") && matches!(f.1.as_str(), "alpha" | "colour") && matches!(f.2.as_str(), "OsuScrollbar" | "Box");
+    // (`known_steady` covers every Circle, Box and SpriteIcon under the pane: it is not applied to the reference part)
+    let steady: Vec<_> = fails.iter().filter(|f| f.0 == 1000.0 && !(known_steady(&f.2, &f.3) && !in_part(f)) && !scrollbar_fade(f)).collect();
+    assert!(steady.is_empty(), "{golden}: nodes that differ at 1000 ms and are not known to: {steady:#?}");
+    // before that the masked pane's layout is partway (the geometry of the groups differs, `tree_check`); everything but geometry
+    // (structure, text, colour, alpha, state) of the reference part is exact from the first frame
+    let early: Vec<_> = fails.iter().filter(|f| f.0 < 1000.0 && in_part(f) && f.1 != "geometry").collect();
+    assert!(early.is_empty(), "{golden}: nodes of the reference part ({part}) that differ before 1000 ms apart from their geometry: {early:#?}");
 }
 
 #[test]
-fn reference_score_graph_follows_the_offset() {
-    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
-    s.run(1000.0);
-    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&reference_events());
-    s.screen.set_reference_score(&mut s.tree, &mut s.input, score);
-    for i in 1..=60 {
-        s.step(1000.0 + i as f64 * 4.0);
-    }
-    let circles_before = nodes_of(&s, "Circle").len();
-    // the offset moves: a red adjustment bar is added to each of the 101 bars (`Bar.UpdateOffset`)
-    s.screen.adjust_offset(1.0);
-    for i in 1..=120 {
-        s.step(1300.0 + i as f64 * 4.0);
-    }
-    assert_eq!(nodes_of(&s, "Circle").len(), circles_before + 101);
+fn reference_score_tree_matches_the_oracle() {
+    let Some(s) = reference_slice(205, None) else { return };
+    check_reference("ref", &s);
 }
 
 #[test]
-fn a_short_play_shows_the_too_short_notice_and_no_graph() {
-    let Some(mut s) = quick(LoaderConfig::default(), 1.0e6) else { return };
-    s.run(1000.0);
-    let few: Vec<_> = (0..10).map(|i| timed_event(i as f64)).collect();
-    let score = osu_lazer::player_loader::settings::ReferenceScore::from_events(&few);
-    s.screen.set_reference_score(&mut s.tree, &mut s.input, score);
-    s.step(1004.0);
-    s.step(1008.0);
+fn reference_score_graph_after_an_offset_step_matches_the_oracle() {
+    // +3 ms at 900 ms (the pane has slid in by then: before, the oracle's masked pane does not update): the red additive bars (`Bar.UpdateOffset`) are mid-animation at 1000 ms
+    let Some(s) = reference_slice(205, Some((3.0, 900.0))) else { return };
+    check_reference("ref-offset", &s);
+}
+
+#[test]
+fn a_short_reference_score_matches_the_oracle() {
+    let Some(s) = reference_slice(10, None) else { return };
+    check_reference("ref-few", &s);
     assert!(nodes_of(&s, "HitEventTimingDistributionGraph").is_empty());
     assert!(nodes_of(&s, "SettingsButton").is_empty());
-    let texts = texts_of(&s).join(" ");
-    assert!(texts.contains("too  short"), "{texts}");
+    assert!(texts_of(&s).join(" ").contains("too  short"));
 }

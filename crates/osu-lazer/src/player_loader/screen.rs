@@ -141,6 +141,9 @@ pub struct PlayerLoaderScreen {
     entered: bool,
     is_current: bool,
     late_built: bool,
+    /// the settings pane's scroll container and the time of its last update
+    pane_scroll: crate::results::scroll::Scroll,
+    pane_scroll_time: Option<f64>,
     brightness_reduction: bool,
     last_background: Option<(bool, f32)>,
     last_user_blocked: bool,
@@ -236,22 +239,12 @@ impl PlayerLoaderScreen {
         tree.set_type_name(scroll, "OsuScrollContainer");
         tree.set_relative_size_axes(scroll, Axes::BOTH);
         tree.set_size(scroll, v2(1.0, 1.0));
-        let scroll_content = tree.add(scroll, Kind::Container);
-        tree.set_relative_size_axes(scroll_content, Axes::X);
+        // the `OsuScrollContainer` of the settings: the content and the scrollbar that fades in when the content is taller than the pane
+        // shortcut: the wheel does not scroll the pane (`ScrollContainer.OnScroll`), nor does dragging; upgrade with the wheel handler of
+        // `Scroll` (`ScrollCmd::Wheel`) once the settings groups say which of them take the wheel themselves
+        let pane_scroll = crate::results::scroll::Scroll::on(tree, input, scroll, false);
+        let scroll_content = pane_scroll.content;
         tree.set_width(scroll_content, 1.0);
-        tree.set_auto_size_axes(scroll_content, Axes::Y);
-        let bar = named(tree, scroll, "OsuScrollbar");
-        tree.set_relative_size_axes(bar, Axes::Y);
-        tree.set_anchor(bar, Anchor::TOP_RIGHT);
-        tree.set_origin(bar, Anchor::TOP_RIGHT);
-        tree.set_size(bar, v2(10.0, 1.0));
-        tree.set_margin(bar, MarginPadding { left: 3.0, right: 3.0, ..MarginPadding::default() });
-        tree.set_masking(bar, true);
-        tree.set_corner_radius(bar, 5.0);
-        tree.set_colour(bar, ColourInfo::from_color4(hex_colour("888")));
-        tree.set_blending(bar, BlendingParameters::ADDITIVE);
-        tree.set_alpha(bar, 0.0);
-        fill_box(tree, bar);
         tree.set_masking(scroll, true);
         tree.set_corner_radius(scroll, 0.0);
         let settings_flow = tree.add(scroll_content, Kind::FillFlow);
@@ -313,6 +306,8 @@ impl PlayerLoaderScreen {
             entered: false,
             is_current: true,
             late_built: false,
+            pane_scroll,
+            pane_scroll_time: None,
             brightness_reduction: false,
             last_background: None,
             last_user_blocked: false,
@@ -678,8 +673,7 @@ impl PlayerLoaderScreen {
     /// of the pane that osu-ui does not hold (their `Update` methods, run by `update_pane`) run this frame as well.
     fn update_pane_active(&mut self, tree: &Tree) {
         // lazer: osu.Framework CompositeDrawable.RequiresChildrenUpdate / Drawable.IsMaskedAway
-        self.pane_active = tree.updates_children(self.side);
-    }
+        self.pane_active = tree.updates_children(self.side);    }
 
     /// `Update` of the screen and of what lives in it. `beat` is the beat source of the syncers (the menu music, or the idle clock).
     pub fn update(&mut self, tree: &mut Tree, input: &InputManager, host: &LoaderInput, beat: &BeatSource, rep: &mut dyn Reporter, now: f64) {
@@ -801,6 +795,9 @@ impl PlayerLoaderScreen {
             }
             self.groups.offset.item.update_after_children(tree);
         }
+        let elapsed = self.pane_scroll_time.map_or(0.0, |t| now - t);
+        self.pane_scroll_time = Some(now);
+        self.pane_scroll.update_after_children(tree, elapsed);
         self.metadata.update_after_children(tree);
         self.circulars.update(tree);
         self.update_tracking(tree, now);
@@ -831,7 +828,7 @@ impl PlayerLoaderScreen {
 
     /// `ReferenceScore` of the offset control: the last play of this beatmap
     pub fn set_reference_score(&mut self, tree: &mut Tree, input: &mut InputManager, score: Option<ReferenceScore>) {
-        self.groups.offset.set_reference_score(tree, &self.env, score);
+        self.groups.offset.set_reference_score(tree, input, &self.env, score);
         self.groups.offset.wire_calibrate(input);
     }
 

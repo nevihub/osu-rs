@@ -15,6 +15,7 @@ mod mod_select_presets;
 mod mods_playfield;
 mod notification;
 mod pointer_cursor;
+mod player_loader_pixels;
 mod player_loader_slice;
 mod results_slice;
 mod settings_pixels;

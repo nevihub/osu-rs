@@ -491,6 +491,17 @@ fn pink() -> Color4 {
     rgba(255, 192, 203, 255)
 }
 
+/// `new Circle { Depth = depth }`: `argon::pieces::add_circle` with a depth.
+fn add_circle_with_depth(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeId>, depth: f32) -> NodeId {
+    let c = tree.add_with_depth(parent, Kind::Container, depth);
+    tree.set_type_name(c, "Circle");
+    tree.set_masking(c, true);
+    let b = tree.add(c, Kind::Box);
+    tree.set_relative_size_axes(b, Axes::BOTH);
+    circulars.push(c);
+    c
+}
+
 impl Bar {
     /// `Bar.load`
     fn load(tree: &mut Tree, add_circular: &dyn Fn(NodeId), node: NodeId, values: &[(HitResult, i32)], is_centre: bool) -> Bar {
@@ -516,15 +527,15 @@ impl Bar {
             boxes.reverse();
         }
         if is_centre {
-            // Depth = float.MinValue: drawn in front of the bars
-            let line = add_circle(tree, node, &mut circles);
+            // Depth = float.MinValue: drawn in front of the bars (and after the circle UpdateOffset adds later)
+            let line = add_circle_with_depth(tree, node, &mut circles, f32::MIN);
             tree.set_relative_size_axes(line, Axes::X);
             anchor_origin(tree, line, Anchor::TOP_CENTRE);
             tree.set_origin(line, Anchor::BOTTOM_CENTRE);
             tree.set_colour(line, col(pink()));
             tree.set_size(line, v2(1.0, 4.0));
             tree.set_y(line, -1.0);
-            let line = add_circle(tree, node, &mut circles);
+            let line = add_circle_with_depth(tree, node, &mut circles, f32::MIN);
             tree.set_relative_size_axes(line, Axes::X);
             anchor_origin(tree, line, Anchor::BOTTOM_CENTRE);
             tree.set_origin(line, Anchor::TOP_CENTRE);

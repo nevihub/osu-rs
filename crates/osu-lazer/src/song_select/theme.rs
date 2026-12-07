@@ -61,6 +61,9 @@ impl OverlayColourProvider {
     pub fn content2(&self) -> Color4 {
         self.get(0.4, 0.9)
     }
+    pub fn colour3(&self) -> Color4 {
+        self.get(0.6, 0.5)
+    }
     pub fn light1(&self) -> Color4 {
         self.get(0.4, 0.8)
     }

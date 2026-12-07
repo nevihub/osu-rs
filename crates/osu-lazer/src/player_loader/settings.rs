@@ -10,6 +10,7 @@
 
 use super::events::{LoaderConfig, LoaderSettings, Outbox, PlayerLoaderEvent};
 use super::widgets::*;
+use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::results::data::HitEvent;
 use crate::results::stat_items::{average_hit_error_item, count_affecting_unstable_rate, median_hit_error, unstable_rate, TimingGraph};
 use crate::song_select::ui::*;
@@ -225,6 +226,62 @@ impl ReferenceScore {
     }
 }
 
+/// lazer: SettingsButton (a `RoundedButton`): `Height = 40`, `Margin.Vertical = -5`, `Padding.Horizontal = SettingsPanel.CONTENT_MARGINS` around the
+/// button's content (masked, `CornerRadius 5`, `CornerExponent 2.5`: the background, the triangles, the text, the hover and the flash layer) and its
+/// `HoverClickSounds`. Returns the button and its `Enabled`.
+fn settings_button(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, label: &str) -> (NodeId, Rc<Cell<bool>>) {
+    // lazer: SettingsPanel.CONTENT_MARGINS
+    const CONTENT_MARGINS: f32 = 20.0;
+    let root = named(tree, parent, "SettingsButton");
+    tree.set_relative_size_axes(root, Axes::X);
+    tree.set_width(root, 1.0);
+    tree.set_height(root, 40.0);
+    tree.set_margin(root, MarginPadding { top: -5.0, bottom: -5.0, left: 0.0, right: 0.0 });
+    tree.set_padding(root, MarginPadding { top: 0.0, bottom: 0.0, left: CONTENT_MARGINS, right: CONTENT_MARGINS });
+    let enabled = Rc::new(Cell::new(true));
+    // OsuButton.Content
+    let content = tree.add(root, Kind::Container);
+    tree.set_anchor(content, Anchor::CENTRE);
+    tree.set_origin(content, Anchor::CENTRE);
+    tree.set_relative_size_axes(content, Axes::BOTH);
+    tree.set_width(content, 1.0);
+    tree.set_height(content, 1.0);
+    tree.set_masking(content, true);
+    tree.set_corner_radius(content, 5.0);
+    tree.set_corner_exponent(content, 2.5);
+    // `RoundedButton`: the background is `OverlayColourProvider.Colour3`, the triangles run from a fifth lighter (top) to it
+    let base = env.provider.colour3();
+    let bg = fill_box(tree, content);
+    tree.set_anchor(bg, Anchor::CENTRE);
+    tree.set_origin(bg, Anchor::CENTRE);
+    tree.set_colour(bg, ColourInfo::from_color4(base));
+    let tri = tree.add(content, Kind::Triangles);
+    tree.set_type_name(tri, "TrianglesV2");
+    tree.set_relative_size_axes(tri, Axes::BOTH);
+    tree.set_width(tri, 1.0);
+    tree.set_height(tri, 1.0);
+    tree.triangles_mut(tri).thickness = 0.02;
+    tree.set_triangles_spawn_ratio(tri, 0.6);
+    tree.set_triangles_rng(tri, Box::new(crate::rng::next_single));
+    tree.set_colour(tri, gradient_v(lighten(base, 0.2), base));
+    let label = text(tree, content, label, font(Typeface::Torus, 16.0, FontWeight::Bold));
+    tree.set_anchor(label, Anchor::CENTRE);
+    tree.set_origin(label, Anchor::CENTRE);
+    // OsuButton: `Hover` (alpha 0, additive) and `flashLayer` (alpha 0, additive, white at 0.5)
+    let hover = fill_box(tree, content);
+    tree.set_anchor(hover, Anchor::CENTRE);
+    tree.set_origin(hover, Anchor::CENTRE);
+    tree.set_alpha(hover, 0.0);
+    tree.set_blending(hover, BlendingParameters::ADDITIVE);
+    let flash = fill_box(tree, content);
+    tree.set_alpha(flash, 0.0);
+    tree.set_blending(flash, BlendingParameters::ADDITIVE);
+    tree.set_colour(flash, ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.5)));
+    add_hover_sounds(tree, input, root, HoverSampleSet::Button, true, env.playback.clone(), enabled.clone());
+    tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    (root, enabled)
+}
+
 /// lazer: BeatmapOffsetControl
 pub struct OffsetControl {
     pub root: NodeId,
@@ -235,6 +292,9 @@ pub struct OffsetControl {
     /// `lastPlayMedian`, `lastPlayUnstableRate`, `lastPlayBeatmapOffset`
     last_play: Option<(f64, f64, f64)>,
     calibrate: Option<NodeId>,
+    /// the calibrate button's `Enabled` (what its hover sounds read) and the value the fade of its colour last saw
+    calibrate_enabled: Option<Rc<Cell<bool>>>,
+    calibrate_enabled_last: bool,
     calibrate_clicked: Rc<Cell<bool>>,
     auto_adjust: bool,
     /// `lastPlayGraph`
@@ -277,7 +337,7 @@ impl OffsetControl {
         tree.set_auto_size_axes(reference_container, Axes::Y);
         // `Current.Disabled = !allowOffsetAdjust` (the first `Update`)
         current.disabled.set(!allow_adjust);
-        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0 }
+        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_enabled: None, calibrate_enabled_last: true, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0 }
     }
 
     pub fn set_allow_adjust(&self, v: bool) {
@@ -294,10 +354,11 @@ impl OffsetControl {
 
     /// lazer: BeatmapOffsetControl.scoreChanged, the "Previous play" part: the label, the hit-event timing graph, the average hit error,
     /// the calibrate button.
-    // shortcut: the `LinkFlowContainer` below the button ("You can also adjust the global offset based off this play." and the
-    // "Beatmap offset was adjusted to ..." line) is not built; the settings overlay it links to is not part of this client. Upgrade
-    // with the lazer settings overlay.
-    pub fn set_reference_score(&mut self, tree: &mut Tree, env: &Env, score: Option<ReferenceScore>) {
+    // shortcut: the link in the `LinkFlowContainer` below the button ("adjust the global offset") has no `DrawableLinkCompiler` (the
+    // invisible node that makes its words clickable; `LinkFlow.FlowingChildren` leaves it out of the layout, which osu-ui's flow cannot do yet:
+    // proposal `Tree::flowing_children` skips a node named `DrawableLinkCompiler`) and does nothing when clicked (the settings overlay it
+    // opens is not part of this client). Upgrade with that osu-ui change and the lazer settings overlay.
+    pub fn set_reference_score(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, score: Option<ReferenceScore>) {
         let Some(score) = score else { return };
         // `lastValidScore != null && !hasEnoughUsableEvents`: keep displaying the old one
         let enough = score.timed_hit_events >= 50;
@@ -311,7 +372,7 @@ impl OffsetControl {
         }
         self.graph = None;
         self.calibrate = None;
-        text(tree, self.reference_container, "Previous play", style_body());
+        text(tree, self.reference_container, "Previous play:", style_body());
         if !enough {
             let flow = add_osu_text_flow(tree, self.reference_container);
             tree.set_text_flow_auto_size_axes(flow, Axes::Y);
@@ -328,28 +389,36 @@ impl OffsetControl {
         self.graph = TimingGraph::new(tree, Rc::new(move |n| circulars.add(n)), self.reference_container, &score.hit_events, 50.0);
         // `new AverageHitError(hitEvents) { FontSize = OsuFont.Style.Caption1.Size }`
         average_hit_error_item(tree, self.reference_container, &score.hit_events, style_caption1().size);
-        // SettingsButton "Calibrate using last play"
-        let button = named(tree, self.reference_container, "SettingsButton");
-        tree.set_relative_size_axes(button, Axes::X);
-        tree.set_width(button, 1.0);
-        tree.set_height(button, 40.0);
-        tree.set_masking(button, true);
-        tree.set_corner_radius(button, 5.0);
-        let bg = fill_box(tree, button);
-        tree.set_colour(bg, ColourInfo::from_color4(env.provider.light4()));
-        let label = text(tree, button, "Calibrate using last play", style_body());
-        tree.set_anchor(label, Anchor::CENTRE);
-        tree.set_origin(label, Anchor::CENTRE);
-        tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        // the handler is set by the caller through `wire_calibrate` (it needs the input manager)
+        // `calibrateFromLastPlayButton = new SettingsButton { Text = CalibrateUsingLastPlay }`
+        let (button, enabled) = settings_button(tree, input, env, self.reference_container, "Calibrate using last play");
         self.calibrate = Some(button);
+        self.calibrate_enabled = Some(enabled);
+        self.calibrate_enabled_last = true;
         self.seen_current = self.current.get();
+        // `offsetText = new LinkFlowContainer { RelativeSizeAxes = X, AutoSizeAxes = Y }`
+        let flow = tree.add_text_flow(self.reference_container, "LinkFlowContainer");
+        tree.set_type_name(flow.inner, "LinkFlow");
+        tree.set_relative_size_axes(flow.outer, Axes::X);
+        tree.set_width(flow.outer, 1.0);
+        tree.set_text_flow_auto_size_axes(flow, Axes::Y);
         if self.auto_adjust && !self.current.disabled.get() {
-            self.apply_suggested();
+            let changed = self.apply_suggested();
             // `currentChanged` ran inside `applySuggestedOffset` (the graph follows the new offset), then the button is hidden
             self.current_changed();
             tree.set_alpha(button, 0.0);
+            if changed {
+                let value = crate::number_format::to_standard_formatted_string(self.current.get(), false, false, 1, false);
+                osu_text_flow_add_text(tree, flow, &format!("Beatmap offset was adjusted to {value} ms."), &style_caption1(), None);
+                tree.text_flow_new_line(flow, true);
+            }
         }
+        let caption2 = style_caption2();
+        osu_text_flow_add_text(tree, flow, "You can also ", &caption2, None);
+        // `AddLink("adjust the global offset", ...)`: the words take the link compiler's idle colour (`OverlayColourProvider.Light2`)
+        for word in osu_text_flow_add_text(tree, flow, "adjust the global offset", &caption2, None) {
+            tree.set_colour(word, ColourInfo::from_color4(env.provider.light2()));
+        }
+        osu_text_flow_add_text(tree, flow, " based off this play.", &caption2, None);
     }
 
     /// lazer: BeatmapOffsetControl.currentChanged (the parts that touch the display).
@@ -390,7 +459,19 @@ impl OffsetControl {
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         // Update: `Current.Disabled = !allow`
         self.current.disabled.set(!self.allow_adjust.get());
-        if self.calibrate_clicked.replace(false) && !self.current.disabled.get() {
+        // `calibrateFromLastPlayButton.Enabled.Value = allow && !Precision.AlmostEquals(suggestedOffset, Current.Value, Current.Precision / 2)`
+        if let (Some(button), Some(enabled), Some((median, ur, at))) = (self.calibrate, self.calibrate_enabled.clone(), self.last_play) {
+            let suggested = compute_suggested_offset(median, ur, at);
+            let on = self.allow_adjust.get() && (suggested - self.current.get()).abs() > self.current.precision() / 2.0;
+            enabled.set(on);
+            if on != self.calibrate_enabled_last {
+                self.calibrate_enabled_last = on;
+                // lazer: OsuButton `Enabled.BindValueChanged(_ => this.FadeColour(dimColour, 200, Easing.OutQuint))`
+                let dim = if on { Color4::new(1.0, 1.0, 1.0, 1.0) } else { Color4::new(0.501_960_8, 0.501_960_8, 0.501_960_8, 1.0) };
+                tree.apply_op(button, Op::FadeColour { colour: ColourInfo::from_color4(dim), duration: 200.0, easing: Easing::OutQuint });
+            }
+        }
+        if self.calibrate_clicked.replace(false) && !self.current.disabled.get() && self.calibrate_enabled_last {
             self.apply_suggested();
         }
         if self.current.get() != self.seen_current {

@@ -72,6 +72,31 @@ namespace LazerOracle
         /// plus ((k*13)%41-20, (k*29)%37-18); the result follows |offset| (Great under 25, Ok under 50, else Meh); the last object is the previous event's.</summary>
         public static bool SyntheticHitEvents;
 
+        /// <summary>--reference-score hits:mean (player-loader): <c>SessionStatics.LastLocalUserScore</c> holds a score of the loaded map with `hits` timed hit events
+        /// (lazer's BeatmapOffsetControl shows its "Previous play" graph for such a score). Offset k: mean + 2*((k%41)-20), so a whole number of 41-event cycles has exactly that
+        /// mean; the result follows |offset| (Great under 25, Ok under 50, else Meh); the hit object is the map's k-th circle (cycling).</summary>
+        public static string? ReferenceScore;
+
+        /// <summary>--offset-step delta@time (player-loader): at that time (ms after the screen is ready) the loader's BeatmapOffsetControl.Current.Value moves by delta (a slider drag or an offset key).</summary>
+        public static string? OffsetStep;
+
+        private static List<HitEvent> referenceHitEvents(WorkingBeatmap working, osu.Game.Rulesets.RulesetInfo ruleset, int hits, double mean)
+        {
+            var playable = working.GetPlayableBeatmap(ruleset);
+            var circles = playable.HitObjects.OfType<osu.Game.Rulesets.Osu.Objects.HitCircle>().ToList();
+            var events = new List<HitEvent>();
+
+            for (int k = 0; k < hits; k++)
+            {
+                double offset = mean + 2 * (k % 41 - 20);
+                var result = Math.Abs(offset) < 25 ? HitResult.Great : Math.Abs(offset) < 50 ? HitResult.Ok : HitResult.Meh;
+                var o = circles[k % circles.Count];
+                events.Add(new HitEvent(offset, 1.0, result, o, k > 0 ? circles[(k - 1) % circles.Count] : null, o.StackedEndPosition));
+            }
+
+            return events;
+        }
+
         private static List<HitEvent> syntheticHitEvents(WorkingBeatmap working, osu.Game.Rulesets.RulesetInfo ruleset)
         {
             var playable = working.GetPlayableBeatmap(ruleset);
@@ -443,6 +468,8 @@ namespace LazerOracle
             private int next;
             private bool exiting;
             private Action? deferredPush;
+            private Action? offsetStepAction;
+            private double offsetStepAt;
             private int updates;
             private long wallStart;
 
@@ -598,6 +625,22 @@ namespace LazerOracle
 
                         if (target == "player-loader")
                         {
+                            if (ReferenceScore != null)
+                            {
+                                string[] rs = ReferenceScore.Split(':');
+                                var refScore = new ScoreInfo(map!.Working.BeatmapInfo, map.Ruleset.RulesetInfo) { Date = FIXED_DATE, User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = 2 } };
+                                refScore.HitEvents = referenceHitEvents(map.Working, map.Ruleset.RulesetInfo, int.Parse(rs[0], System.Globalization.CultureInfo.InvariantCulture), double.Parse(rs[1], System.Globalization.CultureInfo.InvariantCulture));
+                                SessionStatics.SetValue(Static.LastLocalUserScore, refScore);
+                            }
+
+                            if (OffsetStep != null)
+                            {
+                                string[] os = OffsetStep.Split('@');
+                                double delta = double.Parse(os[0], System.Globalization.CultureInfo.InvariantCulture), at = double.Parse(os[1], System.Globalization.CultureInfo.InvariantCulture);
+                                offsetStepAction = () => UiTreeDump.Visit(root!, d => { if (d is osu.Game.Screens.Play.PlayerSettings.BeatmapOffsetControl c) c.Current.Value += delta; });
+                                offsetStepAt = at;
+                            }
+
                             var loader = new PlayerLoader(() => player);
                             root = loader;
                             ready = () => loader.LoadState >= LoadState.Loaded && loader.IsCurrentScreen() && settled(loader);
@@ -1299,6 +1342,12 @@ namespace LazerOracle
                     FreezeHost!.Frozen = false;
                     if (TraceOn) beginTrace();
                     onStart?.Invoke();
+                }
+                else if (startHostTime != null && offsetStepAction != null && Clock.CurrentTime - startHostTime.Value + 1e-6 >= offsetStepAt)
+                {
+                    var step = offsetStepAction;
+                    offsetStepAction = null;
+                    step();
                 }
                 else if (startHostTime != null && TraceOn)
                     FreezeHost!.Frozen = screensLoading();
