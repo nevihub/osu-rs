@@ -691,3 +691,52 @@ fn gameplay_frame_settings_and_compose_never_allocate() {
     println!("gameplay frame settings + compose: 400 frames, {heap} heap calls");
     assert_eq!(heap, 0, "gameplay frame settings/compose path touched the heap");
 }
+
+/// Frames of every screen scaling mode (lazer's `ScalingContainer`): setting this frame's rectangles, the overlays' scenes (`under`,
+/// `over`) and the scene side of drawing must not touch the heap once warm. The renderer's own calls into wgpu allocate (the command
+/// encoder and its passes), so its count is printed per mode.
+#[test]
+fn screen_scaling_frames_never_allocate_in_every_mode() {
+    use osu_lazer::screen_scaling::{self as ss, Config, ScalingMode};
+    use osu_render::{RenderConfig, Renderer, Scene};
+
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(640, 480, RenderConfig::default())) else {
+        return;
+    };
+    let mut scene = Scene::new();
+    let compose = |scene: &mut Scene, i: usize| {
+        scene.clear();
+        scene.set_window_space(true);
+        for k in 0..16 {
+            let x = (k * 20 + i % 5) as f32;
+            scene.rect([x, x], [16.0, 16.0], [0.2, 0.6, 0.9, 1.0]);
+        }
+    };
+    for mode in [ScalingMode::Off, ScalingMode::Everything, ScalingMode::ExcludeOverlays, ScalingMode::Gameplay] {
+        ss::set(Config { mode, size: [0.8, 0.8], pos: [0.5, 0.5], dim: 0.9 });
+        let size = r.surface_size();
+        for i in 0..12 {
+            osu_app::scaling::update(size);
+            compose(&mut scene, i);
+            osu_app::hub::paint(&mut scene, &mut r);
+            r.render(&scene).expect("render");
+        }
+        let (mut prep, mut render) = (0, 0);
+        for i in 0..20 {
+            prep += count(|| {
+                osu_app::scaling::update(size);
+                compose(&mut scene, i);
+                osu_app::hub::paint(&mut scene, &mut r);
+            })
+            .1;
+            render += count(|| {
+                r.render(&scene).expect("render");
+            })
+            .1;
+        }
+        println!("{mode:?}: scene side {prep} heap calls, render {render} heap calls over 20 frames");
+        assert_eq!(prep, 0, "{mode:?}: the scene side of a frame touched the heap");
+    }
+    ss::set(Config { mode: ScalingMode::Off, size: [0.8, 0.8], pos: [0.5, 0.5], dim: 0.9 });
+    osu_app::scaling::update(r.surface_size());
+}

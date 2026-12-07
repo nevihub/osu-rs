@@ -233,6 +233,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         println!("loop: {} attempts, last {:?}, best {:?}", section.attempts, section.last, section.best);
     }
 
+    let bench = std::env::var_os("OSU_RS_BENCH").is_some();
+    let (mut bench_ms, mut bench_cpu_ms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     for (t, path) in times {
         // The HUD's own animations run on the clock: a picture takes the frames before it too (on the oracle's 4 ms grid, from 600 ms
         // earlier, or from the last picture when that is nearer). A rolling counter's transform starts at the frame that saw the
@@ -334,9 +336,34 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             }
             crate::hub::paint(&mut scene, &mut r);
         }
-        let stats = r.render(&scene).map_err(|e| e.to_string())?;
-        save(&mut r, &path)?;
+        // OSU_RS_BENCH=1: no picture is written; the frame goes through the overlays and the renderer as in the window, and the time of
+        // those (paint, render, then the GPU finished) is printed at the end, so that PNG encoding stays out of the number.
+        let stats = if bench {
+            let t0 = std::time::Instant::now();
+            if std::env::var_os("OSU_RS_STATS").is_none() {
+                crate::hub::paint(&mut scene, &mut r);
+            }
+            let st = r.render(&scene).map_err(|e| e.to_string())?;
+            r.wait_idle();
+            bench_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+            bench_cpu_ms.push(st.cpu_time.as_secs_f64() * 1e3);
+            st
+        } else {
+            let st = r.render(&scene).map_err(|e| e.to_string())?;
+            save(&mut r, &path)?;
+            st
+        };
         println!("{}: t={t:.0} ms, {} draw calls, {} instances", path.display(), stats.draw_calls, stats.instances);
+    }
+    if bench && !bench_ms.is_empty() {
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        // the first frames build meshes and glyphs: the median of the rest
+        let skip = (bench_ms.len() / 4).min(bench_ms.len() - 1);
+        let (mut a, mut c) = (bench_ms[skip..].to_vec(), bench_cpu_ms[skip..].to_vec());
+        println!("bench: {} frames, median paint+render+idle {:.3} ms, median render cpu {:.3} ms", a.len(), med(&mut a), med(&mut c));
     }
     Ok(())
 }

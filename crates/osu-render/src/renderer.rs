@@ -205,6 +205,8 @@ pub struct Renderer {
     pictures: Vec<Option<PictureGpu>>,
     /// The picture a rounded frame is drawn into (index in `pictures`, size), see `prepare_rounded_frame`.
     frame_pic: Option<(u32, [u32; 2])>,
+    /// The empty scene that clears behind a rounded frame and the quad that puts the frame on the surface: kept between frames.
+    rounded_scratch: (Scene, Scene),
     /// The containers whose content is being drawn (the pass targets above the window), and whether the pass of each was begun.
     target_stack: Vec<(u32, bool)>,
     /// Per-frame buffer uploads: reused mapped chunks instead of a fresh staging buffer per `write_buffer`. The chunk
@@ -832,6 +834,7 @@ impl Renderer {
             fbs: None,
             pictures: Vec::new(),
             frame_pic: None,
+            rounded_scratch: (Scene::new(), Scene::new()),
             target_stack: Vec::new(),
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
             device,
@@ -880,6 +883,19 @@ impl Renderer {
             misc: [l.scale, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
+    }
+
+    /// `write_globals` through the frame's encoder, so that a frame of several passes sees each pass's values in order.
+    fn write_globals_in(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let l = self.builder.layout;
+        let g = Globals {
+            vp_off: [self.globals_size[0], self.globals_size[1], l.offset[0], l.offset[1]],
+            misc: [l.scale, 0.0, 0.0, 0.0],
+        };
+        let bytes = bytemuck::bytes_of(&g);
+        if let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
+            self.belt.write_buffer(encoder, &self.globals_buf, 0, size).copy_from_slice(bytes);
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1606,65 +1622,88 @@ impl Renderer {
         let (own_view, radius) = if scene.view.is_some() { (scene.view, scene.corner_radius) } else { (vs.view, vs.corner_radius) };
         let round = radius > 0.0 && own_view.is_some();
         if !round && scene.under.is_none() && scene.over.is_none() {
-            return self.render_pass(frame, scene, PassMode { first: true, last: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false });
+            return self.render_pass(frame, scene, PassMode { first: true, last: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false }, &vs);
         }
         let Frame { surface, view, acquire_time } = frame;
         let t0 = Instant::now();
+        let Some(view) = view else {
+            return Ok(FrameStats { cpu_time: t0.elapsed(), acquire_time, ..Default::default() });
+        };
         // A rounded frame (lazer's `ScalingContainer` masking, `CornerRadius` 10) is drawn into a texture of its own and put on the surface
         // as a quad under the framework's masking, which is what rounds and smooths its corners.
-        let blank = Scene::new();
-        let mut composite = Scene::new();
-        let mut frame_view = None;
-        if round
-            && let Some(v) = own_view
-            && view.is_some()
-        {
-            frame_view = self.prepare_rounded_frame(&mut composite, v, radius);
-        }
+        let (mut blank, mut composite) = std::mem::take(&mut self.rounded_scratch);
+        blank.clear();
+        composite.clear();
+        let frame_view = match own_view {
+            Some(v) if round => self.prepare_rounded_frame(&mut composite, v, radius),
+            _ => None,
+        };
         let rounded = frame_view.is_some();
         // (scene, the scene's view applies, drawn into the frame texture, clears with the backdrop)
-        let mut passes: Vec<(&Scene, bool, bool, bool)> = Vec::with_capacity(4);
+        let mut passes: [Option<(&Scene, bool, bool, bool)>; 4] = [None; 4];
+        let mut n = 0;
+        macro_rules! add {
+            ($p:expr) => {{
+                passes[n] = Some($p);
+                n += 1;
+            }};
+        }
         match scene.under.as_deref() {
-            Some(u) => passes.push((u, false, false, false)),
-            None if rounded => passes.push((&blank, false, false, true)),
+            Some(u) => add!((u, false, false, false)),
+            None if rounded => add!((&blank, false, false, true)),
             None => {}
         }
         if rounded {
-            passes.push((scene, true, true, false));
-            passes.push((&composite, false, false, false));
+            add!((scene, true, true, false));
+            add!((&composite, false, false, false));
         } else {
-            passes.push((scene, true, false, false));
+            add!((scene, true, false, false));
         }
         if let Some(o) = scene.over.as_deref() {
-            passes.push((o, false, false, false));
+            add!((o, false, false, false));
         }
-        let mut surface = surface;
-        let (mut calls, mut instances, mut bytes) = (0, 0, 0);
-        let n = passes.len();
+        // one encoder and one submit for all of them: the copies and passes run in the order they were recorded
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let mut total = FrameStats { acquire_time, ..Default::default() };
         let mut cleared = false;
-        for (k, (sc, use_view, offscreen, backdrop_clear)) in passes.into_iter().enumerate() {
-            let last = k + 1 == n;
-            let target = if offscreen { frame_view.clone() } else { view.clone() };
-            let f = Frame { surface: if last { surface.take() } else { None }, view: target, acquire_time };
+        let mut result = Ok(());
+        for (k, pass) in passes.iter().take(n).enumerate() {
+            let Some((sc, use_view, offscreen, backdrop_clear)) = *pass else { unreachable!("the first n passes are set") };
+            let target = match (&frame_view, offscreen) {
+                (Some(fv), true) => fv,
+                _ => &view,
+            };
             let clear = offscreen || !cleared;
             if !offscreen {
                 cleared = true;
             }
-            let mode = PassMode { first: k == 0, last, clear, use_view, offscreen, backdrop_clear };
-            let st = self.render_pass(f, sc, mode)?;
-            calls += st.draw_calls;
-            instances += st.instances;
-            bytes += st.bytes_uploaded;
-            if last {
-                let mut st = st;
-                st.draw_calls = calls;
-                st.instances = instances;
-                st.bytes_uploaded = bytes;
-                st.cpu_time = t0.elapsed();
-                return Ok(st);
+            let mode = PassMode { first: k == 0, last: k + 1 == n, clear, use_view, offscreen, backdrop_clear };
+            match self.record_pass(&mut encoder, target, sc, mode, &vs, acquire_time) {
+                Ok(st) => {
+                    total.draw_calls += st.draw_calls;
+                    total.instances += st.instances;
+                    total.bytes_uploaded += st.bytes_uploaded;
+                    total.pipeline_switches += st.pipeline_switches;
+                    total.fb_reused += st.fb_reused;
+                    total.fb_redraws += st.fb_redraws;
+                    total.phases.build += st.phases.build;
+                    total.phases.upload += st.phases.upload;
+                    total.phases.encode += st.phases.encode;
+                    if k == 0 {
+                        total.gpu_time = st.gpu_time;
+                    }
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
             }
         }
-        unreachable!("a frame has at least one pass")
+        self.rounded_scratch = (blank, composite);
+        result?;
+        self.submit_frame(encoder, surface, false, &mut total);
+        total.cpu_time = t0.elapsed();
+        Ok(total)
     }
 
     /// Makes the frame texture (a picture of the surface's size and format that can be drawn into) and fills `composite` with the masked quad
@@ -1713,7 +1752,7 @@ impl Renderer {
             self.frame_pic = Some((index as u32, [w, h]));
         }
         let (id, _) = self.frame_pic?;
-        let tv = self.pictures[id as usize].as_ref()?.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let tv = self.pictures[id as usize].as_ref()?._view.clone();
         let info = MaskingInfo {
             screen_space_aabb: [x0 as i32, y0 as i32, aw as i32, ah as i32],
             masking_rect: [0.0, 0.0, vw, vh],
@@ -1734,12 +1773,30 @@ impl Renderer {
         Some(tv)
     }
 
-    fn render_pass(&mut self, frame: Frame, scene: &Scene, mode: PassMode) -> Result<FrameStats, RenderError> {
+    /// One pass in its own encoder and submit: the direct path of a frame with no rounded corners, `under` or `over`.
+    fn render_pass(&mut self, frame: Frame, scene: &Scene, mode: PassMode, vs: &crate::layout::ViewState) -> Result<FrameStats, RenderError> {
         let t0 = Instant::now();
         let Frame { surface: surface_tex, view, acquire_time } = frame;
         let Some(view) = view else {
             return Ok(FrameStats { cpu_time: t0.elapsed(), acquire_time, ..Default::default() });
         };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let mut stats = self.record_pass(&mut encoder, &view, scene, mode, vs, acquire_time)?;
+        self.submit_frame(encoder, surface_tex, true, &mut stats);
+        stats.cpu_time = t0.elapsed();
+        Ok(stats)
+    }
+
+    /// Builds `scene` and records its pass into `encoder`, drawing into `view`.
+    fn record_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        scene: &Scene,
+        mode: PassMode,
+        vs: &crate::layout::ViewState,
+        acquire_time: std::time::Duration,
+    ) -> Result<FrameStats, RenderError> {
         let t_build = Instant::now();
         for &h in &scene.lazy_used {
             if self.builder.lazy.get(h as usize).is_none_or(|v| *v == u32::MAX) {
@@ -1752,7 +1809,6 @@ impl Renderer {
         // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size. Its corner is not
         // rounded to a whole pixel (lazer draws the sizable container's float rectangle): the viewport takes the fraction, the scissor the
         // whole pixels that cover it.
-        let vs = crate::layout::view_state();
         let vrect = if mode.use_view { scene.view.or(vs.view) } else { None }.map(|v| {
             let x = v[0].clamp(0.0, self.width as f32 - 1.0);
             let y = v[1].clamp(0.0, self.height as f32 - 1.0);
@@ -1770,7 +1826,8 @@ impl Renderer {
         if layout != self.builder.layout || self.globals_size != [vw, vh] {
             self.builder.layout = layout;
             self.globals_size = [vw, vh];
-            self.write_globals();
+            // through the encoder: a frame of several passes (sizes) keeps each pass's values in order
+            self.write_globals_in(encoder);
         }
         self.builder.build(scene, &self.queue)?;
         let has_regions = !self.builder.regions.is_empty();
@@ -1780,8 +1837,7 @@ impl Renderer {
 
         self.ensure_sets();
         let t_upload = Instant::now();
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let uploaded = self.upload(&mut encoder);
+        let uploaded = self.upload(encoder);
         // After the upload: it may have replaced the mask buffer.
         if scene.ui.quads > 0
             && let Some(ui) = &mut self.ui_gpu
@@ -1816,7 +1872,7 @@ impl Renderer {
                     let region = top.map(|(r, _)| self.builder.regions[r as usize]);
                     let (target_view, color_load, begun, depth_att) = match region {
                         None => (
-                            &view,
+                            view,
                             wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 },
                             main_begun,
                             Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1985,15 +2041,22 @@ impl Renderer {
                 } else {
                     self.target_stack.pop();
                     let fbs = self.fbs.as_mut().expect("frame buffers");
-                    run_effects(&mut encoder, fbs, &self.builder.effects, &r, &mut stats);
+                    run_effects(encoder, fbs, &self.builder.effects, &r, &mut stats);
                     fbs.entries.get_mut(&r.id).expect("entry").drawn = Some(r.version);
                 }
                 i += 1;
             }
             debug_assert!(self.target_stack.is_empty(), "a container was left open");
         }
+        stats.phases.encode = t_encode.elapsed();
+        Ok(stats)
+    }
+
+    /// Ends a frame whose passes are recorded in `encoder`: the screenshot copy, the GPU timer, the one submit and the present.
+    /// `timer`: the frame is one pass, which the GPU timer measured.
+    fn submit_frame(&mut self, mut encoder: wgpu::CommandEncoder, surface_tex: Option<wgpu::SurfaceTexture>, timer: bool, stats: &mut FrameStats) {
         let mut capture = None;
-        if mode.last && std::mem::take(&mut self.capture_requested) {
+        if std::mem::take(&mut self.capture_requested) {
             let tex = match (&surface_tex, &self.target) {
                 (Some(t), _) if self.capture_ok => Some(&t.texture),
                 (None, Target::Offscreen { texture, .. }) => Some(texture),
@@ -2003,25 +2066,18 @@ impl Renderer {
                 capture = Some(Capture::encode(&self.device, &mut encoder, tex, (self.width, self.height), self.format));
             }
         }
-        if mode.first
-            && mode.last
-            && let Some(t) = &mut self.gpu_timer
-        {
+        if timer && let Some(t) = &mut self.gpu_timer {
             t.resolve(&mut encoder);
         }
         self.belt.finish_and_recall_on_submit(&encoder);
         let t_submit = Instant::now();
-        stats.phases.encode = t_submit - t_encode;
         self.queue.submit([encoder.finish()]);
         stats.phases.submit = t_submit.elapsed();
         if let Some(mut c) = capture {
             c.start_map();
             self.capture = Some(c);
         }
-        if mode.first
-            && mode.last
-            && let Some(t) = &mut self.gpu_timer
-        {
+        if timer && let Some(t) = &mut self.gpu_timer {
             t.end_frame();
         }
         if let Some(t) = surface_tex {
@@ -2029,8 +2085,6 @@ impl Renderer {
             self.queue.present(t);
             stats.phases.present = t_present.elapsed();
         }
-        stats.cpu_time = t0.elapsed();
-        Ok(stats)
     }
 
     /// Asks for a copy of the next frame that is drawn (a screenshot). The copy runs on the GPU inside that frame;

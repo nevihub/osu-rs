@@ -58,14 +58,85 @@ pub struct ViewState {
     pub corner_radius: f32,
 }
 
-static VIEW: std::sync::Mutex<ViewState> = std::sync::Mutex::new(ViewState { view: None, play: None, backdrop: None, corner_radius: 0.0 });
+/// The process-wide state as a seqlock of plain words: the host writes it once a frame, the main thread and the render thread read it
+/// many times a frame (every pointer event too) and never wait for each other or take a lock.
+mod shared {
+    use super::ViewState;
+    use std::sync::atomic::{fence, AtomicU32, Ordering};
+
+    /// flags, view (4), play (4), backdrop (4), corner radius
+    const WORDS: usize = 14;
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    static DATA: [AtomicU32; WORDS] = [const { AtomicU32::new(0) }; WORDS];
+
+    fn pack(s: &ViewState) -> [u32; WORDS] {
+        let mut w = [0u32; WORDS];
+        w[0] = s.view.is_some() as u32 | (s.play.is_some() as u32) << 1 | (s.backdrop.is_some() as u32) << 2;
+        for (k, r) in [s.view, s.play, s.backdrop].into_iter().enumerate() {
+            for (i, v) in r.unwrap_or([0.0; 4]).into_iter().enumerate() {
+                w[1 + k * 4 + i] = v.to_bits();
+            }
+        }
+        w[13] = s.corner_radius.to_bits();
+        w
+    }
+
+    fn unpack(w: &[u32; WORDS]) -> ViewState {
+        let rect = |k: usize| [0, 1, 2, 3].map(|i| f32::from_bits(w[1 + k * 4 + i]));
+        ViewState {
+            view: (w[0] & 1 != 0).then(|| rect(0)),
+            play: (w[0] & 2 != 0).then(|| rect(1)),
+            backdrop: (w[0] & 4 != 0).then(|| rect(2)),
+            corner_radius: f32::from_bits(w[13]),
+        }
+    }
+
+    pub fn store(s: &ViewState) {
+        let w = pack(s);
+        // take the writer's turn (odd sequence), write, release (even again)
+        let mut seq = SEQ.load(Ordering::Relaxed);
+        loop {
+            if seq & 1 == 0 {
+                match SEQ.compare_exchange_weak(seq, seq.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed) {
+                    Ok(_) => break,
+                    Err(now) => seq = now,
+                }
+            } else {
+                std::hint::spin_loop();
+                seq = SEQ.load(Ordering::Relaxed);
+            }
+        }
+        for (d, v) in DATA.iter().zip(w) {
+            d.store(v, Ordering::Relaxed);
+        }
+        SEQ.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    pub fn load() -> ViewState {
+        loop {
+            let before = SEQ.load(Ordering::Acquire);
+            if before & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let mut w = [0u32; WORDS];
+            for (v, d) in w.iter_mut().zip(DATA.iter()) {
+                *v = d.load(Ordering::Relaxed);
+            }
+            fence(Ordering::Acquire);
+            if SEQ.load(Ordering::Relaxed) == before {
+                return unpack(&w);
+            }
+        }
+    }
+}
 
 pub fn set_view_state(s: ViewState) {
-    *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    shared::store(&s);
 }
 
 pub fn view_state() -> ViewState {
-    *VIEW.lock().unwrap_or_else(|e| e.into_inner())
+    shared::load()
 }
 
 /// The size the screens lay out for: the view's, or the surface's `(width, height)`.
@@ -92,5 +163,40 @@ pub fn current_layout(surface: (u32, u32)) -> Layout {
         (Some(r), _) => Layout::for_rect(r),
         (None, Some(v)) => Layout::for_window(v[2], v[3]),
         _ => Layout::for_window(surface.0 as f32, surface.1 as f32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn the_view_state_round_trips_and_readers_never_see_a_torn_one() {
+        let a = ViewState { view: Some([1.0, 2.0, 3.0, 4.0]), play: None, backdrop: Some([0.1, 0.2, 0.3, 0.4]), corner_radius: 7.5 };
+        let b = ViewState { view: None, play: Some([5.0, 6.0, 7.0, 8.0]), backdrop: None, corner_radius: 9.5 };
+        set_view_state(a);
+        assert_eq!(view_state(), a);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut seen = 0u32;
+                loop {
+                    let v = view_state();
+                    assert!(v == a || v == b, "torn read {v:?}");
+                    seen += 1;
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                seen
+            });
+            for i in 0..20_000 {
+                set_view_state(if i % 2 == 0 { b } else { a });
+            }
+            stop.store(true, Ordering::Relaxed);
+            assert!(reader.join().expect("reader") > 0);
+        });
+        set_view_state(ViewState::default());
     }
 }

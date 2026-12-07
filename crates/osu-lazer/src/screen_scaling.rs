@@ -12,6 +12,7 @@
 //!   (`osu_render::Scene::over`).
 //! - `Gameplay`: the playfield and the cursor (not the HUD, which lies in `createOverlayComponents`).
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
 use osu_ui::Easing;
@@ -183,6 +184,43 @@ static STATE: Mutex<State> = Mutex::new(State {
     bg: BgFade { on: false, since: None, born: None },
 });
 
+/// The setting's mode as a number, so that asking for it takes no lock (the window asks several times a frame).
+static MODE: AtomicU8 = AtomicU8::new(0);
+
+fn store_mode(m: ScalingMode) {
+    MODE.store(m as u8, Ordering::Relaxed);
+}
+
+/// The mode now (`config().mode` without the lock).
+pub fn mode() -> ScalingMode {
+    match MODE.load(Ordering::Relaxed) {
+        1 => ScalingMode::Everything,
+        2 => ScalingMode::ExcludeOverlays,
+        3 => ScalingMode::Gameplay,
+        _ => ScalingMode::Off,
+    }
+}
+
+/// One frame's rectangles and mode, read under a single lock (`ui_rect`, `play_rect`, `ui_corner_radius` and `config().mode` together).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameRects {
+    pub mode: ScalingMode,
+    pub ui: Option<[f32; 4]>,
+    pub play: Option<[f32; 4]>,
+    pub corner_radius: f32,
+}
+
+pub fn frame_rects(window: [f32; 2]) -> FrameRects {
+    let s = lock();
+    let (ui, play) = (s.ui.shown(), s.play.shown());
+    FrameRects {
+        mode: s.config.mode,
+        ui: (!is_full(ui)).then(|| px(ui, window)),
+        play: (!is_full(play)).then(|| [play[0] * window[0], play[1] * window[1], (play[2] * window[0]).max(1.0), (play[3] * window[1]).max(1.0)]),
+        corner_radius: s.ui.radius(),
+    }
+}
+
 fn lock() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -202,6 +240,7 @@ fn retarget(s: &mut State, animated: bool) {
 pub fn set(c: Config) {
     let mut s = lock();
     s.config = c.clamped();
+    store_mode(s.config.mode);
     retarget(&mut s, false);
 }
 
@@ -212,6 +251,7 @@ pub fn set_animated(c: Config) {
     let c = c.clamped();
     let changed = c != s.config;
     s.config = c;
+    store_mode(c.mode);
     if changed {
         retarget(&mut s, true);
     }

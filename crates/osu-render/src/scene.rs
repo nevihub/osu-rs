@@ -139,6 +139,9 @@ pub struct Scene {
     pub under: Option<Box<Scene>>,
     /// A scene drawn last over the whole surface, ignoring `view` and `play_rect`: what screen scaling leaves unscaled (lazer's overlays).
     pub over: Option<Box<Scene>>,
+    /// Cleared `under` and `over` scenes kept by `clear` for `under_scene` and `over_scene` to reuse, so a scaled frame allocates none.
+    spare_under: Option<Box<Scene>>,
+    spare_over: Option<Box<Scene>>,
 }
 
 fn blend_flag(b: Blend) -> bool {
@@ -166,8 +169,26 @@ impl Scene {
         self.buffered.clear();
         self.buffered_stack.clear();
         self.window = false;
-        self.under = None;
-        self.over = None;
+        if let Some(mut u) = self.under.take() {
+            u.clear();
+            self.spare_under = Some(u);
+        }
+        if let Some(mut o) = self.over.take() {
+            o.clear();
+            self.spare_over = Some(o);
+        }
+    }
+
+    /// The scene drawn first over the whole surface (`under`): a scene kept from an earlier frame is reused.
+    pub fn under_scene(&mut self) -> &mut Scene {
+        let spare = &mut self.spare_under;
+        self.under.get_or_insert_with(|| spare.take().unwrap_or_default())
+    }
+
+    /// The scene drawn last over the whole surface (`over`): a scene kept from an earlier frame is reused.
+    pub fn over_scene(&mut self) -> &mut Scene {
+        let spare = &mut self.spare_over;
+        self.over.get_or_insert_with(|| spare.take().unwrap_or_default())
     }
 
     pub fn is_empty(&self) -> bool {

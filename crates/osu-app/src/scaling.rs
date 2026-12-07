@@ -22,8 +22,8 @@ use winit::event::WindowEvent;
 /// Sets this frame's rectangles from the settings and the animation: call once per frame before the screens lay out.
 pub fn update(window: (u32, u32)) {
     let w = [window.0 as f32, window.1 as f32];
-    let view = ss::ui_rect(w);
-    let state = view_state_of(w, view, ss::play_rect(w), ss::config().mode, ss::ui_corner_radius());
+    let r = ss::frame_rects(w);
+    let state = view_state_of(w, r.ui, r.play, r.mode, r.corner_radius);
     if state != osu_render::view_state() {
         osu_render::set_view_state(state);
     }
@@ -69,7 +69,7 @@ pub fn layout(window: [f32; 2]) -> osu_render::Layout {
 /// True while `ExcludeOverlays` has the screens in a rectangle: the toolbar, settings, volume and the other overlays then take the whole
 /// window (their own scene, `Scene::over`) and the pointer as the window gives it.
 pub fn overlays_unscaled() -> bool {
-    ss::config().mode == ss::ScalingMode::ExcludeOverlays && osu_render::view_state().view.is_some()
+    ss::mode() == ss::ScalingMode::ExcludeOverlays && osu_render::view_state().view.is_some()
 }
 
 /// A copy of a pointer move, for the overlays to see in window pixels when the screens' event is remapped.
@@ -104,7 +104,7 @@ pub fn paint_backdrop(scene: &mut Scene, window: (u32, u32), create: impl FnOnce
     // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
     let k = (w / pw).max(h / ph);
     let (vis_w, vis_h) = (w / k, h / k);
-    let mut under = Scene::new();
+    let under = scene.under_scene();
     under.set_window_space(true);
     under.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
     let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
@@ -112,7 +112,6 @@ pub fn paint_backdrop(scene: &mut Scene, window: (u32, u32), create: impl FnOnce
     q.texture_rect = Some([(pw - vis_w) / 2.0 / pw, (ph - vis_h) / 2.0 / ph, vis_w / pw, vis_h / ph]);
     q.blend = osu_render::Blend::Alpha;
     under.ui_quad(&q);
-    scene.under = Some(Box::new(under));
 }
 
 /// The preview box of `LayoutSettings.showPreview`: a half-transparent white box of the playfield's rectangle that fades over 1.5 s, with the
