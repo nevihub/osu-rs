@@ -136,8 +136,13 @@ impl Feeder {
             }
         }
         let (before, after) = (self.judged(&before), self.judged(input));
-        if self.fed_to.is_finite() && t - self.fed_to > STEP_GAP_MS {
-            // The long way up to `t` is walked with the input as it was before the event.
+        // A press is first caught up to under the input as it was, however short the way: what runs out before `t` (a note whose
+        // window ended a hair earlier) is missed before the press, whichever frame schedule the pass at `t` came from, so the
+        // press goes to the note it hit and not to one that was already over. A longer way is stepped through with the same input.
+        // lazer: FrameStabilityContainer.UpdateSubTree runs the passes up to the clock before an input reaches a drawable; its
+        // hit policy (OsuHitObjectHitPolicy) then sees the objects that had expired by `Time.Current`.
+        let pressed = matches!(ev.kind, InputKind::Button { down: true, .. });
+        if self.fed_to.is_finite() && t > self.fed_to && (pressed || t - self.fed_to > STEP_GAP_MS) {
             judge.input(t, &before);
         }
         judge.input(t, &after);
