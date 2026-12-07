@@ -381,7 +381,17 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
             let d = (y * w + x) * 4;
             if (x as i64) < readable_w && (y as i64) < readable_h {
                 let s = (c.y as usize + y) * page.w as usize + c.x as usize + x;
-                rgba[d..d + 4].copy_from_slice(&page.pixel(s));
+                let mut px = page.pixel(s);
+                // lazer: framework RawCachingGlyphStore.createCachedPageInfo / createTextureUpload (the glyph store `Game.AddFont` makes for every
+                // font of the game's `FontStore`): a page is cached as its alpha bytes alone and each glyph pixel is rebuilt as
+                // `Rgba32(255, 255, 255, alpha)`, whatever colours the PNG holds. Venera's and Noto's pages hold black under their transparent
+                // pixels, which the atlas' mip chain would otherwise average into the glyph edges (PROVEN: with this the rank and badge letters of
+                // the results screen match the oracle to 1/255, without it they differ by up to 21/255). A font with its own texture naming
+                // (the counter fonts of the Argon HUD, `GlyphStore` subclasses reading a texture store) keeps the page's colours.
+                if font.texture_name.is_none() {
+                    px[..3].copy_from_slice(&[255, 255, 255]);
+                }
+                rgba[d..d + 4].copy_from_slice(&px);
             } else {
                 rgba[d..d + 4].copy_from_slice(&[255, 255, 255, 0]);
             }
