@@ -220,6 +220,8 @@ namespace LazerOracle
                 throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
 
             if (traceOn) UiTrace.Install();
+            // Only pixel captures: the fixed load order moves tree floats by ~1e-5 px, and trees already repeat run to run.
+            if (pixels) UiDeterminism.Install();
             UiAtlasLog.InstallIfRequested();
 
             string scratch = Path.Combine(Path.GetTempPath(), "lazer-oracle-ui-" + Guid.NewGuid().ToString("N"));
