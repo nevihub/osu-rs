@@ -29,6 +29,11 @@ pub(crate) const WHITE_PIXEL_SIZE: u32 = 1;
 /// framework: TextureAtlas.maxFittableWidth: the biggest picture a page holds.
 pub(crate) const MAX_IMAGE: u32 = UI_PAGE - 2 * PADDING;
 
+/// `Placement::page` of a picture no atlas page holds: it has a texture of its own (framework: `TextureStore.Get` falls back to
+/// `renderer.CreateTexture` when `Atlas.Add` returns null). It takes no atlas place, so the order of the atlas is the same with or
+/// without such pictures.
+pub(crate) const STANDALONE: u32 = u32::MAX;
+
 /// The atlases of the UI: one per framework texture store that atlases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UiStore {
@@ -146,7 +151,7 @@ fn places() -> &'static Mutex<Places> {
 
 /// The place of a new `w` x `h` picture of `store`, called `name` when it has a name. A name the script knows takes the
 /// script's place, every time it is asked for (and panics when the size differs: that would be a different picture than
-/// lazer's); `None` for a picture no page holds.
+/// lazer's). A picture no page holds is [`STANDALONE`].
 pub(crate) fn place(store: UiStore, name: Option<&str>, w: u32, h: u32) -> Option<Placement> {
     let mut g = places().lock().ok()?;
     let g = &mut *g;
@@ -160,7 +165,7 @@ pub(crate) fn place(store: UiStore, name: Option<&str>, w: u32, h: u32) -> Optio
         );
         return Some(p);
     }
-    st.atlas.add(&mut g.next_page, w, h)
+    Some(st.atlas.add(&mut g.next_page, w, h).unwrap_or(Placement { page: STANDALONE, x: 0, y: 0 }))
 }
 
 /// One entry of a recorded atlas order.

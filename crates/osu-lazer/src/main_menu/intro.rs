@@ -9,8 +9,7 @@
 //! [`IntroTriangles::after_update`] after it (`GlitchingTriangles.Update` runs after the frame's transforms).
 //!
 //! shortcut: the ruleset icons are the ones the host passes (the oracle has osu! only, a real lazer four); the outline triangles are drawn
-//! by `Triangle` (`DrawTriangle`: a quad whose top corners are the apex, no edge smoothing), the lazer logo's 1295 px pictures are
-//! registered at 960 px (see `Assets::oversized`). Not ported: `GameWideFlash` is added by the host (`MainMenuScreen` hosts it above
+//! by `Triangle` (`DrawTriangle`: a quad whose top corners are the apex, no edge smoothing). Not ported: `GameWideFlash` is added by the host (`MainMenuScreen` hosts it above
 //! the screens, see `osu-app::lazer_menu`).
 
 use super::events::Assets;

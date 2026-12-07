@@ -94,10 +94,7 @@ pub trait LegacySkinSource {
 }
 
 /// A picture of the HUD: one texture, or tiles of one that is too big for a texture atlas page.
-// shortcut: osu-render registers UI pictures of at most 976 pixels on a side (framework: a bigger texture has no atlas and its own
-// GPU texture), so `scorebar-bg@2x` (1390 px) and `scorebar-colour@2x` (1290 px), which most skins have, are cut into tiles side by side
-// and drawn as a `Sprite` composite; a seam differs from lazer by the bilinear taps across it. Upgrade when osu-render draws pictures
-// without an atlas (proposal for osu-render).
+// A picture bigger than an atlas page has a texture of its own in osu-render, as in the framework, so there is always one tile.
 #[derive(Clone, Debug)]
 pub struct Pic {
     /// `Texture.Width` / `Height` in the texture's own pixels, and its `ScaleAdjust`.
@@ -125,38 +122,8 @@ impl Pic {
 
     /// `ISkin.GetTexture` result as a picture; `None` when osu-render cannot take it at all.
     pub fn from_image(img: &SkinImage, store: &str) -> Option<Pic> {
-        const MAX_TILE: u32 = 960;
-        let mut tiles = Vec::new();
-        if img.width <= MAX_TILE && img.height <= MAX_TILE {
-            tiles.push((Texture::from_rgba(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)?, img.width, RectF::new(0.0, 0.0, 1.0, 1.0)));
-        } else if img.height <= MAX_TILE {
-            // each tile carries one texel of its neighbours on the sides they touch (a gutter the sprite's texture rectangle leaves out), so
-            // the bilinear taps at a seam read the same texels as the whole picture
-            let max_interior = MAX_TILE - 2;
-            let count = img.width.div_ceil(max_interior);
-            let tile_w = img.width.div_ceil(count);
-            let mut x = 0;
-            while x < img.width {
-                let w = tile_w.min(img.width - x);
-                let left = u32::from(x > 0);
-                let right = u32::from(x + w < img.width);
-                let tw = left + w + right;
-                let mut px = Vec::with_capacity((tw * img.height * 4) as usize);
-                for row in 0..img.height {
-                    let from = ((row * img.width + x - left) * 4) as usize;
-                    px.extend_from_slice(&img.rgba[from..from + (tw * 4) as usize]);
-                }
-                let name = format!("{}#{}", img.name, tiles.len());
-                let rect = RectF::new(-(left as f32) / w as f32, 0.0, tw as f32 / w as f32, 1.0);
-                // a picture too big for the atlas has its own GPU texture in lazer, which clamps at the edges
-                let image = osu_render::register_ui_image_in(osu_render::UiStore::Textures, Some(&name), px, tw, img.height, osu_render::Wrap::ClampToEdge, osu_render::Wrap::ClampToEdge)?;
-                tiles.push((Texture::from_image(&name, store, image, tw, img.height, img.scale), w, rect));
-                x += w;
-            }
-        } else {
-            return None;
-        }
-        Some(Pic { width: img.width, height: img.height, scale: img.scale, name: img.name.clone(), tiles })
+        let tex = Texture::from_rgba(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)?;
+        Some(Pic { width: img.width, height: img.height, scale: img.scale, name: img.name.clone(), tiles: vec![(tex, img.width, RectF::new(0.0, 0.0, 1.0, 1.0))] })
     }
 }
 

@@ -592,6 +592,39 @@ fn textures_are_sampled_with_mipmaps() {
     assert_eq!((place.3, place.4), (64, 64));
 }
 
+/// A picture over 976 pixels on a side has a texture of its own at full size (no atlas, no halving): drawn at 1:1, its texels are the
+/// texels, and it takes no atlas place.
+#[test]
+fn a_picture_too_big_for_the_atlas_is_drawn_at_full_size() {
+    let mut r = renderer();
+    let (w, h) = (1100u32, 1100u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for _y in 0..h {
+        for x in 0..w {
+            let c = if x % 2 == 0 { 255 } else { 0 };
+            px.extend_from_slice(&[c, c, c, 255]);
+        }
+    }
+    let img = osu_render::register_ui_image(px, w, h).expect("a big picture registers");
+    let mut s = Scene::new();
+    let mut q = UiQuad::new(UiTexture::Image(img), quad_rect(8.0, 8.0, 64.0, 64.0), Corners::splat([1.0, 1.0, 1.0, 1.0]));
+    q.texture_rect = Some([0.0, 0.0, 64.0 / w as f32, 64.0 / h as f32]);
+    s.ui_quad(&q);
+    let out = draw(&mut r, &s);
+    for x in 8..16u32 {
+        assert_eq!(rgb(&out, x, 30), [if (x - 8) % 2 == 0 { 255 } else { 0 }; 3], "texel column {x}");
+    }
+    assert_eq!(r.ui_image_place(img).map(|p| (p.3, p.4)), Some((w, h)));
+    // a little minified (1.4:1, in a picture that is not square) it still reads level 0
+    let mut s = Scene::new();
+    let mut q = UiQuad::new(UiTexture::Image(img), quad_rect(8.0, 8.0, 96.0, 96.0), Corners::splat([1.0, 1.0, 1.0, 1.0]));
+    q.texture_rect = Some([0.0, 0.0, 134.0 / w as f32, 134.0 / h as f32]);
+    s.ui_quad(&q);
+    let out = draw(&mut r, &s);
+    let vals: Vec<u8> = (20..30).map(|x| rgb(&out, x, 30)[0]).collect();
+    assert!(vals.iter().max().unwrap() - vals.iter().min().unwrap() > 60, "{vals:?}");
+}
+
 /// The inflated quad reads the atlas padding (transparent, as the framework's atlas pads) one pixel outside the picture: a
 /// sprite placed half a pixel off the pixel grid gets half coverage on its edge pixel, and the pixel beyond the inflation none.
 #[test]

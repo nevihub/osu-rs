@@ -117,6 +117,8 @@ pub struct PathDraw<'a> {
     /// a gradient body's colour on the centre line (`PathState::inner_colour`)
     pub inner: Option<[f32; 4]>,
     pub border_portion: f32,
+    /// the shadow ring (`PathState::shadow`)
+    pub shadow: Option<(f32, f32)>,
     /// the node's draw colour (single colour: the top-left one)
     pub colour: [f32; 4],
     pub range: [f32; 2],
@@ -192,7 +194,7 @@ impl Sink for SceneSink<'_> {
         // one mesh per slider and layout
         let id = p.id ^ (u64::from(p.layout.scale.to_bits()) << 32) ^ u64::from(p.layout.offset[0].to_bits()) ^ (u64::from(p.layout.offset[1].to_bits()) << 16);
         // lazer's `SmoothPath` texture: the path's flat or gradient colours with its own edge ramp
-        self.0.slider_body_lazer(SliderId(id), self.1, radius, tint(p.border), tint(p.body), p.inner.map(tint), p.border_portion, alpha, p.range[0], p.range[1]);
+        self.0.slider_body_lazer(SliderId(id), self.1, radius, tint(p.border), tint(p.body), p.inner.map(tint), p.border_portion, p.shadow, alpha, p.range[0], p.range[1]);
     }
 }
 
@@ -574,6 +576,7 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
                     body: p.body_colour.to_array(),
                     inner: p.inner_colour.map(|c| c.to_array()),
                     border_portion: p.border_portion,
+                    shadow: p.shadow,
                     colour: r.colour,
                     range: p.range,
                 });

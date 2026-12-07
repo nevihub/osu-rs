@@ -235,7 +235,8 @@ impl Scene {
     /// `border_portion` of the radius from the outer edge, then `body` (flat, with `inner` `None`) or a straight ramp from `body` at the
     /// border to `inner` on the centre line (`DefaultDrawableSliderPath.ColourAt`), with the texture's anti-aliasing ramp at the edge
     /// (alpha from 0 at the edge to full at `aa_portion` 0.02 of the radius, no coverage outside it). `alpha` multiplies everything.
-    /// An empty `points` reuses the mesh of an id drawn before.
+    /// `shadow` (with `inner`) is `LegacyDrawableSliderPath`'s shadow ring: black from alpha 0 at the edge to `shadow.1` over `shadow.0` of
+    /// the radius, before the border. An empty `points` reuses the mesh of an id drawn before.
     /// lazer: osu-framework `SmoothPath.validateTexture`, osu.Game.Rulesets.Osu/Skinning/SliderBody.cs.
     #[allow(clippy::too_many_arguments)]
     pub fn slider_body_lazer(
@@ -247,6 +248,7 @@ impl Scene {
         body: Color,
         inner: Option<Color>,
         border_portion: f32,
+        shadow: Option<(f32, f32)>,
         alpha: f32,
         start: f32,
         end: f32,
@@ -254,7 +256,8 @@ impl Scene {
         let pts = self.points.len() as u32;
         self.points.extend_from_slice(points);
         self.slider_count += 1;
-        let grad = Some(Gradient { inner: inner.unwrap_or(body), shadow: -1.0, border: border_portion, shadow_alpha: 0.0, legacy: inner.is_some(), lazer_edge: true });
+        let (shadow, shadow_alpha) = shadow.unwrap_or((-1.0, 0.0));
+        let grad = Some(Gradient { inner: inner.unwrap_or(body), shadow, border: border_portion, shadow_alpha, legacy: inner.is_some(), lazer_edge: true });
         self.cmds.push(Cmd::Slider { id, pts, pts_len: points.len() as u32, radius, border, body, alpha, border_frac: border_portion, start, end, grad });
     }
 

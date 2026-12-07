@@ -28,10 +28,11 @@
 //!
 //! Fonts: [`FontStore`] loads lazer's BMFont binaries (`add_font_files(dir, "Fonts.Torus.Torus-Regular")`) and gives the
 //! glyph metrics `TextBuilder` uses (advance, kerning, baseline, x/y offset, size) plus a [`UiImage`] per glyph.
-//! Textures: [`register_ui_image`] / [`register_ui_image_in`] return a [`UiImage`] (RGBA8, at most 976 x 976) and place it at
+//! Textures: [`register_ui_image`] / [`register_ui_image_in`] return a [`UiImage`] (RGBA8) and place it at
 //! once in a 1024-pixel atlas page exactly as the framework's `TextureAtlas.Add` does (registration order, white pixel,
 //! 24 pixels of padding; [`set_ui_atlas_script`] replays the order of a recorded lazer run); the pixels are written, padded
-//! and mipmapped the way lazer's Direct3D11 renderer does it, when a frame first draws the picture.
+//! and mipmapped the way lazer's Direct3D11 renderer does it, when a frame first draws the picture. A picture of more than 976 pixels
+//! on a side has a texture of its own at full size (no atlas, no padding), as in the framework.
 //! Each state change (mask, edge effect, texture page) costs no draw call; a draw call is only added when the blend mode
 //! or the atlas page set changes. Filling a `Scene` and rendering it reuse their buffers, so the steady state allocates
 //! nothing in this crate.

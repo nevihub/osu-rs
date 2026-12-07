@@ -13,6 +13,8 @@
 //! The colours here are the texture's as lazer builds it with a draw colour of white; the node's draw colour multiplies them
 //! (`Path.DrawColourInfo` is white and the buffered node is drawn with the real colour, so the result is the same product).
 //!
+//! The shadow ring of a legacy body is a `shadow` field next to the gradient: the renderer's slider shader keeps one ramp for it.
+//!
 //! shortcut: the 1D colour texture is analytic (a hard border/body switch plus the renderer's own edge coverage), where lazer
 //! samples `2 * radius` texels with `aa_portion` 0.02; compare by pixels and tighten when they differ.
 
@@ -37,6 +39,9 @@ pub struct PathState {
     pub inner_colour: Option<Color4>,
     /// `CalculatedBorderPortion`
     pub border_portion: f32,
+    /// A shadow ring on a gradient body: (portion of the radius, alpha at its inner end). Black fades in from alpha 0 at the outer edge
+    /// (`LegacyDrawableSliderPath.ColourAt`'s `shadow_portion` and `shadow`).
+    pub shadow: Option<(f32, f32)>,
     /// the polyline to draw (the whole path), in the same coordinates as `vertices`
     pub full: Option<Arc<[Vec2]>>,
     /// the visible part of `full` as fractions of its length
@@ -54,6 +59,7 @@ impl Default for PathState {
             body_colour: Color4::WHITE,
             inner_colour: None,
             border_portion: 0.0,
+            shadow: None,
             full: None,
             range: [0.0, 1.0],
             id: 0,
@@ -139,6 +145,16 @@ impl Tree {
         p.body_colour = body;
         p.inner_colour = Some(inner);
         p.border_portion = border_portion;
+        self.inv_geo(id);
+    }
+
+    /// Sets the shadow ring of a gradient body (see `PathState::shadow`); `None` removes it.
+    pub fn set_path_shadow(&mut self, id: NodeId, shadow: Option<(f32, f32)>) {
+        let p = self.path_state(id);
+        if p.shadow == shadow {
+            return;
+        }
+        p.shadow = shadow;
         self.inv_geo(id);
     }
 

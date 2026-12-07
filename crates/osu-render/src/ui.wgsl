@@ -240,6 +240,21 @@ fn sample_ui(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     }
 }
 
+// The size of the texture in `slot` in texels: 1024 for an atlas page, the picture's own size for a picture that has a texture of its own.
+fn page_px(slot: u32) -> vec2<f32> {
+    switch slot {
+        case 0u: { return vec2<f32>(textureDimensions(ui0)); }
+        case 1u: { return vec2<f32>(textureDimensions(ui1)); }
+        case 2u: { return vec2<f32>(textureDimensions(ui2)); }
+        case 3u: { return vec2<f32>(textureDimensions(ui3)); }
+        case 4u: { return vec2<f32>(textureDimensions(ui4)); }
+        case 5u: { return vec2<f32>(textureDimensions(ui5)); }
+        case 6u: { return vec2<f32>(textureDimensions(ui6)); }
+        case 7u: { return vec2<f32>(textureDimensions(ui7)); }
+        default: { return vec2<f32>(UI_PAGE_SIZE); }
+    }
+}
+
 // framework: sh_TextureWrapping.h wrap
 fn wrap1(coord: f32, mode: u32, range_min: f32, range_max: f32) -> f32 {
     if (mode == 1u) {
@@ -544,7 +559,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let coord = i.tex_rect.xy + vec2<f32>(0.0, texture_y) * resolution;
         // the texture's rows per pixel of the screen: the distance moves by at most the gradient of the position, mapped onto the texture's height
         let per_pixel = max(length(ddx / resolution), length(ddy / resolution)) * (1.0 + glow_size * 2.0);
-        let rho = resolution.y * UI_PAGE_SIZE * per_pixel / relative_texture_height;
+        let rho = resolution.y * page_px(slot).y * per_pixel / relative_texture_height;
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         let texel = sample_ui(slot, coord, lod);
         return get_rounded_color(m, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
@@ -554,7 +569,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // alpha; the block's `progress` is the first number of row 2
     if ((flags & 8u) != 0u) {
         let b = masks[u32(i.triangle.x)];
-        let rho = max(length(ddx), length(ddy)) * UI_PAGE_SIZE;
+        let rho = max(length(ddx * page_px(slot)), length(ddy * page_px(slot)));
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         let texel = sample_ui(slot, i.uv, lod);
         if (texel.r < b.row2.x) {
@@ -629,7 +644,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
         || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
     if (!outside_border) {
-        let rho = max(length(ddx), length(ddy)) * UI_PAGE_SIZE;
+        let rho = max(length(ddx * page_px(slot)), length(ddy * page_px(slot)));
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         texel = sample_ui(slot, wrapped, lod);
     }

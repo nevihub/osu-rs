@@ -98,38 +98,7 @@ pub struct JudgementPics {
 
 /// `ISkin.GetTexture` result as a texture; `None` when osu-render cannot take it.
 pub fn texture_of(img: &SkinImage, store: &str) -> Option<Texture> {
-    if let Some(t) = Texture::from_rgba(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale) {
-        return Some(t);
-    }
-    // shortcut: osu-render takes UI pictures of at most 976 pixels on a side (the framework gives a bigger texture no atlas), and the
-    // classic skin's spinner pieces (`spinner-glow@2x` is 1704 px) are bigger. Such a picture is halved (a 2 x 2 box average) until it
-    // fits and registered so; the `Texture` keeps the real `Width`, `Height` and `ScaleAdjust`, so layout and the tree are lazer's and
-    // only the picture is a lower resolution (still above its size on screen at 1080p). Upgrade when osu-render draws pictures without
-    // an atlas (proposal for osu-render).
-    const MAX: u32 = 976;
-    let (mut w, mut h, mut rgba) = (img.width, img.height, img.rgba.clone());
-    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
-        return None;
-    }
-    while w > MAX || h > MAX {
-        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut out = vec![0u8; (nw * nh * 4) as usize];
-        for y in 0..nh {
-            for x in 0..nw {
-                for c in 0..4usize {
-                    let mut sum = 0u32;
-                    for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                        let (sx, sy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
-                        sum += u32::from(rgba[((sy * w + sx) * 4) as usize + c]);
-                    }
-                    out[((y * nw + x) * 4) as usize + c] = ((sum + 2) / 4) as u8;
-                }
-            }
-        }
-        (w, h, rgba) = (nw, nh, out);
-    }
-    let image = osu_render::register_ui_image_in(osu_render::UiStore::Textures, Some(&img.name), rgba, w, h, osu_render::Wrap::None, osu_render::Wrap::None)?;
-    Some(Texture::from_image(&img.name, store, image, img.width, img.height, img.scale))
+    Texture::from_rgba(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)
 }
 
 /// lazer: LegacySkinExtensions.WithMaximumSize: a texture whose display size exceeds `max` is cropped around its centre, per axis

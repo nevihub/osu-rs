@@ -237,6 +237,36 @@ fn legacy_slider_ramp() {
     assert!(rim[0] < 40 && rim[1] < 40, "rim is shadow, got {rim:?}");
 }
 
+/// The lazer path texture with a shadow ring (`slider_body_lazer` with `shadow`): the rim is dark, the border band white, the centre the
+/// inner colour; without the shadow the rim is the border colour.
+#[test]
+fn lazer_slider_shadow_ring() {
+    let mut r = renderer(1280, 720, [0.0, 0.0, 0.0, 1.0]);
+    let k = r.layout().scale;
+    let origin = r.layout().offset;
+    let y0 = 40.0 + (((origin[1] + 40.0 * k).floor() + 0.5) - (origin[1] + 40.0 * k)) / k;
+    let pts = [[40.0, y0], [200.0, y0]];
+    let (border, outer, inner) = ([1.0, 1.0, 1.0, 1.0], [0.2, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]);
+    let mut s = Scene::new();
+    s.slider_body_lazer(SliderId(1), &pts, 30.0, border, outer, Some(inner), 0.1875, Some((0.078, 0.25)), 1.0, 0.0, 1.0);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let at = |dy: f32| px(&img, (origin[0] + 120.0 * k) as u32, (origin[1] + (y0 + dy) * k) as u32);
+    let border_px = at(-26.0);
+    assert!(near(border_px, [255, 255, 255, 255], 8), "border band, got {border_px:?}");
+    let rim = at(-29.2);
+    assert!(rim[0] < 60 && rim[1] < 60, "rim is shadow, got {rim:?}");
+    assert!(near(at(0.0), [255, 0, 0, 255], 8));
+    // the same body without the ring is brighter somewhere on the rim (the pixel grid is coarse at this scale, so scan it)
+    let with: Vec<u32> = (0..12).map(|i| u32::from(at(-30.0 + i as f32 * 0.4)[0])).collect();
+    let mut s = Scene::new();
+    s.slider_body_lazer(SliderId(2), &pts, 30.0, border, outer, Some(inner), 0.1875, None, 1.0, 0.0, 1.0);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    let without: Vec<u32> = (0..12).map(|i| u32::from(px(&img, (origin[0] + 120.0 * k) as u32, (origin[1] + (y0 - 30.0 + i as f32 * 0.4) * k) as u32)[0])).collect();
+    assert!(with.iter().zip(&without).any(|(a, b)| a + 40 < *b), "with {with:?} without {without:?}");
+}
+
 /// A page appended after the first render must show up: the set that covers it was built with a dummy view there.
 #[test]
 fn page_added_after_first_render_draws() {

@@ -504,6 +504,8 @@ impl DrawableSlider {
     fn set_legacy_colours(tree: &mut Tree, path: NodeId, l: &LegacyFieldSkin, accent: Color4) {
         let (border, outer, inner, portion) = body_colours(l.config.slider_border, body_accent(l.config.slider_track_override, accent));
         tree.set_path_gradient(path, border, outer, inner, portion);
+        // lazer: LegacyDrawableSliderPath.ColourAt: black from 0 to 0.25 alpha over `shadow_portion`
+        tree.set_path_shadow(path, Some((crate::legacy::slider::SHADOW_PORTION, 0.25)));
     }
 
     /// lazer: SliderBody.DefaultDrawableSliderPath.ColourAt over the path's radius: the white border up to `BORDER_PORTION`, then the accent

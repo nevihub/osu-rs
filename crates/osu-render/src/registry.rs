@@ -76,8 +76,8 @@ pub fn register_ui_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<crate::UiImage
 /// (`TextureAtlas.Add`): the place depends on the order of the registrations, not on when a scene first draws it. `name`
 /// is the texture's lookup name (a glyph: `Torus-Bold/S`); a name that [`set_ui_atlas_script`](crate::set_ui_atlas_script)
 /// knows takes the recorded place. `wrap_s` and `wrap_t` are the wrap modes of the texture (they decide the padding).
-/// Returns `None` for a wrong buffer size or a picture an atlas page cannot hold (more than 976 pixels on a side: the
-/// framework gives such a texture no atlas).
+/// Returns `None` for a wrong buffer size. A picture an atlas page cannot hold (more than 976 pixels on a side) gets a texture of
+/// its own at its full size, as the framework gives such a texture no atlas (`TextureStore.Get`); it takes no atlas place.
 pub fn register_ui_image_in(
     store: crate::UiStore,
     name: Option<&str>,

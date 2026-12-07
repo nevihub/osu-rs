@@ -20,7 +20,7 @@
 use crate::builder::UiRect;
 use crate::registry::UiImageData;
 use crate::ui::Wrap;
-use crate::ui_place::{keeps_alpha, PAD};
+use crate::ui_place::{keeps_alpha, PAD, STANDALONE};
 use std::collections::HashMap;
 
 pub(crate) use crate::ui_place::UI_PAGE;
@@ -228,6 +228,9 @@ impl UiAtlas {
     /// where it is plus the index of the page slot when that page is new to this renderer (its bind group set must be made
     /// again).
     pub fn add(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &UiImageData) -> Option<(UiRect, Option<usize>)> {
+        if data.place.page == STANDALONE {
+            return self.add_standalone(device, queue, data);
+        }
         let (w, h) = (data.w as usize, data.h as usize);
         let (slot, fresh) = self.page_slot(device, queue, data.place.page);
         let (x, y) = (data.place.x as usize, data.place.y as usize);
@@ -238,6 +241,67 @@ impl UiAtlas {
         let s = UI_PAGE as f32;
         let (fx, fy) = (x as f32, y as f32);
         Some((UiRect { page: slot as u32, rect: [fx / s, fy / s, (fx + w as f32) / s, (fy + h as f32) / s], size: [data.w, data.h] }, fresh.then_some(slot)))
+    }
+
+    /// A picture no atlas page holds: a texture of its own at full size (framework: `TextureStore.Get` creates one with
+    /// `renderer.CreateTexture` when `TextureAtlas.Add` gives none), with no padding and the mip chain the GPU makes from level 0.
+    /// shortcut: the levels are the 2x2 average of the level above, with the edge texel repeated at an odd size; Direct3D11's
+    /// `GenerateMips` on a size that is not a power of two is not probed, so a level may differ by a texel's weight; probe with
+    /// `lazer-oracle atlas-mip-probe` on a 1704 x 1704 picture when pixels of one are compared.
+    fn add_standalone(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &UiImageData) -> Option<(UiRect, Option<usize>)> {
+        let (w, h) = (data.w, data.h);
+        if w.max(h) > device.limits().max_texture_dimension_2d {
+            return None;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("osu-render ui standalone picture"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: MIP_LEVELS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let upload = |level: u32, lw: u32, lh: u32, px: &[u8]| {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                px,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(lw * 4), rows_per_image: Some(lh) },
+                wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+            );
+        };
+        upload(0, w, h, &data.rgba);
+        let (mut lw, mut lh) = (w as usize, h as usize);
+        let mut above = data.rgba.clone();
+        for level in 1..MIP_LEVELS {
+            let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+            let mut out = vec![0u8; nw * nh * 4];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let at = |sx: usize, sy: usize| ((sy.min(lh - 1)) * lw + sx.min(lw - 1)) * 4;
+                    let (a, b, c, d) = (at(2 * x, 2 * y), at(2 * x + 1, 2 * y), at(2 * x, 2 * y + 1), at(2 * x + 1, 2 * y + 1));
+                    for k in 0..4 {
+                        out[(y * nw + x) * 4 + k] = avg4(above[a + k], above[b + k], above[c + k], above[d + k]);
+                    }
+                }
+            }
+            upload(level, nw as u32, nh as u32, &out);
+            (lw, lh, above) = (nw, nh, out);
+        }
+        let page = Some(UiPage { texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], live: 1 });
+        let slot = match self.pages.iter().position(Option::is_none) {
+            Some(i) => {
+                self.pages[i] = page;
+                i
+            }
+            None => {
+                self.pages.push(page);
+                self.pages.len() - 1
+            }
+        };
+        Some((UiRect { page: slot as u32, rect: [0.0, 0.0, 1.0, 1.0], size: [w, h] }, Some(slot)))
     }
 
     /// Frees a picture's room count; the page's texture is dropped when its last picture goes. Returns the page index

@@ -3,10 +3,10 @@
 //! lazer: osu.Game.Rulesets.Osu/Skinning/Legacy/LegacySliderBody.cs, LegacySliderBall.cs, LegacyFollowCircle.cs, LegacyReverseArrow.cs,
 //! LegacySliderHeadHitCircle.cs (in `circle.rs`), osu.Game/Utils/LegacyUtils.cs.
 //!
-//! shortcut: the body's colour ramp has the shadow ring (`LegacyDrawableSliderPath.ColourAt`, black fading in over the outer
-//! `1 - LEGACY_CIRCLE_RADIUS / OBJECT_RADIUS` of the radius); `osu-ui`'s path has the border and one straight ramp only, so the ring is
-//! drawn in the border colour; the path radius and vertices (what the oracle's tree has) are lazer's. Upgrade with a shadow stop in
-//! `osu-ui`'s `PathState` (and `PathDraw` in `osu-app`), when pixels of a legacy slider body are compared.
+//! The shadow ring is `PathState::shadow` (`set_path_shadow`), drawn by the renderer's slider shader (unit test `lazer_slider_shadow_ring`).
+//!
+//! shortcut: no oracle pixel golden of a legacy slider body exists (the capture script records trees only), so the ring is checked by a
+//! renderer unit test, not against lazer's pixels; add a `--png` capture of a legacy-skin slider to `capture_legacy_playfield.sh` and compare.
 //!
 //! shortcut: a skin without `sliderfollowcircle` or `sliderb` falls through to lazer's default pieces in lazer; here the piece is left
 //! out (an empty `SkinnableDrawable`), when a skin that lacks them matters.

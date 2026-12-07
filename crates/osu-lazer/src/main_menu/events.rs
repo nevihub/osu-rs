@@ -88,9 +88,8 @@ impl Assets {
         }
     }
 
-    /// A texture the UI atlas cannot hold (more than 976 pixels on a side: `Menu/logo` is 1024 x 1024; the framework gives such a texture
-    /// no atlas). shortcut: the picture is registered at 960 x 960 and the texture keeps the file's size, so the logo has lazer's size and
-    /// draws a little soft; upgrade when osu-render can draw a texture outside the atlas.
+    /// A texture the UI atlas cannot hold (more than 976 pixels on a side: `Menu/logo` is 1024 x 1024). The framework gives such a texture
+    /// no atlas; osu-render gives it a texture of its own at the file's size.
     fn oversized(&self, name: &str, store: &str) -> Option<Texture> {
         let file = format!("Textures.{}.png", name.replace('/', "."));
         let bytes = std::fs::read(self.dir.join(file)).ok()?;
@@ -99,14 +98,11 @@ impl Assets {
         if w <= 976 && h <= 976 {
             return None;
         }
-        let small = image::imageops::resize(&img, w.min(960), h.min(960), image::imageops::FilterType::Lanczos3);
-        let (sw, sh) = small.dimensions();
-        let image = osu_render::register_ui_image_in(osu_render::UiStore::Textures, Some(name), small.into_raw(), sw, sh, osu_render::Wrap::None, osu_render::Wrap::None)?;
-        Some(Texture::from_image(name, store, image, w, h, 2.0))
+        Texture::from_rgba(name, store, img.into_raw(), w, h, 2.0)
     }
 
     /// `LargeTextureStore.Get(name)` (`Intro/Triangles/logo-highlight`): a picture too big for the atlas, kept in lazer's `resources/large`
-    /// store (see [`Assets::oversized`] for the shortcut).
+    /// store.
     pub fn large_texture(&mut self, name: &str) -> Option<Texture> {
         self.oversized(name, "resources/large").or_else(|| self.textures.get(name))
     }
