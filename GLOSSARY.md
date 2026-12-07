@@ -13,9 +13,13 @@ The one owner of which **Screen** is showing and of every **Transition** between
 _Avoid_: shell, state machine, router
 
 **Transition**:
-A move from one **Screen** to another, asked for by an **Intent**: play, retry, quick retry, back, play ended.
+A move from one **Screen** to another, asked for by an **Intent**: play, retry from results, back, play ended, options opened or closed.
 _Avoid_: exit, navigation
 
 **Intent**:
 A request a **Screen** sends to the **Screen flow**, naming what the player asked for, not which screen comes next.
 _Avoid_: command, event, message
+
+**Quick retry**:
+Holding the retry key during play: the play restarts in place and the **Screen** does not change, so it is not a **Transition**.
+_Avoid_: instant restart (in screen flow talk)
