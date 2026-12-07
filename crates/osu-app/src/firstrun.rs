@@ -384,7 +384,7 @@ impl ApplicationHandler for Screen {
         match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
             Ok(r) => self.renderer = Some(r),
             Err(e) => {
-                self.error = Some(format!("cannot start the renderer for the first-launch screen: {e}"));
+                self.error = Some(crate::console::gpu_failure_text(&e));
                 el.exit();
                 return;
             }

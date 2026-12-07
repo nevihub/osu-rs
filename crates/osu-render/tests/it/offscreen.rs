@@ -380,3 +380,22 @@ fn over_budget_meshes_are_dropped_oldest_first_and_the_rest_draw_right() {
     let on = px(&img, l.to_screen([40.0 + 20.0 * 8.0, 300.0 + 20.0 * (6.0f32).sin()]));
     assert!(close(on, [60, 20, 0, 255], 3), "slider 2 must still draw after the buffers were compacted, got {on:?}");
 }
+
+/// With `OSU_RENDER_ADAPTER` set (for example `warp`) the offscreen renderer must really run on that adapter; the line
+/// printed names the adapter every offscreen test in the run used. Without the variable it only prints the default one.
+///
+/// Run every pixel test on Microsoft's software DirectX 12 adapter:
+/// `OSU_RENDER_ADAPTER=warp OSU_RENDER_BACKENDS=dx12 cargo test --profile fasttest -p osu-render --tests`
+#[test]
+fn offscreen_adapter_is_the_requested_one() {
+    let r = renderer(16, 16);
+    println!("offscreen adapter: {} ({:?})", r.adapter_name(), r.backend());
+    if let Ok(want) = std::env::var("OSU_RENDER_ADAPTER") {
+        let name = r.adapter_name().to_ascii_lowercase();
+        if want.eq_ignore_ascii_case("warp") || want.eq_ignore_ascii_case("cpu") {
+            assert!(name.contains("basic render") || name.contains("warp") || name.contains("llvmpipe"), "not a software adapter: {name}");
+        } else {
+            assert!(name.contains(&want.to_ascii_lowercase()), "{name} is not {want}");
+        }
+    }
+}

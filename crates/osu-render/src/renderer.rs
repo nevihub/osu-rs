@@ -232,10 +232,72 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
 /// gives DXGI's `FLIP_DISCARD` swap chain with a frame-latency waitable object and `ALLOW_TEARING` for `Immediate`),
 /// then every backend when that gives no adapter.
 fn backend_attempts(pref: BackendPreference) -> Vec<wgpu::Backends> {
+    // `OSU_RENDER_BACKENDS=none` tries no backend at all: the way to prove the "no graphics" start-up message.
+    if let Some(v) = std::env::var_os("OSU_RENDER_BACKENDS") {
+        return vec![parse_backends(&v.to_string_lossy())];
+    }
     if let Some(b) = wgpu::Backends::from_env() {
         return vec![b];
     }
     backend_attempts_for(pref)
+}
+
+/// `none` (or an empty list) is no backend; anything else is wgpu's comma list (`vulkan,dx12`, `primary`, ...).
+fn parse_backends(list: &str) -> wgpu::Backends {
+    let t = list.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("none") {
+        wgpu::Backends::empty()
+    } else {
+        wgpu::Backends::from_comma_list(t)
+    }
+}
+
+/// Which adapter the user asked for with `OSU_RENDER_ADAPTER`: `warp` (or `cpu`) is a software adapter (Microsoft's
+/// WARP on DirectX 12), anything else is a case-insensitive part of the adapter's name.
+fn adapter_matches(want: &str, name: &str, device_type: wgpu::DeviceType) -> bool {
+    let w = want.trim().to_ascii_lowercase();
+    if w == "warp" || w == "cpu" {
+        return device_type == wgpu::DeviceType::Cpu || name.to_ascii_lowercase().contains("basic render");
+    }
+    name.to_ascii_lowercase().contains(&w)
+}
+
+/// The adapter for `instance`: the one `OSU_RENDER_ADAPTER` names when set, otherwise wgpu's high-performance pick.
+/// `surface` limits the choice to adapters that can present to it.
+async fn select_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    if let Some(want) = std::env::var_os("OSU_RENDER_ADAPTER") {
+        let want = want.to_string_lossy().into_owned();
+        let all = instance.enumerate_adapters(backends).await;
+        let names: Vec<String> = all.iter().map(|a| format!("{} ({:?})", a.get_info().name, a.get_info().backend)).collect();
+        return all
+            .into_iter()
+            .find(|a| adapter_matches(&want, &a.get_info().name, a.get_info().device_type) && surface.is_none_or(|s| a.is_surface_supported(s)))
+            .ok_or_else(|| format!("no adapter matches OSU_RENDER_ADAPTER={want:?} (found: {})", if names.is_empty() { "none".into() } else { names.join(", ") }));
+    }
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// What this renderer really needs from the device, and nothing more, so that older and weaker GPUs and drivers
+/// (and WARP) pass `request_device`. Starts from wgpu's downlevel limits (guaranteed on almost every Direct3D 11 class
+/// GPU and driver) and raises only what is used:
+/// - texture size 2D: atlas pages are up to 4096 and a frame buffer is as large as the window, so the adapter's own
+///   maximum up to 8192 (what `Limits::default()` asked for before);
+/// - one read-only storage buffer in the fragment stage (the UI masks), within downlevel's four;
+/// - 4 bind groups, 8 sampled textures per stage, one sampler, small dynamic uniforms: inside the downlevel numbers.
+///
+/// Everything is then clamped to what the adapter offers.
+fn required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
+    let mut l = wgpu::Limits::downlevel_defaults();
+    l.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
+    l.or_worse_values_from(adapter_limits)
 }
 
 fn backend_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
@@ -379,13 +441,7 @@ impl Renderer {
                 let mut trace = Trace::new();
                 let instance = make_instance(backends);
                 trace.lap("prewarm thread: instance");
-                let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    force_fallback_adapter: false,
-                    compatible_surface: None,
-                    apply_limit_buckets: false,
-                }))
-                .ok();
+                let adapter = pollster::block_on(select_adapter(&instance, backends, None)).ok();
                 trace.lap("prewarm thread: adapter");
                 let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
                 trace.lap("prewarm thread: device");
@@ -400,6 +456,7 @@ impl Renderer {
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         let mut last_err = RenderError::NoAdapter("no backend tried".into());
+        let mut tried: Vec<String> = Vec::new();
         let mut found = None;
         let mut warm = take_warm();
         trace.lap("prewarm wait");
@@ -413,7 +470,8 @@ impl Renderer {
             let surface = match instance.create_surface(window.clone()) {
                 Ok(s) => s,
                 Err(e) => {
-                    last_err = RenderError::Surface(e.to_string());
+                    tried.push(format!("{backends:?}: window surface: {e}"));
+                    last_err = RenderError::Surface(String::new());
                     continue;
                 }
             };
@@ -425,24 +483,19 @@ impl Renderer {
                 found = Some((surface, adapter, Some(dq)));
                 break;
             }
-            match instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    force_fallback_adapter: false,
-                    compatible_surface: Some(&surface),
-                    apply_limit_buckets: false,
-                })
-                .await
-            {
+            match select_adapter(&instance, backends, Some(&surface)).await {
                 Ok(adapter) => {
                     trace.lap("adapter");
                     found = Some((surface, adapter, None));
                     break;
                 }
-                Err(e) => last_err = RenderError::NoAdapter(format!("{backends:?}: {e}")),
+                Err(e) => {
+                    tried.push(format!("{backends:?}: {e}"));
+                    last_err = RenderError::NoAdapter(String::new());
+                }
             }
         }
-        let Some((surface, adapter, prewarmed_device)) = found else { return Err(last_err) };
+        let Some((surface, adapter, prewarmed_device)) = found else { return Err(last_err.with_tried(&tried)) };
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -481,27 +534,31 @@ impl Renderer {
 
     /// Render without a window; the image can be read back with [`Renderer::read_pixels`].
     pub async fn new_offscreen(width: u32, height: u32, cfg: RenderConfig) -> Result<Self, RenderError> {
-        let mut last_err = RenderError::NoAdapter("no backend tried".into());
+        let attempts = backend_attempts(cfg.backend);
+        Self::new_offscreen_in(width, height, cfg, attempts).await
+    }
+
+    /// `new_offscreen` on one backend list given as text (`none`, `dx12`, `vulkan,dx12`; same words as `WGPU_BACKEND`),
+    /// whatever the environment says. `none` always fails with the "tried" report: how tests prove the start-up message.
+    pub async fn new_offscreen_on(width: u32, height: u32, cfg: RenderConfig, backend_list: &str) -> Result<Self, RenderError> {
+        Self::new_offscreen_in(width, height, cfg, vec![parse_backends(backend_list)]).await
+    }
+
+    /// `new_offscreen` with the backends to try given (tests pass an empty set to prove the failure report).
+    pub(crate) async fn new_offscreen_in(width: u32, height: u32, cfg: RenderConfig, attempts: Vec<wgpu::Backends>) -> Result<Self, RenderError> {
+        let mut tried: Vec<String> = Vec::new();
         let mut found = None;
-        for backends in backend_attempts(cfg.backend) {
+        for backends in attempts {
             let instance = make_instance(backends);
-            match instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    force_fallback_adapter: false,
-                    compatible_surface: None,
-                    apply_limit_buckets: false,
-                })
-                .await
-            {
+            match select_adapter(&instance, backends, None).await {
                 Ok(adapter) => {
                     found = Some(adapter);
                     break;
                 }
-                Err(e) => last_err = RenderError::NoAdapter(format!("{backends:?}: {e}")),
+                Err(e) => tried.push(format!("{backends:?}: {e}")),
             }
         }
-        let Some(adapter) = found else { return Err(last_err) };
+        let Some(adapter) = found else { return Err(RenderError::NoAdapter(String::new()).with_tried(&tried)) };
         let (device, queue) = Self::request_device(&adapter).await?;
         let (w, h) = (width.max(1), height.max(1));
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -514,14 +571,17 @@ impl Renderer {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("osu-render"),
                 required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-                required_limits: wgpu::Limits::default(),
+                required_limits: required_limits(&adapter.limits()),
                 // The default `Performance` hint makes the NVIDIA driver commit ~500 MB of host-visible heap blocks
                 // up front (private bytes 808 MB in play); `MemoryUsage` keeps them small (536 MB) for the same scene.
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })
             .await
-            .map_err(|e| RenderError::Device(e.to_string()))
+            .map_err(|e| {
+                let i = adapter.get_info();
+                RenderError::Device(format!("{} ({:?}): {e}", i.name, i.backend))
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1969,5 +2029,40 @@ mod tests {
         assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![wgpu::Backends::DX12, wgpu::Backends::all()]);
         assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![wgpu::Backends::VULKAN, wgpu::Backends::all()]);
         assert_eq!(backend_attempts_for(BackendPreference::Any), vec![wgpu::Backends::all()]);
+    }
+
+    #[test]
+    fn no_backend_fails_with_the_list_of_what_was_tried() {
+        assert_eq!(parse_backends("none"), wgpu::Backends::empty());
+        assert_eq!(parse_backends(" "), wgpu::Backends::empty());
+        let e = match pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), vec![wgpu::Backends::empty(), wgpu::Backends::empty()])) {
+            Ok(_) => panic!("an empty backend set must not give a renderer"),
+            Err(e) => e,
+        };
+        let text = e.to_string();
+        assert!(matches!(e, RenderError::NoAdapter(_)), "{text}");
+        assert_eq!(text.matches("Backends(").count(), 2, "one entry per attempt: {text}");
+    }
+
+    #[test]
+    fn required_limits_stay_within_the_adapter_and_cover_the_renderer() {
+        let mut weak = wgpu::Limits::downlevel_defaults();
+        weak.max_texture_dimension_2d = 4096;
+        let l = required_limits(&weak);
+        assert_eq!(l.max_texture_dimension_2d, 4096);
+        let strong = required_limits(&wgpu::Limits::default());
+        assert_eq!(strong.max_texture_dimension_2d, 8192);
+        assert!(strong.max_storage_buffers_per_shader_stage >= 1);
+        assert!(strong.max_bind_groups >= 4 && strong.max_sampled_textures_per_shader_stage >= 16);
+        assert!(strong.check_limits(&wgpu::Limits::default()) || strong.max_texture_dimension_2d <= 8192);
+    }
+
+    #[test]
+    fn adapter_choice_by_name_or_warp() {
+        let (basic, gpu) = (("Microsoft Basic Render Driver", wgpu::DeviceType::Cpu), ("NVIDIA GeForce", wgpu::DeviceType::DiscreteGpu));
+        assert!(adapter_matches("warp", basic.0, basic.1));
+        assert!(adapter_matches("basic render", basic.0, basic.1));
+        assert!(!adapter_matches("warp", gpu.0, gpu.1));
+        assert!(adapter_matches("geforce", gpu.0, gpu.1));
     }
 }

@@ -118,4 +118,17 @@ impl fmt::Display for RenderError {
     }
 }
 
+impl RenderError {
+    /// Adds what was tried (one entry per backend attempt) to an adapter or surface error, so the message says which
+    /// backends failed and why. Other errors are returned as they are.
+    pub fn with_tried(self, tried: &[String]) -> Self {
+        let list = if tried.is_empty() { "no backend tried".to_string() } else { tried.join("; ") };
+        match self {
+            RenderError::NoAdapter(_) => RenderError::NoAdapter(list),
+            RenderError::Surface(_) => RenderError::Surface(list),
+            other => other,
+        }
+    }
+}
+
 impl std::error::Error for RenderError {}

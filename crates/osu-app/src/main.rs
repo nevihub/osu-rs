@@ -12,6 +12,7 @@ fn main() -> ExitCode {
     #[cfg(feature = "memprof")]
     osu_app::memprof::start();
     console::init();
+    console::install_panic_box();
     osu_app::hub::mark_start();
     osu_app::diag::init();
     osu_app::qos::init_process();

@@ -72,3 +72,71 @@ pub fn init() {
 pub fn report_failure(text: &str) {
     imp::report_failure(text);
 }
+
+/// After the default panic output (stderr), shows the first panic of the process in a message box when nothing else would
+/// show it: a crash on an odd graphics driver, or an unfinished part (`todo!`), then names the panic and where it came from
+/// instead of the window closing without a word.
+pub fn install_panic_box() {
+    static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let what = info.payload().downcast_ref::<&str>().map(|s| (*s).to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown error".into());
+        let at = info.location().map_or(String::new(), |l| format!("
+
+Where: {}:{}", l.file(), l.line()));
+        report_failure(&format!("osu-rs stopped because of an error.
+
+{what}{at}
+
+Ctrl+Shift+D in the game writes a diagnostics log; please include this text when you report it."));
+    }));
+}
+
+/// The text for a start-up that could not get a graphics device: what failed (each backend tried and why) and what
+/// the player can do. It goes to the terminal and the log (`diag_warn!`), and `report_failure` shows it in a message
+/// box when nothing else would (a double-click).
+pub fn gpu_failure_text(err: &osu_render::RenderError) -> String {
+    let what = match err {
+        osu_render::RenderError::NoAdapter(_) => "No graphics adapter was found.",
+        osu_render::RenderError::Device(_) => "The graphics adapter would not give a device.",
+        osu_render::RenderError::Surface(_) => "The window could not be given a drawing surface.",
+        _ => "The renderer could not start.",
+    };
+    format!(
+        "osu-rs could not start its graphics.
+
+{what}
+Details: {err}
+
+osu-rs needs a graphics card with Vulkan or DirectX 12 (a driver from 2016 or later). Update the graphics driver, or start with --backend dx12 or --backend vulkan to try the other one. Setting OSU_RENDER_ADAPTER=warp uses Windows' software renderer (slow)."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_graphics_gives_a_message_naming_the_backends_tried() {
+        let err = match pollster::block_on(osu_render::Renderer::new_offscreen_on(8, 8, osu_render::RenderConfig::default(), "none")) {
+            Ok(_) => panic!("no backend must not give a renderer"),
+            Err(e) => e,
+        };
+        let text = gpu_failure_text(&err);
+        assert!(text.contains("No graphics adapter was found"), "{text}");
+        assert!(text.contains("Backends("), "names what was tried: {text}");
+        assert!(text.contains("Vulkan or DirectX 12"), "{text}");
+        // Reachable on every path that ends the run: the box is skipped here only because the test has a console.
+        report_failure(&text);
+    }
+
+    #[test]
+    fn device_and_surface_failures_have_their_own_headline() {
+        assert!(gpu_failure_text(&osu_render::RenderError::Device("Dx12 x".into())).contains("would not give a device"));
+        assert!(gpu_failure_text(&osu_render::RenderError::Surface("Vulkan: y".into())).contains("drawing surface"));
+    }
+}

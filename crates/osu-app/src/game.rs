@@ -1065,7 +1065,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
         let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
             Ok(r) => r,
-            Err(e) => return self.fail(el, format!("cannot start renderer: {e}")),
+            Err(e) => return self.fail(el, crate::console::gpu_failure_text(&e)),
         };
         // one renderer in this process: its atlas keeps the pictures, so the registry's pixel copies can go once uploaded
         osu_render::release_ui_pixels_after_upload(true);
