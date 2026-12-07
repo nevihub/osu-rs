@@ -31,6 +31,7 @@ STAGES = [
     ("Later", "later", [
         "Stable look and stable rules, as a switch",
         "Linux support",
+        "macOS support and ARM processors (Apple silicon, Windows on ARM)",
         "1.0 release once every tester report is fixed",
     ]),
 ]

@@ -79,7 +79,7 @@
 <text x="484.0" y="371" font-size="12.5" fill="#efefef">or lazer at any time (today</text>
 <text x="484.0" y="388" font-size="12.5" fill="#efefef">lazer&#x27;s are copied once, on</text>
 <text x="484.0" y="405" font-size="12.5" fill="#efefef">the first start)</text>
-<rect x="671.0" y="76" width="189.0" height="169" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="671.0" y="76" width="189.0" height="229" rx="10" fill="#161b22" stroke="#30363d"/>
 <rect x="671.0" y="76" width="189.0" height="5" rx="2.5" fill="#6e7681"/>
 <circle cx="693.0" cy="106" r="6" fill="#6e7681"/>
 <text x="707.0" y="111" font-size="15" font-weight="600" fill="#efefef">Later</text>
@@ -89,8 +89,12 @@
 <circle cx="691.0" cy="179" r="2.5" fill="#9c9c9c"/>
 <text x="701.0" y="183" font-size="12.5" fill="#efefef">Linux support</text>
 <circle cx="691.0" cy="205" r="2.5" fill="#9c9c9c"/>
-<text x="701.0" y="209" font-size="12.5" fill="#efefef">1.0 release once every</text>
-<text x="701.0" y="226" font-size="12.5" fill="#efefef">tester report is fixed</text>
+<text x="701.0" y="209" font-size="12.5" fill="#efefef">macOS support and ARM</text>
+<text x="701.0" y="226" font-size="12.5" fill="#efefef">processors (Apple silicon,</text>
+<text x="701.0" y="243" font-size="12.5" fill="#efefef">Windows on ARM)</text>
+<circle cx="691.0" cy="265" r="2.5" fill="#9c9c9c"/>
+<text x="701.0" y="269" font-size="12.5" fill="#efefef">1.0 release once every</text>
+<text x="701.0" y="286" font-size="12.5" fill="#efefef">tester report is fixed</text>
 <path d="M215.0,106 H226.0" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,101 L231.0,106 L225.0,111 z" fill="#6e7681"/>
 <path d="M432.0,106 H443.0" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M442.0,101 L448.0,106 L442.0,111 z" fill="#6e7681"/>
 <path d="M649.0,106 H660.0" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M659.0,101 L665.0,106 L659.0,111 z" fill="#6e7681"/>
