@@ -52,6 +52,9 @@ pub enum MirrorError {
     Truncated { got: u64, expected: u64 },
     #[error("the download is not a beatmap archive")]
     NotAnArchive,
+    /// The body ran past the largest download accepted (or past its own `Content-Length`).
+    #[error("the download is larger than the {limit} bytes allowed")]
+    TooLarge { limit: u64 },
     #[error("cancelled")]
     Cancelled,
     #[error("file error: {0}")]
@@ -397,7 +400,8 @@ impl Mirror {
         let result = self.download_to(id, &part, cancel, &mut progress);
         match result {
             Ok(()) => {
-                let _ = std::fs::remove_file(&dest);
+                // std's rename replaces an existing file in one step on Windows (MOVEFILE_REPLACE_EXISTING) and on Unix, so a
+                // failed rename leaves the old archive in place
                 std::fs::rename(&part, &dest).map_err(|e| {
                     let _ = std::fs::remove_file(&part);
                     MirrorError::Io(format!("{}: {e}", dest.display()))
@@ -412,15 +416,26 @@ impl Mirror {
     }
 
     fn download_to(&self, id: u64, part: &Path, cancel: &AtomicBool, progress: &mut impl FnMut(Progress)) -> Result<(), MirrorError> {
+        self.download_limited(id, part, cancel, progress, MAX_DOWNLOAD)
+    }
+
+    fn download_limited(&self, id: u64, part: &Path, cancel: &AtomicBool, progress: &mut impl FnMut(Progress), max: u64) -> Result<(), MirrorError> {
         let resp = self.http.get(&self.download_url(id))?;
         if resp.status != 200 {
             return Err(MirrorError::Status(resp.status));
         }
         let total = resp.content_length;
+        // the announced length is a smaller cap when there is one: a body longer than it announced is refused too
+        let limit = total.map_or(max, |t| t.min(max));
+        if total.is_some_and(|t| t > max) {
+            return Err(MirrorError::TooLarge { limit: max });
+        }
         let mut body = resp.body;
         let mut file = std::fs::File::create(part).map_err(|e| MirrorError::Io(format!("{}: {e}", part.display())))?;
         let mut buf = vec![0u8; 64 * 1024];
-        let (mut got, mut first) = (0u64, true);
+        let mut got = 0u64;
+        // the first bytes are held until four are there (or the body ends) so a short first read cannot fake "not a zip"
+        let mut head: Vec<u8> = Vec::with_capacity(4);
         loop {
             if cancel.load(Ordering::Relaxed) || !self.enabled.load(Ordering::Relaxed) {
                 return Err(MirrorError::Cancelled);
@@ -437,16 +452,31 @@ impl Mirror {
             if n == 0 {
                 break;
             }
-            if first {
-                first = false;
+            if got + n as u64 > limit {
+                return Err(MirrorError::TooLarge { limit });
+            }
+            let mut chunk = &buf[..n];
+            if head.len() < 4 {
+                let take = (4 - head.len()).min(chunk.len());
+                head.extend_from_slice(&chunk[..take]);
+                chunk = &chunk[take..];
+                if head.len() < 4 {
+                    got += take as u64;
+                    continue;
+                }
                 // a zip starts with "PK"; an error page does not
-                if n < 4 || &buf[..2] != b"PK" {
+                if &head[..2] != b"PK" {
                     return Err(MirrorError::NotAnArchive);
                 }
+                file.write_all(&head).map_err(|e| MirrorError::Io(format!("{}: {e}", part.display())))?;
+                got += take as u64;
             }
-            file.write_all(&buf[..n]).map_err(|e| MirrorError::Io(format!("{}: {e}", part.display())))?;
-            got += n as u64;
+            file.write_all(chunk).map_err(|e| MirrorError::Io(format!("{}: {e}", part.display())))?;
+            got += chunk.len() as u64;
             progress(Progress { got, total });
+        }
+        if head.len() < 4 {
+            return Err(MirrorError::NotAnArchive);
         }
         file.flush().map_err(|e| MirrorError::Io(e.to_string()))?;
         drop(file);
@@ -461,6 +491,9 @@ impl Mirror {
         Ok(())
     }
 }
+
+/// The largest archive accepted (the biggest real sets with video are a few hundred MB).
+const MAX_DOWNLOAD: u64 = 2 << 30;
 
 /// How many entries the raw answer has before the osu!standard filter (so a page of 30 sets with a few mania-only ones is still "full").
 fn raw_count_hint(json: &[u8]) -> usize {
@@ -601,6 +634,61 @@ mod tests {
         let bad = Fake { announced: Some(99_999), ..Fake::ok(&zip_like(100)) };
         assert!(mirror(Arc::new(bad), true).download(9, dir.path(), "9 a", &AtomicBool::new(false), |_| {}).is_err());
         assert_eq!(std::fs::read(dir.path().join("9 a.osz")).unwrap(), b"old");
+    }
+
+    /// A body that hands out one byte per read.
+    struct OneByte(Cursor<Vec<u8>>);
+    impl Read for OneByte {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = 1.min(buf.len());
+            self.0.read(&mut buf[..n])
+        }
+    }
+    struct Slow(Vec<u8>, Option<u64>);
+    impl Http for Slow {
+        fn get(&self, _: &str) -> Result<HttpResponse, MirrorError> {
+            Ok(HttpResponse { status: 200, content_length: self.1, body: Box::new(OneByte(Cursor::new(self.0.clone()))) })
+        }
+    }
+
+    fn mirror_of(h: Arc<dyn Http>) -> Mirror {
+        Mirror::new(h, "https://mirror.test/", Arc::new(AtomicBool::new(true)))
+    }
+
+    #[test]
+    fn a_body_that_trickles_one_byte_per_read_is_still_a_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = zip_like(300);
+        let path = mirror_of(Arc::new(Slow(data.clone(), Some(data.len() as u64)))).download(1, dir.path(), "1", &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), data);
+        let e = mirror_of(Arc::new(Slow(b"<html>".to_vec(), None))).download(1, dir.path(), "2", &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert_eq!(e, MirrorError::NotAnArchive);
+        let e = mirror_of(Arc::new(Slow(b"PK".to_vec(), None))).download(1, dir.path(), "3", &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert_eq!(e, MirrorError::NotAnArchive);
+    }
+
+    #[test]
+    fn a_download_past_the_size_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("x.part");
+        let m = mirror_of(Arc::new(Slow(zip_like(500), None)));
+        let e = m.download_limited(1, &part, &AtomicBool::new(false), &mut |_| {}, 100).unwrap_err();
+        assert_eq!(e, MirrorError::TooLarge { limit: 100 });
+        // announced larger than the limit: refused before reading
+        let m = mirror_of(Arc::new(Slow(zip_like(50), Some(500))));
+        assert_eq!(m.download_limited(1, &part, &AtomicBool::new(false), &mut |_| {}, 100).unwrap_err(), MirrorError::TooLarge { limit: 100 });
+        // a body longer than it announced
+        let m = mirror_of(Arc::new(Slow(zip_like(500), Some(200))));
+        assert_eq!(m.download_limited(1, &part, &AtomicBool::new(false), &mut |_| {}, 1000).unwrap_err(), MirrorError::TooLarge { limit: 200 });
+    }
+
+    #[test]
+    fn a_finished_download_replaces_an_existing_archive_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("5 a.osz"), b"old").unwrap();
+        let data = zip_like(100);
+        let path = mirror(Arc::new(Fake::ok(&data)), true).download(5, dir.path(), "5 a", &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), data);
     }
 
     #[test]

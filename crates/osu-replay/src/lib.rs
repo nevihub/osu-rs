@@ -318,18 +318,34 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// A real replay decompresses to a few MB; anything past this is refused.
+const MAX_DECOMPRESSED: u64 = 256 << 20;
+/// LZMA dictionary memory the decoder may use, in KiB (256 MiB; stable and lazer write dictionaries of 2 MiB or less).
+const LZMA_MEM_LIMIT_KB: u32 = 256 * 1024;
+/// More frames than this is refused (a real replay has well under a million).
+const MAX_FRAMES: usize = 10_000_000;
+
 /// lazer: LegacyScoreDecoder.readCompressedData: 5 property bytes, 8 bytes of uncompressed size, the LZMA stream.
 fn decompress(data: &[u8]) -> R<Vec<u8>> {
+    decompress_with(data, MAX_DECOMPRESSED)
+}
+
+fn decompress_with(data: &[u8], max: u64) -> R<Vec<u8>> {
     if data.len() < 13 {
         return Err(OsrError::Lzma("input .lzma is too short".into()));
     }
     let out_size = u64::from_le_bytes(data[5..13].try_into().expect("eight bytes"));
-    if out_size > (1 << 30) {
+    // an unknown size is all ones; a declared size over the limit is refused before decoding
+    if out_size != u64::MAX && out_size > max {
         return Err(OsrError::Lzma(format!("a replay of {out_size} bytes is refused")));
     }
-    let mut reader = LzmaReader::new_mem_limit(data, u32::MAX, None).map_err(|e| OsrError::Lzma(e.to_string()))?;
-    let mut out = Vec::with_capacity(out_size as usize);
-    reader.read_to_end(&mut out).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    let reader = LzmaReader::new_mem_limit(data, LZMA_MEM_LIMIT_KB, None).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    // the header size is not trusted for the allocation, and the stream may not run past the limit
+    let mut out = Vec::with_capacity(out_size.min(16 << 20) as usize);
+    reader.take(max + 1).read_to_end(&mut out).map_err(|e| OsrError::Lzma(e.to_string()))?;
+    if out.len() as u64 > max {
+        return Err(OsrError::Lzma(format!("the replay decompresses to more than {max} bytes")));
+    }
     Ok(out)
 }
 
@@ -343,16 +359,27 @@ fn parse_frames(text: &str) -> R<Vec<ReplayFrame>> {
         if split.len() < 4 || split[0] == "-12345" {
             continue;
         }
-        let diff = match split[0].parse::<i64>() {
-            Ok(d) => d,
-            Err(_) => split[0].parse::<f64>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?.round() as i64,
+        // lazer: LegacyScoreDecoder.readLegacyReplay: `int diff` (int.TryParse, else (int)Math.Round(ParseFloat)) added to a `long`
+        // lastTime, so a delta never leaves the i32 range and the sum cannot overflow within MAX_FRAMES frames.
+        let diff = match split[0].parse::<i32>() {
+            Ok(d) => i64::from(d),
+            Err(_) => {
+                let v = split[0].parse::<f64>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
+                if !v.is_finite() {
+                    return Err(OsrError::Frames(format!("{part:?}: not a finite number")));
+                }
+                i64::from(v.round() as i32)
+            }
         };
         let float = |s: &str| s.parse::<f32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")));
         // lazer: Parsing.ParseFloat refuses NaN and infinity and clamps to MAX_COORDINATE_VALUE
         let clamp = |v: f32| if v.is_finite() { v.clamp(-131_072.0, 131_072.0) } else { 0.0 };
         let (x, y) = (clamp(float(split[1])?), clamp(float(split[2])?));
         let state = split[3].parse::<i32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
-        last_time += diff;
+        if legacy.len() >= MAX_FRAMES {
+            return Err(OsrError::Frames(format!("more than {MAX_FRAMES} frames")));
+        }
+        last_time = last_time.saturating_add(diff);
         legacy.push((last_time as f64, x, y, state));
     }
 
@@ -510,6 +537,38 @@ fn fingerprint(data: &[u8]) -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_declared_size_is_refused_without_allocating() {
+        let mut d = vec![0x5D, 0, 0, 0x10, 0];
+        d.extend_from_slice(&(1u64 << 40).to_le_bytes());
+        d.extend_from_slice(&[0; 8]);
+        assert!(matches!(decompress(&d), Err(OsrError::Lzma(_))));
+    }
+
+    #[test]
+    fn a_stream_longer_than_its_limit_is_refused() {
+        let mut enc = Vec::new();
+        {
+            let opts = lzma_rust2::LzmaOptions::default();
+            let mut w = lzma_rust2::LzmaWriter::new_use_header(&mut enc, &opts, Some(100_000)).unwrap();
+            w.write_all(&vec![b'x'; 100_000]).unwrap();
+            w.finish().unwrap();
+        }
+        assert_eq!(decompress_with(&enc, 100_000).unwrap().len(), 100_000);
+        assert!(matches!(decompress_with(&enc, 50_000), Err(OsrError::Lzma(_))));
+    }
+
+    #[test]
+    fn frame_deltas_follow_lazers_int_then_float_parse() {
+        // 2147483648 does not fit an int: lazer falls back to Math.Round(float) cast to int
+        let f = parse_frames("10|1|2|0,2147483648|1|2|0,5.4|1|2|0").unwrap();
+        assert_eq!(f.len(), 3);
+        assert!(parse_frames("NaN|1|2|0").is_err());
+        // a run of maximal deltas cannot overflow the i64 clock
+        let many = vec!["2147483647|1|2|0"; 1000].join(",");
+        assert_eq!(parse_frames(&many).unwrap().len(), 1000);
+    }
 
     fn frames() -> Vec<ReplayFrame> {
         (0..50).map(|i| ReplayFrame { time: 1000.0 + f64::from(i) * 8.0, x: 100.0 + i as f32 * 2.5, y: 200.0 - i as f32, left: i % 7 < 3, right: i % 11 == 0 }).collect()

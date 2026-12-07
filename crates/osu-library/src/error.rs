@@ -16,6 +16,8 @@ pub enum LibraryError {
     BadHash(String),
     #[error("zip entry {0:?} would leave the target folder; nothing was imported")]
     UnsafeEntry(String),
+    #[error("{path}: {reason}; nothing was imported")]
+    TooLarge { path: PathBuf, reason: String },
     #[error("{0}: no osu!standard difficulty in this set")]
     NoStandardDifficulty(PathBuf),
     #[error("no file named {name:?} in the set")]

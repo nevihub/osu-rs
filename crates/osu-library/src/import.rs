@@ -41,6 +41,9 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
     let zerr = |e| LibraryError::Zip { path: osz.to_path_buf(), source: e };
     let mut zip = zip::ZipArchive::new(file).map_err(zerr)?;
 
+    if zip.len() > LIMITS.entries {
+        return Err(LibraryError::TooLarge { path: osz.to_path_buf(), reason: format!("{} entries, more than the {} allowed", zip.len(), LIMITS.entries) });
+    }
     // Check every entry before writing anything.
     let mut entries = Vec::new();
     for i in 0..zip.len() {
@@ -99,24 +102,53 @@ fn same_osu_files(a: &Path, b: &Path) -> bool {
     matches!((osu(a), osu(b)), (Some(x), Some(y)) if x == y)
 }
 
-fn unpack(
+/// Limits on one `.osz`, so a hostile or broken archive cannot fill the disk or memory. Far above any real set (a set with a
+/// video is about 200 MB and a few hundred files).
+#[derive(Clone, Copy)]
+struct UnpackLimits {
+    per_entry: u64,
+    total: u64,
+    entries: usize,
+}
+
+const LIMITS: UnpackLimits = UnpackLimits { per_entry: 1 << 30, total: 2 << 30, entries: 10_000 };
+
+fn unpack(zip: &mut zip::ZipArchive<fs::File>, entries: &[(usize, String)], tmp: &Path, osz: &Path) -> Result<(), LibraryError> {
+    unpack_with(zip, entries, tmp, osz, LIMITS)
+}
+
+fn unpack_with(
     zip: &mut zip::ZipArchive<fs::File>,
     entries: &[(usize, String)],
     tmp: &Path,
     osz: &Path,
+    limits: UnpackLimits,
 ) -> Result<(), LibraryError> {
+    let too_large = |reason: String| LibraryError::TooLarge { path: osz.to_path_buf(), reason };
+    if entries.len() > limits.entries {
+        return Err(too_large(format!("{} entries, more than the {} allowed", entries.len(), limits.entries)));
+    }
     fs::create_dir_all(tmp).map_err(|e| LibraryError::io(tmp, e))?;
+    let mut total = 0u64;
     for (i, rel) in entries {
-        let mut f = zip
+        let f = zip
             .by_index(*i)
             .map_err(|e| LibraryError::Zip { path: osz.to_path_buf(), source: e })?;
         let out = tmp.join(rel);
         if let Some(parent) = out.parent() {
             fs::create_dir_all(parent).map_err(|e| LibraryError::io(parent, e))?;
         }
-        let mut data = Vec::new();
-        f.read_to_end(&mut data).map_err(|e| LibraryError::io(osz, e))?;
-        fs::write(&out, data).map_err(|e| LibraryError::io(&out, e))?;
+        // the declared size is not trusted: the copy itself stops one byte past the cap
+        let cap = limits.per_entry.min(limits.total - total);
+        let mut file = fs::File::create(&out).map_err(|e| LibraryError::io(&out, e))?;
+        let n = std::io::copy(&mut f.take(cap + 1), &mut file).map_err(|e| LibraryError::io(osz, e))?;
+        if n > limits.per_entry {
+            return Err(too_large(format!("entry {rel:?} is larger than {} bytes", limits.per_entry)));
+        }
+        total += n;
+        if total > limits.total {
+            return Err(too_large(format!("the contents are larger than {} bytes", limits.total)));
+        }
     }
     Ok(())
 }
@@ -214,4 +246,59 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     }
     set.files = SetFiles::Dir { dir: dir.to_path_buf(), names };
     Ok(Some(set))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_zip(path: &Path, entries: &[(&str, usize)]) {
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, len) in entries {
+            z.start_file(*name, opts).unwrap();
+            z.write_all(&vec![b'a'; *len]).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    fn run(entries: &[(&str, usize)], limits: UnpackLimits) -> (Result<(), LibraryError>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let osz = dir.path().join("a.osz");
+        make_zip(&osz, entries);
+        let mut zip = zip::ZipArchive::new(fs::File::open(&osz).unwrap()).unwrap();
+        let list: Vec<(usize, String)> = (0..zip.len()).map(|i| (i, entries[i].0.to_string())).collect();
+        let tmp = dir.path().join("tmp");
+        let r = unpack_with(&mut zip, &list, &tmp, &osz, limits);
+        (r, dir)
+    }
+
+    const SMALL: UnpackLimits = UnpackLimits { per_entry: 1000, total: 1500, entries: 3 };
+
+    #[test]
+    fn within_limits_unpacks() {
+        let (r, dir) = run(&[("a.osu", 900), ("b.png", 500)], SMALL);
+        r.unwrap();
+        assert_eq!(fs::metadata(dir.path().join("tmp/a.osu")).unwrap().len(), 900);
+    }
+
+    #[test]
+    fn one_entry_over_the_cap_is_refused_and_stops_writing() {
+        let (r, dir) = run(&[("a.osu", 1_000_000)], SMALL);
+        assert!(matches!(r, Err(LibraryError::TooLarge { .. })), "{r:?}");
+        assert!(fs::metadata(dir.path().join("tmp/a.osu")).unwrap().len() <= 1001);
+    }
+
+    #[test]
+    fn the_total_over_the_cap_is_refused() {
+        let (r, _d) = run(&[("a", 900), ("b", 900)], SMALL);
+        assert!(matches!(r, Err(LibraryError::TooLarge { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn too_many_entries_are_refused() {
+        let (r, _d) = run(&[("a", 1), ("b", 1), ("c", 1), ("d", 1)], SMALL);
+        assert!(matches!(r, Err(LibraryError::TooLarge { .. })), "{r:?}");
+    }
 }
