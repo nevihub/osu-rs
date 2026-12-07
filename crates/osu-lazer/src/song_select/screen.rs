@@ -284,17 +284,14 @@ impl SongSelectScreen {
     /// Typed text goes to the search box (`HoldFocus`).
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
         // an open dropdown menu has the focus: its search text box takes the text
-        if self.filter.dropdown_type(s) {
+        if self.filter.dropdown_type(tree, s) {
             return;
         }
         self.filter.type_text(tree, s);
     }
 
     pub fn backspace(&mut self, tree: &mut Tree) {
-        if self.filter.dropdown_backspace() {
-            return;
-        }
-        self.filter.backspace(tree);
+        self.filter.edit_key(tree, crate::text_edit::EditKey::BackSpace);
     }
 
     /// The screen's key bindings. Returns whether the key was consumed.
@@ -302,8 +299,7 @@ impl SongSelectScreen {
         match key {
             // lazer: FocusedTextBox.OnPressed (GlobalAction.Back): a non-empty text is cleared and the press consumed, else the screen exits
             ScreenKey::Escape => {
-                if !self.filter.search_text().is_empty() {
-                    self.filter.set_search_text(tree, "");
+                if self.filter.clear_search(tree) {
                     true
                 } else {
                     self.out.push(ScreenEvent::Exit);

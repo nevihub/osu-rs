@@ -282,8 +282,8 @@ impl DetailsArea {
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
-    // shortcut: no avatar, flag, personal best bar or row fade-in, and the date's full-date tooltip is not attached (the tooltip layer is the host's).
-    // Upgrade with the offline guest avatar (`Online/avatar-guest`) and the tooltip provider.
+    // shortcut: no flag, personal best bar or row fade-in, and the date's full-date tooltip is not attached (the tooltip layer is the host's).
+    // Upgrade with the tooltip provider.
     pub fn set_scores(&mut self, tree: &mut Tree, input: &mut InputManager, scores: &[LeaderboardScore]) {
         self.all_scores = scores.to_vec();
         self.rebuild_rows(tree, input);
@@ -685,6 +685,31 @@ fn message_placeholder(tree: &mut Tree, parent: NodeId, message: &str) -> TextFl
 }
 
 
+/// lazer: `BeatmapLeaderboardScore.avatar_size`
+const AVATAR_SIZE: f32 = 50.0;
+
+/// A `ClickableAvatar` with its content and the `DrawableAvatar` of a user with no picture of their own: the guest avatar, fitted.
+/// `shear` and `scale` are what `BeatmapLeaderboardScore.createAvatar` puts on the leaderboard's (a result panel passes none).
+// shortcut: the `HoverClickSounds` child of the `ClickableAvatar` is not added (it needs the input manager), so hovering the picture plays
+// nothing of its own; the row's own sounds still play. Upgrade when the row builder gets the manager.
+pub(crate) fn add_clickable_avatar(tree: &mut Tree, parent: NodeId, guest: Option<Texture>, shear: Vec2, scale: f32) -> NodeId {
+    let c = named(tree, parent, "ClickableAvatar");
+    rel(tree, c, Axes::BOTH);
+    tree.set_anchor(c, Anchor::CENTRE);
+    tree.set_origin(c, Anchor::CENTRE);
+    tree.set_shear(c, shear);
+    tree.set_scale(c, v2(scale, scale));
+    let content = tree.add(c, Kind::Container);
+    rel(tree, content, Axes::BOTH);
+    let a = tree.add(content, Kind::Sprite);
+    tree.set_type_name(a, "DrawableAvatar");
+    tree.set_texture(a, guest);
+    rel(tree, a, Axes::BOTH);
+    centre(tree, a);
+    tree.set_fill_mode(a, FillMode::Fit);
+    c
+}
+
 /// `OsuSpriteText` helper: anchor and origin together.
 fn placed(tree: &mut Tree, t: NodeId, a: Anchor) {
     tree.set_anchor(t, a);
@@ -751,12 +776,22 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     let cover = fill_box(tree, inner);
     tree.set_colour(cover, gradient_h(Color4::new(1.0, 1.0, 1.0, 0.1), Color4::new(0.133, 0.165, 0.153, 1.0)));
 
+    // lazer: the avatar cell of the row's grid: `UpdateableAvatar` (`DelayedLoadWrapper` > `ClickableAvatar` > content > `DrawableAvatar`) in a
+    // 50 x 50 masked container; there is no online user, so the avatar shows `Online/avatar-guest`
+    let avatar_clip = tree.add(inner, Kind::Container);
+    tree.set_size(avatar_clip, v2(AVATAR_SIZE, AVATAR_SIZE));
+    tree.set_masking(avatar_clip, true);
+    tree.set_corner_radius(avatar_clip, CORNER);
+    let wrapper = named(tree, avatar_clip, "DelayedLoadWrapper");
+    tree.set_size(wrapper, v2(AVATAR_SIZE, AVATAR_SIZE));
+    add_clickable_avatar(tree, wrapper, icons.avatar_guest.clone(), v2(-SHEAR.x, 0.0), 1.1);
+
     let info = tree.add(inner, Kind::Container);
     tree.set_anchor(info, Anchor::CENTRE_LEFT);
     tree.set_origin(info, Anchor::CENTRE_LEFT);
     tree.set_shear(info, unshear);
     tree.set_auto_size_axes(info, Axes::BOTH);
-    tree.set_padding(info, MarginPadding { left: CORNER + 20.0, ..MarginPadding::default() });
+    tree.set_padding(info, MarginPadding { left: AVATAR_SIZE + CORNER, ..MarginPadding::default() });
     let date = crate::hud::util::osu_text(tree, info, &super::humanize::short_relative(sc.date_ms, super::humanize::current_now_ms()), font(Typeface::Torus, 12.0, FontWeight::Regular));
     tree.set_colour(date, col(p.content2()));
     let name = crate::hud::util::osu_text(tree, info, &sc.name, font(Typeface::Torus, 20.0, FontWeight::SemiBold));

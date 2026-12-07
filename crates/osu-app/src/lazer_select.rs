@@ -699,7 +699,7 @@ impl LazerSelect {
             .map(|(i, r)| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms, misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
-        self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, ..Default::default() });
+        self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, delete: true, ..Default::default() });
         self.host.set_scores(&list);
     }
 

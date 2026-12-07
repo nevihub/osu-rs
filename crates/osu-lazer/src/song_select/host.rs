@@ -54,6 +54,10 @@ pub enum HostEvent {
     PresetsChanged(Vec<crate::mod_select::presets::ModPreset>),
     /// an item of a local score's context menu was chosen
     Details(super::details::DetailsEvent),
+    /// the hold on `LocalScoreDeleteDialog`'s button completed: delete this score (`ScoreManager.Delete`)
+    DeleteScore(super::details::LeaderboardScore),
+    /// the hold on `BeatmapClearScoresDialog`'s button completed: clear the selected difficulty's local scores (`BeatmapManager.ClearAllScores`)
+    ClearScores,
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -175,6 +179,7 @@ pub struct SongSelectHost {
     time: f64,
     keys_down: Vec<HostKey>,
     shift: bool,
+    ctrl: bool,
     /// the last mouse position (window pixels), for the cursor
     pub mouse: Option<Vec2>,
     /// The menu cursor is drawn (off while another layer draws its own cursor over the screen).
@@ -190,6 +195,12 @@ pub struct SongSelectHost {
     /// the mod presets the preset column lists (lazer's and osu-rs's own)
     presets: Vec<crate::mod_select::presets::ModPreset>,
     mods_close: bool,
+    /// lazer's `DialogOverlay` (the game's, above the screens)
+    pub dialogs: crate::dialog::DialogOverlay,
+    dialog_pending: crate::report::Pending,
+    dialog_fixups: crate::results::accuracy::Fixups,
+    dialog_events: Rc<RefCell<Vec<HostEvent>>>,
+    trash: Option<Texture>,
 }
 
 impl SongSelectHost {
@@ -228,6 +239,8 @@ impl SongSelectHost {
         let mut footer = Footer::build(&mut tree, &mut input, options.popovers.content(), &env, assets);
         footer.show(&mut tree);
         // lazer: OsuGameBase wraps the game's screens in an `OsuTooltipContainer`, so its tooltip is over them (and under the cursor)
+        let dialogs = crate::dialog::add_dialog_overlay(&mut tree, &mut input, content);
+        let trash = env.glyphs.trash.clone();
         let mut tooltips = OsuTooltipContainer::new(&mut tree, content, None);
         // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
         let cursor = tree.add(content, Kind::Sprite);
@@ -259,6 +272,7 @@ impl SongSelectHost {
             time: 0.0,
             keys_down: Vec::new(),
             shift: false,
+            ctrl: false,
             mouse: None,
             cursor_visible: true,
             menu_cursor_size: MENU_CURSOR_SIZE,
@@ -268,7 +282,49 @@ impl SongSelectHost {
             mods: None,
             presets: Vec::new(),
             mods_close: false,
+            dialogs,
+            dialog_pending: Default::default(),
+            dialog_fixups: Default::default(),
+            dialog_events: Rc::default(),
+            trash,
         }
+    }
+
+    /// lazer: BeatmapLeaderboardScore context menu `Delete`: `dialogOverlay.Push(new LocalScoreDeleteDialog(score))`.
+    fn ask_delete_score(&mut self, score: super::details::LeaderboardScore) {
+        // lazer: ScoreRank's `Description` attribute (the text `{score.Rank}` shows in the dialog's body)
+        let rank = match score.rank.as_str() {
+            "XH" => "SS+",
+            "X" => "SS",
+            "SH" => "S+",
+            other => other,
+        };
+        let accuracy = format!("{:.2}%", score.accuracy * 100.0);
+        let events = self.dialog_events.clone();
+        let s = score.clone();
+        let content = crate::dialog::local_score_delete_content(self.trash.clone(), &score.name, &accuracy, rank, Box::new(move |_, _| events.borrow_mut().push(HostEvent::DeleteScore(s.clone()))));
+        self.push_dialog(content);
+    }
+
+    /// lazer: the Options popover's `Clear all local scores`: `dialogOverlay.Push(new BeatmapClearScoresDialog(beatmap, ...))`.
+    fn ask_clear_scores(&mut self) {
+        let title = self
+            .screen
+            .selected
+            .and_then(|(s, d)| {
+                let set = self.screen.model.sets.get(s as usize)?;
+                let diff = set.difficulties.get(d as usize)?;
+                Some(format!("{} - {} [{}]", set.artist, set.title, diff.name))
+            })
+            .unwrap_or_default();
+        let events = self.dialog_events.clone();
+        let content = crate::dialog::beatmap_clear_scores_content(self.trash.clone(), &title, Box::new(move |_, _| events.borrow_mut().push(HostEvent::ClearScores)));
+        self.push_dialog(content);
+    }
+
+    fn push_dialog(&mut self, content: crate::dialog::DialogContent) {
+        let dialog = self.dialogs.create_dialog(&mut self.tree, &mut self.input, content, self.playback.clone(), &self.dialog_fixups);
+        self.dialogs.push(&dialog);
     }
 
     pub fn size(&self) -> [f32; 2] {
@@ -397,7 +453,7 @@ impl SongSelectHost {
     /// Typed text goes to the search box (`HoldFocus`).
     pub fn type_text(&mut self, s: &str) {
         // the popover has the focus (`ChangeFocus(this)`): the search box gets no text
-        if self.options_open() {
+        if self.options_open() || self.dialogs.is_visible() {
             return;
         }
         // the mod overlay's search box takes the text; the song select's search does not get it while the overlay is open
@@ -411,11 +467,28 @@ impl SongSelectHost {
     }
 
     pub fn backspace(&mut self) {
-        if self.mods_open() {
+        if self.mods_open() || self.dialogs.is_visible() {
             // the key press `Backspace` reaches the overlay through `key` as well: nothing more to do here
             return;
         }
         self.screen.backspace(&mut self.tree);
+    }
+
+    /// The text editing key of a window key (`None`: it is not one; the letters are the clipboard keys with Control held).
+    fn search_edit_key(&self, key: HostKey) -> Option<crate::text_edit::EditKey> {
+        use crate::text_edit::EditKey;
+        Some(match key {
+            HostKey::Left => EditKey::Left,
+            HostKey::Right => EditKey::Right,
+            HostKey::Home => EditKey::Home,
+            HostKey::End => EditKey::End,
+            HostKey::Delete => EditKey::Delete,
+            HostKey::Letter('A') if self.ctrl => EditKey::A,
+            HostKey::Letter('C') if self.ctrl => EditKey::C,
+            HostKey::Letter('V') if self.ctrl => EditKey::V,
+            HostKey::Letter('X') if self.ctrl => EditKey::X,
+            _ => return None,
+        })
     }
 
     /// Whether any key is down (the selection debounce doubles while one is: `SongSelect.updateDebounce`).
@@ -426,6 +499,29 @@ impl SongSelectHost {
     /// A key press or release. Navigation keys go through the framework's key bindings (`GlobalActionContainer`); the keys without a
     /// framework name (page, home, end) and the screen's own keys act directly.
     pub fn key(&mut self, key: HostKey, down: bool) {
+        // the modifiers of the text boxes (`PlatformAction`s are matched with the keys held)
+        match key {
+            HostKey::Shift => self.shift = down,
+            HostKey::Ctrl => self.ctrl = down,
+            _ => {}
+        }
+        self.screen.filter.set_mods(crate::text_edit::KeyMods { shift: self.shift, ctrl: self.ctrl, alt: false });
+        // `DialogOverlay` (`BlockNonPositionalInput`): the dialog takes every key while it is shown
+        if self.dialogs.is_visible() {
+            if down {
+                let k = match key {
+                    HostKey::Escape => Some(Key::ESCAPE),
+                    HostKey::Enter => Some(Key::parse("Enter")),
+                    HostKey::Space => Some(Key::parse("Space")),
+                    HostKey::Digit(n) => Some(Key::parse(&format!("Number{n}"))),
+                    _ => None,
+                };
+                if let Some(k) = k {
+                    self.dialogs.key_down(&mut self.tree, &mut self.dialog_pending, k);
+                }
+            }
+            return;
+        }
         if self.mods_open() {
             // `ModSelectOverlay`: `GlobalAction.ToggleModSelection` (F1) hides it; Back, Select, Tab, Backspace, the letters (text and the column
             // hotkeys) go to its own key handling; the screen under it gets nothing
@@ -490,7 +586,24 @@ impl SongSelectHost {
                 }
                 return;
             }
+            // the menu's search text box: the caret keys, Delete, Ctrl+A/C/V/X
+            if let Some(e) = self.search_edit_key(key) {
+                if down {
+                    self.screen.filter.edit_key(&mut self.tree, e);
+                }
+                return;
+            }
             if matches!(key, HostKey::Left | HostKey::Right | HostKey::Space) {
+                return;
+            }
+        } else if down
+            && !self.options_open()
+            && let Some(e) = self.search_edit_key(key)
+        {
+            // `SongSelectSearchTextBox` (`HoldFocus`): Delete, Ctrl+A/C/V/X and the word jumps (Ctrl with Left or Right) are its own; Home and End also
+            // reach the carousel (`PlatformAction.MoveToListStart` is bound to the same keys as `LineStart`)
+            let handled = self.screen.filter.edit_key(&mut self.tree, e);
+            if handled && !matches!(key, HostKey::Home | HostKey::End) {
                 return;
             }
         }
@@ -605,6 +718,7 @@ impl SongSelectHost {
             match e {
                 // lazer: ISongSelect.AddToSearch -> FilterControl.AddToSearch
                 super::details::DetailsEvent::AddToSearch(q) => self.screen.filter.add_to_search(&mut self.tree, &q),
+                super::details::DetailsEvent::ScoreMenu(super::details::ScoreMenuAction::Delete, score) => self.ask_delete_score(score),
                 e => out.push(HostEvent::Details(e)),
             }
         }
@@ -620,7 +734,10 @@ impl SongSelectHost {
         }
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(self.menu_cursor_size * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        self.dialogs.update(&mut self.tree, &mut self.input, &mut self.dialog_pending);
         self.tree.update();
+        self.dialog_fixups.update(&mut self.tree);
+        self.screen.filter.after_layout(&mut self.tree);
         // PopoverContainer.UpdateAfterChildren, then the placement shows in this frame's tree
         let clicked = self.options.after_update(&mut self.tree, &mut self.input, &mut self.footer);
         for e in screen_events {
@@ -631,7 +748,20 @@ impl SongSelectHost {
                 e => out.push(HostEvent::Screen(e)),
             }
         }
-        out.extend(clicked.into_iter().map(HostEvent::Options));
+        for action in clicked {
+            if action == OptionsAction::ClearScores {
+                self.ask_clear_scores();
+            } else {
+                out.push(HostEvent::Options(action));
+            }
+        }
+        out.extend(std::mem::take(&mut *self.dialog_events.borrow_mut()));
+        for entry in std::mem::take(&mut self.dialog_pending.0) {
+            if entry.kind == "sample" {
+                let get = |k: &str| entry.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                out.push(HostEvent::Sample(HostSample { name: entry.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0) * get("global_volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) }));
+            }
+        }
         // The samples the mod overlay made outside an input handler (typing in its search box: `OsuTextBox` feedback samples, kept in
         // `ModsLayer.pending` by `key_down` and `text_input`).
         if let Some(m) = self.mods.as_mut() {
@@ -669,6 +799,13 @@ impl SongSelectHost {
             out.push(HostEvent::ModsClosed);
         }
         out.extend(std::mem::take(&mut *self.samples.borrow_mut()).into_iter().map(HostEvent::Sample));
+        // the key samples of the search box and of the open dropdown's text box
+        for entry in self.screen.filter.take_pending() {
+            if entry.kind == "sample" {
+                let get = |k: &str| entry.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                out.push(HostEvent::Sample(HostSample { name: entry.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0) * get("global_volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) }));
+            }
+        }
         out
     }
 

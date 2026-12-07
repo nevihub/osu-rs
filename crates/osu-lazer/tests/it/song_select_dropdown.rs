@@ -119,3 +119,55 @@ fn the_open_dropdown_filters_scrolls_and_chooses_like_lazer() {
     }
     assert!(report.is_empty(), "{}", report.join("\n"));
 }
+
+/// The text box samples of the same run: `UI/dropdown-open` and `-close` with the menu, `Keyboard/key-press-N` for typed characters,
+/// `Keyboard/key-delete` for Backspace and `Keyboard/key-confirm` for Enter, in the oracle's order. (`key-press-1..4` is a random pick of
+/// four; the names compared are normalised to `key-press`, the pitch and the pick follow the process-wide RNG.)
+#[test]
+fn the_dropdown_plays_lazers_key_and_menu_samples() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let assets = root.join(".assets/lazer");
+    let golden_path = root.join("reference/golden/ui/events/song-select-dropdown.json");
+    if !assets.exists() || !golden_path.exists() {
+        skipped!("no .assets/lazer or no song-select-dropdown golden");
+        return;
+    }
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(&golden_path).unwrap()).unwrap();
+    let script: Value = serde_json::from_str(&std::fs::read_to_string(root.join("tools/lazer-oracle/scripts/song-select-dropdown.json")).unwrap()).unwrap();
+    let times: Vec<f64> = golden["snapshots"].as_array().unwrap().iter().map(|s| s["time"].as_f64().unwrap()).collect();
+    let mut sets = check::oracle_sets();
+    sets[0].difficulties[0].length_ms = 93_000.0;
+    sets[0].difficulties[0].bpm = 152.0;
+    with_md5(&root, &mut sets);
+    let colls = collections(&sets);
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: times.clone(), assets, sets, select: Some((0, 0)), script };
+    let mut slice = SongSelectSlice::new(cfg);
+    slice.screen.object_counts = Box::new(|_, _| (111, 133, 1));
+    slice.screen.set_global_beatmap(&mut slice.tree, Some((0, 0)));
+    slice.screen.filter.set_collections(&mut slice.tree, &mut slice.input, &colls);
+    slice.run(times.iter().cloned().fold(0.0, f64::max));
+    let interesting = |e: &&Value| e["kind"] == "sample" && e["name"].as_str().is_some_and(|n| n.starts_with("UI/dropdown") || n.starts_with("Keyboard/"));
+    let names = |trace: &Value| -> Vec<(i64, String)> {
+        trace
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(interesting)
+            .map(|e| {
+                let n = e["name"].as_str().unwrap();
+                let n = if n.starts_with("Keyboard/key-press") { "Keyboard/key-press" } else { n };
+                (e["t"].as_f64().unwrap().round() as i64, n.to_string())
+            })
+            .collect()
+    };
+    let want = names(&golden["trace"]);
+    let got = names(&Value::Array(slice.trace.clone()));
+    // open, close, open, close; four typed texts, one Backspace, one Enter
+    assert_eq!(want.len(), 9, "the oracle's samples: {want:?}");
+    let strip = |v: &[(i64, String)]| v.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(strip(&got), strip(&want), "got {got:?}\nwant {want:?}");
+    // the oracle's frames are a few ms apart in wall time: a sample may land a frame later than the script time
+    for ((tg, n), (tw, _)) in got.iter().zip(&want) {
+        assert!((tg - tw).abs() <= 16, "{n}: at {tg} vs {tw}");
+    }
+}

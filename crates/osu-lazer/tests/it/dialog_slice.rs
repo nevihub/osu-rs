@@ -70,3 +70,50 @@ fn the_dismissed_dialog_leaves_the_tree() {
     assert!(counts[2] < counts[0], "{counts:?}");
     assert_eq!(counts[2], counts[3], "{counts:?}");
 }
+
+fn press_at_button(s: &mut DialogSlice, t: f64, down: bool) {
+    use osu_ui::{Input, MouseButton};
+    let b = s.overlay.current_dialog().unwrap().buttons()[0].node();
+    let size = s.tree.node(b).size;
+    let p = s.tree.to_screen_space(b, osu_ui::v2(size.x / 2.0, size.y / 2.0));
+    s.extra_inputs.push(Input::MouseMove(p));
+    s.extra_inputs.push(Input::MouseButton(MouseButton::Left, down));
+    s.step(t, None);
+}
+
+fn run_to(s: &mut DialogSlice, t: &mut f64, end: f64) {
+    while *t < end {
+        *t += 16.0;
+        s.step(*t, None);
+    }
+}
+
+#[test]
+fn the_dangerous_button_confirms_only_after_a_half_second_hold() {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let mut s = DialogSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, script: serde_json::json!({ "events": [] }), push_at: None });
+    s.step(0.0, None);
+    s.push_local_score_delete();
+    let mut t = 0.0;
+    run_to(&mut s, &mut t, 1000.0);
+    // a 300 ms press is aborted: nothing is deleted
+    press_at_button(&mut s, t, true);
+    let down = t;
+    run_to(&mut s, &mut t, down + 300.0);
+    press_at_button(&mut s, t, false);
+    run_to(&mut s, &mut t, down + 1500.0);
+    assert!(s.answers.borrow().is_empty(), "a 300 ms press must not delete");
+    // a full hold deletes once, 500 ms after the press
+    press_at_button(&mut s, t, true);
+    let down = t;
+    run_to(&mut s, &mut t, down + 700.0);
+    let answers = s.answers.borrow().clone();
+    assert_eq!(answers.len(), 1, "a held press deletes once: {answers:?}");
+    assert!((answers[0].0 - down - 500.0).abs() < 20.0, "confirmed {} ms after the press", answers[0].0 - down);
+    let names: Vec<&str> = s.samples.iter().map(|x| x.1.as_str()).collect();
+    assert!(names.contains(&"UI/dialog-dangerous-tick") && names.contains(&"UI/dialog-dangerous-select"), "{names:?}");
+}

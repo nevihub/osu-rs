@@ -19,6 +19,8 @@ pub struct ResultsTextures {
     pub redo: Option<Texture>,
     pub book: Option<Texture>,
     pub heart_regular: Option<Texture>,
+    /// `Online/avatar-guest` of the `resources/large` store (what a `DrawableAvatar` shows with no online user)
+    pub avatar_guest: Option<Texture>,
     pub glyphs: Glyphs,
 }
 
@@ -31,7 +33,7 @@ impl ResultsTextures {
     /// A missing file leaves its texture `None` (the sprite then draws nothing and has no size).
     pub fn load(assets: &Path) -> ResultsTextures {
         let mut resources = TextureStore::new(assets, "resources", 2.0);
-        let mut t = ResultsTextures { mod_icon: resources.get("Icons/BeatmapDetails/mod-icon"), glyphs: Glyphs::load(assets), ..ResultsTextures::default() };
+        let mut t = ResultsTextures { mod_icon: resources.get("Icons/BeatmapDetails/mod-icon"), avatar_guest: TextureStore::new(assets, "resources/large", 1.0).get("Online/avatar-guest"), glyphs: Glyphs::load(assets), ..ResultsTextures::default() };
         if let Ok(mut icons) = IconStore::load(assets) {
             t.ruleset_osu = icons.osu_icon("RulesetOsu");
             t.mods = crate::mod_select::model::ModDef::all().iter().map(|d| (d.acronym, icons.osu_icon(d.icon))).collect();

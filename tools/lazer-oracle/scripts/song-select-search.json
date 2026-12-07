@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "note": "song select, the search text box (target song-select; the box has the focus, HoldFocus). Type 'hello world', Ctrl+Left twice (word jumps; a plain Left is not the box's: HandleLeftRightArrows is false), Shift+Right (the box refuses SelectForwardChar: it is the carousel's group key), type 'X' (inserted at the caret, nothing replaced), Ctrl+A (select all), BackSpace (removes all), type 'abc', BackSpace, Escape (clears the text: FocusedTextBox Back). Samples: OsuTextBox.PlayFeedbackSample.",
+  "events": [
+    { "t": 3000, "type": "text", "text": "hello world" },
+    { "t": 3600, "type": "key_down", "key": "ControlLeft" },
+    { "t": 3650, "type": "key", "key": "Left" },
+    { "t": 3800, "type": "key", "key": "Left" },
+    { "t": 3950, "type": "key_up", "key": "ControlLeft" },
+    { "t": 5000, "type": "key_down", "key": "ShiftLeft" },
+    { "t": 5050, "type": "key", "key": "Right" },
+    { "t": 5200, "type": "key_up", "key": "ShiftLeft" },
+    { "t": 5800, "type": "text", "text": "X" },
+    { "t": 6400, "type": "key_down", "key": "ControlLeft" },
+    { "t": 6450, "type": "key", "key": "A" },
+    { "t": 6600, "type": "key_up", "key": "ControlLeft" },
+    { "t": 7200, "type": "key", "key": "BackSpace" },
+    { "t": 7800, "type": "text", "text": "abc" },
+    { "t": 8400, "type": "key", "key": "BackSpace" },
+    { "t": 9000, "type": "key", "key": "Escape" }
+  ]
+}

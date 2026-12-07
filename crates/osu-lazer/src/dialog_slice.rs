@@ -40,6 +40,8 @@ pub struct DialogSlice {
     /// The samples the overlay and the dialog asked for, with their times.
     pub samples: Vec<(f64, String)>,
     pub pending: Pending,
+    /// Inputs the next `step` feeds the input manager besides the script's.
+    pub extra_inputs: Vec<Input>,
     sink: Rc<RefCell<Vec<TraceEvent>>>,
     fixups: Fixups,
     snapshot_times: Vec<f64>,
@@ -97,6 +99,7 @@ impl DialogSlice {
             answers: Rc::default(),
             samples: Vec::new(),
             pending: Pending::default(),
+            extra_inputs: Vec::new(),
             sink,
             fixups: Fixups::default(),
             snapshot_times: cfg.snapshot_times,
@@ -121,6 +124,15 @@ impl DialogSlice {
             Box::new(move |_, _| answers.borrow_mut().push((t1.get(), Answer::Confirmed))),
             Some(Box::new(move |_, _| answers2.borrow_mut().push((t2.get(), Answer::Cancelled)))),
         );
+        let dialog = self.overlay.create_dialog(&mut self.tree, &mut self.input, content, LastHoverPlayback::default(), &self.fixups);
+        self.overlay.push(&dialog);
+    }
+
+    /// `dialogOverlay.Push(new LocalScoreDeleteDialog(...))`
+    pub fn push_local_score_delete(&mut self) {
+        let answers = self.answers.clone();
+        let t = self.clock.clone();
+        let content = crate::dialog::local_score_delete_content(None, "Guest", "98.50%", "S", Box::new(move |_, _| answers.borrow_mut().push((t.get(), Answer::Confirmed))));
         let dialog = self.overlay.create_dialog(&mut self.tree, &mut self.input, content, LastHoverPlayback::default(), &self.fixups);
         self.overlay.push(&dialog);
     }
@@ -157,7 +169,7 @@ impl DialogSlice {
             self.push_at = None;
             self.push_confirm_exit(icon);
         }
-        let mut inputs: Vec<Input> = Vec::new();
+        let mut inputs: Vec<Input> = std::mem::take(&mut self.extra_inputs);
         while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
             let e = self.script[self.script_done].clone();
             self.script_done += 1;

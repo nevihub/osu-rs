@@ -17,6 +17,9 @@ use crate::results::scroll::Scroll;
 use crate::scroll_drag::ScrollCmd;
 use super::menu::MenuParts;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
+use crate::report::{Pending, PendingEntry, Reporter, SamplePlay};
+use crate::text_box_view::{play_feedback_sample, TextBoxCfg, TextBoxView};
+use crate::text_edit::{EditKey, Feedback, KeyMods};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -228,8 +231,7 @@ pub(super) enum MenuItems<'a> {
 // lazer: osu-framework Dropdown (header click toggles the menu, a row click selects it, a click elsewhere closes it).
 // Typing into an open menu filters its rows (`DropdownSearchBar.SearchTerm` -> `SearchContainer`, `DropState::set_search`), the keys move the
 // preselection (`DropdownMenu.OnKeyDown`, `FilterControl::dropdown_key`) and the wheel scrolls a menu taller than its `MaxHeight`.
-// shortcut: the search text box shows the typed characters but has no caret movement, selection or word jumps (typing and Backspace at the
-// end of the text only), when a long term matters.
+// The search text box of the open menu is an `OsuTextBox` (`TextBoxView`): caret, selection, word jumps, clipboard, and the key samples.
 
 struct RowParts {
     row: NodeId,
@@ -242,9 +244,18 @@ pub(super) struct Dropdown {
     label_container: NodeId,
     background: NodeId,
     search_bar: NodeId,
-    /// the search text box's character flow (the typed term, one text per character)
-    search_flow: NodeId,
-    shown_search: RefCell<String>,
+    /// the search text box (`DropdownSearchTextBox`): the typed term, its caret and its key samples
+    search: RefCell<TextBoxView>,
+    /// what the search text box did outside an input handler (the key samples), until `take_pending`
+    pending: RefCell<Pending>,
+    /// the clock, from the steps `update` was given (the text box's 15 ms sample guard and its caret beat)
+    now: Cell<f64>,
+    /// `OsuTextBox.sampleLastPlaybackTime` of the confirm sample the menu's Enter plays
+    confirm_last: Cell<f64>,
+    /// the text box has had the focus once (its caret's beat container is loaded)
+    focused_once: Cell<bool>,
+    /// the search bar is shown (`DropdownSearchBar.updateTextBoxVisibility`: it has text)
+    search_visible: Cell<bool>,
     menu: NodeId,
     items: NodeId,
     scroll_content: NodeId,
@@ -274,6 +285,27 @@ const MENU_ROW_HEIGHT: f32 = 20.0;
 impl Dropdown {
     /// lazer: ShearedDropdownHeader.Update: the label's width pads the value area and the search bar.
     pub(super) fn update(&self, tree: &mut Tree, dt: f64) {
+        self.now.set(self.now.get() + dt);
+        // `DropdownSearchBar.Update`: the text box has the focus while the menu is open
+        {
+            let mut s = self.search.borrow_mut();
+            if self.state.open.get() != s.has_focus() {
+                if self.state.open.get() {
+                    s.take_focus(tree);
+                } else {
+                    s.kill_focus(tree);
+                }
+            }
+            // a caret that was never shown has not run `LoadComplete` (no beats): only the clock of the text box moves
+            if s.has_focus() {
+                self.focused_once.set(true);
+            }
+            if self.focused_once.get() {
+                s.update(tree, self.now.get());
+            } else {
+                s.set_clock(self.now.get());
+            }
+        }
         let w = tree.draw_size(self.label_container).x;
         tree.set_padding(self.search_bar, MarginPadding { left: w, ..MarginPadding::default() });
         tree.set_padding(self.background, MarginPadding { left: w - BUTTON_CORNER_RADIUS, ..MarginPadding::default() });
@@ -315,6 +347,25 @@ impl Dropdown {
 
     /// A key while the menu is open (`DropdownMenu.OnKeyDown`, the search text box's Enter, `Back`).
     pub(super) fn key(&self, tree: &Tree, key: NavKey) -> bool {
+        let handled = self.key_inner(tree, key);
+        // `Commit()` closes the menu in `OnCommit` (`dropdown-close`) and then plays the confirm sample of `OnTextCommitted`
+        self.flush_samples();
+        if key == NavKey::Enter {
+            let mut last = self.confirm_last.get();
+            play_feedback_sample(Feedback::TextConfirm, 0.0, self.now.get(), &mut last, &mut *self.pending.borrow_mut());
+            self.confirm_last.set(last);
+        }
+        handled
+    }
+
+    /// The samples the menu's state played (`dropdown-open`, `dropdown-close`) go to the trace.
+    fn flush_samples(&self) {
+        for name in self.state.take_samples() {
+            SamplePlay::new(name).report(&mut *self.pending.borrow_mut());
+        }
+    }
+
+    fn key_inner(&self, tree: &Tree, key: NavKey) -> bool {
         if self.state.key(key) {
             return true;
         }
@@ -335,18 +386,25 @@ impl Dropdown {
         true
     }
 
-    /// Typed text goes to the search term (`DropdownSearchTextBox`).
-    pub(super) fn type_text(&self, s: &str) {
-        let mut t = self.state.search_text();
-        t.extend(s.chars().filter(|c| !c.is_control()));
-        self.state.set_search(&t);
+    /// Typed text goes to the search text box (`DropdownSearchTextBox`), whose text is the search term.
+    pub(super) fn type_text(&self, tree: &mut Tree, s: &str) {
+        if self.search.borrow_mut().insert(tree, s, &mut *self.pending.borrow_mut()) {
+            self.sync_search();
+        }
     }
 
-    pub(super) fn backspace(&self) {
-        let mut t = self.state.search_text();
-        if t.pop().is_some() {
-            self.state.set_search(&t);
+    /// A text editing key of the search text box (Backspace, Delete, Home, End, Ctrl+A, ...). Returns whether it handled the key.
+    pub(super) fn edit_key(&self, tree: &mut Tree, key: EditKey, mods: KeyMods) -> bool {
+        let (handled, changed) = self.search.borrow_mut().edit_key(tree, key, mods, &mut *self.pending.borrow_mut());
+        if changed {
+            self.sync_search();
         }
+        handled
+    }
+
+    fn sync_search(&self) {
+        let term = self.search.borrow().text().to_string();
+        self.state.set_search(&term);
     }
 
     /// Shows what the pointer did: the menu open or closed, the hovered and the chosen row, the value text.
@@ -358,17 +416,16 @@ impl Dropdown {
         let open = st.open.get();
         // the typed term: shown in the search text box, which is visible while it has text (`DropdownSearchBar.updateTextBoxVisibility`)
         let term = st.search_text();
-        if *self.shown_search.borrow() != term {
-            let kids = tree.node(self.search_flow).children.clone();
-            for k in kids {
-                tree.remove(k);
+        {
+            // the menu cleared the term itself (`Back`, closing): the text box follows without a sound
+            let mut v = self.search.borrow_mut();
+            if v.text() != term {
+                v.set_text(tree, &term, &mut Silent);
             }
-            for ch in term.chars() {
-                let n = text(tree, self.search_flow, &ch.to_string(), font(Typeface::Torus, 16.0, FontWeight::Regular));
-                tree.set_shadow(n, false);
-            }
+        }
+        if self.search_visible.get() != !term.is_empty() {
+            self.search_visible.set(!term.is_empty());
             tree.set_alpha(self.search_bar, if term.is_empty() { 0.0 } else { 1.0 });
-            *self.shown_search.borrow_mut() = term;
         }
         if st.take_filter_changed() {
             for (i, r) in self.rows.iter().enumerate() {
@@ -563,16 +620,39 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
     tree.set_alpha(search_bar, 0.0);
     tree.set_always_present(search_bar, true);
     let tbroot = tree.add(search_bar, Kind::Container);
-    let tb = osu_text_box(tree, tbroot, "DropdownSearchTextBox", p.background5(), 16.0, font(Typeface::Torus, 16.0, FontWeight::Regular), "", p.foreground1(), false);
-    rel(tree, tb.root, Axes::BOTH);
-    tree.set_shear(tb.text_container, v2(-SHEAR.x, 0.0));
-    tree.set_alpha(tb.placeholder, 0.0);
-    let search_flow = tb.text_flow;
-    let _ = tb.caret;
+    tree.set_type_name(tbroot, "DropdownSearchTextBox");
+    tree.set_masking(tbroot, true);
+    tree.set_corner_radius(tbroot, 5.0);
+    rel(tree, tbroot, Axes::BOTH);
+    let search = TextBoxView::build(
+        tree,
+        tbroot,
+        TextBoxCfg {
+            font: font(Typeface::Torus, 16.0, FontWeight::Regular),
+            font_size: 16.0,
+            background: p.background5(),
+            background_focused: p.background5(),
+            selection_colour: p.background1(),
+            commit_colour: p.highlight1(),
+            placeholder_text: String::new(),
+            placeholder_font: font(Typeface::Torus, 16.0, FontWeight::Regular),
+            placeholder_colour: p.foreground1(),
+            placeholder_margin: 0.0,
+            placeholder_type: None,
+            placeholder_tween: false,
+            focused: false,
+            text_shear: -SHEAR.x,
+            caret_start_width: 0.0,
+        },
+    );
+    tree.set_alpha(search.placeholder, 0.0);
+    // the menu's text box has not been focused yet: its caret's beat container has not run `LoadComplete`
+    search.set_unloaded_caret(tree);
     let click = named(tree, header, "ClickHandler");
     rel(tree, click, Axes::BOTH);
     add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
     let state = Rc::new(DropState::default());
+    state.report_samples.set(true);
     // the header opens and closes the menu
     tree.set_input(click, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     {
@@ -583,6 +663,10 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
                 EventKind::Click { button: MouseButton::Left, .. } => {
                     st.toggle();
                     ctx.report("sample", "UI/default-select", &[]);
+                    // `OsuDropdownMenu.AnimateOpen` / `AnimateClose`
+                    for name in st.take_samples() {
+                        SamplePlay::new(name).report(ctx);
+                    }
                     true
                 }
                 _ => false,
@@ -595,10 +679,12 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
         let st = state.clone();
         input.set_handler(
             root,
-            Box::new(move |_tree, _ctx, ev| {
+            Box::new(move |_tree, ctx, ev| {
                 if matches!(ev.kind, EventKind::FocusLost { .. }) {
-                    st.open.set(false);
-                    st.preselected.set(None);
+                    st.close();
+                    for name in st.take_samples() {
+                        SamplePlay::new(name).report(ctx);
+                    }
                 }
                 false
             }),
@@ -655,8 +741,12 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
         label_container,
         background,
         search_bar,
-        search_flow,
-        shown_search: RefCell::new(String::new()),
+        search: RefCell::new(search),
+        pending: RefCell::new(Pending::default()),
+        now: Cell::new(0.0),
+        confirm_last: Cell::new(f64::MIN),
+        search_visible: Cell::new(false),
+        focused_once: Cell::new(false),
         menu,
         items: menu_items,
         scroll_content: menu_scroll,
@@ -957,11 +1047,15 @@ fn scoped_beatmap_set_display(tree: &mut Tree, input: &mut InputManager, parent:
 pub struct FilterControl {
     pub root: NodeId,
     /// the oracle's `CellContainer` of the dropdown row and the slider row are laid out by their grids
-    search_text: String,
-    placeholder: NodeId,
+    /// `SongSelectSearchTextBox`: lazer's `OsuTextBox`, always focused unless a dropdown menu has the focus (`HoldFocus`)
+    search: TextBoxView,
+    /// the samples the search box played while typing, until `take_pending`
+    pending: Pending,
+    /// the clock, from the steps `update` was given
+    now: f64,
+    /// the modifier keys held (the text box's `PlatformAction`s)
+    mods: KeyMods,
     status: NodeId,
-    text_container: NodeId,
-    text_flow: NodeId,
     sort: SortMode,
     group: GroupMode,
     sort_text: NodeId,
@@ -1111,13 +1205,32 @@ impl FilterControl {
         tree.set_grid_dimensions(sgrid, &[], &[Dimension::DISTRIBUTED, Dimension::with_mode(GridSizeMode::Absolute, 50.0)]);
         let tcell = cell(tree, sgrid, 0, Kind::Container);
         // the inner text box is the cell's content: build it as the cell's child instead
-        let tb = osu_text_box(tree, tcell, "InnerTextBox", p.background4(), 21.0, font(Typeface::Torus, 21.0, FontWeight::SemiBold), "search...", p.foreground1(), true);
-        tree.set_type_name(tb.placeholder, "SearchPlaceholder");
-        tree.set_corner_radius(tb.root, BUTTON_CORNER_RADIUS);
-        rel(tree, tb.root, Axes::BOTH);
-        centre_left(tree, tb.root);
-        tree.set_shear(tb.text_container, v2(-SHEAR.x, 0.0));
-        tree.set_shadow(tb.placeholder, false);
+        tree.set_type_name(tcell, "InnerTextBox");
+        tree.set_masking(tcell, true);
+        let tb = TextBoxView::build(
+            tree,
+            tcell,
+            TextBoxCfg {
+                font: font(Typeface::Torus, 20.0, FontWeight::SemiBold),
+                font_size: 21.0,
+                background: p.background4(),
+                background_focused: p.background4(),
+                selection_colour: p.background1(),
+                commit_colour: p.highlight1(),
+                placeholder_text: "search...".to_string(),
+                placeholder_font: font(Typeface::Torus, 21.0, FontWeight::SemiBold),
+                placeholder_colour: p.foreground1(),
+                placeholder_margin: 0.0,
+                placeholder_type: Some("SearchPlaceholder"),
+                placeholder_tween: true,
+                focused: true,
+                text_shear: -SHEAR.x,
+                caret_start_width: 0.0,
+            },
+        );
+        tree.set_corner_radius(tcell, BUTTON_CORNER_RADIUS);
+        rel(tree, tcell, Axes::BOTH);
+        centre_left(tree, tcell);
         // lazer: ShearedFilterTextBox: the status text under the text, the text container shortened by its height
         tree.set_height(tb.text_container, 0.5 * (54.0 - 12.0) / 54.0);
         tree.set_margin(tb.text_container, MarginPadding { bottom: 12.0, ..MarginPadding::default() });
@@ -1189,11 +1302,11 @@ impl FilterControl {
 
         FilterControl {
             root,
-            search_text: String::new(),
-            placeholder: tb.placeholder,
+            pending: Pending::default(),
+            now: 0.0,
+            mods: KeyMods::default(),
             status,
-            text_container: tb.text_container,
-            text_flow: tb.text_flow,
+            search: tb,
             sort: SortMode::Title,
             group: GroupMode::None,
             sort_text: sort.value_text,
@@ -1212,7 +1325,7 @@ impl FilterControl {
     }
 
     pub fn search_text(&self) -> &str {
-        &self.search_text
+        self.search.text()
     }
 
     /// The criteria the controls make (lazer: FilterControl.CreateCriteria).
@@ -1229,7 +1342,7 @@ impl FilterControl {
         if self.upper != STARS_MAXIMUM {
             c.star_difficulty.max = Some(self.upper);
         }
-        c.apply_queries(&self.search_text);
+        c.apply_queries(self.search.text());
         c
     }
 
@@ -1333,16 +1446,9 @@ impl FilterControl {
     }
 
     /// Typed text for the open dropdown's search text box. Returns whether one was open.
-    pub fn dropdown_type(&mut self, s: &str) -> bool {
+    pub fn dropdown_type(&mut self, tree: &mut Tree, s: &str) -> bool {
         let Some(d) = self.dropdowns.iter().find(|d| d.is_open()) else { return false };
-        d.type_text(s);
-        true
-    }
-
-    /// Backspace for the open dropdown's search text box. Returns whether one was open.
-    pub fn dropdown_backspace(&mut self) -> bool {
-        let Some(d) = self.dropdowns.iter().find(|d| d.is_open()) else { return false };
-        d.backspace();
+        d.type_text(tree, s);
         true
     }
 
@@ -1355,39 +1461,69 @@ impl FilterControl {
 
     /// Replaces the search text (the text box's `Current`).
     pub fn set_search_text(&mut self, tree: &mut Tree, s: &str) {
-        if self.search_text == s {
-            return;
+        if self.search.set_text(tree, s, &mut Silent) {
+            self.dirty = true;
         }
-        self.search_text = s.to_string();
-        let empty = s.is_empty();
-        // lazer: SearchPlaceholder.Show / Hide
-        tree.apply_op(self.placeholder, Op::MoveToY { y: if empty { 0.0 } else { 3.0 }, duration: 250.0, easing: Easing::OutQuint });
-        tree.apply_op(self.placeholder, Op::FadeTo { alpha: if empty { 1.0 } else { 0.0 }, duration: 250.0, easing: Easing::OutQuint });
-        self.rebuild_text(tree);
-        self.dirty = true;
     }
 
-    /// Typed characters (lazer: TextBox.InsertString at the caret, which sits at the end here).
+    /// Typed characters (`TextBox.OnTextInput`: replace the selection, insert at the caret, play the key sample).
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
-        let mut t = self.search_text.clone();
-        t.push_str(s);
-        self.set_search_text(tree, &t);
+        if self.search.insert(tree, s, &mut self.pending) {
+            self.dirty = true;
+        }
     }
 
     /// lazer: FilterControl.AddToSearch (a clicked source, tag or genre of the details area): appended after a space unless it is in there.
     pub fn add_to_search(&mut self, tree: &mut Tree, query: &str) {
-        if self.search_text.contains(query) {
+        if self.search.text().contains(query) {
             return;
         }
-        let t = if self.search_text.trim().is_empty() { query.to_string() } else { format!("{} {}", self.search_text.trim(), query) };
+        let t = if self.search.text().trim().is_empty() { query.to_string() } else { format!("{} {}", self.search.text().trim(), query) };
         self.set_search_text(tree, &t);
     }
 
-    pub fn backspace(&mut self, tree: &mut Tree) {
-        let mut t = self.search_text.clone();
-        if t.pop().is_some() {
-            self.set_search_text(tree, &t);
+    /// lazer: `FocusedTextBox.OnPressed(GlobalAction.Back)` with text in the box: it is cleared (and the press consumed).
+    pub fn clear_search(&mut self, tree: &mut Tree) -> bool {
+        if self.search.text().is_empty() {
+            return false;
         }
+        self.search.set_text(tree, "", &mut Silent);
+        self.search.feedback(Feedback::TextRemove, &mut self.pending);
+        self.dirty = true;
+        true
+    }
+
+    /// The modifier keys held (Shift, Control): what the text boxes' `PlatformAction`s are matched with.
+    pub fn set_mods(&mut self, mods: KeyMods) {
+        self.mods = mods;
+    }
+
+    /// A text editing key (`PlatformAction`: Backspace, Delete, Home, End, Ctrl+A, C, V, X, the arrows with Ctrl or Shift) for the focused text
+    /// box: the open dropdown's, else the search box. Returns whether the box took the key.
+    pub fn edit_key(&mut self, tree: &mut Tree, key: EditKey) -> bool {
+        let mods = self.mods;
+        if let Some(d) = self.dropdowns.iter().find(|d| d.is_open()) {
+            return d.edit_key(tree, key, mods);
+        }
+        // `FilterControl`'s `SongSelectSearchTextBox.HandleLeftRightArrows` is false (a plain Left or Right is the carousel's) and its
+        // `OnPressed(PlatformAction)` refuses `SelectBackwardChar` and `SelectForwardChar` (Shift+Left and Shift+Right are the group keys)
+        if matches!(key, EditKey::Left | EditKey::Right) && !mods.ctrl {
+            return false;
+        }
+        let (handled, changed) = self.search.edit_key(tree, key, mods, &mut self.pending);
+        if changed {
+            self.dirty = true;
+        }
+        handled
+    }
+
+    /// The samples the text boxes played since the last call (the trace entries of `Pending`).
+    pub fn take_pending(&mut self) -> Vec<PendingEntry> {
+        let mut out = std::mem::take(&mut self.pending.0);
+        for d in &self.dropdowns {
+            out.append(&mut d.pending.borrow_mut().0);
+        }
+        out
     }
 
     /// The "N matches" status text (lazer: `ShearedSearchTextBox.StatusText`).
@@ -1396,22 +1532,27 @@ impl FilterControl {
         tree.set_text(self.status, &s);
     }
 
-    fn rebuild_text(&mut self, tree: &mut Tree) {
-        let kids = tree.node(self.text_flow).children.clone();
-        for k in kids {
-            tree.remove(k);
+    /// `UpdateAfterChildren` of the text boxes: the caret and the placeholder, once the characters are laid out (run after the frame's layout).
+    pub fn after_layout(&mut self, tree: &mut Tree) {
+        self.search.update_after_children(tree);
+        for d in &self.dropdowns {
+            d.search.borrow_mut().update_after_children(tree);
         }
-        let f = font(Typeface::Torus, 21.0, FontWeight::SemiBold);
-        let t = self.search_text.clone();
-        for ch in t.chars() {
-            let n = text(tree, self.text_flow, &ch.to_string(), f.clone());
-            tree.set_shadow(n, false);
-        }
-        let _ = self.text_container;
     }
 
     /// lazer: ShearedSliderBar.UpdateAfterChildren (the left and right boxes), DifficultyRangeSlider.updateBorderDisplay.
     pub fn update(&mut self, tree: &mut Tree, dt: f64) {
+        self.now += dt;
+        // `HoldFocus`: the search box has the focus unless a dropdown menu took it (and takes it back when the menu closes)
+        let want = !self.dropdown_open();
+        if want != self.search.has_focus() {
+            if want {
+                self.search.take_focus(tree);
+            } else {
+                self.search.kill_focus(tree);
+            }
+        }
+        self.search.update(tree, self.now);
         // lazer: ShearedDropdownHeader.Update
         for d in &self.dropdowns {
             d.update(tree, dt);
@@ -1460,4 +1601,11 @@ impl FilterControl {
         }
         let _ = self.slider.root;
     }
+}
+
+/// A reporter that drops everything (a change the program made, not the user's input: no sample plays).
+struct Silent;
+
+impl Reporter for Silent {
+    fn report(&mut self, _kind: &str, _event: &str, _details: &[(&str, String)]) {}
 }

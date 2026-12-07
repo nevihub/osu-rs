@@ -76,6 +76,11 @@ impl DialogButton {
         self.inner.root
     }
 
+    /// `ColourContainer`: the masked, sheared colour box a subclass adds to (`PopupDialogDangerousButton`'s progress box).
+    pub fn colour_container(&self) -> NodeId {
+        self.inner.colour_container
+    }
+
     /// `DialogButton.State`
     pub fn state(&self) -> SelectionState {
         self.inner.state.get()

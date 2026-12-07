@@ -5,8 +5,11 @@
 //! lazer: osu.Game/Overlays/DialogOverlay.cs DialogOverlay, osu.Game/Graphics/Containers/OsuFocusedOverlayContainer.cs
 //! framework: osu.Framework/Graphics/Containers/VisibilityContainer.cs, OverlayContainer.cs, FocusedOverlayContainer.cs
 //!
-//! Not modelled (`shortcut:`): `PopupDialogDangerousButton` (ConfirmExitDialog uses it only while a notification has an ongoing operation, and
-//! this client has no notifications), localisation (the English strings), the music duck of `DialogOverlay.PopIn` (the host gets
+//! lazer: osu.Game/Overlays/Dialog/PopupDialogDangerousButton.cs, DeletionDialog.cs, osu.Game/Graphics/Containers/HoldToConfirmContainer.cs
+//! (the hold-to-confirm: STRONG, read in the source; the oracle has no deletion dialog target).
+//!
+//! Not modelled (`shortcut:`): the dangerous button's confirm sound of a number-key or Enter press (those clicks do nothing here: only a
+//! hold confirms), localisation (the English strings), the music duck of `DialogOverlay.PopIn` (the host gets
 //! [`DialogEvent::Duck`]), the focus change of `FocusedOverlayContainer.PopIn` (key input reaches the overlay by its key-binding handler, as
 //! lazer's does without a focused drawable), and `BlockNonPositionalInput` of the overlay (every key and every key action is taken by the
 //! overlay while it is visible, which has the same effect for the screens under it).
@@ -45,6 +48,8 @@ pub enum PopupButtonKind {
     Ok,
     /// `PopupDialogCancelButton`: blue, `HoverSampleSet.DialogCancel`
     Cancel,
+    /// `PopupDialogDangerousButton`: red, `HoverSampleSet.Button`; its action runs after a 500 ms hold (`HoldToConfirmContainer`)
+    Dangerous,
 }
 
 /// A button as the dialog's `Buttons` setter takes it.
@@ -78,6 +83,8 @@ struct DialogInner {
     loaded: Cell<bool>,
     action_invoked: Cell<bool>,
     subscribers: RefCell<Vec<StateHandler>>,
+    /// The hold-to-confirm of each `PopupDialogDangerousButton`.
+    holds: RefCell<Vec<Rc<DangerHold>>>,
 }
 
 /// A `PopupDialog` in the tree. Cloning gives another handle to the same dialog.
@@ -203,6 +210,14 @@ impl PopupDialog {
             return true;
         }
         false
+    }
+
+    /// One frame of the dangerous buttons' holds (`HoldToConfirmContainer`'s transforms and `Progress` handlers).
+    fn update_holds(&self, tree: &mut Tree, now: f64, rep: &mut dyn Reporter) {
+        let holds: Vec<Rc<DangerHold>> = self.i.holds.borrow().clone();
+        for h in holds {
+            h.update(tree, now, rep);
+        }
     }
 
     /// lazer: PopupDialog.PopIn
@@ -363,6 +378,7 @@ fn add_popup_dialog(tree: &mut Tree, input: &mut InputManager, parent: NodeId, c
             loaded: Cell::new(false),
             action_invoked: Cell::new(false),
             subscribers: RefCell::new(Vec::new()),
+            holds: RefCell::new(Vec::new()),
         }),
     };
 
@@ -379,11 +395,13 @@ fn add_popup_dialog(tree: &mut Tree, input: &mut InputManager, parent: NodeId, c
         let (sample_set, colour) = match spec.kind {
             PopupButtonKind::Ok => (HoverSampleSet::DialogOk, colours.pink),
             PopupButtonKind::Cancel => (HoverSampleSet::DialogCancel, colours.blue),
+            PopupButtonKind::Dangerous => (HoverSampleSet::Button, from_hex("#cc3333")),
         };
         let button = add_dialog_button(tree, input, buttons_container, "PopupDialogButton", ButtonKind::Plain, sample_set, last_hover_playback.clone());
         tree.set_type_name(button.node(), match spec.kind {
             PopupButtonKind::Ok => "PopupDialogOkButton",
             PopupButtonKind::Cancel => "PopupDialogCancelButton",
+            PopupButtonKind::Dangerous => "PopupDialogDangerousButton",
         });
         // PopupDialogButton(): Height = 50, TextSize = 18
         tree.set_height(button.node(), 50.0);
@@ -406,8 +424,15 @@ fn add_popup_dialog(tree: &mut Tree, input: &mut InputManager, parent: NodeId, c
                 d.i.action_invoked.set(true);
             }
         });
-        // `b.Action = () => { ... }` is set even when the button had no action: it is then enabled
-        button.set_action(tree, Some(wrapped));
+        if spec.kind == PopupButtonKind::Dangerous {
+            // PopupDialogDangerousButton: the action runs when the hold completes; a plain click does nothing.
+            let hold = add_dangerous_hold(tree, input, &button, wrapped);
+            dialog.i.holds.borrow_mut().push(hold);
+            button.set_action(tree, Some(Box::new(|_, _| {})));
+        } else {
+            // `b.Action = () => { ... }` is set even when the button had no action: it is then enabled
+            button.set_action(tree, Some(wrapped));
+        }
         dialog.i.buttons.borrow_mut().push((button, spec.kind));
     }
 
@@ -422,6 +447,137 @@ fn add_popup_dialog(tree: &mut Tree, input: &mut InputManager, parent: NodeId, c
         }),
     );
     dialog
+}
+
+// ---- PopupDialogDangerousButton ----------------------------------------------------------------------------------------------------
+
+/// lazer: PopupDialogDangerousButton.DangerousConfirmContainer.HoldActivationDelay
+pub const DANGEROUS_DELAY: f64 = 500.0;
+/// lazer: HoldToConfirmContainer.AbortConfirm: the progress holds 200 ms, then falls to 0 over 200 ms.
+const ABORT_HOLD: f64 = 200.0;
+const ABORT_FADE: f64 = 200.0;
+/// lazer: DangerousConfirmContainer: ticks at least this far apart.
+const TICK_GAP: f64 = 40.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HoldPhase {
+    Idle,
+    /// `TransformBindableTo(Progress, 1, delay * (1 - p), Easing.Out)`
+    Confirm { start: f64, p0: f64 },
+    /// the `Delay(200)` of `AbortConfirm`
+    Wait { start: f64, p0: f64 },
+    /// `TransformBindableTo(Progress, 0, 200, Easing.InSine)`
+    Fade { start: f64, p0: f64 },
+}
+
+/// lazer: osu.Game/Graphics/Containers/HoldToConfirmContainer.cs with PopupDialogDangerousButton's tick and select samples.
+struct DangerHold {
+    phase: Cell<HoldPhase>,
+    progress: Cell<f64>,
+    /// `fired` (`AllowMultipleFires` is false)
+    fired: Cell<bool>,
+    last_tick: Cell<f64>,
+    /// `progressBox`
+    bar: NodeId,
+    action: RefCell<Option<ButtonAction>>,
+}
+
+impl DangerHold {
+    fn begin(&self, now: f64) {
+        if self.fired.get() {
+            return;
+        }
+        self.phase.set(HoldPhase::Confirm { start: now, p0: self.progress.get() });
+    }
+
+    fn abort(&self, now: f64) {
+        if self.fired.get() {
+            return;
+        }
+        if matches!(self.phase.get(), HoldPhase::Confirm { .. }) {
+            self.phase.set(HoldPhase::Wait { start: now, p0: self.progress.get() });
+        }
+    }
+
+    fn set_progress(&self, tree: &mut Tree, p: f64, now: f64, rep: &mut dyn Reporter) {
+        let old = self.progress.get();
+        self.progress.set(p);
+        tree.set_width(self.bar, p as f32);
+        // `Math.Round(new * 10) > Math.Round(old * 10)`: a tick per tenth, throttled
+        if (p * 10.0).round() > (old * 10.0).round() && now - self.last_tick.get() >= TICK_GAP {
+            self.last_tick.set(now);
+            let mut s = SamplePlay::new("UI/dialog-dangerous-tick");
+            s.frequency = 1.0 + p;
+            s.volume = 0.1 + p / 2.0;
+            s.report(rep);
+        }
+    }
+
+    fn update(&self, tree: &mut Tree, now: f64, rep: &mut dyn Reporter) {
+        match self.phase.get() {
+            HoldPhase::Idle => {}
+            HoldPhase::Confirm { start, p0 } => {
+                let d = DANGEROUS_DELAY * (1.0 - p0);
+                let f = if d <= 0.0 { 1.0 } else { ((now - start) / d).clamp(0.0, 1.0) };
+                let p = p0 + (1.0 - p0) * Easing::Out.apply(f);
+                self.set_progress(tree, p, now, rep);
+                if f >= 1.0 {
+                    self.phase.set(HoldPhase::Idle);
+                    self.fired.set(true);
+                    SamplePlay::new("UI/dialog-dangerous-select").report(rep);
+                    let taken = self.action.borrow_mut().take();
+                    if let Some(mut a) = taken {
+                        a(tree, rep);
+                        *self.action.borrow_mut() = Some(a);
+                    }
+                }
+            }
+            HoldPhase::Wait { start, p0 } => {
+                if now - start >= ABORT_HOLD {
+                    self.phase.set(HoldPhase::Fade { start: start + ABORT_HOLD, p0 });
+                    self.update(tree, now, rep);
+                }
+            }
+            HoldPhase::Fade { start, p0 } => {
+                let f = ((now - start) / ABORT_FADE).clamp(0.0, 1.0);
+                self.set_progress(tree, p0 * (1.0 - Easing::InSine.apply(f)), now, rep);
+                if f >= 1.0 {
+                    self.phase.set(HoldPhase::Idle);
+                }
+            }
+        }
+    }
+}
+
+/// lazer: PopupDialogDangerousButton.load: the additive progress box in the colour container and the `DangerousConfirmContainer` over the button.
+fn add_dangerous_hold(tree: &mut Tree, input: &mut InputManager, button: &DialogButton, action: ButtonAction) -> Rc<DangerHold> {
+    let bar = tree.add(button.colour_container(), Kind::Box);
+    tree.set_relative_size_axes(bar, Axes::BOTH);
+    tree.set_width(bar, 0.0);
+    tree.set_height(bar, 1.0);
+    tree.set_blending(bar, BlendingParameters::ADDITIVE);
+    tree.set_colour(bar, ColourInfo::gradient_horizontal(SrgbColour(opacity(Color4::WHITE, 0.1)), SrgbColour(opacity(Color4::WHITE, 0.4))));
+    let confirm = tree.add(button.node(), Kind::Container);
+    tree.set_type_name(confirm, "DangerousConfirmContainer");
+    rel_both(tree, confirm);
+    tree.set_input(confirm, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    let hold = Rc::new(DangerHold { phase: Cell::new(HoldPhase::Idle), progress: Cell::new(0.0), fired: Cell::new(false), last_tick: Cell::new(f64::NEG_INFINITY), bar, action: RefCell::new(Some(action)) });
+    let h = hold.clone();
+    input.set_handler(
+        confirm,
+        Box::new(move |tree, _ctx, ev| match &ev.kind {
+            EventKind::MouseDown { button: MouseButton::Left, .. } => {
+                h.begin(tree.clock_time(ClockId(0)));
+                true
+            }
+            EventKind::MouseUp { button: MouseButton::Left, .. } => {
+                h.abort(tree.clock_time(ClockId(0)));
+                false
+            }
+            _ => false,
+        }),
+    );
+    hold
 }
 
 // ---- ConfirmExitDialog ------------------------------------------------------------------------------------------------------------
@@ -440,6 +596,34 @@ pub fn confirm_exit_content(icon: Option<Texture>, on_confirm: ButtonAction, on_
             ButtonSpec::new(PopupButtonKind::Cancel, "Just a little more...", on_cancel),
         ],
     }
+}
+
+// ---- DeletionDialog -----------------------------------------------------------------------------------------------------------------
+
+/// lazer: osu.Game/Overlays/Dialog/DeletionDialog.cs DeletionDialog (a `PopupDialog` with `FontAwesome.Regular.TrashAlt`, the header
+/// 'Are you sure you want to delete the following:' and the buttons 'Yes. Go for it.' (dangerous, runs `DeleteAction` after a hold) and
+/// 'No! Abort mission'). `LocalScoreDeleteDialog` and `BeatmapClearScoresDialog` only set the body text.
+pub fn deletion_dialog_content(type_name: &'static str, icon: Option<Texture>, body: &str, on_confirm: ButtonAction, on_cancel: Option<ButtonAction>) -> DialogContent {
+    DialogContent {
+        type_name,
+        icon,
+        header: "Are you sure you want to delete the following:".into(),
+        body: body.to_string(),
+        buttons: vec![
+            ButtonSpec::new(PopupButtonKind::Dangerous, "Yes. Go for it.", Some(on_confirm)),
+            ButtonSpec::new(PopupButtonKind::Cancel, "No! Abort mission", on_cancel),
+        ],
+    }
+}
+
+/// lazer: LocalScoreDeleteDialog: `BodyText = $"{score.User} ({score.DisplayAccuracy}, {score.Rank})"`.
+pub fn local_score_delete_content(icon: Option<Texture>, user: &str, accuracy: &str, rank: &str, on_confirm: ButtonAction) -> DialogContent {
+    deletion_dialog_content("LocalScoreDeleteDialog", icon, &format!("{user} ({accuracy}, {rank})"), on_confirm, None)
+}
+
+/// lazer: BeatmapClearScoresDialog: `BodyText = $@"All local scores on {beatmapInfo.GetDisplayTitle()}"`.
+pub fn beatmap_clear_scores_content(icon: Option<Texture>, title: &str, on_confirm: ButtonAction) -> DialogContent {
+    deletion_dialog_content("BeatmapClearScoresDialog", icon, &format!("All local scores on {title}"), on_confirm, None)
 }
 
 // ---- DialogOverlay -----------------------------------------------------------------------------------------------------------------
@@ -540,6 +724,10 @@ impl DialogOverlay {
         for d in loading {
             d.load_complete(tree);
         }
+        let current = self.i.current.borrow().clone();
+        if let Some(c) = current {
+            c.update_holds(tree, tree.clock_time(ClockId(0)), rep);
+        }
         self.refresh_presence(tree);
     }
 
@@ -620,6 +808,29 @@ impl DialogOverlay {
             }
             // BlockNonPositionalInput
             _ => true,
+        }
+    }
+
+    /// A host without lazer's key-binding container (`GlobalActionContainer`): Escape is `Back`, Enter and Space are `Select`, the number
+    /// keys press the button at that index (`PopupDialog.OnKeyDown`). Every key is blocked while the overlay is visible.
+    pub fn key_down(&self, tree: &mut Tree, rep: &mut dyn Reporter, key: Key) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        let action = match key.name() {
+            "Escape" => Some(GlobalAction::Back),
+            "Enter" | "Space" => Some(GlobalAction::Select),
+            _ => None,
+        };
+        match action {
+            Some(a) => self.on_pressed(tree, rep, a.id(), false),
+            None => {
+                let current = self.i.current.borrow().clone();
+                if let Some(d) = current {
+                    d.on_key_down(tree, rep, key, false);
+                }
+                true
+            }
         }
     }
 

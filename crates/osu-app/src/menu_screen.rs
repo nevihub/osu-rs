@@ -585,7 +585,6 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     /// The lazer main menu's browse button was pressed: the window's owner opens the beatmap listing.
     pub(crate) want_listing: bool,
     /// "Clear all local scores" was chosen once for this difficulty (md5) at this time; the second choice clears.
-    clear_armed: Option<(String, Instant)>,
     /// Why the lazer screen could not be built (told once).
     lazer_failed: bool,
     /// The set of the lazer screen's selection (a new set restarts the preview).
@@ -651,7 +650,6 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             overlay_seen: false,
             want_options: false,
             want_listing: false,
-            clear_armed: None,
             lazer_failed: false,
             lazer_set: None,
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
@@ -1600,6 +1598,26 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     self.lazer_event(HostEvent::ModsChanged(mods));
                 }
             }
+            // the hold on `LocalScoreDeleteDialog`'s button completed
+            HostEvent::DeleteScore(score) => {
+                let Some(md5) = self.lazer.as_ref().and_then(|l| l.selected_md5()) else { return };
+                let text = match crate::scores::delete_score(&md5, score.date_ms) {
+                    Ok(true) => "Deleted the score".to_string(),
+                    Ok(false) => "That score is already gone".to_string(),
+                    Err(e) => format!("Could not delete the score: {e}"),
+                };
+                self.shell.notice = Some(crate::notice::Notice::new(text));
+            }
+            // the hold on `BeatmapClearScoresDialog`'s button completed (`BeatmapManager.ClearAllScores`)
+            HostEvent::ClearScores => {
+                let Some(md5) = self.lazer.as_ref().and_then(|l| l.selected_md5()) else { return };
+                let text = match crate::scores::clear_map(&md5) {
+                    Ok(0) => "No local scores on this difficulty".to_string(),
+                    Ok(n) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
+                    Err(e) => format!("Could not clear the scores: {e}"),
+                };
+                self.shell.notice = Some(crate::notice::Notice::new(text));
+            }
             // the song select host opens the Options popover itself; an item that was clicked comes back here
             HostEvent::Options(action) => self.options_action(action),
             HostEvent::Screen(ScreenEvent::Exit) | HostEvent::Footer(FooterEvent::Back) => {
@@ -1627,24 +1645,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         match action {
             // lazer: `SelectAndRun(beatmap, OnStart)`: the same start as Enter
             OptionsAction::Play => self.lazer_event(HostEvent::Screen(ScreenEvent::Play(sel.0, sel.1))),
-            // lazer: `BeatmapClearScoresDialog`, `BeatmapManager.ClearAllScores`
-            // shortcut: lazer asks with a hold-to-confirm dangerous dialog; here the first click arms it and a second click on the same
-            // item within 6 s clears, until the dialog overlay is ported onto song select
-            OptionsAction::ClearScores => {
-                let Some(md5) = self.lazer.as_ref().and_then(|l| l.selected_md5()) else { return };
-                let armed = self.clear_armed.take().is_some_and(|(m, at)| m == md5 && at.elapsed() < Duration::from_secs(6));
-                let text = if armed {
-                    match crate::scores::clear_map(&md5) {
-                        Ok(0) => "No local scores on this difficulty".to_string(),
-                        Ok(n) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
-                        Err(e) => format!("Could not clear the scores: {e}"),
-                    }
-                } else {
-                    self.clear_armed = Some((md5, Instant::now()));
-                    "Choose \"Clear all local scores\" again within 6 seconds to confirm".to_string()
-                };
-                self.shell.notice = Some(crate::notice::Notice::new(text));
-            }
+            // `Clear all local scores` is asked by the host's dialog overlay (`HostEvent::ClearScores` when confirmed)
+            OptionsAction::ClearScores => {}
             // not offered by this client: the popover shows them disabled, so no click reaches here
             other => crate::diag_warn!("options popover: {other:?} has no action here"),
         }

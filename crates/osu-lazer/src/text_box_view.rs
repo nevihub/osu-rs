@@ -201,6 +201,16 @@ impl TextBoxView {
         &self.text
     }
 
+    /// The clock of the box without its `Update` (the 15 ms sample guard reads it).
+    pub fn set_clock(&mut self, now: f64) {
+        self.now = now;
+    }
+
+    /// The caret's beat box before its `LoadComplete` has run (a box that was never shown: `Alpha` is the default 1 and it is empty).
+    pub fn set_unloaded_caret(&self, tree: &mut Tree) {
+        tree.set_alpha(self.beat, 1.0);
+    }
+
     pub fn has_focus(&self) -> bool {
         self.focused
     }
@@ -383,6 +393,16 @@ impl TextBoxView {
             tree.finish_transforms(ch, None);
         }
         self.chars.insert(index, ch);
+        self.order_chars(tree, index);
+    }
+
+    /// The flow lays its children out by layout position and then by the order they were added. lazer removes the characters right of an
+    /// insertion and adds them back after the new one (`AddCharacterToFlow`), which gives them later child ids; the layout position of
+    /// each character (its index) gives the same order without re-adding the nodes.
+    fn order_chars(&self, tree: &mut Tree, from: usize) {
+        for (i, c) in self.chars.iter().enumerate().skip(from) {
+            tree.set_layout_position(*c, i as f32);
+        }
     }
 
     /// lazer: TextBox.removeCharacters: each character leaves the flow for the text container, falls and expires.
@@ -412,6 +432,7 @@ impl TextBoxView {
         for i in index..self.chars.len() {
             tree.change_child_depth(self.chars[i], -(i as f32));
         }
+        self.order_chars(tree, index);
     }
 
     /// lazer: OsuTextBox.PlayFeedbackSample (`Schedule`d, with the 15 ms guard and a pitch of `0.98 + RNG.NextDouble(0.04)`)

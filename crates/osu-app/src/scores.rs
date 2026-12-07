@@ -334,6 +334,32 @@ impl ScoreStore {
         Ok(removed)
     }
 
+    /// lazer: `ScoreManager.Delete(score)` from the leaderboard's context menu: the play of this difficulty made at `date_ms` goes. A
+    /// play of the player's lazer (`imported`, read-only) is hidden for this session only. The file is written again without the play (a
+    /// temp file, then a rename). Returns whether a play went.
+    pub fn delete(&mut self, md5: &str, date_ms: i64) -> Result<bool, String> {
+        let md5 = md5.to_ascii_lowercase();
+        let hit = |r: &ScoreRecord| r.md5 == md5 && r.date_ms == date_ms;
+        let imported_before = self.imported.len();
+        self.imported.retain(|r| !hit(r));
+        let hid_imported = self.imported.len() != imported_before;
+        if !self.records.iter().any(hit) {
+            return Ok(hid_imported);
+        }
+        if let Some(path) = &self.path {
+            let mut text = String::new();
+            for r in self.records.iter().filter(|r| !hit(r)) {
+                text.push_str(&r.to_line());
+                text.push('\n');
+            }
+            let tmp = path.with_extension("log.tmp");
+            std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+            std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+        }
+        self.records.retain(|r| !hit(r));
+        Ok(true)
+    }
+
     /// The plays of one difficulty, best first. `passed_only` leaves out fails (what stable lists).
     pub fn for_map(&self, md5: &str, passed_only: bool) -> Vec<&ScoreRecord> {
         let md5 = md5.to_ascii_lowercase();
@@ -409,6 +435,14 @@ pub fn import_lazer(records: Vec<ScoreRecord>) {
 pub fn clear_map(md5: &str) -> Result<usize, String> {
     let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
     let r = g.clear_map(md5);
+    VERSION.fetch_add(1, Ordering::Release);
+    r
+}
+
+/// Removes one play (the leaderboard menu's "Delete", after its hold-to-confirm dialog). Returns whether a play went.
+pub fn delete_score(md5: &str, date_ms: i64) -> Result<bool, String> {
+    let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
+    let r = g.delete(md5, date_ms);
     VERSION.fetch_add(1, Ordering::Release);
     r
 }
@@ -496,6 +530,19 @@ mod tests {
         let again = ScoreStore::open(Some(p));
         assert_eq!(again.len(), 1);
         assert_eq!(again.best("bbbb").map(|r| r.score), Some(200));
+    }
+
+    #[test]
+    fn deleting_one_play_leaves_the_others_and_the_file() {
+        let (_d, p) = temp_path("scores-v1.log");
+        let mut s = ScoreStore::open(Some(p.clone()));
+        s.add(sample("aaaa", 900_000, 1_000, true)).unwrap();
+        s.add(sample("aaaa", 800_000, 2_000, true)).unwrap();
+        assert_eq!(s.delete("aaaa", 1_000), Ok(true));
+        assert_eq!(s.delete("aaaa", 1_000), Ok(false));
+        let again = ScoreStore::open(Some(p));
+        assert_eq!(again.len(), 1);
+        assert_eq!(again.for_map("aaaa", false)[0].date_ms, 2_000);
     }
 
     #[test]

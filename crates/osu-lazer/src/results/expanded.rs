@@ -22,8 +22,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// `UpdateableAvatar` with a `ClickableAvatar` that loads 200 ms after it is first on screen.
-// shortcut: `DrawableAvatar` (the avatar picture, a texture of the web or the guest avatar) is not drawn; the `ClickableAvatar` is an
-// empty container as in the oracle's dump (no avatar loads offline). Upgrade with the user's local avatar when there is one.
+/// With no online user the `DrawableAvatar` shows `Online/avatar-guest` (the oracle's dumps of the results screen have it under the
+/// `ClickableAvatar`'s content).
 pub struct Avatar {
     pub root: NodeId,
     load: Option<DelayedLoad>,
@@ -67,6 +67,13 @@ impl Avatar {
             add_hover_sounds(tree, env.input, c, HoverSampleSet::Default, true, env.hover.clone(), Rc::new(Cell::new(true)));
             let content = container(tree, c);
             tree.set_relative_size_axes(content, Axes::BOTH);
+            // `DrawableAvatar`: `RelativeSizeAxes = Both, FillMode = Fit, Anchor = Origin = Centre` with the guest picture
+            let a = tree.add(content, Kind::Sprite);
+            tree.set_type_name(a, "DrawableAvatar");
+            tree.set_texture(a, env.textures.avatar_guest.clone());
+            tree.set_relative_size_axes(a, Axes::BOTH);
+            anchor_origin(tree, a, Anchor::CENTRE);
+            tree.set_fill_mode(a, FillMode::Fit);
         }
     }
 }

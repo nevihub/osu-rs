@@ -54,6 +54,8 @@ pub struct ModIconEnv {
     pub glyphs: Rc<Vec<Option<Texture>>>,
     /// the footer's colour provider, which the icons' tooltips read when they are built (`ModIcon`'s resolved `OverlayColourProvider`)
     pub provider: Option<SharedProvider>,
+    /// `Online/avatar-guest` of the `resources/large` store: what a `DrawableAvatar` shows with no online user (the leaderboard rows)
+    pub avatar_guest: Option<Texture>,
 }
 
 impl ModIconEnv {
@@ -68,6 +70,7 @@ impl ModIconEnv {
             cog: store.as_mut().and_then(|s| s.solid(fa::COG)),
             glyphs: Rc::new(ModDef::all().iter().map(|d| store.as_mut().and_then(|s| s.osu_icon(d.icon))).collect()),
             provider: None,
+            avatar_guest: TextureStore::new(assets, "resources/large", 1.0).get("Online/avatar-guest"),
         }
     }
 }

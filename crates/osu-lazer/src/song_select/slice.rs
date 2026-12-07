@@ -68,6 +68,8 @@ pub struct SongSelectSlice {
     /// per node: its `LoadComplete` has run (every ancestor was present in some frame)
     loaded: Vec<bool>,
     beat_done: bool,
+    /// the modifier keys the script holds
+    mods: crate::text_edit::KeyMods,
 }
 
 fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
@@ -126,6 +128,7 @@ impl SongSelectSlice {
             actions,
             scrolls,
             handled_actions: RefCell::default(),
+            mods: Default::default(),
             snapshot_times: cfg.snapshot_times,
             width: cfg.width,
             height: cfg.height,
@@ -166,6 +169,7 @@ impl SongSelectSlice {
         self.screen.details.process(&mut self.tree, &mut self.input, None);
         let _ = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
+        self.screen.filter.after_layout(&mut self.tree);
     }
 
     pub fn step(&mut self, t: f64) {
@@ -213,11 +217,25 @@ impl SongSelectSlice {
         self.screen.details.process(&mut self.tree, &mut self.input, None);
         let screen_events = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
+        self.screen.filter.after_layout(&mut self.tree);
         self.update_loading();
         // the trace of this frame
         let batch = std::mem::take(&mut *self.sink.borrow_mut());
         let mut entries = own;
         entries.extend(self.convert(batch));
+        // the samples the text boxes played outside an input handler (the keys' `OsuTextBox` feedback, the menus' open and close)
+        for p in self.screen.filter.take_pending() {
+            if p.kind == "sample" {
+                let mut e = serde_json::Map::new();
+                e.insert("t".into(), json!(t));
+                e.insert("kind".into(), json!("sample"));
+                e.insert("name".into(), json!(p.event));
+                for (k, v) in &p.details {
+                    e.insert(k.clone(), serde_json::from_str(v).unwrap_or(Value::Null));
+                }
+                entries.push(Value::Object(e));
+            }
+        }
         // the carousel's sounds (`SongSelect/...` samples on the audio manager's store)
         for e in &screen_events {
             if let super::screen::ScreenEvent::Sound(sound) = e {
@@ -319,9 +337,31 @@ impl SongSelectSlice {
             "key" => {
                 let name = e["key"].as_str().expect("key name");
                 let key = Key::parse(name);
-                inputs.push(Input::Key(key, true));
-                inputs.push(Input::Key(key, false));
+                // the focused search box takes a `PlatformAction` key before the carousel does
+                let mut taken = crate::text_edit::EditKey::parse(name).is_some_and(|k| self.screen.filter.edit_key(&mut self.tree, k));
+                // `GlobalAction.Back` with text in the box clears it (`FocusedTextBox.OnPressed`)
+                if name == "Escape" && !taken && !self.screen.filter.search_text().is_empty() {
+                    taken = self.screen.key(&mut self.tree, super::screen::ScreenKey::Escape);
+                }
+                if !taken {
+                    inputs.push(Input::Key(key, true));
+                    inputs.push(Input::Key(key, false));
+                }
                 own.push(json!({ "t": t, "kind": "input", "input": "key", "key": name, "script_t": num(script_t) }));
+            }
+            // a modifier held (the text boxes match their `PlatformAction`s with the keys down)
+            "key_down" | "key_up" => {
+                let name = e["key"].as_str().expect("key name");
+                let down = e["type"] == "key_down";
+                let key = Key::parse(name);
+                match name {
+                    "ShiftLeft" | "ShiftRight" => self.mods.shift = down,
+                    "ControlLeft" | "ControlRight" => self.mods.ctrl = down,
+                    _ => {}
+                }
+                self.screen.filter.set_mods(self.mods);
+                inputs.push(Input::Key(key, down));
+                own.push(json!({ "t": t, "kind": "input", "input": if down { "key_down" } else { "key_up" }, "key": name, "script_t": num(script_t) }));
             }
             "click" => {
                 let name = e["button"].as_str().unwrap_or("left");
