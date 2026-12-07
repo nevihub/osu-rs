@@ -2,7 +2,7 @@
 
 A lightweight osu!standard practice client in Rust, for one person's own use. osu!lazer is the truth for every game rule.
 
-Goal: a one-to-one port of lazer for osu!standard (gameplay visuals, behaviour and the offline UI: main menu, song select, mod select, player loader, player, results, settings), plus practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets), and much faster than lazer. Scope, checks and speed limits: `docs/LAZER-PORT.md`.
+Goal: a one-to-one port of lazer for osu!standard (gameplay visuals, behaviour and the offline UI: main menu, song select, mod select, player loader, player, results, settings), plus practice tools (speed, difficulty overrides, seek, section loop, instant restart, offsets), and much faster than lazer. Scope, checks and speed limits: `docs/LAZER-PORT.md`. Progress: `docs/PORT-CHECKLIST.md`, one row per thing a player sees; a worker whose oracle test lands moves that row to PROVEN (`python -I tools/checklist_count.py` prints the share).
 Out of scope: anything online or multiplayer, editor, skin editor, storyboards, video, other game modes.
 
 ## Layout and owners

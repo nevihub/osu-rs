@@ -1,0 +1,362 @@
+# osu-rs port checklist
+
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 70, PORTED 121, PARTIAL 65, MISSING 17 (273 rows); OUT 10 rows, not counted.
+
+**PROVEN share of in-scope rows:** 25.6 % (70 of 273). Recount: `python -I tools/checklist_count.py`.
+
+**How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
+
+Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no oracle compare; PARTIAL = ported with a `shortcut:` that changes what the player sees or how play works (quoted); MISSING = no port found (lazer file named); OUT = in lazer, out of scope (only the big ones are listed).
+
+## Main menu and intro
+
+| Item | Status | Evidence |
+|---|---|---|
+| Intro: welcome triangles | PROVEN | `intro_pixels.rs` (golden `ui/intro-px`, `intro-px-late`) |
+| Intro: circles phase | PROVEN | `intro_slice.rs` (`intro-circles-a.json`) |
+| Intro: ruleset icons | PARTIAL | `main_menu/intro.rs`: "the ruleset icons are the ones the host passes (the oracle has osu! only)" |
+| Intro: skip and sound timing | PORTED | `lazer_menu.rs` (`IntroScreen`) |
+| Main menu: logo | PROVEN | `main_menu_slice.rs` (`ui/mm-a`, `ui/events`) |
+| Main menu: logo beat visualisation | PORTED | `main_menu/logo.rs`; golden `ui/events/main-menu-vis.json` is not on disk (`ui/mm-vis` is) |
+| Main menu: Play (solo) button | PROVEN | `main_menu_slice.rs` |
+| Main menu: Options button | PROVEN | `main_menu_slice.rs` |
+| Main menu: Exit button | PORTED | `main_menu/button_system.rs` (`ButtonSystem`) |
+| Main menu: online buttons (multiplayer, daily challenge) | PARTIAL | `main_menu/button_system.rs:263`: "the daily challenge button is shown (greyed) although lazer keeps it hidden" |
+| Main menu: button hover and click sounds | PORTED | `main_menu/button.rs`, `hover.rs` |
+| Main menu: button hover and fade animation | PORTED | `main_menu/button.rs` |
+| Main menu: side flashes | PORTED | `main_menu/misc.rs` (`MenuSideFlashes`) |
+| Main menu: hold-to-exit overlay | PROVEN | `hold_oracle.rs` (golden `hold-button`) |
+| Main menu: background dim and blur | PARTIAL | `song_select/background.rs:20`: "the sigma is in pixels of the frame buffer ... so a window that is not 768 units high blurs by the" different amount |
+| Main menu: kiai fountains | PARTIAL | `main_menu/screen.rs:329`: "the sounds always play" |
+| Main menu: online banner and supporter display | OUT | online (not ported) |
+| Main menu: keyboard navigation | PORTED | `main_menu/button_system.rs` |
+| Main menu: menu cursor size and rotation | PORTED | `lazer_menu.rs`, `lazer_flow.rs` (`CursorRotation`) |
+
+## Song select
+
+| Item | Status | Evidence |
+|---|---|---|
+| Carousel: scroll and drag | PROVEN | `song_select_drag.rs` (`ui/events/song-select-drag.json`) |
+| Carousel: beatmap set and difficulty panels | PORTED | `song_select/panel.rs`, `panel_set.rs` |
+| Carousel: grouping | PARTIAL | `song_select/grouping.rs:167`: "the title tie-break is the ordinal compare ignoring case (lazer's culture compare)" |
+| Carousel: filter runs at once | PORTED | `song_select/carousel.rs:13` (screen applies the 100 ms debounce) |
+| Search box | PROVEN | `song_select_search.rs` (`ui/events/song-select-search.json`) |
+| Search keys (text box editing) | PROVEN | `song_select_search_keys.rs` (`text-box-keys/events/song-select-search-keys.json`) |
+| Search query syntax | PORTED | index: `FilterQueryParser.cs` to `criteria.rs` |
+| Filter controls (star rating, mode, sort) | PORTED | `song_select/filter_control.rs`; index `FilterControl.cs` |
+| Sort and group dropdown | PROVEN | `song_select_dropdown.rs` (`ui/events/song-select-dropdown.json`) |
+| Collections filter | PARTIAL | `song_select/filter_control.rs:1379`: "the chosen collection is kept while the session runs, not in `OsuSetting.SongSelectCollectionFilter`" |
+| Details: beatmap metadata (genre, language) | PARTIAL | `song_select/details_metadata.rs:14`: "show '-' at once (lazer shows a spinner until its lookup answers)" |
+| Details: beatmap statistics (stars, BPM, length) | PROVEN | `song_select_details.rs` (`ui/events/song-select-details.json`) |
+| Details: personal best bar and row fade-in | PARTIAL | `song_select/details.rs:11`: "the personal best bar and the rows' fade-in are not built" |
+| Details: leaderboard scope dropdown | PARTIAL | `song_select/details.rs:11`: "the online scopes are listed but cannot work offline" |
+| Details: score rows | PROVEN | `song_select_score_rows.rs` (`ui/events/song-select-scores.json`) |
+| Score menu (right click on a score) | PROVEN | `song_select_menu_open.rs` (`ui/events/song-select-score-menu.json`) |
+| Context menu on a panel | PARTIAL | `song_select/context_menu.rs:101`: "creates an empty sub menu ... not built" |
+| Options popover | PROVEN | `song_select_options.rs` (`ui/song-select-options/options.json`) |
+| Footer: back, mods, random, options buttons | PROVEN | `song_select_footer.rs` (`ui/song-select-footer`) |
+| Footer: random button, Shift "Rewind" text | PARTIAL | `song_select/footer.rs:452`: "`FooterButtonRandom.updateText` (the shift-held \"Rewind\" text) is not ported" |
+| Footer: mod display expansion on hover | PARTIAL | `song_select/footer_mods.rs:9`: "hovering the mod display does not expand it" |
+| Wedge: title marquee | PARTIAL | `song_select/wedge.rs:7`: "the marquee does not scroll (titles that overflow are cut)" |
+| Beatmap background | PARTIAL | `song_select/background.rs:20`: blur sigma depends on window height (see main menu row) |
+| Beatmap pulse box (beat sync) | PORTED | `song_select/slice.rs` (`PulsatingBox`) |
+| No-results placeholder | PARTIAL | `song_select/placeholder.rs:83`: "the links ... are plain text" |
+| Preview music after selection rests | PARTIAL | `menu_screen.rs:50`: "stable's own rest time was not measured; 150 ms" (stable path; lazer path not separately checked) |
+| Clear scores dialog | PORTED | index: `BeatmapClearScoresDialog.cs` to `menu_screen.rs` |
+| Collections screen | PORTED | `song_select_collections.rs` (no golden) |
+| Start a play from select | PORTED | `lazer_flow.rs` |
+
+## Mod select
+
+| Item | Status | Evidence |
+|---|---|---|
+| Overlay open, close and layout | PROVEN | `mod_select.rs` (`ui/mod-select`) |
+| Text search | PROVEN | `mod_select_textbox.rs` (`mod-select-textbox/textbox.json`); `mod_select.rs` (`mod-select-search/search.json`) |
+| Setting dropdown | PROVEN | `mod_select_dropdown.rs` (`mod-select-dropdown/dropdown.json`) |
+| Mod panels and incompatibility dimming | PORTED | `mod_select/parts.rs` (`IncompatibilityDisplayingModPanel`) |
+| Mod settings rows | PARTIAL | `mod_select/model.rs:218`: "the other mods print the label and the value text of the setting (lazer's own overrides ... are not)" |
+| Preset column | PARTIAL | `mod_select/preset_column.rs`: "the add button opens `AddPresetPopover`" (shortcut notes on the popover) |
+| Add preset popover | PARTIAL | `mod_select/add_preset.rs:11`: "the label and the box sit in a `Grid` whose label cell is a plain container" |
+| Footer: rate and star rating counters | PARTIAL | `mod_select/footer.rs:8`: "the counters change at once ... the star rating is the map's own, not the mod-adjusted one" |
+| Attributes tooltip (rate) | PARTIAL | `mod_select/attributes.rs:10`: "the rate is the model's `rate_of` (the first rate mod's `SpeedChange`)" |
+| Mod hotkeys | PARTIAL | `keys.rs:258`: "the mod select hotkeys stay stable's letters" |
+| Mod select: Automatically focus search box | PORTED | `settings/sections.rs` (setting) and `mod_select/overlay.rs` |
+
+## Mods (osu!standard, lazer's `Mods/` folder)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Mod: Easy | PROVEN | `reference/golden/*.EZ.objects.json` checked by `osu-core/tests/it/golden.rs` (`objects_json`) |
+| Mod: Hard Rock | PROVEN | `golden.rs` (`*.HR.objects.json`) |
+| Mod: Hidden | PROVEN | `mods_playfield.rs` (`ui/mods-hd`) |
+| Mod: Double Time | PROVEN | `golden.rs` (`*.DT.objects.json`) |
+| Mod: Half Time | PORTED | `golden.rs` covers only the `EZ+HT` objects golden (Easy and Half Time together); no Half Time-only golden |
+| Mod: Nightcore | PORTED | `osu-core/src/mods.rs` rate change; index `NightcoreMod` mark |
+| Mod: Daycore | PORTED | `osu-core/src/mods.rs` rate change |
+| Mod: Mirror | PROVEN | `golden.rs` (`*.MR_Reflection=*.objects.json`) |
+| Mod: Random | PARTIAL | pp off by 1e-7 with Hard Rock (slider path) per commit 24c32d7 |
+| Mod: Difficulty Adjust | PROVEN | `golden.rs` (`DA_ApproachRate` objects goldens) |
+| Mod: Traceable | PROVEN | `mods_playfield.rs` (`ui/mods-tc`) |
+| Mod: Flashlight | PROVEN | `mods_playfield.rs` (`ui/mods-fl-break` family) and `lazer_flashlight.rs` (no golden) |
+| Mod: Blinds | PORTED | `playfield/blinds.rs` (src-level golden reference, not a test) |
+| Mod: Classic | PROVEN | `classic_skin_compare.rs` (`ui/mods-cl-classic/linear.json`) |
+| Mod: Autoplay | PROVEN | `appfix.rs` (`*.NM.autoplay.json`) |
+| Mod: Relax | PORTED | `osu-judge`/replay path; pp PROVEN by `pp-mods` (commit 24c32d7) |
+| Mod: Autopilot | PORTED | pp PROVEN by `pp-mods` (commit 24c32d7) |
+| Mod: Cinema | PORTED | `app.rs` (mod hides the HUD) |
+| Mod: Target Practice | PORTED | `osu-core/src/mods.rs` (`TP`); pp PROVEN by `pp-mods` |
+| Mod: Accuracy Challenge | PORTED | `osu-core/src/mods.rs` (`AC`) |
+| Mod: Perfect | PORTED | `osu-judge` fail rule; pp PROVEN by `pp-mods` |
+| Mod: No Fail | PORTED | `osu-judge` health |
+| Mod: Sudden Death | PARTIAL | `mod_extras.rs:120`: "Sudden Death's \"FailOnSliderTail\" is a setting of the mod select only, not played" |
+| Mod: Spun Out | PORTED | `osu-judge/src/judge.rs` (index `OsuModSpunOut.cs`) |
+| Mod: Strict Tracking | PORTED | index `OsuModStrictTracking.cs` to `judge.rs` |
+| Mod: Single Tap | PORTED | index `OsuModSingleTap.cs` to `mods.rs` |
+| Mod: Alternate | PORTED | index `OsuModAlternate.cs` to `mods.rs` |
+| Mod: Magnetised | PORTED | pp PROVEN by `pp-mods`; playfield effect in `lazer_field.rs` |
+| Mod: Deflate | PORTED | pp PROVEN by `pp-mods`; playfield effect in `lazer_field.rs` |
+| Mod: Muted | PORTED | `lazer_mods.rs` |
+| Mod: Freeze Frame | PARTIAL | pp PROVEN by `pp-mods`; no playfield effect found in `osu-lazer/src` |
+| Mod: Touch Device | PARTIAL | pp PROVEN by `pp-mods`; "touch input ... is not modelled, osu-rs has only the mouse" (`tooltip.rs:12`) |
+| Mod: Approach Different | MISSING | no effect found in our code; lazer `ApproachDifferent.cs` |
+| Mod: Barrel Roll | MISSING | listed in `mod_select/table.rs` only; lazer `BarrelRoll.cs` |
+| Mod: Bloom | MISSING | listed in `mod_select/table.rs`; lazer `Bloom.cs` |
+| Mod: Bubbles | MISSING | listed in `mod_select/table.rs`; lazer `Bubbles.cs` |
+| Mod: Depth | MISSING | no effect found; lazer `Depth.cs` |
+| Mod: Grow | MISSING | no effect found; lazer `Grow.cs` |
+| Mod: Repel | MISSING | listed in `mod_select/table.rs`; lazer `Repel.cs` |
+| Mod: Spin In | MISSING | no effect found; lazer `SpinIn.cs` |
+| Mod: Synesthesia | MISSING | listed in `mod_select/table.rs`; lazer `Synesthesia.cs` |
+| Mod: Transform | MISSING | no effect found; lazer `Transform.cs` |
+| Mod: Wiggle | MISSING | listed in `mod_select/table.rs`; lazer `Wiggle.cs` |
+| Mod: Object Scale Tween | MISSING | no effect found; lazer `ObjectScaleTween.cs` |
+
+## Playfield and objects
+
+| Item | Status | Evidence |
+|---|---|---|
+| Hit circle: Argon appearance and approach | PROVEN | `argon_playfield.rs` (`ui/argon-playfield`, 28 dumps) |
+| Hit circle: Triangles (default skin) | PROVEN | `triangles_playfield.rs` (`ui/triangles-playfield`) |
+| Hit circle: legacy skin | PROVEN | `legacy_playfield.rs` (`ui/legacy-playfield`) |
+| Hit circle: miss and hit states | PORTED | `circle_states.rs` (no golden) |
+| Hit circle: stacking | PARTIAL | `argon/scene.rs:208`: "ties in StartTime are not ordered by reverse child id ... when a map has two circles on one time" |
+| Hit circle: hidden approach (Hidden) | PROVEN | `mods_playfield.rs` (`ui/mods-hd`) |
+| Slider: body | PROVEN | `slider_meshes.rs` (`bezier_heavy.NM.autoplay.json`); `argon_playfield.rs` |
+| Slider: snaking in and out | PROVEN | `settings_effects.rs` (`snaking-off.json`) |
+| Slider: ball | PORTED | index `ArgonSliderBall.cs` to `argon/skin.rs` |
+| Slider: head, tail, ticks, repeat arrows | PROVEN | `settings_effects.rs` (repeat arrow fade-in in the commit) and `argon_playfield.rs` |
+| Slider: legacy body | PARTIAL | `legacy/slider.rs:8`: "no oracle pixel golden of a legacy slider body exists" |
+| Slider: legacy skin missing piece fallback | PARTIAL | `legacy/slider.rs:11`: "a skin without `sliderfollowcircle` ... falls through to lazer's default pieces in lazer; here the piece is left" out |
+| Slider: follow circle | PORTED | index `FollowCircle.cs` to `draw.rs` |
+| Reverse arrow | PROVEN | `settings_effects.rs` (repeat arrow fade-in) |
+| Spinner: glow and disc (Argon) | PROVEN | `spinner_glow_pixels.rs` (`ui/spinner-glow-argon-a`, `spinner-glow-triangles-a`) |
+| Spinner: objects and timing | PROVEN | `spinner_pool.rs` (`*.NM.autoplay.json`) |
+| Spinner: rotation and spm | PORTED | index `SpinnerRotationTracker.cs` to `play.rs` |
+| Spinner: legacy blinking bar | PARTIAL | `legacy/spinner.rs:386`: "`RNG.NextBool` draws from the process's seeded generator ... so the blinking bar differs" |
+| Follow points | PORTED | `playfield/follow_points.rs` |
+| Judgement pieces (Great, Ok, Meh, Miss) | PORTED | `argon/playfield` judgement pieces (index `ArgonJudgementPiece.cs`) |
+| Combo colours | PROVEN | `settings_effects.rs` (`combo-norm-80.json`) |
+| Kiai flash (legacy) | PARTIAL | `legacy/circle.rs:7`: "`LegacyKiaiFlashingDrawable` is a `BeatSyncedContainer`" with its flash shortcut |
+| Break overlay (arrows, counters) | PROVEN | `mods_playfield.rs` (`ui/break-fl`, `break-fl-pixels`) |
+| Break: lighten playfield | PARTIAL | `break_dim.rs:33`: "fitted at 100 % dim only and assumed to scale with the dim" |
+| Break: timing | PORTED | `break_time.rs` (no golden) |
+| Playfield: fade to red at low health | PORTED | `lazer_field.rs` |
+| Playfield: blinds | PORTED | `playfield/blinds.rs` |
+| Playfield: flashlight | PARTIAL | `playfield/flashlight.rs:7`: "here it ... once per mouse event" and `:163`: "the light snaps to the size of the new moment" |
+| Playfield: star fountains | PROVEN | `star_fountain.rs` (`fountains/linear-argon-1080.json`) |
+| Playfield: fountain sounds | PARTIAL | `fountain_audio.rs:6`: "a folder skin's own `fountain-shoot` / `fountain-loop` files are not asked" |
+| Playfield: particles | PORTED | `playfield/particles.rs` |
+
+## Cursor and input
+
+| Item | Status | Evidence |
+|---|---|---|
+| Playfield cursor | PORTED | `playfield/cursor.rs`; index `OsuCursor.cs` |
+| Cursor rotation | PARTIAL | `playfield/cursor.rs:233`: "the rotation ... written as the value the looping transform has at each frame" (no reset on pop) |
+| Cursor trail | PROVEN | `settings_effects.rs` (`cursor-trail-off.json`) |
+| Cursor ripples | MISSING | commit c8700e9/b316f14: "cursor ripples ... have no effect yet" |
+| Cursor size (gameplay and auto) | PORTED | `settings/sections.rs` |
+| Hold-to-menu button | PROVEN | `hold_oracle.rs` (`hold-button`) |
+| Click-to-resume cursor (pause) | PARTIAL | `resume.rs:13`: "only the mouse buttons resume (`OsuAction.LeftButton` / `RightButton` also come from the hit keys in lazer)" |
+| Gameplay keys (hit keys) | PARTIAL | `settings/keys.rs:6`: "only the two osu! gameplay buttons are listed" |
+| Hit policy (start-time ordering) | PORTED | index `StartTimeOrderedHitPolicy.cs` to `judge.rs` |
+| Mouse-wheel volume adjust | MISSING | no match in `crates/osu-app/src` or `crates/osu-lazer/src` (lazer `Overlays/Settings/Sections/Input/`) |
+
+## HUD
+
+| Item | Status | Evidence |
+|---|---|---|
+| Score counter (Argon) | PROVEN | `hud_pixels.rs` (`ui/hud/linear-argon-1080.json`) |
+| Accuracy counter | PROVEN | `hud_pixels.rs` |
+| Combo counter | PROVEN | `hud_pixels.rs` |
+| Health bar (Argon) | PROVEN | `hud_pixels.rs`; `hud_score_health.rs` |
+| Health bar (Triangles) | PORTED | index `DefaultHealthDisplay.cs` to `triangles.rs` |
+| Song progress (Argon) | PORTED | index `ArgonSongProgress.cs` to `hud.rs` |
+| Song progress (graph) | PORTED | `hud/default_progress.rs` (shortcut: columns appear 1052 ms after first frame) |
+| Key counter | PORTED | `hud/keys.rs` (no golden) |
+| Hit error meter (bar) | PORTED | `hud/hit_error.rs`; index `BarHitErrorMeter.cs` |
+| Hit error meter (legacy bar) | PORTED | index `LegacyBarHitErrorMeter.cs` to `hud.rs` |
+| Mod display | PORTED | `hud/mods.rs` (shortcut: second change scheduled differently) |
+| Rolling counters | PORTED | `hud_anim.rs` |
+| HUD visibility mode | PORTED | `settings/sections.rs` ("HUD overlay visibility mode") |
+| Gameplay leaderboard | PARTIAL | `hud/leaderboard.rs:100`: "`OsuSetting.GameplayLeaderboard` (default true) is taken as on" |
+| Performance feed | PARTIAL | `hud/feed.rs:38`: "performance points need lazer's `OsuPerformanceCalculator` ... the host supplies the number" |
+| Spectator list | OUT | online |
+| HUD fade-in | PARTIAL | `hud/overlay.rs:302`: "the fade-in is taken as done (a HUD built mid-play shows at once)" |
+| Legacy HUD (classic) | PROVEN | `hud_pixels.rs` (`ui/hud/linear-classic-1080.json`) |
+| Legacy progress pie | PARTIAL | `legacy/hud.rs:142`: "not a lazer piece (lazer's legacy skin has the progress pie only); a plain strip" |
+| Failing health state | PORTED | `hud/failing.rs` |
+| Skip button | PORTED | `hud/skip.rs` |
+
+## Break, fail, pause, retry
+
+| Item | Status | Evidence |
+|---|---|---|
+| Pause overlay: events and layout | PROVEN | `no_alloc/pause_slice.rs` (`tools/lazer-oracle/scripts/pause-events.json`) |
+| Pause overlay: resume countdown | PARTIAL | `resume.rs:8` (click-to-resume cursor shortcut) |
+| Fail: screen animation | PORTED | `app.rs` (`FailAnimationContainer`); `ui/fail.json` golden on disk, no test reads it |
+| Fail: fail sound | PORTED | `osu-audio/src/fail.rs` |
+| Fail: retry hotkey overlay | PORTED | `app.rs` (`HotkeyRetryOverlay`) |
+| Gameplay menu overlay (Esc) | PORTED | `app.rs` (`GameplayMenuOverlay`) |
+| Skip intro button | PORTED | `hud/skip.rs` |
+
+## Player loader
+
+| Item | Status | Evidence |
+|---|---|---|
+| Loader: background, title and metadata | PROVEN | `player_loader_pixels.rs` (`ui/player-loader/*`); `player_loader_slice.rs` (`player-loader.json`) |
+| Loader: inactive state | PROVEN | `player_loader_inactive_pixels.rs` (`loader-inactive`) |
+| Loader: settings pane (offset, volume) | PARTIAL | `player_loader/settings.rs:357`: "the link ... has no `DrawableLinkCompiler`" |
+| Loader: wheel scroll on pane | PARTIAL | `player_loader/screen.rs:245`: "the wheel does not scroll the pane" |
+| Loader: track preview and sounds | PORTED | `player_loader/` (no golden) |
+
+## Results
+
+| Item | Status | Evidence |
+|---|---|---|
+| Results: layout and timing | PROVEN | `results_slice.rs` (`results-flair/a/results.json`); `results_pixels.rs` (`results-px/a`) |
+| Results: accuracy circle | PARTIAL | `results/accuracy.rs:222`: "`HideAlphaDiscrepancies` (true in lazer) is off" |
+| Results: rank badge and tick sounds | PARTIAL | `results/accuracy.rs:11`: "their volume and frequency" differ |
+| Results: statistics panel | PORTED | `results/stat_items.rs`, `results/statistics.rs` |
+| Results: statistics unranked mods | PARTIAL | `results/statistics.rs:208`: "the unranked mods ... are listed by acronym" |
+| Results: hit error distribution graph | PORTED | index `HitEventTimingDistributionGraph.cs` to `stat_items.rs` |
+| Results: heatmap | PARTIAL | `results/heatmap.rs:10`: "a point nobody hit has `IsPresent == false` in lazer ... the tree has no per-node presence override" |
+| Results: replay download button | PARTIAL | `results/buttons.rs:6`: "disabled unless the host says the selected score has a local replay" |
+| Results: pp chart | PARTIAL | `results/perf_chart.rs:12`: "the values arrive with the score ... computed before the screen is built" |
+| Results: retry and back buttons | PORTED | `lazer_flow.rs` |
+| Results: expanded panel | PORTED | index `PanelState.cs` to `panel.rs`; `results/` |
+| Results: fetch scores (online leaderboard) | OUT | `results/screen.rs:5`: "`FetchScores` / `FetchNextPage` are online leaderboard fetches" |
+
+## Settings overlay
+
+| Item | Status | Evidence |
+|---|---|---|
+| Settings overlay: layout and sidebar | PROVEN | `settings_slice.rs` (`ui/settings`); `settings_pixels.rs` (`settings-iso/1080`) |
+| Setting: Hit lighting | PROVEN | `settings_effects.rs` (`hit-lighting-off.json`) |
+| Setting: Snaking in sliders | PROVEN | `settings_effects.rs` (`snaking-off.json`) |
+| Setting: Snaking out sliders | PROVEN | `settings_effects.rs` (`snaking-off.json`) |
+| Setting: Hit animations | PROVEN | `settings_effects.rs` (`hit-animations-off.json`) |
+| Setting: Cursor trail | PROVEN | `settings_effects.rs` (`cursor-trail-off.json`) |
+| Setting: Combo colour normalisation | PROVEN | `settings_effects.rs` (`combo-norm-80.json`) |
+| Setting: Increase first object visibility | PROVEN | `settings_effects.rs` (`first-object-vis-off.json`) |
+| Setting: Cursor ripples | MISSING | commit b316f14: no effect yet |
+| Setting: Always show key overlay | PORTED | `settings/sections.rs` |
+| Setting: Always show gameplay leaderboard | PARTIAL | `hud/leaderboard.rs:100` (taken as on) |
+| Setting: Always show hold for menu button | PORTED | `settings/sections.rs` |
+| Setting: Require holding key to pause gameplay | PORTED | `settings/sections.rs` |
+| Setting: Show replay settings overlay | PORTED | `settings/sections.rs` |
+| Setting: Show FPS | PORTED | `settings/sections.rs`; `diag.rs` |
+| Setting: Score display mode | PORTED | `settings/sections.rs`; `lazer_hud.rs` |
+| Setting: Fade playfield to red at low health | PORTED | `settings/sections.rs`; `lazer_field.rs` |
+| Setting: Lighten playfield during breaks | PORTED | `settings/sections.rs`; `break_dim.rs` |
+| Setting: Star fountains | PORTED | `settings/sections.rs`; `lazer_field.rs` |
+| Setting: Always play first combo break sound | PORTED | `settings/sections.rs` |
+| Setting: Beatmap colours, hitsounds, skins | PORTED | `settings/sections.rs` |
+| Setting: Background dim | PORTED | `settings/sections.rs`; `lazer_menu.rs` |
+| Setting: Background blur | PARTIAL | `song_select/background.rs:20` (blur sigma depends on window height) |
+| Setting: Background source | PARTIAL | `lazer_settings.rs` (beatmap background only) |
+| Setting: Gameplay cursor size | PORTED | `settings/sections.rs` |
+| Setting: Show gameplay cursor during touch input | PARTIAL | `tooltip.rs:12`: touch not modelled |
+| Setting: Adjust gameplay cursor size automatically | PORTED | `settings/sections.rs` |
+| Setting: Disable Windows key during gameplay | PORTED | `settings/sections.rs` |
+| Setting: Disable clicks during gameplay | PORTED | `settings/sections.rs` |
+| Setting: Disable mouse wheel volume adjust | MISSING | no match in `crates/osu-app/src`, `crates/osu-lazer/src` |
+| Setting: High precision mouse | PORTED | raw input in `crates/osu-app/src/app.rs` (`raw_input`); no oracle compare |
+| Setting: Confine mouse cursor to window | PORTED | `settings/sections.rs` |
+| Setting: Rotate cursor when dragging | PORTED | `settings/sections.rs` |
+| Setting: Cursor sensitivity | PORTED | `settings/sections.rs` |
+| Setting: Tablet area and aspect ratio | PARTIAL | `settings/sections.rs:151`: "osu-rs shows them greyed out" with no tablet |
+| Setting: Hold-to-confirm activation time | PORTED | `settings/sections.rs` |
+| Setting: Intro sequence | PORTED | `settings/sections.rs`; `lazer_menu.rs` |
+| Setting: Menu cursor size | PORTED | `settings/sections.rs` |
+| Setting: Mod select hotkey style | PORTED | `settings/sections.rs` |
+| Setting: Automatically focus search box in mod select | PORTED | `settings/sections.rs` |
+| Setting: Frame limiter | PORTED | `settings/sections.rs`; `app.rs` |
+| Setting: Threading mode | PARTIAL | `settings/sections.rs` (label only; render thread default off per commit) |
+| Setting: Render thread | PORTED | `settings/sections.rs` |
+| Setting: Use hardware acceleration | PORTED | `settings/sections.rs` |
+| Setting: Screen mode | PARTIAL | `settings/sections.rs` (label); lazer's fullscreen handling not checked |
+| Setting: Resolution and aspect ratio | PORTED | `settings/sections.rs` |
+| Setting: Screen scaling | PROVEN | `screen_scaling.rs` (`ui-scaling/{mode}.json`) |
+| Setting: UI scaling | PARTIAL | `settings/sections.rs` (label only; `UI scaling` has one reference) |
+| Setting: Screenshot format | PORTED | `settings/sections.rs`; `lazer_settings.rs` |
+| Setting: Show menu cursor in screenshots | PARTIAL | `settings/sections.rs` (label); the frame is taken with the cursor hidden (commit c8700e9) |
+| Setting: Output device | PARTIAL | commit b316f14: "the output device list has only Default" |
+| Setting: Exclusive audio mode | PORTED | `settings/sections.rs` |
+| Setting: Use legacy audio mode | PORTED | `settings/sections.rs` |
+| Setting: Hitsound stereo separation | PORTED | `settings/sections.rs`; `lazer_flow.rs` |
+| Setting: Master, music, effect volumes | PORTED | `settings/sections.rs`; `lazer_volume.rs` |
+| Setting: Audio offset | PORTED | `settings/sections.rs`; `lazer_db.rs` |
+| Setting: Adjust beatmap offset automatically | PORTED | `settings/sections.rs`; `lazer_db.rs` |
+| Setting: Interface voices | PORTED | `settings/sections.rs` |
+| Setting: Menu tips | PORTED | `settings/sections.rs`; `main_menu/tips.rs` |
+| Setting: Seasonal backgrounds | PORTED | `settings/sections.rs` |
+| Setting: Song Select: show converted beatmaps | PARTIAL | `song_select/filter_control.rs:1338`: "FilterCriteria has no AllowConvertedBeatmaps" |
+| Setting: Song Select: random selection algorithm | PORTED | `settings/sections.rs` |
+| Setting: Prefer metadata in original language | PORTED | `settings/sections.rs` |
+| Setting: Prefer 24-hour time | PARTIAL | `settings/model.rs:204`: "no cu(lture) ... starts with 24 hours" |
+| Setting: Playfield border style | PORTED | `settings/sections.rs` |
+| Setting: Maintenance (delete and restore beatmaps, skins, scores) | PORTED | `settings/sections.rs` (labels; no index entry, weaker) |
+| Setting: Installation, language, quick actions | PORTED | `settings/sections.rs` (index `InstallationSettings.cs`, `LanguageSettings.cs`) |
+| Setting: Keyboard bindings | PARTIAL | `settings/keys.rs:6`: "only the two osu! gameplay buttons are listed" |
+| Setting: Online beatmap downloads | OUT | online |
+| Setting: Storyboard and video playback | OUT | out of scope |
+| Setting: Debug section | OUT | developer tool |
+| Setting: Run setup wizard | OUT | first-run setup wizard (out of scope) |
+
+## Notifications, dialogs and overlays
+
+| Item | Status | Evidence |
+|---|---|---|
+| Notification toast (screenshot saved) | PROVEN | `notification_toast.rs` (`notification-toast`) |
+| Notification toast: sliding and shadow | PROVEN | `notification_toast.rs` |
+| Notification panel (Ctrl+N) | PARTIAL | `notification.rs:12`: "a toast that was not clicked ... osu-rs has no panel" |
+| Progress notification (logs export) | MISSING | lazer `ProgressNotification.cs`; no index entry |
+| Dialog (confirm, buttons) | PORTED | `dialog.rs`, `dialog_slice.rs` (no golden) |
+| Volume overlay | PORTED | `volume.rs`, `volume_overlay.rs` (no golden) |
+| Tooltip | PORTED | `tooltip.rs` (no golden) |
+| Scroll and drag | PORTED | `scroll_drag.rs` (no golden) |
+| Hover sounds | PORTED | `hover.rs` |
+| Screen scaling of overlays | PROVEN | `screen_scaling.rs` (`ui-scaling`) |
+| Toolbar | PROVEN | `toolbar_slice.rs` (`ui/toolbar/toolbar.json`) |
+| Text box (search box editing) | PROVEN | `song_select_search_keys.rs` (`text-box-keys`) |
+
+## Sound
+
+| Item | Status | Evidence |
+|---|---|---|
+| Hitsounds (sample choice and edges) | PROVEN | `hitsounds.rs` (`snd_edges.NM.samples.json`, `snd_files.NM.samples.json`) |
+| Hit judging and score | PROVEN | `golden_judge.rs` (`*.judge.json`), `replay_passes.rs` (`*.NM.autoplay.json`) |
+| Health processor | PROVEN | `osu-judge/tests/it/score_health.rs`; `hud_score_health.rs` |
+| Skin sounds (skin lookup) | PARTIAL | `argon/samples.rs:80`: "the first lookup name is taken as found (no check against the skin's sample list)" |
+| Beatmap skins | PROVEN | `map_skin_compare.rs` (`mapskin`) |
+| Menu music and beat sync | PORTED | `main_menu/beat.rs`, `track_audio.rs` |
+| Break and fail audio | PORTED | `osu-audio/src/fail.rs` |
+
+## Out of scope (big ones only)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Online login, rankings, chat, spectating, multiplayer, playlists, news, wiki | OUT | `Screens/OnlinePlay`, online overlays |
+| Editor, skin editor, storyboards, video, other rulesets | OUT | out of scope per `docs/LAZER-PORT.md` |
+| First-run setup wizard | OUT | out of scope per `docs/LAZER-PORT.md` |
