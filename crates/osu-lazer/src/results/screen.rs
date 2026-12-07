@@ -4,11 +4,12 @@
 //!
 //! shortcut: `FetchScores` / `FetchNextPage` are online leaderboard fetches; offline the screen shows the played score alone and the app
 //! may add other local scores with [`ResultsScreen::add_scores`] (LEAD: lazer's local leaderboard scope would list the beatmap's other
-//! local scores here). `HotkeyRetryOverlay` (hold the quick-retry key) and the `OverlayActivationMode` medal gate are the app's.
+//! local scores here). The hold of `HotkeyRetryOverlay` (the quick-retry key's progress) and the `OverlayActivationMode` medal gate are the app's.
 
 use super::buttons::{collection_button, favourite_button, replay_download_button, AnimatedButton, RetryButton};
 use super::data::ResultsScore;
 use super::events::ResultsEvent;
+use super::hotkey_retry::HotkeyRetryOverlay;
 use super::panel::PanelState;
 use super::panel_list::ScorePanelList;
 use super::scroll::Scroll;
@@ -61,6 +62,10 @@ pub struct ResultsScreen {
     bottom: NodeId,
     pub buttons: NodeId,
     retry: Option<RetryButton>,
+    /// `HotkeyRetryOverlay`, when the screen allows the quick retry
+    hotkey_retry: Option<HotkeyRetryOverlay>,
+    /// `rankApplauseSound`
+    applause_sound: Option<NodeId>,
     /// the other buttons of the bottom bar
     bottom_buttons: Vec<AnimatedButton>,
     /// the first of `bottom_buttons` is the replay button
@@ -145,6 +150,8 @@ impl ResultsScreen {
         if cfg.has_player && cfg.allow_retry {
             retry = Some(RetryButton::new(tree, env, buttons, 300.0));
         }
+        // `allowHotkeyRetry`: a `ReplayPlayer` (not modelled: no replay player here) or `player != null && AllowRetry`; added after the popover
+        let hotkey_retry = (cfg.has_player && cfg.allow_retry).then(|| HotkeyRetryOverlay::add(tree, root));
         bottom_buttons.push(collection_button(tree, env, buttons));
         if score.beatmap.set_online_id > 0 {
             bottom_buttons.push(favourite_button(tree, env, buttons));
@@ -177,11 +184,23 @@ impl ResultsScreen {
                 }),
             );
         }
-        ResultsScreen { root, scroll, vcontent, stats, list, detached, bottom, buttons, retry, bottom_buttons, replay_button: cfg.allow_watching_replay, score, detached_panel: None, inbox, entered: false }
+        ResultsScreen { root, scroll, vcontent, stats, list, detached, bottom, buttons, retry, hotkey_retry, applause_sound: None, bottom_buttons, replay_button: cfg.allow_watching_replay, score, detached_panel: None, inbox, entered: false }
     }
 
     pub fn node(&self) -> NodeId {
         self.root
+    }
+
+    /// Whether the screen has a `HotkeyRetryOverlay` (the quick-retry key does something here).
+    pub fn has_hotkey_retry(&self) -> bool {
+        self.hotkey_retry.is_some()
+    }
+
+    /// The host's `HoldToConfirmContainer.Progress` of the overlay (0 to 1): its black fill.
+    pub fn set_hotkey_retry_progress(&self, tree: &mut Tree, progress: f64) {
+        if let Some(o) = &self.hotkey_retry {
+            o.set_progress(tree, progress);
+        }
     }
 
     /// `OnEntering`
@@ -297,6 +316,9 @@ impl ResultsScreen {
             self.toggle_statistics(tree, env, now);
         }
         self.stats.update(tree, env);
+        if let Some(rank) = env.out.take_applause() {
+            self.play_applause(tree, rank);
+        }
         if let Some(r) = &self.retry {
             r.update(tree, env);
         }
@@ -318,6 +340,30 @@ impl ResultsScreen {
                 Cmd::Back => self.on_back_button(tree, env, now),
             }
         }
+    }
+
+    /// `PlayApplause`: the previous sample is disposed, the new `PoolableSkinnableSample` is added to the screen (the sound itself is the host's).
+    /// The Argon skin has only the `Results/applause-*` file; a legacy skin would put `applause` before it for a rank of B or better.
+    fn play_applause(&mut self, tree: &mut Tree, rank: super::data::ScoreRank) {
+        use super::data::ScoreRank as R;
+        if let Some(old) = self.applause_sound.take() {
+            tree.remove(old);
+        }
+        let file = match rank {
+            R::C => "Results/applause-c",
+            R::B => "Results/applause-b",
+            R::A => "Results/applause-a",
+            R::S | R::SH | R::X | R::XH => "Results/applause-s",
+            _ => "Results/applause-d",
+        };
+        let sample = class(tree, self.root, "PoolableSkinnableSample");
+        let audio = class(tree, sample, "AudioContainer");
+        rel_both(tree, audio);
+        let inner = container(tree, audio);
+        rel_both(tree, inner);
+        let d = class(tree, inner, "DrawableSample");
+        tree.set_name(d, file);
+        self.applause_sound = Some(sample);
     }
 
     /// `UpdateAfterChildren` of the scroll containers.

@@ -75,6 +75,8 @@ pub struct Fixups {
     own: std::rc::Rc<std::cell::RefCell<Vec<NodeId>>>,
     /// what a drawable's `load` / `LoadComplete` does, once `UpdateSubTree` first reaches the gate node
     on_update: std::rc::Rc<std::cell::RefCell<Vec<(NodeId, OnUpdate)>>>,
+    /// (time, container): applied at the start of the pass that shows a badge (`pre_update`)
+    shows: std::rc::Rc<std::cell::RefCell<Vec<(f64, SizePreserving)>>>,
 }
 
 type OnUpdate = Box<dyn FnOnce(&mut Tree)>;
@@ -89,6 +91,26 @@ impl std::ops::Deref for Fixups {
 impl Fixups {
     pub fn add_preserver(&self, p: SizePreserving) {
         self.preservers.borrow_mut().push(p);
+    }
+
+    /// A `DrawSizePreservingFillContainer` to scale at `at`, before the tree's pass that makes its content present.
+    pub fn schedule_show(&self, at: f64, p: SizePreserving) {
+        self.shows.borrow_mut().push((at, p));
+    }
+
+    /// Before the tree's pass of a frame at `now`: lazer updates a node that gets visible top down in that pass, so its size-preserving
+    /// container has scaled the content before the triangles (`Reset` at `LoadComplete`) read their size (PROVEN by the oracle's pixels).
+    pub fn pre_update(&self, tree: &mut Tree, now: f64) {
+        let mut all = self.shows.borrow_mut();
+        let mut i = 0;
+        while i < all.len() {
+            if all[i].0 <= now {
+                let (_, p) = all.remove(i);
+                p.apply(tree);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// `new CircularContainer` of the screen: its `CornerRadius` follows its size while it is updated.
@@ -157,6 +179,12 @@ impl SizePreserving {
         if !super::util::is_updated(tree, self.root) {
             return;
         }
+        self.apply(tree);
+    }
+
+    /// `Update`'s work, whether or not the container is being updated: the host calls it for a container that is about to be shown, whose
+    /// first update in lazer's tree pass (before its children's `LoadComplete`, e.g. the badge's triangles sizing themselves) comes first.
+    pub fn apply(&self, tree: &mut Tree) {
         let Some(parent) = tree.node(self.root).parent else { return };
         let ps = tree.child_size(parent);
         let ratio = v2(ps.x / self.target.x, ps.y / self.target.y);
@@ -193,7 +221,8 @@ impl DrawableRank {
         tree.set_type_name(tri, "Triangles");
         // shortcut: `HideAlphaDiscrepancies` (true in lazer) is off: it scales by pow(DrawColourInfo.Colour average alpha, 3), which is 1 while no
         // ancestor colour has alpha (none here); osu-ui does not port it yet, upgrade when it does
-        tree.set_triangles_legacy(tri, 1.0, 1.0, false, Axes::NONE, true, Box::new(crate::rng::next_single));
+        // `ClampAxes` is the class default, Both
+        tree.set_triangles_legacy(tri, 1.0, 1.0, false, Axes::BOTH, true, Box::new(crate::rng::next_single));
         {
             let st = tree.triangles_mut(tri);
             st.velocity = 0.25;
@@ -457,6 +486,7 @@ pub struct AccuracyCircle {
     accuracy_progress: Timeline,
     /// the cues: (time, what), run in order
     cues: Vec<(f64, Cue)>,
+    fixups: Fixups,
     is_ticking: bool,
     tick_rate: Timeline,
     last_tick_playback_time: f64,
@@ -547,6 +577,7 @@ impl AccuracyCircle {
             graded_progress: Timeline::new(0.0),
             accuracy_progress: Timeline::new(0.0),
             cues: Vec::new(),
+            fixups: circulars.clone(),
             is_ticking: false,
             tick_rate: Timeline::new(0.0),
             last_tick_playback_time: 0.0,
@@ -618,6 +649,7 @@ impl AccuracyCircle {
                 tree.begin_delayed_sequence(b.root, ACCURACY_TRANSFORM_DELAY + delay, true);
                 b.appear(tree);
                 tree.end_delayed_sequence(b.root, ACCURACY_TRANSFORM_DELAY + delay, true);
+                self.fixups.schedule_show(at, b.rank_display.preserving);
                 if self.with_flair {
                     self.cues.push((at, Cue::BadgeDink { index: badge_num, max: badge_num >= count - 1 }));
                     badge_num += 1;

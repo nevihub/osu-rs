@@ -248,14 +248,31 @@ fn tree_results_with_flair_matches_the_oracle() {
 
 /// The differences from the oracle that remain (each is invisible or tiny):
 /// * the oracle's avatar subtree (a network load whose fade differs between two oracle runs, and ours is the guest avatar);
-/// * `HotkeyRetryOverlay` (the app draws the hold-to-retry fade itself, `osu-app` menu_screen) and the applause sample lazer adds to the
-///   screen when it plays (audio plumbing nodes, no picture);
-/// * the oracle's `DrawableSample` nodes sit at the geometry of their first, unlaid-out frame until about 300 ms;
-/// * the vertical scroll bar's handle, 4 px of 4300, in the first 80 ms.
+/// * the applause sample's nodes (`0.2`): lazer adds them when `LoadComponentAsync` completes, a wall-clock moment between 2800 and 2900 ms in
+///   the oracle (the node is there at 2900 ms); ours appears at the cue, the frame the 2800 ms snapshot sees (LEAD: no oracle run pins the
+///   moment, and no picture depends on it);
+/// * the oracle's `DrawableSample` nodes sit at the geometry of their first, unlaid-out frame until about 300 ms.
+///
+/// (`HotkeyRetryOverlay` and the scroll bar's handle are no longer listed: they match.)
 fn flair_known(category: &str, name: &str, path: &str, time: f64) -> bool {
     path.starts_with("0.0.0.0.0.0.0.0.0.1.0.0.0.0.0.0.0.0.1.0.0.0.0")
-        || name == "HotkeyRetryOverlay"
-        || (path.starts_with("0.2") && matches!(category, "structure") && matches!(name, "PoolableSkinnableSample" | "AudioContainer" | "Container") || name.starts_with("DrawableSample(Results/applause"))
+        || (path.starts_with("0.2") && category == "structure" && time == 2800.0)
         || (name.starts_with("DrawableSample(") && category == "geometry" && time <= 300.0)
-        || (name == "Box" && path == "0.0.0.0.0.0.1.0" && category == "geometry" && time <= 80.0)
+}
+
+/// `HotkeyRetryOverlay` (`HoldToConfirmOverlay`): a play's results that allow the retry have it, its black box follows the host's progress
+/// (alpha = progress), and a screen without a play or without `AllowRetry` has none. Tree shape PROVEN by the oracle compare above (path `0.1`).
+#[test]
+fn hotkey_retry_overlay_follows_the_progress() {
+    let Some(mut s) = slice(true, false, serde_json::Value::Null, vec![]) else { return };
+    assert!(s.screen.has_hotkey_retry(), "a play's results with AllowRetry have the overlay");
+    s.step(0.0);
+    s.screen.set_hotkey_retry_progress(&mut s.tree, 0.5);
+    s.step(4.0);
+    let nodes: Vec<serde_json::Value> = s.dump().iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let overlay = nodes.iter().find(|n| n["type"] == "HotkeyRetryOverlay").expect("the overlay is in the tree")["path"].as_str().unwrap().to_string();
+    let fill = nodes.iter().find(|n| n["path"] == format!("{overlay}.0")).expect("its box");
+    assert!((fill["alpha"].as_f64().unwrap() - 0.5).abs() < 1e-6, "{fill}");
+    let Some(plain) = slice(false, false, serde_json::Value::Null, vec![]) else { return };
+    assert!(!plain.screen.has_hotkey_retry());
 }

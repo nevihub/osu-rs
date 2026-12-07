@@ -936,8 +936,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             run.resize(w as f32, h as f32);
             run.frame()
         });
+        // lazer: `HotkeyRetryOverlay`'s black box follows the hold's `Progress` (`HoldToConfirmOverlay`)
+        let fill = self.retry_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay());
         let results = self.flow.results.as_mut().map(|run| {
             run.resize(w as f32, h as f32);
+            run.set_hotkey_retry_progress(fill);
             run.frame()
         });
         if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
@@ -952,7 +955,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         // lazer: `HoldToConfirmOverlay` fires `Action` once the hold is full (`player.Restart(true)`: the same map again), and fades the
         // sound with its progress
         let now = self.start.elapsed().as_secs_f64() * 1000.0;
-        if self.screen != LazerScreen::Results || self.flow.results.is_none() {
+        if self.screen != LazerScreen::Results || !self.flow.results.as_ref().is_some_and(|r| r.has_hotkey_retry()) {
             self.retry_hold = crate::play_keys::RetryHold::default();
         } else if self.retry_hold.fired_with(now, crate::settings::hold_delay()) {
             self.results_action(ResultsAction::Retry);
@@ -1085,7 +1088,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         let PhysicalKey::Code(code) = event.physical_key else { return };
         // lazer: `ResultsScreen` adds a `HotkeyRetryOverlay` for a play's results: `BeginConfirm` on the QuickRetry key, `AbortConfirm` on its release
-        if code == crate::keys::active().quick_retry && self.screen == LazerScreen::Results && self.flow.results.is_some() {
+        if code == crate::keys::active().quick_retry && self.screen == LazerScreen::Results && self.flow.results.as_ref().is_some_and(|r| r.has_hotkey_retry()) {
             let now = self.start.elapsed().as_secs_f64() * 1000.0;
             if event.state == ElementState::Pressed {
                 self.retry_hold.press(now);
@@ -1996,13 +1999,6 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             if let Some(run) = self.flow.results.as_mut() {
                 run.draw(&mut self.scene);
-            }
-            // lazer: `HotkeyRetryOverlay` fades the screen to black while the key is held (above the screens, below the cursor of the app's own)
-            let fade = self.retry_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()) as f32;
-            if fade > 0.0 {
-                self.scene.set_window_space(true);
-                self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
-                self.scene.set_window_space(false);
             }
             if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
                 println!("flow draw took {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);

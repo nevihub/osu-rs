@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use crate::common::{root};
 
-fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, config: LoaderConfig) -> Option<PlayerLoaderSlice> {
+pub(crate) fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, config: LoaderConfig) -> Option<PlayerLoaderSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() || !map.exists() {
         skipped!(".assets/lazer has no fonts, or the map is missing");
@@ -25,7 +25,7 @@ fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, 
     Some(PlayerLoaderSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, map: map.to_path_buf(), player_load_ms: load_ms, config }))
 }
 
-fn linear() -> PathBuf {
+pub(crate) fn linear() -> PathBuf {
     root().join("reference/maps/linear.osu")
 }
 

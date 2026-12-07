@@ -87,6 +87,8 @@ pub struct ProgressDraw {
     pub rounded_caps: bool,
     /// the node's draw colour (single colour: the top-left one)
     pub colour: [f32; 4],
+    /// the node's draw colour at the four corners of its square (a gradient: lazer's accuracy ring)
+    pub corners: Corners<[f32; 4]>,
     pub blend: Blend,
     /// the glow drawn after the arc (`ArgonSpinnerProgressArc.ProgressFill`)
     pub glow: Option<ProgressGlowDraw>,
@@ -163,7 +165,7 @@ impl Sink for SceneSink<'_> {
         let texel_size = 1.5 / draw_quad.width();
         let progress = (p.progress as f32).abs();
         if !(p.inner_radius == 0.0 || (!p.rounded_caps && progress == 0.0)) {
-            let mut q = UiQuad::new(UiTexture::White, quad_corners(&draw_quad), Corners::splat(p.colour));
+            let mut q = UiQuad::new(UiTexture::White, quad_corners(&draw_quad), p.corners);
             q.blend = p.blend;
             q.shader = Some(osu_render::UiShader::CircularProgress { inner_radius: p.inner_radius, progress, texel_size, rounded_caps: p.rounded_caps });
             self.0.ui_quad(&q);
@@ -263,6 +265,7 @@ pub(crate) struct ProgressRec {
     pub matrix: Matrix3,
     pub size: Vec2,
     pub colour: [f32; 4],
+    pub corners: Corners<[f32; 4]>,
     pub blend: Blend,
 }
 
@@ -417,7 +420,7 @@ pub(crate) fn leaf_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
         Kind::CircularProgress => {
             let (blend, approximated) = blend_of(&ci.blending, strict, &tree.node(id).name);
             *approx |= approximated;
-            Rec::Progress(ProgressRec { matrix: di.matrix, size: tree.draw_size(id), colour: ci.colour.tl.0.to_array(), blend })
+            Rec::Progress(ProgressRec { matrix: di.matrix, size: tree.draw_size(id), colour: ci.colour.tl.0.to_array(), corners: corners(&ci.colour), blend })
         }
         Kind::Container | Kind::FillFlow | Kind::Grid => unreachable!("composites are walked, not drawn"),
     }
@@ -594,7 +597,7 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
                     colour: SrgbColour(Color4::new(r.colour[0], r.colour[1], r.colour[2], r.colour[3])).mul(SrgbColour(g.colour)).to_vector(),
                     size: g.size,
                 });
-                sink.progress(&ProgressDraw { matrix: r.matrix, size: r.size, progress: c.progress, inner_radius: c.inner_radius, rounded_caps: c.rounded_caps, colour: r.colour, blend: r.blend, glow });
+                sink.progress(&ProgressDraw { matrix: r.matrix, size: r.size, progress: c.progress, inner_radius: c.inner_radius, rounded_caps: c.rounded_caps, colour: r.colour, corners: r.corners, blend: r.blend, glow });
             }
         }
         Rec::Quads => {

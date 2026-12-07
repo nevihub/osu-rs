@@ -32,6 +32,8 @@ pub enum ResultsEvent {
 pub struct Outbox {
     events: Rc<RefCell<Vec<ResultsEvent>>>,
     volume: Rc<Cell<Option<f64>>>,
+    /// the rank of an applause the screen has not turned into its sample node yet
+    applause: Rc<Cell<Option<ScoreRank>>>,
 }
 
 impl Outbox {
@@ -62,6 +64,12 @@ impl Outbox {
     }
 
     pub fn applause(&self, rank: ScoreRank) {
+        self.applause.set(Some(rank));
         self.push(ResultsEvent::Applause(rank));
+    }
+
+    /// The rank of an applause asked since the last call (`ResultsScreen.PlayApplause` runs on the screen).
+    pub fn take_applause(&self) -> Option<ScoreRank> {
+        self.applause.take()
     }
 }

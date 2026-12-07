@@ -288,6 +288,7 @@ impl ResultsSlice {
             self.script_input(&e, &mut inputs);
         }
         self.input.update(&mut self.tree, t, &inputs);
+        self.circulars.pre_update(&mut self.tree, t);
         // `UpdateSubTree`: a node completes loading, then its transforms and its `Update` run in the same frame
         self.tree.update();
         self.frame_update(t);

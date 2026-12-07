@@ -470,6 +470,16 @@ impl ResultsRun {
         self.stage.key(key, down);
     }
 
+    /// Whether the screen has lazer's `HotkeyRetryOverlay` (a play's results that allow the retry).
+    pub fn has_hotkey_retry(&self) -> bool {
+        self.screen.has_hotkey_retry()
+    }
+
+    /// The hold's progress (`HoldToConfirmContainer.Progress`) for the overlay's black fill.
+    pub fn set_hotkey_retry_progress(&mut self, progress: f64) {
+        self.screen.set_hotkey_retry_progress(&mut self.stage.tree, progress);
+    }
+
     /// The blur of the picture behind the screen (`ResultsScreen.BACKGROUND_BLUR`).
     pub fn blur(&self) -> f32 {
         self.blur
@@ -502,6 +512,7 @@ impl ResultsRun {
             self.update_screen(t, &mut pending);
         }
         self.stage.feed(t);
+        self.circulars.pre_update(&mut self.stage.tree, t);
         self.stage.tree.update();
         self.update_screen(t, &mut pending);
         self.stage.place_cursor();

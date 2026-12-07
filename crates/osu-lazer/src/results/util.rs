@@ -139,7 +139,6 @@ struct Seg {
     from: Option<f64>,
     to: f64,
     easing: Easing,
-    done: bool,
 }
 
 impl Timeline {
@@ -155,28 +154,42 @@ impl Timeline {
     /// after `start` is dropped (`Transformable.AddTransform`).
     pub fn add(&mut self, start: f64, duration: f64, to: f64, easing: Easing) {
         self.segs.retain(|s| s.start < start);
-        self.segs.push(Seg { start, end: start + duration, from: None, to, easing, done: false });
+        self.segs.push(Seg { start, end: start + duration, from: None, to, easing });
     }
 
     /// Applies the transforms at `now` and returns the value.
     pub fn update(&mut self, now: f64) -> f64 {
-        for i in 0..self.segs.len() {
+        let mut i = 0;
+        while i < self.segs.len() {
             let s = self.segs[i];
-            if s.done || now < s.start {
-                continue;
+            if now < s.start {
+                break;
             }
+            if s.from.is_none() {
+                // lazer: TargetGroupingTransformTracker.UpdateTransforms: the first time a transform applies, the earlier transforms of the
+                // member that are still running are applied up to its start time and removed (PROVEN: the accuracy ring of a play that
+                // fails S by misses, whose 70 ms `ProgressTo` ends the 3 s one; oracle `results-px`)
+                for j in 0..i {
+                    let u = self.segs[j];
+                    let from = u.from.unwrap_or(self.value);
+                    let t = ((s.start - u.start) / (u.end - u.start)).clamp(0.0, 1.0);
+                    self.value = from + u.easing.apply(t) * (u.to - from);
+                }
+                self.segs.drain(..i);
+                i = 0;
+            }
+            let s = self.segs[i];
             let from = s.from.unwrap_or(self.value);
             self.segs[i].from = Some(from);
             if now >= s.end {
                 self.value = s.to;
-                self.segs[i].done = true;
+                self.segs.remove(i);
             } else {
                 let t = (now - s.start) / (s.end - s.start);
                 self.value = from + s.easing.apply(t) * (s.to - from);
+                i += 1;
             }
         }
-        // finished transforms are not kept
-        self.segs.retain(|s| !s.done);
         self.value
     }
 
