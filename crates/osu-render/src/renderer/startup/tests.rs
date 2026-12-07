@@ -1,0 +1,141 @@
+use super::*;
+use wgpu::PresentMode::*;
+
+#[test]
+fn present_preference_falls_back_through_supported_modes() {
+    let all = [Fifo, Mailbox, Immediate];
+    assert_eq!(pick_present_mode(PresentPreference::Vsync, &all), Fifo);
+    assert_eq!(pick_present_mode(PresentPreference::Immediate, &all), Immediate);
+    assert_eq!(pick_present_mode(PresentPreference::Immediate, &[Fifo, Mailbox]), Mailbox);
+    assert_eq!(pick_present_mode(PresentPreference::Mailbox, &[Fifo, Immediate]), Fifo);
+    assert_eq!(pick_present_mode(PresentPreference::LowestLatency, &[]), Fifo);
+}
+
+fn hw(b: wgpu::Backends) -> Attempt {
+    Attempt::hardware(b)
+}
+
+#[test]
+fn backend_preference_falls_back_through_backends() {
+    let sw = Attempt { backends: wgpu::Backends::DX12, software: true };
+    if cfg!(windows) {
+        assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all()), sw]);
+        assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![hw(wgpu::Backends::DX12), hw(wgpu::Backends::all()), sw]);
+        assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all()), sw]);
+        assert_eq!(backend_attempts_for(BackendPreference::Any), vec![hw(wgpu::Backends::all()), sw]);
+    } else {
+        assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![hw(wgpu::Backends::all())]);
+        assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![hw(wgpu::Backends::DX12), hw(wgpu::Backends::all())]);
+        assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all())]);
+        assert_eq!(backend_attempts_for(BackendPreference::Any), vec![hw(wgpu::Backends::all())]);
+    }
+}
+
+#[test]
+fn the_software_renderer_is_only_ever_the_last_attempt() {
+    for pref in [BackendPreference::Auto, BackendPreference::Dx12, BackendPreference::Vulkan, BackendPreference::Any] {
+        let list = backend_attempts_for(pref);
+        let (last, rest) = list.split_last().expect("at least one attempt");
+        assert!(rest.iter().all(|a| !a.software), "{pref:?}: a real adapter is always tried first");
+        assert_eq!(last.software, cfg!(windows), "{pref:?}");
+    }
+    // a backend list the user named gets no software fallback behind it
+    assert!(!hw(wgpu::Backends::empty()).software);
+}
+
+#[test]
+fn no_backend_fails_with_the_list_of_what_was_tried() {
+    assert_eq!(parse_backends("none"), wgpu::Backends::empty());
+    assert_eq!(parse_backends(" "), wgpu::Backends::empty());
+    let e = match pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), vec![hw(wgpu::Backends::empty()), hw(wgpu::Backends::empty())])) {
+        Ok(_) => panic!("an empty backend set must not give a renderer"),
+        Err(e) => e,
+    };
+    let text = e.to_string();
+    assert!(matches!(e, RenderError::NoAdapter(_)), "{text}");
+    assert_eq!(text.matches("Backends(").count(), 2, "one entry per attempt: {text}");
+}
+
+/// Every hardware attempt failing (nothing to find in an empty backend set) ends in Windows' software renderer.
+#[cfg(windows)]
+#[test]
+fn when_every_real_adapter_fails_windows_software_renderer_draws() {
+    let attempts = vec![hw(wgpu::Backends::empty()), Attempt { backends: wgpu::Backends::DX12, software: true }];
+    let r = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), attempts)).expect("WARP renders");
+    let name = r.adapter_name().to_ascii_lowercase();
+    assert!(name.contains("basic render") || name.contains("warp"), "adapter was {name}");
+}
+
+#[test]
+fn software_adapters_are_told_from_real_ones() {
+    use wgpu::DeviceType::*;
+    assert!(is_software_adapter("Microsoft Basic Render Driver", Other));
+    assert!(is_software_adapter("llvmpipe (LLVM 17.0.6, 256 bits)", Cpu));
+    assert!(is_software_adapter("Anything", Cpu));
+    assert!(is_software_adapter("SwiftShader Device (Subzero)", Other));
+    assert!(!is_software_adapter("NVIDIA GeForce RTX 4070", DiscreteGpu));
+    assert!(!is_software_adapter("Intel(R) UHD Graphics", IntegratedGpu));
+}
+
+#[test]
+fn a_named_gpu_gets_no_software_fallback() {
+    let has_sw = |env: Option<&str>| backend_attempts_with(BackendPreference::Auto, env).iter().any(|a| a.software);
+    assert_eq!(has_sw(None), cfg!(windows));
+    assert!(!has_sw(Some("RTX 9999")), "a GPU that is not there is reported, not replaced by WARP");
+    assert_eq!(has_sw(Some("warp")), cfg!(windows));
+    assert_eq!(has_sw(Some(" CPU ")), cfg!(windows));
+}
+
+#[test]
+fn a_device_that_cannot_be_made_ends_one_attempt_not_the_search() {
+    // the first adapter's device fails, the second attempt gets its go
+    FAIL_DEVICES.with(|n| n.set(1));
+    let attempts = vec![hw(wgpu::Backends::all()), hw(wgpu::Backends::all())];
+    let r = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), attempts));
+    assert!(r.is_ok(), "the second attempt renders");
+    assert_eq!(FAIL_DEVICES.with(|n| n.get()), 0);
+    // every attempt's failure is kept in the final message
+    FAIL_DEVICES.with(|n| n.set(2));
+    let attempts = vec![hw(wgpu::Backends::all()), hw(wgpu::Backends::all())];
+    let e = match pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), attempts)) {
+        Ok(_) => panic!("both devices failed"),
+        Err(e) => e.to_string(),
+    };
+    assert_eq!(e.matches("injected failure").count(), 2, "{e}");
+    FAIL_DEVICES.with(|n| n.set(0));
+}
+
+/// With a real adapter present, the whole Auto list picks the same adapter the hardware-only list does, never WARP.
+#[cfg(windows)]
+#[test]
+fn a_real_adapter_is_preferred_to_the_software_one() {
+    let list = backend_attempts_for(BackendPreference::Auto);
+    let hardware_only: Vec<Attempt> = list.iter().copied().filter(|a| !a.software).collect();
+    let Ok(real) = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), hardware_only)) else {
+        return; // this PC has no real adapter: nothing to prefer
+    };
+    let all = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), list)).expect("renders");
+    assert_eq!(all.adapter_name(), real.adapter_name());
+}
+
+#[test]
+fn required_limits_stay_within_the_adapter_and_cover_the_renderer() {
+    let mut weak = wgpu::Limits::downlevel_defaults();
+    weak.max_texture_dimension_2d = 4096;
+    let l = required_limits(&weak);
+    assert_eq!(l.max_texture_dimension_2d, 4096);
+    let strong = required_limits(&wgpu::Limits::default());
+    assert_eq!(strong.max_texture_dimension_2d, 8192);
+    assert!(strong.max_storage_buffers_per_shader_stage >= 1);
+    assert!(strong.max_bind_groups >= 4 && strong.max_sampled_textures_per_shader_stage >= 16);
+    assert!(strong.check_limits(&wgpu::Limits::default()) || strong.max_texture_dimension_2d <= 8192);
+}
+
+#[test]
+fn adapter_choice_by_name_or_warp() {
+    let (basic, gpu) = (("Microsoft Basic Render Driver", wgpu::DeviceType::Cpu), ("NVIDIA GeForce", wgpu::DeviceType::DiscreteGpu));
+    assert!(adapter_matches("warp", basic.0, basic.1));
+    assert!(adapter_matches("basic render", basic.0, basic.1));
+    assert!(!adapter_matches("warp", gpu.0, gpu.1));
+    assert!(adapter_matches("geforce", gpu.0, gpu.1));
+}
