@@ -100,6 +100,8 @@ pub struct Args {
     /// which samples sounded, at `--times`, for the comparison with lazer's `ui-tree player` oracle target.
     pub fixture: Option<PathBuf>,
     pub fixture_name: Option<String>,
+    /// `--osu-set-dir DIR`: with `--osu`, the folder is the map's set: its files are the map's own pictures and sounds (the oracle's `--set-folder`).
+    pub osu_set_dir: Option<PathBuf>,
     /// `--times a,b,c`: the fixture's capture times, gameplay time in ms.
     pub fixture_times: Vec<f64>,
     /// `--screen main-menu|song-select|player-loader|results` with `--png-dir` and `--times`: pictures of lazer's screen at those
@@ -209,6 +211,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         backend: osu_render::BackendPreference::Auto,
         fixture: None,
         fixture_name: None,
+        osu_set_dir: None,
         fixture_times: Vec::new(),
         screen: None,
         scores: 0,
@@ -316,6 +319,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             }
             "--fixture" => a.fixture = Some(value(&mut it, "--fixture")?.into()),
             "--fixture-name" => a.fixture_name = Some(value(&mut it, "--fixture-name")?),
+            "--osu-set-dir" => a.osu_set_dir = Some(PathBuf::from(value(&mut it, "--osu-set-dir")?)),
             "--times" => {
                 let v = value(&mut it, "--times")?;
                 for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {

@@ -41,7 +41,9 @@ namespace LazerOracle
         public Func<double, Track>? TrackFactory { get; set; }
 
         protected override Track GetBeatmapTrack() => TrackFactory != null ? TrackFactory(trackLength) : new TrackVirtual(trackLength);
-        protected override ISkin GetSkin() => null!;
+        /// <summary>The map's own skin (`LegacyBeatmapSkin` of an imported copy of its folder, ui-tree --set-folder); none for a bare .osu.</summary>
+        public ISkin? BeatmapSkin { get; set; }
+        protected override ISkin GetSkin() => BeatmapSkin!;
         public override Stream GetStream(string storagePath) => null!;
     }
 

@@ -334,6 +334,9 @@ pub struct SkinLayers {
     pub builtin: Option<Builtin>,
     /// lazer's sample resources; with none, the built-in and Triangles steps find nothing.
     pub resources: Option<Resources>,
+    /// The map's `[General]` as `LegacyBeatmapSkin` reads it, when `BeatmapSkins` is on (`BeatmapSkinProvidingContainer.AllowConfigurationLookup`):
+    /// it answers `SpinnerFrequencyModulate` before the user's skin.
+    pub map_config: Option<osu_skin::SkinConfig>,
 }
 
 impl SkinLayers {
@@ -412,19 +415,22 @@ impl Layers for SkinLayers {
     }
 
     fn spinner_frequency_modulate(&self) -> bool {
-        // lazer: GetConfig walks the skin chain; the map's skin only when `BeatmapSkins` is on (it is not part of this).
-        self.user
+        // lazer: `ISkinSource.GetConfig` walks the chain: the map's skin first (only when `BeatmapSkins` is on, `map_config`), then the user's.
+        self.map_config
             .iter()
-            .chain(self.fallback.iter())
-            .find_map(|s| s.config().spinner_frequency_modulate())
+            .find_map(|c| c.spinner_frequency_modulate())
+            .or_else(|| self.user.iter().chain(self.fallback.iter()).find_map(|s| s.config().spinner_frequency_modulate()))
             .unwrap_or(true)
     }
 }
 
 /// The map's own sound files as a skin, for the `BeatmapHitsounds` on case. Only files some sample may ask for
 /// are read: `read` is asked for every candidate name (bare and with each sound extension).
-pub fn beatmap_skin(map: &PlayableBeatmap, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Skin {
+/// The `.osu` is its `skin.ini` (`LegacyBeatmapSkin`: `LegacySkinDecoder` reads `[General]`), so a map's `LayeredHitSounds: 0` silences its
+/// layered samples (`LegacySkinTransformer.GetSample`).
+pub fn beatmap_skin(map: &PlayableBeatmap, osu: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Skin {
     let mut files = osu_skin::FileSet::new();
+    files.insert_memory("skin.ini", osu.to_vec());
     let mut seen = std::collections::HashSet::new();
     let mut probe = |name: &str, files: &mut osu_skin::FileSet| {
         if !seen.insert(name.to_string()) {

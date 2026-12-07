@@ -24,9 +24,17 @@ pub type FileReader<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 /// `map_files` are the map's own `failsound` files ([`map_fail_sound_files`], empty when `BeatmapHitsounds` is off): lazer's
 /// `LegacyBeatmapSkin` answers first (`BeatmapSkinProvidingContainer.AllowSampleLookup`).
 // shortcut: the fail sound plays at full volume on the sample channel.
-pub fn fail_sound_file(skin: Option<&str>, map_files: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+pub fn fail_sound_file(skin: Option<&str>, map_files: &[(String, Vec<u8>)], classic_behind_map: bool) -> Option<Vec<u8>> {
     use plan::Layers;
-    let picked = crate::legacy::pick(skin).ok()??;
+    // A built-in skin has no file of its own: the map's `failsound` still answers first, then lazer's classic skin when it sits behind
+    // the map's pictures (`BeatmapSkinProvidingContainer`), then the skin's own resource by name (the caller).
+    let (user, fallback) = match crate::legacy::pick(skin).ok()? {
+        Some(p) => (Some(p.user), p.fallback),
+        None => (None, if classic_behind_map { crate::legacy::classic_skin() } else { None }),
+    };
+    if user.is_none() && fallback.is_none() && map_files.is_empty() {
+        return None;
+    }
     let beatmap = (!map_files.is_empty()).then(|| {
         let mut files = osu_skin::FileSet::new();
         for (n, b) in map_files {
@@ -35,7 +43,7 @@ pub fn fail_sound_file(skin: Option<&str>, map_files: &[(String, Vec<u8>)]) -> O
         osu_skin::Skin::from_files("beatmap", files, osu_skin::SkinOptions { use_custom_sample_banks: true, allow_high_resolution_sprites: false, allow_default_combo_colours: false, ..Default::default() })
             .expect("a skin made of files in memory always opens")
     });
-    let layers = SkinLayers { beatmap, user: Some(picked.user), fallback: picked.fallback, builtin: None, resources: None };
+    let layers = SkinLayers { beatmap, user, fallback, builtin: None, resources: None, map_config: None };
     let r = layers.plain("Gameplay/failsound").ok()?;
     match r.outcome {
         Outcome::Found(Layer::Beatmap | Layer::Skin | Layer::Fallback) => r.file.map(|(_, bytes)| bytes),
@@ -84,7 +92,7 @@ const HITSOUND_BAKE_MIN: f32 = 0.05;
 
 /// `settings.beatmap_hitsounds` and `set_files` are given, then the user's skin chosen by `skin`, then the classic
 /// fall-back) and the plan over them.
-pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, set_files: Option<FileReader<'_>>) -> Result<SoundPlan, String> {
+pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSettings, osu: &[u8], set_files: Option<FileReader<'_>>, classic_behind_map: bool) -> Result<SoundPlan, String> {
     let picked = crate::legacy::pick(skin)?;
     // lazer: SkinManager.AllSources: the selected skin, lazer's classic skin behind a folder skin, the Triangles resources last.
     let resources = crate::skin::asset_dir().map(plan::Resources::Dir);
@@ -97,14 +105,16 @@ pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSett
             if resources.is_none() {
                 return Err("lazer's sample resources are not extracted, so the built-in skin has no hit sounds; start the program once with lazer installed (or set OSU_RS_ASSETS)".to_string());
             }
-            (None, None, builtin)
+            // lazer's classic skin sits behind the map's own files when the map provides legacy resources (`BeatmapSkinProvidingContainer`)
+            (None, if classic_behind_map { crate::legacy::classic_skin() } else { None }, builtin)
         }
     };
     let beatmap = match (settings.beatmap_hitsounds, set_files) {
-        (true, Some(read)) => Some(plan::beatmap_skin(map, read)),
+        (true, Some(read)) => Some(plan::beatmap_skin(map, osu, read)),
         _ => None,
     };
-    let layers = SkinLayers { beatmap, user, fallback, builtin, resources };
+    let map_config = crate::settings::beatmap_skins().then(|| osu_skin::SkinConfig::parse(osu));
+    let layers = SkinLayers { beatmap, user, fallback, builtin, resources, map_config };
     plan::build(
         map,
         &layers,

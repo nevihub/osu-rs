@@ -499,7 +499,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     if !args.no_hitsounds {
         let started = Instant::now();
-        let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
+        let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings, &loaded.osu_bytes, loaded.set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
         let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
         let (player, rep, reused) = SoundPlayer::load_cached(&audio, Arc::clone(&plan), &mut kit.samples, args.skin.as_deref())?;
         let st = &plan.stats;
@@ -1860,7 +1860,7 @@ impl App {
                 self.fail_started = Some(Instant::now());
                 // lazer: `SampleInfo("Gameplay/failsound")` through the skin chain: Argon has its own (`Gameplay/Argon/failsound`).
                 // A folder skin's own `failsound` file answers first (`Skin.GetSample`); the built-in skins play lazer's resource by name.
-                let file = crate::sounds::fail_sound_file(self.args.skin.as_deref(), &self.map_fail_sound).and_then(|b| self.audio.load_sample(b).ok());
+                let file = crate::sounds::fail_sound_file(self.args.skin.as_deref(), &self.map_fail_sound, self.map_skin.as_deref().is_some_and(|m| m.classic)).and_then(|b| self.audio.load_sample(b).ok());
                 if let Some(id) = file {
                     self.audio.play_sample_pitched(id, 1.0, 0.0, 1.0);
                 } else {
@@ -2395,15 +2395,18 @@ impl App {
             for l in kit.skin_stale.drain(..) {
                 l.free(r);
             }
-            if !skin_reusable(kit.skin_for.as_deref(), self.args.skin.as_deref()) {
+            // A map with its own skin gets its own chain (the map's pictures before the user's, `BeatmapSkinProvidingContainer`): the pictures
+            // are loaded for that map and dropped with the next play.
+            let skin_want = skin_key(self.args.skin.as_deref(), self.map_skin.as_deref());
+            if !skin_reusable(kit.skin_for.as_deref(), skin_want.as_deref()) {
                 kit.discard_skin();
                 for l in kit.skin_stale.drain(..) {
                     l.free(r);
                 }
             }
             if kit.skin.is_none() {
-                kit.skin_for = self.args.skin.clone();
-                match crate::legacy::load(r, self.args.skin.as_deref()) {
+                kit.skin_for = skin_want;
+                match crate::legacy::load_with_map(r, self.args.skin.as_deref(), self.map_skin.as_deref()) {
                     Ok(crate::legacy::Selection::Legacy(l)) => {
                         println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
                         crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
@@ -2857,6 +2860,14 @@ fn results_due_after(play: bool, result_shown: bool, failed: bool, t: f64, end_m
 }
 
 /// A cached skin loaded for `loaded_for` still serves a play that wants `want`.
+/// What a loaded skin chain is for: the skin setting, and the map when its own skin is part of the chain.
+fn skin_key(skin: Option<&str>, map: Option<&crate::legacy::beatmap::MapSkin>) -> Option<String> {
+    match map {
+        Some(m) => Some(format!("{} + {}", skin.unwrap_or(""), m.key())),
+        None => skin.map(str::to_string),
+    }
+}
+
 fn skin_reusable(loaded_for: Option<&str>, want: Option<&str>) -> bool {
     loaded_for == want
 }

@@ -123,6 +123,10 @@ namespace LazerOracle
         /// <summary>--offset-step delta@time (player-loader): at that time (ms after the screen is ready) the loader's BeatmapOffsetControl.Current.Value moves by delta (a slider drag or an offset key).</summary>
         public static string? OffsetStep;
 
+        /// <summary>--set-folder DIR (player targets): the files of DIR (the map's .osu given by --map, its pictures, sounds and skin.ini) are zipped into an .osz and imported into the scratch realm, and the player plays that imported set, so lazer's own
+        /// <c>LegacyBeatmapSkin</c> and <c>BeatmapSkinProvidingContainer</c> serve the map's own skin files (a bare .osu has none).</summary>
+        public static string? SetFolder;
+
         private static List<HitEvent> referenceHitEvents(WorkingBeatmap working, osu.Game.Rulesets.RulesetInfo ruleset, int hits, double mean)
         {
             var playable = working.GetPlayableBeatmap(ruleset);
@@ -511,6 +515,7 @@ namespace LazerOracle
             private int next;
             private bool exiting;
             private Action? deferredPush;
+            private Func<bool>? setImportDone;
             private Action? offsetStepAction;
             private double offsetStepAt;
             private int updates;
@@ -587,6 +592,32 @@ namespace LazerOracle
                     map.Working.LoadTrack();
                     Beatmap.Value = map.Working;
                     Ruleset.Value = map.Ruleset.RulesetInfo;
+
+                    if (SetFolder != null)
+                    {
+                        // the map's own folder as lazer would have it: imported as an .osz, so its beatmap skin reads the set's files from the (scratch) realm
+                        string setOsz = Path.Combine(Environment.CurrentDirectory, "oracle-set.osz");
+                        string root = Path.GetFullPath(SetFolder);
+                        using (var zip = System.IO.Compression.ZipFile.Open(setOsz, System.IO.Compression.ZipArchiveMode.Create))
+                            foreach (string f in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                                System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, f, Path.GetRelativePath(root, f).Replace(Path.DirectorySeparatorChar, '/'));
+
+                        // the import runs on background threads and finishes in a later update: the screen is pushed after that (see Update)
+                        var setImport = BeatmapManager.Import(new ImportTask(setOsz));
+                        string wantMd5 = map.Md5;
+                        setImportDone = () =>
+                        {
+                            if (!setImport.IsCompleted) return false;
+                            if (setImport.IsFaulted) throw setImport.Exception!;
+                            var setId = setImport.Result?.ID ?? throw new InvalidOperationException("--set-folder: the import produced no beatmap set");
+                            var importedSet = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault(x => x.ID == setId) ?? throw new InvalidOperationException("--set-folder: the import produced no beatmap set");
+                            var info = importedSet.Beatmaps.FirstOrDefault(b => b.MD5Hash == wantMd5) ?? throw new InvalidOperationException($"--set-folder: no beatmap of the imported set has the md5 {wantMd5} of --map");
+                            var importedWorking = BeatmapManager.GetWorkingBeatmap(info);
+                            // the stepped, bare-file working beatmap keeps playing (its clock is deterministic); only its skin is the imported set's
+                            map.Working.BeatmapSkin = importedWorking.Skin;
+                            return true;
+                        };
+                    }
                 }
 
                 switch (target)
@@ -1466,7 +1497,9 @@ namespace LazerOracle
 
                 // screens are pushed a few frames after the game finished loading: the game's own components (RulesetConfigCache, ...)
                 // finish in their first update, and a screen whose async load starts earlier can ask for them too soon (seen with the GPU host)
-                if (deferredPush != null && ++updates >= 5)
+                if (setImportDone != null && setImportDone()) setImportDone = null;
+
+                if (deferredPush != null && setImportDone == null && ++updates >= 5)
                 {
                     var push = deferredPush;
                     deferredPush = null;

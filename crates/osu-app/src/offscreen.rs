@@ -102,17 +102,17 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     crate::scaling::update((w, h));
     let (w, h) = r.size();
     let assets = Assets::load(&mut r);
-    let legacy = match crate::legacy::load(&mut r, args.skin.as_deref())? {
+    let map_skin = loaded
+        .set_files
+        .as_deref()
+        .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
+    let legacy = match crate::legacy::load_with_map(&mut r, args.skin.as_deref(), map_skin.as_ref())? {
         crate::legacy::Selection::Legacy(l) => {
             println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
             Some(l)
         }
         crate::legacy::Selection::Argon => None,
     };
-    let map_skin = loaded
-        .set_files
-        .as_deref()
-        .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
     let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
     // without a replay the pictures come from the judge-less `WatchMode`.

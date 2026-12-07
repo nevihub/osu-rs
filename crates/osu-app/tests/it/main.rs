@@ -2,6 +2,8 @@ mod appfix;
 mod break_time;
 mod classic_skin_compare;
 mod hitsounds;
+mod map_skin_compare;
+mod map_skin_sounds;
 mod hud_score_health;
 mod frame_schedule;
 mod input_stall;

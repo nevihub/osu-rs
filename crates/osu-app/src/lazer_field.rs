@@ -238,7 +238,7 @@ impl LazerField {
         if self.legacy.as_ref().is_some_and(|(n, _)| *n == key) {
             return Ok(());
         }
-        let picked = crate::legacy::pick(choice)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
+        let picked = crate::legacy::beatmap::pick_with(choice, map)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
         let stack = match map {
             Some(m) => m.stack(picked.user, picked.fallback),
             None => osu_skin::SkinStack::new(picked.user, picked.fallback),

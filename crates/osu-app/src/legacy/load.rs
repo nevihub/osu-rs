@@ -133,6 +133,21 @@ fn cached_index() -> Result<Arc<SkinIndex>, String> {
     crate::lazer_db::skin_index()
 }
 
+/// lazer's classic skin (`DefaultLegacySkin`) opened from its files, `None` without lazer's resources.
+pub fn classic_skin() -> Option<Skin> {
+    Skin::from_folder(&classic_dir()?, SkinOptions { is_classic_default: true, ..SkinOptions::default() }).ok()
+}
+
+/// The skin chain of a play whose user skin is built in (Argon, Triangles) and whose map's skin provides legacy resources: lazer inserts
+/// its classic skin behind the map's pictures (`BeatmapSkinProvidingContainer` `classicFallback`), so the pictures, the HUD and the
+/// sounds there are classic. The classic skin is the file layer here; `None` without lazer's data or resources.
+// shortcut: the Argon skin's own pieces behind the classic ones (an element classic has no picture for) are not drawn; upgrade with a chain
+// that ends in the built-in drawables.
+pub fn pick_classic_for_builtin() -> Option<Picked> {
+    let index = cached_index().ok()?;
+    Some(Picked { user: classic_skin()?, fallback: None, index })
+}
+
 /// A built-in skin whose HUD layout lazer's own code gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuiltinHud {
@@ -266,9 +281,16 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
 
 /// Opens the skin and uploads its images (see [`pick`]).
 pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String> {
+    load_with_map(r, choice, None)
+}
+
+/// [`load`] for one play: the map's own skin goes before the user's (`BeatmapSkinProvidingContainer`), so the stable-look painter draws the
+/// map's pictures as lazer's pieces do. With a built-in user skin and a map that provides legacy resources the chain is classic (see
+/// [`super::beatmap::for_play`]).
+pub fn load_with_map(r: &mut Renderer, choice: Option<&str>, map: Option<&super::beatmap::MapSkin>) -> Result<Selection, String> {
     let started = Instant::now();
-    let Some(p) = pick(choice)? else { return Ok(Selection::Argon) };
-    let mut legacy = load_skins(r, p.user, p.fallback, &p.index)?;
+    let Some(p) = super::beatmap::pick_with(choice, map)? else { return Ok(Selection::Argon) };
+    let mut legacy = load_skins_with_map(r, p.user, p.fallback, &p.index, map)?;
     legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
     Ok(Selection::Legacy(Box::new(legacy)))
 }
@@ -276,9 +298,17 @@ pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String>
 /// Uploads the pictures of a user skin (and its optional fall-back) and builds the look. `index` gives lazer's
 /// gameplay settings.
 pub fn load_skins(r: &mut Renderer, user: Skin, fallback: Option<Skin>, index: &SkinIndex) -> Result<Legacy, String> {
+    load_skins_with_map(r, user, fallback, index, None)
+}
+
+/// [`load_skins`] with the map's own skin in front of the chain.
+pub fn load_skins_with_map(r: &mut Renderer, user: Skin, fallback: Option<Skin>, index: &SkinIndex, map: Option<&super::beatmap::MapSkin>) -> Result<Legacy, String> {
     let started = Instant::now();
     let name = user.name().to_string();
-    let stack = SkinStack::new(user, fallback);
+    let stack = match map {
+        Some(m) => m.stack(user, fallback),
+        None => SkinStack::new(user, fallback),
+    };
     let mut up = Uploader { r, seen: HashMap::new(), keep: Vec::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone() };
     let mut legacy = match build(&mut up, &stack, index) {
         Ok(l) => l,

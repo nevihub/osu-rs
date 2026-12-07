@@ -112,7 +112,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let settings = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume);
     let started = Instant::now();
     let reader = loaded.set_files.as_deref();
-    let plan = Arc::new(make_plan(&loaded.map, args.skin.as_deref(), &settings, reader)?);
+    let classic = reader.and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read)).is_some_and(|m| m.classic);
+    let plan = Arc::new(make_plan(&loaded.map, args.skin.as_deref(), &settings, &loaded.osu_bytes, reader, classic)?);
     println!("sound plan: {:.0} ms, {} cues, {} distinct files ({} KiB)", started.elapsed().as_secs_f64() * 1000.0, plan.cues.len(), plan.files.len(), plan.files.iter().map(|f| f.bytes.len()).sum::<usize>() / 1024);
     println!(
         "distinct lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",

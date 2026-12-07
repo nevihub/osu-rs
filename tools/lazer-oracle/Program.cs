@@ -72,7 +72,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--scores" or "--collections" or "--scaling" or "--scaling-rect")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -214,6 +214,7 @@ namespace LazerOracle
                     UiTreeCommand.SyntheticHitEvents = options.ContainsKey("--hit-events");
                     UiTreeCommand.ReferenceScore = options.GetValueOrDefault("--reference-score");
                     UiTreeCommand.OffsetStep = options.GetValueOrDefault("--offset-step");
+                    UiTreeCommand.SetFolder = options.TryGetValue("--set-folder", out var setFolder) ? System.IO.Path.GetFullPath(setFolder) : null;
                     UiTreeCommand.ExtraScores = options.GetValueOrDefault("--scores");
                     UiTreeCommand.ExtraCollections = options.GetValueOrDefault("--collections");
                     UiTreeCommand.Scaling = options.GetValueOrDefault("--scaling");

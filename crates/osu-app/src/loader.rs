@@ -283,6 +283,27 @@ fn choose(lib: &mut Library, args: &Args) -> Result<(DifficultyRef, SetId), Stri
     Ok((r, r.set))
 }
 
+/// A folder as a map's set (`--osu-set-dir`): its files by relative name, the way an imported set's are.
+fn folder_set(dir: &std::path::Path) -> Result<(Option<SetFiles>, Vec<String>), String> {
+    fn walk(base: &std::path::Path, at: &std::path::Path, out: &mut Vec<String>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(at)? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(base, &p, out)?;
+            } else if let Ok(rel) = p.strip_prefix(base) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        Ok(())
+    }
+    let mut names = Vec::new();
+    walk(dir, dir, &mut names).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    names.sort();
+    let dir = dir.to_path_buf();
+    let read: SetFiles = Box::new(move |name| std::fs::read(dir.join(name)).ok());
+    Ok((Some(read), names))
+}
+
 /// `None` when only listing was asked for.
 pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
     if let Some(p) = &args.osu {
@@ -291,7 +312,11 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         if with_audio {
             return Err("--osu has no audio; use it with --png or --png-dir".into());
         }
-        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None, set_names: Vec::new(), creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
+        let (set_files, set_names) = match &args.osu_set_dir {
+            Some(dir) => folder_set(dir)?,
+            None => (None, Vec::new()),
+        };
+        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files, set_names, creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
     }
     let mut lib = open_library(args)?;
     let (r, _) = choose(&mut lib, args)?;
