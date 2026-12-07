@@ -21,7 +21,7 @@ git -C $main worktree remove -f -f $wt 2>&1 | Out-Host
 if (Test-Path $wt) { "note: the empty folder is still locked by a process; it holds no data and can go later" }
 if ($branch) { git -C $main branch -D $branch 2>&1 | Out-Host }
 if ($BuildDir) {
-    if ($BuildDir -notmatch 'cargo-target\\osu-rs-w[1-6]$') { throw "refusing to delete $BuildDir: only V:\cargo-target\osu-rs-w1..w6" }
+    if ($BuildDir -notmatch 'cargo-target\\osu-rs-w[1-6]$') { throw "refusing to delete ${BuildDir}: only V:\cargo-target\osu-rs-w1..w6" }
     Remove-Item -Recurse -Force $BuildDir -ErrorAction SilentlyContinue
     "build folder gone: " + -not (Test-Path $BuildDir)
 }
