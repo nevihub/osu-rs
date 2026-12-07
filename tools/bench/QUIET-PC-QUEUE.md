@@ -29,7 +29,8 @@ same map, window mode and cap, an incomplete scenario says so. `docs/LAUNCH-AUDI
 `docs/LAZER-PORT.md` ("Speed limits": exclusive fullscreen, 1080p, 280 Hz) are what this answers.
 
 Before starting (once, by hand; the script never edits stable's cfg):
-1. Quiet PC, an administrator shell (PresentMon ETW; RAMMap for cold start), nothing else open, no `osu!.exe` running, hands off the
+1. Quiet PC, an administrator shell (PresentMon ETW needs it: on 2026-12-07 a normal shell in Performance Log Users recorded nothing,
+   and `run_bench.py` now refuses to start without elevation; RAMMap for cold start), nothing else open, no `osu!.exe` running, hands off the
    keyboard and mouse while it runs. About 50 minutes per gameplay scenario (9 rounds x 3 clients, ~110 s each).
 2. Rebuild osu-rs release and copy it to the repo root `osu-rs.exe` (see the desktop-exe note); same build for all scenarios.
 3. Stable: Options > Graphics, frame limiter Unlimited, layout Fullscreen. Lazer's portable copy on its default skin; stable on its default skin.

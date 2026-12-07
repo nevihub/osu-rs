@@ -939,8 +939,13 @@ def main():
         sys.exit("Windows only")
     if not os.path.isfile(args.presentmon):
         sys.exit(f"PresentMon not found: {args.presentmon} (pass --presentmon)")
+    # PresentMon's ETW session writes nothing without an elevated shell: on 2026-12-07 a shell in Performance Log Users still got
+    # "Started recording", ~77,000 lost events and no CSV; a run without elevation opens every game window for nothing
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        sys.exit("PresentMon needs an elevated shell: start this from an administrator terminal")
     out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="osu-bench-"))
-    if os.path.commonpath([out, REPO]) == REPO:
+    # commonpath raises on two drives (D:/bench-out against a repo on C:), which cannot be inside the repo anyway
+    if os.path.splitdrive(out)[0].lower() == os.path.splitdrive(REPO)[0].lower() and os.path.commonpath([out, REPO]) == REPO:
         sys.exit("--out must not be inside the repo")
     os.makedirs(out, exist_ok=True)
     clients = [c.strip() for c in args.clients.split(",") if c.strip()]
