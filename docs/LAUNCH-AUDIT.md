@@ -43,5 +43,6 @@ Run this before the repo goes public. Goal: hear every criticism before Reddit d
 - [ ] Low-spec laptop numbers
 - [ ] README sections: "How it's verified", "AI-assisted", "What it is not", and a roadmap (stable mode)
 - [ ] Beta testers' reports fixed
+- [ ] Play-test checklist (`docs/PLAYTEST.md`) passed on the release build
 - [ ] Simulated reviews run and every point answered
 - [ ] Launch kit: website with `llms.txt`, comparison video, posts

@@ -12,24 +12,23 @@ STAGES = [
     ("Done", "done", [
         "Lazer's gameplay, HUD and screens, menu to results, plus settings",
         "Every mod except the Fun ones; practice tools",
-        "Replays, pp breakdown, accuracy heatmap, collections, mod presets",
+        "Replays, lazer's own pp (Classic too), accuracy heatmap, collections, mod presets",
         "Runs without lazer installed; auto-update; beatmap downloads (off by default)",
-        "Offset graph, legacy-skin HUD, music ducking",
+        "Legacy skins: HUD and playfield; offset graph, music ducking",
     ]),
     ("Now", "now", [
-        "Legacy-skin playfield: sliders, spinners, cursor",
-        "Frame pacing and vsync",
-        "Code signing through SignPath",
+        "Closing the last differences from lazer, screen by screen",
+        "Testing: a play-test checklist before each release, simulated reviews",
+        "Frame pacing and vsync; code signing through SignPath",
     ]),
     ("Next", "next", [
-        "osu-rs extras, off by default: retry from last miss, faster transitions",
-        "Speed work: menu frame cap, PGO build, fallback renderer for old GPUs",
-        "Classic pp on results; more lazer checks",
+        "Beta testers on different PCs: a weak laptop, tablet and keyboard players",
+        "Quiet-PC benchmark against lazer and stable, audio latency included",
+        "osu-rs extras, off by default; speed work: menu frame cap, PGO build, fallback renderer for old GPUs",
     ]),
     ("Later", "later", [
-        "Public benchmark against lazer and stable, audio latency included",
         "Stable look and stable rules, as a switch",
-        "1.0 release",
+        "1.0 release once every tester report is fixed",
     ]),
 ]
 

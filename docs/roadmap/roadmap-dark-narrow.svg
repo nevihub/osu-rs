@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="460" height="882" viewBox="0 0 460 882" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="460" height="882" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="907" viewBox="0 0 460 907" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="460" height="907" rx="10" fill="#0d1117"/>
 <text x="20" y="32" font-size="18" font-weight="600" fill="#efefef">Roadmap</text>
 <circle cx="26" cy="52" r="6" fill="#338ced"/>
 <text x="38" y="56" font-size="13" fill="#efefef">Done</text>
@@ -7,7 +7,7 @@
 <text x="102.4" y="56" font-size="13" fill="#efefef">In progress</text>
 <circle cx="201.0" cy="52" r="6" fill="#6e7681"/>
 <text x="213.0" y="56" font-size="13" fill="#efefef">Planned</text>
-<rect x="20" y="76" width="420" height="238" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20" y="76" width="420" height="255" rx="10" fill="#161b22" stroke="#30363d"/>
 <rect x="20" y="76" width="420" height="5" rx="2.5" fill="#338ced"/>
 <circle cx="42" cy="106" r="6" fill="#338ced"/>
 <text x="56" y="111" font-size="15" font-weight="600" fill="#efefef">Done</text>
@@ -17,47 +17,48 @@
 <circle cx="40" cy="179" r="2.5" fill="#9c9c9c"/>
 <text x="50" y="183" font-size="12.5" fill="#efefef">Every mod except the Fun ones; practice tools</text>
 <circle cx="40" cy="205" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="209" font-size="12.5" fill="#efefef">Replays, pp breakdown, accuracy heatmap, collections,</text>
-<text x="50" y="226" font-size="12.5" fill="#efefef">mod presets</text>
+<text x="50" y="209" font-size="12.5" fill="#efefef">Replays, lazer&#x27;s own pp (Classic too), accuracy heatmap,</text>
+<text x="50" y="226" font-size="12.5" fill="#efefef">collections, mod presets</text>
 <circle cx="40" cy="248" r="2.5" fill="#9c9c9c"/>
 <text x="50" y="252" font-size="12.5" fill="#efefef">Runs without lazer installed; auto-update; beatmap</text>
 <text x="50" y="269" font-size="12.5" fill="#efefef">downloads (off by default)</text>
 <circle cx="40" cy="291" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="295" font-size="12.5" fill="#efefef">Offset graph, legacy-skin HUD, music ducking</text>
-<path d="M230.0,319 V334" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,333 L230.0,339 L235.0,333 z" fill="#6e7681"/>
-<rect x="20" y="344" width="420" height="135" rx="10" fill="#161b22" stroke="#30363d"/>
-<rect x="20" y="344" width="420" height="5" rx="2.5" fill="#e76624"/>
-<circle cx="42" cy="374" r="6" fill="#e76624"/>
-<text x="56" y="379" font-size="15" font-weight="600" fill="#efefef">Now</text>
-<circle cx="40" cy="404" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="408" font-size="12.5" fill="#efefef">Legacy-skin playfield: sliders, spinners, cursor</text>
-<circle cx="40" cy="430" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="434" font-size="12.5" fill="#efefef">Frame pacing and vsync</text>
-<circle cx="40" cy="456" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="460" font-size="12.5" fill="#efefef">Code signing through SignPath</text>
-<path d="M230.0,484 V499" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,498 L230.0,504 L235.0,498 z" fill="#6e7681"/>
-<rect x="20" y="509" width="420" height="169" rx="10" fill="#161b22" stroke="#30363d"/>
-<rect x="20" y="509" width="420" height="5" rx="2.5" fill="#6e7681"/>
-<circle cx="42" cy="539" r="6" fill="#6e7681"/>
-<text x="56" y="544" font-size="15" font-weight="600" fill="#efefef">Next</text>
-<circle cx="40" cy="569" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="573" font-size="12.5" fill="#efefef">osu-rs extras, off by default: retry from last miss,</text>
-<text x="50" y="590" font-size="12.5" fill="#efefef">faster transitions</text>
-<circle cx="40" cy="612" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="616" font-size="12.5" fill="#efefef">Speed work: menu frame cap, PGO build, fallback renderer</text>
-<text x="50" y="633" font-size="12.5" fill="#efefef">for old GPUs</text>
-<circle cx="40" cy="655" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="659" font-size="12.5" fill="#efefef">Classic pp on results; more lazer checks</text>
-<path d="M230.0,683 V698" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,697 L230.0,703 L235.0,697 z" fill="#6e7681"/>
-<rect x="20" y="708" width="420" height="152" rx="10" fill="#161b22" stroke="#30363d"/>
-<rect x="20" y="708" width="420" height="5" rx="2.5" fill="#6e7681"/>
-<circle cx="42" cy="738" r="6" fill="#6e7681"/>
-<text x="56" y="743" font-size="15" font-weight="600" fill="#efefef">Later</text>
-<circle cx="40" cy="768" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="772" font-size="12.5" fill="#efefef">Public benchmark against lazer and stable, audio latency</text>
-<text x="50" y="789" font-size="12.5" fill="#efefef">included</text>
-<circle cx="40" cy="811" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="815" font-size="12.5" fill="#efefef">Stable look and stable rules, as a switch</text>
-<circle cx="40" cy="837" r="2.5" fill="#9c9c9c"/>
-<text x="50" y="841" font-size="12.5" fill="#efefef">1.0 release</text>
+<text x="50" y="295" font-size="12.5" fill="#efefef">Legacy skins: HUD and playfield; offset graph, music</text>
+<text x="50" y="312" font-size="12.5" fill="#efefef">ducking</text>
+<path d="M230.0,336 V351" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,350 L230.0,356 L235.0,350 z" fill="#6e7681"/>
+<rect x="20" y="361" width="420" height="169" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20" y="361" width="420" height="5" rx="2.5" fill="#e76624"/>
+<circle cx="42" cy="391" r="6" fill="#e76624"/>
+<text x="56" y="396" font-size="15" font-weight="600" fill="#efefef">Now</text>
+<circle cx="40" cy="421" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="425" font-size="12.5" fill="#efefef">Closing the last differences from lazer, screen by</text>
+<text x="50" y="442" font-size="12.5" fill="#efefef">screen</text>
+<circle cx="40" cy="464" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="468" font-size="12.5" fill="#efefef">Testing: a play-test checklist before each release,</text>
+<text x="50" y="485" font-size="12.5" fill="#efefef">simulated reviews</text>
+<circle cx="40" cy="507" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="511" font-size="12.5" fill="#efefef">Frame pacing and vsync; code signing through SignPath</text>
+<path d="M230.0,535 V550" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,549 L230.0,555 L235.0,549 z" fill="#6e7681"/>
+<rect x="20" y="560" width="420" height="186" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20" y="560" width="420" height="5" rx="2.5" fill="#6e7681"/>
+<circle cx="42" cy="590" r="6" fill="#6e7681"/>
+<text x="56" y="595" font-size="15" font-weight="600" fill="#efefef">Next</text>
+<circle cx="40" cy="620" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="624" font-size="12.5" fill="#efefef">Beta testers on different PCs: a weak laptop, tablet and</text>
+<text x="50" y="641" font-size="12.5" fill="#efefef">keyboard players</text>
+<circle cx="40" cy="663" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="667" font-size="12.5" fill="#efefef">Quiet-PC benchmark against lazer and stable, audio</text>
+<text x="50" y="684" font-size="12.5" fill="#efefef">latency included</text>
+<circle cx="40" cy="706" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="710" font-size="12.5" fill="#efefef">osu-rs extras, off by default; speed work: menu frame</text>
+<text x="50" y="727" font-size="12.5" fill="#efefef">cap, PGO build, fallback renderer for old GPUs</text>
+<path d="M230.0,751 V766" stroke="#6e7681" stroke-width="2" fill="none"/><path d="M225.0,765 L230.0,771 L235.0,765 z" fill="#6e7681"/>
+<rect x="20" y="776" width="420" height="109" rx="10" fill="#161b22" stroke="#30363d"/>
+<rect x="20" y="776" width="420" height="5" rx="2.5" fill="#6e7681"/>
+<circle cx="42" cy="806" r="6" fill="#6e7681"/>
+<text x="56" y="811" font-size="15" font-weight="600" fill="#efefef">Later</text>
+<circle cx="40" cy="836" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="840" font-size="12.5" fill="#efefef">Stable look and stable rules, as a switch</text>
+<circle cx="40" cy="862" r="2.5" fill="#9c9c9c"/>
+<text x="50" y="866" font-size="12.5" fill="#efefef">1.0 release once every tester report is fixed</text>
 </svg>
