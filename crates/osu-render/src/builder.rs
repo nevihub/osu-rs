@@ -154,6 +154,9 @@ pub(crate) struct UiRect {
     pub rect: [f32; 4],
     /// Width and height in pixels.
     pub size: [u32; 2],
+    /// Width and height in texels of the page's texture, the top left part of the page (`UiPage::size`). `rect` stays in page
+    /// units; a picture with a texture of its own has the whole page here, and its `rect` is the whole texture.
+    pub page_px: [u32; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -728,7 +731,9 @@ impl FrameBuilder {
             }
             (UiTexture::Image(img), None) => {
                 let Some(Some(r)) = self.ui_rects.get(img.0 as usize) else { return };
-                (r.rect, r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
+                // page units to the texture's own: a power-of-two scale, so exact
+                let k = r.page_px.map(|v| crate::ui_atlas::UI_PAGE as f32 / v as f32);
+                ([r.rect[0] * k[0], r.rect[1] * k[1], r.rect[2] * k[0], r.rect[3] * k[1]], r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
             }
         };
         let set = match (u.fb, u.texture) {

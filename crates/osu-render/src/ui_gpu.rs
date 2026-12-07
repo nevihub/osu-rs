@@ -164,6 +164,10 @@ impl UiGpu {
         }
         rects[handle as usize] = Some(rect);
         if let Some(page) = fresh {
+            // the page's texture was made or made again: every picture on it is divided by the new size
+            for r in rects.iter_mut().flatten().filter(|r| r.page == rect.page) {
+                r.page_px = rect.page_px;
+            }
             self.invalidate_set(page);
         }
     }

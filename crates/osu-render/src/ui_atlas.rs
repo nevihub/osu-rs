@@ -30,9 +30,21 @@ pub(crate) const MIP_LEVELS: u32 = 4;
 pub(crate) const PAGES_PER_SET: u32 = 8;
 
 const PAGE_PX: usize = UI_PAGE as usize;
+/// A texel of a picture's block can be read from the mip level 3 cell next to it: 8 + the 8 of the cell, past the 12 of padding.
+const REACH: u32 = 16;
+/// The smallest window of a page: 8 cells of the last mip level.
+const MIN_WINDOW: u32 = 64;
 
 pub(crate) struct UiPage {
     _mem: crate::gpu_mem::Tracked,
+    /// The top left part of the 1024 x 1024 page the texture holds: width and height, powers of two, so a texel position divided
+    /// by them is exact and the sampler reads what it reads from a full page. It holds every picture's block plus `REACH` texels
+    /// around it, which is as far as a mip level reads; nothing else on the page is ever sampled. 0 until the first picture comes.
+    /// (Cutting from the top and the left as well was tried: 40% less, but a frame had a pixel one level off, because the
+    /// coordinate offset changes how the interpolation rounds.)
+    pub size: [u32; 2],
+    /// What the window has to cover: left, top, right, bottom in page texels.
+    bounds: [u32; 4],
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     /// The page number the registry's placement gave it.
@@ -145,30 +157,61 @@ fn write_block(l0: &mut [u8], rgba: &[u8], (x, y, w, h): (usize, usize, usize, u
     clip(xi - padi, yi - padi, xi + wi + padi, yi + hi + padi)
 }
 
+fn make_page_texture(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("osu-render ui page"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: MIP_LEVELS,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
 impl UiAtlas {
+    /// The size in texels of the page texture a picture is on; the whole page for a picture with a texture of its own.
+    pub fn window(&self, slot: u32) -> [u32; 2] {
+        match self.pages.get(slot as usize).and_then(Option::as_ref) {
+            Some(p) if p.global != STANDALONE => p.size,
+            _ => [UI_PAGE; 2],
+        }
+    }
+
+    /// Makes the page's texture cover the block just written (`rect`, in page texels) and what it reaches, writing it to the GPU;
+    /// true when the texture was made again (the bind group set must be made again).
+    fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect) -> bool {
+        let page = self.pages[slot].as_mut().expect("page");
+        let reach = REACH as usize;
+        page.bounds = [0, 0, page.bounds[2].max((rect[2] + reach).min(PAGE_PX) as u32), page.bounds[3].max((rect[3] + reach).min(PAGE_PX) as u32)];
+        let [w, h] = [page.bounds[2], page.bounds[3]].map(|v| v.next_power_of_two().clamp(MIN_WINDOW, UI_PAGE));
+        if page.size[0] >= w && page.size[1] >= h {
+            self.commit(queue, slot, rect);
+            return false;
+        }
+        (page.texture, page.view) = make_page_texture(device, [w, h]);
+        page._mem.set(crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS));
+        page.size = [w, h];
+        self.commit(queue, slot, [0, 0, w as usize, h as usize]);
+        true
+    }
+
     /// Page slots are used up to this many, so a bind group set count stays small.
     pub fn page_count(&self) -> usize {
         self.pages.len()
     }
 
     /// The slot of the page the registry numbered `global`, made (with its white pixel) when this renderer has none yet.
-    fn page_slot(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, global: u32) -> (usize, bool) {
+    fn page_slot(&mut self, device: &wgpu::Device, global: u32) -> (usize, bool) {
         if let Some(&slot) = self.by_global.get(&global) {
             return (slot, false);
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("osu-render ui page"),
-            size: wgpu::Extent3d { width: UI_PAGE, height: UI_PAGE, depth_or_array_layers: 1 },
-            mip_level_count: MIP_LEVELS,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let (texture, view) = make_page_texture(device, [MIN_WINDOW; 2]);
         let levels = [vec![0u8; PAGE_PX * PAGE_PX * 4], vec![0u8; PAGE_PX * PAGE_PX], vec![0u8; PAGE_PX * PAGE_PX / 4]];
-        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(UI_PAGE, UI_PAGE, 4, MIP_LEVELS)), texture, view, global, levels, live: 0 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(MIN_WINDOW, MIN_WINDOW, 4, MIP_LEVELS)), size: [0; 2], bounds: [0, 0, 0, 0], texture, view, global, levels, live: 0 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -181,8 +224,8 @@ impl UiAtlas {
         };
         self.by_global.insert(global, slot);
         // framework: TextureAtlas.Reset writes a white pixel with Repeat padding at (0, 0)
-        let white = write_block(&mut self.pages[slot].as_mut().expect("just made").levels[0], &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
-        self.commit(queue, slot, white);
+        // (only the page's copy: a window that reaches (0, 0) is written whole from the copy)
+        write_block(&mut self.pages[slot].as_mut().expect("just made").levels[0], &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
         (slot, true)
     }
 
@@ -233,15 +276,16 @@ impl UiAtlas {
             return self.add_standalone(device, queue, data);
         }
         let (w, h) = (data.w as usize, data.h as usize);
-        let (slot, fresh) = self.page_slot(device, queue, data.place.page);
+        let (slot, fresh) = self.page_slot(device, data.place.page);
         let (x, y) = (data.place.x as usize, data.place.y as usize);
         let page = self.pages[slot].as_mut()?;
         page.live += 1;
         let rect = write_block(&mut page.levels[0], &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
-        self.commit(queue, slot, rect);
+        let remade = self.fit(device, queue, slot, rect);
         let s = UI_PAGE as f32;
         let (fx, fy) = (x as f32, y as f32);
-        Some((UiRect { page: slot as u32, rect: [fx / s, fy / s, (fx + w as f32) / s, (fy + h as f32) / s], size: [data.w, data.h] }, fresh.then_some(slot)))
+        let page_px = self.window(slot as u32);
+        Some((UiRect { page: slot as u32, rect: [fx / s, fy / s, (fx + w as f32) / s, (fy + h as f32) / s], size: [data.w, data.h], page_px }, (fresh || remade).then_some(slot)))
     }
 
     /// A picture no atlas page holds: a texture of its own at full size (framework: `TextureStore.Get` creates one with
@@ -294,7 +338,7 @@ impl UiAtlas {
             upload(level, nw as u32, nh as u32, &out);
             (lw, lh, above) = (nw, nh, out);
         }
-        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], live: 1 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), size: [w, h], bounds: [0; 4], texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], live: 1 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -305,7 +349,7 @@ impl UiAtlas {
                 self.pages.len() - 1
             }
         };
-        Some((UiRect { page: slot as u32, rect: [0.0, 0.0, 1.0, 1.0], size: [w, h] }, Some(slot)))
+        Some((UiRect { page: slot as u32, rect: [0.0, 0.0, 1.0, 1.0], size: [w, h], page_px: [UI_PAGE; 2] }, Some(slot)))
     }
 
     /// Frees a picture's room count; the page's texture is dropped when its last picture goes. Returns the page index

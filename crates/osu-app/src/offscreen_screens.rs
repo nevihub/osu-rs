@@ -62,7 +62,10 @@ fn default_picture(assets: &Path) -> Result<(Vec<u8>, [u32; 2]), String> {
 
 fn save(host: &mut RenderHost, scene: &Scene, path: &Path) -> Result<(), String> {
     host.with_renderer(|r| -> Result<(), String> {
-        r.render(scene).map_err(|e| e.to_string())?;
+        let stats = r.render(scene).map_err(|e| e.to_string())?;
+        if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
+            println!("{}", crate::diag::gpu_report_line(&stats, r.size()));
+        }
         let img = r.read_pixels().map_err(|e| e.to_string())?;
         img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
     })
@@ -107,9 +110,17 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
     let dir = args.png_dir.clone().ok_or("--screen needs --png-dir")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut scene = Scene::new();
-    let path_of = |t: f64| dir.join(format!("frame_{:08.0}.png", t.max(0.0)));
-    let mut last = 0.0f64;
+    let walk_step = std::cell::Cell::new(0usize);
+    let path_of = |t: f64| dir.join(if walk_step.get() == 0 { format!("frame_{:08.0}.png", t.max(0.0)) } else { format!("walk{}_frame_{:08.0}.png", walk_step.get(), t.max(0.0)) });
+    let mut last;
 
+    // `walk`: the screens a player passes through, drawn one after the other by the one renderer (what a window does)
+    let screens: &[&str] = if screen == "walk" { &["main-menu", "song-select", "player-loader", "results", "song-select"] } else { std::slice::from_ref(&screen) };
+    for (step, &screen) in screens.iter().enumerate() {
+    if screens.len() > 1 {
+        walk_step.set(step + 1);
+    }
+    last = 0.0;
     match screen {
         "main-menu" => {
             let mut menu = LazerMenu::new(lazer_select::read_fonts(assets)?, assets, size);
@@ -234,6 +245,10 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
             }
         }
         other => return Err(format!("--screen {other:?}")),
+    }
+    if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
+        println!("after {screen}: ui pages {:.1} MB", osu_render::gpu_memory().ui_pages as f64 / 1048576.0);
+    }
     }
     Ok(())
 }
