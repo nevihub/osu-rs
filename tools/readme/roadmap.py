@@ -10,16 +10,17 @@ from html import escape
 
 STAGES = [
     ("Done", "done", [
-        "Lazer's gameplay, HUD and screens, menu to results, plus settings",
-        "Every mod except the Fun ones; practice tools",
-        "Replays, lazer's own pp (Classic too), accuracy heatmap, collections, mod presets",
+        "Lazer's gameplay, HUD and screens, intros to results, plus settings and screen scaling",
+        "Every mod except the Fun ones; lazer's pp and stars for every mod; practice tools",
+        "Replays, accuracy heatmap, collections, mod presets, screenshots and notifications",
         "Runs without lazer installed; auto-update; beatmap downloads (off by default)",
-        "Legacy skins: HUD and playfield; offset graph, music ducking",
+        "Legacy skins and beatmap skins; offset graph, music ducking",
     ]),
     ("Now", "now", [
-        "Closing the last differences from lazer, screen by screen",
-        "Testing: a play-test checklist before each release, simulated reviews",
-        "Frame pacing and vsync; code signing through SignPath",
+        "A 273-row checklist of everything lazer shows: 27% proven against lazer, the rest being checked",
+        "The Fun mods, cursor ripples, and the last screen differences",
+        "Speed: undoing the cost of new features; frame pacing and vsync",
+        "Testing: a play-test checklist before each release; code signing through SignPath",
     ]),
     ("Next", "next", [
         "Beta testers on different PCs: a weak laptop, tablet and keyboard players",
