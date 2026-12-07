@@ -234,6 +234,8 @@ pub struct LazerMenu {
     /// lazer's `IntroTriangles` sequence while it runs (the menu screen waits behind it), and the game container it is added to.
     intro: Option<Intro>,
     intro_t0: Option<f64>,
+    /// The welcome intro's piano sample, decoded, for the visualiser (`IntroWelcome`'s `reverbChannel` amplitude source)
+    piano: Option<crate::piano_levels::PianoLevels>,
     /// Which intro this run has (the goodbye's voice follows it).
     intro_kind: IntroKind,
     scene_node: NodeId,
@@ -279,6 +281,10 @@ impl LazerMenu {
         // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
         // lazer: `Loader.getIntroSequence` (`IntroSequence` setting; Random picks one of the three)
         let intro = Intro::build(IntroKind::from_setting(crate::settings::intro_sequence()), &mut tree, game, Some(screen.logo()), &mut a, &INTRO_ICONS);
+        // lazer: `IntroWelcome` plays `Intro/Welcome/welcome_piano` and adds its channel to the visualiser's sources
+        let piano = (intro.kind() == IntroKind::Welcome)
+            .then(|| std::fs::read(assets.join("Samples.Intro.Welcome.welcome_piano.mp3")).ok().and_then(crate::piano_levels::PianoLevels::decode))
+            .flatten();
         if intro.kind() == IntroKind::Circles {
             // the logo plays its own intro in the scene while the menu screen (not entered yet) is not shown
             tree.set_alpha(screen.node(), 0.0);
@@ -318,6 +324,7 @@ impl LazerMenu {
             cursor_visible: true,
             fade: BackgroundFade::dim(1.0, 1.0, 0.0),
             intro_kind: intro.kind(),
+            piano,
             intro: Some(intro),
             intro_t0: None,
             scene_node: scene,
@@ -439,7 +446,7 @@ impl LazerMenu {
         osu_lazer::screen_fx::apply_layout(&mut self.tree, self.content);
         let mut lead = Vec::new();
         if let Some(intro) = self.intro.clone()
-            && !self.intro_frame(&intro, t, &mut lead)
+            && !self.intro_frame(&intro, t, src, &mut lead)
         {
             return lead;
         }
@@ -531,7 +538,7 @@ impl LazerMenu {
     /// The frame of the intro (the menu screen waits). `true` when it ended in this frame: the menu goes on in the same frame.
     ///
     /// lazer: `IntroTriangles` (the sequence) and `IntroScreen` (the flash, `logo.FadeIn()` and the picture at the sequence's end)
-    fn intro_frame(&mut self, intro: &Intro, t: f64, lead: &mut Vec<MenuAction>) -> bool {
+    fn intro_frame(&mut self, intro: &Intro, t: f64, src: &BeatSource, lead: &mut Vec<MenuAction>) -> bool {
         let t0 = match self.intro_t0 {
             Some(t0) => t0,
             None => {
@@ -548,6 +555,13 @@ impl LazerMenu {
         self.place_cursor();
         intro.before_update(&mut self.tree, &BeatSource::default(), &mut Pending::default(), t - t0);
         self.tree.update();
+        // the visualiser's sources: the track (`src`) and the piano sample's channel
+        let mut bins = [0.0f32; crate::piano_levels::BINS];
+        match &self.piano {
+            Some(p) if p.bins_at(t - t0, &mut bins) => intro.set_sample_bins(&bins),
+            _ => intro.set_sample_bins(&[]),
+        }
+        intro.update_visualiser(&self.tree, src, t - t0);
         let mut events = Vec::new();
         if intro.after_update(&mut self.tree, &mut events) {
             self.tree.update();

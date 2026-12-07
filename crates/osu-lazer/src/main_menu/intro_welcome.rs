@@ -6,11 +6,15 @@
 //!
 //! The sequence runs on its own clock like the triangles' ([`IntroWelcome::set_time`]).
 //!
-//! shortcut: the visualiser has no bars: lazer feeds it the piano sample's amplitude (`LogoVisualisation.AddAmplitudeSource(reverbChannel)`),
-//! which the host has no reading of; the node is there with its blending and colour. Upgrade with a sample amplitude from the audio engine.
+//! The visualiser draws the bars as the menu logo's does (`logo::build_visualiser_quads`). Its amplitudes are the beat source's bins (the intro's
+//! track: not playing yet, so zeros) plus the piano sample's channel (`LogoVisualisation.AddAmplitudeSource(reverbChannel)`), which the host
+//! gives with [`IntroWelcome::set_sample_bins`]. PROVEN against the oracle's `intro-welcome-vis` (a fixed spectrum on that source): the amplitudes
+//! and the pixels of the bars.
 
+use super::beat::BeatSource;
 use super::events::Assets;
 use super::intro::IntroEvent;
+use super::logo::{build_visualiser_quads, Visualisation};
 use crate::argon::pieces::{add_circle, update_circulars};
 use crate::colour::color4_bytes;
 use osu_ui::*;
@@ -26,6 +30,12 @@ struct Inner {
     root: NodeId,
     clock: ClockId,
     scale_container: NodeId,
+    visualiser: NodeId,
+    bars: RefCell<Visualisation>,
+    /// `Time.Elapsed` of the visualiser: the clock's time at its last update
+    last_update: Cell<Option<f64>>,
+    /// The bins of the piano sample's channel (`reverbChannel.CurrentAmplitudes.FrequencyAmplitudes`), the host's, empty before it plays.
+    sample_bins: RefCell<Vec<f32>>,
     welcome_text: NodeId,
     circulars: RefCell<Vec<NodeId>>,
     time: Cell<f64>,
@@ -78,11 +88,36 @@ impl IntroWelcome {
         tree.set_anchor(welcome_text, Anchor::CENTRE);
         tree.set_origin(welcome_text, Anchor::CENTRE);
 
-        IntroWelcome(Rc::new(Inner { root, clock, scale_container, welcome_text, circulars: RefCell::new(circulars), time: Cell::new(0.0), finished: Cell::new(false) }))
+        IntroWelcome(Rc::new(Inner { root, clock, scale_container, visualiser: vis, bars: RefCell::new(Visualisation::new()), last_update: Cell::new(None), sample_bins: RefCell::new(Vec::new()), welcome_text, circulars: RefCell::new(circulars), time: Cell::new(0.0), finished: Cell::new(false) }))
     }
 
     pub fn node(&self) -> NodeId {
         self.0.root
+    }
+
+    /// The piano sample's frequency bins now (256 values, or empty while it does not play): lazer's `reverbChannel` amplitude source.
+    pub fn set_sample_bins(&self, bins: &[f32]) {
+        let mut b = self.0.sample_bins.borrow_mut();
+        b.clear();
+        b.extend_from_slice(bins);
+    }
+
+    /// The bars' amplitudes (`LogoVisualisation.frequencyAmplitudes`, the first 200).
+    pub fn bars(&self) -> Vec<f32> {
+        self.0.bars.borrow().amplitudes.to_vec()
+    }
+
+    /// `LogoVisualisation.Update` and its 50 ms scheduler: call after the frame's `Tree::update`. Nothing runs while the visualiser is not
+    /// updated (`Drawable.UpdateSubTree` skips a subtree that is not present: the sequence's container fades in from alpha 0, so its first
+    /// update is the frame after the one that started the fade). PROVEN by the amplitudes of the oracle's `intro-welcome-vis` at 100 ms.
+    pub fn update_visualiser(&self, tree: &Tree, src: &BeatSource, time: f64) {
+        let i = &*self.0;
+        if !tree.node(i.scale_container).is_present() {
+            return;
+        }
+        let elapsed = i.last_update.get().map(|l| time - l).unwrap_or(0.0).max(0.0);
+        i.last_update.set(Some(time));
+        i.bars.borrow_mut().update(src, &i.sample_bins.borrow(), time, elapsed);
     }
 
     /// The sequence's clock: milliseconds since it started.
@@ -119,6 +154,8 @@ impl IntroWelcome {
             i.finished.set(true);
             events.push(IntroEvent::Finished);
         }
+        // the visualiser's draw node reads the final layout
+        build_visualiser_quads(tree, i.visualiser, &i.bars.borrow().amplitudes);
         false
     }
 }

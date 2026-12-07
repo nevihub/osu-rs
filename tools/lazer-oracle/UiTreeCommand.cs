@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "dialog", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1157,6 +1157,7 @@ namespace LazerOracle
                     }
 
                     case "intro-welcome":
+                    case "intro-welcome-vis":
                     {
                         // lazer's IntroWelcome: its WelcomeIntroSequence on a clock that starts with the dump (like `intro`)
                         var type = typeof(osu.Game.Screens.Menu.IntroWelcome).GetNestedType("WelcomeIntroSequence", System.Reflection.BindingFlags.NonPublic)
@@ -1167,6 +1168,25 @@ namespace LazerOracle
                         Add(root = seq);
                         ready = () => seq.LoadState >= LoadState.Loaded && settled(seq);
                         RootDescription = "IntroWelcome's WelcomeIntroSequence (clock = ms since the dump started)";
+                        if (target == "intro-welcome-vis")
+                        {
+                            // the visualiser behind the logo fed a fixed spectrum, as the piano sample's channel feeds it in the game
+                            // (`intro.LogoVisualisation.AddAmplitudeSource(reverbChannel)`); each snapshot lists the bar amplitudes
+                            RootDescription = "IntroWelcome's WelcomeIntroSequence with a fixed spectrum on its LogoVisualisation (extra: visualiser amplitudes)";
+                            const System.Reflection.BindingFlags anyVis = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+                            osu.Game.Screens.Menu.LogoVisualisation? seqVis = null;
+                            onStart = () =>
+                            {
+                                seqVis = (osu.Game.Screens.Menu.LogoVisualisation)type.GetProperty("LogoVisualisation", anyVis)!.GetValue(seq)!;
+                                seqVis.AddAmplitudeSource(new FixedAmplitudes());
+                            };
+                            snapshotExtra = () =>
+                            {
+                                if (seqVis == null) return null;
+                                var f = (float[])typeof(osu.Game.Screens.Menu.LogoVisualisation).GetField("frequencyAmplitudes", anyVis)!.GetValue(seqVis)!;
+                                return "\"visualiser\": [" + string.Join(", ", f.Take(200).Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture))) + "]";
+                            };
+                        }
                         break;
                     }
 

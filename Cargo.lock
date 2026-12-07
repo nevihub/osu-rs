@@ -1624,6 +1624,7 @@ dependencies = [
  "pollster",
  "rtrb",
  "serde_json",
+ "symphonia",
  "tempfile",
  "ureq",
  "windows",

@@ -132,8 +132,24 @@ impl Intro {
     /// Before the frame's `Tree::update`: the logo of `IntroCircles` runs its own update (`OsuLogo.Update`, the beat model), as the main menu's screen does
     /// for it once it is entered.
     pub fn before_update(&self, tree: &mut Tree, src: &BeatSource, rep: &mut dyn Reporter, time: f64) {
-        if let Intro::Circles { logo, .. } = self {
-            logo.update(tree, src, rep, time, 1.0);
+        match self {
+            Intro::Circles { logo, .. } => logo.update(tree, src, rep, time, 1.0),
+            Intro::Welcome(_) | Intro::Triangles(_) => {}
+        }
+    }
+
+    /// After the frame's first `Tree::update`: the welcome visualiser's own `Update` (it runs after its parents' transforms, so the container's
+    /// fade-in from alpha 0 has made it present in the frame it starts).
+    pub fn update_visualiser(&self, tree: &Tree, src: &BeatSource, time: f64) {
+        if let Intro::Welcome(w) = self {
+            w.update_visualiser(tree, src, time);
+        }
+    }
+
+    /// The piano sample's frequency bins now, for the welcome intro's visualiser (other intros have no such source).
+    pub fn set_sample_bins(&self, bins: &[f32]) {
+        if let Intro::Welcome(w) = self {
+            w.set_sample_bins(bins);
         }
     }
 

@@ -96,3 +96,37 @@ fn intro_circles_tree_matches_the_oracle_1080p() {
 fn intro_welcome_tree_matches_the_oracle_1080p() {
     check_kind("intro-welcome-a.json", 1920, 1080, IntroKind::Welcome);
 }
+
+/// The welcome visualiser's 200 bar amplitudes (`LogoVisualisation.frequencyAmplitudes`) against the oracle's `intro-welcome-vis`, fed a fixed
+/// spectrum through `AddAmplitudeSource` as the piano sample's channel is. Golden: `reference/golden/intro-vis/welcome-vis/welcome-vis.json`.
+#[test]
+fn welcome_visualiser_amplitudes_match_the_oracle() {
+    let golden = root().join("reference/golden/intro-vis/welcome-vis/welcome-vis.json");
+    let assets = root().join(".assets/lazer");
+    let Ok(text) = std::fs::read_to_string(&golden) else {
+        skipped!("no golden {}", golden.display());
+        return;
+    };
+    if !assets.join("Fonts.Torus.Torus-Light.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let gold: Value = serde_json::from_str(&text).expect("golden json");
+    let times: Vec<f64> = gold["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
+    let mut slice = IntroSlice::new(IntroSliceConfig { width: 1920, height: 1080, snapshot_times: times.clone(), assets, ruleset_icons: vec!["RulesetOsu".to_string()], kind: IntroKind::Welcome }).with_fixed_spectrum();
+    slice.run(times.iter().cloned().fold(0.0, f64::max));
+    assert_eq!(slice.snapshots.len(), times.len());
+    let mut worst = 0.0_f32;
+    let mut lit = 0;
+    for (ours, theirs) in slice.snapshots.iter().zip(gold["snapshots"].as_array().expect("snapshots")) {
+        let want: Vec<f32> = theirs["visualiser"].as_array().expect("visualiser").iter().map(|v| v.as_f64().expect("number") as f32).collect();
+        assert_eq!(ours.visualiser.len(), want.len(), "bar count at t={}", ours.time);
+        for (i, (a, b)) in ours.visualiser.iter().zip(&want).enumerate() {
+            worst = worst.max((a - b).abs());
+            assert!((a - b).abs() < 1e-5, "bar {i} at t={}: ours {a}, lazer {b}", ours.time);
+        }
+        lit += usize::from(want.iter().any(|v| *v > 0.0));
+    }
+    assert!(lit > 10, "the golden has bars in only {lit} snapshots");
+    eprintln!("welcome visualiser: {} snapshots x 200 bars, worst difference {worst:e}", times.len());
+}

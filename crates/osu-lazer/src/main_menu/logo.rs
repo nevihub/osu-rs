@@ -421,7 +421,7 @@ impl OsuLogo {
         if let Some(intro) = i.intro.borrow().as_ref() {
             intro.update_circulars(tree);
         }
-        i.bars.borrow_mut().update(src, time, elapsed);
+        i.bars.borrow_mut().update(src, &[], time, elapsed);
         // `IsPresent` is a live property: the tasks that ran no longer make the logo present
         let pending = self.has_pending();
         if tree.node(i.root).always_present != pending {
@@ -496,55 +496,8 @@ impl OsuLogo {
     /// Call it after the frame's last `Tree::update`, with the node's `DrawInfo` and `DrawColourInfo` final.
     pub fn build_bars(&self, tree: &mut Tree) {
         let i = &self.0;
-        let di = tree.draw_info(i.visualiser);
-        let ci = tree.draw_colour_info(i.visualiser);
-        // Assuming the logo is a circle, we don't need a second dimension.
-        let size = tree.draw_size(i.visualiser).x;
-        // `Vector2 inflation = DrawInfo.MatrixInverse.ExtractScale().Xy`
-        let scale = di.inverse.extract_scale();
-        let inflation = [scale[0], scale[1]];
-        let mut colour = ci.colour;
-        // `colourInfo.ApplyChild(transparent_white)`: Color4.White.Opacity(0.2f)
-        colour.apply_child(ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.2)));
-        let blend = if ci.blending.destination == osu_ui::colour::BlendFactor::One { Blend::Additive } else { Blend::Alpha };
-        let corner_colours = Corners { bl: colour.bl.0.to_array(), br: colour.br.0.to_array(), tr: colour.tr.0.to_array(), tl: colour.tl.0.to_array() };
         let amplitudes = i.bars.borrow().amplitudes;
-        let quads = tree.quads_mut(i.visualiser);
-        quads.clear();
-        let deg = std::f32::consts::PI / 180.0;
-        // `barSize.X`: the chord of one bar's angle
-        let bar_width = size * (2.0 * (1.0 - (360.0f32 / BARS as f32 * deg).cos())).sqrt() / 2.0;
-        for j in 0..VISUALISER_ROUNDS {
-            for (n, &amplitude) in amplitudes.iter().enumerate() {
-                if amplitude < AMPLITUDE_DEAD_ZONE {
-                    continue;
-                }
-                let rotation = (n as f32 / BARS as f32 * 360.0 + (j * 360) as f32 / VISUALISER_ROUNDS as f32) * deg;
-                let (rotation_sin, rotation_cos) = (rotation.sin(), rotation.cos());
-                // taking the cos and sin to the 0..1 range
-                let position = v2(rotation_cos / 2.0 + 0.5, rotation_sin / 2.0 + 0.5) * size;
-                let bar_length = BAR_LENGTH * amplitude;
-                // the distance between the position and the sides of the bar
-                let bottom_offset = v2(-rotation_sin * bar_width / 2.0, rotation_cos * bar_width / 2.0);
-                // the distance between the bottom side of the bar and the top side
-                let amplitude_offset = v2(rotation_cos * bar_length, rotation_sin * bar_length);
-                let at = |p: Vec2| {
-                    let w = di.matrix.transform(p);
-                    [w.x, w.y]
-                };
-                let tl = position - bottom_offset;
-                let bl = position + bottom_offset;
-                let mut q = UiQuad::new(
-                    UiTexture::White,
-                    Corners { tl: at(tl), tr: at(tl + amplitude_offset), bl: at(bl), br: at(bl + amplitude_offset) },
-                    corner_colours,
-                );
-                // barSize by itself will make it smooth more in the X axis than in the Y axis, this reverts that: `Vector2.Divide(inflation, barSize.Yx)`
-                q.inflation_percentage = [inflation[0] / bar_length, inflation[1] / bar_width];
-                q.blend = blend;
-                quads.push(q);
-            }
-        }
+        build_visualiser_quads(tree, i.visualiser, &amplitudes);
     }
 
     /// The nodes the screen needs to place and show the logo.
@@ -575,12 +528,13 @@ const DECAY_PER_MILLISECOND: f32 = 0.0024;
 const TIME_BETWEEN_UPDATES: f64 = 50.0;
 
 impl Visualisation {
-    fn new() -> Visualisation {
+    pub(crate) fn new() -> Visualisation {
         Visualisation { amplitudes: [0.0; BARS], index_offset: 0, next_update: None }
     }
 
     /// lazer: LogoVisualisation.updateAmplitudes (every 50 ms) and Update (the decay)
-    fn update(&mut self, src: &BeatSource, time: f64, elapsed: f64) {
+    /// `extra`: the bins of the amplitude sources added with `AddAmplitudeSource` (the welcome intro's piano), summed after the beat source's.
+    pub(crate) fn update(&mut self, src: &BeatSource, extra: &[f32], time: f64, elapsed: f64) {
         let next = *self.next_update.get_or_insert(time + TIME_BETWEEN_UPDATES);
         if time >= next {
             // lazer: ScheduledDelegate.RunTaskInternal: the next execution is a period after this one's scheduled time; with
@@ -592,7 +546,10 @@ impl Visualisation {
             self.next_update = Some(following);
             let kiai_multiplier = if src.is_kiai_time() { 1.0 } else { 0.5 };
             for i in 0..BARS {
-                let target = src.frequency_amplitudes.get((i + self.index_offset) % BARS).copied().unwrap_or(0.0) * kiai_multiplier;
+                let k = (i + self.index_offset) % BARS;
+                // `temporalAmplitudes[k]`: zeroed, the beat source's bin added, then each source's
+                let temporal = src.frequency_amplitudes.get(k).copied().unwrap_or(0.0) + extra.get(k).copied().unwrap_or(0.0);
+                let target = temporal * kiai_multiplier;
                 if target > self.amplitudes[i] {
                     self.amplitudes[i] = target;
                 }
@@ -605,6 +562,60 @@ impl Visualisation {
             if *a < 0.0 {
                 *a = 0.0;
             }
+        }
+    }
+}
+
+/// lazer: `LogoVisualisation.VisualisationDrawNode.Draw`: the quads of the bars in window pixels, in the `Kind::Quads` list of `visualiser` (the
+/// logo's `MenuLogoVisualisation` or the welcome intro's `LogoVisualisation`). Call it after the frame's last `Tree::update`, with the node's
+/// `DrawInfo` and `DrawColourInfo` final.
+pub(crate) fn build_visualiser_quads(tree: &mut Tree, visualiser: NodeId, amplitudes: &[f32; BARS]) {
+    let di = tree.draw_info(visualiser);
+    let ci = tree.draw_colour_info(visualiser);
+    // Assuming the logo is a circle, we don't need a second dimension.
+    let size = tree.draw_size(visualiser).x;
+    // `Vector2 inflation = DrawInfo.MatrixInverse.ExtractScale().Xy`
+    let scale = di.inverse.extract_scale();
+    let inflation = [scale[0], scale[1]];
+    let mut colour = ci.colour;
+    // `colourInfo.ApplyChild(transparent_white)`: Color4.White.Opacity(0.2f)
+    colour.apply_child(ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.2)));
+    let blend = if ci.blending.destination == osu_ui::colour::BlendFactor::One { Blend::Additive } else { Blend::Alpha };
+    let corner_colours = Corners { bl: colour.bl.0.to_array(), br: colour.br.0.to_array(), tr: colour.tr.0.to_array(), tl: colour.tl.0.to_array() };
+    let quads = tree.quads_mut(visualiser);
+    quads.clear();
+    let deg = std::f32::consts::PI / 180.0;
+    // `barSize.X`: the chord of one bar's angle
+    let bar_width = size * (2.0 * (1.0 - (360.0f32 / BARS as f32 * deg).cos())).sqrt() / 2.0;
+    for j in 0..VISUALISER_ROUNDS {
+        for (n, &amplitude) in amplitudes.iter().enumerate() {
+            if amplitude < AMPLITUDE_DEAD_ZONE {
+                continue;
+            }
+            let rotation = (n as f32 / BARS as f32 * 360.0 + (j * 360) as f32 / VISUALISER_ROUNDS as f32) * deg;
+            let (rotation_sin, rotation_cos) = (rotation.sin(), rotation.cos());
+            // taking the cos and sin to the 0..1 range
+            let position = v2(rotation_cos / 2.0 + 0.5, rotation_sin / 2.0 + 0.5) * size;
+            let bar_length = BAR_LENGTH * amplitude;
+            // the distance between the position and the sides of the bar
+            let bottom_offset = v2(-rotation_sin * bar_width / 2.0, rotation_cos * bar_width / 2.0);
+            // the distance between the bottom side of the bar and the top side
+            let amplitude_offset = v2(rotation_cos * bar_length, rotation_sin * bar_length);
+            let at = |p: Vec2| {
+                let w = di.matrix.transform(p);
+                [w.x, w.y]
+            };
+            let tl = position - bottom_offset;
+            let bl = position + bottom_offset;
+            let mut q = UiQuad::new(
+                UiTexture::White,
+                Corners { tl: at(tl), tr: at(tl + amplitude_offset), bl: at(bl), br: at(bl + amplitude_offset) },
+                corner_colours,
+            );
+            // barSize by itself will make it smooth more in the X axis than in the Y axis, this reverts that: `Vector2.Divide(inflation, barSize.Yx)`
+            q.inflation_percentage = [inflation[0] / bar_length, inflation[1] / bar_width];
+            q.blend = blend;
+            quads.push(q);
         }
     }
 }

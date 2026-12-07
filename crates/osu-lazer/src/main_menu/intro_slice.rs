@@ -37,6 +37,8 @@ pub struct IntroSliceConfig {
 pub struct IntroSnapshot {
     pub time: f64,
     pub lines: Vec<String>,
+    /// The welcome visualiser's bar amplitudes (empty for the other intros)
+    pub visualiser: Vec<f32>,
 }
 
 pub struct IntroSlice {
@@ -47,6 +49,8 @@ pub struct IntroSlice {
     pub snapshots: Vec<IntroSnapshot>,
     pub events: Vec<(f64, IntroEvent)>,
     snapshot_times: Vec<f64>,
+    /// The oracle's `intro-welcome-vis` source: a fixed spectrum on the welcome visualiser, as the piano's channel feeds it
+    fixed_bins: Option<Vec<f32>>,
     width: u32,
     height: u32,
     loaded: Vec<bool>,
@@ -97,7 +101,14 @@ impl IntroSlice {
         // `onStart`: `SeedFrameworkRng` at t=0, then the transforms of `LoadComplete`
         rng::reseed(rng::ORACLE_SEED);
         intro.start(&mut tree);
-        IntroSlice { tree, intro, logo, snapshots: Vec::new(), events: Vec::new(), snapshot_times: cfg.snapshot_times, width: cfg.width, height: cfg.height, loaded: Vec::new() }
+        IntroSlice { tree, intro, logo, snapshots: Vec::new(), events: Vec::new(), snapshot_times: cfg.snapshot_times, fixed_bins: None, width: cfg.width, height: cfg.height, loaded: Vec::new() }
+    }
+
+    /// The oracle's `intro-welcome-vis` target: the welcome visualiser's piano source is a fixed spectrum, bin `i` is
+    /// `0.1 + 0.8 * ((i * 37) % 256) / 255` (`FixedAmplitudes` in `tools/lazer-oracle/UiTreeCommand.cs`, float maths).
+    pub fn with_fixed_spectrum(mut self) -> IntroSlice {
+        self.fixed_bins = Some((0..256).map(|i| 0.1_f32 + 0.8_f32 * (((i * 37) % 256) as f32 / 255.0_f32)).collect());
+        self
     }
 
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
@@ -113,23 +124,43 @@ impl IntroSlice {
         }
     }
 
+    /// One more frame at the same time `t`, no snapshot: what the oracle's picture shows. The oracle dumps the tree at the end of a frame and the
+    /// picture is drawn by the next one, which runs at the same clock time, so a `CircularContainer` radius (one layout behind its size inside a
+    /// frame) has caught up in the picture and not in the dump. PROVEN: with this frame, circles pixels match the oracle during the 2700 to 3000 ms
+    /// growth; without it their outline is a rounded square.
+    pub fn settle(&mut self, t: f64) {
+        self.step_inner(t);
+    }
+
     /// One frame of the stepped clock at `t` (also the sequence's clock).
     pub fn step(&mut self, t: f64) {
+        self.step_inner(t);
+        if self.snapshot_times.contains(&t) {
+            self.tree.read_all();
+            let lines = self.dump();
+            let visualiser = match &self.intro {
+                Intro::Welcome(w) if self.fixed_bins.is_some() => w.bars(),
+                _ => Vec::new(),
+            };
+            self.snapshots.push(IntroSnapshot { time: t, lines, visualiser });
+        }
+    }
+
+    fn step_inner(&mut self, t: f64) {
         self.tree.set_clock_time(ClockId(0), t);
         self.intro.set_time(&mut self.tree, t);
+        if let Some(bins) = &self.fixed_bins {
+            self.intro.set_sample_bins(bins);
+        }
         self.intro.before_update(&mut self.tree, &BeatSource::default(), &mut Pending::default(), t);
         self.tree.update();
+        self.intro.update_visualiser(&self.tree, &BeatSource::default(), t);
         let mut events = Vec::new();
         if self.intro.after_update(&mut self.tree, &mut events) {
             self.tree.update();
         }
         self.events.extend(events.into_iter().map(|e| (t, e)));
         self.update_loading();
-        if self.snapshot_times.contains(&t) {
-            self.tree.read_all();
-            let lines = self.dump();
-            self.snapshots.push(IntroSnapshot { time: t, lines });
-        }
     }
 
     /// Marks the nodes whose parents were all present this frame as loaded (`Drawable.UpdateSubTree` reaches them and runs `LoadComplete`).
@@ -170,7 +201,11 @@ impl IntroSlice {
             .iter()
             .map(|s| {
                 let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes })
+                let mut v = json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes });
+                if !s.visualiser.is_empty() {
+                    v["visualiser"] = json!(s.visualiser);
+                }
+                v
             })
             .collect();
         json!({
@@ -178,6 +213,7 @@ impl IntroSlice {
             "lazer_version": "2026.1203.0",
             "target": match self.intro.kind() {
                 IntroKind::Circles => "intro-circles",
+                IntroKind::Welcome if self.fixed_bins.is_some() => "intro-welcome-vis",
                 IntroKind::Welcome => "intro-welcome",
                 IntroKind::Triangles => "intro",
             },
