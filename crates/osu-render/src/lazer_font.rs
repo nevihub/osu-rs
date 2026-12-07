@@ -189,6 +189,8 @@ struct Loaded {
     base: u16,
     chars: Vec<(char, RawGlyph)>,
     kerning: Vec<((char, char), i16)>,
+    /// For each first character below 128, the range of `kerning` that starts with it, so a lookup searches only that run.
+    kern_runs: [(u32, u32); 128],
     pages: Vec<Arc<SharedPage>>,
 }
 
@@ -196,8 +198,22 @@ impl Loaded {
     fn glyph(&self, c: char) -> Option<&RawGlyph> {
         self.chars.binary_search_by_key(&c, |e| e.0).ok().map(|i| &self.chars[i].1)
     }
+    fn new(line_height: u16, base: u16, chars: Vec<(char, RawGlyph)>, kerning: Vec<((char, char), i16)>, pages: Vec<Arc<SharedPage>>) -> Loaded {
+        let mut kern_runs = [(0u32, 0u32); 128];
+        for (i, run) in kern_runs.iter_mut().enumerate() {
+            let a = i as u8 as char;
+            let start = kerning.partition_point(|e| e.0.0 < a);
+            let end = start + kerning[start..].partition_point(|e| e.0.0 == a);
+            *run = (start as u32, end as u32);
+        }
+        Loaded { line_height, base, chars, kerning, kern_runs, pages }
+    }
     fn kern(&self, last: char, c: char) -> Option<i16> {
-        self.kerning.binary_search_by_key(&(last, c), |e| e.0).ok().map(|i| self.kerning[i].1)
+        let table = match self.kern_runs.get(last as usize) {
+            Some(&(s, e)) => &self.kerning[s as usize..e as usize],
+            None => &self.kerning[..],
+        };
+        table.binary_search_by_key(&(last, c), |e| e.0).ok().map(|i| table[i].1)
     }
 }
 
@@ -217,11 +233,11 @@ impl FontSource {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("font {prefix}.bin: {e}; the font is left empty");
-                    return Loaded { line_height: 0, base: 0, chars: Vec::new(), kerning: Vec::new(), pages: Vec::new() };
+                    return Loaded::new(0, 0, Vec::new(), Vec::new(), Vec::new());
                 }
             };
             let pages = (0..parsed.page_count as u32).map(|p| shared_file_page(dir.join(page_file_name(prefix, p, parsed.page_count)))).collect();
-            Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages }
+            Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages)
         })
     }
 
@@ -371,7 +387,7 @@ impl FontStore {
             pages.push(shared_page(png));
         }
         let loaded = OnceLock::new();
-        let _ = loaded.set(Loaded { line_height: parsed.line_height, base: parsed.base, chars: parsed.chars, kerning: parsed.kerning, pages });
+        let _ = loaded.set(Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages));
         self.fonts.push(Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
             source: Arc::new(FontSource { files: None, loaded }),
@@ -440,11 +456,12 @@ impl FontStore {
             if !font.name.ends_with(font_name) {
                 continue;
             }
-            let loaded = font.source.get();
-            let Some(&raw) = loaded.glyph(character) else { continue };
+            // `glyphs` holds only characters this font has, so a hit needs no lookup in the font's tables
             if let Some(g) = font.glyphs.get(&character) {
                 return Some(*g);
             }
+            let loaded = font.source.get();
+            let Some(&raw) = loaded.glyph(character) else { continue };
             let glyph = TexturedGlyph {
                 character,
                 font: index as u16,
