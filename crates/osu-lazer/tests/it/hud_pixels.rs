@@ -9,8 +9,7 @@
 //! Which regions are compared when:
 //! - `pp` only at t=30000: the oracle's performance counter shows lazer's own value and the HUD takes it scripted (`HudState::performance_points`,
 //!   no performance calculator yet); the other snapshots catch it mid-roll (5 to 13 /255 mean).
-//! - `wedge`, `score`, `health` and `combo` at the snapshots where the rolling score and combo text has settled (t=6300, 6500, 15000, 30000):
-//!   at t=6700 and t=9000 the oracle's counters are mid-roll and ours are a few frames off (LEAD, see `hud::overlay::pre_update`);
+//! - `wedge`, `score`, `health` and `combo` at t=6300 to 30000 (the counters are mid-roll at t=6700 and t=9000, and agree):
 //!   at t=1000 and t=2000 the health bar's initial fill differs by up to 18/255 at its tip (not investigated).
 //! - `progress` (the song progress bar with its difficulty graph, `SegmentedGraph`) is compared alone at t=30000 below.
 
@@ -124,8 +123,8 @@ const SETTLED: [&str; 8] = ["wedge", "score", "health", "accuracy", "keys", "com
 #[test]
 fn argon_hud_regions_match_oracle_when_settled() {
     let mut errors = Vec::new();
-    // t=6300, 6500, 15000 (`mods` is part of every compared frame)
-    for snapshot in [2, 3, 6] {
+    // t=6300 to 15000 (`mods` is part of every compared frame; the counters are mid-roll at t=6700 and t=9000)
+    for snapshot in [2, 3, 4, 5, 6] {
         let mut regions = SETTLED.to_vec();
         regions.push("mods");
         if let Err(e) = compare(snapshot, &regions) {
@@ -274,30 +273,17 @@ fn compare_classic(snapshot: usize, regions: &[&str]) -> Result<(), String> {
     .map_err(|e| format!("t={t}:\n{e}"))
 }
 
-/// Which regions are compared at which snapshot: the legacy score counter rolls for 1 s and the combo counter animates; at the
-/// snapshots that catch them mid-roll our frames are a few ms off lazer's (the LEAD of `hud::overlay::pre_update`). `mods` is not
-/// compared: the oracle's ReplayOverlay (not ported) scrolls a message across it.
+/// Which regions are compared at which snapshot: all of them at every snapshot (the legacy score counter rolls for 1 s and the combo
+/// counter animates; both start in the host frame their value changed in). `mods` is not compared: the oracle's ReplayOverlay (not
+/// ported) scrolls a message across it.
 #[test]
 fn classic_hud_regions_match_oracle_when_settled() {
     const ALL: [&str; 7] = ["score", "accuracy", "progress", "health", "combo", "keys", "herr"];
-    const NO_SCORE: [&str; 6] = ["accuracy", "progress", "health", "combo", "keys", "herr"];
-    const STEADY: [&str; 4] = ["accuracy", "progress", "keys", "herr"];
     let mut errors = Vec::new();
-    // t=1000, 2000, 6300, 6500: every region
-    for snapshot in 0..4 {
+    for snapshot in 0..8 {
         if let Err(e) = compare_classic(snapshot, &ALL) {
             errors.push(e);
         }
-    }
-    // t=6700, 15000, 30000: the score is mid-roll in the oracle
-    for snapshot in [4, 6, 7] {
-        if let Err(e) = compare_classic(snapshot, &NO_SCORE) {
-            errors.push(e);
-        }
-    }
-    // t=9000: the score and the combo are mid-animation and the health marker's flash is a frame off
-    if let Err(e) = compare_classic(5, &STEADY) {
-        errors.push(e);
     }
     assert!(errors.is_empty(), "pixel regions differ from lazer:\n{}", errors.join("\n"));
 }
@@ -307,7 +293,6 @@ fn classic_hud_regions_match_oracle_when_settled() {
 /// - `0.4.0.3.0`, `0.4.0.3.1.0`: the health bar's background and fill are 1390 and 1290 px wide, bigger than osu-render takes as one
 ///   picture, so ours are two tiles each (`legacy::skin::Pic`, a shortcut).
 /// - t=2000 `0.4.0.3.2.1`: the health marker's flash is one frame (4 ms) ahead of lazer's.
-/// - t>=6700 `0.4.0.0.0`: the score is mid-roll (LEAD of `hud::overlay::pre_update`); t=9000 `0.5.0.0.0.*`: so is the combo's pop-out.
 #[test]
 fn classic_hud_tree_matches_oracle() {
     let Some(py) = python() else { panic!("python is missing") };
@@ -349,9 +334,7 @@ fn classic_hud_tree_matches_oracle() {
         let on = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}."));
         let known = on("0.4.0.3.0")
             || on("0.4.0.3.1.0")
-            || (time == 2000.0 && on("0.4.0.3.2.1"))
-            || (time >= 6700.0 && on("0.4.0.0.0"))
-            || (time == 9000.0 && on("0.5.0.0.0"));
+            || (time == 2000.0 && on("0.4.0.3.2.1"));
         // the colour and alpha of a node under a known one
         if !known {
             unexpected.push(format!("t={time}: {}", line.trim()));
@@ -367,6 +350,11 @@ fn classic_hud_tree_matches_oracle() {
 /// (`hud_subset.py`): `ui_compare.py tree` over eight snapshots, every node's type, texture, text, alpha, colour, quad, clip and
 /// edge effect. Returns the differing nodes that `known(time, path, line)` does not explain; an empty list is a pass.
 fn tree_unexpected(golden: &Path, ours: &Path, ours_dir: &Path, known: &dyn Fn(f64, &str, &str) -> bool) -> Vec<String> {
+    tree_unexpected_n(golden, ours, ours_dir, 8, known)
+}
+
+/// [`tree_unexpected`] for a golden with `expected` snapshots.
+fn tree_unexpected_n(golden: &Path, ours: &Path, ours_dir: &Path, expected: usize, known: &dyn Fn(f64, &str, &str) -> bool) -> Vec<String> {
     let Some(py) = python() else { panic!("python is missing") };
     let subset = ours_dir.join(format!("golden-subset-{}", golden.file_name().expect("name").to_string_lossy()));
     let out = Command::new(py)
@@ -406,7 +394,7 @@ fn tree_unexpected(golden: &Path, ours: &Path, ours_dir: &Path, known: &dyn Fn(f
             unexpected.push(format!("t={time}: {}", line.trim()));
         }
     }
-    assert_eq!(snapshots, 8, "eight snapshots are compared:\n{text}");
+    assert_eq!(snapshots, expected, "{expected} snapshots are compared:\n{text}");
     unexpected
 }
 
@@ -414,16 +402,38 @@ fn on(path: &str, prefix: &str) -> bool {
     path == prefix || path.starts_with(&format!("{prefix}."))
 }
 
-/// The Argon HUD tree against lazer's. Known: the score counter's text is mid-roll at t=6700 and t=9000 (LEAD of
-/// `hud::overlay::pre_update`: the roll's start frame; the row "Rolling counters" stays PORTED for it).
+/// The Argon HUD tree against lazer's, every node, nothing excluded (the counters roll from the host frame their value changed in).
 #[test]
 fn argon_hud_tree_matches_oracle() {
     let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-argon-1080.json");
-    let bad = tree_unexpected(&golden, &ours.join("linear-argon-1080.json"), ours, &|time, path, line| {
-        time >= 6700.0 && line.contains("[text]") && line.contains("ArgonCounterSpriteText") && on(path, "0.4.0.2")
-    });
+    let bad = tree_unexpected(&golden, &ours.join("linear-argon-1080.json"), ours, &|_, _, _| false);
     assert!(bad.is_empty(), "the Argon HUD tree differs from lazer's:\n{}", bad.join("\n"));
+}
+
+/// The skip overlay (`SkipOverlay`: the `FadeContainer` that hides the button a second after it loaded, the remaining-time bar, the
+/// button) against lazer's at six snapshots of `reference/golden/ui/hud-skip/linear-argon-1080.json` (`check/capture_hud_skip.sh`:
+/// gameplay 47 ms to 1200 ms, so the fade-out is caught at 1000 ms (alpha 0.9727) and 1200 ms (0.2430)): every node's alpha, colour,
+/// quad and text, nothing excluded. The `TrianglesV2` inside the button draws its particles from the framework's random sequence,
+/// which a tree compare does not see (its pixels are another matter, see the row "Skip button").
+#[test]
+fn skip_overlay_matches_oracle_while_it_fades() {
+    let golden = root().join("reference/golden/ui/hud-skip/linear-argon-1080.json");
+    if !golden.exists() {
+        skipped!("{} is missing (check/capture_hud_skip.sh)", golden.display());
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("osu-lazer-hud-skip-{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("temp dir");
+    let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--golden", golden.to_str().expect("utf8")];
+    hud_check::run(args.map(String::from));
+    // the skip overlay is `2` in the pruned dumps; the HUD and the break overlay are other tests' business
+    // (until gameplay 300 ms the Player screen is still entering, which scales and fades everything under it: the draw colour and quad of
+    // a node there carry the screen's transition, which is not part of this module; the nodes' own alphas are compared at every snapshot)
+    let bad = tree_unexpected_n(&golden, &out.join("linear-argon-1080.json"), &out, 6, &|time, path, line| {
+        !on(path, "2") || (time <= 556.0 && (line.contains("[colour]") || line.contains("[geometry]")))
+    });
+    assert!(bad.is_empty(), "the skip overlay differs from lazer's:\n{}", bad.join("\n"));
 }
 
 const TRI_ATLAS: &str = "atlas-triangles.jsonl";
@@ -454,20 +464,14 @@ fn triangles_frames() -> Option<&'static Path> {
 
 /// The Triangles HUD tree (health display, song progress graph with its ~1800 nodes, key counters, hit error meters, mod display,
 /// counters) against lazer's. Known:
-/// - the score text (`0.4.0.1.0`) is mid-roll from t=6700 (1000 ms roll; LEAD of `hud::overlay::pre_update`);
 /// - the performance counter's text (`0.4.0.6.0.0.0`) is scripted from the oracle (`HudState::performance_points`, no calculator yet) and
 ///   the host's script is a snapshot early at t=6500 and t=6700;
-/// - the health fill's glow alpha at t=6700 (`0.4.0.3.0.1`, `DefaultHealthDisplay.Flash`): 0.0044 over the 1/255 tolerance, 0.7996 against
-///   our 0.8061, a hit's fade caught mid-way. Same LEAD as the roll's start: which frame lazer's judgement-triggered transform starts in
-///   (starting it at the replay frame's time moved it to 0.8040 and broke t=1000 and t=2000, so it is not that alone). The other seven
-///   snapshots agree within 1/255.
 #[test]
 fn triangles_hud_tree_matches_oracle() {
     let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-triangles-1080.json");
     let bad = tree_unexpected(&golden, &ours.join("linear-triangles-1080.json"), ours, &|time, path, line| {
-        (line.contains("[text]") && ((time >= 6700.0 && on(path, "0.4.0.1.0")) || ((time == 6500.0 || time == 6700.0) && on(path, "0.4.0.6.0.0.0"))))
-            || (time == 6700.0 && line.contains("edge_effect") && on(path, "0.4.0.3.0.1"))
+        line.contains("[text]") && (time == 6500.0 || time == 6700.0) && on(path, "0.4.0.6.0.0.0")
     });
     assert!(bad.is_empty(), "the Triangles HUD tree differs from lazer's:\n{}", bad.join("\n"));
 }
@@ -512,9 +516,8 @@ fn compare_triangles(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 }
 
 /// Pixels of the Triangles HUD by named region at every snapshot, mean 2/255. What is left out, and why:
-/// - `score` from t=6700 and `health` (its box holds the score's lower half) from t=6700: the score is mid-roll (LEAD, see above);
-///   `health_bg` and `health_fill` stand in for the bars there;
-/// - `score` at t=6500 and `pp` at t=6500 and t=6700: the performance counter's box overlaps the score's, and its number is the host's script.
+/// - `score` and `health` (its box holds the score's lower half) at t=6500 and t=6700, and `pp` there: the performance counter's box
+///   overlaps the score's, and its number is the host's script (`health_bg` and `health_fill` stand in for the bars).
 #[test]
 fn triangles_hud_regions_match_oracle() {
     const ALWAYS: [&str; 11] = ["combo", "accuracy", "health_bg", "health_fill", "progress", "keys", "herr_l", "herr_r", "mod_shape", "mod_icon", "pp"];
@@ -524,7 +527,8 @@ fn triangles_hud_regions_match_oracle() {
         if snapshot == 3 || snapshot == 4 {
             regions.retain(|r| *r != "pp");
         }
-        if snapshot < 3 {
+        // t=6500 and t=6700: the performance counter's box overlaps the score's, and its number is the host's script
+        if snapshot != 3 && snapshot != 4 {
             regions.extend(["score", "health"]);
         }
         if let Err(e) = compare_triangles(snapshot, &regions) {

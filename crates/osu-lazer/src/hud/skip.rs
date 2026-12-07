@@ -39,9 +39,9 @@ fn lighten(c: Color4, amount: f32) -> Color4 {
 }
 
 impl SkipOverlay {
-    /// `CreateSkipOverlay(startTime)` loaded at the clock time `display_time` (`SkipOverlay.LoadComplete`), in `parent`. `None` when there is
-    /// no empty time to skip (the overlay expires).
-    pub fn add(tree: &mut Tree, parent: NodeId, start_time: f64, display_time: f64, clock: ClockId, circulars: &mut Vec<NodeId>) -> Option<SkipOverlay> {
+    /// `CreateSkipOverlay(startTime)` loaded at the clock time `display_time` (`SkipOverlay.LoadComplete`), in `parent`; `load_time` is the
+    /// overlay's own clock at that moment (the host frame it is built in). `None` when there is no empty time to skip (the overlay expires).
+    pub fn add(tree: &mut Tree, parent: NodeId, start_time: f64, display_time: f64, load_time: f64, clock: ClockId, circulars: &mut Vec<NodeId>) -> Option<SkipOverlay> {
         // skip is not required if there is no extra "empty" time to skip.
         if start_time - MINIMUM_SKIP_TIME <= display_time {
             return None;
@@ -126,10 +126,9 @@ impl SkipOverlay {
             aspect,
             start_time,
             display_time,
-            // shortcut: `FadeContainer.TriggerShow` stores `Time.Current + 1000` of the overlay's own clock at load, which stands about 26 ms
-            // before the gameplay clock's start in gameplay time (PROVEN to within one 4 ms frame by the oracle's FadeContainer alpha at
-            // 1744 ms, which has faded for 768 ms); upgrade when the host's clocks are modelled.
-            next_hide_time: Some(display_time - 26.0 + 1000.0),
+            // lazer: FadeContainer.TriggerShow: `nextHideTime = Time.Current + 1000` of the overlay's clock when it loads. PROVEN: the oracle's
+            // FadeContainer alpha at gameplay 1000 and 1200 ms (`reference/golden/ui/hud-skip`) is a fade-out that began at 996 ms.
+            next_hide_time: Some(load_time + 1000.0),
             in_skip_period: None,
         })
     }

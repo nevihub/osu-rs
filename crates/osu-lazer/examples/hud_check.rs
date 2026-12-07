@@ -10,8 +10,8 @@
 //!
 //! The snapshot times and gameplay times come from the oracle's own dump `reference/golden/ui/hud/<set>-<height>.json` (made by
 //! `crates/osu-lazer/check/capture_hud.sh`). The values the HUD shows come from `osu-judge`: the oracle's autoplay frames
-//! (`reference/golden/<map>.NM.autoplay.json`) are played through a `Judge`; a host frame of the HUD sees the state after the last
-//! pass at or before its gameplay time. Scripted from the oracle, not computed: the clock offset of the oracle's `player` target
+//! (`reference/golden/<map>.NM.autoplay.json`) are played through a `Judge` at the oracle's 4 ms host step (`ReplayPasses`); a host frame of the HUD sees the state after the last
+//! pass of a host frame at or before its gameplay time. Scripted from the oracle, not computed: the clock offset of the oracle's `player` target
 //! (gameplay time = host time - 256 ms), the place of the playfield skin layer, and the performance points (no calculator yet).
 //!
 //! Then, from the repository root:
@@ -23,7 +23,7 @@
 
 use osu_core::{load_playable, Mods};
 use osu_judge::golden::parse_frames;
-use osu_judge::{run_replay_observed, ReplayFrame};
+use osu_judge::ReplayFrame;
 use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::*;
 use osu_render::{RenderConfig, Renderer, Scene};
@@ -44,6 +44,8 @@ fn root_dir() -> PathBuf {
 /// One update pass of `osu-judge`'s replay, with what the HUD needs.
 struct Pass {
     time: f64,
+    /// The host frame's reference clock: the gameplay time the HUD shows in that frame.
+    reference: f64,
     state: HudState,
     /// How many judgements had been applied by the end of this pass.
     judgements: usize,
@@ -65,11 +67,16 @@ fn simulate(map_name: &str, root: &Path) -> Play {
     let mut passes: Vec<Pass> = Vec::new();
     let mut keys = [KeyState::default(); 3];
     let mut prev = (false, false);
-    let mut health_setup = None;
-    let outcome = run_replay_observed(Arc::clone(&playable), &frames, &mut |input, judge| {
-        if health_setup.is_none() {
-            health_setup = Some(judge.health_setup().clone());
-        }
+    // the oracle's `player` target runs its host at 4 ms (`ReplayPasses`: lazer's FrameStabilityContainer sub-steps), so a time-based
+    // result (a slider tick, a miss) lands in the host frame that crosses its time, and the HUD's counters start rolling in that frame
+    let mut judge = osu_judge::Judge::new(Arc::clone(&playable));
+    judge.set_input_source(osu_judge::InputSource::Replay);
+    let health_setup = judge.health_setup().clone();
+    let first = &playable.objects[0];
+    let mut out: Vec<osu_judge::Judgement> = Vec::new();
+    for pass in osu_judge::ReplayPasses::new(&frames, first.start_time, first.time_preempt, STEP_MS) {
+        let input = pass.input;
+        judge.update(pass.time, osu_core::Vec2::new(input.x, input.y), input.left, input.right, &mut out);
         // KeyCounterActionTrigger: a press counts, a release ends it
         for (i, (now, was)) in [(input.left, prev.0), (input.right, prev.1)].into_iter().enumerate() {
             if now && !was {
@@ -78,14 +85,17 @@ fn simulate(map_name: &str, root: &Path) -> Play {
             keys[i].down = now;
         }
         prev = (input.left, input.right);
-        let mut state = HudState::from_judge(judge);
+        let mut state = HudState::from_judge(&judge);
         state.keys = keys;
         let n = judge.score().counts.iter().sum::<u32>() as usize;
-        passes.push(Pass { time: input.time, state, judgements: n });
-    });
-    // judgements per pass: the counts include every result kind that `Judge` counts; the outcome lists them in the same order
+        passes.push(Pass { time: input.time, reference: pass.reference, state, judgements: n });
+        if judge.all_judged() || pass.time > 600_000.0 {
+            break;
+        }
+    }
+    // judgements per pass: the counts include every result kind that `Judge` counts; `out` lists them in the same order
     let mut judgements = Vec::new();
-    for (i, j) in outcome.judgements.iter().enumerate() {
+    for (i, j) in out.iter().enumerate() {
         // applied at the first pass whose count covers it
         let at = passes.iter().find(|p| p.judgements > i).map(|p| p.time).unwrap_or(j.time);
         judgements.push(HudJudgement::from_judge(j, at, &playable.objects));
@@ -102,7 +112,7 @@ fn simulate(map_name: &str, root: &Path) -> Play {
         breaks: playable.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
         hit_windows: osu_core::HitWindows::for_overall_difficulty(f64::from(playable.difficulty.od)),
     };
-    Play { passes, judgements, setup, health_setup: health_setup.expect("a pass") }
+    Play { passes, judgements, setup, health_setup }
 }
 
 fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
@@ -218,6 +228,8 @@ pub fn run(args: impl IntoIterator<Item = String>) {
     let mut lead = 0.0f64;
     let mut dump_passes = false;
     let mut atlas_log: Option<PathBuf> = None;
+    // a golden with other snapshot times (a series of the oracle), for fitting a timing
+    let mut golden_path: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--png" => png = true,
@@ -226,6 +238,7 @@ pub fn run(args: impl IntoIterator<Item = String>) {
             // the oracle's atlas log (ORACLE_ATLAS_LOG): pictures take lazer's place in the atlas, for pixel compares
             "--atlas-log" => atlas_log = Some(PathBuf::from(args.next().expect("file"))),
             "--lead" => lead = args.next().expect("ms").parse().expect("ms"),
+            "--golden" => golden_path = Some(PathBuf::from(args.next().expect("file"))),
             "--until" => until = args.next().expect("ms").parse().expect("ms"),
             "--bench" => bench = Some(args.next().expect("frames").parse().expect("frames")),
             other => panic!("unknown option {other}"),
@@ -241,7 +254,7 @@ pub fn run(args: impl IntoIterator<Item = String>) {
         other => panic!("unknown set {other}"),
     };
     std::fs::create_dir_all(&out_dir).expect("out dir");
-    let (golden, times, layer) = golden_snapshots(&root.join(format!("reference/golden/ui/hud/{set}-{height}.json")));
+    let (golden, times, layer) = golden_snapshots(&golden_path.unwrap_or_else(|| root.join(format!("reference/golden/ui/hud/{set}-{height}.json"))));
     let play = simulate(map_name, &root);
     if dump_passes {
         let v: Vec<Value> = play.passes.iter().map(|p| serde_json::json!([p.time, p.state.total_score, p.state.accuracy, p.state.combo])).collect();
@@ -287,12 +300,15 @@ pub fn run(args: impl IntoIterator<Item = String>) {
     for (snap_i, &(time, gameplay)) in times.iter().enumerate().take_while(|(_, (t, _))| *t <= until) {
         while host_t <= time + 1e-9 {
             let g = if host_t == time { gameplay } else { host_t - CLOCK_OFFSET };
-            tree.set_clock_time(clock, g);
-            while pass_i + 1 < play.passes.len() && play.passes[pass_i + 1].time <= g + lead + 1e-9 {
+            // the HUD's drawables run on the host's clock (hud.Clock = the game clock, 4 ms steps), which is the gameplay time plus the
+            // offset once the gameplay clock has settled; in the first second the gameplay clock's hand-over makes them differ (the skip
+            // button's 300 ms fade-in is a host-time transform), so the transforms' clock takes the host time
+            tree.set_clock_time(clock, host_t - CLOCK_OFFSET);
+            while pass_i + 1 < play.passes.len() && play.passes[pass_i + 1].reference <= g + lead + 1e-6 {
                 pass_i += 1;
             }
-            let state = if play.passes[pass_i].time <= g + lead + 1e-9 { play.passes[pass_i].state } else { HudState::default() };
-            let upto = if play.passes[pass_i].time <= g + lead + 1e-9 { play.passes[pass_i].judgements } else { 0 };
+            let state = if play.passes[pass_i].reference <= g + lead + 1e-6 { play.passes[pass_i].state } else { HudState::default() };
+            let upto = if play.passes[pass_i].reference <= g + lead + 1e-6 { play.passes[pass_i].judgements } else { 0 };
             buf.clear();
             buf.extend_from_slice(&play.judgements[judged.min(upto)..upto.max(judged.min(upto))]);
             judged = upto.max(judged);

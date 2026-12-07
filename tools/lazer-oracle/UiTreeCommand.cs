@@ -824,6 +824,18 @@ namespace LazerOracle
                                 root = player;
                                 dumpRoot = () => player.HUDOverlay;
                                 RootDescription = "Player.HUDOverlay of an autoplay run (default skin = Argon)";
+                                if (Environment.GetEnvironmentVariable("ORACLE_TRACE_COUNTER") == "1")
+                                {
+                                    // reading only: each change of a rolling score counter's target, with the clocks a transform started now would read
+                                    onStart = () =>
+                                    {
+                                        var rs = (osu.Game.Rulesets.UI.DrawableRuleset)typeof(Player).GetProperty("DrawableRuleset", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                        System.IO.File.AppendAllText(Environment.GetEnvironmentVariable("ORACLE_TRACE_FILE") ?? "oracle-trace.txt", $"TRACE start{System.Environment.NewLine}");
+                                        var sp = (osu.Game.Rulesets.Scoring.ScoreProcessor)typeof(Player).GetProperty("ScoreProcessor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                        var hud = player.HUDOverlay;
+                                        sp.TotalScore.ValueChanged += e => System.IO.File.AppendAllText(Environment.GetEnvironmentVariable("ORACLE_TRACE_FILE") ?? "oracle-trace.txt", $"TRACE total -> {e.NewValue} hudClock={hud.Clock.CurrentTime:R} hudTime={hud.Time.Current:R} stable={rs.FrameStableClock.CurrentTime:R} gameplay={player.GameplayClockContainer.CurrentTime:R}{System.Environment.NewLine}");
+                                    };
+                                }
                             }
                             else if (target == "pause")
                             {

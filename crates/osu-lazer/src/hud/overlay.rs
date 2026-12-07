@@ -349,9 +349,10 @@ impl Hud {
     pub fn pre_update(&mut self, tree: &mut Tree, frame: &HudFrame) {
         let now = frame.time;
         let s = &frame.state;
-        // shortcut: a rolling counter's transform starts at this frame's time; lazer's starts at the replay frame the playfield applied the
-        // judgement in (<= this frame), which leaves the score text of mid-roll frames off by up to ~20 (LEAD, no start-time model fitted all
-        // snapshots), upgrade with the host's frame-stable clock.
+        // lazer: a rolling counter's `TransformTo(DisplayedCount, ...)` starts at the counter's `Clock.CurrentTime` (`TransformStartTime`): the
+        // gameplay clock's time of the host frame, though the judgement that changed the value was applied in a FrameStabilityContainer sub-step
+        // at the replay frame's time. PROVEN: with the judge run at the oracle's 4 ms host step the score text agrees with the oracle's at
+        // each of 58 frames (every 8 ms from 5992 to 6448 ms, `hud_check --golden`); the earlier misfit was the feed's 16 ms judge steps.
         let at = now;
         let elapsed = self.last_time.map_or(0.0, |t| now - t);
         self.cursor = frame.cursor;
@@ -361,7 +362,7 @@ impl Hud {
             let start_time = if self.setup.objects.is_empty() { 0.0 } else { self.setup.first_hit_time - 2000.0 };
             // `displayTime = gameplayClock.CurrentTime` at `LoadComplete`: the clock stands at its start when the player loads (PROVEN: the oracle's
             // remaining-time bar follows displayTime 0, not the HUD's first frame at -4 ms)
-            self.skip = SkipOverlay::add(tree, self.parent, start_time, self.setup.clock_start_time, self.clock, &mut self.circulars);
+            self.skip = SkipOverlay::add(tree, self.parent, start_time, self.setup.clock_start_time, now, self.clock, &mut self.circulars);
         }
         self.break_overlay.pre_update(tree, now, elapsed, s.accuracy, s.miss_count);
         if let Some(skip) = &mut self.skip {
