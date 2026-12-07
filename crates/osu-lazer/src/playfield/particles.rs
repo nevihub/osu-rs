@@ -319,16 +319,17 @@ impl CursorParticles {
 /// lazer: ParticleSpewer.ParticleSpewerDrawNode.Blit: the quads of `particles` at `current_time`, into `node`'s `Kind::Quads` leaf (cleared
 /// first; nothing while the node is not present). Shared by the cursor particles and the star fountains.
 pub(crate) fn blit_particles(tree: &mut Tree, node: NodeId, texture: &Texture, particles: &[FallingParticle], current_time: f32, gravity: f32, max_duration: f32) {
+    let present = tree.node(node).is_present();
+    tree.quads_mut(node).clear();
+    // nothing to draw: the draw and colour info below are not needed
+    if !present || !particles.iter().any(|p| p.duration != 0.0) {
+        return;
+    }
     let di = tree.draw_info(node);
     let ci = tree.draw_colour_info(node);
     let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
-    let present = tree.node(node).is_present();
     let (w, h) = (texture.display_width(), texture.display_height());
     let quads = tree.quads_mut(node);
-    quads.clear();
-    if !present {
-        return;
-    }
     for p in particles {
         if p.duration == 0.0 {
             continue;

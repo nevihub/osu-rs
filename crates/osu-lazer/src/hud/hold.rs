@@ -136,8 +136,11 @@ impl HoldForMenuButton {
 
     /// Whether `p` is on the button while it takes the pointer: `PropagatePositionalInputSubTree => alwaysShow.Value || touchActive.Value`.
     pub fn hit(&self, tree: &Tree, p: Vec2, always_show: bool) -> bool {
-        let r = self.rect(tree);
-        always_show && p.x >= r[0] && p.x < r[0] + r[2] && p.y >= r[1] && p.y < r[1] + r[3]
+        always_show && Self::rect_has(self.rect(tree), p)
+    }
+
+    fn rect_has(r: [f32; 4], p: Vec2) -> bool {
+        p.x >= r[0] && p.x < r[0] + r[2] && p.y >= r[1] && p.y < r[1] + r[3]
     }
 
     /// `HoldForMenuButton.Update` and the `HoldButton`'s progress, icon and hover.
@@ -147,15 +150,17 @@ impl HoldForMenuButton {
         let elapsed_ms = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f64() * 1000.0);
         self.last = Some(now);
         // OnMouseMove: the distance in the parent's space (HUD units) over 100
+        let mut rect = None;
         if let Some(p) = f.pointer {
             let r = self.rect(tree);
+            rect = Some(r);
             let scale = r[2] / 60.0;
             let c = v2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
             self.positional_adjust = p.distance(c) / scale.max(1e-6) / 100.0;
         }
         // OnHover / OnHoverLost (only while the button takes the pointer and no overlay blocks it)
         // lazer: osu-framework OverlayContainer.OnHover => BlockPositionalInput; GameplayMenuOverlay.ReceivePositionalInputAt => true
-        let over = !f.blocked && f.pointer.is_some_and(|p| self.hit(tree, p, f.always_show));
+        let over = !f.blocked && f.pointer.is_some_and(|p| f.always_show && Self::rect_has(rect.unwrap_or_else(|| self.rect(tree)), p));
         if over != self.hovered {
             self.hovered = over;
             self.text_fade = Some((tree.node(self.text).alpha, if over { 1.0 } else { 0.0 }, now));

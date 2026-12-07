@@ -100,6 +100,7 @@ fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
     let mut traced = false;
     let mut rebuild_passes = 0usize;
     let mut by_stage = [0usize; 3];
+    let mut stage_time = [0f64; 3];
     loop {
         let pass = driver.next().expect("endless");
         if pass.time > until {
@@ -118,10 +119,17 @@ fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
             TRACES.store(6, Ordering::Relaxed);
             set_hook(Some(keep_backtrace));
         }
+        let t0 = std::time::Instant::now();
         let ((), c_begin) = count(|| playfield.begin_frame(&mut tree, &judge, &out[from..]));
+        let t1 = std::time::Instant::now();
         let ((), c_finish) = count(|| playfield.finish_frame(&mut tree));
         gpu.clear();
+        let t2 = std::time::Instant::now();
         let (_, c_emit) = count(|| emitter.emit(&tree, &mut gpu, EmitOptions::default()));
+        let t3 = std::time::Instant::now();
+        stage_time[0] += (t1 - t0).as_secs_f64();
+        stage_time[1] += (t2 - t1).as_secs_f64();
+        stage_time[2] += (t3 - t2).as_secs_f64();
         let calls = c_begin + c_finish + c_emit;
         let quiet = out.len() == from && tree.node_count() == nodes && !playfield.structure_changed() && alive_nodes(&tree) == alive;
         // the first passes fill the scratch buffers of the tree, the emitter and the scene
@@ -152,6 +160,7 @@ fn steady_state_of(file_skin: bool, map_name: &str, until: f64) {
         }
     }
     eprintln!("{steady} steady passes, {busy} busy, {rebuild_passes} passes with a slider path rebuild; {dirty} steady passes touched the heap (worst {worst} calls); passes by stage (begin_frame, finish_frame, emit): {by_stage:?}");
+    eprintln!("STAGE_MS begin_frame {:.1} finish_frame {:.1} emit {:.1} total {:.1}", stage_time[0] * 1e3, stage_time[1] * 1e3, stage_time[2] * 1e3, stage_time.iter().sum::<f64>() * 1e3);
     assert!(steady > 500, "too few steady passes ({steady}) to prove anything");
     assert_eq!(dirty, 0, "{dirty} of {steady} steady passes touched the heap (worst {worst} calls)");
 }
