@@ -10,8 +10,11 @@
 //! The legacy score attributes (`OsuLegacyScoreSimulator`, `NestedScorePerObject`, ...) are in `legacy`; [`Timed`] is
 //! `CalculateTimed`, the difficulty after N objects.
 //!
-//! shortcut: mods other than rate, EZ, HR, HD, FL and difficulty adjust (TD, RX, AP, Magnetised, Deflate) are not representable here.
-//! Upgrade when a mod that needs them can be selected.
+//! Mods: lazer's difficulty calculator reads `OsuModTouchDevice`, `OsuModRelax`, `OsuModAutopilot`, `OsuModMagnetised`, `OsuModDeflate`,
+//! `OsuModFlashlight` and `OsuModHidden` in its skills (see [`DiffMods`]); the mods that change the map (`EZ`, `HR`, difficulty adjust,
+//! Mirror, Random, Target Practice) reach it through [`playable`]; the rate comes from `DT`, `NC`, `HT`, `DC` or a custom rate.
+//! lazer's other mods (No Fail, Sudden Death, Perfect, Spun Out, Strict Tracking, Alternate, Single Tap, Accuracy Challenge, Autoplay,
+//! Cinema, Classic, the Fun mods ...) change no skill, only (some of them) the performance calculator (see [`perf`]).
 
 mod eval;
 mod legacy;
@@ -40,6 +43,22 @@ pub struct DiffMods {
     pub plain_rate: bool,
     /// Difficulty adjust values (CS, AR, OD, HP).
     pub overrides: osu_core::DifficultyOverrides,
+    /// lazer: `OsuModRelax` (the skills take 0 for speed and scale aim, reading and flashlight).
+    pub relax: bool,
+    /// lazer: `OsuModAutopilot` (no aim at all, less speed, reading and flashlight).
+    pub autopilot: bool,
+    /// lazer: `OsuModTouchDevice`.
+    pub touch_device: bool,
+    /// lazer: `OsuModMagnetised.AttractionStrength` when Magnetised is on.
+    pub magnetised: Option<f32>,
+    /// lazer: `OsuModDeflate.StartScale` when Deflate is on.
+    pub deflate: Option<f32>,
+    /// lazer: `OsuModMirror`, `OsuModRandom`, `OsuModTargetPractice`: they rebuild the objects the difficulty is rated on.
+    pub mirror: Option<osu_core::MirrorMod>,
+    pub random: Option<osu_core::RandomMod>,
+    pub target_practice: Option<osu_core::TargetPracticeMod>,
+    /// lazer: `OsuModFreezeFrame`: it stretches every object's `TimePreempt` (see [`apply_freeze_frame`]).
+    pub freeze_frame: bool,
 }
 
 impl DiffMods {
@@ -52,6 +71,15 @@ impl DiffMods {
         clock_rate: 1.0,
         plain_rate: false,
         overrides: osu_core::DifficultyOverrides { cs: None, ar: None, od: None, hp: None },
+        relax: false,
+        autopilot: false,
+        touch_device: false,
+        magnetised: None,
+        deflate: None,
+        mirror: None,
+        random: None,
+        target_practice: None,
+        freeze_frame: false,
     };
 }
 
@@ -124,11 +152,11 @@ impl Skills {
     fn new(object_count: usize, mods: &DiffMods) -> Self {
         let hidden_fades_body = mods.hidden && !mods.hidden_only_fade_approach_circles;
         Self {
-            aim: skills::Aim::new(true),
-            aim_without_sliders: skills::Aim::new(false),
-            speed: skills::Speed::new(),
-            reading: skills::Reading::new(hidden_fades_body),
-            flashlight: mods.flashlight.then(|| skills::Flashlight::new(object_count, mods.hidden, hidden_fades_body)),
+            aim: skills::Aim::new(true, mods),
+            aim_without_sliders: skills::Aim::new(false, mods),
+            speed: skills::Speed::new(mods),
+            reading: skills::Reading::new(hidden_fades_body, mods),
+            flashlight: mods.flashlight.then(|| skills::Flashlight::new(object_count, mods.hidden, hidden_fades_body, mods)),
         }
     }
 
@@ -364,6 +392,51 @@ fn calculate_star_rating(base_performance: f64) -> f64 {
 
 /// The playable beatmap of `osu` for the difficulty-changing mods in `mods` (lazer: `WorkingBeatmap.GetPlayableBeatmap`).
 pub fn playable(osu: &[u8], mods: &DiffMods) -> Result<PlayableBeatmap, osu_core::Error> {
-    let core_mods = osu_core::Mods { hard_rock: mods.hard_rock, easy: mods.easy, hidden: mods.hidden, rate: 1.0, overrides: mods.overrides, ..osu_core::Mods::none() };
-    osu_core::load_playable(osu, &core_mods)
+    let core_mods = osu_core::Mods {
+        hard_rock: mods.hard_rock,
+        easy: mods.easy,
+        hidden: mods.hidden,
+        rate: 1.0,
+        overrides: mods.overrides,
+        mirror: mods.mirror,
+        random: mods.random,
+        target_practice: mods.target_practice,
+        ..osu_core::Mods::none()
+    };
+    let mut beatmap = osu_core::load_playable(osu, &core_mods)?;
+    if mods.freeze_frame {
+        apply_freeze_frame(&mut beatmap.objects);
+    }
+    Ok(beatmap)
+}
+
+/// lazer: OsuModFreezeFrame.ApplyToBeatmap (its `applyFadeInAdjustment`): every object but a spinner appears as early as its combo's first object
+/// would have shown it, so the preempt grows by the time since the last new combo. Ticks stay, and only a slider's first three repeats follow.
+pub fn apply_freeze_frame(objects: &mut [osu_core::HitObject]) {
+    use osu_core::{HitObjectKind, NestedKind};
+    let mut last_new_combo_time = 0.0;
+    for obj in objects.iter_mut() {
+        if obj.new_combo {
+            last_new_combo_time = obj.start_time;
+        }
+        if !matches!(obj.kind, HitObjectKind::Spinner(_)) {
+            obj.time_preempt += obj.start_time - last_new_combo_time;
+        }
+        if let HitObjectKind::Slider(s) = &mut obj.kind {
+            let mut repeat_count = 0;
+            for n in &mut s.nested {
+                match n.kind {
+                    NestedKind::Tick => {}
+                    NestedKind::Repeat => {
+                        if repeat_count > 2 {
+                            continue;
+                        }
+                        n.time_preempt += n.start_time - last_new_combo_time;
+                        repeat_count += 1;
+                    }
+                    NestedKind::Head | NestedKind::Tail => n.time_preempt += n.start_time - last_new_combo_time,
+                }
+            }
+        }
+    }
 }

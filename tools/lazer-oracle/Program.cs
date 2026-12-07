@@ -212,6 +212,8 @@ namespace LazerOracle
 
                 case "pp-state": PpStateCommand.Run(onePositional("map file"), outPath()); return 0;
 
+                case "pp-mods": PpModsCommand.Run(onePositional("map file"), outPath()); return 0;
+
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 
                 case "ui-tree":

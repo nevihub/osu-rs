@@ -795,11 +795,37 @@ fn local_offset_secs(_utc_now: i64) -> i64 {
 /// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
 /// a perfect play with its mods, and the map's circle size after the mods (the accuracy heatmap's radius). `None` when the map cannot be
 /// calculated.
-// shortcut: the mods of a record are its codes; Hidden's "only fade approach circles" setting and Blinds are not known (the pp reads the
-// first only for the star rating). Classic ("CL") counts as lazer's default, the "no slider head accuracy" setting on.
+// shortcut: the mods of a record are its codes, so the settings are lazer's defaults: Hidden's "only fade approach circles", Magnetised,
+// Deflate and the like are not known, and neither are the seeds of Random and Target Practice (and Mirror's axes), so those three rate the
+// plain map; upgrade when the record keeps the settings. Classic ("CL") counts as lazer's default, the "no slider head accuracy" setting on.
 pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(PerformanceBreakdown, f32)> {
     let mut mods = osu_pp::Mods::NOMOD;
-    let mut score = PerfScore {
+    for code in &rec.mods {
+        // a difficulty override is written `AR9.3`, `CS4`, `OD8`, `HP5`
+        if let (Some(name), Ok(v)) = (code.get(..2), code.get(2..).unwrap_or("").parse::<f32>()) {
+            let slot = match name {
+                "AR" => Some(&mut mods.ar),
+                "CS" => Some(&mut mods.cs),
+                "OD" => Some(&mut mods.od),
+                "HP" => Some(&mut mods.hp),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                *slot = Some(v);
+                continue;
+            }
+        }
+        // every code of lazer's osu! ruleset is known to the calculator; Mirror, Random and Target Practice need settings the record has not
+        if !matches!(code.as_str(), "MR" | "RD" | "TP") {
+            let _ = mods.apply_code(code, &[]);
+        }
+    }
+    if (rec.rate - 1.0).abs() > 1e-9 {
+        mods.clock_rate = Some(rec.rate);
+        // a speed with no DT, NC, HT or DC in the codes (`--rate`) is no mod: lazer's score multiplier does not see it
+        mods.plain_rate = !rec.mods.iter().any(|c| matches!(c.as_str(), "DT" | "NC" | "HT" | "DC"));
+    }
+    let score = PerfScore {
         accuracy: rec.accuracy,
         max_combo: rec.max_combo as i32,
         great: rec.great as i32,
@@ -808,41 +834,8 @@ pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(Performan
         miss: rec.miss as i32,
         slider_tail_hit: rec.tail_hit as i32,
         large_tick_miss: rec.tick_miss as i32,
-        ..PerfScore::default()
+        ..mods.perf_score()
     };
-    for code in &rec.mods {
-        match code.as_str() {
-            "EZ" => mods.bits |= 2,
-            "HD" => mods.bits |= 8,
-            "HR" => mods.bits |= 16,
-            "FL" => mods.bits |= 1024,
-            "TC" => {
-                mods.traceable = true;
-                score.traceable = true;
-            }
-            "NF" => score.no_fail = true,
-            "SO" => score.spun_out = true,
-            "RX" => score.relax = true,
-            "AP" => score.autopilot = true,
-            "CL" => score.classic_slider_accuracy = true,
-            other => {
-                if let (Some(name), Ok(v)) = (other.get(..2), other.get(2..).unwrap_or("").parse::<f32>()) {
-                    match name {
-                        "AR" => mods.ar = Some(v),
-                        "CS" => mods.cs = Some(v),
-                        "OD" => mods.od = Some(v),
-                        "HP" => mods.hp = Some(v),
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-    if (rec.rate - 1.0).abs() > 1e-9 {
-        mods.clock_rate = Some(rec.rate);
-        // a speed with no DT, NC, HT or DC in the codes (`--rate`) is no mod: lazer's score multiplier does not see it
-        mods.plain_rate = !rec.mods.iter().any(|c| matches!(c.as_str(), "DT" | "NC" | "HT" | "DC"));
-    }
     let b = osu_pp::performance_breakdown(osu, &mods, &score).ok()?;
     let attributes = |p: &osu_pp::diff::perf::PerfAttributes| [p.aim, p.speed, p.accuracy, p.flashlight, p.reading];
     let rows = osu_lazer::results::perf_chart::ATTRIBUTE_NAMES.iter().zip(attributes(&b.performance).into_iter().zip(attributes(&b.perfect))).map(|(n, (v, p))| (n.to_string(), v, p)).collect();

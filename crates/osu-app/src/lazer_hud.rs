@@ -231,9 +231,10 @@ impl PpFeed {
 }
 
 /// The play's mods as `osu-pp` takes them (legacy bits, the rate, the overrides, Traceable).
-// lazer: OsuPerformanceCalculator reads NF (the miss multiplier), SO, RX, AP, HD, TC, FL and Classic's NoSliderHeadAccuracy (lazer's
-// usingClassicSliderAccuracy) from `score.Mods`, and the difficulty calculator HD, TC and FL for the ratings; Sudden Death and Perfect
-// change nothing in either, so they are not passed.
+// lazer: OsuPerformanceCalculator reads NF (the miss multiplier), SO, RX, AP, BL, HD, TC, FL and Classic's NoSliderHeadAccuracy (lazer's
+// usingClassicSliderAccuracy) from `score.Mods`, and the difficulty calculator HD, TC, FL, RX and AP for the ratings and EZ, HR and difficulty
+// adjust, Mirror, Random and Target Practice through the playable beatmap; Sudden Death, Perfect, Strict Tracking, Alternate, Single Tap,
+// Accuracy Challenge, Autoplay and Cinema change nothing in either, so they are not passed.
 fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
     let mut bits = 0;
     if extras.no_fail {
@@ -263,7 +264,7 @@ fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
     // the same rule as the saved score's pp (`lazer_flow`): a speed with no DT, NC, HT or DC among the play's codes is a
     // practice speed, no mod, so lazer's score multiplier does not see it
     let plain_rate = !extras.play_codes(m).iter().any(|c| matches!(*c, "DT" | "NC" | "HT" | "DC"));
-    osu_pp::Mods {
+    let mut mods = osu_pp::Mods {
         bits,
         plain_rate,
         clock_rate: ((rate - 1.0).abs() > 1e-9).then_some(rate),
@@ -274,7 +275,12 @@ fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
         traceable: extras.traceable,
         hd_only_fade_approach_circles: m.hidden && extras.only_fade_approach_circles,
         classic: m.classic.is_some_and(|c| c.no_slider_head_accuracy),
-    }
+        blinds: extras.blinds,
+        ..osu_pp::Mods::NOMOD
+    };
+    // the play's own mirror, random and target practice (their seeds are the ones the play drew)
+    mods.set_map_mods(m.mirror, m.random, m.target_practice);
+    mods
 }
 
 /// What a play gives the HUD for one frame.
@@ -615,6 +621,24 @@ mod tests {
         // Sudden Death and Perfect change neither calculator
         assert_eq!(pp_mods(&Mods::none(), &ModExtras { sudden_death: true, ..ModExtras::default() }, 1.0).bits, 0);
         assert!(!none.plain_rate && !m.plain_rate, "DT is a mod");
+    }
+
+    #[test]
+    fn pp_gets_blinds_and_the_maps_own_mods() {
+        let blinds = pp_mods(&Mods::none(), &ModExtras { blinds: true, ..ModExtras::default() }, 1.0);
+        assert!(blinds.blinds && blinds.perf_score().blinds);
+        // Relax and Autopilot are legacy bits the skills and the score both read
+        let mut m = Mods::none();
+        m.assist.relax = true;
+        let rx = pp_mods(&m, &ModExtras::default(), 1.0);
+        assert!(rx.bits & 128 != 0 && rx.perf_score().relax);
+        // the play's own Random (with the seed it drew) and Target Practice
+        let mut m = Mods::from_codes("RD:Seed=77;AngleSharpness=4").unwrap();
+        let rd = pp_mods(&m, &ModExtras::default(), 1.0);
+        assert_eq!(rd.random.map(|r| (r.seed, r.angle_sharpness)), Some((77, 4.0)));
+        assert!(rd.bits & osu_pp::Mods::RANDOM_BIT != 0);
+        m = Mods::from_codes("TP:Seed=5;Metronome=false").unwrap();
+        assert_eq!(pp_mods(&m, &ModExtras::default(), 1.0).target_practice.map(|t| (t.seed, t.metronome)), Some((5, false)));
     }
 
     #[test]

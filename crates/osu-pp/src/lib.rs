@@ -10,8 +10,20 @@
 //!   `perf` (`reference/golden/<map>.perf.json`, `tests/perf_golden.rs`) and `pp-state` (`reference/golden/<map>.pp-state.json`,
 //!   `tests/pp_state_golden.rs`: the difficulty after N objects as `PerformancePointsCounter` reads it, and the pp of made-up scores of those).
 //!
-//! shortcut: Blinds is not ported (its pp bonuses), and a map is refused as too suspicious only by its object count and length (rosu-pp
-//! also looked at note density and sliders); upgrade when either matters.
+//! PROVEN for every mod: `tests/pp_mods_golden.rs` compares stars and pp of 167 mod sets (every mod alone and in combinations) on ten maps with
+//! the oracle command `pp-mods` (`reference/golden/pp-mods/`), difficulty to 1e-16 and performance to 1e-13 relative.
+//!
+//! Mods: every osu!standard mod lazer has is representable in [`Mods`]. The ones that change a calculator are Easy, Hard Rock, Difficulty
+//! Adjust, the rate mods (Double Time, Nightcore, Half Time, Daycore, a custom rate), Hidden, Traceable, Flashlight, Touch Device, Relax,
+//! Autopilot, Magnetised, Deflate, Blinds, No Fail, Spun Out, Classic, Score V2, Freeze Frame (it stretches the preempt), and Mirror, Random
+//! and Target Practice (they rebuild the objects). Every other mod (Sudden Death, Perfect, Strict Tracking, Alternate, Single Tap, Accuracy Challenge, Autoplay, Cinema, the
+//! other Fun mods) is read by neither calculator, so it has nothing to pass: the oracle goldens `reference/golden/pp-mods` show it.
+//!
+//! The "too suspicious" check is rosu-pp's `Beatmap::check_suspicion` for osu!standard (lazer has no such check, only a 10 s time limit
+//! on a calculation): object count, length, note density and sliders far off the playfield or with a huge number of repeats.
+//!
+//! shortcut: Wind Up, Wind Down and Adaptive Speed change the rate while playing; lazer's `CalculateRateWithMods` takes their rate at
+//! time 0 (their start value, 1.0 for Wind Up and Wind Down), and so do we (they pass no rate); upgrade if the app plays them.
 
 pub mod diff;
 
@@ -60,10 +72,148 @@ pub struct Mods {
     pub hd_only_fade_approach_circles: bool,
     /// Classic (`CL`) with lazer's default settings, "no slider head accuracy" on: it has no legacy mod bit.
     pub classic: bool,
+    /// Blinds (`BL`): it has no legacy mod bit.
+    pub blinds: bool,
+    /// Score V2 (`SV2`).
+    pub score_v2: bool,
+    /// Magnetised (`MG`) with its attraction strength (lazer: `OsuModMagnetised.AttractionStrength`, default 0.5).
+    pub magnetised: Option<f32>,
+    /// Deflate (`DF`) with its start scale (lazer: `OsuModDeflate.StartScale`, default 2).
+    pub deflate: Option<f32>,
+    /// Mirror (`MR`), Random (`RD`) and Target Practice (`TP`) with their settings: they rebuild the map's objects (Touch Device is the
+    /// legacy bit 4).
+    pub mirror: Option<osu_core::MirrorMod>,
+    pub random: Option<osu_core::RandomMod>,
+    pub target_practice: Option<osu_core::TargetPracticeMod>,
+    /// Freeze Frame (`FR`).
+    pub freeze_frame: bool,
 }
 
 impl Mods {
-    pub const NOMOD: Self = Self { bits: 0, clock_rate: None, plain_rate: false, ar: None, cs: None, od: None, hp: None, traceable: false, hd_only_fade_approach_circles: false, classic: false };
+    /// The legacy bits of the mods that change the map (lazer's `LegacyMods`): no calculator reads them, but `bits` is what the song select's
+    /// rating cache is keyed on, so a Random, Mirror or Target Practice play does not get the rating of the plain map. The map mods' settings are
+    /// not in the key (shortcut: two seeds or two reflections of one map share a cached rating until `osu-library`'s `ModsKey` holds them).
+    pub const RANDOM_BIT: u32 = 1 << 21;
+    pub const TARGET_BIT: u32 = 1 << 23;
+    pub const SCORE_V2_BIT: u32 = 1 << 29;
+    pub const MIRROR_BIT: u32 = 1 << 30;
+
+    /// Sets the mods that rebuild the map (Mirror, Random, Target Practice) and their legacy bits.
+    pub fn set_map_mods(&mut self, mirror: Option<osu_core::MirrorMod>, random: Option<osu_core::RandomMod>, target_practice: Option<osu_core::TargetPracticeMod>) {
+        self.bits &= !(Self::MIRROR_BIT | Self::RANDOM_BIT | Self::TARGET_BIT);
+        self.bits |= if mirror.is_some() { Self::MIRROR_BIT } else { 0 } | if random.is_some() { Self::RANDOM_BIT } else { 0 } | if target_practice.is_some() { Self::TARGET_BIT } else { 0 };
+        (self.mirror, self.random, self.target_practice) = (mirror, random, target_practice);
+    }
+
+    pub const NOMOD: Self = Self {
+        bits: 0,
+        clock_rate: None,
+        plain_rate: false,
+        ar: None,
+        cs: None,
+        od: None,
+        hp: None,
+        traceable: false,
+        hd_only_fade_approach_circles: false,
+        classic: false,
+        blinds: false,
+        score_v2: false,
+        magnetised: None,
+        deflate: None,
+        mirror: None,
+        random: None,
+        target_practice: None,
+        freeze_frame: false,
+    };
+
+    /// Adds the mod `acronym` with `settings` (lazer's setting names, as `APIMod` writes them: `approach_rate`, or `ApproachRate`; the value as
+    /// text) to the set, as lazer's calculators read it (see the module docs for which mods they read). A setting left out is lazer's default.
+    /// Every mod of lazer's osu! ruleset is accepted; the ones no calculator reads change nothing. An unknown acronym, a setting that does not
+    /// parse, or a Random or Target Practice with no `seed` (the mod would draw one) is an error.
+    pub fn apply_code(&mut self, acronym: &str, settings: &[(&str, &str)]) -> Result<(), String> {
+        let key = |k: &str| k.chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase();
+        let get = |name: &str| settings.iter().find(|(k, _)| key(k) == name).map(|(_, v)| *v);
+        let number = |name: &str| -> Result<Option<f64>, String> {
+            get(name).map(|v| v.parse::<f64>().map_err(|_| format!("{acronym}: setting {name} needs a number, got {v:?}"))).transpose()
+        };
+        let boolean = |name: &str, default: bool| -> Result<bool, String> {
+            match get(name).map(str::to_ascii_lowercase).as_deref() {
+                None => Ok(default),
+                Some("true") => Ok(true),
+                Some("false") => Ok(false),
+                Some(v) => Err(format!("{acronym}: setting {name} needs true or false, got {v:?}")),
+            }
+        };
+        let seed = |name: &str| -> Result<i32, String> {
+            get(name).ok_or_else(|| format!("{acronym}: needs a seed (lazer draws a random one without)"))?.parse::<i32>().map_err(|_| format!("{acronym}: the seed is no integer"))
+        };
+        let rate = |default: f64| -> Result<f64, String> { Ok(number("speedchange")?.unwrap_or(default)) };
+        let single = |name: &str| -> Result<Option<f32>, String> { Ok(number(name)?.map(|v| v as f32)) };
+        match acronym.to_ascii_uppercase().as_str() {
+            "NF" => self.bits |= 1,
+            "EZ" => self.bits |= 2,
+            "TD" => self.bits |= 4,
+            "HD" => {
+                self.bits |= 8;
+                self.hd_only_fade_approach_circles = boolean("onlyfadeapproachcircles", false)?;
+            }
+            "HR" => self.bits |= 16,
+            "DT" => {
+                self.bits |= 64;
+                self.clock_rate = Some(rate(1.5)?);
+            }
+            "NC" => {
+                self.bits |= 64 | 512;
+                self.clock_rate = Some(rate(1.5)?);
+            }
+            "HT" | "DC" => {
+                self.bits |= 256;
+                self.clock_rate = Some(rate(0.75)?);
+            }
+            "RX" => self.bits |= 128,
+            "FL" => self.bits |= 1024,
+            "SO" => self.bits |= 4096,
+            "AP" => self.bits |= 8192,
+            "TC" => self.traceable = true,
+            "BL" => self.blinds = true,
+            "SV2" => {
+                self.score_v2 = true;
+                self.bits |= Self::SCORE_V2_BIT;
+            }
+            "FR" => self.freeze_frame = true,
+            "CL" => self.classic = boolean("noslideheadaccuracy", true)?,
+            "MG" => self.magnetised = Some(single("attractionstrength")?.unwrap_or(0.5)),
+            "DF" => self.deflate = Some(single("startscale")?.unwrap_or(2.0)),
+            "DA" => {
+                (self.cs, self.ar, self.od, self.hp) = (single("circlesize")?, single("approachrate")?, single("overalldifficulty")?, single("drainrate")?);
+            }
+            "MR" => {
+                let reflection = match get("reflection").map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("horizontal" | "0") => osu_core::MirrorType::Horizontal,
+                    Some("vertical" | "1") => osu_core::MirrorType::Vertical,
+                    Some("both" | "2") => osu_core::MirrorType::Both,
+                    Some(v) => return Err(format!("MR: unknown reflection {v:?}")),
+                };
+                self.mirror = Some(osu_core::MirrorMod { reflection });
+                self.bits |= Self::MIRROR_BIT;
+            }
+            "RD" => {
+                self.random = Some(osu_core::RandomMod {
+                    seed: seed("seed")?,
+                    angle_sharpness: single("anglesharpness")?.unwrap_or(osu_core::RandomMod::ANGLE_SHARPNESS_DEFAULT),
+                });
+                self.bits |= Self::RANDOM_BIT;
+            }
+            "TP" => {
+                self.target_practice = Some(osu_core::TargetPracticeMod { seed: seed("seed")?, metronome: boolean("metronome", true)? });
+                self.bits |= Self::TARGET_BIT;
+            }
+            // lazer's other osu! mods: neither calculator reads them (Wind Up, Wind Down and Adaptive Speed give their rate at time 0, 1.0)
+            "SD" | "PF" | "ST" | "AC" | "AL" | "SG" | "AT" | "CN" | "TR" | "WG" | "SI" | "GR" | "WU" | "WD" | "BR" | "AD" | "MU" | "NS" | "RP" | "AS" | "BU" | "SY" | "DP" | "BM" => {}
+            other => return Err(format!("{other} is no mod of lazer's osu! ruleset")),
+        }
+        Ok(())
+    }
 
     /// The mods as lazer's difficulty calculator takes them. The rate is `clock_rate`, or from the legacy bits (DT, NC 1.5; HT 0.75).
     fn diff_mods(&self) -> diff::DiffMods {
@@ -83,18 +233,29 @@ impl Mods {
             clock_rate: rate,
             plain_rate: self.plain_rate,
             overrides: osu_core::DifficultyOverrides { cs: self.cs, ar: self.ar, od: self.od, hp: self.hp },
+            relax: self.bits & 128 != 0,
+            autopilot: self.bits & 8192 != 0,
+            touch_device: self.bits & 4 != 0,
+            magnetised: self.magnetised,
+            deflate: self.deflate,
+            mirror: self.mirror,
+            random: self.random,
+            target_practice: self.target_practice,
+            freeze_frame: self.freeze_frame,
         }
     }
 
     /// What the performance calculator reads of the mods (lazer: `score.Mods`), for a score with no result yet.
-    fn perf_score(&self) -> diff::perf::PerfScore {
+    pub fn perf_score(&self) -> diff::perf::PerfScore {
         diff::perf::PerfScore {
             no_fail: self.bits & 1 != 0,
             relax: self.bits & 128 != 0,
             spun_out: self.bits & 4096 != 0,
             autopilot: self.bits & 8192 != 0,
             traceable: self.traceable,
+            blinds: self.blinds,
             classic_slider_accuracy: self.classic,
+            score_v2: self.score_v2,
             ..diff::perf::PerfScore::default()
         }
     }
@@ -106,16 +267,61 @@ fn load(osu: &[u8], mods: &diff::DiffMods) -> Result<osu_core::PlayableBeatmap, 
         osu_core::Error::Unsupported(m) if m.starts_with("beatmap is for game mode") => PpError::NotStandard,
         e => PpError::Decode(e.to_string()),
     })?;
-    let [first, .., last] = beatmap.objects.as_slice() else {
-        return if beatmap.objects.is_empty() { Err(PpError::Decode("no hit objects".into())) } else { Ok(beatmap) };
-    };
-    // rosu-pp's `check_suspicion` limits (object count and length)
-    const MAX_OBJECTS: usize = 500_000;
-    const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
-    if beatmap.objects.len() > MAX_OBJECTS || last.start_time - first.start_time > DAY_MS {
+    if beatmap.objects.is_empty() {
+        return Err(PpError::Decode("no hit objects".into()));
+    }
+    if too_suspicious(&beatmap.objects) {
         return Err(PpError::TooSuspicious);
     }
     Ok(beatmap)
+}
+
+/// rosu-pp's `Beatmap::check_suspicion` for osu!standard (`TooSuspicious::new` and `check_osu`, MIT): too many objects, too long, notes too dense,
+/// or too many sliders far outside the playfield or with an absurd number of repeats. The checks run on the playable objects (after the mods,
+/// positions as the stacking leaves them out), where rosu-pp reads the file's objects; a mod moves an object by at most the playfield.
+fn too_suspicious(objects: &[osu_core::HitObject]) -> bool {
+    // rosu-pp: THRESHOLD of `too_many_objects`, `too_long` (DAY_MS), THRESHOLD_1S, THRESHOLD_10S, `suspicious_slider` and `SliderState::eval`
+    const MAX_OBJECTS: usize = 500_000;
+    const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+    /// 200 notes per 1 s = 12000 BPM
+    const PER_1S: usize = 200;
+    /// 500 notes per 10 s = 3000 BPM
+    const PER_10S: usize = 500;
+    /// osu!'s max position is 131072 and the playfield is 512x384
+    const POSITION_LIMIT: f32 = 10_000.0;
+    /// osu!'s max repeat count is 9000
+    const REPEATS_LIMIT: i32 = 1000;
+    const CUTOFF: usize = 128;
+
+    if objects.len() > MAX_OBJECTS {
+        return true;
+    }
+    if let [first, .., last] = objects
+        && last.start_time - first.start_time > DAY_MS
+    {
+        return true;
+    }
+
+    let far = |p: osu_core::Vec2| p.x.abs() > POSITION_LIMIT || p.y.abs() > POSITION_LIMIT;
+    let (mut repeats_beyond, mut position_beyond) = (0usize, 0usize);
+    for (i, h) in objects.iter().enumerate() {
+        let dense = (objects.len() > i + PER_1S && objects[i + PER_1S].start_time - h.start_time < 1000.0)
+            || (objects.len() > i + PER_10S && objects[i + PER_10S].start_time - h.start_time < 10_000.0);
+        if dense {
+            return true;
+        }
+        if let osu_core::HitObjectKind::Slider(s) = &h.kind {
+            if s.repeat_count > REPEATS_LIMIT {
+                if far(h.position) {
+                    return true;
+                }
+                repeats_beyond += 1;
+            } else if far(h.position) {
+                position_beyond += 1;
+            }
+        }
+    }
+    position_beyond > CUTOFF || repeats_beyond > CUTOFF
 }
 
 /// The star rating of the map in `osu` (the bytes of a `.osu` file) with `mods`: lazer's `OsuDifficultyCalculator`.
@@ -309,6 +515,67 @@ mod tests {
 
     fn map_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps")
+    }
+
+    /// A v14 map of circles at the given times.
+    fn map_of_circles(times: impl IntoIterator<Item = u64>) -> Vec<u8> {
+        let mut s = String::from("osu file format v14\n\n[General]\nMode: 0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n");
+        for t in times {
+            s.push_str(&format!("256,192,{t},1,0,0:0:0:0:\n"));
+        }
+        s.into_bytes()
+    }
+
+    #[test]
+    fn suspicious_maps_are_refused_as_rosu_pp_refuses_them() {
+        // 201 notes within a second is more than 12000 BPM (rosu-pp: `too_dense`), 501 within ten seconds more than 3000 BPM
+        assert_eq!(stars(&map_of_circles((0..=200).map(|i| 1000 + i * 4)), &Mods::NOMOD), Err(PpError::TooSuspicious));
+        assert_eq!(stars(&map_of_circles((0..=500).map(|i| 1000 + i * 19)), &Mods::NOMOD), Err(PpError::TooSuspicious));
+        // a map longer than a day
+        assert_eq!(stars(&map_of_circles([1000, 90_000_000]), &Mods::NOMOD), Err(PpError::TooSuspicious));
+        // 200 notes in a second and 500 in ten are the limits themselves
+        assert!(stars(&map_of_circles((0..200).map(|i| 1000 + i * 5)), &Mods::NOMOD).is_ok());
+        assert!(stars(&map_of_circles((0..500).map(|i| 1000 + i * 20)), &Mods::NOMOD).is_ok());
+    }
+
+    #[test]
+    fn mods_are_read_from_codes_and_settings() {
+        let mut m = Mods::NOMOD;
+        m.apply_code("DT", &[("speed_change", "1.3")]).unwrap();
+        m.apply_code("HD", &[("only_fade_approach_circles", "True")]).unwrap();
+        m.apply_code("DA", &[("ApproachRate", "9.5"), ("circle_size", "6")]).unwrap();
+        m.apply_code("BL", &[]).unwrap();
+        m.apply_code("MG", &[]).unwrap();
+        assert_eq!((m.clock_rate, m.bits & 8 != 0, m.hd_only_fade_approach_circles), (Some(1.3), true, true));
+        assert_eq!((m.ar, m.cs, m.od), (Some(9.5), Some(6.0), None));
+        assert!(m.blinds && m.magnetised == Some(0.5));
+        // a mod with no effect on either calculator is accepted and changes nothing
+        let before = m;
+        for code in ["SD", "PF", "ST", "AC", "AL", "SG", "AT", "CN", "WG", "BM"] {
+            m.apply_code(code, &[]).unwrap();
+        }
+        assert_eq!(m, before);
+        // the map mods need a seed (lazer draws one without), and a code of another ruleset is an error
+        assert!(m.apply_code("RD", &[]).is_err() && m.apply_code("TP", &[]).is_err() && m.apply_code("XX", &[]).is_err());
+        m.apply_code("RD", &[("seed", "5")]).unwrap();
+        assert!(m.bits & Mods::RANDOM_BIT != 0 && m.random.is_some());
+        // Relax, Autopilot, Spun Out and Touch Device are the legacy bits
+        let mut m = Mods::NOMOD;
+        for code in ["RX", "SO", "TD"] {
+            m.apply_code(code, &[]).unwrap();
+        }
+        assert_eq!(m.bits, 128 | 4096 | 4);
+        assert!(m.perf_score().relax && m.perf_score().spun_out);
+    }
+
+    #[test]
+    fn relax_and_autopilot_zero_the_skills_lazer_zeroes() {
+        let Ok(bytes) = std::fs::read(map_dir().join("long_hard.osu")) else { return };
+        let rx = attributes(&bytes, &Mods { bits: 128, ..Mods::NOMOD }).unwrap();
+        let ap = attributes(&bytes, &Mods { bits: 8192, ..Mods::NOMOD }).unwrap();
+        assert_eq!(rx.speed, 0.0, "Relax has no speed skill");
+        assert_eq!(ap.aim, 0.0, "Autopilot has no aim skill");
+        assert!(rx.aim > 0.0 && ap.speed > 0.0);
     }
 
     #[test]

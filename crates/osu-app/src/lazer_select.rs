@@ -494,10 +494,41 @@ type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>
 
 /// The mods of the practice `options` as osu-pp takes them (the legacy bits that change difficulty, the clock rate and the overrides), and
 /// whether any of them changes a star rating (`false`: the stored rating is the answer).
+///
+/// lazer's difficulty calculator reads EZ, HR, HD, FL, TC, RX and AP, the rate, difficulty adjust and the mods that rebuild the map (Mirror,
+/// Random, Target Practice); No Fail, Spun Out, Blinds and the rest change the pp of a score, not the rating, so they are not passed.
+// shortcut: a Random or Target Practice with no seed yet (it is drawn when the play starts) is rated with seed 0, where lazer's song select
+// would draw one; the rating of those two is one of many that lazer could show. Upgrade when the options hold the seed before the play.
 pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
-    let changes_difficulty = (options.speed - 1.0).abs() > 1e-9 || options.easy || options.hard_rock || options.hidden || options.traceable || options.flashlight || options.ar.is_some() || options.cs.is_some() || options.od.is_some() || options.hp.is_some();
-    let bits = if options.easy { 2 } else { 0 } | if options.hidden { 8 } else { 0 } | if options.hard_rock { 16 } else { 0 } | if options.flashlight { 1024 } else { 0 };
-    let mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles, ..osu_pp::Mods::NOMOD };
+    let a = &options.assist;
+    let m = &options.map_mods;
+    let changes_difficulty = (options.speed - 1.0).abs() > 1e-9
+        || options.easy
+        || options.hard_rock
+        || options.hidden
+        || options.traceable
+        || options.flashlight
+        || options.ar.is_some()
+        || options.cs.is_some()
+        || options.od.is_some()
+        || options.hp.is_some()
+        || a.relax
+        || a.autopilot
+        || m.mirror.is_some()
+        || m.random.is_some()
+        || m.target_practice.is_some();
+    let bits = if options.easy { 2 } else { 0 }
+        | if options.hidden { 8 } else { 0 }
+        | if options.hard_rock { 16 } else { 0 }
+        | if options.flashlight { 1024 } else { 0 }
+        | if a.relax { 128 } else { 0 }
+        | if a.autopilot { 8192 } else { 0 };
+    let mut mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles, ..osu_pp::Mods::NOMOD };
+    mods.set_map_mods(
+        m.mirror.map(|r| osu_core::MirrorMod { reflection: match r { 1 => osu_core::MirrorType::Vertical, 2 => osu_core::MirrorType::Both, _ => osu_core::MirrorType::Horizontal } }),
+        m.random.map(|r| osu_core::RandomMod { seed: r.seed.unwrap_or(0), angle_sharpness: r.angle_sharpness }),
+        m.target_practice.map(|t| osu_core::TargetPracticeMod { seed: t.seed.unwrap_or(0), metronome: t.metronome }),
+    );
     (mods, changes_difficulty)
 }
 
@@ -1218,5 +1249,23 @@ mod star_tests {
         assert_eq!(m.clock_rate, Some(1.5));
         let o = osu_menu::PlayOptions { ar: Some(9.5), ..Default::default() };
         assert!(pp_mods(&o).1);
+    }
+
+    /// Relax, Autopilot and the map mods change the rating, so they reach osu-pp (and its cache key); No Fail, Spun Out and Blinds do not.
+    #[test]
+    fn automation_and_map_mods_change_the_rating() {
+        let rx = osu_menu::PlayOptions { assist: osu_menu::AssistOptions { relax: true, ..Default::default() }, ..Default::default() };
+        let (m, changes) = pp_mods(&rx);
+        assert!(changes && m.bits == 128);
+        let ap = osu_menu::PlayOptions { assist: osu_menu::AssistOptions { autopilot: true, ..Default::default() }, ..Default::default() };
+        assert!(pp_mods(&ap).1 && pp_mods(&ap).0.bits == 8192);
+        let rd = osu_menu::PlayOptions { map_mods: osu_menu::MapModOptions { random: Some(osu_menu::RandomOptions { seed: Some(7), angle_sharpness: 7.0 }), ..Default::default() }, ..Default::default() };
+        let (m, changes) = pp_mods(&rd);
+        assert!(changes && m.random.map(|r| r.seed) == Some(7) && m.bits & osu_pp::Mods::RANDOM_BIT != 0);
+        // the cache keys of a plain and a mirrored rating differ
+        let mr = osu_menu::PlayOptions { map_mods: osu_menu::MapModOptions { mirror: Some(0), ..Default::default() }, ..Default::default() };
+        assert_ne!(osu_library::ModsKey::from(&pp_mods(&mr).0), osu_library::ModsKey::from(&osu_pp::Mods::NOMOD));
+        let nf = osu_menu::PlayOptions { no_fail: true, blinds: true, assist: osu_menu::AssistOptions { spun_out: true, ..Default::default() }, ..Default::default() };
+        assert_eq!(pp_mods(&nf), (osu_pp::Mods::NOMOD, false));
     }
 }

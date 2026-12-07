@@ -4,7 +4,8 @@
 //!
 //! lazer: osu.Game.Rulesets.Osu/Difficulty/OsuLegacyScoreMissCalculator.cs (the miss estimate of a Classic score with a legacy total score)
 //!
-//! shortcut: Blinds is not representable here (its bonuses are not ported). Upgrade when it can be selected.
+//! Mods the calculator reads from the score: No Fail, Spun Out, Relax, Autopilot, Blinds, Traceable, Flashlight, Classic and Score V2
+//! (the rest come through the difficulty attributes and the playable beatmap's difficulty, see the module above).
 
 use super::util::*;
 use super::{flashlight_difficulty_to_performance, sum_cognition_difficulty, PERFORMANCE_BASE_MULTIPLIER, PERFORMANCE_NORM_EXPONENT};
@@ -27,6 +28,8 @@ pub struct PerfScore {
     pub relax: bool,
     pub autopilot: bool,
     pub traceable: bool,
+    /// lazer: `OsuModBlinds`: bonuses on aim, speed and accuracy.
+    pub blinds: bool,
     /// Classic with "no slider head accuracy".
     pub classic_slider_accuracy: bool,
     pub score_v2: bool,
@@ -103,6 +106,8 @@ struct Calc<'a> {
     meh_window: f64,
     od: f64,
     ar: f64,
+    /// lazer: `drainRate` (`difficulty.DrainRate` after the mods).
+    drain: f64,
     speed_deviation: Option<f64>,
     aim_breaks: f64,
     speed_breaks: f64,
@@ -143,6 +148,7 @@ pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods, attributes: &DiffAt
         meh_window: hw.meh / clock_rate,
         od: (79.5 - great_window) / 6.0,
         ar: rate_adjusted_ar(f64::from(beatmap.difficulty.ar), clock_rate),
+        drain: f64::from(beatmap.difficulty.hp),
         speed_deviation: None,
         aim_breaks: 0.0,
         speed_breaks: 0.0,
@@ -231,7 +237,10 @@ impl Calc<'_> {
             let relevant = mmin(self.effective_miss + self.aim_breaks, f64::from(self.total_imperfect() + self.s.large_tick_miss));
             aim *= miss_penalty(relevant, a.aim_difficult_strain_count);
         }
-        if self.s.traceable {
+        // TC bonuses are excluded when blinds is present as the increased visual difficulty is unimportant when notes cannot be seen.
+        if self.s.blinds {
+            aim *= 1.3 + (th * (0.0016 / (1.0 + 2.0 * self.effective_miss)) * pow(self.accuracy, 16.0)) * (1.0 - 0.003 * self.drain * self.drain);
+        } else if self.s.traceable {
             aim *= 1.0 + self.traceable_bonus(a.slider_factor);
         }
         aim * self.accuracy
@@ -247,6 +256,10 @@ impl Calc<'_> {
         if self.effective_miss > 0.0 {
             let relevant = mmin(self.effective_miss + self.speed_breaks, f64::from(self.total_imperfect() + self.s.large_tick_miss));
             speed *= miss_penalty(relevant, a.speed_difficult_strain_count);
+        }
+        if self.s.blinds {
+            // Increasing the speed value by object count for Blinds isn't ideal, so the minimum buff is given.
+            speed *= 1.12;
         }
         speed *= self.speed_high_deviation_nerf();
         let effective_hit_window = 20.0 * pow(4.0 / a.speed_difficulty, 0.35);
@@ -274,7 +287,11 @@ impl Calc<'_> {
         }
         let mut v = pow(1.52163, self.od) * pow(better, 24.0) * 2.83;
         v *= if with_accuracy < 1000 { pow(f64::from(with_accuracy) / 1000.0, 0.3) } else { pow(f64::from(with_accuracy) / 1000.0, 0.1) };
-        if self.s.traceable {
+        if self.s.blinds {
+            // Increasing the accuracy value by object count for Blinds isn't ideal, so the minimum buff is given.
+            v *= 1.14;
+        } else if self.s.traceable {
+            // Decrease bonus for AR > 10
             v *= 1.0 + 0.08 * reverse_lerp(self.ar, 11.5, 10.0);
         }
         v

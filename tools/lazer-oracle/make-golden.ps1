@@ -12,7 +12,9 @@
 #   -Stage judge  frames (perturb) and judge files: `auto` on all maps, the other profiles on five maps, mixed with HR and EZ.
 #                 Needs the base stage's NM autoplay files. Never rewrites an objects or autoplay file.
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
-param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods')][string]$Stage = 'base')
+#   -Stage pp-mods  `pp-mods` (star rating and performance of every osu!standard mod, alone and combined) on ten maps, into golden\pp-mods.
+#                 Never touches another kind of file.
+param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -234,6 +236,23 @@ if ($Stage -eq 'stars') {
         if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
     }
     Write-Host "make-golden stars: $written files written, $($failed.Count) failed"
+    $failed | ForEach-Object { Write-Host "FAILED: $_" }
+    if ($failed.Count) { exit 1 }
+    exit 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pp-mods stage: lazer's difficulty and performance calculators for every mod, alone and combined (golden\pp-mods\<map>.pp-mods.json)
+# ---------------------------------------------------------------------------------------------------------------------
+if ($Stage -eq 'pp-mods') {
+    $written = 0
+    $failed = @()
+    foreach ($name in @('bezier_heavy', 'catmull', 'linear', 'long_hard', 'multi_bpm', 'old_v5', 'perfect_curve', 'repeat_sliders', 'spinner_heavy', 'stacks')) {
+        $out = Join-Path $golden "pp-mods\$name.pp-mods.json"
+        & $dotnet $dll pp-mods (Join-Path $root "reference\maps\$name.osu") -o $out | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
+    }
+    Write-Host "make-golden pp-mods: $written files written, $($failed.Count) failed"
     $failed | ForEach-Object { Write-Host "FAILED: $_" }
     if ($failed.Count) { exit 1 }
     exit 0

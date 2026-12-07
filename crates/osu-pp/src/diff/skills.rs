@@ -6,6 +6,23 @@
 use super::eval;
 use super::object::Objects;
 use super::util::*;
+use super::DiffMods;
+
+/// The mods the skills look at (lazer: `Skill.Mods`).
+#[derive(Clone, Copy)]
+struct SkillMods {
+    relax: bool,
+    autopilot: bool,
+    touch_device: bool,
+    magnetised: Option<f32>,
+    deflate: Option<f32>,
+}
+
+impl SkillMods {
+    fn of(m: &DiffMods) -> Self {
+        Self { relax: m.relax, autopilot: m.autopilot, touch_device: m.touch_device, magnetised: m.magnetised, deflate: m.deflate }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Aim (VariableLengthStrainSkill)
@@ -66,6 +83,7 @@ fn add_in_place(list: &mut Vec<StrainPeak>, item: StrainPeak) {
 
 pub struct Aim {
     pub include_sliders: bool,
+    mods: SkillMods,
     /// lazer: Skill.ObjectDifficulties
     pub object_difficulties: Vec<f64>,
     slider_strains: Vec<f64>,
@@ -84,10 +102,11 @@ pub struct Aim {
 }
 
 impl Aim {
-    pub fn new(include_sliders: bool) -> Self {
+    pub fn new(include_sliders: bool, mods: &DiffMods) -> Self {
         let decay_weight = 0.9;
         Self {
             include_sliders,
+            mods: SkillMods::of(mods),
             object_difficulties: Vec::new(),
             slider_strains: Vec::new(),
             current_strain: 0.0,
@@ -113,6 +132,10 @@ impl Aim {
     }
 
     fn strain_value_at(&mut self, o: &Objects, current: usize) -> f64 {
+        if self.mods.autopilot {
+            return 0.0;
+        }
+
         let decay = Self::strain_decay(o.d[current].adjusted_delta_time);
 
         self.current_strain *= decay;
@@ -134,22 +157,37 @@ impl Aim {
         let agility_difficulty = eval::agility(o, current) * SKILL_MULTIPLIER_AGILITY;
         let flow_difficulty = eval::flow_aim(o, current, self.include_sliders) * SKILL_MULTIPLIER_FLOW;
 
-        let mut total_difficulty = Self::calculate_total_value(snap_difficulty, agility_difficulty, flow_difficulty);
+        let mut total_difficulty = self.calculate_total_value(snap_difficulty, agility_difficulty, flow_difficulty);
+
+        if let Some(strength) = self.mods.magnetised {
+            total_difficulty *= 1.0 - f64::from(strength);
+        }
 
         total_difficulty *= 0.985 + powi(mmax(0.0, o.d[current].overall_difficulty()), 2) / 4000.0;
 
         total_difficulty
     }
 
-    fn calculate_total_value(snap_difficulty: f64, agility_difficulty: f64, flow_difficulty: f64) -> f64 {
+    fn calculate_total_value(&self, mut snap_difficulty: f64, agility_difficulty: f64, mut flow_difficulty: f64) -> f64 {
         const SKILL_MULTIPLIER_TOTAL: f64 = 1.12;
         const COMBINED_SNAP_NORM_EXPONENT: f64 = 1.2;
 
         // We compare flow to combined snap and agility because snap by itself doesn't have enough difficulty to be above flow on streams
-        let combined_snap_difficulty = norm(COMBINED_SNAP_NORM_EXPONENT, &[snap_difficulty, agility_difficulty]);
+        let mut combined_snap_difficulty = norm(COMBINED_SNAP_NORM_EXPONENT, &[snap_difficulty, agility_difficulty]);
 
         let p_snap = Self::calculate_snap_flow_probability(flow_difficulty / combined_snap_difficulty);
         let p_flow = 1.0 - p_snap;
+
+        if self.mods.touch_device {
+            // we don't adjust agility here since agility represents TD difficulty in a decent enough way
+            snap_difficulty = pow(snap_difficulty, 0.89);
+            combined_snap_difficulty = norm(COMBINED_SNAP_NORM_EXPONENT, &[snap_difficulty, agility_difficulty]);
+        }
+
+        if self.mods.relax {
+            combined_snap_difficulty *= 0.75;
+            flow_difficulty *= 0.6;
+        }
 
         let total_difficulty = combined_snap_difficulty * p_snap + flow_difficulty * p_flow;
 
@@ -448,6 +486,7 @@ fn count_top_weighted(object_difficulties: &[f64], object_weight_sum: f64, diffi
 }
 
 pub struct Speed {
+    mods: SkillMods,
     pub object_difficulties: Vec<f64>,
     slider_strains: Vec<f64>,
     object_weight_sum: f64,
@@ -458,8 +497,8 @@ impl Speed {
     const HARMONIC_SCALE: f64 = 20.0;
     const DECAY_EXPONENT: f64 = 0.9;
 
-    pub fn new() -> Self {
-        Self { object_difficulties: Vec::new(), slider_strains: Vec::new(), object_weight_sum: 0.0, current_strain: 0.0 }
+    pub fn new(mods: &DiffMods) -> Self {
+        Self { mods: SkillMods::of(mods), object_difficulties: Vec::new(), slider_strains: Vec::new(), object_weight_sum: 0.0, current_strain: 0.0 }
     }
 
     fn strain_decay(ms: f64) -> f64 {
@@ -469,10 +508,21 @@ impl Speed {
     pub fn process(&mut self, o: &Objects, current: usize) {
         const SKILL_MULTIPLIER: f64 = 1.16;
 
+        if self.mods.relax {
+            // lazer: `ObjectDifficultyOf` returns 0 (the difficulty is still recorded)
+            self.object_difficulties.push(0.0);
+            return;
+        }
+
         let decay = Self::strain_decay(o.d[current].adjusted_delta_time);
 
+        let mut difficulty = eval::speed(o, current);
+        if self.mods.autopilot {
+            difficulty *= 0.5;
+        }
+
         self.current_strain *= decay;
-        self.current_strain += eval::speed(o, current) * (1.0 - decay) * SKILL_MULTIPLIER;
+        self.current_strain += difficulty * (1.0 - decay) * SKILL_MULTIPLIER;
 
         let current_rhythm = eval::rhythm(o, current);
 
@@ -533,6 +583,7 @@ impl Speed {
 }
 
 pub struct Reading {
+    mods: SkillMods,
     pub object_difficulties: Vec<f64>,
     object_weight_sum: f64,
     has_hidden_mod: bool,
@@ -546,8 +597,8 @@ impl Reading {
     const DECAY_EXPONENT: f64 = 0.9;
 
     /// `has_hidden_mod`: Hidden is on and its "only fade approach circles" setting is off.
-    pub fn new(has_hidden_mod: bool) -> Self {
-        Self { object_difficulties: Vec::new(), object_weight_sum: 0.0, has_hidden_mod, current_strain: 0.0, reduced_note_count: 0.0, reduced_duration: None }
+    pub fn new(has_hidden_mod: bool, mods: &DiffMods) -> Self {
+        Self { mods: SkillMods::of(mods), object_difficulties: Vec::new(), object_weight_sum: 0.0, has_hidden_mod, current_strain: 0.0, reduced_note_count: 0.0, reduced_duration: None }
     }
 
     fn strain_decay(ms: f64) -> f64 {
@@ -575,6 +626,19 @@ impl Reading {
 
     fn calculate_adjusted_difficulty(&self, o: &Objects, current: usize) -> f64 {
         let mut difficulty = eval::reading(o, current, self.has_hidden_mod);
+
+        if self.mods.touch_device {
+            difficulty = pow(difficulty, 0.89);
+        }
+        if let Some(strength) = self.mods.magnetised {
+            difficulty *= 1.0 - f64::from(strength);
+        }
+        if self.mods.relax {
+            difficulty *= 0.4;
+        }
+        if self.mods.autopilot {
+            difficulty *= 0.1;
+        }
 
         difficulty *= 0.825 + pow(mmax(0.0, o.d[current].overall_difficulty()), 2.2) / 1125.0;
 
@@ -614,6 +678,7 @@ impl Reading {
 // ---------------------------------------------------------------------------------------------------------------------
 
 pub struct Flashlight {
+    mods: SkillMods,
     total_objects: usize,
     hidden: bool,
     hidden_fades_body: bool,
@@ -627,8 +692,8 @@ pub struct Flashlight {
 impl Flashlight {
     const SECTION_LENGTH: i32 = 400;
 
-    pub fn new(total_objects: usize, hidden: bool, hidden_fades_body: bool) -> Self {
-        Self { total_objects, hidden, hidden_fades_body, current_strain: 0.0, current_section_peak: 0.0, current_section_end: 0.0, strain_peaks: Vec::new() }
+    pub fn new(total_objects: usize, hidden: bool, hidden_fades_body: bool, mods: &DiffMods) -> Self {
+        Self { mods: SkillMods::of(mods), total_objects, hidden, hidden_fades_body, current_strain: 0.0, current_section_peak: 0.0, current_section_end: 0.0, strain_peaks: Vec::new() }
     }
 
     fn strain_decay(ms: f64) -> f64 {
@@ -671,6 +736,22 @@ impl Flashlight {
 
     fn calculate_adjusted_difficulty(&self, o: &Objects, current: usize) -> f64 {
         let mut difficulty = eval::flashlight(o, current, self.hidden, self.hidden_fades_body);
+
+        if self.mods.touch_device {
+            difficulty = pow(difficulty, 0.9);
+        }
+        if let Some(strength) = self.mods.magnetised {
+            difficulty *= 1.0 - f64::from(strength);
+        }
+        if let Some(start_scale) = self.mods.deflate {
+            difficulty *= reverse_lerp(f64::from(start_scale), 11.0, 1.0).clamp(0.1, 1.0);
+        }
+        if self.mods.relax {
+            difficulty *= 0.7;
+        }
+        if self.mods.autopilot {
+            difficulty *= 0.4;
+        }
 
         difficulty *= 0.985 + powi(mmax(0.0, o.d[current].overall_difficulty()), 2) / 4000.0;
 
