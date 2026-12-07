@@ -16,6 +16,8 @@ pub struct Loaded {
     pub audio: Option<Vec<u8>>,
     /// Reads a file of the map's own folder by name (for the map's own hit sounds); `None` for `--osu`.
     pub set_files: Option<SetFiles>,
+    /// The names of the files of the map's folder (for its own skin pictures); empty for `--osu`.
+    pub set_names: Vec<String>,
     /// The map's creator and its background picture file (for the results screen).
     pub creator: String,
     /// The difficulty name and the set's online id (for the saved score).
@@ -289,7 +291,7 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
         if with_audio {
             return Err("--osu has no audio; use it with --png or --png-dir".into());
         }
-        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None, creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
+        return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files: None, set_names: Vec::new(), creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
     }
     let mut lib = open_library(args)?;
     let (r, _) = choose(&mut lib, args)?;
@@ -315,6 +317,7 @@ pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r
     let creator = set.creator.clone();
     let (difficulty, online_id) = (d.name.clone(), set.online_id);
     let background = if d.background_file.is_empty() { None } else { lib.read_file(set_id, &d.background_file).ok() };
+    let set_names = lib.file_names(set_id).unwrap_or_default();
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
-    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), creator, difficulty, set_id: online_id, background })
+    Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), set_names, creator, difficulty, set_id: online_id, background })
 }

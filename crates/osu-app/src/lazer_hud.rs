@@ -62,11 +62,18 @@ impl LegacySkinSource for StackSource {
     }
 
     fn texture_in(&self, layer: usize, name: &str) -> Option<SkinImage> {
+        // lazer: `BeatmapSkinProvidingContainer.AllowTextureLookup`: the map's skin answers only with `BeatmapSkins` on
+        if !self.0.serves_textures(layer) {
+            return None;
+        }
         self.0.layer(layer).texture(name).ok().flatten().map(|t| StackSource::image(&t))
     }
 
     fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
         // the numbered frames only: a plain image is `texture_in`
+        if !self.0.serves_textures(layer) {
+            return None;
+        }
         self.0.layer(layer).texture(&format!("{name}-0")).ok().flatten()?;
         let spec = osu_skin::AnimationSpec { apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
         let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
@@ -75,6 +82,9 @@ impl LegacySkinSource for StackSource {
 
     fn frames_in(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
         // `GetTextures(name, animatable: true, animationSeparator: sep)`: the numbered frames only (a plain image is `texture_in`)
+        if !self.0.serves_textures(layer) {
+            return None;
+        }
         self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten()?;
         let spec = osu_skin::AnimationSpec { separator: sep, apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
         let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
@@ -375,14 +385,19 @@ impl LazerHud {
     }
 
     /// Reads the HUD pictures of the file skin `choice` (`--skin`) named `name`, once per skin: the next play with the same skin reuses them.
-    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str) -> Result<(), String> {
-        if self.legacy.as_ref().is_some_and(|(n, _)| n == name) {
+    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str, map: Option<&crate::legacy::beatmap::MapSkin>) -> Result<(), String> {
+        let key = map.map_or_else(|| name.to_string(), |m| format!("{name}+{}", m.key()));
+        if self.legacy.as_ref().is_some_and(|(n, _)| *n == key) {
             return Ok(());
         }
         let picked = crate::legacy::pick(choice)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
-        let source = StackSource(osu_skin::SkinStack::new(picked.user, picked.fallback));
-        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
-        self.legacy = Some((name.to_string(), skin));
+        let stack = match map {
+            Some(m) => m.stack(picked.user, picked.fallback),
+            None => osu_skin::SkinStack::new(picked.user, picked.fallback),
+        };
+        let source = StackSource(stack);
+        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{key}")).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
+        self.legacy = Some((key, skin));
         Ok(())
     }
 

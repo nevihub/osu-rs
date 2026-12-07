@@ -375,7 +375,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = SkinSettingsStrings.BeatmapSkins,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.BeatmapSkins))
+                    Current = config.GetBindable<bool>(OsuSetting.BeatmapSkins)
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {

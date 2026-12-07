@@ -117,6 +117,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "cursor_rotation" => s.cursor_rotation = *v,
             "require_hold" => s.require_hold = *v,
             "beatmap_colours" => s.beatmap_colours = *v,
+            "beatmap_skins" => s.beatmap_skins = *v,
             "fade_playfield" => s.fade_playfield = *v,
             // a control of a feature osu-rs does not have is disabled and never reports a change
             other => debug_assert!(false, "no setting behind the flag {other}"),
@@ -206,6 +207,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("cursor_rotation").set_silent(s.cursor_rotation);
     m.flag("require_hold").set_silent(s.require_hold);
     m.flag("beatmap_colours").set_silent(s.beatmap_colours);
+    m.flag("beatmap_skins").set_silent(s.beatmap_skins);
     m.flag("fade_playfield").set_silent(s.fade_playfield);
     m.choice("playfield_border").set_silent(s.playfield_border.min(2) as usize);
     m.flag("song_select_blur").set_silent(s.song_select_blur);

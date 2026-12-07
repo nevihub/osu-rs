@@ -249,6 +249,8 @@ pub struct Settings {
     pub fade_playfield: bool,
     /// The map's own combo colours come before the skin's (lazer: `OsuSetting.BeatmapColours`, default on).
     pub beatmap_colours: bool,
+    /// The map's own skin files (pictures, `[General]` and `[Colours]` of its `.osu`) come before the user's skin (lazer: `OsuSetting.BeatmapSkins`, default on).
+    pub beatmap_skins: bool,
     /// Esc must be held to pause a play (lazer: `OsuSetting.AlwaysRequireHoldingForPause`, default off).
     pub require_hold: bool,
     /// The playfield's border (lazer: `OsuRulesetSetting.PlayfieldBorderStyle`): 0 None, 1 Corners, 2 Full.
@@ -325,6 +327,7 @@ impl Default for Settings {
             playfield_border: 0,
             require_hold: false,
             beatmap_colours: true,
+            beatmap_skins: true,
             positional: None,
             beatmap_hitsounds: None,
             first_combo_break: None,
@@ -393,6 +396,7 @@ impl Settings {
             "cursor_rotation": self.cursor_rotation,
             "always_require_holding_for_pause": self.require_hold,
             "beatmap_colours": self.beatmap_colours,
+            "beatmap_skins": self.beatmap_skins,
             "fade_playfield_when_health_low": self.fade_playfield,
             "playfield_border_style": PLAYFIELD_BORDER_NAMES[self.playfield_border.min(2) as usize],
             "positional_hitsounds_level": self.positional,
@@ -532,6 +536,9 @@ impl Settings {
         }
         if let Some(b) = flag("beatmap_colours") {
             s.beatmap_colours = b;
+        }
+        if let Some(b) = flag("beatmap_skins") {
+            s.beatmap_skins = b;
         }
         if let Some(b) = flag("always_require_holding_for_pause") {
             s.require_hold = b;
@@ -799,6 +806,7 @@ static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
 const PLAYFIELD_BORDER_NAMES: [&str; 3] = ["None", "Corners", "Full"];
 static BEATMAP_COLOURS: AtomicBool = AtomicBool::new(true);
+static BEATMAP_SKINS: AtomicBool = AtomicBool::new(true);
 static REQUIRE_HOLD: AtomicBool = AtomicBool::new(false);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
@@ -840,6 +848,7 @@ fn publish(s: &Settings) {
     CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
     REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
+    BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
     PLAYFIELD_BORDER.store(s.playfield_border as u32, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
@@ -1086,6 +1095,12 @@ pub fn true_random() -> bool {
 pub fn beatmap_colours() -> bool {
     let _ = cell();
     BEATMAP_COLOURS.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuSetting.BeatmapSkins` (the map's own pictures and settings before the user's skin).
+pub fn beatmap_skins() -> bool {
+    let _ = cell();
+    BEATMAP_SKINS.load(Ordering::Relaxed)
 }
 
 /// lazer: `OsuSetting.AlwaysRequireHoldingForPause`.

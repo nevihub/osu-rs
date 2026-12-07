@@ -226,8 +226,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("always_first_combo_break", true, true),
     // FailingLayer and the fail animation's red flash
     flag_spec("fade_playfield", true, true),
-    // beatmap skins, colours and storyboards: the player loader shows the toggles but nothing reads them
-    flag_spec("beatmap_skins", true, false),
+    // BeatmapSkins: the map's own pictures and settings (the player reads it); storyboards are out of scope
+    flag_spec("beatmap_skins", true, true),
     flag_spec("beatmap_colours", true, true),
     // BeatmapSkinProvidingContainer: the map's own hit sound files
     flag_spec("beatmap_hitsounds", true, true),

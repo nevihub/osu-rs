@@ -105,6 +105,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         crate::legacy::Selection::Argon => None,
     };
+    let map_skin = loaded
+        .set_files
+        .as_deref()
+        .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
     let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
     // without a replay the pictures come from the judge-less `WatchMode`.
@@ -130,7 +134,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let dir = crate::skin::asset_dir().ok_or("lazer's HUD needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut h = crate::lazer_hud::LazerHud::load(&dir)?;
             if let Some(l) = legacy.as_ref().filter(|_| skin == osu_lazer::hud::HudSkin::Legacy) {
-                h.load_file_skin(args.skin.as_deref(), &l.name)?;
+                h.load_file_skin(args.skin.as_deref(), &l.name, map_skin.as_ref())?;
             }
             h.begin_play(skin);
             h.set_extra_mods(args.extras);
@@ -148,7 +152,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let dir = crate::skin::asset_dir().ok_or("lazer's playfield needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut f = crate::lazer_field::LazerField::load(&dir)?;
             if let Some(l) = &legacy {
-                f.load_file_skin(args.skin.as_deref(), &l.name)?;
+                f.load_file_skin(args.skin.as_deref(), &l.name, map_skin.as_ref())?;
             }
             f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref(), legacy.is_some()));
             f.set_mods(map.mods.hidden, args.extras);

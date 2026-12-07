@@ -93,17 +93,58 @@ pub fn glyph_lookup_name(c: char) -> String {
     }
 }
 
-/// The user skin and the optional fallback.
+/// What the beatmap's own skin (layer 0 when present) may answer.
+/// lazer: `BeatmapSkinProvidingContainer`: `AllowTextureLookup`, `AllowDrawableLookup` and `AllowConfigurationLookup` are `BeatmapSkins`,
+/// `AllowColourLookup` is `BeatmapColours` (global, combo and custom colours).
+#[derive(Debug, Clone, Copy)]
+struct MapGate {
+    skins: bool,
+    colours: bool,
+}
+
+/// The beatmap's own skin (optional, first), the user skin and the optional fallback.
 #[derive(Debug)]
 pub struct SkinStack {
     layers: Vec<Skin>,
+    map: Option<MapGate>,
 }
 
 impl SkinStack {
     pub fn new(user: Skin, fallback: Option<Skin>) -> Self {
         let mut layers = vec![user];
         layers.extend(fallback);
-        SkinStack { layers }
+        SkinStack { layers, map: None }
+    }
+
+    /// Puts the beatmap's own skin in front of the user's (lazer: `BeatmapSkinProvidingContainer` over `RulesetSkinProvidingContainer`,
+    /// `LegacyBeatmapSkin`). `skins` is `OsuSetting.BeatmapSkins` (pictures and settings), `colours` is `OsuSetting.BeatmapColours`.
+    /// With both off the map's skin is not added at all. The map's version setting is never used (`LegacyBeatmapSkin.GetConfig`) and its
+    /// combo colours are left to the caller (they come with `ComboIndexWithOffsets`).
+    pub fn with_beatmap(mut self, map: Skin, skins: bool, colours: bool) -> Self {
+        if (skins || colours) && self.map.is_none() {
+            self.layers.insert(0, map);
+            self.map = Some(MapGate { skins, colours });
+        }
+        self
+    }
+
+    /// 1 when the beatmap's skin is layer 0, else 0: the user skin's layer.
+    pub fn user_layer(&self) -> usize {
+        usize::from(self.map.is_some())
+    }
+
+    /// Whether layer `i` is the beatmap's own skin.
+    pub fn is_map_layer(&self, i: usize) -> bool {
+        self.map.is_some() && i == 0
+    }
+
+    /// Whether layer `i` may answer pictures, animations and drawables (false for the beatmap's skin with `BeatmapSkins` off).
+    pub fn serves_textures(&self, i: usize) -> bool {
+        !self.is_map_layer(i) || self.map.is_some_and(|m| m.skins)
+    }
+
+    fn serves_colours(&self, i: usize) -> bool {
+        !self.is_map_layer(i) || self.map.is_some_and(|m| m.colours)
     }
 
     pub fn layers(&self) -> &[Skin] {
@@ -113,17 +154,17 @@ impl SkinStack {
         &self.layers[i]
     }
     pub fn user(&self) -> &Skin {
-        &self.layers[0]
+        &self.layers[self.user_layer()]
     }
     pub fn fallback(&self) -> Option<&Skin> {
-        self.layers.get(1)
+        self.layers.get(self.user_layer() + 1)
     }
 
     // ---- textures ----------------------------------------------------------------------------------------
 
     /// Chain lookup of one image (what `ISkinSource.GetTexture` does): the first layer that has it.
     pub fn texture(&self, name: &str) -> Result<Option<Located<Tex>>, SkinError> {
-        for (layer, s) in self.layers.iter().enumerate() {
+        for (layer, s) in self.layers.iter().enumerate().filter(|(l, _)| self.serves_textures(*l)) {
             if let Some(value) = s.texture(name)? {
                 return Ok(Some(Located { layer, value }));
             }
@@ -139,6 +180,9 @@ impl SkinStack {
     /// lazer: GetAnimation on a single skin (an `ISkin` such as a transformer or `LegacySkin` itself): frames and
     /// the single image come from that one skin only; there is no fallback to another layer.
     pub fn animation_in_layer(&self, layer: usize, spec: &AnimationSpec) -> Result<Option<Animation>, SkinError> {
+        if !self.serves_textures(layer) {
+            return Ok(None);
+        }
         let skin = &self.layers[layer];
         let cap = |t: Tex| -> Tex {
             match spec.max_size {
@@ -180,7 +224,7 @@ impl SkinStack {
         &self,
         mut f: impl FnMut(usize, &Skin) -> Result<Option<T>, SkinError>,
     ) -> Result<Option<Located<T>>, SkinError> {
-        for (layer, s) in self.layers.iter().enumerate() {
+        for (layer, s) in self.layers.iter().enumerate().filter(|(l, _)| self.serves_textures(*l)) {
             if let Some(value) = f(layer, s)? {
                 return Ok(Some(Located { layer, value }));
             }
@@ -192,12 +236,12 @@ impl SkinStack {
 
     /// lazer: the first skin source whose `GetConfig` answers (`ISkinSource.GetConfig`).
     pub fn config<T>(&self, f: impl Fn(&SkinConfig) -> Option<T>) -> Option<Located<T>> {
-        self.layers.iter().enumerate().find_map(|(layer, s)| f(s.config()).map(|value| Located { layer, value }))
+        self.layers.iter().enumerate().filter(|(l, _)| self.serves_textures(*l)).find_map(|(layer, s)| f(s.config()).map(|value| Located { layer, value }))
     }
 
     /// lazer `LegacySetting.Version` through the chain: the user skin always answers.
     pub fn version(&self) -> f64 {
-        self.layers[0].config().version()
+        self.layers[self.user_layer()].config().version()
     }
 
     pub fn cursor_expand(&self) -> bool {
@@ -217,7 +261,7 @@ impl SkinStack {
 
     /// lazer: SkinCustomColourLookup through the chain: the first layer with that `[Colours]` key.
     pub fn custom_colour(&self, key: &str) -> Option<Located<Colour>> {
-        self.config(|c| c.colour(key))
+        self.layers.iter().enumerate().filter(|(l, _)| self.serves_colours(*l)).find_map(|(layer, s)| s.config().colour(key).map(|value| Located { layer, value }))
     }
     /// `SliderBorder`, white when no skin sets it. lazer: LegacySliderBody.GetBorderColour.
     pub fn slider_border(&self) -> Colour {
@@ -238,14 +282,14 @@ impl SkinStack {
     /// lazer: `SkinComboColourLookup` -> `GetComboColour`: the user skin always answers
     /// (its own colours, or lazer's four defaults), so the fallback never supplies combo colours.
     pub fn combo_colour(&self, index: usize) -> Colour {
-        self.layers
+        self.layers[self.user_layer()..]
             .iter()
             .find_map(|s| s.config().combo_colour(index))
             .expect("the user skin always has combo colours (its own or the defaults)")
     }
     /// The whole list the user skin cycles through.
     pub fn combo_colours(&self) -> &[Colour] {
-        self.layers[0].config().combo_colours().expect("the user skin always has combo colours")
+        self.layers[self.user_layer()].config().combo_colours().expect("the user skin always has combo colours")
     }
 
     // ---- fonts ------------------------------------------------------------------------------------------------
@@ -253,10 +297,10 @@ impl SkinStack {
     /// lazer: LegacySkinExtensions.GetFontPrefix + GetFontOverlap on the skin source (chain config).
     pub fn font(&self, font: Font) -> FontSpec {
         let s = |f: fn(&SkinConfig) -> Option<&str>, default: &str| -> String {
-            self.layers.iter().find_map(|l| f(l.config())).unwrap_or(default).to_string()
+            self.layers.iter().enumerate().filter(|(i, _)| self.serves_textures(*i)).find_map(|(_, l)| f(l.config())).unwrap_or(default).to_string()
         };
         let o = |f: fn(&SkinConfig) -> Option<f32>, default: f32| -> f32 {
-            self.layers.iter().find_map(|l| f(l.config())).unwrap_or(default)
+            self.layers.iter().enumerate().filter(|(i, _)| self.serves_textures(*i)).find_map(|(_, l)| f(l.config())).unwrap_or(default)
         };
         match font {
             Font::ScoreEntry => FontSpec { prefix: "scoreentry".into(), overlap: 1.0 },
@@ -281,6 +325,9 @@ impl SkinStack {
 
     /// lazer: `ISkin.HasFont` on one layer (its own prefix, its own `<prefix>-0` image).
     pub fn has_font_in_layer(&self, layer: usize, font: Font) -> Result<bool, SkinError> {
+        if !self.serves_textures(layer) {
+            return Ok(false);
+        }
         let prefix = self.font_prefix_in_layer(layer, font);
         Ok(self.layers[layer].texture(&format!("{prefix}-0"))?.is_some())
     }
@@ -306,12 +353,13 @@ impl SkinStack {
 
     /// lazer: the sample sources in order; the first layer that answers wins.
     pub fn sample(&self, lookup_names: &[&str]) -> Result<Option<Located<Sample>>, SkinError> {
-        self.first_layer(|_, s| s.sample(lookup_names))
+        // the beatmap's own samples are asked by the sound plan (`BeatmapHitsounds`), not here
+        self.layers[self.user_layer()..].iter().enumerate().find_map(|(i, s)| s.sample(lookup_names).transpose().map(|r| r.map(|value| Located { layer: i + self.user_layer(), value }))).transpose()
     }
 
     /// lazer: hit samples through each layer's `LegacySkinTransformer.GetSample`.
     pub fn hit_sample(&self, hit: &HitSample) -> Result<Option<Located<Sample>>, SkinError> {
-        self.first_layer(|_, s| s.hit_sample_with_layering(hit))
+        self.layers[self.user_layer()..].iter().enumerate().find_map(|(i, s)| s.hit_sample_with_layering(hit).transpose().map(|r| r.map(|value| Located { layer: i + self.user_layer(), value }))).transpose()
     }
 }
 

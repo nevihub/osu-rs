@@ -230,12 +230,18 @@ impl LazerField {
 
     /// Reads the pictures and settings of the file skin `choice` (`--skin`) named `name` from its chain (the skin over lazer's classic
     /// skin), once per skin: the next play with the same skin reuses them.
-    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str) -> Result<(), String> {
-        if self.legacy.as_ref().is_some_and(|(n, _)| n == name) {
+    /// `map` is the map's own skin (`BeatmapSkinProvidingContainer`): its pictures come first, so the pictures are read again for each map.
+    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str, map: Option<&crate::legacy::beatmap::MapSkin>) -> Result<(), String> {
+        let key = map.map_or_else(|| name.to_string(), |m| format!("{name}+{}", m.key()));
+        if self.legacy.as_ref().is_some_and(|(n, _)| *n == key) {
             return Ok(());
         }
         let picked = crate::legacy::pick(choice)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
-        self.load_skin_stack(name, osu_skin::SkinStack::new(picked.user, picked.fallback))
+        let stack = match map {
+            Some(m) => m.stack(picked.user, picked.fallback),
+            None => osu_skin::SkinStack::new(picked.user, picked.fallback),
+        };
+        self.load_skin_stack(&key, stack)
     }
 
     /// The pictures and settings of a skin chain already opened, as the file skin `name`.

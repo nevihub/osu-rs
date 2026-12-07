@@ -439,3 +439,45 @@ fn a_file_skin_without_cursor_trail_or_spinner_pictures_falls_back_to_the_defaul
         assert!(!names.contains(&not), "{not} needs the skin's own picture");
     }
 }
+
+/// lazer: `BeatmapSkinProvidingContainer`: the map's own `hitcircle` answers before the user's skin's, only with `BeatmapSkins` on.
+#[test]
+fn a_maps_own_pictures_come_before_the_users_skin_when_beatmap_skins_are_on() {
+    let dir = tempfile::tempdir().expect("temp folder");
+    for name in ["hitcircle.png", "hitcircleoverlay.png"] {
+        image::RgbaImage::from_pixel(128, 128, image::Rgba([200, 80, 80, 255])).save(dir.path().join(name)).expect("picture");
+    }
+    let map = load("linear");
+    let t = map.objects[0].start_time;
+    let osu = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let names = vec!["hitcircle.png".to_string(), "hitcircleoverlay.png".to_string(), "storyboard.png".to_string()];
+    let read = |n: &str| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let side = if n == "hitcircle.png" { 48 } else { 96 };
+        image::RgbaImage::from_pixel(side, side, image::Rgba([30, 200, 30, 255])).write_to(&mut out, image::ImageFormat::Png).ok()?;
+        Some(out.into_inner())
+    };
+    let known: std::collections::HashSet<String> = ["hitcircle", "hitcircleoverlay"].iter().map(|s| s.to_string()).collect();
+    let user = || osu_skin::Skin::from_folder(dir.path(), osu_skin::SkinOptions::default()).expect("skin folder");
+    let lines_with = |map_skin: Option<osu_app::legacy::beatmap::MapSkin>| {
+        let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+        let key = map_skin.as_ref().map_or("user".to_string(), |m| m.key().to_string());
+        let stack = match &map_skin {
+            Some(m) => m.stack(user(), None),
+            None => osu_skin::SkinStack::new(user(), None),
+        };
+        field.load_skin_stack(&key, stack).expect("the file skin's pictures");
+        field.set_skin(SkinKind::Legacy);
+        field.begin_play();
+        let mut play = PlayMode::new(Arc::clone(&map));
+        play.frame(t - 400.0, &InputFrame::default());
+        field_at(&mut field, &mut play, &map, t - 400.0);
+        // the store name carries the map's key; the pictures are what is compared
+        dump(&field).into_iter().map(|l| l.replace(&format!("skin:{key}"), "skin:S")).collect::<Vec<_>>()
+    };
+    let user_only = lines_with(None);
+    let on = lines_with(osu_app::legacy::beatmap::MapSkin::read(&osu, &names, &read, &known, true, true));
+    let off = lines_with(osu_app::legacy::beatmap::MapSkin::read(&osu, &names, &read, &known, false, true));
+    assert_ne!(user_only, on, "the map's own circle picture changes the circle");
+    assert_eq!(user_only, off, "with BeatmapSkins off the map's pictures are not asked");
+}

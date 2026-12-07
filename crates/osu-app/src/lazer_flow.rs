@@ -251,6 +251,8 @@ pub enum LoaderAction {
     DisableClicks(bool),
     /// `OsuSetting.BeatmapColours`
     BeatmapColours(bool),
+    /// `OsuSetting.BeatmapSkins`
+    BeatmapSkins(bool),
     AdjustVolume { delta: f32, precise: bool },
     /// `PlayerLoader.volumeAdjustment` on the track (a fade, or the adjustment added or removed at 1)
     TrackVolume { value: f64, duration: f64, easing: osu_ui::Easing },
@@ -380,6 +382,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::HitsoundVolumeChanged(v) => out.push(LoaderAction::HitsoundVolume(v)),
                 PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),
                 PlayerLoaderEvent::BeatmapColoursChanged(v) => out.push(LoaderAction::BeatmapColours(v)),
+                PlayerLoaderEvent::BeatmapSkinsChanged(v) => out.push(LoaderAction::BeatmapSkins(v)),
                 PlayerLoaderEvent::AdjustVolume { delta, precise } => out.push(LoaderAction::AdjustVolume { delta, precise }),
                 PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, blur }) => {
                     // lazer: PlayerLoader.Update `b.BlurAmount.Value`; the one picture moves to it on the renderer (`Background.BlurTo`)
@@ -393,12 +396,11 @@ impl LoaderRun {
                 // (`MenuExit::Prepare`, the play's own decode takes the one sound engine), where lazer's `Track.Stop()` of `OnSuspending` comes
                 // when the play is pushed, so the loader's music (with its volume fade and filters) goes silent early. Upgrade by keeping the
                 // preview playing during the load, which needs the play's decode to run beside it (more than an hour: engine ownership).
-                // Blur is taken above; storyboard, beatmap skins, combo colour normalisation and beatmap hit sounds have no setting in
+                // Blur is taken above; storyboard, combo colour normalisation and the loader's beatmap hit sounds toggle have no live setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
                 PlayerLoaderEvent::TrackStop
                 | PlayerLoaderEvent::BlurChanged(_)
                 | PlayerLoaderEvent::ShowStoryboardChanged(_)
-                | PlayerLoaderEvent::BeatmapSkinsChanged(_)
                 | PlayerLoaderEvent::ComboColourNormalisationChanged(_)
                 | PlayerLoaderEvent::BeatmapHitsoundsChanged(_)
                 | PlayerLoaderEvent::UserBlocked(_) => {}

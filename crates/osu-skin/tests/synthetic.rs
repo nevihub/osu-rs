@@ -674,3 +674,39 @@ fn new_style_spinner_parts_and_particle_judgement() {
     let ok = stack.judgement(JudgementKind::Ok).unwrap().unwrap().value;
     assert!(matches!(ok, Judgement::Animation { particle: None, .. }));
 }
+
+// ---- the map's own skin (BeatmapSkinProvidingContainer) -------------------------------------------------------------
+
+fn map_skin(files: Vec<(&str, Vec<u8>)>) -> Skin {
+    skin_opts(files, SkinOptions { use_custom_sample_banks: true, allow_high_resolution_sprites: false, allow_default_combo_colours: false, ..SkinOptions::default() })
+}
+
+#[test]
+fn the_maps_pictures_come_first_only_with_beatmap_skins_on() {
+    let user = || skin_with(vec![ini("[General]\nVersion: 2.5\n"), ("hitcircle.png", px(1)), ("cursor.png", px(1))]);
+    let map = || map_skin(vec![ini("[General]\nVersion: 1.0\n"), ("hitcircle.png", px(9)), ("hitcircle@2x.png", px(8))]);
+    let on = SkinStack::new(user(), None).with_beatmap(map(), true, true);
+    let t = on.texture("hitcircle").unwrap().unwrap();
+    assert_eq!(t.layer, 0, "the map's picture answers first");
+    assert_eq!(t.value.scale, 1.0, "no @2x in a beatmap skin");
+    assert_eq!(on.texture("cursor").unwrap().unwrap().layer, 1, "what the map lacks falls to the user's skin");
+    assert_eq!(on.user_layer(), 1);
+    assert_eq!(on.version(), 2.5, "the map's version is never used");
+    // BeatmapSkins off: nothing of the map's pictures, drawables or fonts answers
+    let off = SkinStack::new(user(), None).with_beatmap(map(), false, true);
+    assert_eq!(off.texture("hitcircle").unwrap().unwrap().layer, 1);
+    assert!(off.animation_in_layer(0, &AnimationSpec::new("hitcircle", false, false)).unwrap().is_none());
+    // both off: the stack is the user's alone
+    let none = SkinStack::new(user(), None).with_beatmap(map(), false, false);
+    assert_eq!((none.layers().len(), none.user_layer()), (1, 0));
+}
+
+#[test]
+fn the_maps_colours_are_gated_by_beatmap_colours_not_beatmap_skins() {
+    let user = || skin_with(vec![ini("[Colours]\nSliderBorder: 1,2,3\n")]);
+    let map = || map_skin(vec![ini("[Colours]\nSliderBorder: 9,8,7\n")]);
+    let colours_only = SkinStack::new(user(), None).with_beatmap(map(), false, true);
+    assert_eq!(colours_only.slider_border(), Colour::new(9, 8, 7, 255));
+    let skins_only = SkinStack::new(user(), None).with_beatmap(map(), true, false);
+    assert_eq!(skins_only.slider_border(), Colour::new(1, 2, 3, 255), "BeatmapColours off keeps the map's colours out");
+}

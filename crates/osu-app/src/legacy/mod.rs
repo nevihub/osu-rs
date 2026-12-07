@@ -9,6 +9,7 @@
 
 #[cfg(test)]
 mod all_skins;
+pub mod beatmap;
 mod draw;
 pub mod hud;
 mod load;

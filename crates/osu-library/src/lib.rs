@@ -421,6 +421,32 @@ impl Library {
         }
     }
 
+    /// The names of the files of a set (`/` separated, as the set lists them), for lookups that do not know the name
+    /// in advance (a beatmap skin's pictures).
+    pub fn file_names(&self, set: SetId) -> Result<Vec<String>, LibraryError> {
+        let s = self.sets.get(set.0).ok_or(LibraryError::BadId)?;
+        Ok(match &s.files {
+            SetFiles::Lazer(map) => map.iter().map(|(k, _)| k.to_string()).collect(),
+            SetFiles::Dir { names, .. } => names.clone(),
+            SetFiles::Folder(dir) => {
+                fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+                    let Ok(rd) = std::fs::read_dir(dir) else { return };
+                    for e in rd.flatten() {
+                        let name = format!("{prefix}{}", e.file_name().to_string_lossy());
+                        match e.file_type() {
+                            Ok(t) if t.is_dir() => walk(&e.path(), &format!("{name}/"), out),
+                            Ok(_) => out.push(name),
+                            Err(_) => {}
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                walk(dir, "", &mut out);
+                out
+            }
+        })
+    }
+
     fn read_lazer_hash(&self, hash: &str) -> Result<Vec<u8>, LibraryError> {
         let root = self.lazer_root.as_ref().ok_or(LibraryError::BadId)?;
         read_path(&lazer::hash_path(root, hash)?)

@@ -238,6 +238,10 @@ pub(crate) struct App {
     title: String,
     assets: Assets,
     legacy: Option<crate::legacy::Legacy>,
+    /// The map's own skin files (lazer: `LegacyBeatmapSkin`), when `BeatmapSkins` or `BeatmapColours` is on and the user's skin is a file skin.
+    map_skin: Option<Arc<crate::legacy::beatmap::MapSkin>>,
+    /// The map's own `failsound` files (`BeatmapHitsounds` on).
+    map_fail_sound: Vec<(String, Vec<u8>)>,
     /// lazer's HUD, when this play draws it (Presentation=Lazer with an Argon or Triangles skin); its fonts live in the `Kit`.
     lazer_hud: Option<crate::lazer_hud::LazerHud>,
     /// lazer's playfield, when this play draws it (Presentation=Lazer with the Argon skin); its fonts live in the `Kit`.
@@ -479,6 +483,18 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     if let Some(b) = beats.as_mut() {
         b.preload(&audio);
     }
+    let map_skin = loaded
+        .set_files
+        .as_deref()
+        .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read))
+        .map(Arc::new);
+    let map_fail_sound = match loaded.set_files.as_deref() {
+        Some(read) if settings.beatmap_hitsounds => crate::sounds::map_fail_sound_files(read),
+        _ => Vec::new(),
+    };
+    if let Some(m) = &map_skin {
+        println!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
+    }
     if !args.no_hitsounds {
         let started = Instant::now();
         let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings, loaded.set_files.as_deref())?);
@@ -643,6 +659,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         title: loaded.title,
         assets: Assets::default(),
         legacy: None,
+        map_skin,
+        map_fail_sound,
         lazer_hud: None,
         lazer_field: None,
         fountain_audio: Default::default(),
@@ -1806,7 +1824,7 @@ impl App {
                 self.fail_started = Some(Instant::now());
                 // lazer: `SampleInfo("Gameplay/failsound")` through the skin chain: Argon has its own (`Gameplay/Argon/failsound`).
                 // A folder skin's own `failsound` file answers first (`Skin.GetSample`); the built-in skins play lazer's resource by name.
-                let file = crate::sounds::fail_sound_file(self.args.skin.as_deref()).and_then(|b| self.audio.load_sample(b).ok());
+                let file = crate::sounds::fail_sound_file(self.args.skin.as_deref(), &self.map_fail_sound).and_then(|b| self.audio.load_sample(b).ok());
                 if let Some(id) = file {
                     self.audio.play_sample_pitched(id, 1.0, 0.0, 1.0);
                 } else {
@@ -2456,7 +2474,7 @@ impl App {
         };
         if skin == osu_lazer::hud::HudSkin::Legacy {
             let name = self.legacy.as_ref().map_or("", |l| l.name.as_str());
-            if let Err(e) = hud.load_file_skin(self.args.skin.as_deref(), name) {
+            if let Err(e) = hud.load_file_skin(self.args.skin.as_deref(), name, self.map_skin.as_deref()) {
                 crate::diag_warn!("osu-app: lazer's HUD for the skin {name} is not available ({e}); the legacy HUD is drawn");
                 kit.lazer_hud = Some(hud);
                 return;
@@ -2522,7 +2540,7 @@ impl App {
             }
         };
         if let Some(l) = &self.legacy
-            && let Err(e) = field.load_file_skin(self.args.skin.as_deref(), &l.name)
+            && let Err(e) = field.load_file_skin(self.args.skin.as_deref(), &l.name, self.map_skin.as_deref())
         {
             crate::diag_warn!("osu-app: lazer's playfield for the skin {} is not available ({e}); the legacy painter draws", l.name);
             kit.lazer_field = Some(field);

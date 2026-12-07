@@ -21,17 +21,40 @@ pub type FileReader<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 /// lazer: the fail sound, `SampleInfo("Gameplay/failsound")` through the skin chain (`FailAnimationContainer`): the file of a folder skin
 /// (or of lazer's classic skin behind it) that answers `Gameplay/failsound`, with its bytes. `None` for a built-in skin (its samples are
 /// lazer's resources, played by name) or when no layer has the file.
-// shortcut: the map's own files are not asked (lazer's `LegacyBeatmapSkin` can carry a `failsound`), the fail sound plays at full volume
-// on the sample channel; upgrade with the beatmap layer when a map with one shows up.
-pub fn fail_sound_file(skin: Option<&str>) -> Option<Vec<u8>> {
+/// `map_files` are the map's own `failsound` files ([`map_fail_sound_files`], empty when `BeatmapHitsounds` is off): lazer's
+/// `LegacyBeatmapSkin` answers first (`BeatmapSkinProvidingContainer.AllowSampleLookup`).
+// shortcut: the fail sound plays at full volume on the sample channel.
+pub fn fail_sound_file(skin: Option<&str>, map_files: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
     use plan::Layers;
     let picked = crate::legacy::pick(skin).ok()??;
-    let layers = SkinLayers { beatmap: None, user: Some(picked.user), fallback: picked.fallback, builtin: None, resources: None };
+    let beatmap = (!map_files.is_empty()).then(|| {
+        let mut files = osu_skin::FileSet::new();
+        for (n, b) in map_files {
+            files.insert_memory(n, b.clone());
+        }
+        osu_skin::Skin::from_files("beatmap", files, osu_skin::SkinOptions { use_custom_sample_banks: true, allow_high_resolution_sprites: false, allow_default_combo_colours: false, ..Default::default() })
+            .expect("a skin made of files in memory always opens")
+    });
+    let layers = SkinLayers { beatmap, user: Some(picked.user), fallback: picked.fallback, builtin: None, resources: None };
     let r = layers.plain("Gameplay/failsound").ok()?;
     match r.outcome {
-        Outcome::Found(Layer::Skin | Layer::Fallback) => r.file.map(|(_, bytes)| bytes),
+        Outcome::Found(Layer::Beatmap | Layer::Skin | Layer::Fallback) => r.file.map(|(_, bytes)| bytes),
         _ => None,
     }
+}
+
+/// The map's own `failsound` files, by the names a `Gameplay/failsound` lookup may find them under (with each sound extension).
+pub fn map_fail_sound_files(read: FileReader<'_>) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for base in ["Gameplay/failsound", "failsound"] {
+        let names = std::iter::once(base.to_string()).chain(osu_skin::SAMPLE_EXTENSIONS.iter().map(|e| format!("{base}.{e}")));
+        for n in names {
+            if let Some(b) = read(&n) {
+                out.push((n, b));
+            }
+        }
+    }
+    out
 }
 
 /// The length of a sample file in ms (0 when it does not decode).
