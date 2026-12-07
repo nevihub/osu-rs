@@ -8,8 +8,8 @@
 *.osz
 *.png.tmp
 /reference/golden/*.json
-/reference/golden/ui/
-/reference/golden/ui-framework/
+# every golden folder holds oracle answers (game content): never in git
+/reference/golden/*/
 /.assets
 
 # Renders that contain stable skin art: local only
@@ -21,9 +21,6 @@ __pycache__/
 /osu-rs-new.exe
 /crates/*/proof/**/*.png
 /crates/*/proof/*.png
-reference/golden/mod-select-search/
-reference/golden/mod-select-dropdown/
-reference/golden/mod-select-textbox/
 
 # Personal launcher, kept local
 /play.cmd
