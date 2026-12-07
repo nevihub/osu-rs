@@ -408,3 +408,34 @@ fn a_file_skin_builds_the_legacy_playfield() {
     field_at(&mut argon, &mut play, &map, t - 400.0);
     assert_ne!(lines, dump(&argon), "the file skin's pieces differ from the Argon ones");
 }
+
+/// lazer: SkinManager.AllSources is user skin, `DefaultClassicSkin`, then `TrianglesSkin`. A file skin with no cursor, cursortrail or spinner
+/// picture, and no classic skin behind it, ends at the Triangles skin's default pieces: the play frame builds them instead of stopping.
+#[test]
+fn a_file_skin_without_cursor_trail_or_spinner_pictures_falls_back_to_the_default_pieces() {
+    let dir = tempfile::tempdir().expect("temp folder");
+    for name in ["hitcircle.png", "hitcircleoverlay.png"] {
+        image::RgbaImage::from_pixel(128, 128, image::Rgba([200, 80, 80, 255])).save(dir.path().join(name)).expect("picture");
+    }
+    let map = load("spinner_heavy");
+    let spinner_start = map.objects.iter().find(|o| matches!(o.kind, osu_core::HitObjectKind::Spinner(_))).map(|o| o.start_time).expect("a spinner");
+    let user = osu_skin::Skin::from_folder(dir.path(), osu_skin::SkinOptions::default()).expect("skin folder");
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.load_skin_stack("bare", osu_skin::SkinStack::new(user, None)).expect("a skin without those pictures is no longer refused");
+    field.set_skin(SkinKind::Legacy);
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    for t in [spinner_start - 400.0, spinner_start + 300.0] {
+        play.frame(t, &InputFrame::default());
+        field_at(&mut field, &mut play, &map, t);
+    }
+    assert!(field.is_built());
+    let tree = field.tree();
+    let names: Vec<&str> = (0..tree.slot_count() as u32).filter_map(|i| tree.node(osu_ui::NodeId(i)).type_name).collect();
+    for want in ["DefaultCursor", "DefaultCursorTrail", "DefaultSpinner"] {
+        assert!(names.contains(&want), "{want} is the fallback piece: {names:?}");
+    }
+    for not in ["LegacyCursor", "LegacyCursorTrail", "LegacyNewStyleSpinner", "LegacyOldStyleSpinner"] {
+        assert!(!names.contains(&not), "{not} needs the skin's own picture");
+    }
+}

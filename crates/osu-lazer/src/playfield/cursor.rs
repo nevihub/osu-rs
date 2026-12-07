@@ -89,14 +89,14 @@ impl Cursor {
         centre(tree, trail);
         tree.set_relative_size_axes(trail, Axes::BOTH);
         // OsuLegacySkinTransformer: `LegacyCursorTrail` when the skin has `cursortrail`; the legacy skin without it has nothing of its own here
-        let (legacy_trail_texture, trail_params) = match legacy {
+        // lazer: SkinManager.AllSources: user skin, DefaultClassicSkin (its pictures are the next layer of the file chain, already looked
+        // through by `LegacyFieldSkin::load`), then TrianglesSkin: a chain without `cursortrail` ends at `DefaultCursorTrail`
+        let (legacy_trail_texture, trail_params, triangles_trail) = match legacy {
             Some(l) => match &l.cursor.trail {
-                Some(t) => (Some(t.clone()), TrailParams::legacy(l.cursor.disjoint_trail, l.config.cursor_centre, l.config.cursor_trail_rotate)),
-                // shortcut: lazer falls back to the next skin's cursor trail (the default skin's); osu-rs stops, upgrade when a file skin
-                // without `cursortrail` shows up
-                None => todo!("a legacy skin without cursortrail falls back to the default skin's cursor trail"),
+                Some(t) => (Some(t.clone()), TrailParams::legacy(l.cursor.disjoint_trail, l.config.cursor_centre, l.config.cursor_trail_rotate), false),
+                None => (None, TrailParams::skinned(true), true),
             },
-            None => (None, TrailParams::skinned(triangles)),
+            None => (None, TrailParams::skinned(triangles), triangles),
         };
         if let (Some(l), Some(_)) = (legacy, &legacy_trail_texture) {
             // LegacyCursorTrail: `Blending = disjoint ? Inherit : Additive`, `Texture.ScaleAdjust *= 1.6`; relative size, centre
@@ -104,7 +104,7 @@ impl Cursor {
             if !l.cursor.disjoint_trail {
                 tree.set_blending(trail, BlendingParameters::ADDITIVE);
             }
-        } else if triangles {
+        } else if triangles_trail {
             // DefaultCursorTrail.load: Texture = cursortrail, Scale = new Vector2(1 / Texture.ScaleAdjust)
             // PROVEN (oracle `--skin triangles`: scale 0.5): `Cursor/cursortrail` is a @2x texture, `ScaleAdjust` 2
             tree.set_type_name(trail, "DefaultCursorTrail");
@@ -156,7 +156,9 @@ impl Cursor {
         centre(tree, skinnable);
         tree.set_relative_size_axes(skinnable, Axes::BOTH);
 
-        let expand_target = if let Some(l) = legacy {
+        // a chain without `cursor` ends at the Triangles skin's `DefaultCursor` (see the trail above)
+        let legacy_cursor = legacy.filter(|l| l.cursor.cursor.is_some());
+        let expand_target = if let Some(l) = legacy_cursor {
             match (&l.cursor.cursor, &l.cursor.middle) {
                 (Some(cursor_tex), middle) => {
                     // LegacyCursor: `Size = new Vector2(50)`, `Anchor = Origin = Centre`; two `NonPlayfieldSprite`s, `Origin = centre ? Centre : TopLeft`
@@ -179,11 +181,9 @@ impl Cursor {
                     }
                     expand_target
                 }
-                // shortcut: lazer falls back to the next skin's cursor (the default skin's); osu-rs stops, upgrade when a file skin without
-                // `cursor` shows up
-                (None, _) => todo!("a legacy skin without a cursor picture falls back to the default skin's cursor"),
+                (None, _) => unreachable!("filtered by legacy_cursor"),
             }
-        } else if triangles {
+        } else if triangles || legacy.is_some() {
             add_default_cursor(tree, skinnable, &mut circulars)
         } else {
             // ArgonCursor
@@ -228,8 +228,8 @@ impl Cursor {
         // set before the tree's update, because osu-ui drops the loop's instant `RotateTo(0)` (it is applied and removed when added, and a
         // sequence keeps no copy of it, as the framework's `TransformSequence` does) so the transform loop stops after one turn.
         // Upgrade when osu-ui's `seq_loop` re-adds completed instant transforms (proposal for osu-ui).
-        let spin_start = legacy.filter(|l| l.config.cursor_rotate).map(|_| tree.time_of(expand_target));
-        let expand = match legacy {
+        let spin_start = legacy_cursor.filter(|l| l.config.cursor_rotate).map(|_| tree.time_of(expand_target));
+        let expand = match legacy_cursor {
             // LegacyCursor.Expand / Contract (`OsuCursor.cursorExpand`: `CursorExpand`)
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },

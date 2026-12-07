@@ -227,11 +227,6 @@ impl LazerField {
     pub fn load_skin_stack(&mut self, name: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
         let source = crate::lazer_hud::StackSource(stack);
         let skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the playfield pictures of {name}: {e}"))?;
-        // A skin the ported pieces cannot draw yet is refused here, so the caller falls back to the painter instead of the play
-        // stopping at a `todo!` (playfield/spinner.rs, playfield/cursor.rs).
-        if let Some(missing) = unported_part(&skin) {
-            return Err(format!("the lazer playfield cannot draw {name} yet: {missing}"));
-        }
         self.legacy = Some((name.to_string(), Arc::new(skin)));
         Ok(())
     }
@@ -433,7 +428,7 @@ impl LazerField {
         self.tree.set_blending(flash, BlendingParameters::ADDITIVE);
         self.tree.set_alpha(flash, 0.0);
         let skin = match (self.skin, &self.triangles, &self.legacy) {
-            (SkinKind::Legacy, _, Some((_, l))) => ArgonSkin::legacy(self.approach_circle.clone(), Arc::clone(l)),
+            (SkinKind::Legacy, _, Some((_, l))) => ArgonSkin::legacy(self.approach_circle.clone(), Arc::clone(l)).with_default_pieces(self.triangles.clone()),
             (SkinKind::Triangles, Some(t), _) => ArgonSkin::triangles(self.approach_circle.clone(), t.clone()),
             _ => ArgonSkin::new(self.approach_circle.clone()).with_spinner_glow(self.spinner_glow.clone()),
         };
@@ -462,17 +457,4 @@ fn container(tree: &mut Tree, parent: NodeId) -> NodeId {
     tree.set_width(n, 1.0);
     tree.set_height(n, 1.0);
     n
-}
-
-/// What a file skin needs that the ported legacy pieces stop at with `todo!` (lazer falls back to the next skin's piece there), if anything.
-fn unported_part(skin: &osu_lazer::legacy::LegacyFieldSkin) -> Option<&'static str> {
-    if skin.spinner.is_none() {
-        Some("no spinner-top or spinner-background picture")
-    } else if skin.cursor.cursor.is_none() {
-        Some("no cursor picture")
-    } else if skin.cursor.trail.is_none() {
-        Some("no cursortrail picture")
-    } else {
-        None
-    }
 }

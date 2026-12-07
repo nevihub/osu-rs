@@ -22,60 +22,36 @@ pub enum Icon {
     Hare,
     /// `OsuIcon.Tortoise`
     Tortoise,
-    /// `OsuIcon.ModAutoplay`
-    ModAutoplay,
-    /// `OsuIcon.ModEasy`
-    ModEasy,
-    /// `OsuIcon.ModNoFail`
-    ModNoFail,
-    /// `OsuIcon.ModHalfTime`
-    ModHalfTime,
-    /// `OsuIcon.ModHardRock`
-    ModHardRock,
-    /// `OsuIcon.ModSuddenDeath`
-    ModSuddenDeath,
-    /// `OsuIcon.ModPerfect`
-    ModPerfect,
-    /// `OsuIcon.ModDoubleTime`
-    ModDoubleTime,
-    /// `OsuIcon.ModHidden`
-    ModHidden,
-    /// `OsuIcon.ModFlashlight`
-    ModFlashlight,
-    /// `OsuIcon.ModTraceable`
-    ModTraceable,
 }
 
 /// The glyph textures of [`Icon`]. A glyph that could not be loaded is `None` (the `SpriteIcon` then draws nothing).
 #[derive(Clone, Default)]
 pub struct HudIcons {
-    glyphs: [Option<Texture>; 16],
+    glyphs: [Option<Texture>; 5],
+    /// `Mod.Icon` (`OsuIcon.Mod*`) by acronym, of every mod of lazer's osu! table (`mod_select::ModDef`)
+    mods: Vec<(&'static str, Option<Texture>)>,
 }
 
 impl HudIcons {
     /// Reads the FontAwesome fonts and the `Icons` textures from `assets`; with no fonts there, every glyph is missing.
     pub fn load(assets: &Path) -> HudIcons {
         let Ok(mut store) = IconStore::load(assets) else { return HudIcons::default() };
+        let mods = crate::mod_select::model::ModDef::all().iter().map(|d| (d.acronym, store.osu_icon(d.icon))).collect();
         HudIcons {
+            mods,
             glyphs: [
                 store.solid(fa::CHEVRON_LEFT),
                 store.solid(fa::CHEVRON_RIGHT),
                 store.solid(fa::TIMES),
                 store.osu_icon("hare"),
                 store.osu_icon("tortoise"),
-                store.osu_icon("Mods/mod-autoplay"),
-                store.osu_icon("Mods/mod-easy"),
-                store.osu_icon("Mods/mod-no-fail"),
-                store.osu_icon("Mods/mod-half-time"),
-                store.osu_icon("Mods/mod-hard-rock"),
-                store.osu_icon("Mods/mod-sudden-death"),
-                store.osu_icon("Mods/mod-perfect"),
-                store.osu_icon("Mods/mod-double-time"),
-                store.osu_icon("Mods/mod-hidden"),
-                store.osu_icon("Mods/mod-flashlight"),
-                store.osu_icon("Mods/mod-traceable"),
             ],
         }
+    }
+
+    /// `Mod.Icon` of the mod with `acronym` (`None`: not in lazer's table, or the glyph file is missing).
+    pub fn mod_icon(&self, acronym: &str) -> Option<Texture> {
+        self.mods.iter().find(|(a, _)| *a == acronym).and_then(|(_, t)| t.clone())
     }
 
     pub fn get(&self, icon: Icon) -> Option<Texture> {
@@ -91,6 +67,11 @@ thread_local! {
 /// Makes `icons` the glyphs `SpriteIcon`s built from now on on this thread get.
 pub fn install_icons(icons: &HudIcons) {
     ICONS.with(|i| *i.borrow_mut() = icons.clone());
+}
+
+/// The installed `Mod.Icon` glyph of the mod `acronym`.
+pub fn mod_icon(acronym: &str) -> Option<Texture> {
+    ICONS.with(|i| i.borrow().mod_icon(acronym))
 }
 
 /// The installed glyph of `icon`.

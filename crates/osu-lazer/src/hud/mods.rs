@@ -41,36 +41,20 @@ pub fn colour_for_mod_type(t: ModType) -> Color4 {
     }
 }
 
-/// `Mod.Type` of the osu!standard mods by acronym.
+/// `Mod.Type` of the osu!standard mods by acronym, from the table generated out of the oracle's mod dump (PROVEN: `mod_select::ModDef`).
 // lazer: osu.Game/Rulesets/Mods/Mod*.cs, osu.Game.Rulesets.Osu/Mods/OsuMod*.cs `Type`
 pub fn mod_type(acronym: &str) -> ModType {
-    match acronym {
-        "AT" | "CN" | "RX" | "AP" | "SO" => ModType::Automation,
-        "EZ" | "NF" | "HT" | "DC" => ModType::DifficultyReduction,
-        "HR" | "SD" | "PF" | "DT" | "NC" | "HD" | "FL" | "BL" | "ST" | "TC" | "AC" => ModType::DifficultyIncrease,
-        "TP" | "DA" | "CL" | "RD" | "MR" | "AL" | "SG" | "DF" | "GR" | "AD" | "BR" => ModType::Conversion,
-        "NM" | "SV2" | "TD" => ModType::System,
-        "BM" | "BU" | "DP" | "FR" | "MG" | "RP" | "SI" | "TR" | "WG" | "MU" | "NS" | "AS" => ModType::Fun,
-        other => todo!("Mod.Type of the mod {other:?}"),
-    }
-}
-
-/// `Mod.Icon` (an `OsuIcon.Mod*` glyph) of the osu!standard mods the HUD can show by acronym.
-// lazer: osu.Game/Rulesets/Mods/Mod*.cs, osu.Game.Rulesets.Osu/Mods/OsuMod*.cs `Icon`
-fn mod_glyph(acronym: &str) -> Icon {
-    match acronym {
-        "AT" => Icon::ModAutoplay,
-        "EZ" => Icon::ModEasy,
-        "NF" => Icon::ModNoFail,
-        "HT" => Icon::ModHalfTime,
-        "HR" => Icon::ModHardRock,
-        "SD" => Icon::ModSuddenDeath,
-        "PF" => Icon::ModPerfect,
-        "DT" => Icon::ModDoubleTime,
-        "HD" => Icon::ModHidden,
-        "FL" => Icon::ModFlashlight,
-        "TC" => Icon::ModTraceable,
-        other => todo!("Mod.Icon of the mod {other:?}"),
+    use crate::mod_select::model::ModType as T;
+    match crate::mod_select::model::ModDef::find(acronym) {
+        Some(d) => match d.ty {
+            T::Automation => ModType::Automation,
+            T::DifficultyReduction => ModType::DifficultyReduction,
+            T::DifficultyIncrease => ModType::DifficultyIncrease,
+            T::Conversion => ModType::Conversion,
+            T::Fun => ModType::Fun,
+            T::System => ModType::System,
+        },
+        None => todo!("Mod.Type of the mod {acronym:?}, which is not in lazer's osu! mod table"),
     }
 }
 
@@ -167,9 +151,8 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, acronym: &str, textures: &HudTextur
     tree.set_alpha(acronym_text, 0.0);
 
     // modIcon: SpriteIcon, RelativeSizeAxes = Both, Width = 131 / 135f, Height = 92 / 135f
-    // shortcut: a mod without an `OsuIcon` glyph (the acronym text shows instead in lazer) stops the program (`mod_glyph`); upgrade with
-    // a table of the other mods' icons when the HUD can show them
-    let glyph = osu_ui::icons::add_sprite_icon(tree, main, super::textures::icon(mod_glyph(acronym)));
+    // lazer: Mod.Icon is an `OsuIcon.Mod*` glyph for every osu! mod (`ModDef.icon`); a mod outside the table has no glyph here
+    let glyph = osu_ui::icons::add_sprite_icon(tree, main, super::textures::mod_icon(acronym));
     tree.set_anchor(glyph, Anchor::CENTRE);
     tree.set_origin(glyph, Anchor::CENTRE);
     fill_parent(tree, glyph);
@@ -213,7 +196,7 @@ mod tests {
         assert!(tree.node_count() > all.len() * 5, "an icon is several nodes ({})", tree.node_count());
         let _ = display;
         for a in all {
-            let _ = mod_glyph(a);
+            assert!(mod_type(a) as u8 <= ModType::System as u8);
         }
     }
 }

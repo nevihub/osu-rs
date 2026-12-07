@@ -284,9 +284,14 @@ impl DrawableSpinner {
             (Some(textures), _) => SpinnerPiece::Default(DefaultSpinner::add(tree, body, spinner_timing, textures)),
             (None, Some(l)) => match &l.spinner {
                 Some(pics) => SpinnerPiece::Legacy(LegacySpinner::add(tree, body, spinner_timing, pics, &l.config)),
-                // shortcut: OsuLegacySkinTransformer returns null for the spinner body and lazer's skin chain falls back to the default
-                // skin's spinner; osu-rs stops instead, upgrade when a file skin without spinner pictures shows up
-                None => todo!("a legacy skin without spinner-top or spinner-background falls back to the default skin's spinner"),
+                // lazer: SkinManager.AllSources: user skin, DefaultClassicSkin (the next layer of the file chain, already looked through),
+                // then TrianglesSkin, which has no spinner of its own, so `SkinnableDrawable` shows `DefaultSpinner`
+                None => SpinnerPiece::Default(DefaultSpinner::add(
+                    tree,
+                    body,
+                    spinner_timing,
+                    skin.default_pieces.as_ref().expect("a file skin without a spinner needs the Triangles pictures (ArgonSkin::with_default_pieces)"),
+                )),
             },
             (None, None) => SpinnerPiece::Argon(ArgonSpinner::add(tree, body, spinner_timing, skin.spinner_glow.as_ref())),
         };

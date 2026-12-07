@@ -48,6 +48,9 @@ pub struct ArgonSkin {
     pub triangles: Option<TrianglesTextures>,
     /// `textures.Get("Gameplay/osu/spinner-glow")`: the glow behind the Argon spinner's progress arcs (`None`: no glow is drawn).
     pub spinner_glow: Option<Texture>,
+    /// The pictures of the Triangles skin's default pieces (`DefaultSpinner`) a file skin ends at when neither it nor lazer's classic skin has
+    /// the piece (`SkinManager.AllSources`: user skin, `DefaultClassicSkin`, `TrianglesSkin`).
+    pub default_pieces: Option<TrianglesTextures>,
     /// The pictures and settings of a file skin (`Some` for `SkinKind::Legacy`).
     pub legacy: Option<std::sync::Arc<crate::legacy::LegacyFieldSkin>>,
     /// The length in ms of the sample files a play's spinner ticks play, for the skins whose files are read by the host
@@ -59,19 +62,25 @@ pub struct ArgonSkin {
 
 impl ArgonSkin {
     pub fn new(approach_circle: Texture) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None, legacy: None, spinner_glow: None, sample_lengths: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Argon, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: argon_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: None, legacy: None, spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
     }
 
     /// The Triangles (default) skin with lazer's default settings (what the oracle's `--skin triangles` run has).
     pub fn triangles(approach_circle: Texture, textures: TrianglesTextures) -> ArgonSkin {
-        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures), legacy: None, spinner_glow: None, sample_lengths: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Triangles, approach_circle, hit_lighting: true, hit_animations: true, combo_colours: triangles_combo_colours().to_vec(), combo_colour_normalisation: 0.2, triangles: Some(textures), legacy: None, spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
     }
 
     /// A file skin: its combo colours (`SkinConfiguration.ComboColours`) and pictures. `approach_circle` is lazer's own resource, unused by
     /// the legacy pieces.
     pub fn legacy(approach_circle: Texture, skin: std::sync::Arc<crate::legacy::LegacyFieldSkin>) -> ArgonSkin {
         let combo_colours = skin.config.combo_colours.clone();
-        ArgonSkin { kind: SkinKind::Legacy, approach_circle, hit_lighting: true, hit_animations: true, combo_colours, combo_colour_normalisation: 0.2, triangles: None, legacy: Some(skin), spinner_glow: None, sample_lengths: None, vis: ObjectVisibility::default() }
+        ArgonSkin { kind: SkinKind::Legacy, approach_circle, hit_lighting: true, hit_animations: true, combo_colours, combo_colour_normalisation: 0.2, triangles: None, legacy: Some(skin), spinner_glow: None, default_pieces: None, sample_lengths: None, vis: ObjectVisibility::default() }
+    }
+
+    /// The skin with the Triangles pictures its missing pieces fall back to (see `default_pieces`).
+    pub fn with_default_pieces(mut self, textures: Option<TrianglesTextures>) -> ArgonSkin {
+        self.default_pieces = textures;
+        self
     }
 
     /// The skin with the Argon spinner's glow texture.
