@@ -83,8 +83,6 @@ The oracle and every test are in this repo to read. The test maps and the answer
 
 Known limits: the screenshot compares only hold on the GPU and driver that made the screenshots, and a few settings pages are checked by drawable but not yet by screenshot.
 
-<sub><i>osu-rs is written with AI coding agents and directed by the maintainer. Code only merges when it matches lazer's output.</i></sub>
-
 ## Roadmap
 
 <picture>
