@@ -20,11 +20,6 @@
 //!
 //! shortcut: a part whose fade factor is 0 (older than one fade duration, which lazer still sends to the shader until two) is not
 //! drawn (nothing changes in the frame: alpha 0 adds and blends nothing); `CursorScale` is 1 (see `cursor.rs`).
-//!
-//! shortcut: `AllowPartRotation` (`LegacyCursorTrail` turns it on unless `CursorTrailRotate: 0`) rotates each part around its own position
-//! by `PartRotation` (the cursor's rotation) in `TrailDrawNode.Draw`; osu-render's `SpriteGeom::corners` has no angle, so the parts stay
-//! unrotated (a soft round blob in the classic skin, which looks the same; a skin with a lopsided trail picture shows the difference).
-//! Upgrade: add `sin` and `cos` to `SpriteGeom` (proposal for osu-render).
 
 use osu_render::{Blend, SpriteGeom, SpritePart, UiSpriteRun, UiTexture};
 use osu_ui::colour::BlendFactor;
@@ -307,6 +302,9 @@ impl CursorTrail {
         let ci = tree.draw_colour_info(self.node);
         let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
         let colours = [ci.colour.bl.0.to_array(), ci.colour.br.0.to_array(), ci.colour.tr.0.to_array(), ci.colour.tl.0.to_array()];
+        // lazer: CursorTrail.cs TrailDrawNode.ApplyState `angle = AllowPartRotation ? float.DegreesToRadians(PartRotation) : 0`, Draw `MathF.Sin/Cos`
+        let angle = if self.params.allow_part_rotation { self.part_rotation * std::f32::consts::PI / 180.0 } else { 0.0 };
+        let (sin, cos) = (angle.sin(), angle.cos());
         let geom = SpriteGeom {
             texture: UiTexture::Image(self.texture.image()),
             matrix: di.matrix.r,
@@ -315,6 +313,8 @@ impl CursorTrail {
             cursor_scale: [self.cursor_scale.x, self.cursor_scale.y],
             colours,
             blend,
+            sin,
+            cos,
         };
         let time = self.time;
         let exponent = self.params.fade_exponent;
@@ -386,6 +386,8 @@ mod tests {
             cursor_scale: [0.93, 0.93],
             colours: [[1.0; 4]; 4],
             blend: Blend::Alpha,
+            sin: 0.0,
+            cos: 1.0,
         };
         let m = osu_ui::Matrix3 { r: matrix };
         let (sin, cos) = (0.0f32.sin(), 0.0f32.cos());

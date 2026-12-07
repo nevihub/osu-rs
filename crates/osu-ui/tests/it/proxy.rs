@@ -86,3 +86,23 @@ fn a_proxy_of_a_container_draws_its_subtree_with_the_original_matrices() {
     assert_eq!(xs(&tree), vec![105.0], "drawn once, through the proxy of the container that holds the first proxy");
     common::assert_caches_and_emit(&tree, "container proxy");
 }
+
+#[test]
+fn a_removed_proxy_returns_the_original_to_its_place() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let a = boxed(&mut tree, root, 0.0);
+    let _b = boxed(&mut tree, root, 20.0);
+    tree.create_proxy(root, a);
+    tree.update();
+    assert_eq!(xs(&tree), vec![20.0, 0.0]);
+    assert!(tree.remove_proxy(a));
+    assert!(!tree.has_proxy(a));
+    assert!(!tree.remove_proxy(a), "it had no proxy any more");
+    tree.update();
+    assert_eq!(xs(&tree), vec![0.0, 20.0], "the original is painted where it stands again");
+    common::assert_caches_and_emit(&tree, "unproxied");
+    tree.create_proxy(root, a);
+    tree.update();
+    assert_eq!(xs(&tree), vec![20.0, 0.0], "CreateProxy may be called anew");
+}

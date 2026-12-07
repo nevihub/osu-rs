@@ -56,6 +56,8 @@ pub enum Blend {
     #[default]
     Alpha,
     Additive,
+    /// framework: `BlendingParameters.None` (source One, destination Zero: the quad replaces what is under it). Drawn by UI quads only.
+    None,
 }
 
 /// Which shader branch draws a shape. Kept in step with `shapes.wgsl`.
@@ -125,6 +127,9 @@ pub struct Scene {
 }
 
 fn blend_flag(b: Blend) -> bool {
+    if b == Blend::None {
+        todo!("osu-render: BlendingParameters.None for the older Scene API's shapes (only UI quads replace)");
+    }
     b == Blend::Additive
 }
 

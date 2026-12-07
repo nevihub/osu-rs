@@ -92,6 +92,9 @@ impl MenuTipDisplay {
         tree.set_spacing(flow.inner, v2(0.0, 2.0));
         tree.set_margin(flow.outer, MarginPadding::all(10.0));
         let d = MenuTipDisplay { root, flow };
+        // lazer: `ShowNextTip` runs in `LoadComplete`, after the panel and the flow are loaded: the tip's text is added to a loaded flow, so its
+        // pieces are alive only when the flow next updates, which a tip that is not shown (alpha 0) never does (the oracle's flow stays height 0)
+        tree.load_now(root);
         d.show_next_tip(tree);
         d
     }

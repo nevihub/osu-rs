@@ -13,9 +13,9 @@ pub(crate) struct UiGpu {
     sampler: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
     /// `[Mixture, Additive]`, for a pass with the frame's depth attachment.
-    pub pipelines: [wgpu::RenderPipeline; 2],
+    pub pipelines: [wgpu::RenderPipeline; 3],
     /// The same without a depth attachment (a buffered container's frame buffer).
-    pub pipelines_flat: [wgpu::RenderPipeline; 2],
+    pub pipelines_flat: [wgpu::RenderPipeline; 3],
     pass_bgl: wgpu::BindGroupLayout,
     /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
     pub pass_buf: GrowBuf,
@@ -82,12 +82,14 @@ impl UiGpu {
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<UiInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })];
         // framework: BlendingParameters.Mixture and .Additive (source alpha; the alpha channel adds up).
         let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-        let blend = |dst: wgpu::BlendFactor| wgpu::BlendState {
-            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: dst, operation: wgpu::BlendOperation::Add },
-            alpha: one,
+        // BlendingParameters.None: source One, destination Zero in both colour and alpha (the quad replaces what is under it).
+        let replace = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
+        let blend = |src: wgpu::BlendFactor, dst: wgpu::BlendFactor| match dst {
+            wgpu::BlendFactor::Zero => wgpu::BlendState { color: replace, alpha: replace },
+            _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
         };
         let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool| {
-            let target = [Some(wgpu::ColorTargetState { format, blend: Some(blend(dst)), write_mask: wgpu::ColorWrites::ALL })];
+            let target = [Some(wgpu::ColorTargetState { format, blend: Some(blend(wgpu::BlendFactor::SrcAlpha, dst)), write_mask: wgpu::ColorWrites::ALL })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -107,8 +109,8 @@ impl UiGpu {
                 cache: None,
             })
         };
-        let pipelines = [make("ui mixture", wgpu::BlendFactor::OneMinusSrcAlpha, true), make("ui additive", wgpu::BlendFactor::One, true)];
-        let pipelines_flat = [make("ui mixture flat", wgpu::BlendFactor::OneMinusSrcAlpha, false), make("ui additive flat", wgpu::BlendFactor::One, false)];
+        let pipelines = [make("ui mixture", wgpu::BlendFactor::OneMinusSrcAlpha, true), make("ui additive", wgpu::BlendFactor::One, true), make("ui none", wgpu::BlendFactor::Zero, true)];
+        let pipelines_flat = [make("ui mixture flat", wgpu::BlendFactor::OneMinusSrcAlpha, false), make("ui additive flat", wgpu::BlendFactor::One, false), make("ui none flat", wgpu::BlendFactor::Zero, false)];
         // framework: the texture sampler (linear, linear mipmaps, clamp), mip levels 0..MAX_MIPMAP_LEVELS.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("osu-render ui sampler"),

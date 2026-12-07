@@ -177,7 +177,14 @@ fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
     let mut p = 4;
     while p + 5 <= bin.len() {
         let kind = bin[p];
-        let len = u32_at(bin, p + 1).ok_or_else(|| bad("block size"))? as usize;
+        let mut len = u32_at(bin, p + 1).ok_or_else(|| bad("block size"))? as usize;
+        if kind == 1 {
+            // framework: SharpFNT reads the info block's fields in turn (14 fixed bytes, then the zero-terminated name) and carries on
+            // from where the last field ended, not from the declared size; four of lazer's Noto files declare it one byte too long.
+            let rest = bin.get(p + 5 + 14..).ok_or_else(|| bad("info block"))?;
+            let nul = rest.iter().position(|&b| b == 0).ok_or_else(|| bad("info block name"))?;
+            len = 14 + nul + 1;
+        }
         let block = bin.get(p + 5..p + 5 + len).ok_or_else(|| bad("block runs past the end"))?;
         match kind {
             2 => {
@@ -384,5 +391,27 @@ fn load_character(font: &Font, character: char, c: &RawGlyph) -> Option<UiImage>
     match font.texture_name {
         Some((store, namer)) => register_ui_image_in(store, Some(&namer(character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
         None => register_ui_image_in(UiStore::Fonts, Some(&format!("{}/{}", font.name, character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `.bin` whose info block declares one byte more than it holds (four of lazer's Noto fonts): the blocks after it are still found, as
+    /// SharpFNT's reader (fields in turn) finds them.
+    #[test]
+    fn an_info_block_declared_one_byte_long_is_read_as_its_fields() {
+        let mut bin = b"BMF\x03".to_vec();
+        let name = b"Noto\0";
+        bin.push(1);
+        bin.extend((14 + name.len() as u32 + 1).to_le_bytes());
+        bin.extend([0u8; 14]);
+        bin.extend(name);
+        bin.push(2);
+        bin.extend(15u32.to_le_bytes());
+        bin.extend([16, 0, 12, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        let parsed = parse_bin(&bin).expect("parses");
+        assert_eq!((parsed.line_height, parsed.base, parsed.page_count), (16, 12, 1));
     }
 }

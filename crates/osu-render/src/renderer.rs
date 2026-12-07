@@ -1663,7 +1663,7 @@ impl Renderer {
                     let flat = region.is_some();
                     let slot = region.map_or(0, |r| r.slot);
                     let mut cur_set = 0u32;
-                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 and 4: UI quads (mixture, additive)
+                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 5: UI quads (mixture, additive, none)
                     let mut bound = 0u32;
                     // The set of UI atlas pages bound to group 1 while UI batches run.
                     let mut ui_set = 0u32;
@@ -1697,18 +1697,18 @@ impl Renderer {
                         stats.draw_calls += 1;
                         stats.instances += count;
                     }
-                    Batch::Ui { first, count, set, additive } => {
+                    Batch::Ui { first, count, set, blend_mode } => {
                         // a picture that was removed since the frame was built draws nothing
                         if set >= PICTURE_SET_BASE && self.pictures.get((set - PICTURE_SET_BASE) as usize).and_then(Option::as_ref).is_none() {
                             i += 1;
                             continue;
                         }
                         let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
-                        let want = 3 + additive as u32;
-                        let was_ui = bound == 3 || bound == 4;
+                        let want = 3 + blend_mode as u32;
+                        let was_ui = (3..=5).contains(&bound);
                         if bound != want {
                             stats.pipeline_switches += 1;
-                            pass.set_pipeline(if flat { &ui.pipelines_flat[additive as usize] } else { &ui.pipelines[additive as usize] });
+                            pass.set_pipeline(if flat { &ui.pipelines_flat[blend_mode as usize] } else { &ui.pipelines[blend_mode as usize] });
                             bound = want;
                         }
                         let group = if set >= PICTURE_SET_BASE {

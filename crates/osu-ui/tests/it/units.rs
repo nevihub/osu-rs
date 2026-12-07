@@ -119,8 +119,19 @@ fn a_gradient_is_four_vertex_colours() {
 }
 
 #[test]
-#[should_panic(expected = "only Mixture and Additive exist")]
+#[should_panic(expected = "only Mixture, Additive and None exist")]
 fn strict_emit_stops_at_a_blending_the_scene_lacks() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let b = tree.add(root, Kind::Box);
+    tree.set_size(b, v2(30.0, 40.0));
+    tree.set_blending(b, BlendingParameters { source: osu_ui::colour::BlendFactor::Zero, destination: osu_ui::colour::BlendFactor::SrcAlpha, ..BlendingParameters::MIXTURE });
+    tree.update();
+    Emitter::new().emit(&tree, &mut Scene::new(), EmitOptions { strict: true });
+}
+
+#[test]
+fn blending_none_is_a_scene_blend_not_a_stop() {
     let mut tree = Tree::new();
     let root = tree.root();
     let b = tree.add(root, Kind::Box);

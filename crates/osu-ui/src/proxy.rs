@@ -38,6 +38,18 @@ impl Tree {
         self.sync_present(proxy);
     }
 
+    /// Disposes the proxy of `original` (`ProxyDrawable.Dispose`: the proxy leaves its parent and the original has no proxy any more, so
+    /// it is drawn where it stands again and `CreateProxy` may be called anew). Returns whether it had one.
+    pub fn remove_proxy(&mut self, original: NodeId) -> bool {
+        let found = (0..self.nodes.len()).find(|&i| self.nodes[i].proxy_of == Some(original) && self.nodes[i].parent.is_some());
+        let Some(i) = found else { return false };
+        let proxy = NodeId(i as _);
+        self.remove(proxy);
+        self.nodes[original.0 as usize].proxied = false;
+        self.sync_cflags(original);
+        true
+    }
+
     /// `Drawable.HasProxy`
     pub fn has_proxy(&self, id: NodeId) -> bool {
         self.nodes[id.0 as usize].proxied

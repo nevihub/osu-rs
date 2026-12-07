@@ -25,7 +25,7 @@
 //! -0.9, uploaded when a frame first draws them.
 //!
 //! Blending is the framework's `BlendingParameters.Mixture` (source alpha, one minus source alpha; alpha channel one,
-//! one) or `.Additive` ([`Blend::Alpha`] and [`Blend::Additive`]).
+//! one), `.Additive` or `.None` ([`Blend::Alpha`], [`Blend::Additive`] and [`Blend::None`]).
 
 use crate::scene::{Blend, Cmd, Color, Scene};
 use bytemuck::{Pod, Zeroable};
@@ -255,7 +255,8 @@ pub(crate) struct UiCmd {
     pub texture_coords: Option<[f32; 4]>,
     pub inflation: [f32; 2],
     pub blend_range: Option<[f32; 2]>,
-    pub additive: bool,
+    /// The blend mode: 0 Mixture, 1 Additive, 2 None (see [`Blend`]).
+    pub blend_mode: u8,
     pub wrap: [Wrap; 2],
     pub triangle: Option<[f32; 2]>,
     /// Kind (1 bar, 2 background) and index into the scene's shader records.
@@ -401,7 +402,7 @@ pub struct SpritePart {
 
 /// What the sprites of a [`UiSpriteRun`] share: a textured quad per sprite, centred on its position by the origin, sized by the
 /// texture and the sprite's scale, moved to window pixels by `matrix`. The numbers are the ones lazer's `CursorTrail` draw node uses
-/// (`TrailDrawNode.Draw`, without part rotation); [`SpriteGeom::quad`] is the quad one sprite stands for. A run is the same picture
+/// (`TrailDrawNode.Draw`); [`SpriteGeom::quad`] is the quad one sprite stands for. A run is the same picture
 /// as that many [`Scene::ui_quad`] calls, drawn with less work: the renderer forms the instances in one loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpriteGeom {
@@ -416,6 +417,10 @@ pub struct SpriteGeom {
     /// Vertex colours: bottom left, bottom right, top right, top left (straight alpha); a sprite's `fade` multiplies the alpha.
     pub colours: [[f32; 4]; 4],
     pub blend: Blend,
+    /// `MathF.Sin(angle)` and `MathF.Cos(angle)` of the parts' rotation about their own positions (`TrailDrawNode.angle`: `PartRotation` in
+    /// radians when `AllowPartRotation`, else 0, so `0.0` and `1.0`).
+    pub sin: f32,
+    pub cos: f32,
 }
 
 impl SpriteGeom {
@@ -428,8 +433,8 @@ impl SpriteGeom {
         let right = pos[0] + w * (1.0 - o[0]) * p.scale[0] * cs[0];
         let bottom = pos[1] + h * (1.0 - o[1]) * p.scale[1] * cs[1];
         let top = pos[1] - h * o[1] * p.scale[1] * cs[1];
-        // lazer: TrailDrawNode.rotateAround with no rotation (sin 0, cos 1)
-        let (sin, cos) = (0.0f32, 1.0f32);
+        // lazer: TrailDrawNode.rotateAround
+        let (sin, cos) = (self.sin, self.cos);
         let m = &self.matrix;
         let corner = |x: f32, y: f32| {
             let xt = x - pos[0];
@@ -514,7 +519,11 @@ pub(crate) fn ui_cmd(q: &UiQuad, shader: Option<(u32, u32)>, mask: u32) -> UiCmd
         texture_coords: q.texture_coords,
         inflation: q.inflation_percentage,
         blend_range: q.blend_range_override,
-        additive: q.blend == Blend::Additive,
+        blend_mode: match q.blend {
+            Blend::Alpha => 0,
+            Blend::Additive => 1,
+            Blend::None => 2,
+        },
         wrap: q.wrap,
         triangle: q.triangle,
         shader,

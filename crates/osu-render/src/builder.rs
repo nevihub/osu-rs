@@ -166,7 +166,7 @@ pub(crate) enum Batch {
     /// drawing them one after the other.
     Sliders { first: u32, count: u32 },
     /// UI quads `ui[first..first + count]`, all in UI atlas set `set` and one blend mode.
-    Ui { first: u32, count: u32, set: u32, additive: bool },
+    Ui { first: u32, count: u32, set: u32, blend_mode: u8 },
     /// The start (`begin`) or the end of a buffered container's content, `regions[region]`.
     Region { region: u32, begin: bool },
 }
@@ -222,7 +222,7 @@ pub(crate) struct FrameBuilder {
     pub window: [f32; 2],
     ui_run_start: usize,
     ui_run_set: u32,
-    ui_run_add: bool,
+    ui_run_add: u8,
     pub sliders: Vec<SliderInst>,
     pub batches: Vec<Batch>,
     pub slider_draws: Vec<SliderDraw>,
@@ -267,7 +267,7 @@ impl FrameBuilder {
             window: [1.0, 1.0],
             ui_run_start: 0,
             ui_run_set: 0,
-            ui_run_add: false,
+            ui_run_add: 0,
             sliders: Vec::new(),
             batches: Vec::new(),
             slider_draws: Vec::new(),
@@ -345,7 +345,7 @@ impl FrameBuilder {
         self.ui.clear();
         self.ui_run_start = 0;
         self.ui_run_set = 0;
-        self.ui_run_add = false;
+        self.ui_run_add = 0;
         self.sliders.clear();
         self.batches.clear();
         self.slider_draws.clear();
@@ -637,7 +637,7 @@ impl FrameBuilder {
                 first: self.ui_run_start as u32,
                 count: (self.ui.len() - self.ui_run_start) as u32,
                 set: self.ui_run_set,
-                additive: self.ui_run_add,
+                blend_mode: self.ui_run_add,
             });
         }
         self.ui_run_start = self.ui.len();
@@ -752,10 +752,10 @@ impl FrameBuilder {
         let coord = [coord[0] - inflation[0], coord[1] - inflation[1], coord[2] + inflation[0], coord[3] + inflation[1]];
         let blend_range = u.blend_range.unwrap_or(inflation);
 
-        if set != self.ui_run_set || u.additive != self.ui_run_add {
+        if set != self.ui_run_set || u.blend_mode != self.ui_run_add {
             self.flush_ui();
             self.ui_run_set = set;
-            self.ui_run_add = u.additive;
+            self.ui_run_add = u.blend_mode;
         }
         debug_assert!(u.mask <= 0xFFFF, "mask index {} exceeds u16", u.mask);
         let flags = if u.triangle.is_some() { 1u32 << 24 } else { 0 }

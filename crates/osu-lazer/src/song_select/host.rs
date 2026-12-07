@@ -441,6 +441,8 @@ impl SongSelectHost {
                     HostKey::Backspace => Some(Key::parse("BackSpace")),
                     HostKey::Up => Some(Key::parse("Up")),
                     HostKey::Down => Some(Key::parse("Down")),
+                    HostKey::PageUp => Some(Key::parse("PageUp")),
+                    HostKey::PageDown => Some(Key::parse("PageDown")),
                     HostKey::Left => Some(Key::parse("Left")),
                     HostKey::Right => Some(Key::parse("Right")),
                     HostKey::Shift => Some(Key::LSHIFT),

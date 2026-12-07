@@ -205,13 +205,16 @@ pub(crate) fn corners(c: &ColourInfo) -> Corners<[f32; 4]> {
 
 /// What a leaf draws, ready to push into a scene.
 pub(crate) fn blend_of(b: &BlendingParameters, strict: bool, name: &str) -> (Blend, bool) {
-    if b.destination == BlendFactor::One {
+    if b.source == BlendFactor::One && b.destination == BlendFactor::Zero && b.source_alpha == BlendFactor::One && b.destination_alpha == BlendFactor::Zero {
+        // framework: BlendingParameters.None (the quad replaces what is under it)
+        (Blend::None, false)
+    } else if b.destination == BlendFactor::One {
         (Blend::Additive, false)
     } else if b.destination == BlendFactor::OneMinusSrcAlpha {
         (Blend::Alpha, false)
     } else {
         if strict {
-            todo!("osu-render: blending {b:?} (only Mixture and Additive exist) on node {name:?}");
+            todo!("osu-render: blending {b:?} (only Mixture, Additive and None exist) on node {name:?}");
         }
         (Blend::Alpha, true)
     }

@@ -56,29 +56,11 @@ def collapse_banner(nodes):
     return nodes
 
 
-def hide_unlaid(nodes):
-    """What is under a tip panel that is not shown (alpha 0) is not laid out by lazer (`MenuTipDisplay` is skipped by the update), so its
-    text flow is as tall as before the first layout. Nothing of it can be seen; this port has laid it out. The geometry of those nodes is
-    set to the same placeholder in both documents (run on the oracle dump by `prune`, and on ours with `--hide-only`)."""
-    hidden = []
-    for n in nodes:
-        path = n["path"]
-        if n["type"] == "MenuTipDisplay" and not n.get("present"):
-            hidden.append(path)
-            continue
-        if any(path.startswith(h + ".") for h in hidden):
-            n["quad"] = [0.0] * 8
-            n["draw_size"] = [0.0, 0.0]
-            n["size"] = [0.0, 0.0]
-            n.pop("texture_rect", None)
-    return nodes
-
-
 def prune(nodes):
     """DFS-ordered nodes -> kept nodes with re-indexed paths."""
     if not nodes:
         return nodes
-    nodes = hide_unlaid(collapse_banner(nodes))
+    nodes = collapse_banner(nodes)
     root_type_is_screen = nodes[0]["type"] == "MainMenu"
     root = nodes[0]["path"]
     dropped = []          # old path prefixes that are gone
@@ -115,18 +97,15 @@ def prune(nodes):
 
 def main(argv):
     args = list(argv[1:])
-    hide_only = "--hide-only" in args
-    args = [a for a in args if a != "--hide-only"]
     if len(args) != 2:
         print(__doc__)
         return 2
     with open(args[0], encoding="utf-8") as f:
         d = json.load(f)
     for s in d["snapshots"]:
-        s["nodes"] = hide_unlaid(s["nodes"]) if hide_only else prune(s["nodes"])
+        s["nodes"] = prune(s["nodes"])
         s["node_count"] = len(s["nodes"])
-    if not hide_only:
-        d["root"] = "pruned to the ported nodes: %s" % d.get("root", "")
+    d["root"] = "pruned to the ported nodes: %s" % d.get("root", "")
     os.makedirs(os.path.dirname(os.path.abspath(args[1])), exist_ok=True)
     with open(args[1], "w", encoding="utf-8") as f:
         json.dump(d, f)

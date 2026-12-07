@@ -1728,6 +1728,8 @@ impl ModSelect {
             let nav = match (key.map(Key::name), edit) {
                 (Some("Up"), _) => Some(NavKey::Up),
                 (Some("Down"), _) => Some(NavKey::Down),
+                (Some("PageUp"), _) => Some(NavKey::PageUp),
+                (Some("PageDown"), _) => Some(NavKey::PageDown),
                 (Some("Enter"), _) => Some(NavKey::Enter),
                 (Some("Escape"), _) => Some(NavKey::Escape),
                 (_, Some(EditKey::Home)) => Some(NavKey::Home),

@@ -380,8 +380,8 @@ impl MainMenuScreen {
         i.buttons.set_state(tree, rep, ButtonSystemState::Exit);
         // `base.OnExiting` (OsuScreen): `onExitingLogo()` = `logo.AppendAnimatingAction(() => LogoExiting(logo), false)`: the logo's transforms
         // are cleared at once, and MainMenu.LogoExiting drops the logo's proxy
-        // shortcut: the proxy stays in `logoTarget` (the framework's proxy can not be moved back to the game's logo container, a change in
-        // osu-ui), upgrade when `Tree` can return a proxy.
+        // lazer: MainMenu.cs LogoExiting: `logoProxy?.Dispose()`
+        tree.remove_proxy(i.logo.node());
         tree.clear_transforms(i.logo.node(), None);
         // OverlayActivationMode.Value = Disabled
         i.ticker.hide(tree);

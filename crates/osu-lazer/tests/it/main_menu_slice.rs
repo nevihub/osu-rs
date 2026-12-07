@@ -51,10 +51,7 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) ->
     let ours = temp(&format!("{name}.ours.json"));
     let gold = temp(&format!("{name}.gold.json"));
     slice.write_document(&raw).expect("write the dump");
-    let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", "--hide-only", raw.to_str()?, ours.to_str()?])?;
-    if !ok {
-        panic!("python could not prepare our dump: {text}");
-    }
+    std::fs::copy(&raw, &ours).expect("copy our dump");
     let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
     if !ok {
         panic!("python could not prune the golden: {text}");
