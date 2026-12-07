@@ -111,6 +111,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "show_unicode" => s.show_unicode = *v,
             "prefer_24_hour" => s.prefer_24_hour = *v,
             "check_updates" => s.check_updates = *v,
+            "startup_tips" => s.startup_tips = *v,
             "online_downloads" => s.online_downloads = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
@@ -237,6 +238,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("show_unicode").set_silent(s.show_unicode);
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
     m.flag("check_updates").set_silent(s.check_updates);
+    m.flag("startup_tips").set_silent(s.startup_tips);
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
     m.choice("screenshot_format").set_silent(usize::from(s.screenshot_png));
     m.choice("stats_style").set_silent(usize::from(s.stats_style.min(1)));

@@ -206,6 +206,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("prefer_24_hour", true, true),
     // osu-rs: the update check at start (lazer checks whenever it is a deployed build; there is no switch)
     flag_spec("check_updates", true, true),
+    // osu-rs: the startup tips (Bluetooth sound, integrated GPU, battery); shown only with `app_extras`
+    flag_spec("startup_tips", true, true),
     // MenuCursorContainer: turns while a button is held
     flag_spec("cursor_rotation", true, true),
     // MenuTipDisplay is not ported

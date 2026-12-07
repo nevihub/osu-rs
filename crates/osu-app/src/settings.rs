@@ -290,6 +290,8 @@ pub struct Settings {
     /// Look for a newer release when osu-rs starts, and download it in the background (lazer: always, for a deployed build; the
     /// switch is osu-rs's). Off: no web request at all. Default on.
     pub check_updates: bool,
+    /// Say once at startup, in one line, when the PC is set up in a way that hurts osu! (Bluetooth sound, integrated GPU, battery). Default on.
+    pub startup_tips: bool,
     /// The release stream (lazer: `OsuSetting.ReleaseStream`): `true` also offers the `-beta` releases, `false` only the others.
     pub release_beta: bool,
     /// lazer: `OsuSetting.ScreenshotFormat`: `true` saves PNG, `false` JPG (lazer's default, quality 92).
@@ -379,6 +381,7 @@ impl Default for Settings {
             show_unicode: false,
             prefer_24_hour: true,
             check_updates: true,
+            startup_tips: true,
             release_beta: true,
             screenshot_png: false,
             intro_sequence: 2,
@@ -478,6 +481,7 @@ impl Settings {
             "show_unicode": self.show_unicode,
             "prefer_24_hour_time": self.prefer_24_hour,
             "check_for_updates": self.check_updates,
+            "startup_tips": self.startup_tips,
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
             "stats_overlay_style": name_at(&["Beside", "FpsBox"], self.stats_style),
@@ -694,6 +698,9 @@ impl Settings {
         }
         if let Some(b) = flag("check_for_updates") {
             s.check_updates = b;
+        }
+        if let Some(b) = flag("startup_tips") {
+            s.startup_tips = b;
         }
         if let Some(r) = v.get("release_stream").and_then(Value::as_str) {
             s.release_beta = !r.eq_ignore_ascii_case("release");

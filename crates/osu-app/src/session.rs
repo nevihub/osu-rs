@@ -18,6 +18,23 @@ pub(crate) fn post_notice(text: String) {
     }
 }
 
+/// Messages meant for the menu only (the startup tips): they wait while a play runs, so a late one never shows mid-play.
+static MENU_NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues a message for the menu that is not about the sound device (the startup tips); logged without the audio prefix.
+pub(crate) fn post_plain_notice(text: String) {
+    crate::diag_warn!("{text}");
+    if let Ok(mut n) = MENU_NOTICES.lock() {
+        n.push(text);
+    }
+}
+
+/// The next waiting menu-only message, if any.
+pub(crate) fn take_menu_notice() -> Option<String> {
+    let mut n = MENU_NOTICES.lock().ok()?;
+    if n.is_empty() { None } else { Some(n.remove(0)) }
+}
+
 /// The next waiting sound-device message, if any.
 pub(crate) fn take_notice() -> Option<String> {
     let mut n = NOTICES.lock().ok()?;

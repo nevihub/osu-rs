@@ -261,6 +261,8 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             choice(tree, input, sx, flow, m, "Release stream", "release_stream");
             keywords(sx, &["version"]);
             flag(tree, input, sx, flow, m, "Check for updates when osu-rs starts", "check_updates");
+            // osu-rs: lazer has no such setting; this row exists only with app_extras, so the oracle compares never see it
+            flag(tree, input, sx, flow, m, "Startup tips (osu-rs extra)", "startup_tips");
             let check = c.check_updates.clone();
             settings_button_ex(tree, input, sx, flow, "Check for updates", ButtonOpts::NORMAL, Box::new(move || check()));
         }

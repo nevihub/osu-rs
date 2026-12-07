@@ -1132,6 +1132,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let use_render_thread = self.args.render_thread || set.render_thread;
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
         println!("adapter: {} ({:?}), present mode: {:?}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), if use_render_thread { "on" } else { "off" });
+        crate::startup_tips::adapter_ready(r.adapter_name());
         diag::session_set(
             "gfx",
             serde_json::json!({
@@ -1212,6 +1213,14 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                     menu.screens.notice = Some(crate::notice::Notice::new(msg.text));
                 }
             }
+        }
+        // A startup tip shows on the menu only; during a play it waits.
+        if self.play.is_none()
+            && let Some(menu) = self.menu.as_mut()
+            && menu.screens.notice.is_none()
+            && let Some(text) = crate::session::take_menu_notice()
+        {
+            menu.screens.notice = Some(crate::notice::Notice::new(text));
         }
         // A sound-device message (no device, exclusive refused) waits until there is a screen to show it on.
         if (self.play.is_some() || self.menu.is_some())
