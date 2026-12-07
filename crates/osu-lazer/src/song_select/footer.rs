@@ -134,6 +134,8 @@ impl Footer {
         let p = env.provider;
         let events: Rc<RefCell<Vec<FooterEvent>>> = Rc::default();
         let root = named(tree, parent, "ScreenFooter");
+        // lazer: ScreenFooter.UpdateSubTreeMasking => false
+        tree.set_skip_masking(root, true);
         tree.set_relative_size_axes(root, Axes::X);
         tree.set_width(root, 1.0);
         tree.set_height(root, HEIGHT);

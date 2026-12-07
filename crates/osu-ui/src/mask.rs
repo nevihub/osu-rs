@@ -10,7 +10,9 @@
 //! framework does. The pass here is incremental: the framework's walk revisits everything but only recomputes a node whose
 //! `maskingBacking` was invalidated (by `DrawInfo`, `RequiredParentSizeToFit` and `Presence` invalidations) or whose bounds changed, and
 //! a bounds change always comes with a `DrawInfo` invalidation of the node. So the pass starts at the nodes invalidated since the last
-//! one (`Tree::mask_roots`) and walks down through the stale composites. Only composites are tracked (nothing in the tree reads a
+//! one (`Tree::mask_roots`) and walks down through the stale composites; a composite whose `ChildMaskingBounds` changed since its children were
+//! last checked (`children_mask_last`) re-checks them too (`lastMaskingBounds`), and a `Presence` invalidation always queues the node
+//! (`inv_mask_presence`), because a node skipped while not present stays invalid and would never be queued again. Only composites are tracked (nothing in the tree reads a
 //! leaf's flag).
 //!
 //! shortcut: `HasProxy` nodes take their parent's bounds (`proxy.ComputeMaskingBounds()` is not followed), `BufferedContainer`'s
@@ -53,6 +55,13 @@ impl Tree {
     /// `protected override bool ComputeIsMaskedAway(RectangleF) => false` of a drawable (`ShearAligningWrapper`, ...).
     pub fn set_never_masked_away(&mut self, id: NodeId, never: bool) {
         self.n(id).never_masked_away = never;
+        self.inv_mask_subtree(id);
+    }
+
+    /// `public override bool UpdateSubTreeMasking() => false` (`ScreenFooter`, `OsuPlayfield`, `DrawableHitObject`): the node's own flag and
+    /// those of everything below it keep the value they have (never masked away when they were never evaluated).
+    pub fn set_skip_masking(&mut self, id: NodeId, skip: bool) {
+        self.n(id).skip_masking = skip;
         self.inv_mask_subtree(id);
     }
 
@@ -100,6 +109,15 @@ impl Tree {
             n.mask_valid = false;
             self.mask_roots.push(id);
         }
+    }
+
+    /// `Invalidation.Presence`: as `inv_mask`, but queued even when the flag is already invalid. A node the pass skipped while it was not
+    /// present stays invalid and was dropped from the queue; nothing else would visit it once it is present again.
+    pub(crate) fn inv_mask_presence(&mut self, id: NodeId) {
+        let n = &mut self.nodes[id.0 as usize];
+        n.child_mask_bounds = None;
+        n.mask_valid = false;
+        self.mask_roots.push(id);
     }
 
     /// As `inv_mask`, for a node and every alive node below it (a node that comes alive or present, or a changed root).
@@ -179,7 +197,7 @@ impl Tree {
 
     /// framework: Drawable.UpdateSubTreeMasking / CompositeDrawable.UpdateSubTreeMasking for the composites below a reached node.
     fn mask_visit(&mut self, id: NodeId) {
-        if !self.hot[id.0 as usize].present() {
+        if !self.hot[id.0 as usize].present() || self.nodes[id.0 as usize].skip_masking {
             return;
         }
         let bounds = self.compute_masking_bounds(id);
@@ -195,10 +213,20 @@ impl Tree {
         if n.masked_away || n.alive.is_empty() || !self.requires_children_update(id) {
             return;
         }
+        // The bounds handed to the children changed since they were last checked (a masking ancestor grew, or this node just stopped
+        // being masked away): the framework compares `lastMaskingBounds` of every child each frame, so a child whose own geometry did
+        // not change must be re-checked too. Only on a change, so a steady tree stays untouched.
+        let child_bounds = self.child_masking_bounds(id);
+        let stale_children = self.nodes[id.0 as usize].children_mask_last != Some(child_bounds);
+        self.nodes[id.0 as usize].children_mask_last = Some(child_bounds);
         let mut i = 0;
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
             i += 1;
+            let cn = &mut self.nodes[c.0 as usize];
+            if stale_children && cn.kind.is_composite() {
+                cn.mask_valid = false;
+            }
             let cn = &self.nodes[c.0 as usize];
             // a child whose flag is still valid is unchanged: its bounds only change with a `DrawInfo` invalidation
             if cn.kind.is_composite() && !cn.mask_valid && cn.proxy_of.is_none() {
@@ -219,7 +247,7 @@ impl Tree {
             if h.parent == crate::cache::NO_PARENT {
                 return true;
             }
-            if !self.requires_children_update(NodeId(h.parent)) {
+            if self.nodes[h.parent as usize].skip_masking || !self.requires_children_update(NodeId(h.parent)) {
                 return false;
             }
             cur = h.parent;

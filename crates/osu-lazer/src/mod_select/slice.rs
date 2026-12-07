@@ -341,6 +341,8 @@ pub fn build_screen_footer(tree: &mut Tree, input: &mut InputManager, parent: No
     let song_env = SongEnv { glyphs: Glyphs::load(assets), circulars, hover_playback: playback, provider: crate::song_select::theme::OverlayColourProvider::BLUE, mod_icons: Default::default() };
     let _ = env;
     let root = named(tree, parent, "ScreenFooter");
+    // lazer: ScreenFooter.UpdateSubTreeMasking => false
+    tree.set_skip_masking(root, true);
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_width(root, 1.0);
     tree.set_height(root, 50.0);

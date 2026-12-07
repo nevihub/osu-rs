@@ -216,3 +216,62 @@ fn glowing_buffered_node_inflates_its_quad_and_draws_children_in_white() {
     let ci = tree.draw_colour_info(child);
     assert_eq!(ci.colour, ColourInfo::WHITE);
 }
+
+/// `UpdateSubTreeMasking() => false` (`ScreenFooter`): nothing below the node is ever evaluated, even when a descendant is invalidated on its own.
+#[test]
+fn skipped_masking_subtree_is_never_masked_away() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(400.0, 400.0));
+    let top = tree.add(root, Kind::Container);
+    tree.set_skip_masking(top, true);
+    let row = tree.add(top, Kind::Container);
+    tree.set_masking(row, true);
+    tree.set_position(row, v2(1000.0, 1000.0));
+    tree.set_size(row, v2(100.0, 20.0));
+    let b = tree.add(row, Kind::Box);
+    tree.set_size(b, v2(10.0, 10.0));
+    tree.update();
+    tree.set_alpha(row, 0.0);
+    tree.update();
+    tree.set_alpha(row, 1.0);
+    tree.update();
+    assert!(!tree.is_masked_away(top) && !tree.is_masked_away(row), "far outside the screen, yet never evaluated");
+    assert!(tree.is_updated(b));
+}
+
+/// The masking flag of a composite that was not present when the pass reached it is recomputed once it becomes present, and a masking
+/// ancestor that grows reaches children whose own geometry did not change (`UpdateSubTreeMasking` compares every child's `lastMaskingBounds`
+/// each frame); the child's own children update again.
+#[test]
+fn masked_away_flag_follows_a_growing_masking_ancestor() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(400.0, 400.0));
+    let top = tree.add(root, Kind::Container);
+    tree.set_alpha(top, 0.0);
+    let menu = tree.add(top, Kind::Container);
+    tree.set_masking(menu, true);
+    tree.set_size(menu, v2(100.0, 0.0));
+    let mid = tree.add(menu, Kind::Container);
+    let row = tree.add(mid, Kind::Container);
+    tree.set_masking(row, true);
+    tree.set_position(row, v2(0.0, 10.0));
+    tree.set_size(row, v2(100.0, 20.0));
+    let b = tree.add(row, Kind::Box);
+    tree.set_size(b, v2(10.0, 10.0));
+    tree.update();
+    tree.update();
+    // the menu grows while `top` is not present; then `top` fades in
+    tree.set_height(menu, 50.0);
+    tree.update();
+    tree.set_alpha(top, 1.0);
+    tree.update();
+    assert!(!tree.is_masked_away(row), "the row is inside the grown menu");
+    tree.transform_to(b, Member::Alpha, Value::F32(0.5), 100.0, Easing::None);
+    tree.update();
+    assert!(tree.is_updated(b));
+    tree.set_height(menu, 0.0);
+    tree.update();
+    assert!(tree.is_masked_away(row), "and masked away again when the menu shrinks");
+}

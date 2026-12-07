@@ -312,7 +312,7 @@ impl Tree {
         }
         self.hot[id.0 as usize].set_present(now);
         // Invalidation.Presence
-        self.inv_mask(id);
+        self.inv_mask_presence(id);
         if now {
             self.load_dirty = true;
             // while not present the subtree was skipped by `refresh`

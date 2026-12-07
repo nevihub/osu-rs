@@ -221,9 +221,6 @@ impl ContextMenu {
             self.rows.push(row);
             self.foregrounds.push(foreground);
         }
-        for &row in &self.rows {
-            never_masked_away(tree, row);
-        }
         let total = (y + VERTICAL_PADDING * 2.0).min(MAX_HEIGHT);
         let content_height = y + VERTICAL_PADDING * 2.0;
         for n in [self.parts.items, self.parts.scroll_content] {
@@ -293,18 +290,5 @@ impl ContextMenu {
     /// The entry the user chose since the last call.
     pub fn take_chosen(&self) -> Option<usize> {
         self.state.chosen.take()
-    }
-}
-
-/// `set_never_masked_away` for `node` and everything below it. The menu grows from height 0 (`UpdateSize`), so the rows' first masking
-/// pass finds them outside the menu; osu-ui does not re-check a descendant whose own geometry did not change when an ancestor's
-/// masking bounds grow, so a row would stay "masked away" and stop updating its children (its hover fades would never run).
-// shortcut: the rows are never culled; osu-ui's masking pass should re-check descendants when an ancestor's clip bounds change
-// (proposal in the report), then this can go
-fn never_masked_away(tree: &mut Tree, node: NodeId) {
-    tree.set_never_masked_away(node, true);
-    let children = tree.node(node).children.clone();
-    for c in children {
-        never_masked_away(tree, c);
     }
 }

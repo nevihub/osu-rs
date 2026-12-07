@@ -348,6 +348,8 @@ pub struct Node {
     pub mask_valid: bool,
     /// `Drawable.lastMaskingBounds`
     pub mask_last: Option<RectF>,
+    /// The `ChildMaskingBounds` the composite children were last checked against (`mask_visit`).
+    pub children_mask_last: Option<RectF>,
     /// `CompositeDrawable.childMaskingBoundsBacking` (`None` = invalid)
     pub child_mask_bounds: Option<RectF>,
     /// `!CompositeDrawable.childrenSizeDependencies.IsValid` of a composite without `AutoSizeAxes` (with them `autosize_dirty` says it).
@@ -356,6 +358,8 @@ pub struct Node {
     pub always_update_children: bool,
     /// `protected override bool ComputeIsMaskedAway(RectangleF) => false` (`SettingsPanel`'s sidebar, `ShearAligningWrapper`, ...).
     pub never_masked_away: bool,
+    /// `UpdateSubTreeMasking() => false`: the masking pass skips the node and everything below it
+    pub skip_masking: bool,
 
     pub position: Vec2,
     pub size: Vec2,
@@ -558,10 +562,12 @@ impl Node {
             masked_away: false,
             mask_valid: false,
             mask_last: None,
+            children_mask_last: None,
             child_mask_bounds: None,
             csd_invalid: false,
             always_update_children: false,
             never_masked_away: false,
+            skip_masking: false,
         }
     }
 
