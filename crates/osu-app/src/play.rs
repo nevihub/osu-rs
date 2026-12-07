@@ -453,7 +453,7 @@ impl PlayMode {
             let x = j.time_offset / j.gameplay_rate;
             self.err_count += 1;
             self.err_sum += j.time_offset;
-            self.err_series.push(HitSample { time_ms: planned, error_ms: j.time_offset });
+            self.err_series.push(HitSample { time_ms: planned, error_ms: j.time_offset, result: j.result });
             let next_mean = self.ur_mean + (x - self.ur_mean) / f64::from(self.err_count);
             self.ur_sum_squares += (x - self.ur_mean) * (x - next_mean);
             self.ur_mean = next_mean;
@@ -774,6 +774,12 @@ impl Judging for PlayMode {
             tail_hit: s.count(HitResult::SliderTailHit),
             // Only the slider tails: the result `IgnoreMiss` also stands for other ignored misses.
             tail_miss: self.tail_misses,
+            spinner: crate::scores::SpinnerCounts {
+                small_hit: s.count(HitResult::SmallBonus),
+                small_max: self.judge.score_setup().maximum_statistics[HitResult::SmallBonus.index()],
+                large_hit: s.count(HitResult::LargeBonus),
+                large_max: self.judge.score_setup().maximum_statistics[HitResult::LargeBonus.index()],
+            },
             max_basic: self.judge.score_setup().max_basic_judgements,
             mean_error_ms: (self.err_count > 0).then(|| self.err_sum / n),
             unstable_rate: (self.err_count > 0).then(|| 10.0 * (self.ur_sum_squares / n).sqrt()),

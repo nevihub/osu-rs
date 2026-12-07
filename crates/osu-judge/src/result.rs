@@ -277,12 +277,15 @@ pub struct ScoreSetup {
     /// lazer: the sum of `MaximumStatistics` over the basic results (`ScoreInfoExtensions.getDisplayScore`'s `maxBasicJudgements`):
     /// what the classic score conversion needs.
     pub max_basic_judgements: u32,
+    /// lazer: `ScoreProcessor.MaximumStatistics`: how many results of each kind a perfect play raises (by max result), indexed by
+    /// [`HitResult::index`]. The results screen's statistics rows read it (`maximum_statistics` of `ScoreInfo`).
+    pub maximum_statistics: [u32; HitResult::COUNT],
 }
 
 impl ScoreSetup {
     /// No map: nothing to normalise by (progress is 1 until a result counts), multiplier 1.
     pub const NONE: ScoreSetup =
-        ScoreSetup { multiplier: 1.0, maximum_base_score: 0.0, maximum_accuracy_judgement_count: 0, maximum_combo_portion: 0.0, maximum_total_score: 0, maximum_combo: 0, max_basic_judgements: 0 };
+        ScoreSetup { multiplier: 1.0, maximum_base_score: 0.0, maximum_accuracy_judgement_count: 0, maximum_combo_portion: 0.0, maximum_total_score: 0, maximum_combo: 0, max_basic_judgements: 0, maximum_statistics: [0; HitResult::COUNT] };
 
     /// The simulated perfect play of `map`.
     pub fn simulate(map: &PlayableBeatmap) -> ScoreSetup {
@@ -308,6 +311,7 @@ impl ScoreSetup {
             maximum_total_score: sim.total_score,
             maximum_combo: sim.max_combo,
             max_basic_judgements: (0..HitResult::COUNT).filter(|&i| HitResult::ALL[i].is_basic()).map(|i| sim.counts[i]).sum(),
+            maximum_statistics: sim.counts,
         }
     }
 }

@@ -168,6 +168,8 @@ pub struct HitSample {
     pub time_ms: f64,
     /// Hit time minus object time in ms (negative: early).
     pub error_ms: f64,
+    /// The result the judge gave this hit (lazer: `HitEvent.Result`).
+    pub result: osu_judge::HitResult,
 }
 
 /// The numbers of the result screen.
@@ -184,6 +186,8 @@ pub struct Summary {
     pub tick_miss: u32,
     pub tail_hit: u32,
     pub tail_miss: u32,
+    /// lazer: the spinner results (`SmallBonus` / `LargeBonus`) and what a perfect play has.
+    pub spinner: crate::scores::SpinnerCounts,
     /// lazer: the number of basic results of a perfect play (`MaximumStatistics`), what the classic score needs; 0: not known.
     pub max_basic: u32,
     /// Mean timing error of the hits in ms (negative: early). `None` without hits.
@@ -468,7 +472,7 @@ mod summary_tests {
     use super::*;
 
     fn h(e: f64) -> HitSample {
-        HitSample { time_ms: 0.0, error_ms: e }
+        HitSample { time_ms: 0.0, error_ms: e, result: osu_judge::HitResult::Great }
     }
 
     #[test]

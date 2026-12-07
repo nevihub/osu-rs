@@ -46,6 +46,8 @@ fn record(md5: &str, mods: &[&str], rate: f64) -> osu_app::scores::ScoreRecord {
         rank: "A".into(),
         unstable_rate: None,
         hit_errors: Vec::new(),
+        hit_results: Vec::new(),
+        spinner: Default::default(),
     }
 }
 

@@ -532,6 +532,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     scene: Scene,
     last: Instant,
     start: Instant,
+    /// lazer: `HotkeyRetryOverlay` of the results screen: the held quick-retry key and its black fill.
+    retry_hold: crate::play_keys::RetryHold,
     /// Set when the menu is done: a play was chosen or the player quit. The window's owner takes it.
     pub(crate) exit: Option<MenuExit>,
     script: Vec<String>,
@@ -616,6 +618,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             scene: Scene::new(),
             last: now,
             start: now,
+            retry_hold: crate::play_keys::RetryHold::default(),
             exit: None,
             script: script.unwrap_or_default(),
             script_next: now,
@@ -851,9 +854,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let osu_bytes = self.lib.read_osu(launch.difficulty).ok();
         // lazer: `ScoreInfo.HitEvents` come from the replay: the play's own judgements, or the saved replay judged again. A score with
         // no replay (saved before replays were kept) gets events rebuilt from its hit errors.
-        // shortcut: those rebuilt events have no positions (no heatmap points) and the window decides each result; they go once the old
-        // scores are gone
-        let rebuilt = |r: &crate::scores::ScoreRecord, od: f64| lazer_flow::hit_events(&r.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect::<Vec<_>>(), od, r.rate);
+        // those rebuilt events have the judge's own results when the line kept them, and no positions (no heatmap points)
+        let rebuilt = |r: &crate::scores::ScoreRecord, od: f64| lazer_flow::hit_events(&r.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect::<Vec<_>>(), &r.hit_results, od, r.rate);
         let events = |r: &crate::scores::ScoreRecord, od: f64| -> Vec<osu_lazer::results::data::HitEvent> {
             if let (Some(p), Some(b)) = (crate::replays::path_of(r), osu_bytes.as_deref()) {
                 match crate::replays::read(&p).and_then(|o| crate::replays::hit_events_of(&o, b)) {
@@ -916,7 +918,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let (w, h) = r.size();
         if let Some(l) = self.lazer.as_mut() {
             // lazer: `PlayerLoader.BACKGROUND_BLUR` and `ResultsScreen.BACKGROUND_BLUR`
-            l.set_flow_blur(if self.screen == LazerScreen::Results { osu_lazer::song_select::background::RESULTS_BLUR } else { osu_lazer::song_select::background::LOADER_BLUR });
+            let blur = match self.screen {
+                LazerScreen::Results => self.flow.results.as_ref().map_or(osu_lazer::song_select::background::RESULTS_BLUR, |r| r.blur()),
+                _ => self.flow.loader.as_ref().map_or(osu_lazer::song_select::background::LOADER_BLUR, |l| l.blur()),
+            };
+            l.set_flow_blur(blur);
             l.pump_picture(r);
         }
         let t0 = Instant::now();
@@ -937,6 +943,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         for a in results.into_iter().flatten() {
             self.results_action(a);
         }
+        // lazer: `HoldToConfirmOverlay` fires `Action` once the hold is full (`player.Restart(true)`: the same map again), and fades the
+        // sound with its progress
+        let now = self.start.elapsed().as_secs_f64() * 1000.0;
+        if self.screen != LazerScreen::Results || self.flow.results.is_none() {
+            self.retry_hold = crate::play_keys::RetryHold::default();
+        } else if self.retry_hold.fired_with(now, crate::settings::hold_delay()) {
+            self.results_action(ResultsAction::Retry);
+        }
+        crate::track_fx::set_hold_progress(Some(self.retry_hold.progress_with(now, crate::settings::hold_delay())).filter(|p| *p > 0.0));
     }
 
     fn flow_sample(&mut self, s: &osu_lazer::song_select::host::HostSample) {
@@ -1057,6 +1072,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             return;
         }
         let PhysicalKey::Code(code) = event.physical_key else { return };
+        // lazer: `ResultsScreen` adds a `HotkeyRetryOverlay` for a play's results: `BeginConfirm` on the QuickRetry key, `AbortConfirm` on its release
+        if code == crate::keys::active().quick_retry && self.screen == LazerScreen::Results && self.flow.results.is_some() {
+            let now = self.start.elapsed().as_secs_f64() * 1000.0;
+            if event.state == ElementState::Pressed {
+                self.retry_hold.press(now);
+            } else {
+                self.retry_hold.release_with(now, crate::settings::hold_delay());
+            }
+        }
         let Some(k) = lazer_menu::ui_key(code) else { return };
         let down = event.state == ElementState::Pressed;
         if let Some(run) = self.flow.loader.as_mut() {
@@ -1870,6 +1894,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             if let Some(run) = self.flow.results.as_mut() {
                 run.draw(&mut self.scene);
+            }
+            // lazer: `HotkeyRetryOverlay` fades the screen to black while the key is held (above the screens, below the cursor of the app's own)
+            let fade = self.retry_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()) as f32;
+            if fade > 0.0 {
+                self.scene.set_window_space(true);
+                self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
+                self.scene.set_window_space(false);
             }
             if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
                 println!("flow draw took {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);

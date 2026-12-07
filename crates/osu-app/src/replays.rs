@@ -208,6 +208,8 @@ mod tests {
             rank: "A".into(),
             unstable_rate: None,
             hit_errors: vec![],
+            hit_results: vec![],
+            spinner: Default::default(),
         }
     }
 

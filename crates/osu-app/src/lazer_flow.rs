@@ -253,6 +253,8 @@ pub struct LoaderRun {
     level: Level,
     ignore_user_settings: bool,
     user_dim: f32,
+    /// `Background.BlurAmount` the screen asked for (`PlayerLoader.Update`: 15, or 0 while the visual settings are hovered).
+    blur: f32,
 }
 
 /// When the difficulty cache's answer reaches the screen (lazer: a background task; the slice uses 600 ms).
@@ -307,6 +309,11 @@ impl LoaderRun {
         self.user_dim = dim;
     }
 
+    /// The blur of the picture behind the screen now (`PlayerLoader.BACKGROUND_BLUR`, none while the visual settings are hovered).
+    pub fn blur(&self) -> f32 {
+        self.blur
+    }
+
     /// The grey level of the picture behind the screen now (`ApplyToBackground`: the brightness, and the user's dim unless the screen
     /// ignores it).
     pub fn level(&self) -> f32 {
@@ -352,16 +359,19 @@ impl LoaderRun {
                 PlayerLoaderEvent::HitsoundVolumeChanged(v) => out.push(LoaderAction::HitsoundVolume(v)),
                 PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),
                 PlayerLoaderEvent::AdjustVolume { delta, precise } => out.push(LoaderAction::AdjustVolume { delta, precise }),
-                PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, .. }) => {
-                    // shortcut: the picture is the song select's, blurred once at its own amount; the loader's blur (15, none while the
-                    // visual settings are hovered) is not applied. Upgrade with a second prepared picture.
+                PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, blur }) => {
+                    // lazer: PlayerLoader.Update `b.BlurAmount.Value`; the one picture moves to it on the renderer (`Background.BlurTo`)
                     self.ignore_user_settings = ignore_user_settings;
+                    self.blur = blur;
                 }
                 PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value, duration, easing }) => self.level.go(t, value, duration, easing),
                 PlayerLoaderEvent::TrackVolume { value, duration, easing } => out.push(LoaderAction::TrackVolume { value, duration, easing }),
                 PlayerLoaderEvent::Filters(request) => out.push(LoaderAction::TrackFilter(request)),
-                // shortcut: no track stop (the menu's preview stops when the play is loaded, which is `Track.Stop()` of `OnSuspending`);
-                // blur, storyboard, beatmap skins, colours, combo colour normalisation and beatmap hit sounds have no setting in
+                // shortcut: no track stop here: the menu's preview already let go of the engine when the loader asked for the play to be loaded
+                // (`MenuExit::Prepare`, the play's own decode takes the one sound engine), where lazer's `Track.Stop()` of `OnSuspending` comes
+                // when the play is pushed, so the loader's music (with its volume fade and filters) goes silent early. Upgrade by keeping the
+                // preview playing during the load, which needs the play's decode to run beside it (more than an hour: engine ownership).
+                // Blur is taken above; storyboard, beatmap skins, colours, combo colour normalisation and beatmap hit sounds have no setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
                 PlayerLoaderEvent::TrackStop
                 | PlayerLoaderEvent::BlurChanged(_)
@@ -409,6 +419,7 @@ pub struct ResultsRun {
     started: bool,
     last: Option<f64>,
     level: Level,
+    blur: f32,
 }
 
 impl ResultsRun {
@@ -430,6 +441,11 @@ impl ResultsRun {
 
     pub fn key(&mut self, key: Key, down: bool) {
         self.stage.key(key, down);
+    }
+
+    /// The blur of the picture behind the screen (`ResultsScreen.BACKGROUND_BLUR`).
+    pub fn blur(&self) -> f32 {
+        self.blur
     }
 
     /// The grey level of the picture behind the screen (`ApplyToBackground` of the results screen: dimmed to a grey, blurred).
@@ -479,8 +495,8 @@ impl ResultsRun {
                 ResultsEvent::Applause(rank) => {
                     out.push(ResultsAction::Sound(HostSample { name: format!("Results/applause-{}", rank.name().to_ascii_lowercase()), frequency: 1.0, volume: 1.0, balance: 0.0 }));
                 }
-                ResultsEvent::Background { dim_gray, duration, .. } => {
-                    // shortcut: the blur of the results screen's picture (10) is not applied, the picture is the song select's.
+                ResultsEvent::Background { blur, dim_gray, duration } => {
+                    self.blur = blur;
                     self.level.go(t, dim_gray, duration, Easing::OutQuint);
                 }
                 ResultsEvent::StatisticsToggled { .. } => {}
@@ -586,6 +602,7 @@ impl Flow {
             level: Level::new(1.0),
             ignore_user_settings: true,
             user_dim,
+            blur: osu_lazer::song_select::background::LOADER_BLUR,
         });
         Ok(())
     }
@@ -616,7 +633,7 @@ impl Flow {
             s
         };
         screen.set_replay_available(&mut stage.tree, available);
-        self.results = Some(ResultsRun { selected, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0) });
+        self.results = Some(ResultsRun { selected, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0), blur: osu_lazer::song_select::background::RESULTS_BLUR });
         Ok(())
     }
 
@@ -670,15 +687,20 @@ fn acronyms(mods: &[String], auto: bool) -> Vec<String> {
     v
 }
 
-/// lazer's `HitEvent`s of the hits: the result is the hit window the error falls in (`OsuHitWindows.ResultFor`).
-// shortcut: the judge's own result of each hit is not kept with its error, so the window decides; a slider head hit inside the Great
-// window that the judge scored lower (never happens) or objects the judge gave other results by their own rules read as the window's.
-pub fn hit_events(hits: &[(f64, f64)], od: f64, rate: f64) -> Vec<HitEvent> {
+/// lazer's `HitEvent`s of the hits of a saved play: the result is the judge's own when the line kept it (`results`, `HitResult::index` per
+/// hit, same order), else the hit window the error falls in (`OsuHitWindows.ResultFor`, for a play saved before the results were kept).
+// shortcut: a rebuilt event has no cursor position and its object ends are unknown (no heatmap points); a replay file gives them all
+// (`replays::hit_events_of`), this is the fallback for a score without one.
+pub fn hit_events(hits: &[(f64, f64)], results: &[u8], od: f64, rate: f64) -> Vec<HitEvent> {
     let w = osu_core::HitWindows::for_overall_difficulty(od);
+    let known = results.len() == hits.len();
     hits.iter()
-        .map(|&(_, e)| {
+        .enumerate()
+        .map(|(i, &(_, e))| {
             let a = e.abs();
-            let result = if a <= w.great {
+            let result = if known {
+                HitResult::ALL.get(usize::from(results[i])).copied().unwrap_or(HitResult::Miss)
+            } else if a <= w.great {
                 HitResult::Great
             } else if a <= w.ok {
                 HitResult::Ok
@@ -804,9 +826,17 @@ pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &Bea
             (HitResult::Miss, n(rec.miss)),
             (HitResult::LargeTickHit, n(rec.tick_hit)),
             (HitResult::SliderTailHit, n(rec.tail_hit)),
+            (HitResult::SmallBonus, n(rec.spinner.small_hit)),
+            (HitResult::LargeBonus, n(rec.spinner.large_hit)),
         ]),
-        // shortcut: spinner bonus is not tracked by the judge's summary, so no spinner rows show
-        maximum_statistics: stats(&[(HitResult::Great, judged), (HitResult::LargeTickHit, n(rec.tick_hit) + n(rec.tick_miss)), (HitResult::SliderTailHit, n(rec.tail_hit) + n(rec.tail_miss))]),
+        // lazer: `MaximumStatistics`; the spinner rows show when the play has them (a line saved before they were kept has none)
+        maximum_statistics: stats(&[
+            (HitResult::Great, judged),
+            (HitResult::LargeTickHit, n(rec.tick_hit) + n(rec.tick_miss)),
+            (HitResult::SliderTailHit, n(rec.tail_hit) + n(rec.tail_miss)),
+            (HitResult::SmallBonus, n(rec.spinner.small_max)),
+            (HitResult::LargeBonus, n(rec.spinner.large_max)),
+        ]),
         beatmap: beatmap.clone(),
         date: local_date(rec.date_ms),
         pp: None,
@@ -831,13 +861,23 @@ mod tests {
     #[test]
     fn a_hit_is_sorted_by_its_window() {
         // OD 8: great 80 - 6 * 8 = 32 -> floor(31.x) - 0.5 style windows; the three anchors are what matters
-        let ev = hit_events(&[(1000.0, 5.0), (2000.0, -45.0), (3000.0, 80.0), (4000.0, 150.0)], 8.0, 1.0);
+        let ev = hit_events(&[(1000.0, 5.0), (2000.0, -45.0), (3000.0, 80.0), (4000.0, 150.0)], &[], 8.0, 1.0);
         let r: Vec<HitResult> = ev.iter().map(|e| e.result).collect();
         assert_eq!(r[0], HitResult::Great);
         assert_eq!(r[1], HitResult::Ok);
         assert_eq!(r[2], HitResult::Meh);
         assert_eq!(r[3], HitResult::Miss);
         assert!(ev.iter().all(|e| e.timed && e.gameplay_rate == 1.0));
+    }
+
+    #[test]
+    fn a_saved_result_beats_the_window() {
+        // the judge called a 5 ms hit an Ok (a slider head that was hit late in its own judging): the line's result is the event's
+        let ev = hit_events(&[(1000.0, 5.0), (2000.0, -45.0)], &[HitResult::Ok.index() as u8, HitResult::Great.index() as u8], 8.0, 1.0);
+        assert_eq!((ev[0].result, ev[1].result), (HitResult::Ok, HitResult::Great));
+        // a list of another length is not trusted
+        let ev = hit_events(&[(1000.0, 5.0)], &[1, 2], 8.0, 1.0);
+        assert_eq!(ev[0].result, HitResult::Great);
     }
 
     #[test]
@@ -875,8 +915,15 @@ mod tests {
             rank: "SH".into(),
             unstable_rate: None,
             hit_errors: Vec::new(),
+            hit_results: Vec::new(),
+            spinner: Default::default(),
         };
+        let mut rec = rec;
+        rec.spinner = crate::scores::SpinnerCounts { small_hit: 20, small_max: 24, large_hit: 3, large_max: 5 };
         let s = results_score(&rec, Vec::new(), &BeatmapDisplay::default(), false, false);
+        assert_eq!((s.statistic(HitResult::SmallBonus), s.maximum_statistic(HitResult::SmallBonus)), (20, 24));
+        assert_eq!((s.statistic(HitResult::LargeBonus), s.maximum_statistic(HitResult::LargeBonus)), (3, 5));
+        assert_eq!(s.statistics_for_display().iter().filter(|d| matches!(d.result, HitResult::SmallBonus | HitResult::LargeBonus)).count(), 2);
         assert_eq!((s.total_score, s.max_combo, s.rank), (654_321, 400, ScoreRank::SH));
         assert_eq!(s.statistic(HitResult::Great), 300);
         assert_eq!(s.maximum_statistic(HitResult::Great), 313);

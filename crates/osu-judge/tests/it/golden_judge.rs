@@ -230,6 +230,11 @@ fn compare_score_health(lazer: &JudgeFile, ours: &osu_judge::ReplayOutcome, v: &
     setup(v, "maximum_total_score", ls.maximum_total_score == os.maximum_total_score, ls.maximum_total_score.to_string(), os.maximum_total_score.to_string());
     setup(v, "max_basic_judgements", ls.max_basic_judgements == os.max_basic_judgements, ls.max_basic_judgements.to_string(), os.max_basic_judgements.to_string());
     setup(v, "maximum_combo", ls.maximum_combo == os.maximum_combo, ls.maximum_combo.to_string(), os.maximum_combo.to_string());
+    // lazer's `MaximumStatistics` by kind: the file lists the judgements of the play, so the counts of their max results are lazer's own
+    // numbers when it was judged to the end (a play cut short by a fail lists fewer)
+    if ls.maximum_statistics.iter().sum::<u32>() == os.maximum_statistics.iter().sum::<u32>() {
+        setup(v, "maximum_statistics", ls.maximum_statistics == os.maximum_statistics, format!("{:?}", ls.maximum_statistics), format!("{:?}", os.maximum_statistics));
+    }
 
     let (lh, oh) = (&sh.health_setup, &ours.health_setup);
     v.health_max_diff = v.health_max_diff.max((lh.drain_rate - oh.drain_rate).abs());

@@ -222,6 +222,11 @@ fn parse_score_health(doc: &Value) -> Result<Option<ScoreHealthFile>, String> {
         maximum_total_score: s.get("maximum_total_score").and_then(Value::as_i64).ok_or("no maximum_total_score")?,
         maximum_combo: s.get("maximum_combo").and_then(Value::as_u64).ok_or("no maximum_combo")? as u32,
         max_basic_judgements: s.get("max_basic_judgements").and_then(Value::as_u64).ok_or("no max_basic_judgements")? as u32,
+        // the file has no such field: the max results of its judgements (all of them for a play that was judged to the end)
+        maximum_statistics: doc.get("judgements").and_then(Value::as_array).into_iter().flatten().filter_map(|j| j.get("max_result")?.as_str().and_then(HitResult::from_name)).fold([0; HitResult::COUNT], |mut a, r| {
+            a[r.index()] += 1;
+            a
+        }),
     };
 
     let h = doc.get("health_setup").ok_or("no `health_setup`")?;

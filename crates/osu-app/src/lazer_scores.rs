@@ -127,6 +127,8 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
         rank: rank.to_string(),
         unstable_rate: None,
         hit_errors: Vec::new(),
+        hit_results: Vec::new(),
+        spinner: crate::scores::SpinnerCounts { small_hit: count(&stats, "small_bonus"), small_max: count(&max, "small_bonus"), large_hit: count(&stats, "large_bonus"), large_max: count(&max, "large_bonus") },
     })
 }
 

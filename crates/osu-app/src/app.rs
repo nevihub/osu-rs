@@ -986,6 +986,8 @@ impl App {
             rank: crate::scores::grade(sm.accuracy, sm.miss, silver, failed).to_string(),
             unstable_rate: sm.unstable_rate,
             hit_errors: sm.hit_errors.iter().map(|h| (h.time_ms.round() as i64, h.error_ms)).collect(),
+            hit_results: sm.hit_errors.iter().map(|h| h.result.index() as u8).collect(),
+            spinner: sm.spinner,
         }
     }
 
@@ -1500,6 +1502,7 @@ impl App {
                     self.restart();
                     self.close_menu();
                 }
+                Some(ResultsKey::RetryHold) => self.retry_hold.press(self.clock_ms()),
                 None => {}
             }
             return;
@@ -1616,8 +1619,8 @@ impl App {
 }
 
 /// Per-frame quick-retry hold check (lock-free, no allocation). Returns `true` when the hold fires a restart.
-pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, playing: bool, hold_now: f64) -> bool {
-    if !playing {
+pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, holdable: bool, hold_now: f64) -> bool {
+    if !holdable {
         *retry_hold = crate::play_keys::RetryHold::default();
         false
     } else {
@@ -1658,8 +1661,13 @@ impl App {
         self.tick_lazer_overlays();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
         let hold_now = self.clock_ms();
-        if tick_retry_hold(&mut self.retry_hold, self.screen == Screen::Play, hold_now) {
+        // The results screen of the stable look takes the hold too (lazer: `HotkeyRetryOverlay` of the results screen).
+        let on_results = self.screen == Screen::Results && !self.lazer_results();
+        if tick_retry_hold(&mut self.retry_hold, self.screen == Screen::Play || on_results, hold_now) {
             self.restart();
+            if on_results {
+                self.close_menu();
+            }
         }
         // lazer: HoldToConfirmOverlay.audioVolume = 1 - progress on the tracks and on the samples; the track mixer's filters and volume
         // adjustments (dialog, loader) move with this frame's clock
@@ -1765,16 +1773,21 @@ impl App {
                 // lazer: FailAnimationContainer.Start (2.5 s of effects and the fail sound), then the FailOverlay
                 self.fail_started = Some(Instant::now());
                 // lazer: `SampleInfo("Gameplay/failsound")` through the skin chain: Argon has its own (`Gameplay/Argon/failsound`).
-                // shortcut: a folder skin's own failsound is not looked up here (the Triangles one plays), upgrade with the plan's `plain` lookup.
-                let name = crate::skin::asset_dir()
-                    .map(crate::sounds::plan::Resources::Dir)
-                    .and_then(|res| {
-                        let b = crate::legacy::chosen_class(self.args.skin.as_deref()).as_deref().and_then(crate::sounds::plan::Builtin::of_class)?;
-                        b.resource_names("Gameplay/failsound").into_iter().find(|n| res.get(n).is_some())
-                    })
-                    .unwrap_or_else(|| "Gameplay/failsound".to_string());
-                if let Some(m) = self.lazer_play.as_mut() {
-                    m.play_sample(&self.audio, &name);
+                // A folder skin's own `failsound` file answers first (`Skin.GetSample`); the built-in skins play lazer's resource by name.
+                let file = crate::sounds::fail_sound_file(self.args.skin.as_deref()).and_then(|b| self.audio.load_sample(b).ok());
+                if let Some(id) = file {
+                    self.audio.play_sample_pitched(id, 1.0, 0.0, 1.0);
+                } else {
+                    let name = crate::skin::asset_dir()
+                        .map(crate::sounds::plan::Resources::Dir)
+                        .and_then(|res| {
+                            let b = crate::legacy::chosen_class(self.args.skin.as_deref()).as_deref().and_then(crate::sounds::plan::Builtin::of_class)?;
+                            b.resource_names("Gameplay/failsound").into_iter().find(|n| res.get(n).is_some())
+                        })
+                        .unwrap_or_else(|| "Gameplay/failsound".to_string());
+                    if let Some(m) = self.lazer_play.as_mut() {
+                        m.play_sample(&self.audio, &name);
+                    }
                 }
             }
             if let Some(w) = &self.window {
@@ -2695,19 +2708,22 @@ fn overlay_retry_key(controls: crate::settings::Controls) -> bool {
 enum ResultsKey {
     Back,
     Retry,
+    /// The quick-retry key went down: the hold begins.
+    RetryHold,
 }
 
 /// Stable: Esc or Enter go back, R plays again. Lazer: Esc goes back (`GlobalAction.Back`), the quick-retry key plays
 /// again, Enter (`GlobalAction.Select`) only toggles the statistics panel, and R is not bound.
 // lazer: ResultsScreen.OnPressed (QuickExit, Select), HotkeyRetryOverlay (retry on the QuickRetry key)
-// shortcut: the quick-retry key retries on a press here (lazer: hold it for 500 ms); Enter does nothing (no statistics
-// panel); upgrade when osu-lazer's results screen is wired.
+// This is the stable-look results screen, which has no statistics panel (so Enter does nothing with the lazer keys); the quick-retry key
+// starts the hold (`BeginConfirm`) and `tick_retry_hold` restarts when it is full. lazer's own results screen (Presentation=Lazer,
+// `menu_screen.rs`) has the same hold and Enter toggling the statistics.
 fn results_key(controls: crate::settings::Controls, code: KeyCode, quick_retry: KeyCode) -> Option<ResultsKey> {
     use crate::settings::Controls;
     match (controls, code) {
         (_, KeyCode::Escape) | (Controls::Stable, KeyCode::Enter) => Some(ResultsKey::Back),
         (Controls::Stable, KeyCode::KeyR) => Some(ResultsKey::Retry),
-        (Controls::Lazer, c) if c == quick_retry => Some(ResultsKey::Retry),
+        (Controls::Lazer, c) if c == quick_retry => Some(ResultsKey::RetryHold),
         _ => None,
     }
 }
@@ -2770,7 +2786,7 @@ mod restart_tests {
         assert_eq!(results_key(Controls::Lazer, KeyCode::Escape, q), Some(ResultsKey::Back));
         assert_eq!(results_key(Controls::Lazer, KeyCode::Enter, q), None);
         assert_eq!(results_key(Controls::Lazer, KeyCode::KeyR, q), None);
-        assert_eq!(results_key(Controls::Lazer, q, q), Some(ResultsKey::Retry));
+        assert_eq!(results_key(Controls::Lazer, q, q), Some(ResultsKey::RetryHold));
         assert!(!overlay_retry_key(Controls::Lazer));
     }
 

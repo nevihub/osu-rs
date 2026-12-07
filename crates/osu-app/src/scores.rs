@@ -63,6 +63,20 @@ pub struct ScoreRecord {
     pub unstable_rate: Option<f64>,
     /// (object time ms, hit error ms) in the order judged. Saved to 0.1 ms.
     pub hit_errors: Vec<(i64, f64)>,
+    /// lazer: the result the judge gave each hit of `hit_errors` (`HitResult::index`), same order. Empty: not recorded (an older line).
+    pub hit_results: Vec<u8>,
+    /// lazer: the spinner rows of the results statistics (`SmallBonus` / `LargeBonus` of `Statistics` and `MaximumStatistics`).
+    pub spinner: SpinnerCounts,
+}
+
+/// The spinner results of a play: spins (`SmallBonus`, a spinner tick) and bonus (`LargeBonus`, a bonus tick), hit and in a perfect play.
+/// All zero: not recorded, or the map has no spinner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpinnerCounts {
+    pub small_hit: u32,
+    pub small_max: u32,
+    pub large_hit: u32,
+    pub large_max: u32,
 }
 
 /// The grade of a play.
@@ -127,6 +141,8 @@ impl ScoreRecord {
             "rank": self.rank,
             "unstable_rate": self.unstable_rate,
             "hits": hits,
+            "hit_results": self.hit_results,
+            "spinner": [self.spinner.small_hit, self.spinner.small_max, self.spinner.large_hit, self.spinner.large_max],
         });
         let text = doc.to_string();
         format!("{:08x} {text}", crc32(text.as_bytes()))
@@ -154,6 +170,12 @@ impl ScoreRecord {
         for p in flat.chunks_exact(2) {
             hit_errors.push((p[0].as_i64()?, p[1].as_i64()? as f64 / 10.0));
         }
+        // optional fields of a later version of the line: absent in an older one
+        let hit_results: Vec<u8> = d.get("hit_results").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().and_then(|v| u8::try_from(v).ok())).collect()).filter(|v: &Vec<u8>| v.len() == hit_errors.len()).unwrap_or_default();
+        let spinner = match d.get("spinner").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_u64().and_then(|v| u32::try_from(v).ok())).collect::<Vec<_>>()) {
+            Some(v) if v.len() == 4 && v.iter().all(Option::is_some) => SpinnerCounts { small_hit: v[0].unwrap_or(0), small_max: v[1].unwrap_or(0), large_hit: v[2].unwrap_or(0), large_max: v[3].unwrap_or(0) },
+            _ => SpinnerCounts::default(),
+        };
         Some(ScoreRecord {
             md5: s("md5")?.to_ascii_lowercase(),
             set_id: d.get("set_id").and_then(Value::as_u64),
@@ -181,6 +203,8 @@ impl ScoreRecord {
             rank: s("rank")?,
             unstable_rate: d.get("unstable_rate").and_then(Value::as_f64),
             hit_errors,
+            hit_results,
+            spinner,
         })
     }
 
@@ -447,6 +471,8 @@ mod tests {
             rank: grade(0.9731, 1, true, !passed).into(),
             unstable_rate: Some(95.25),
             hit_errors: vec![(1000, -3.5), (1200, 4.0), (1500, 0.0)],
+            hit_results: vec![4, 4, 4],
+            spinner: SpinnerCounts { small_hit: 20, small_max: 24, large_hit: 3, large_max: 5 },
         }
     }
 

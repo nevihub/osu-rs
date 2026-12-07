@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn tooltip_reads_like_stable() {
         use crate::input::HitSample;
-        let h = |e: f64| HitSample { time_ms: 0.0, error_ms: e };
+        let h = |e: f64| HitSample { time_ms: 0.0, error_ms: e, result: osu_judge::HitResult::Great };
         let errors = [h(-4.0), h(-2.0), h(3.0)];
         let (early_ms, late_ms) = crate::input::early_late(&errors);
         let sm = Summary {
@@ -848,6 +848,7 @@ mod tests {
             tick_miss: 0,
             tail_hit: 0,
             tail_miss: 0,
+            spinner: Default::default(),
             max_basic: 0,
             mean_error_ms: Some(-1.0),
             unstable_rate: Some(41.6),

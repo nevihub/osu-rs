@@ -18,6 +18,22 @@ use plan::{PlanSettings, SkinLayers};
 /// Where the map's own files come from, for lazer's `BeatmapHitsounds` setting when it is on.
 pub type FileReader<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
+/// lazer: the fail sound, `SampleInfo("Gameplay/failsound")` through the skin chain (`FailAnimationContainer`): the file of a folder skin
+/// (or of lazer's classic skin behind it) that answers `Gameplay/failsound`, with its bytes. `None` for a built-in skin (its samples are
+/// lazer's resources, played by name) or when no layer has the file.
+// shortcut: the map's own files are not asked (lazer's `LegacyBeatmapSkin` can carry a `failsound`), the fail sound plays at full volume
+// on the sample channel; upgrade with the beatmap layer when a map with one shows up.
+pub fn fail_sound_file(skin: Option<&str>) -> Option<Vec<u8>> {
+    use plan::Layers;
+    let picked = crate::legacy::pick(skin).ok()??;
+    let layers = SkinLayers { beatmap: None, user: Some(picked.user), fallback: picked.fallback, builtin: None, resources: None };
+    let r = layers.plain("Gameplay/failsound").ok()?;
+    match r.outcome {
+        Outcome::Found(Layer::Skin | Layer::Fallback) => r.file.map(|(_, bytes)| bytes),
+        _ => None,
+    }
+}
+
 /// Works out every sound of `map`: the layers of lazer's lookup (the map's own files only when
 /// `settings.beatmap_hitsounds` and `set_files` are given, then the user's skin chosen by `skin`, then the classic
 /// fall-back) and the plan over them.
