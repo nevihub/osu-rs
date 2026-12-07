@@ -501,7 +501,9 @@ mod tests {
         let f = probe();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         println!("probe: {f:?} in {ms:.2} ms");
-        assert!(ms < 500.0, "{ms}");
+        // The checks run off the main thread, so this bound only catches a hang; 500 ms failed on a PC loaded by
+        // parallel builds while the same probe took 0.3 s alone.
+        assert!(ms < 2000.0, "{ms}");
     }
 
     #[test]
