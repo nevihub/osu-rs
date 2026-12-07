@@ -6,10 +6,64 @@ use crate::sounds::{AudioSettings, Layer};
 use osu_audio::{AudioConfig, AudioEngine, AudioError, SampleId, SpeedMode};
 use std::rc::Rc;
 
+/// Notices about the sound device that the player must see (no device, exclusive mode refused). The window shows them
+/// once there is a menu or a play to show them in (see `take_notice`).
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues a message for the player about the sound device (also written to the log).
+pub(crate) fn post_notice(text: String) {
+    crate::diag_warn!("audio: {text}");
+    if let Ok(mut n) = NOTICES.lock() {
+        n.push(text);
+    }
+}
+
+/// The next waiting sound-device message, if any.
+pub(crate) fn take_notice() -> Option<String> {
+    let mut n = NOTICES.lock().ok()?;
+    if n.is_empty() { None } else { Some(n.remove(0)) }
+}
+
+/// The message for a run with no sound device.
+pub(crate) fn no_device_notice() -> String {
+    "No audio output device found, so the game runs with no sound. Connect or enable one and restart the game to hear it.".to_string()
+}
+
+/// The message for an exclusive device that Windows refused (`why` is the reason it gave).
+pub(crate) fn exclusive_refused_notice(why: &str) -> String {
+    format!("Exclusive audio output was refused ({why}). Playing with shared audio output instead.")
+}
+
 /// Opens the sound engine the way the whole run uses it: the pitch is kept when the speed changes, and the device is
 /// exclusive when asked for. Meant to be called once per run (the log line says so: a second one is a reopen).
+///
+/// A PC that cannot give a sound device still plays: with no output device at all the engine is a silent one (lazer's
+/// "No sound" device: the clock runs in real time, nothing is heard) and a notice says so; an exclusive device that
+/// Windows refuses (switched off for the device, or held by another program) opens in shared mode with a notice.
 pub(crate) fn open_engine(args: &Args) -> Result<Rc<AudioEngine>, AudioError> {
-    let engine = AudioEngine::new(AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() })?;
+    open_engine_with(args, AudioEngine::new)
+}
+
+/// [`open_engine`] with the device opener given (tests make it fail).
+fn open_engine_with(args: &Args, open: impl FnOnce(AudioConfig) -> Result<AudioEngine, AudioError>) -> Result<Rc<AudioEngine>, AudioError> {
+    let cfg = AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() };
+    let engine = match open(cfg.clone()) {
+        Ok(e) => {
+            if let Some(why) = e.exclusive_refused() {
+                post_notice(exclusive_refused_notice(why));
+            }
+            e
+        }
+        // Only "there is no output device" gets the silent engine, which never looks for a device again. Any other
+        // failure (the audio service restarting, a driver error) may pass: it stays an error, as before.
+        Err(AudioError::NoOutputDevice) => {
+            crate::diag_warn!("audio: no output device; running with no sound");
+            let silent = AudioEngine::new_silent(cfg)?;
+            post_notice(no_device_notice());
+            silent
+        }
+        Err(e) => return Err(e),
+    };
     println!("audio: engine opened at {:.0} ms of the run (one for the whole run)", crate::hub::since_start_ms());
     let a = engine.stats();
     crate::diag::session_set(
@@ -85,5 +139,61 @@ impl SampleCache {
 
     pub(crate) fn keep(&mut self, layer: Layer, name: &str, len: usize, id: SampleId) {
         self.kept.push((layer, name.to_owned(), len, id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A WAV of silence (stereo, 32-bit float, 48 kHz), long enough for the clock to run on.
+    fn quiet_wav(frames: usize) -> Vec<u8> {
+        let data = frames * 8;
+        let mut o = Vec::new();
+        o.extend_from_slice(b"RIFF");
+        o.extend_from_slice(&(36 + data as u32).to_le_bytes());
+        o.extend_from_slice(b"WAVEfmt ");
+        o.extend_from_slice(&16u32.to_le_bytes());
+        o.extend_from_slice(&3u16.to_le_bytes());
+        o.extend_from_slice(&2u16.to_le_bytes());
+        o.extend_from_slice(&48_000u32.to_le_bytes());
+        o.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
+        o.extend_from_slice(&8u16.to_le_bytes());
+        o.extend_from_slice(&32u16.to_le_bytes());
+        o.extend_from_slice(b"data");
+        o.extend_from_slice(&(data as u32).to_le_bytes());
+        o.resize(o.len() + data, 0);
+        o
+    }
+
+    fn args() -> Args {
+        crate::args::parse(["--mute".to_string()].into_iter()).expect("args parse")
+    }
+
+    #[test]
+    fn a_pc_with_no_output_device_still_gets_an_engine_whose_clock_runs() {
+        let engine = open_engine_with(&args(), |_| Err(AudioError::NoOutputDevice)).expect("a silent engine, not an error");
+        assert!(engine.is_silent());
+        assert_eq!(engine.stats().device_name, "No sound");
+        engine.load_music(quiet_wav(48_000 * 3)).expect("music loads");
+        engine.play();
+        let clock = engine.clock();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let a = clock.now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let moved = clock.now_ms() - a;
+        assert!((280.0..=600.0).contains(&moved), "the clock moved {moved} ms in 300 ms of real time");
+        // the player is told
+        let mut notices = Vec::new();
+        while let Some(n) = take_notice() {
+            notices.push(n);
+        }
+        assert!(notices.contains(&no_device_notice()), "{notices:?}");
+    }
+
+    #[test]
+    fn any_other_audio_error_is_still_an_error() {
+        let r = open_engine_with(&args(), |_| Err(AudioError::Device("audio service is restarting".into())));
+        assert!(matches!(r, Err(AudioError::Device(_))));
     }
 }

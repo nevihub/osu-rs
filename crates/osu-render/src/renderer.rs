@@ -253,15 +253,45 @@ fn run_effects(encoder: &mut wgpu::CommandEncoder, fbs: &BufferGpu, effects: &[E
 /// set is tried. Otherwise the preference's first choice (on Windows `Auto` is Vulkan, see the shortcut below; `Dx12`
 /// gives DXGI's `FLIP_DISCARD` swap chain with a frame-latency waitable object and `ALLOW_TEARING` for `Immediate`),
 /// then every backend when that gives no adapter.
-fn backend_attempts(pref: BackendPreference) -> Vec<wgpu::Backends> {
+fn backend_attempts(pref: BackendPreference) -> Vec<Attempt> {
     // `OSU_RENDER_BACKENDS=none` tries no backend at all: the way to prove the "no graphics" start-up message.
+    // A backend list the user named is exactly what is tried: no software fallback behind it.
     if let Some(v) = std::env::var_os("OSU_RENDER_BACKENDS") {
-        return vec![parse_backends(&v.to_string_lossy())];
+        return vec![Attempt::hardware(parse_backends(&v.to_string_lossy()))];
     }
     if let Some(b) = wgpu::Backends::from_env() {
-        return vec![b];
+        return vec![Attempt::hardware(b)];
     }
     backend_attempts_for(pref)
+}
+
+/// One go at finding an adapter: the backends to look in, and whether it is the last resort of a software renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Attempt {
+    backends: wgpu::Backends,
+    /// Only a software adapter (Windows' WARP) counts; the player's real GPUs all failed before this.
+    software: bool,
+}
+
+impl Attempt {
+    fn hardware(backends: wgpu::Backends) -> Self {
+        Self { backends, software: false }
+    }
+
+    fn label(&self) -> &'static str {
+        if self.software { " (software)" } else { "" }
+    }
+
+    /// Prints the warning that this run draws on the CPU (once a software adapter was really chosen).
+    fn warn_if_software(&self, adapter: &wgpu::Adapter) {
+        if self.software {
+            let i = adapter.get_info();
+            eprintln!(
+                "warning: no usable GPU was found, so the game is drawing on the CPU with Windows' software renderer ({} on {:?}). It will be slow; install or update the graphics driver.",
+                i.name, i.backend
+            );
+        }
+    }
 }
 
 /// `none` (or an empty list) is no backend; anything else is wgpu's comma list (`vulkan,dx12`, `primary`, ...).
@@ -284,9 +314,36 @@ fn adapter_matches(want: &str, name: &str, device_type: wgpu::DeviceType) -> boo
     name.to_ascii_lowercase().contains(&w)
 }
 
+/// Whether an adapter draws on the CPU: Windows' WARP ("Microsoft Basic Render Driver"), llvmpipe, lavapipe, SwiftShader.
+fn is_software_adapter(name: &str, device_type: wgpu::DeviceType) -> bool {
+    let n = name.to_ascii_lowercase();
+    device_type == wgpu::DeviceType::Cpu || ["basic render", "llvmpipe", "lavapipe", "swiftshader"].iter().any(|k| n.contains(k))
+}
+
 /// The adapter for `instance`: the one `OSU_RENDER_ADAPTER` names when set, otherwise wgpu's high-performance pick.
 /// `surface` limits the choice to adapters that can present to it.
-async fn select_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+async fn select_adapter(instance: &wgpu::Instance, attempt: Attempt, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    let backends = attempt.backends;
+    if attempt.software {
+        // The adapter Windows always has (WARP), by type or by its name, else wgpu's own "fallback adapter" pick.
+        let found = instance
+            .enumerate_adapters(backends)
+            .await
+            .into_iter()
+            .find(|a| adapter_matches("warp", &a.get_info().name, a.get_info().device_type) && surface.is_none_or(|s| a.is_surface_supported(s)));
+        if let Some(a) = found {
+            return Ok(a);
+        }
+        return instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: true,
+                compatible_surface: surface,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("software renderer: {e}"));
+    }
     if let Some(want) = std::env::var_os("OSU_RENDER_ADAPTER") {
         let want = want.to_string_lossy().into_owned();
         let all = instance.enumerate_adapters(backends).await;
@@ -305,6 +362,16 @@ async fn select_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, sur
         })
         .await
         .map_err(|e| e.to_string())
+        .and_then(|a| {
+            // A hardware attempt never takes a CPU adapter (a software-only Vulkan driver, say): a working DX12 GPU or
+            // the explicit software attempt at the end comes first, and the warning is printed there.
+            let i = a.get_info();
+            if is_software_adapter(&i.name, i.device_type) {
+                Err(format!("only a software adapter ({}) was found; kept for the last attempt", i.name))
+            } else {
+                Ok(a)
+            }
+        })
 }
 
 /// What this renderer really needs from the device, and nothing more, so that older and weaker GPUs and drivers
@@ -322,7 +389,24 @@ fn required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
     l.or_worse_values_from(adapter_limits)
 }
 
-fn backend_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
+fn backend_attempts_for(pref: BackendPreference) -> Vec<Attempt> {
+    backend_attempts_with(pref, std::env::var("OSU_RENDER_ADAPTER").ok().as_deref())
+}
+
+/// [`backend_attempts_for`] with the `OSU_RENDER_ADAPTER` value given. A GPU the player named by name gets no software
+/// fallback (a missing one is reported, not replaced); `warp` / `cpu` asks for the software adapter itself.
+fn backend_attempts_with(pref: BackendPreference, adapter_env: Option<&str>) -> Vec<Attempt> {
+    let mut attempts: Vec<Attempt> = hardware_attempts_for(pref).into_iter().map(Attempt::hardware).collect();
+    // The last resort, only reached when every real adapter failed: Windows' own software renderer (WARP) keeps the
+    // game running on a PC with no usable GPU or driver.
+    let names_a_gpu = adapter_env.is_some_and(|w| !matches!(w.trim().to_ascii_lowercase().as_str(), "warp" | "cpu"));
+    if cfg!(windows) && !names_a_gpu {
+        attempts.push(Attempt { backends: wgpu::Backends::DX12, software: true });
+    }
+    attempts
+}
+
+fn hardware_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
     match pref {
         // shortcut: Auto stays Vulkan-first. DX12 gets a flip-model swap chain (PresentMon: Composed: Flip, where Vulkan
         // borderless shows Composed: Copy with GPU GDI), but its present-to-display was only measured with the monitor
@@ -334,6 +418,12 @@ fn backend_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
         BackendPreference::Dx12 => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
         BackendPreference::Vulkan => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many of the next `request_device` calls on this thread fail.
+    static FAIL_DEVICES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Phase timer for start-up: prints `render-init: <phase> <ms>` lines when `OSU_RENDER_TRACE` is set.
@@ -456,14 +546,14 @@ impl Renderer {
         if slot.is_some() {
             return;
         }
-        let Some(backends) = backend_attempts(pref).into_iter().next() else { return };
+        let Some(Attempt { backends, software: false }) = backend_attempts(pref).into_iter().next() else { return };
         *slot = std::thread::Builder::new()
             .name("gpu-prewarm".into())
             .spawn(move || {
                 let mut trace = Trace::new();
                 let instance = make_instance(backends);
                 trace.lap("prewarm thread: instance");
-                let adapter = pollster::block_on(select_adapter(&instance, backends, None)).ok();
+                let adapter = pollster::block_on(select_adapter(&instance, Attempt::hardware(backends), None)).ok();
                 trace.lap("prewarm thread: adapter");
                 let device = adapter.as_ref().and_then(|a| pollster::block_on(Self::request_device(a)).ok());
                 trace.lap("prewarm thread: device");
@@ -483,7 +573,8 @@ impl Renderer {
         let mut warm = take_warm();
         trace.lap("prewarm wait");
         let font = warm.as_mut().and_then(|w| w.font.take());
-        for backends in backend_attempts(cfg.backend) {
+        for attempt in backend_attempts(cfg.backend) {
+            let backends = attempt.backends;
             let (instance, pre) = match warm.take() {
                 Some(w) if w.backends == backends => (w.instance, w.adapter.zip(w.device)),
                 _ => (make_instance(backends), None),
@@ -499,25 +590,36 @@ impl Renderer {
             };
             trace.lap("surface");
             if let Some((adapter, dq)) = pre
+                && !attempt.software
                 && adapter.is_surface_supported(&surface)
             {
                 trace.lap("adapter and device (prewarmed)");
-                found = Some((surface, adapter, Some(dq)));
+                found = Some((surface, adapter, dq));
                 break;
             }
-            match select_adapter(&instance, backends, Some(&surface)).await {
+            match select_adapter(&instance, attempt, Some(&surface)).await {
                 Ok(adapter) => {
                     trace.lap("adapter");
-                    found = Some((surface, adapter, None));
-                    break;
+                    // An adapter whose device cannot be made ends only this attempt: the next backend still gets its go.
+                    match Self::request_device(&adapter).await {
+                        Ok(dq) => {
+                            attempt.warn_if_software(&adapter);
+                            found = Some((surface, adapter, dq));
+                            break;
+                        }
+                        Err(e) => {
+                            tried.push(format!("{backends:?}{}: {e}", attempt.label()));
+                            last_err = RenderError::NoAdapter(String::new());
+                        }
+                    }
                 }
                 Err(e) => {
-                    tried.push(format!("{backends:?}: {e}"));
+                    tried.push(format!("{backends:?}{}: {e}", attempt.label()));
                     last_err = RenderError::NoAdapter(String::new());
                 }
             }
         }
-        let Some((surface, adapter, prewarmed_device)) = found else { return Err(last_err.with_tried(&tried)) };
+        let Some((surface, adapter, (device, queue))) = found else { return Err(last_err.with_tried(&tried)) };
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -539,10 +641,6 @@ impl Renderer {
         config.present_mode = present_mode;
         config.desired_maximum_frame_latency = cfg.frame_latency.max(1);
         trace.lap("caps");
-        let (device, queue) = match prewarmed_device {
-            Some(dq) => dq,
-            None => Self::request_device(&adapter).await?,
-        };
         trace.lap("device");
         surface.configure(&device, &config);
         trace.lap("configure");
@@ -563,25 +661,29 @@ impl Renderer {
     /// `new_offscreen` on one backend list given as text (`none`, `dx12`, `vulkan,dx12`; same words as `WGPU_BACKEND`),
     /// whatever the environment says. `none` always fails with the "tried" report: how tests prove the start-up message.
     pub async fn new_offscreen_on(width: u32, height: u32, cfg: RenderConfig, backend_list: &str) -> Result<Self, RenderError> {
-        Self::new_offscreen_in(width, height, cfg, vec![parse_backends(backend_list)]).await
+        Self::new_offscreen_in(width, height, cfg, vec![Attempt::hardware(parse_backends(backend_list))]).await
     }
 
     /// `new_offscreen` with the backends to try given (tests pass an empty set to prove the failure report).
-    pub(crate) async fn new_offscreen_in(width: u32, height: u32, cfg: RenderConfig, attempts: Vec<wgpu::Backends>) -> Result<Self, RenderError> {
+    async fn new_offscreen_in(width: u32, height: u32, cfg: RenderConfig, attempts: Vec<Attempt>) -> Result<Self, RenderError> {
         let mut tried: Vec<String> = Vec::new();
         let mut found = None;
-        for backends in attempts {
+        for attempt in attempts {
+            let backends = attempt.backends;
             let instance = make_instance(backends);
-            match select_adapter(&instance, backends, None).await {
-                Ok(adapter) => {
-                    found = Some(adapter);
-                    break;
-                }
-                Err(e) => tried.push(format!("{backends:?}: {e}")),
+            match select_adapter(&instance, attempt, None).await {
+                Ok(adapter) => match Self::request_device(&adapter).await {
+                    Ok(dq) => {
+                        attempt.warn_if_software(&adapter);
+                        found = Some((adapter, dq));
+                        break;
+                    }
+                    Err(e) => tried.push(format!("{backends:?}{}: {e}", attempt.label())),
+                },
+                Err(e) => tried.push(format!("{backends:?}{}: {e}", attempt.label())),
             }
         }
-        let Some(adapter) = found else { return Err(RenderError::NoAdapter(String::new()).with_tried(&tried)) };
-        let (device, queue) = Self::request_device(&adapter).await?;
+        let Some((adapter, (device, queue))) = found else { return Err(RenderError::NoAdapter(String::new()).with_tried(&tried)) };
         let (w, h) = (width.max(1), height.max(1));
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = offscreen_target(&device, format, w, h);
@@ -589,6 +691,11 @@ impl Renderer {
     }
 
     async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+        #[cfg(test)]
+        if FAIL_DEVICES.with(|n| n.get() > 0) {
+            FAIL_DEVICES.with(|n| n.set(n.get() - 1));
+            return Err(RenderError::Device(format!("{} ({:?}): injected failure", adapter.get_info().name, adapter.get_info().backend)));
+        }
         adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("osu-render"),
@@ -2278,29 +2385,111 @@ mod tests {
         assert_eq!(pick_present_mode(PresentPreference::LowestLatency, &[]), Fifo);
     }
 
+    fn hw(b: wgpu::Backends) -> Attempt {
+        Attempt::hardware(b)
+    }
+
     #[test]
     fn backend_preference_falls_back_through_backends() {
+        let sw = Attempt { backends: wgpu::Backends::DX12, software: true };
         if cfg!(windows) {
-            assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![wgpu::Backends::VULKAN, wgpu::Backends::all()]);
+            assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all()), sw]);
+            assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![hw(wgpu::Backends::DX12), hw(wgpu::Backends::all()), sw]);
+            assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all()), sw]);
+            assert_eq!(backend_attempts_for(BackendPreference::Any), vec![hw(wgpu::Backends::all()), sw]);
         } else {
-            assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![wgpu::Backends::all()]);
+            assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![hw(wgpu::Backends::all())]);
+            assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![hw(wgpu::Backends::DX12), hw(wgpu::Backends::all())]);
+            assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all())]);
+            assert_eq!(backend_attempts_for(BackendPreference::Any), vec![hw(wgpu::Backends::all())]);
         }
-        assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![wgpu::Backends::DX12, wgpu::Backends::all()]);
-        assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![wgpu::Backends::VULKAN, wgpu::Backends::all()]);
-        assert_eq!(backend_attempts_for(BackendPreference::Any), vec![wgpu::Backends::all()]);
+    }
+
+    #[test]
+    fn the_software_renderer_is_only_ever_the_last_attempt() {
+        for pref in [BackendPreference::Auto, BackendPreference::Dx12, BackendPreference::Vulkan, BackendPreference::Any] {
+            let list = backend_attempts_for(pref);
+            let (last, rest) = list.split_last().expect("at least one attempt");
+            assert!(rest.iter().all(|a| !a.software), "{pref:?}: a real adapter is always tried first");
+            assert_eq!(last.software, cfg!(windows), "{pref:?}");
+        }
+        // a backend list the user named gets no software fallback behind it
+        assert!(!hw(wgpu::Backends::empty()).software);
     }
 
     #[test]
     fn no_backend_fails_with_the_list_of_what_was_tried() {
         assert_eq!(parse_backends("none"), wgpu::Backends::empty());
         assert_eq!(parse_backends(" "), wgpu::Backends::empty());
-        let e = match pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), vec![wgpu::Backends::empty(), wgpu::Backends::empty()])) {
+        let e = match pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), vec![hw(wgpu::Backends::empty()), hw(wgpu::Backends::empty())])) {
             Ok(_) => panic!("an empty backend set must not give a renderer"),
             Err(e) => e,
         };
         let text = e.to_string();
         assert!(matches!(e, RenderError::NoAdapter(_)), "{text}");
         assert_eq!(text.matches("Backends(").count(), 2, "one entry per attempt: {text}");
+    }
+
+    /// Every hardware attempt failing (nothing to find in an empty backend set) ends in Windows' software renderer.
+    #[cfg(windows)]
+    #[test]
+    fn when_every_real_adapter_fails_windows_software_renderer_draws() {
+        let attempts = vec![hw(wgpu::Backends::empty()), Attempt { backends: wgpu::Backends::DX12, software: true }];
+        let r = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), attempts)).expect("WARP renders");
+        let name = r.adapter_name().to_ascii_lowercase();
+        assert!(name.contains("basic render") || name.contains("warp"), "adapter was {name}");
+    }
+
+    #[test]
+    fn software_adapters_are_told_from_real_ones() {
+        use wgpu::DeviceType::*;
+        assert!(is_software_adapter("Microsoft Basic Render Driver", Other));
+        assert!(is_software_adapter("llvmpipe (LLVM 17.0.6, 256 bits)", Cpu));
+        assert!(is_software_adapter("Anything", Cpu));
+        assert!(is_software_adapter("SwiftShader Device (Subzero)", Other));
+        assert!(!is_software_adapter("NVIDIA GeForce RTX 4070", DiscreteGpu));
+        assert!(!is_software_adapter("Intel(R) UHD Graphics", IntegratedGpu));
+    }
+
+    #[test]
+    fn a_named_gpu_gets_no_software_fallback() {
+        let has_sw = |env: Option<&str>| backend_attempts_with(BackendPreference::Auto, env).iter().any(|a| a.software);
+        assert_eq!(has_sw(None), cfg!(windows));
+        assert!(!has_sw(Some("RTX 9999")), "a GPU that is not there is reported, not replaced by WARP");
+        assert_eq!(has_sw(Some("warp")), cfg!(windows));
+        assert_eq!(has_sw(Some(" CPU ")), cfg!(windows));
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_made_ends_one_attempt_not_the_search() {
+        // the first adapter's device fails, the second attempt gets its go
+        FAIL_DEVICES.with(|n| n.set(1));
+        let attempts = vec![hw(wgpu::Backends::all()), hw(wgpu::Backends::all())];
+        let r = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), attempts));
+        assert!(r.is_ok(), "the second attempt renders");
+        assert_eq!(FAIL_DEVICES.with(|n| n.get()), 0);
+        // every attempt's failure is kept in the final message
+        FAIL_DEVICES.with(|n| n.set(2));
+        let attempts = vec![hw(wgpu::Backends::all()), hw(wgpu::Backends::all())];
+        let e = match pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), attempts)) {
+            Ok(_) => panic!("both devices failed"),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(e.matches("injected failure").count(), 2, "{e}");
+        FAIL_DEVICES.with(|n| n.set(0));
+    }
+
+    /// With a real adapter present, the whole Auto list picks the same adapter the hardware-only list does, never WARP.
+    #[cfg(windows)]
+    #[test]
+    fn a_real_adapter_is_preferred_to_the_software_one() {
+        let list = backend_attempts_for(BackendPreference::Auto);
+        let hardware_only: Vec<Attempt> = list.iter().copied().filter(|a| !a.software).collect();
+        let Ok(real) = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), hardware_only)) else {
+            return; // this PC has no real adapter: nothing to prefer
+        };
+        let all = pollster::block_on(Renderer::new_offscreen_in(8, 8, RenderConfig::default(), list)).expect("renders");
+        assert_eq!(all.adapter_name(), real.adapter_name());
     }
 
     #[test]

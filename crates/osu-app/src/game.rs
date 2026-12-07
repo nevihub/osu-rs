@@ -1210,6 +1210,16 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 }
             }
         }
+        // A sound-device message (no device, exclusive refused) waits until there is a screen to show it on.
+        if (self.play.is_some() || self.menu.is_some())
+            && let Some(text) = crate::session::take_notice()
+        {
+            if let Some(p) = self.play.as_mut() {
+                p.notify(text);
+            } else if let Some(menu) = self.menu.as_mut() {
+                menu.screens.notice = Some(crate::notice::Notice::new(text));
+            }
+        }
         // Files dropped on the window: beatmap sets and skins are imported in the background (see `crate::dropped`).
         if let WindowEvent::DroppedFile(path) = &event {
             crate::dropped::drop_file(path.clone(), &self.args);

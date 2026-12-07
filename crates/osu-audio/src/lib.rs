@@ -451,6 +451,22 @@ type Streams = (
     Consumer<Garbage>,
 );
 
+/// The reason Windows gave when it would not open the exclusive device for a reason that shared mode does not share:
+/// exclusive mode switched off for the device (`AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`), or another program holding it
+/// (`AUDCLNT_E_DEVICE_IN_USE`). Any other error (a device switch in the middle of the open, a format Windows does not
+/// accept, a lost service) is not a refusal and keeps failing the open as before.
+fn exclusive_refusal(e: &AudioError) -> Option<String> {
+    match e {
+        AudioError::ExclusiveMode(why)
+            if !why.starts_with("no supported exclusive-mode format")
+                && (why.contains("AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED") || why.contains("AUDCLNT_E_DEVICE_IN_USE")) =>
+        {
+            Some(why.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Opens the default output device with a new mixer wired to `sh`.
 fn open_stream(cfg: &AudioConfig, sh: &Shared) -> Result<Streams, AudioError> {
     type ControlChannels = (Producer<Cmd>, Consumer<Garbage>);
@@ -497,29 +513,145 @@ pub struct AudioEngine {
     shared: Shared,
     /// The fake driver's time source, when this engine was made by [`AudioEngine::new_fake`].
     fake_time: Option<Arc<AtomicU64>>,
+    /// Set by [`AudioEngine::new_silent`]: no device at all. A helper thread pulls the mixer in real time (so the
+    /// clock runs and hit sounds are consumed) and throws the sound away; this flag stops it.
+    silent_stop: Option<Arc<AtomicBool>>,
+    /// Why exclusive mode was asked for but the engine opened in shared mode (see [`AudioEngine::new`]).
+    exclusive_refused: Option<String>,
     /// Samples loaded so far (for checking ids without taking the control lock).
     sample_count: AtomicU32,
     playing_flag: AtomicBool,
     control: Mutex<ControlState>,
 }
 
+const SILENT_RATE: u32 = 48_000;
+const SILENT_CHANNELS: u16 = 2;
+/// The silent device's period: 10 ms.
+const SILENT_BUFFER: u32 = 480;
+/// The most one wake of the silent thread renders: a few periods. A thread that was late by more skips the rest.
+const SILENT_MAX_PULL: u64 = SILENT_BUFFER as u64 * 4;
+
+/// What the silent device's thread does at a wake-up: `(frames to render now, new count of frames accounted for)`.
+/// `due` is the number of frames wall time has made due since the start, `pulled` those accounted for so far.
+/// A late thread must not catch up in a burst: the mixer puts the first frames after a seek or a start at the moment
+/// they are read, so a backlog rendered after that point would run the clock ahead of real time. Up to a few periods
+/// of backlog go out in one pull; more is skipped (one period is rendered), like a real device's underrun.
+fn silent_pull_plan(due: u64, pulled: u64) -> (u64, u64) {
+    let backlog = due.saturating_sub(pulled);
+    if backlog < u64::from(SILENT_BUFFER) {
+        (0, pulled)
+    } else if backlog <= SILENT_MAX_PULL {
+        (backlog, due)
+    } else {
+        (u64::from(SILENT_BUFFER), due)
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.silent_stop {
+            stop.store(true, Ordering::Release);
+        }
+    }
+}
+
 impl AudioEngine {
     /// Creates an [`AudioEngine`] connected to the system's default output device
     /// (direct WASAPI `IAudioClient3` low-latency shared mode by default on Windows,
     /// with automatic fallback to plain `IAudioClient` shared and then `cpal`).
+    ///
+    /// With `cfg.exclusive` the exclusive device is tried first. When Windows refuses it (exclusive mode switched
+    /// off for the device, or another program holds it) the engine opens in shared mode instead and
+    /// [`exclusive_refused`](Self::exclusive_refused) says why: the caller must show that, never swallow it.
     pub fn new(cfg: AudioConfig) -> Result<Self, AudioError> {
+        Self::new_with(cfg, open_stream)
+    }
+
+    /// [`new`](Self::new) with the device opener injected (tests make exclusive fail without touching the device).
+    fn new_with(cfg: AudioConfig, open: impl Fn(&AudioConfig, &Shared) -> Result<Streams, AudioError>) -> Result<Self, AudioError> {
         // Exact buffer/period frames are written once the device opens.
         let shared = Shared::new(TimeSource::real(), cfg.buffer_frames.unwrap_or(0), 0);
-        let (backend, info, cmd_tx, garbage_rx) = open_stream(&cfg, &shared)?;
-        shared
-            .stats
-            .buffer_frames
-            .store(u64::from(info.buffer_frames), Ordering::Relaxed);
-        shared
-            .stats
-            .period_frames
-            .store(u64::from(info.period_frames), Ordering::Relaxed);
-        Ok(Self::from_parts(cfg, shared, None, backend, info, cmd_tx, garbage_rx))
+        let mut cfg = cfg;
+        let mut refused = None;
+        let opened = match open(&cfg, &shared) {
+            Err(e) if cfg.exclusive && cfg.backend == BackendPreference::Auto && exclusive_refusal(&e).is_some() => {
+                // lazer has no exclusive switch for this; a player who has it on must still be able to play.
+                refused = exclusive_refusal(&e);
+                cfg.exclusive = false;
+                open(&cfg, &shared)?
+            }
+            other => other?,
+        };
+        let (backend, mut info, cmd_tx, garbage_rx) = opened;
+        if let Some(why) = &refused {
+            info.fallback_reason = Some(format!("exclusive mode refused ({why}); using shared mode"));
+        }
+        shared.stats.buffer_frames.store(u64::from(info.buffer_frames), Ordering::Relaxed);
+        shared.stats.period_frames.store(u64::from(info.period_frames), Ordering::Relaxed);
+        let mut engine = Self::from_parts(cfg, shared, None, backend, info, cmd_tx, garbage_rx);
+        engine.exclusive_refused = refused;
+        Ok(engine)
+    }
+
+    /// Why the exclusive device was not used although it was asked for (`None` when it was, or was not asked for).
+    pub fn exclusive_refused(&self) -> Option<&str> {
+        self.exclusive_refused.as_deref()
+    }
+
+    /// An engine with no output device, like lazer's "No sound" device: the clock runs in real time, music and
+    /// hit sounds are mixed and thrown away, nothing is heard. For a PC with no sound output (none plugged in,
+    /// all disabled, a remote session).
+    ///
+    /// Fails (with [`AudioError::Device`]) when its helper thread cannot be started: without it nothing would read
+    /// the command queue.
+    pub fn new_silent(cfg: AudioConfig) -> Result<Self, AudioError> {
+        Self::new_silent_with(cfg, Arc::new(AtomicBool::new(false)), |name, job| {
+            std::thread::Builder::new().name(name).spawn(job).map(|_| ())
+        })
+    }
+
+    /// [`new_silent`](Self::new_silent) with the thread start injected, and a `hold` flag that stalls the helper
+    /// thread while set (tests: a late thread).
+    fn new_silent_with(
+        cfg: AudioConfig,
+        hold: Arc<AtomicBool>,
+        spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<Self, AudioError> {
+        let shared = Shared::new(TimeSource::real(), SILENT_BUFFER, SILENT_BUFFER);
+        let device_cfg = FakeDeviceConfig { sample_rate: SILENT_RATE, channels: SILENT_CHANNELS, buffer_frames: SILENT_BUFFER, output_delay: Duration::ZERO };
+        let (mut device, mut info, cmd_tx, garbage_rx) = Self::fake_stream(&cfg, &shared, &Arc::new(AtomicU64::new(0)), &device_cfg);
+        info.device_name = "No sound".to_string();
+        info.fallback_reason = Some("no audio output device; the sound is switched off".to_string());
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let started = Instant::now();
+        spawn(
+            "audio-silent".to_string(),
+            Box::new(move || {
+                let mut buf = vec![0.0f32; SILENT_MAX_PULL as usize * usize::from(SILENT_CHANNELS)];
+                let mut pulled: u64 = 0;
+                while !thread_stop.load(Ordering::Acquire) {
+                    if !hold.load(Ordering::Acquire) {
+                        let due = (started.elapsed().as_nanos() * u128::from(SILENT_RATE) / 1_000_000_000) as u64;
+                        let (frames, now_pulled) = silent_pull_plan(due, pulled);
+                        pulled = now_pulled;
+                        if frames > 0 {
+                            device.pull_into(&mut buf[..frames as usize * usize::from(SILENT_CHANNELS)]);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }),
+        )
+        .map_err(|e| AudioError::Device(format!("cannot start the silent audio thread: {e}")))?;
+        let mut engine = Self::from_parts(cfg, shared, None, OutputBackend::Fake, info, cmd_tx, garbage_rx);
+        engine.silent_stop = Some(stop);
+        Ok(engine)
+    }
+
+    /// Whether this engine has no real device (made by [`new_silent`](Self::new_silent)).
+    pub fn is_silent(&self) -> bool {
+        self.silent_stop.is_some()
     }
 
     /// Creates a device-free [`AudioEngine`] paired with a [`FakeAudioDevice`]
@@ -591,6 +723,8 @@ impl AudioEngine {
             cfg,
             shared,
             fake_time,
+            silent_stop: None,
+            exclusive_refused: None,
             sample_count: AtomicU32::new(0),
             playing_flag: AtomicBool::new(false),
             control: Mutex::new(ControlState {
@@ -1075,7 +1209,7 @@ impl AudioEngine {
                 return Ok(false);
             }
             ctrl.exclusive = on;
-            if self.fake_time.is_some() {
+            if self.fake_time.is_some() || self.silent_stop.is_some() {
                 return Ok(false);
             }
         }
@@ -1387,6 +1521,9 @@ impl AudioEngine {
     /// device, so call it from the game thread, not from a sound callback. Fake
     /// engines use [`reopen_fake`](Self::reopen_fake) instead.
     pub fn reopen(&self) -> Result<(), AudioError> {
+        if self.silent_stop.is_some() {
+            return Ok(());
+        }
         if self.fake_time.is_some() {
             return Err(AudioError::Device(
                 "this is a fake engine: use reopen_fake".into(),
@@ -1420,7 +1557,7 @@ impl AudioEngine {
     /// is for the main loop, so a pulled-out headset only costs the sound for a
     /// moment. Not for fake engines (returns `None`; use `reopen_fake`).
     pub fn recover(&self) -> Option<Result<(), AudioError>> {
-        if self.fake_time.is_some() || !self.shared.error_slot.has_error() {
+        if self.fake_time.is_some() || self.silent_stop.is_some() || !self.shared.error_slot.has_error() {
             return None;
         }
         {
@@ -1670,6 +1807,126 @@ mod tests {
             out.extend_from_slice(&r.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn a_late_silent_thread_skips_instead_of_catching_up() {
+        let b = u64::from(SILENT_BUFFER);
+        assert_eq!(silent_pull_plan(100, 0), (0, 0), "less than a period: nothing yet");
+        assert_eq!(silent_pull_plan(b * 2, 0), (b * 2, b * 2), "a small backlog goes out in one pull");
+        let (frames, pulled) = silent_pull_plan(12_000, 0); // 250 ms late
+        assert!(frames <= SILENT_MAX_PULL, "{frames}");
+        assert_eq!(pulled, 12_000, "the backlog is dropped, not owed");
+        assert_eq!(silent_pull_plan(12_000, pulled), (0, 12_000));
+    }
+
+    #[test]
+    fn a_silent_clock_does_not_jump_when_the_thread_is_late_across_a_seek() {
+        let hold = Arc::new(AtomicBool::new(false));
+        let engine = AudioEngine::new_silent_with(AudioConfig::default(), Arc::clone(&hold), |name, job| std::thread::Builder::new().name(name).spawn(job).map(|_| ())).expect("starts");
+        engine.load_music(sine_wav(44_100, 440.0, 5)).expect("music loads");
+        engine.play();
+        std::thread::sleep(Duration::from_millis(100));
+        hold.store(true, Ordering::Release);
+        engine.seek(2000.0);
+        let t0 = Instant::now();
+        std::thread::sleep(Duration::from_millis(300)); // the thread is late by 300 ms across the seek
+        hold.store(false, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(250));
+        let wall = t0.elapsed().as_secs_f64() * 1000.0;
+        let pos = engine.clock().now_ms();
+        let expected = 2000.0 + wall;
+        assert!((pos - expected).abs() < 90.0, "clock {pos:.0} ms, real time says about {expected:.0} ms");
+    }
+
+    #[test]
+    fn a_silent_engine_that_cannot_start_its_thread_is_an_error() {
+        let r = AudioEngine::new_silent_with(AudioConfig::default(), Arc::new(AtomicBool::new(false)), |_, _| Err(std::io::Error::other("no threads")));
+        assert!(matches!(r, Err(AudioError::Device(m)) if m.contains("no threads")));
+    }
+
+    #[test]
+    fn only_the_two_exclusive_refusals_fall_back_to_shared() {
+        // (is it the ExclusiveMode variant, its text)
+        let engine_for = |exclusive_variant: bool, text: &'static str| {
+            AudioEngine::new_with(AudioConfig { exclusive: true, ..AudioConfig::default() }, move |cfg, sh| {
+                if cfg.exclusive {
+                    return Err(if exclusive_variant { AudioError::ExclusiveMode(text.into()) } else { AudioError::Device(text.into()) });
+                }
+                let (_d, info, tx, rx) = AudioEngine::fake_stream(cfg, sh, &Arc::new(AtomicU64::new(0)), &FakeDeviceConfig::default());
+                Ok((OutputBackend::Fake, info, tx, rx))
+            })
+        };
+        for text in [
+            "device is already in exclusive use by another application (AUDCLNT_E_DEVICE_IN_USE) [0x8889000A]",
+            "exclusive mode is disabled for this device in Windows Sound settings (AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) [0x88890004]",
+        ] {
+            assert!(engine_for(true, text).is_ok(), "{text}");
+        }
+        for (variant, text) in [
+            (false, "IAudioClient::Start: audio device was disconnected or invalidated (AUDCLNT_E_DEVICE_INVALIDATED) [0x88890004]"),
+            (true, "GetMixFormat: interface not supported on this Windows version/driver (E_NOINTERFACE) [0x80004002]"),
+            (true, "no supported exclusive-mode format/period succeeded (24 bit @ 3ms: buffer size not aligned)"),
+            (true, "invalid mix format: x"),
+            (false, "exclusive in use AUDCLNT_E_DEVICE_IN_USE but as a plain device error"),
+        ] {
+            assert!(engine_for(variant, text).is_err(), "{text} must keep failing the open");
+        }
+    }
+
+    #[test]
+    fn a_silent_engine_runs_its_clock_in_real_time() {
+        let engine = AudioEngine::new_silent(AudioConfig::default()).expect("starts");
+        assert!(engine.is_silent());
+        assert_eq!(engine.stats().device_name, "No sound");
+        engine.load_music(sine_wav(44_100, 440.0, 3)).expect("music loads");
+        engine.play();
+        let clock = engine.clock();
+        std::thread::sleep(Duration::from_millis(100));
+        let a = clock.now_ms();
+        std::thread::sleep(Duration::from_millis(400));
+        let b = clock.now_ms();
+        assert!(a > 0.0, "the clock started: {a}");
+        assert!((380.0..=700.0).contains(&(b - a)), "400 ms of wall time moved the clock by {} ms", b - a);
+        assert!(engine.stats().callback_count > 10, "the mixer is pulled");
+        // the device-only calls are harmless
+        assert_eq!(engine.set_exclusive(true).ok(), Some(false));
+        assert!(engine.reopen().is_ok());
+        assert!(engine.recover().is_none());
+    }
+
+    /// Opener that refuses the exclusive device with `err` and opens a device-free "shared" one otherwise.
+    fn refusing_opener(err: &'static str) -> impl Fn(&AudioConfig, &Shared) -> Result<Streams, AudioError> {
+        move |cfg, sh| {
+            if cfg.exclusive {
+                return Err(AudioError::ExclusiveMode(err.to_string()));
+            }
+            let dev = FakeDeviceConfig::default();
+            let (_device, info, tx, rx) = AudioEngine::fake_stream(cfg, sh, &Arc::new(AtomicU64::new(0)), &dev);
+            Ok((OutputBackend::Fake, info, tx, rx))
+        }
+    }
+
+    #[test]
+    fn a_refused_exclusive_device_falls_back_to_shared_and_says_why() {
+        for code in [
+            "exclusive mode is disabled for this device in Windows Sound settings (AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) [0x88890004]",
+            "device is already in exclusive use by another application (AUDCLNT_E_DEVICE_IN_USE) [0x8889000A]",
+        ] {
+            let engine = AudioEngine::new_with(AudioConfig { exclusive: true, ..AudioConfig::default() }, refusing_opener(code)).expect("shared opens");
+            assert!(!engine.exclusive(), "the engine is in shared mode");
+            let why = engine.exclusive_refused().expect("the refusal is reported");
+            assert!(why.contains(code), "{why}");
+            let reason = engine.stats().fallback_reason.expect("stats carry it too");
+            assert!(reason.contains("using shared mode") && reason.contains(code), "{reason}");
+        }
+        // not asked for: no refusal, no fallback
+        let engine = AudioEngine::new_with(AudioConfig::default(), refusing_opener("x")).expect("opens");
+        assert!(engine.exclusive_refused().is_none());
+        assert!(engine.stats().fallback_reason.is_none());
+        // no device at all stays an error (the caller decides: silent engine)
+        let none = AudioEngine::new_with(AudioConfig { exclusive: true, ..AudioConfig::default() }, |_, _| Err(AudioError::NoOutputDevice));
+        assert!(matches!(none, Err(AudioError::NoOutputDevice)));
     }
 
     #[test]

@@ -423,7 +423,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         let t = Instant::now();
         match audio.set_exclusive(true) {
             Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
-            Err(e) => crate::diag_warn!("audio: exclusive mode is not available ({e}); the play uses shared mode"),
+            Err(e) => crate::session::post_notice(crate::session::exclusive_refused_notice(&e.to_string())),
         }
     }
     // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
