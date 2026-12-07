@@ -10,7 +10,7 @@
 //!
 //! shortcut: the scope dropdown lists the online scopes but only Local works offline; the personal best bar and the rows' fade-in are not built.
 
-use super::filter_control::{centre, rel, sheared_button, sheared_dropdown, wedge_background, Dropdown, MenuItems};
+use super::filter_control::{centre, centre_left, rel, sheared_button, sheared_dropdown, wedge_background, Dropdown, MenuItems};
 use super::menu::{context_menu, osu_scroll_container};
 use super::screen::{shear_aligning_wrapper, Env, SHEAR};
 use super::ui::{circle, col, font, gradient_v, named};
@@ -300,9 +300,8 @@ impl DetailsArea {
         let scores = order_by_criteria(&self.all_scores, self.sort);
         tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
         for (i, sc) in scores.iter().enumerate() {
-            let (row, fades) = build_score_row(tree, self.scores, &self.provider, i + 1, sc, self.classic_score, &self.env.mod_icons);
-            // `new HoverClickSounds()` (the default sample set), the last child so that it sees the pointer first
-            add_hover_sounds(tree, input, row, HoverSampleSet::Default, true, self.env.hover_playback.clone(), Rc::new(Cell::new(true)));
+            let renv = RowEnv { icons: &self.env.mod_icons, playback: self.env.hover_playback.clone(), classic: self.classic_score };
+            let (row, fades) = build_score_row(tree, input, self.scores, &self.provider, i + 1, sc, &renv);
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
             // a right mouse down opens the score's context menu (framework: `ContextMenuContainer.OnMouseDown`)
             tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
@@ -690,15 +689,17 @@ const AVATAR_SIZE: f32 = 50.0;
 
 /// A `ClickableAvatar` with its content and the `DrawableAvatar` of a user with no picture of their own: the guest avatar, fitted.
 /// `shear` and `scale` are what `BeatmapLeaderboardScore.createAvatar` puts on the leaderboard's (a result panel passes none).
-// shortcut: the `HoverClickSounds` child of the `ClickableAvatar` is not added (it needs the input manager), so hovering the picture plays
-// nothing of its own; the row's own sounds still play. Upgrade when the row builder gets the manager.
-pub(crate) fn add_clickable_avatar(tree: &mut Tree, parent: NodeId, guest: Option<Texture>, shear: Vec2, scale: f32) -> NodeId {
+pub(crate) fn add_clickable_avatar(tree: &mut Tree, input: &mut InputManager, parent: NodeId, guest: Option<Texture>, shear: Vec2, scale: f32, sounds: Option<(crate::hover::LastHoverPlayback, HoverSampleSet)>) -> NodeId {
     let c = named(tree, parent, "ClickableAvatar");
     rel(tree, c, Axes::BOTH);
     tree.set_anchor(c, Anchor::CENTRE);
     tree.set_origin(c, Anchor::CENTRE);
     tree.set_shear(c, shear);
     tree.set_scale(c, v2(scale, scale));
+    // `OsuClickableContainer` adds `new HoverClickSounds(sampleSet)` first
+    if let Some((playback, set)) = sounds {
+        add_hover_sounds(tree, input, c, set, true, playback, Rc::new(Cell::new(true)));
+    }
     let content = tree.add(c, Kind::Container);
     rel(tree, content, Axes::BOTH);
     let a = tree.add(content, Kind::Sprite);
@@ -716,8 +717,66 @@ fn placed(tree: &mut Tree, t: NodeId, a: Anchor) {
     tree.set_origin(t, a);
 }
 
-/// lazer: BeatmapLeaderboardScore.load (sheared); `classic` is `ScoringMode.Classic` (200 wide right content instead of 170).
-fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore, classic: bool, icons: &super::footer_mods::ModIconEnv) -> (NodeId, Vec<HoverFade>) {
+/// What `build_score_row` needs beyond the score: the pictures, and the sound setup of the hover-and-click samples.
+struct RowEnv<'a> {
+    icons: &'a super::footer_mods::ModIconEnv,
+    playback: crate::hover::LastHoverPlayback,
+    classic: bool,
+}
+
+/// lazer: BeatmapLeaderboardScore.RankLabel: a container with one `Heading2` text (`#1`), sheared back, dark with a shadow-less text when
+/// `dark_text`.
+fn rank_label(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, dark_text: bool) -> NodeId {
+    let label = named(tree, parent, "RankLabel");
+    let num = crate::hud::util::osu_text(tree, label, &format!("#{rank_number}"), font(Typeface::Torus, 18.0, FontWeight::SemiBold));
+    tree.set_shear(num, v2(-SHEAR.x, 0.0));
+    centre(tree, num);
+    tree.set_shadow(num, !dark_text);
+    tree.set_colour(num, col(if dark_text { p.background3() } else { p.content1() }));
+    label
+}
+
+/// lazer: BeatmapLeaderboardScore.ScoreComponentLabel (`name` over `value`, the value not sizing the label, an empty drawable `min_width` wide).
+fn score_component_label(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayColourProvider, name: &str, value: &str, perfect: bool, min_width: f32) -> NodeId {
+    let label = named(tree, parent, "ScoreComponentLabel");
+    tree.set_auto_size_axes(label, Axes::BOTH);
+    let content = tree.add(label, Kind::FillFlow);
+    tree.set_type_name(content, "FillFlowContainer");
+    tree.set_auto_size_axes(content, Axes::BOTH);
+    tree.set_direction(content, FillDirection::Vertical);
+    let title = crate::hud::util::osu_text(tree, content, name, font(Typeface::Torus, 12.0, FontWeight::SemiBold));
+    tree.set_colour(title, col(p.content2()));
+    let v = crate::hud::util::osu_text(tree, content, value, font(Typeface::Torus, 16.0, FontWeight::Regular));
+    tree.set_bypass_auto_size_axes(v, Axes::X);
+    // `Colours.Lime1` when perfect
+    tree.set_colour(v, col(if perfect { crate::colour::from_hex("b2ff66") } else { Color4::new(1.0, 1.0, 1.0, 1.0) }));
+    let empty = named(tree, content, "EmptyDrawable");
+    tree.set_width(empty, min_width);
+    label
+}
+
+/// lazer: UpdateableFlag(CountryCode.Unknown): a `DelayedLoadWrapper` holding a container with the `DrawableFlag` (`Flags/__`: offline, no
+/// score has a country) and `new HoverClickSounds()`.
+fn updateable_flag(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &RowEnv) -> NodeId {
+    let flag = named(tree, parent, "UpdateableFlag");
+    tree.set_anchor(flag, Anchor::CENTRE_LEFT);
+    tree.set_origin(flag, Anchor::CENTRE_LEFT);
+    tree.set_size(flag, v2(20.0, 14.0));
+    let wrapper = named(tree, flag, "DelayedLoadWrapper");
+    rel(tree, wrapper, Axes::BOTH);
+    let c = tree.add(wrapper, Kind::Container);
+    rel(tree, c, Axes::BOTH);
+    let f = tree.add(c, Kind::Sprite);
+    tree.set_type_name(f, "DrawableFlag");
+    rel(tree, f, Axes::BOTH);
+    tree.set_texture(f, env.icons.flag_unknown.clone());
+    add_hover_sounds(tree, input, c, HoverSampleSet::Default, true, env.playback.clone(), Rc::new(Cell::new(true)));
+    flag
+}
+
+/// lazer: BeatmapLeaderboardScore.load (`sheared` true: the row itself carries no shear in the oracle, the scroll container above has it, and
+/// every text and the avatar are sheared back); `classic` is `ScoringMode.Classic` (200 wide right content instead of 170).
+fn build_score_row(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: &super::theme::OverlayColourProvider, rank_number: usize, sc: &LeaderboardScore, env: &RowEnv) -> (NodeId, Vec<HoverFade>) {
     use super::grouping::ScoreRank;
     use super::panel_group::{rank_colour, rank_letter_colour};
     use super::ui::{fill_box, gradient_h};
@@ -725,21 +784,25 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     const CORNER: f32 = 10.0;
     const GRADE_WIDTH: f32 = 35.0;
     // lazer: BeatmapLeaderboardScore scoringMode.BindValueChanged: Standardised 170, Classic expanded_right_content_width
-    let right_width: f32 = if classic { 200.0 } else { 170.0 };
+    let right_width: f32 = if env.classic { 200.0 } else { 170.0 };
     const RANK_LABEL_WIDTH: f32 = 40.0;
+    let icons = env.icons;
     let rank = ScoreRank::from_code(&sc.rank).unwrap_or(ScoreRank::D);
     let rc = rank_colour(rank);
     let bg = p.background3();
     let clear = Color4::new(bg.r, bg.g, bg.b, 0.0);
+    let unshear = v2(-SHEAR.x, 0.0);
 
     let row = named(tree, parent, "BeatmapLeaderboardScore");
     rel(tree, row, Axes::X);
     tree.set_height(row, LEADERBOARD_SCORE_HEIGHT);
-    // lazer: BeatmapLeaderboardWedge builds `new BeatmapLeaderboardScore(score, sheared: false)`: the scroll container above is sheared, the
-    // row and its texts are not (PROVEN: the oracle's rows carry no Shear)
-    let unshear = v2(0.0, 0.0);
+    // `OsuClickableContainer` adds `new HoverClickSounds()` (the default sample set) before its content
+    add_hover_sounds(tree, input, row, HoverSampleSet::Default, true, env.playback.clone(), Rc::new(Cell::new(true)));
+    // its content container
+    let content = tree.add(row, Kind::Container);
+    rel(tree, content, Axes::BOTH);
 
-    let body = tree.add(row, Kind::Container);
+    let body = tree.add(content, Kind::Container);
     rel(tree, body, Axes::BOTH);
     tree.set_masking(body, true);
     tree.set_corner_radius(body, CORNER);
@@ -750,20 +813,24 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     let lift = |c: Color4| crate::colour::multiply(c, 1.2);
     let mut fades = vec![HoverFade { node: back, idle: col(bg), hover: col(lift(bg)) }];
 
-    // rankLabelStandalone: "#1"
-    let label = tree.add(body, Kind::Container);
-    tree.set_width(label, RANK_LABEL_WIDTH);
-    tree.set_relative_size_axes(label, Axes::Y);
-    tree.set_height(label, 1.0);
-    let num = crate::hud::util::osu_text(tree, label, &format!("#{rank_number}"), font(Typeface::Torus, 14.0, FontWeight::Bold));
-    tree.set_shear(num, unshear);
-    centre(tree, num);
-    tree.set_colour(num, col(p.content2()));
+    // rankLabelStandalone: highlightGradient (hidden: no highlight) and the `#1` label
+    let standalone = tree.add(body, Kind::Container);
+    tree.set_width(standalone, RANK_LABEL_WIDTH);
+    tree.set_relative_size_axes(standalone, Axes::Y);
+    tree.set_height(standalone, 1.0);
+    let highlight = tree.add(standalone, Kind::Container);
+    rel(tree, highlight, Axes::BOTH);
+    tree.set_padding(highlight, MarginPadding { right: -10.0, ..MarginPadding::default() });
+    tree.set_alpha(highlight, 0.0);
+    fill_box(tree, highlight);
+    let label = rank_label(tree, standalone, p, rank_number, false);
+    rel(tree, label, Axes::BOTH);
 
-    // centre content, left of the right content
+    // centre content, between the rank label and the right content
     let centre_c = tree.add(body, Kind::Container);
+    tree.set_name(centre_c, "Centre container");
     rel(tree, centre_c, Axes::BOTH);
-    tree.set_padding(centre_c, MarginPadding { left: RANK_LABEL_WIDTH - CORNER, right: right_width - CORNER, ..MarginPadding::default() });
+    tree.set_padding(centre_c, MarginPadding { left: RANK_LABEL_WIDTH, right: right_width, ..MarginPadding::default() });
     let inner = tree.add(centre_c, Kind::Container);
     rel(tree, inner, Axes::BOTH);
     tree.set_masking(inner, true);
@@ -778,73 +845,144 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     let cover = tree.add(inner, Kind::Container);
     tree.set_type_name(cover, "CoverBackground");
     rel(tree, cover, Axes::BOTH);
+    tree.set_shear(cover, unshear);
+    tree.set_anchor(cover, Anchor::BOTTOM_LEFT);
+    tree.set_origin(cover, Anchor::BOTTOM_LEFT);
     tree.set_colour(cover, gradient_h(Color4::new(1.0, 1.0, 1.0, 0.5), Color4::new(0.133, 0.165, 0.153, 1.0)));
-    let cover_box = fill_box(tree, cover);
+    // `CoverBackground`: a `DelayedLoadUnloadWrapper` holding the `Cover`, which shows a box where there is no picture
+    let cover_wrap = named(tree, cover, "DelayedLoadUnloadWrapper");
+    rel(tree, cover_wrap, Axes::BOTH);
+    let cover_inner = named(tree, cover_wrap, "Cover");
+    rel(tree, cover_inner, Axes::BOTH);
+    let cover_box = fill_box(tree, cover_inner);
     tree.set_colour(cover_box, gradient_v(Color4::new(0.0, 0.0, 0.0, 0.1), Color4::new(0.0, 0.0, 0.0, 0.75)));
 
-    // lazer: the avatar cell of the row's grid: `UpdateableAvatar` (`DelayedLoadWrapper` > `ClickableAvatar` > content > `DrawableAvatar`) in a
-    // 50 x 50 masked container; there is no online user, so the avatar shows `Online/avatar-guest`
-    let avatar_clip = tree.add(inner, Kind::Container);
-    tree.set_size(avatar_clip, v2(AVATAR_SIZE, AVATAR_SIZE));
-    tree.set_masking(avatar_clip, true);
-    tree.set_corner_radius(avatar_clip, CORNER);
-    let wrapper = named(tree, avatar_clip, "DelayedLoadWrapper");
+    // the grid: avatar (auto), name and date (rest), statistics (auto)
+    let grid = tree.add(inner, Kind::Grid);
+    rel(tree, grid, Axes::BOTH);
+    tree.set_grid_dimensions(grid, &[], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED, Dimension::AUTO_SIZE]);
+
+    // column 0: the avatar (`UpdateableAvatar`: a `DelayedLoadWrapper` > `ClickableAvatar`; no online user, so `Online/avatar-guest`) and the
+    // rank label that fades in over it on hover (only in the narrow display modes, so it stays hidden)
+    let c0 = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+    tree.set_auto_size_axes(c0, Axes::BOTH);
+    tree.set_masking(c0, true);
+    tree.set_corner_radius(c0, CORNER);
+    let wrapper = named(tree, c0, "DelayedLoadWrapper");
     tree.set_size(wrapper, v2(AVATAR_SIZE, AVATAR_SIZE));
-    add_clickable_avatar(tree, wrapper, icons.avatar_guest.clone(), v2(-SHEAR.x, 0.0), 1.1);
+    add_clickable_avatar(tree, input, wrapper, icons.avatar_guest.clone(), unshear, 1.1, Some((env.playback.clone(), HoverSampleSet::Default)));
+    let overlay = tree.add(c0, Kind::Container);
+    rel(tree, overlay, Axes::BOTH);
+    tree.set_alpha(overlay, 0.0);
+    let ob = fill_box(tree, overlay);
+    tree.set_colour(ob, col(Color4::new(0.0, 0.0, 0.0, 0.5)));
+    let ol = rank_label(tree, overlay, p, rank_number, false);
+    tree.set_auto_size_axes(ol, Axes::BOTH);
+    centre(tree, ol);
 
-    let info = tree.add(inner, Kind::Container);
-    tree.set_anchor(info, Anchor::CENTRE_LEFT);
-    tree.set_origin(info, Anchor::CENTRE_LEFT);
-    tree.set_shear(info, unshear);
-    tree.set_auto_size_axes(info, Axes::BOTH);
-    tree.set_padding(info, MarginPadding { left: AVATAR_SIZE + CORNER, ..MarginPadding::default() });
-    let date = crate::hud::util::osu_text(tree, info, &super::humanize::short_relative(sc.date_ms, super::humanize::current_now_ms()), font(Typeface::Torus, 12.0, FontWeight::Regular));
+    // column 1: flag, team flag and date over the name
+    let c1 = tree.add_grid_cell(grid, 0, 1, Kind::FillFlow);
+    tree.set_type_name(c1, "FillFlowContainer");
+    centre_left(tree, c1);
+    rel(tree, c1, Axes::X);
+    tree.set_auto_size_axes(c1, Axes::Y);
+    tree.set_direction(c1, FillDirection::Vertical);
+    tree.set_padding(c1, MarginPadding { left: CORNER, right: CORNER, ..MarginPadding::default() });
+    let top = tree.add(c1, Kind::FillFlow);
+    tree.set_type_name(top, "FillFlowContainer");
+    tree.set_shear(top, unshear);
+    tree.set_direction(top, FillDirection::Horizontal);
+    tree.set_spacing(top, v2(5.0, 5.0));
+    tree.set_auto_size_axes(top, Axes::BOTH);
+    tree.set_masking(top, true);
+    updateable_flag(tree, input, top, env);
+    // `UpdateableTeamFlag(Score.User.Team)`: no team, so `hideOnNull` makes it not present
+    // shortcut: the team flag is an empty, hidden node (offline scores have no team), upgrade with online users
+    let team = named(tree, top, "UpdateableTeamFlag");
+    centre_left(tree, team);
+    tree.set_size(team, v2(30.0, 15.0));
+    tree.set_masking(team, true);
+    tree.set_alpha(team, 0.0);
+    let date = crate::hud::util::osu_text(tree, top, &super::humanize::short_relative(sc.date_ms, super::humanize::current_now_ms()), font(Typeface::Torus, 14.0, FontWeight::SemiBold));
+    tree.set_type_name(date, "DateLabel");
+    centre_left(tree, date);
     tree.set_colour(date, col(p.content2()));
-    let name = crate::hud::util::osu_text(tree, info, &sc.name, font(Typeface::Torus, 20.0, FontWeight::SemiBold));
-    tree.set_y(name, 14.0);
+    tree.set_use_full_glyph_height(date, false);
+    let name = crate::hud::util::osu_text(tree, c1, &sc.name, font(Typeface::Torus, 18.0, FontWeight::SemiBold));
+    tree.set_type_name(name, "TruncatingSpriteText");
+    tree.set_truncate(name, true);
+    tree.set_relative_size_axes(name, Axes::X);
+    tree.set_width(name, 1.0);
+    tree.set_shear(name, unshear);
 
-    // statistics: combo and accuracy
-    let stats = tree.add(inner, Kind::Container);
+    // column 2: combo and accuracy
+    let c2 = tree.add_grid_cell(grid, 0, 2, Kind::Container);
+    tree.set_anchor(c2, Anchor::CENTRE_RIGHT);
+    tree.set_origin(c2, Anchor::CENTRE_RIGHT);
+    tree.set_auto_size_axes(c2, Axes::BOTH);
+    let stats = tree.add(c2, Kind::FillFlow);
+    tree.set_type_name(stats, "FillFlowContainer");
+    tree.set_name(stats, "Statistics container");
     tree.set_anchor(stats, Anchor::CENTRE_RIGHT);
     tree.set_origin(stats, Anchor::CENTRE_RIGHT);
+    tree.set_padding(stats, MarginPadding { right: 10.0, ..MarginPadding::default() });
+    tree.set_spacing(stats, v2(20.0, 0.0));
     tree.set_shear(stats, unshear);
     tree.set_auto_size_axes(stats, Axes::BOTH);
-    tree.set_padding(stats, MarginPadding { right: 10.0, ..MarginPadding::default() });
-    for (i, (title, value, w)) in [("MAX COMBO", format!("{}x", sc.combo), 60.0f32), ("ACCURACY", format!("{:.2}%", sc.accuracy * 100.0), 70.0)].into_iter().enumerate() {
-        let c = tree.add(stats, Kind::Container);
-        tree.set_size(c, v2(w, 34.0));
-        tree.set_x(c, if i == 0 { 0.0 } else { 80.0 });
-        let t = crate::hud::util::osu_text(tree, c, title, font(Typeface::Torus, 12.0, FontWeight::SemiBold));
-        tree.set_colour(t, col(p.content2()));
-        let v = crate::hud::util::osu_text(tree, c, &value, font(Typeface::Torus, 16.0, FontWeight::Regular));
-        tree.set_y(v, 14.0);
-    }
+    tree.set_direction(stats, FillDirection::Horizontal);
+    // shortcut: `Score.IsPerfect()` is `MaxCombo == maximum achievable combo` and the row does not know the map's combo, so the combo is never
+    // Lime1; upgrade when the row gets the beatmap's maximum combo
+    score_component_label(tree, stats, p, "MAX COMBO", &format!("{}x", sc.combo), false, 60.0);
+    score_component_label(tree, stats, p, "ACCURACY", &format!("{:.2}%", sc.accuracy * 100.0), sc.accuracy == 1.0, 55.0);
 
-    // rightContent: rank gradient, grade strip, score, mods
+    // rightContent: rank gradient, grade strip, triangles, grade letter, score and mods
     let right = tree.add(body, Kind::Container);
+    tree.set_name(right, "Right content");
     placed(tree, right, Anchor::TOP_RIGHT);
     tree.set_relative_size_axes(right, Axes::Y);
     tree.set_height(right, 1.0);
     tree.set_width(right, right_width);
-    let g = tree.add(right, Kind::Container);
+    let rin = tree.add(right, Kind::Container);
+    rel(tree, rin, Axes::BOTH);
+    placed(tree, rin, Anchor::TOP_RIGHT);
+    let g = tree.add(rin, Kind::Container);
     rel(tree, g, Axes::BOTH);
     tree.set_padding(g, MarginPadding { right: GRADE_WIDTH, ..MarginPadding::default() });
     let gb = fill_box(tree, g);
     tree.set_colour(gb, gradient_h(clear, rc));
-    let strip = tree.add(right, Kind::Container);
-    placed(tree, strip, Anchor::TOP_RIGHT);
+    let sb = fill_box(tree, rin);
+    tree.set_relative_size_axes(sb, Axes::Y);
+    tree.set_width(sb, GRADE_WIDTH);
+    placed(tree, sb, Anchor::TOP_RIGHT);
+    tree.set_colour(sb, col(rc));
+    // lazer: `new TrianglesV2 { SpawnRatio = 2, Velocity = 0.7f }` drawing from the framework's static `RNG`
+    let tri = tree.add(rin, Kind::Triangles);
+    tree.set_type_name(tri, "TrianglesV2");
+    tree.triangles_mut(tri).velocity = 0.7;
+    tree.set_triangles_spawn_ratio(tri, 2.0);
+    tree.set_triangles_rng(tri, Box::new(crate::rng::next_single));
+    rel(tree, tri, Axes::BOTH);
+    placed(tree, tri, Anchor::TOP_RIGHT);
+    tree.set_shear(tri, unshear);
+    let dark = darken(rc, 0.2);
+    tree.set_colour(tri, gradient_h(clear, dark));
+    let strip = tree.add(rin, Kind::Container);
+    tree.set_shear(strip, unshear);
+    placed(tree, strip, Anchor::CENTRE_RIGHT);
     tree.set_relative_size_axes(strip, Axes::Y);
     tree.set_height(strip, 1.0);
     tree.set_width(strip, GRADE_WIDTH);
-    let sb = fill_box(tree, strip);
-    tree.set_colour(sb, col(rc));
-    let letter = crate::hud::util::osu_text(tree, strip, rank.letter(), font(Typeface::Torus, 14.0, FontWeight::Bold));
-    tree.set_shear(letter, unshear);
+    let letter = crate::hud::util::osu_text(tree, strip, rank.letter(), font(Typeface::Venera, 14.0, FontWeight::Bold));
     centre(tree, letter);
+    tree.set_spacing(letter, v2(-2.0, -2.0));
     tree.set_colour(letter, rank_letter_colour(rank));
+    tree.set_shadow_colour(letter, Color4::new(0.0, 0.0, 0.0, 0.3));
+    tree.set_shadow_offset(letter, v2(0.0, 0.08));
+    tree.set_use_full_glyph_height(letter, false);
     // totalScoreBackground
-    let tsb = tree.add(right, Kind::Container);
+    let tsb = tree.add(rin, Kind::Container);
     rel(tree, tsb, Axes::BOTH);
+    centre_left(tree, tsb);
     tree.set_padding(tsb, MarginPadding { right: GRADE_WIDTH, ..MarginPadding::default() });
     let tmask = tree.add(tsb, Kind::Container);
     rel(tree, tmask, Axes::BOTH);
@@ -855,30 +993,34 @@ fn build_score_row(tree: &mut Tree, parent: NodeId, p: &super::theme::OverlayCol
     fades.push(HoverFade { node: t1, idle: gradient_h(clear, bg), hover: gradient_h(lift(clear), lift(bg)) });
     let t2 = fill_box(tree, tmask);
     tree.set_colour(t2, gradient_h(clear, Color4::new(rc.r, rc.g, rc.b, 0.5)));
-    let _ = darken;
-    let texts = tree.add(tmask, Kind::Container);
+    let texts = tree.add(tmask, Kind::FillFlow);
+    tree.set_type_name(texts, "FillFlowContainer");
     placed(tree, texts, Anchor::CENTRE_RIGHT);
-    tree.set_shear(texts, unshear);
     tree.set_auto_size_axes(texts, Axes::BOTH);
+    tree.set_direction(texts, FillDirection::Vertical);
     tree.set_padding(texts, MarginPadding { left: CORNER, right: CORNER, ..MarginPadding::default() });
-    let score = crate::hud::util::osu_text(tree, texts, &super::panel_group::group_digits(sc.score), font(Typeface::Torus, 22.0, FontWeight::Light));
+    tree.set_spacing(texts, v2(0.0, -2.0));
+    // `OsuFont.Style.Subtitle.With(weight: Light, fixedWidth: true)`
+    let score = crate::hud::util::osu_text(tree, texts, &super::panel_group::group_digits(sc.score), font(Typeface::Torus, 28.0, FontWeight::Light).with_fixed_width(true));
     placed(tree, score, Anchor::TOP_RIGHT);
+    tree.set_use_full_glyph_height(score, false);
+    tree.set_spacing(score, v2(-1.5, -1.5));
+    tree.set_shear(score, unshear);
     // lazer: BeatmapLeaderboardScore.updateModDisplay: `new ModIcon(mod) { Scale = 0.3, Height = MOD_ICON_SIZE.Y * 3 / 4 }` in `modsContainer`
     let mods = score_mods(&sc.mods);
+    let flow = tree.add(texts, Kind::FillFlow);
+    tree.set_type_name(flow, "FillFlowContainer");
+    placed(tree, flow, Anchor::TOP_RIGHT);
+    tree.set_auto_size_axes(flow, Axes::BOTH);
+    tree.set_direction(flow, FillDirection::Horizontal);
+    tree.set_spacing(flow, v2(-10.0, 0.0));
+    tree.set_shear(flow, unshear);
     if !mods.is_empty() {
-        let flow = tree.add(texts, Kind::FillFlow);
-        tree.set_type_name(flow, "FillFlowContainer`1");
-        placed(tree, flow, Anchor::TOP_RIGHT);
-        tree.set_auto_size_axes(flow, Axes::BOTH);
-        tree.set_direction(flow, FillDirection::Horizontal);
-        tree.set_spacing(flow, v2(-10.0, 0.0));
         tree.set_padding(flow, MarginPadding { top: 4.0, ..MarginPadding::default() });
-        tree.set_shear(flow, unshear);
-        tree.set_y(flow, 26.0);
         for m in super::footer_mods::as_ordered(&mods) {
             let icon = super::footer_mods::add_mod_icon(tree, flow, m, icons, false);
             tree.set_scale(icon, v2(0.3, 0.3));
-            tree.set_height(icon, 75.0 * 3.0 / 4.0);
+            tree.set_height(icon, 80.0 * 3.0 / 4.0);
         }
     }
     (row, fades)

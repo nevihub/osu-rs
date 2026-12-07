@@ -56,6 +56,8 @@ pub struct ModIconEnv {
     pub provider: Option<SharedProvider>,
     /// `Online/avatar-guest` of the `resources/large` store: what a `DrawableAvatar` shows with no online user (the leaderboard rows)
     pub avatar_guest: Option<Texture>,
+    /// `Flags/__` of the resource store: the `DrawableFlag` of `CountryCode.Unknown` (every offline user)
+    pub flag_unknown: Option<Texture>,
 }
 
 impl ModIconEnv {
@@ -71,6 +73,7 @@ impl ModIconEnv {
             glyphs: Rc::new(ModDef::all().iter().map(|d| store.as_mut().and_then(|s| s.osu_icon(d.icon))).collect()),
             provider: None,
             avatar_guest: TextureStore::new(assets, "resources/large", 1.0).get("Online/avatar-guest"),
+            flag_unknown: textures.get("Flags/__"),
         }
     }
 }

@@ -63,13 +63,13 @@ fn rows(doc: &Value, time: f64) -> Vec<(BTreeSet<String>, [f64; 4])> {
     out
 }
 
-#[test]
-fn score_rows_match_the_oracle() {
+/// Runs the slice as the oracle's `song-select --scores 3` target does; `None` (and a note) when the golden or the assets are missing.
+fn run() -> Option<(Value, Value)> {
     let golden_path = root().join("reference/golden/ui/events/song-select-scores.json");
     let assets = root().join(".assets/lazer");
     if !golden_path.exists() || !assets.exists() {
         skipped!("{} or .assets/lazer is missing", golden_path.display());
-        return;
+        return None;
     }
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(&golden_path).expect("golden")).expect("golden json");
     let script: Value = serde_json::from_str(&std::fs::read_to_string(root().join("tools/lazer-oracle/scripts/song-select-scores.json")).expect("script")).expect("script json");
@@ -89,6 +89,54 @@ fn score_rows_match_the_oracle() {
         std::fs::write(&path, serde_json::to_string(&ours).expect("json")).expect("write");
         eprintln!("our dump kept at {}", path.display());
     }
+    Some((golden, ours))
+}
+
+/// The first row's nodes at `time`: (path under the row, node).
+fn first_row(doc: &Value, time: f64) -> Vec<(String, Value)> {
+    let snap = doc["snapshots"].as_array().expect("snapshots").iter().find(|s| s["time"].as_f64() == Some(time)).unwrap_or_else(|| panic!("no snapshot at {time}"));
+    let nodes = snap["nodes"].as_array().expect("nodes");
+    let row = nodes.iter().find(|n| n["type"] == "BeatmapLeaderboardScore").expect("a row");
+    let p = row["path"].as_str().expect("path");
+    nodes
+        .iter()
+        .filter_map(|n| {
+            let q = n["path"].as_str()?;
+            (q == p || q.starts_with(&format!("{p}."))).then(|| (q[p.len()..].to_string(), n.clone()))
+        })
+        .collect()
+}
+
+/// The first score row, node for node: the same classes in the same order (flag, team flag, date label, avatar with its hover sounds, rank
+/// labels, statistics, triangles), the same fonts and texts, the same sizes (to 0.6 px) and the same shear on the texts.
+#[test]
+fn first_row_tree_matches_the_oracle() {
+    let Some((golden, ours)) = run() else { return };
+    let (g, o) = (first_row(&golden, 1700.0), first_row(&ours, 1700.0));
+    assert_eq!(g.len(), o.len(), "node count: oracle {} ours {}", g.len(), o.len());
+    for ((gp, gn), (op, on)) in g.iter().zip(&o) {
+        assert_eq!(gp, op, "path");
+        assert_eq!(gn["type"], on["type"], "{gp}: class");
+        assert_eq!(gn["text"], on["text"], "{gp}: text");
+        assert_eq!(gn["font"], on["font"], "{gp}: font");
+        let shear = |n: &Value| n["shear"].as_array().map(|v| v.iter().map(|x| x.as_f64().expect("n")).collect::<Vec<_>>()).unwrap_or_else(|| vec![0.0, 0.0]);
+        let (gsh, osh) = (shear(gn), shear(on));
+        assert!(gsh.iter().zip(&osh).all(|(a, b)| (a - b).abs() < 1e-6), "{gp}: shear oracle {gsh:?} ours {osh:?}");
+        // the rank label that fades in over the avatar is hidden (alpha 0): the oracle has laid it out, the port has not
+        if gp.starts_with(".1.0.2.0.2.0.0.1") {
+            continue;
+        }
+        let (gs, os) = (gn["draw_size"].as_array().expect("size"), on["draw_size"].as_array().expect("size"));
+        for k in 0..2 {
+            let (a, b) = (gs[k].as_f64().expect("n"), os[k].as_f64().expect("n"));
+            assert!((a - b).abs() < 0.6, "{gp} ({}): draw_size oracle {gs:?} ours {os:?}", gn["type"]);
+        }
+    }
+}
+
+#[test]
+fn score_rows_match_the_oracle() {
+    let Some((golden, ours)) = run() else { return };
 
     // which row the pointer is on: the first at 1700 and 2200, the second at 2800 and 3600
     for (t, hovered) in [(1700.0, 0), (2200.0, 0), (2800.0, 1), (3600.0, 1)] {
@@ -106,4 +154,22 @@ fn score_rows_match_the_oracle() {
             }
         }
     }
+}
+
+/// lazer's font store (`Game.addFont` of FontAwesome, then `OsuGameBase.AddFont`): the menu tip's light bulb (`TextFlowContainer.AddIcon` is the
+/// icon's character as text, found by the store's fallback) and Venera's letters (the rank letter) come from a font of the store.
+#[test]
+fn the_font_store_has_the_icon_and_venera_glyphs() {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let mut fonts = osu_lazer::main_menu::events::try_load_fonts(&assets).expect("fonts");
+    let bulb = fonts.get("", '\u{f0eb}').expect("the light bulb glyph of FontAwesome-Solid");
+    assert!(bulb.width > 0.0 && bulb.height > 0.0);
+    assert!(fonts.get("Torus-Regular", '\u{f0eb}').is_none(), "Torus has no light bulb of its own");
+    let venera = fonts.get("Venera-Bold", 'S').expect("Venera-Bold S");
+    let torus = fonts.get("Torus-Bold", 'S').expect("Torus-Bold S");
+    assert_ne!(venera.font, torus.font, "Venera's S is its own glyph, not a Torus one");
 }

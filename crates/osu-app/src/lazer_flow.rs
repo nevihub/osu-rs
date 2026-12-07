@@ -53,10 +53,8 @@ pub struct Parts {
 
 fn read_fonts_pair(assets: &Path) -> Result<FontPair, String> {
     let loader = crate::lazer_select::read_fonts(assets)?;
-    let mut results = crate::lazer_select::read_fonts(assets)?;
-    for w in ["Light", "Bold", "Black"] {
-        results.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
-    }
+    // Venera comes with the game's fonts
+    let results = crate::lazer_select::read_fonts(assets)?;
     Ok(FontPair { loader, results })
 }
 

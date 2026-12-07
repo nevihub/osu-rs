@@ -167,11 +167,8 @@ pub fn load_results_fonts(assets: &Path) -> osu_render::FontStore {
 
 /// `load_results_fonts` for a caller that reports a missing font instead of stopping.
 pub fn try_load_results_fonts(assets: &Path) -> Result<osu_render::FontStore, String> {
-    let mut fonts = crate::main_menu::events::try_load_fonts(assets)?;
-    for w in ["Light", "Bold", "Black"] {
-        fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
-    }
-    Ok(fonts)
+    // Venera comes with the game's fonts
+    crate::main_menu::events::try_load_fonts(assets)
 }
 
 fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {

@@ -600,7 +600,7 @@ pub fn confirm_exit_content(icon: Option<Texture>, on_confirm: ButtonAction, on_
 
 // ---- DeletionDialog -----------------------------------------------------------------------------------------------------------------
 
-/// lazer: osu.Game/Overlays/Dialog/DeletionDialog.cs DeletionDialog (a `PopupDialog` with `FontAwesome.Regular.TrashAlt`, the header
+/// lazer: osu.Game/Overlays/Dialog/DeletionDialog.cs DeletionDialog (a `PopupDialog` with `FontAwesome.Solid.Trash`, the header
 /// 'Are you sure you want to delete the following:' and the buttons 'Yes. Go for it.' (dangerous, runs `DeleteAction` after a hold) and
 /// 'No! Abort mission'). `LocalScoreDeleteDialog` and `BeatmapClearScoresDialog` only set the body text.
 pub fn deletion_dialog_content(type_name: &'static str, icon: Option<Texture>, body: &str, on_confirm: ButtonAction, on_cancel: Option<ButtonAction>) -> DialogContent {
