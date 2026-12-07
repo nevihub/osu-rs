@@ -211,6 +211,8 @@ pub struct LazerMenu {
     inputs: Vec<Input>,
     size: Vec2,
     started: Instant,
+    /// A stepped clock (ms) in place of the wall clock: the offscreen pictures of `offscreen_screens.rs`.
+    manual: Option<f64>,
     last_ms: Option<f64>,
     entered: bool,
     mouse: Option<Vec2>,
@@ -295,6 +297,7 @@ impl LazerMenu {
             inputs: Vec::new(),
             size,
             started: Instant::now(),
+            manual: None,
             last_ms: None,
             entered: false,
             mouse: None,
@@ -331,7 +334,21 @@ impl LazerMenu {
     }
 
     fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        self.manual.unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    /// Runs on a clock the caller steps (ms) instead of the wall clock.
+    pub fn set_manual_clock(&mut self, ms: f64) {
+        self.manual = Some(ms);
+    }
+
+    /// The main menu without its intro, as the oracle's `main-menu` target hosts the screen (the logo is present, no flash).
+    pub fn skip_intro(&mut self) {
+        if let Some(intro) = self.intro.take() {
+            self.tree.remove(intro.node());
+            self.tree.set_alpha(self.scene_node, 1.0);
+            self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
+        }
     }
 
     // ---- input ----

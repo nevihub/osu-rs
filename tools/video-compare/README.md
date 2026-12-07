@@ -36,16 +36,19 @@ so the background differs: ignore it.
 
 | clip | screen | map | state |
 |---|---|---|---|
-| `main-menu` | main menu | | skipped |
-| `song-select` | song select | linear.osu | skipped |
-| `player-loader` | player loader | linear.osu | skipped |
+| `main-menu` | main menu | linear.osu | made (screen time 0-3000 ms) |
+| `song-select` | song select, the oracle's 3 `--scores` | linear.osu | made (1700-4700 ms: the oracle loads the score rows in wall time) |
+| `player-loader` | player loader | linear.osu | made (0-3000 ms) |
 | `player` | player, argon skin, gameplay 5400-8400 ms (first object at 6016) | linear.osu | made |
 | `player-spinner` | player, argon skin, 43900-46900 ms (circles, sliders, a spinner) | spinner_heavy.osu | made |
-| `results` | results | linear.osu | skipped |
+| `results` | results (the oracle's made-up score) | linear.osu | made (0-3000 ms) |
 
-Skipped: osu-app can draw only gameplay offscreen (`--png`, `--png-dir`, `--fixture`; `offscreen.rs`, `fixture.rs`).
-The menu screens exist as osu-lazer slices that write tree dumps, and as pixel tests, but there is no command that writes
-their frames. The script prints that reason instead of making a half video. `linear.osu` has its one spinner at 98088 ms;
-use `--start 97500` to see it.
-To add a screen: give `OURS_OFFSCREEN` the target and a `capture_<screen>` function that returns the same lists as
-`capture_player`.
+The four menu clips use `osu-app --mute --screen <target> --osu <map> --png-dir <dir> --times <ms,...> [--scores N]`
+(`crates/osu-app/src/offscreen_screens.rs`): the window's own `LazerMenu`, `LazerSelect` and `Flow` loader and results screens on a
+stepped clock, 4 ms per frame from screen time 0, like the oracle's host. Both sides use the oracle's 4 ms grid, so `t` is the same
+moment on both. Setup matched: the map imported from a temp `.osz` and selected, lazer's default background (`bg1`), no intro and no
+toolbar in the menu, the made-up results score, `--scores`. Not matched: the menu's beat and music (the oracle plays lazer's menu
+track), the score rows' load delay, the loader's play is never answered (the oracle's play becomes ready and the loader shows "Loading
+paused..." from about 1.5 s), shared random numbers (triangles) are seeded alike but drawn in another order.
+`linear.osu` has its one spinner at 98088 ms; use `--start 97500` on the player clip to see it.
+To add a screen: give `capture_<screen>` the same returns as `capture_player`.

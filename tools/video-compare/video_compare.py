@@ -22,19 +22,20 @@ gf = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gf)
 
 # name -> target, map, skin, start ms (gameplay time for the player), duration ms.
-# main-menu, song-select, player-loader and results have an oracle target but no offscreen mode in osu-app: skipped with a reason.
+# main-menu, song-select, player-loader and results: osu-app draws them with `--screen` (offscreen_screens.rs) on the oracle's clock, so
+# `start` is screen time (ms of the oracle's 4 ms clock). song-select has the oracle's 3 made-up scores (`--scores 3`), whose rows the
+# oracle loads in wall time (1.7 s or later), so its clip starts there.
 CLIPS = {
-    "main-menu": dict(target="main-menu", start=0, dur=3000),
-    "song-select": dict(target="song-select", map="linear.osu", start=0, dur=3000),
+    "main-menu": dict(target="main-menu", map="linear.osu", start=0, dur=3000),
+    "song-select": dict(target="song-select", map="linear.osu", start=1700, dur=3000, scores=3),
     "player-loader": dict(target="player-loader", map="linear.osu", start=0, dur=3000),
     "player": dict(target="player", map="linear.osu", skin="argon", start=5400, dur=3000),
     "player-spinner": dict(target="player", map="spinner_heavy.osu", skin="argon", start=43900, dur=3000),
     "results": dict(target="results", map="linear.osu", start=0, dur=3000),
 }
 DEFAULT_SET = ["main-menu", "song-select", "player-loader", "player", "player-spinner", "results"]
-OURS_OFFSCREEN = {"player"}  # targets osu-app can draw offscreen (the gameplay fixture)
-SKIP_REASON = ("osu-app has no offscreen mode for this screen: --png/--png-dir/--fixture only draw gameplay "
-               "(offscreen.rs, fixture.rs); the menu screens render only inside a window")
+OURS_OFFSCREEN = {"player", "main-menu", "song-select", "player-loader", "results"}  # targets osu-app can draw offscreen
+SKIP_REASON = "osu-app has no offscreen mode for this screen"
 
 
 def run(cmd, env=None):
@@ -110,6 +111,42 @@ def capture_player(c, out, fps, size):
     return lz, us, exact, secs_ours, secs_oracle
 
 
+def capture_screen(c, out, fps, size):
+    """A menu screen (`osu-app --screen`): same return as capture_player. Time is screen time on the oracle's 4 ms grid."""
+    mp = os.path.abspath(os.path.join(ROOT, "reference", "maps", c["map"]))
+    n = int(round(c["dur"] * fps / 1000.0))
+    ot = sorted({float(-(-(c["start"] + i * 1000.0 / fps) // 4) * 4) for i in range(n)})
+    env = dict(os.environ)
+    env["DOTNET_ROOT"] = find_dotnet()
+    env.setdefault("ORACLE_TIMEOUT_S", "1800")
+    oracle_json = os.path.join(out, "oracle.json")
+    times_arg = ",".join(f"{t:g}" for t in ot)
+    cmd = [oracle_exe(), "ui-tree", c["target"], "--map", mp, "--pixels", "--size", size, "--times", times_arg, "-o", oracle_json]
+    if c.get("scores"):
+        cmd += ["--scores", str(c["scores"])]
+    t0 = time.time()
+    run(cmd, env)
+    secs_oracle = time.time() - t0
+    osnaps = sorted(json.load(open(oracle_json))["snapshots"], key=lambda s: s["time"])
+    if [s["time"] for s in osnaps] != ot:
+        sys.exit(f"the oracle's snapshot times differ from the ones asked for: {[s['time'] for s in osnaps][:5]}")
+    # our side: the real screens on the same stepped clock, with a temp settings file with lazer's look (never the player's own)
+    settings = os.path.join(out, "settings.json")
+    with open(settings, "w") as f:
+        json.dump({"presentation": "lazer"}, f)
+    oenv = dict(os.environ, OSU_RS_SETTINGS=settings)
+    pdir = os.path.join(out, "frames")
+    cmd = [app_exe(), "--mute", "--screen", c["target"], "--osu", mp, "--size", size, "--png-dir", pdir, "--times", times_arg]
+    if c.get("scores"):
+        cmd += ["--scores", str(c["scores"])]
+    t0 = time.time()
+    run(cmd, oenv)
+    secs_ours = time.time() - t0
+    lz = [os.path.join(out, s["png"]) for s in osnaps]
+    us = [os.path.join(pdir, f"frame_{max(t, 0.0):08.0f}.png") for t in ot]
+    return lz, us, ot, secs_ours, secs_oracle
+
+
 def ass_time(cs):
     return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
 
@@ -174,7 +211,7 @@ def main():
         out = os.path.join(a.out, name)
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
-        lz, us, stamps, s_ours, s_oracle = capture_player(c, out, a.fps, a.size)
+        lz, us, stamps, s_ours, s_oracle = (capture_player if c["target"] == "player" else capture_screen)(c, out, a.fps, a.size)
         mp4 = os.path.join(a.out, f"{name}.mp4")
         t0 = time.time()
         stitch(lz, us, stamps, a.fps / a.slow, mp4, os.path.join(out, "stitch"), h)

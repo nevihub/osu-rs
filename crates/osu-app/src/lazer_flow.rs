@@ -85,6 +85,8 @@ struct Stage {
     inputs: Vec<Input>,
     size: Vec2,
     started: Instant,
+    /// A stepped clock (ms) in place of the wall clock: the offscreen pictures of `offscreen_screens.rs`.
+    manual: Option<f64>,
     mouse: Option<Vec2>,
 }
 
@@ -119,11 +121,11 @@ impl Stage {
         tree.set_scale(cur, Vec2::splat(MENU_CURSOR_SCALE));
         tree.set_texture(cur, cursor);
         tree.set_alpha(cur, 0.0);
-        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, inputs: Vec::new(), size, started: Instant::now(), mouse: None }
+        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, inputs: Vec::new(), size, started: Instant::now(), manual: None, mouse: None }
     }
 
     fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        self.manual.unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0)
     }
 
     fn resize(&mut self, w: f32, h: f32) {
@@ -261,6 +263,11 @@ pub struct LoaderRun {
 const STARS_ARRIVE_MS: f64 = 600.0;
 
 impl LoaderRun {
+    /// Runs on a clock the caller steps (ms) instead of the wall clock.
+    pub fn set_manual_clock(&mut self, ms: f64) {
+        self.stage.manual = Some(ms);
+    }
+
     pub fn set_stars(&mut self, stars: f64) {
         self.stars = Some(stars);
     }
@@ -423,6 +430,11 @@ pub struct ResultsRun {
 }
 
 impl ResultsRun {
+    /// Runs on a clock the caller steps (ms) instead of the wall clock.
+    pub fn set_manual_clock(&mut self, ms: f64) {
+        self.stage.manual = Some(ms);
+    }
+
     pub fn resize(&mut self, w: f32, h: f32) {
         self.stage.resize(w, h);
     }

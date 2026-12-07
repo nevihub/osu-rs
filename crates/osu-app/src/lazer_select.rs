@@ -286,6 +286,17 @@ impl Background {
         }
     }
 
+    /// Shows a picture at once (no cross-fade), whatever the library says.
+    fn show_now(&mut self, host: &mut crate::render_thread::RenderHost, rgba: &[u8], size: [u32; 2]) {
+        let Some(id) = host.with_renderer(|r| r.create_picture(rgba, size[0], size[1])) else { return };
+        let slot = self.fade.show_new();
+        if let Some(old) = self.slots[slot].replace(Picture { id, size }) {
+            host.with_renderer(|r| r.remove_picture(old.id));
+        }
+        self.fade.advance(1.0e6);
+        self.shown = Some((usize::MAX, String::new()));
+    }
+
     /// Uploads a finished picture (one per frame) and advances the cross-fade and the blur.
     /// Only touches the render thread when a finished picture has actually arrived.
     fn pump_host(&mut self, host: &mut crate::render_thread::RenderHost, dt_ms: f64) {
@@ -452,6 +463,9 @@ pub struct LazerSelect {
     assets: PathBuf,
     last_frame: Option<std::time::Instant>,
     started: std::time::Instant,
+    /// A stepped clock (ms) in place of the wall clock, and its value at the last frame: the offscreen pictures of `offscreen_screens.rs`.
+    manual: Option<f64>,
+    last_manual: Option<f64>,
     /// `BeatmapDifficultyCache`: star ratings of the difficulties on show for the selected mods, rated on a thread of their own
     mod_stars: osu_library::ModStarCache,
     /// the selected mods as osu-pp takes them, and whether they change a star rating at all
@@ -491,6 +505,8 @@ impl LazerSelect {
             assets,
             last_frame: None,
             started: std::time::Instant::now(),
+            manual: None,
+            last_manual: None,
             mod_stars,
             mods_now: (osu_pp::Mods::NOMOD, false),
             stars_shown: std::collections::HashSet::new(),
@@ -711,9 +727,7 @@ impl LazerSelect {
     /// One frame: the screen's logic, the beat from the preview track (`track_ms`: where the music is in the song, `None` when nothing
     /// plays), the picture's cross-fade. Returns what the app has to do.
     pub fn frame(&mut self, track_ms: Option<f64>, host: &mut crate::render_thread::RenderHost) -> Vec<HostEvent> {
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        self.last_frame = Some(std::time::Instant::now());
+        let (now, dt) = self.lap();
         self.follow_settings();
         self.host.screen.model.true_random = crate::settings::true_random();
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
@@ -730,6 +744,31 @@ impl LazerSelect {
             }
         }
         events
+    }
+
+    /// The clock of this frame (ms) and the time since the last one: the wall clock, or the stepped one.
+    fn lap(&mut self) -> (f64, f64) {
+        if let Some(m) = self.manual {
+            let dt = self.last_manual.map_or(0.0, |l| (m - l).max(0.0));
+            self.last_manual = Some(m);
+            return (m, dt);
+        }
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+        self.last_frame = Some(std::time::Instant::now());
+        (now, dt)
+    }
+
+    /// Runs on a clock the caller steps (ms) instead of the wall clock.
+    pub fn set_manual_clock(&mut self, ms: f64) {
+        self.manual = Some(ms);
+    }
+
+    /// Shows `px` (straight RGBA, `size` pixels) as the picture behind the screens, in both the song select's and the main menu's
+    /// background: the default background of the oracle's hosts, which have no beatmap picture.
+    pub fn set_default_picture(&mut self, host: &mut crate::render_thread::RenderHost, rgba: &[u8], size: [u32; 2]) {
+        self.bg.show_now(host, rgba, size);
+        self.menu_bg.show_now(host, rgba, size);
     }
 
     /// The picture alone at the grey level `b`, for the loader and the results screen.
@@ -750,8 +789,7 @@ impl LazerSelect {
 
     /// Asks for the selected beatmap's sharp picture and advances its loading and cross-fade, while the main menu shows.
     pub fn pump_menu_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
-        let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        self.last_frame = Some(std::time::Instant::now());
+        let (_, dt) = self.lap();
         if let Some((s, d)) = self.host.screen.selected {
             self.menu_bg.want(&self.lib, s, d);
         }
@@ -762,8 +800,7 @@ impl LazerSelect {
 
     /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).
     pub fn pump_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
-        let dt = self.last_frame.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        self.last_frame = Some(std::time::Instant::now());
+        let (_, dt) = self.lap();
         self.bg.pump_host(host, dt);
     }
 

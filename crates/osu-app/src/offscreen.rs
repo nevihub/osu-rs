@@ -91,6 +91,9 @@ pub fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<
 }
 
 pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
+    if let Some(screen) = &args.screen {
+        return crate::offscreen_screens::run(args, screen);
+    }
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     println!("adapter: {}", r.adapter_name());

@@ -10,6 +10,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
+               [--screen main-menu|song-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
                [--windowed] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
@@ -99,6 +100,11 @@ pub struct Args {
     pub fixture_name: Option<String>,
     /// `--times a,b,c`: the fixture's capture times, gameplay time in ms.
     pub fixture_times: Vec<f64>,
+    /// `--screen main-menu|song-select|player-loader|results` with `--png-dir` and `--times`: pictures of lazer's screen at those
+    /// screen times (ms of the oracle's 4 ms clock), see `offscreen_screens.rs`.
+    pub screen: Option<String>,
+    /// `--scores N`: with `--screen song-select`, the oracle's first N made-up local scores in the ranking list (0 to 3).
+    pub scores: u32,
     /// `--windowed`: open in a window whatever the display mode setting says (the test flags imply it).
     pub windowed: bool,
     /// `--render-thread`: run GPU submit and present on a second thread (restart-level choice; adds ~1 frame of visual latency).
@@ -201,6 +207,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         fixture: None,
         fixture_name: None,
         fixture_times: Vec::new(),
+        screen: None,
+        scores: 0,
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -310,6 +318,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                     a.fixture_times.push(item.parse::<f64>().ok().filter(|t| t.is_finite()).ok_or_else(|| format!("--times: {item:?} is not a number"))?);
                 }
             }
+            "--screen" => a.screen = Some(value(&mut it, "--screen")?),
+            "--scores" => a.scores = number(&mut it, "--scores")? as u32,
             "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
@@ -351,6 +361,14 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     if a.png_dir.is_some() && a.fixture_times.is_empty() && (a.step <= 0.0 || a.to < a.from) {
         return Err("--png-dir needs --from <= --to and --step > 0, or --times <ms,ms,...>".into());
     }
+    if let Some(sc) = &a.screen {
+        if !["main-menu", "song-select", "player-loader", "results"].contains(&sc.as_str()) {
+            return Err(format!("--screen {sc:?}: expected main-menu, song-select, player-loader or results"));
+        }
+        if a.png_dir.is_none() || a.fixture_times.is_empty() || a.osu.is_none() {
+            return Err("--screen needs --osu <map>, --png-dir <dir> and --times <ms,ms,...>".into());
+        }
+    }
     if a.fixture.is_some() && a.fixture_times.is_empty() {
         return Err("--fixture needs --times <ms,ms,...>".into());
     }
@@ -370,6 +388,15 @@ mod tests {
 
     fn parse_words(s: &str) -> Result<Args, String> {
         parse(s.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn screen_pictures_need_a_map_a_folder_and_times() {
+        let a = parse_words("--screen results --osu m.osu --png-dir out --times 0,4").unwrap();
+        assert_eq!(a.screen.as_deref(), Some("results"));
+        assert!(a.offscreen() && a.fixture_times == [0.0, 4.0]);
+        assert!(parse_words("--screen results --osu m.osu --png-dir out").is_err());
+        assert!(parse_words("--screen toolbar --osu m.osu --png-dir out --times 0").is_err());
     }
 
     #[test]
