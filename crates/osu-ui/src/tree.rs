@@ -321,6 +321,33 @@ impl Tree {
         self.release_child(parent, child);
     }
 
+    /// `CompositeDrawable.RemoveInternal(child, disposeImmediately: false)` followed by `AddInternal` in `new_parent`: the subtree keeps its
+    /// state (its transforms go on) and gets the highest `ChildID` there. The caller sets the position it should have in the new parent.
+    pub fn reparent(&mut self, child: NodeId, new_parent: NodeId) {
+        assert!(self.nodes[new_parent.0 as usize].kind.is_composite(), "only containers have children");
+        let old = self.nodes[child.0 as usize].parent.expect("the root can not be moved");
+        let busy = self.hot[child.0 as usize].busy;
+        let timed = {
+            let c = &self.nodes[child.0 as usize];
+            c.lifetime_start != f64::MIN || c.lifetime_end != f64::MAX
+        };
+        let p = &mut self.nodes[old.0 as usize];
+        p.children.retain(|c| *c != child);
+        p.alive.retain(|c| *c != child);
+        self.unlink(old, child);
+        self.add_internal(new_parent, child);
+        if busy != 0 {
+            self.busy_adjust(new_parent, busy as i32);
+        }
+        if timed {
+            self.nodes[new_parent.0 as usize].timed_children += 1;
+            self.sync_busy(new_parent);
+        }
+        self.set_life_dirty(new_parent);
+        self.mark_layout(new_parent);
+        self.mark_autosize(new_parent);
+    }
+
     /// `child` has just left `parent`'s lists: take its work out of the parent chain's counts, mark the parent for layout
     /// and free the subtree (a pooled one goes back to its pool).
     pub(crate) fn release_child(&mut self, parent: NodeId, child: NodeId) {
@@ -811,6 +838,12 @@ impl Tree {
         n.corner_radius = r;
         self.inv_geo(id);
         // CompositeDrawable.BoundingBox grows with the radius
+        self.child_changed(id, None);
+    }
+    /// Makes `BoundingBox` the first child's, as lazer's `Notification.DragContainer` overrides it (its padding is then no part of what the parent fits).
+    pub fn set_bounds_of_first_child(&mut self, id: NodeId, on: bool) {
+        self.n(id).bounds_of_first_child = on;
+        self.inv_geo(id);
         self.child_changed(id, None);
     }
     pub fn set_corner_exponent(&mut self, id: NodeId, e: f32) {
@@ -1743,6 +1776,11 @@ impl Tree {
     /// framework: Drawable.BoundingBox / CompositeDrawable.BoundingBox
     pub fn bounding_box(&self, id: NodeId) -> RectF {
         let n = &self.nodes[id.0 as usize];
+        if n.bounds_of_first_child
+            && let Some(first) = n.children.first()
+        {
+            return self.bounding_box(*first);
+        }
         let c_radius = if n.kind.is_composite() { n.corner_radius } else { 0.0 };
         if c_radius == 0.0 {
             return self.to_parent_space_rect(id, self.layout_rectangle(id)).aabb_float();

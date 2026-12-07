@@ -609,7 +609,8 @@ impl LazerMenu {
         self.drag.tick(self.now());
         // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live)
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
-        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        // `MenuCursorContainer.IsPresent` follows `ScreenshotManager.CursorVisibility`
+        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible && crate::screenshot::cursor_visible() { 1.0 } else { 0.0 });
     }
 
     /// The black of the whole game's fade after the goodbye started (`Game.FadeTo(0.01, 3000)`): the alpha to draw over everything.

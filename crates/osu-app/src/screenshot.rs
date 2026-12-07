@@ -4,6 +4,11 @@
 //! data folder, lazer's `screenshots` sub folder and file names), JPEG at quality 92 or PNG as the setting says, and the notification
 //! text `NotificationsStrings.ScreenshotSaved`. The stable presentation keeps stable's `%USERPROFILE%\Pictures\osu-rs\screenshot<NNN>.png`.
 //!
+//! In the lazer presentation F12 also does what `ScreenshotManager.OnPressed` does: the shutter sample plays at the key ([`play_samples`]),
+//! the menu cursor is hidden for the shot (`cursorVisibility`, [`cursor_visible`]; lazer waits 3 frames, here the capture is of the frame
+//! built after the key), and the toast `NotificationsStrings.ScreenshotSaved` is posted with an `Activated` that shows the file in the
+//! file explorer (`Storage.PresentFileExternally`, [`present_file`]).
+//!
 //! The copy runs on the GPU inside the frame after the key (`Renderer::request_capture`); the window thread only
 //! queues it. A worker thread waits for the GPU, encodes the PNG and writes it, then leaves a message for the notice.
 
@@ -11,13 +16,83 @@ use osu_render::Renderer;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 static WANTED: AtomicBool = AtomicBool::new(false);
-static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MESSAGES: Mutex<Vec<Message>> = Mutex::new(Vec::new());
+/// The shutter sample is due (`shutter?.Play()`).
+static SHUTTER: AtomicBool = AtomicBool::new(false);
+/// When the menu cursor was hidden for a shot (`cursorVisibility.Value = false`).
+static CURSOR_HIDDEN_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+/// lazer waits at most 1 s for the frames of a shot (`framesWaitedEvent.Wait(1000)`); a shot that never comes must not keep the cursor hidden.
+const CURSOR_HIDE_LIMIT: Duration = Duration::from_secs(1);
+
+/// What a finished shot reports: the toast's text, and the file the toast's click shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub text: String,
+    /// The saved file (lazer's `Activated` shows it); `None` for an error.
+    pub file: Option<PathBuf>,
+}
+
+fn lazer_presentation() -> bool {
+    crate::settings::current().presentation == crate::settings::Presentation::Lazer
+}
 
 /// The key was pressed: the next frame is saved.
 pub fn request() {
     WANTED.store(true, Ordering::Relaxed);
+    if lazer_presentation() {
+        // lazer: ScreenshotManager.OnPressed: `shutter?.Play()`, then TakeScreenshotAsync hides the cursors (`ScreenshotCaptureMenuCursor` is off by default)
+        SHUTTER.store(true, Ordering::Relaxed);
+        if let Ok(mut h) = CURSOR_HIDDEN_SINCE.lock() {
+            *h = Some(Instant::now());
+        }
+    }
+}
+
+/// Whether the menu cursor is drawn (lazer: `ScreenshotManager.CursorVisibility`, which `MenuCursorContainer.IsPresent` follows).
+pub fn cursor_visible() -> bool {
+    CURSOR_HIDDEN_SINCE.lock().map_or(true, |h| h.is_none_or(|t| t.elapsed() > CURSOR_HIDE_LIMIT))
+}
+
+/// The cursor is back: the shot was taken.
+fn show_cursor() {
+    if let Ok(mut h) = CURSOR_HIDDEN_SINCE.lock() {
+        *h = None;
+    }
+}
+
+/// The shutter sample, once per press, from the frame that reads audio.
+pub fn play_samples(engine: &osu_audio::AudioEngine) {
+    if !SHUTTER.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    thread_local! {
+        static BANK: std::cell::RefCell<Option<crate::lazer_select::SampleBank>> = const { std::cell::RefCell::new(None) };
+    }
+    BANK.with(|b| {
+        let mut b = b.borrow_mut();
+        let bank = b.get_or_insert_with(|| crate::lazer_select::SampleBank::new(crate::skin::asset_dir()));
+        bank.play(engine, &osu_lazer::song_select::host::HostSample { name: "UI/shutter".to_string(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+    });
+}
+
+/// lazer: `Storage.PresentFileExternally`: the file explorer opens on the file's folder with the file selected.
+pub fn present_file(file: &Path) {
+    let (program, args) = explorer_command(file);
+    if let Err(e) = std::process::Command::new(program).args(args).spawn() {
+        crate::diag_warn!("osu-app: could not open the file explorer: {e}");
+    }
+}
+
+/// The program and arguments that show `file` in the platform's file explorer (a separate `/select,` argument, as explorer wants it).
+fn explorer_command(file: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
+    if cfg!(windows) {
+        ("explorer.exe", vec!["/select,".into(), file.as_os_str().to_owned()])
+    } else {
+        ("xdg-open", vec![file.parent().unwrap_or(file).as_os_str().to_owned()])
+    }
 }
 
 /// Consumes a pending screenshot request (`true` once after F12 was pressed).
@@ -27,7 +102,8 @@ pub fn take_wanted() -> bool {
 
 /// Reports that the current surface cannot be copied from.
 pub fn report_unsupported() {
-    say("screenshot: this display cannot be copied from".into());
+    show_cursor();
+    say("screenshot: this display cannot be copied from".into(), None);
 }
 
 /// Call right before drawing a frame.
@@ -39,17 +115,18 @@ pub fn before_frame(r: &mut Renderer) {
 
 /// Hands a finished GPU capture to a worker thread to encode and save as PNG.
 pub fn spawn_save(cap: osu_render::Capture) {
+    // the frame is copied: the cursor may come back (lazer: after the file is written; the picture is already taken)
+    show_cursor();
     let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
         let lazer = crate::settings::current().presentation == crate::settings::Presentation::Lazer;
-        let msg = match cap.finish().map_err(|e| e.to_string()).and_then(|img| if lazer { save_lazer(&img) } else { save(&img) }) {
-            Ok(path) if lazer => saved_text(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-            Ok(path) => format!("screenshot saved: {}", path.display()),
-            Err(e) => format!("screenshot failed: {e}"),
-        };
-        say(msg);
+        match cap.finish().map_err(|e| e.to_string()).and_then(|img| if lazer { save_lazer(&img) } else { save(&img) }) {
+            Ok(path) if lazer => say(saved_text(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Some(path)),
+            Ok(path) => say(format!("screenshot saved: {}", path.display()), None),
+            Err(e) => say(format!("screenshot failed: {e}"), None),
+        }
     });
     if spawned.is_err() {
-        say("screenshot failed: could not start a thread".into());
+        say("screenshot failed: could not start a thread".into(), None);
     }
 }
 
@@ -60,15 +137,15 @@ pub fn after_frame(r: &mut Renderer) {
 }
 
 /// A message to show (a saved file name or an error), if one is waiting.
-pub fn take_message() -> Option<String> {
+pub fn take_message() -> Option<Message> {
     let mut m = MESSAGES.lock().ok()?;
     if m.is_empty() { None } else { Some(m.remove(0)) }
 }
 
-fn say(msg: String) {
-    crate::diag_warn!("osu-app: {msg}");
+fn say(text: String, file: Option<PathBuf>) {
+    crate::diag_warn!("osu-app: {text}");
     if let Ok(mut m) = MESSAGES.lock() {
-        m.push(msg);
+        m.push(Message { text, file });
     }
 }
 
@@ -167,6 +244,30 @@ fn save_lazer_in(dir: &Path, img: &image::RgbaImage, png: bool, stamp: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_explorer_shows_the_file_selected() {
+        let (program, args) = explorer_command(Path::new("C:\\data\\screenshots\\osu_a.jpg"));
+        if cfg!(windows) {
+            assert_eq!(program, "explorer.exe");
+            assert_eq!(args, vec![std::ffi::OsString::from("/select,"), std::ffi::OsString::from("C:\\data\\screenshots\\osu_a.jpg")]);
+        }
+    }
+
+    #[test]
+    fn the_cursor_hides_for_a_shot_and_comes_back() {
+        // the state is global: this is the only test that touches it
+        show_cursor();
+        assert!(cursor_visible());
+        *CURSOR_HIDDEN_SINCE.lock().unwrap() = Some(Instant::now());
+        assert!(!cursor_visible(), "hidden while the shot is pending");
+        show_cursor();
+        assert!(cursor_visible());
+        // a shot that never comes: the cursor returns after lazer's 1 s limit
+        *CURSOR_HIDDEN_SINCE.lock().unwrap() = Some(Instant::now() - Duration::from_millis(1500));
+        assert!(cursor_visible());
+        show_cursor();
+    }
 
     #[test]
     fn lazer_names_and_text() {

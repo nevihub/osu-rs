@@ -1139,11 +1139,19 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(text) = crate::screenshot::take_message() {
-            if let Some(p) = self.play.as_mut() {
-                p.notify(text);
-            } else if let Some(menu) = self.menu.as_mut() {
-                menu.shell.notice = Some(crate::notice::Notice::new(text));
+        if let Some(msg) = crate::screenshot::take_message() {
+            // lazer's toast (`INotificationOverlay.Post(new SimpleNotification ...)`); the stable presentation keeps its own notice
+            let toast = crate::settings::current().presentation == crate::settings::Presentation::Lazer
+                && self.window.as_ref().is_some_and(|w| {
+                    let s = w.inner_size();
+                    crate::updater::post_simple(&msg.text, msg.file.clone(), [s.width as f32, s.height as f32])
+                });
+            if !toast {
+                if let Some(p) = self.play.as_mut() {
+                    p.notify(msg.text);
+                } else if let Some(menu) = self.menu.as_mut() {
+                    menu.shell.notice = Some(crate::notice::Notice::new(msg.text));
+                }
             }
         }
         // Files dropped on the window: beatmap sets and skins are imported in the background (see `crate::dropped`).

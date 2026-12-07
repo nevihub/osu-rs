@@ -12,15 +12,21 @@
 //! shortcut: lazer moves a toast that was not clicked into the notification panel (Ctrl+N), where it waits; osu-rs has no panel. A
 //! notification with `sticky` stays where it is until it is clicked or closed (the "update ready" one), a progress notification
 //! slides away after its 2.5 s like any toast and goes on in the background, and the rest slide away after 12 s (important) or 2.5 s.
-//! The drag-to-dismiss and fling of `DragContainer`, the pulsing `NotificationLight` (it shows only in the panel), the beat-synced
-//! rotation of `LoadingSpinner` (it spins at its constant rate), and the sound debounce's real clock are not ported. A toast that slides
-//! away leaves the flow when its slide ends, where lazer's leaves at its start.
+//! The sounds of the close button's `HoverClickSounds` are not played, nor is the drag-to-dismiss and fling of `DragContainer`
+//! ported; the pulsing `NotificationLight` (it shows only in the panel), the beat-synced rotation of `LoadingSpinner` (it spins at its
+//! constant rate) and the sound debounce's real clock are left out too. A toast that slides away leaves the flow when it starts to, as
+//! lazer's does (`forwardNotification`: it moves into the tray).
+//!
+//! PROVEN against the oracle target `notification` (`crates/osu-lazer/tests/it/notification_toast.rs`): the tree of the tray with a
+//! `SimpleNotification` over its slide-in, its 12 s and its slide-out, including the shadow under the toasts.
 
-use crate::colour::{from_hex, multiply};
+use crate::argon::spinner::damp_continuously;
+use crate::colour::{from_hex, multiply, opacity};
 use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::{col, fill_box, font, gradient_v, named};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::icons::{add_sprite_icon, IconStore};
+use osu_ui::tree::blur_kernel_size;
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -38,6 +44,8 @@ const IMPORTANT_MS: f64 = 12000.0;
 const UNIMPORTANT_MS: f64 = 2500.0;
 /// lazer: `OsuGameBase.SAMPLE_DEBOUNCE_TIME`
 const SAMPLE_DEBOUNCE_MS: f64 = 500.0;
+/// lazer: `NotificationOverlayToastTray`'s `BlurEffect.Sigma`
+const SHADOW_SIGMA: f32 = 20.0;
 const SPIN_DURATION: f64 = 3150.0;
 const LOADING_SPINNER_SIZE: f32 = 22.0;
 /// lazer: `OverlayColourScheme.Purple`, the notification overlay's `OverlayColourProvider`
@@ -174,6 +182,11 @@ pub struct NotificationOverlay {
     /// The tray: anchored top right in its parent, 320 wide.
     pub root: NodeId,
     flow: NodeId,
+    /// `toastContentBackground`: the blurred dark gradient under the toasts (`BlurEffect`, `Sigma` 20)
+    shadow: NodeId,
+    shadow_height: f32,
+    shadow_alpha: f32,
+    last_update: Option<f64>,
     items: Vec<Rc<Item>>,
     events: Events,
     glyphs: NotificationGlyphs,
@@ -253,6 +266,21 @@ impl NotificationOverlay {
         tree.set_width(root, WIDTH);
         tree.set_auto_size_axes(root, Axes::Y);
         tree.set_padding(root, MarginPadding::all(TRAY_PADDING));
+        // lazer: NotificationOverlayToastTray.load: `toastContentBackground`, a Box with `WithEffect(new BlurEffect { PadExtent = true, Sigma = 20 })`
+        // whose effect drawable is scaled (1.5, 1), moved (70, -50) and as high as the toasts plus 120
+        let shadow = named(tree, root, "BufferedContainer");
+        tree.set_anchor(shadow, Anchor::TOP_RIGHT);
+        tree.set_origin(shadow, Anchor::TOP_RIGHT);
+        tree.set_relative_size_axes(shadow, Axes::X);
+        tree.set_width(shadow, 1.0);
+        tree.set_height(shadow, 0.0);
+        tree.set_scale(shadow, v2(1.5, 1.0));
+        tree.set_position(shadow, v2(70.0, -50.0));
+        tree.set_padding(shadow, MarginPadding::all(blur_kernel_size(SHADOW_SIGMA) as f32));
+        tree.set_buffered(shadow, Some(Buffered { blur_sigma: v2(SHADOW_SIGMA, SHADOW_SIGMA), ..Buffered::default() }));
+        let shadow_box = fill_box(tree, shadow);
+        let bg6 = PURPLE.background6();
+        tree.set_colour(shadow_box, gradient_v(opacity(bg6, 0.7), opacity(bg6, 0.5)));
         let flow = tree.add(root, Kind::FillFlow);
         tree.set_relative_size_axes(flow, Axes::X);
         tree.set_width(flow, 1.0);
@@ -260,7 +288,7 @@ impl NotificationOverlay {
         tree.set_direction(flow, FillDirection::Vertical);
         tree.set_layout_duration(flow, 150.0);
         tree.set_layout_easing(flow, Easing::OutQuart);
-        NotificationOverlay { root, flow, items: Vec::new(), events: Rc::default(), glyphs, next_id: 1, running_depth: 0, samples: Vec::new(), last_sample: None }
+        NotificationOverlay { root, flow, shadow, shadow_height: 0.0, shadow_alpha: 1.0, last_update: None, items: Vec::new(), events: Rc::default(), glyphs, next_id: 1, running_depth: 0, samples: Vec::new(), last_sample: None }
     }
 
     pub fn glyphs(&self) -> &NotificationGlyphs {
@@ -300,9 +328,16 @@ impl NotificationOverlay {
         tree.set_auto_size_axes(root, Axes::Y);
         // `LoadComplete`: `FadeInFromZero(200)`
         tree.apply_op(root, Op::FadeInFromZero { duration: 200.0, easing: Easing::None });
-        // DragContainer: `Padding = Vertical 3`
+        // `Light`: hidden in a toast (it shows only in the panel); it keeps the child index of the drag container
+        let light = named(tree, root, "NotificationLight");
+        tree.set_alpha(light, 0.0);
+        tree.set_anchor(light, Anchor::CENTRE_LEFT);
+        tree.set_origin(light, Anchor::CENTRE_RIGHT);
+        tree.set_margin(light, MarginPadding { right: 5.0, ..MarginPadding::default() });
+        // DragContainer: `Padding = Vertical 3`; its `BoundingBox` is its first child's, so the 3 below the box is no part of the notification's height
         let drag = tree.add(root, Kind::Container);
         tree.set_type_name(drag, "DragContainer");
+        tree.set_bounds_of_first_child(drag, true);
         tree.set_relative_size_axes(drag, Axes::X);
         tree.set_width(drag, 1.0);
         tree.set_auto_size_axes(drag, Axes::Y);
@@ -312,6 +347,9 @@ impl NotificationOverlay {
         tree.set_relative_size_axes(main, Axes::X);
         tree.set_width(main, 1.0);
         tree.set_auto_size_axes(main, Axes::Y);
+        // `AutoSizeDuration = 400, AutoSizeEasing = OutQuint`: the box grows to its height when posted
+        tree.set_auto_size_duration(main, 400.0);
+        tree.set_auto_size_easing(main, Easing::OutQuint);
         tree.set_corner_radius(main, CORNER_RADIUS);
         tree.set_masking(main, true);
         // `Notification.load`: the background, behind everything (`Depth = float.MaxValue`)
@@ -356,7 +394,14 @@ impl NotificationOverlay {
         tree.set_relative_size_axes(tf.outer, Axes::X);
         tree.set_width(tf.outer, 1.0);
         tree.set_text_flow_auto_size_axes(tf, Axes::Y);
-        osu_text_flow_add_text(tree, tf, &spec.text, &font(Typeface::Torus, 14.0, FontWeight::Medium), Some(FontWeight::Medium));
+        // `TextFlow.Text = text`: `AddText`, where each newline starts a new paragraph (half a line of space)
+        let text_font = font(Typeface::Torus, 14.0, FontWeight::Medium);
+        for (i, line) in spec.text.split('\n').enumerate() {
+            if i > 0 {
+                tree.text_flow_new_line(tf, true);
+            }
+            osu_text_flow_add_text(tree, tf, line, &text_font, Some(FontWeight::Medium));
+        }
 
         // the icon
         let mut progress = None;
@@ -410,10 +455,15 @@ impl NotificationOverlay {
         }
 
         // the close button: a black box that shows on hover and the icon (12)
-        let cb_box = fill_box(tree, close_button);
+        // `OsuClickableContainer`: `[HoverClickSounds, content]`; the sounds are not played (see the module's shortcut), the node keeps the tree's shape
+        let sounds = named(tree, close_button, "HoverClickSounds");
+        rel(tree, sounds, Axes::BOTH);
+        let cb_content = named(tree, close_button, "Container");
+        rel(tree, cb_content, Axes::BOTH);
+        let cb_box = fill_box(tree, cb_content);
         tree.set_colour(cb_box, col(Color4::new(0.0, 0.0, 0.0, 0.15)));
         tree.set_alpha(cb_box, 0.0);
-        let cb_icon = add_sprite_icon(tree, close_button, self.glyphs.times.clone());
+        let cb_icon = add_sprite_icon(tree, cb_content, self.glyphs.times.clone());
         tree.set_anchor(cb_icon, Anchor::CENTRE);
         tree.set_origin(cb_icon, Anchor::CENTRE);
         tree.set_size(cb_icon, v2(12.0, 12.0));
@@ -550,6 +600,7 @@ impl NotificationOverlay {
 
     /// The toasts that slide away on their own, and the closed ones leaving the tree. Call once a frame after setting the clock to `time`.
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, time: f64) {
+        let tray = self.root;
         for i in &self.items {
             // `scheduleDismissal`: a hovered toast waits another round
             if let Some(d) = i.deadline.get()
@@ -560,15 +611,17 @@ impl NotificationOverlay {
                 if i.hovered.get() {
                     i.deadline.set(Some(time + 500.0));
                 } else {
-                    // `forwardNotification`: 400 to the right and out over `TRANSITION_LENGTH`
+                    // `forwardNotification`: out of the flow into the tray, 400 to the right and out over `TRANSITION_LENGTH`
                     i.forwarded.set(true);
                     i.deadline.set(None);
-                    tree.apply_op(i.main, Op::MoveToOffset { offset: v2(400.0, 0.0), duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
+                    tree.reparent(i.root, tray);
+                    tree.apply_op(i.root, Op::MoveToOffset { offset: v2(400.0, 0.0), duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
                     tree.apply_op(i.root, Op::FadeOut { duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
                     i.remove_at.set(Some(time + TRANSITION_LENGTH));
                 }
             }
         }
+        self.update_shadow(tree, time);
         let gone: Vec<Rc<Item>> = self.items.iter().filter(|i| i.remove_at.get().is_some_and(|t| time >= t)).cloned().collect();
         for i in gone {
             input.clear_handler(i.root);
@@ -576,6 +629,29 @@ impl NotificationOverlay {
             tree.remove(i.root);
             self.items.retain(|x| x.id != i.id);
         }
+    }
+
+    /// `NotificationOverlayToastTray.Update`: the shadow follows the toasts in the flow, damped with a half time of 10 ms.
+    fn update_shadow(&mut self, tree: &mut Tree, time: f64) {
+        let elapsed = self.last_update.map_or(0.0, |l| (time - l).max(0.0));
+        self.last_update = Some(time);
+        let mut count = 0;
+        let mut max_alpha = 0.0f32;
+        for i in self.items.iter().filter(|i| !i.forwarded.get()) {
+            count += 1;
+            max_alpha = max_alpha.max(tree.node(i.root).alpha);
+        }
+        let (height, alpha) = if count > 0 {
+            let h = tree.draw_rectangle(self.flow).h;
+            (h + 120.0, (h / 41.0).clamp(0.0, 1.0) * max_alpha)
+        } else {
+            (0.0, 0.0)
+        };
+        // lazer: Interpolation.DampContinuously on the float properties
+        self.shadow_height = damp_continuously(f64::from(self.shadow_height), f64::from(height), 10.0, elapsed) as f32;
+        self.shadow_alpha = damp_continuously(f64::from(self.shadow_alpha), f64::from(alpha), 10.0, elapsed) as f32;
+        tree.set_height(self.shadow, self.shadow_height);
+        tree.set_alpha(self.shadow, self.shadow_alpha);
     }
 
     pub fn take_events(&mut self) -> Vec<NotificationEvent> {
@@ -587,9 +663,9 @@ impl NotificationOverlay {
         std::mem::take(&mut self.samples)
     }
 
-    /// Whether anything is on show (the host skips the tray when not).
+    /// Whether anything is on show (the host skips the tray when not): a toast, or the shadow that is still fading (`IsPresent`: its height is above zero).
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.is_empty() && self.shadow_height < 0.05
     }
 
     /// Whether `screen` is over a notification that takes the press (`ReceivePositionalInputAt` of the tray: its toasts only).

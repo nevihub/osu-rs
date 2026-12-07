@@ -397,6 +397,8 @@ pub struct Node {
     pub masking: bool,
     pub masking_smoothness: f32,
     pub corner_radius: f32,
+    /// `BoundingBox` is the first child's own (an override such as lazer's `Notification.DragContainer`): the parent's auto size and flow ignore this node's padding.
+    pub bounds_of_first_child: bool,
     pub corner_exponent: f32,
     pub border_thickness: f32,
     pub border_colour: ColourInfo,
@@ -520,6 +522,7 @@ impl Node {
             masking: false,
             masking_smoothness: 1.0,
             corner_radius: 0.0,
+            bounds_of_first_child: false,
             corner_exponent: 2.0,
             border_thickness: 0.0,
             border_colour: ColourInfo::from_color4(Color4::BLACK),

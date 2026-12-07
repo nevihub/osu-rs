@@ -182,7 +182,8 @@ impl Stage {
         self.drag.tick(self.now());
         // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize`
         self.tree.set_scale(self.cursor, Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_SCALE));
-        self.tree.set_alpha(self.cursor, if self.mouse.is_some() { 1.0 } else { 0.0 });
+        // `MenuCursorContainer.IsPresent` follows `ScreenshotManager.CursorVisibility`
+        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && crate::screenshot::cursor_visible() { 1.0 } else { 0.0 });
     }
 
     fn draw(&mut self, scene: &mut Scene) {

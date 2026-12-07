@@ -169,6 +169,8 @@ struct Ui {
     checking: Option<NotificationId>,
     downloading: Option<NotificationId>,
     ready: Option<NotificationId>,
+    /// the toasts whose click shows a file (a saved screenshot): `Notification.Activated`
+    files: Vec<(NotificationId, std::path::PathBuf)>,
 }
 
 impl Ui {
@@ -202,6 +204,7 @@ impl Ui {
             checking: None,
             downloading: None,
             ready: None,
+            files: Vec::new(),
         })
     }
 
@@ -381,6 +384,21 @@ pub fn check_now() {
     });
 }
 
+/// Posts a `SimpleNotification` with `text`: lazer's toast for a saved screenshot. A click shows `file` in the file explorer
+/// (`Activated = () => { storage.PresentFileExternally(filename); return true; }`, and the toast closes). Returns false when the
+/// notifications could not be set up (no lazer assets), so the caller can show its own notice.
+pub fn post_simple(text: &str, file: Option<std::path::PathBuf>, size: [f32; 2]) -> bool {
+    with(|st| {
+        let Some(ui) = st.ensure_ui(size) else { return false };
+        let icon = ui.overlay.glyphs().info_circle.clone();
+        let id = ui.post(NotificationSpec::simple(text, icon));
+        if let Some(f) = file {
+            ui.files.push((id, f));
+        }
+        true
+    })
+}
+
 /// The window's owner calls this every frame. Turns what the worker reported into notifications (not during a play: lazer's
 /// `runOutsideOfGameplay`) and what the player did with them into actions. Returns true when the player clicked "Update ready to install"
 /// and the game should quit now.
@@ -403,7 +421,13 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                     st.restart = true;
                     st.quit_wanted = true;
                 }
-                NotificationEvent::Activated(_) => {}
+                // the click on a screenshot's toast: the file in the file explorer
+                NotificationEvent::Activated(id) => {
+                    if let Some(at) = ui.files.iter().position(|(i, _)| *i == id) {
+                        let (_, file) = ui.files.remove(at);
+                        crate::screenshot::present_file(&file);
+                    }
+                }
                 // the close button of the download: `FailDownload`, the worker stops
                 NotificationEvent::CancelRequested(id) => {
                     if Some(id) == ui.downloading {
@@ -423,6 +447,7 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                     }
                 }
                 NotificationEvent::Closed(id) => {
+                    ui.files.retain(|(i, _)| *i != id);
                     if Some(id) == ui.ready {
                         ui.ready = None;
                     }

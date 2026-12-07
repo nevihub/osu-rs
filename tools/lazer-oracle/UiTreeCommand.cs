@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -851,6 +851,31 @@ namespace LazerOracle
                         ready = () => dialogs.LoadState >= LoadState.Loaded && settled(dialogs);
                         onStart = () => dialogs.Push(new osu.Game.Screens.Menu.ConfirmExitDialog(() => { }, () => { }));
                         RootDescription = "DialogOverlay with a ConfirmExitDialog pushed at t=0";
+                        break;
+                    }
+
+                    case "notification":
+                    {
+                        // lazer's NotificationOverlay (its toast tray) with the SimpleNotification ScreenshotManager posts after a saved screenshot, posted at t=0
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                            },
+                            Children = new Drawable[] { notifications },
+                        });
+                        root = notifications;
+                        ready = () => notifications.LoadState >= LoadState.Loaded && settled(notifications);
+                        onStart = () => notifications.Post(new osu.Game.Overlays.Notifications.SimpleNotification
+                        {
+                            // the resource text is read with CRLF line ends on this checkout (Windows); lazer's own builds have a bare LF there
+                            Text = osu.Game.Localisation.NotificationsStrings.ScreenshotSaved("osu_2026-12-04_12-00-00.jpg").ToString().Replace("\r\n", "\n"),
+                            Activated = () => true,
+                        });
+                        RootDescription = "NotificationOverlay with the SimpleNotification ScreenshotManager posts for a saved screenshot, posted at t=0";
                         break;
                     }
 

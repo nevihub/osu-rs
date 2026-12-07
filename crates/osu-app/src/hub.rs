@@ -154,6 +154,7 @@ pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) 
     crate::lazer_toolbar::play_samples(audio);
     crate::lazer_volume::play_samples(audio);
     crate::updater::play_samples(audio);
+    crate::screenshot::play_samples(audio);
     crate::lazer_listing::play_samples(audio);
     with(|h| {
         // the settings overlay's hover, click and toggle sounds

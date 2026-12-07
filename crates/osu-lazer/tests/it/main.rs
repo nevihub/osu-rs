@@ -20,6 +20,7 @@ mod mod_select_presets;
 mod mod_select_textbox;
 mod mods_playfield;
 mod notification;
+mod notification_toast;
 mod pointer_cursor;
 mod player_loader_pixels;
 mod player_loader_slice;

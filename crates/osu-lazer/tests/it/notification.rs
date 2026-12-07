@@ -1,7 +1,8 @@
 //! The notification toasts (`osu_lazer::notification`) run headless: order, clicks, the close button, the timers, the progress bar, and a
 //! render for a look. Skips (and says so) without `.assets/lazer`.
 //!
-//! shortcut: no oracle compare (the oracle has no notification target); the layout numbers are the source's (see the module).
+//! The tree and pixels of a `SimpleNotification` are compared with the oracle in `notification_toast.rs`; this file holds what that run does not show
+//! (clicks, the close button, the timers, progress notifications).
 
 use osu_lazer::main_menu::events::load_fonts;
 use osu_lazer::notification::{NotificationEvent, NotificationGlyphs, NotificationId, NotificationOverlay, NotificationSpec, ProgressState};
