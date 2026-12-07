@@ -11,7 +11,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
-               [--windowed] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--display windowed|borderless|fullscreen] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -117,6 +117,9 @@ pub struct Args {
     pub scores: u32,
     /// `--windowed`: open in a window whatever the display mode setting says (the test flags imply it).
     pub windowed: bool,
+    /// `--display windowed|borderless|fullscreen`: this display mode for the run, also with the test flags (a
+    /// benchmark in fullscreen with `--exit-after`).
+    pub display: Option<crate::settings::DisplayMode>,
     /// `--render-thread`: run GPU submit and present on a second thread (restart-level choice; adds ~1 frame of visual latency).
     pub render_thread: bool,
     /// `--backend <auto|dx12|vulkan>`: graphics backend preference (overridden by `WGPU_BACKEND`).
@@ -216,6 +219,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         menu_script: None,
         play_keys: Vec::new(),
         windowed: false,
+        display: None,
         render_thread: false,
         backend: osu_render::BackendPreference::Auto,
         fixture: None,
@@ -271,6 +275,14 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
             "--mute" => a.mute = true,
             "--windowed" => a.windowed = true,
+            "--display" => {
+                a.display = Some(match value(&mut it, "--display")?.as_str() {
+                    "windowed" => crate::settings::DisplayMode::Windowed,
+                    "borderless" => crate::settings::DisplayMode::Borderless,
+                    "fullscreen" => crate::settings::DisplayMode::Fullscreen,
+                    v => return Err(format!("--display takes windowed, borderless or fullscreen, not {v:?}")),
+                })
+            }
             "--render-thread" => a.render_thread = true,
             "--backend" => {
                 let v = value(&mut it, "--backend")?;

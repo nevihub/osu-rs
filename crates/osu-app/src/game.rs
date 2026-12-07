@@ -1103,6 +1103,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if a.windowed || a.menu_script.is_some() || !a.play_keys.is_empty() || a.exit_after.is_some() {
             set.display = DisplayMode::Windowed;
         }
+        if let Some(d) = a.display {
+            set.display = d;
+        }
         println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         // Hidden until the first frame is on it: a new window is white until something is presented.
         let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
