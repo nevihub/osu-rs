@@ -11,7 +11,9 @@
 //! not expanded (or of a collapsed group) are not made at all, and set items of a collapsed group are made hidden (they take part in
 //! set traversal as lazer's do). The items are rebuilt from the state (`expanded_group`, `expanded_set`) instead of toggled.
 //! shortcut: the carousel filter runs synchronously (lazer runs it on a thread behind a 100 ms debounce); the screen applies the debounce.
-//! shortcut: no difficulty recommender: a set is entered at its first (lowest star rating) difficulty.
+//! A set is entered at its first difficulty in carousel order. lazer: SongSelect.requestRecommendedSelection takes
+//! `DifficultyRecommender.GetRecommendedBeatmap(...) ?? First()`, and the recommender needs the logged-in user's online pp,
+//! so an offline client always gets `First()`.
 
 use super::criteria::{FilterCriteria, GroupMode};
 use super::data::SetInfo;
@@ -814,7 +816,7 @@ impl Carousel {
             }
             return;
         }
-        // RequestRecommendedSelection(beatmaps)
+        // lazer: SongSelect.requestRecommendedSelection: the recommender has no online statistics offline, so `First()`
         if let Some(&(s, d, g)) = beatmaps.first() {
             self.events.push(Event::RequestSelection(s, d, g));
         }
