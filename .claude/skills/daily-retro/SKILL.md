@@ -1,0 +1,51 @@
+---
+name: daily-retro
+description: Use for the nightly retro of how the osu-rs work went (run by a scheduled task, or when the user says "retro"). Finds what slowed the work or annoyed the user, scores yesterday's process changes, and improves the process docs and this skill.
+---
+
+# Daily retro
+
+A retro looks at the **process**, not the game: how the orchestrator and helpers worked, what the user had to correct, and which rules helped. It ends with one dated report and at most three small process changes, each with a way to tell tomorrow whether it helped.
+
+You run alone, with nobody to ask. Read-only on code: no edits under `crates/`, `tools/` (except as listed below), `reference/`, no helpers, no game or benchmark runs, nothing sent outside the PC except the usual `git push`.
+
+## Steps
+
+1. **Gather the day.** Done when each line below has an answer or "none".
+   - Commits since the last retro: `git log --since="<last retro date> 23:00" --format='%h %ad %s' --date=iso`. Count merges, fix-forward commits (a commit fixing one from the same day), reverts.
+   - The user's own words: run `python -I .claude/skills/daily-retro/user_messages.py <since-date>`. It prints only the user's messages from the session logs. Corrections ("why", "no", "I thought", "dont", repeated requests) are the strongest signal.
+   - Watches: `bash tools/check/bloat-budget.sh` (seconds); the last speed-budget verdicts quoted in commit messages; `python -I tools/checklist_count.py`.
+   - Reviews and audits: commit messages and reports that cite Sol, Astra or Neon findings, and how many held up.
+2. **Score yesterday's changes.** Open the latest `docs/retro/*.md`. For each change it made, write KEPT (evidence it helped), NO SIGNAL, or UNDO (it cost more than it gave), with the evidence. Undo an UNDO change now. Done when every change has a verdict.
+3. **Find friction.** At most five items, worst first. Each names the cost (user corrections, a fix-forward, minutes or tokens lost, a check that missed a bug) and the evidence (commit hash or the user's words). Skip anything with no evidence.
+4. **Change the process.** At most three changes, each a small edit to one of:
+   - this skill (its steps, the script, the evidence list);
+   - other skills in `.claude/skills/` the orchestrator uses (`helper-loop`, `real-setup-check`, `improve-codebase-architecture`);
+   - the helper brief wording in `helper-loop`;
+   - `tools/check/*-budgets.json` notes (never the numbers).
+
+   Changes to `CLAUDE.md`, `AGENTS.md`, model choices, scope, safety rules or anything that costs more tokens go to the report under "Proposed for the user" instead. Each change states its check for tomorrow ("tomorrow: zero merges pushed before tests finish").
+5. **Report.** Write `docs/retro/<yyyy-mm-dd>.md` (template below), commit it with the process edits in one commit ("Retro <date>: ..."), with the Co-Authored-By line from CLAUDE.md, and `git push -q origin main`. Commit only the files you changed (`git commit -- <paths>`): the main checkout may hold someone else's staged work. If the checkout has a merge in progress or conflicts, write the report only and do not commit.
+
+## Report template
+
+```
+# Retro <date>
+
+## Yesterday's changes
+- <change>: KEPT | NO SIGNAL | UNDO, because <evidence>
+
+## Friction
+1. <what went wrong>, cost <...>, evidence <hash or quote>
+
+## Changes made
+- <file>: <what changed>. Check tomorrow: <observable test>
+
+## Proposed for the user
+- <rule or scope change>, why, evidence
+
+## Numbers
+checklist <PROVEN %>, bloat <ok/over>, merges <n>, fix-forwards <n>, user corrections <n>
+```
+
+Write it through the `unslop` rules: plain words, numbers, no filler.
