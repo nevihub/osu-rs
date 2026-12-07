@@ -21,6 +21,7 @@ mod mod_select_textbox;
 mod mods_playfield;
 mod notification;
 mod notification_toast;
+mod play_states;
 mod pointer_cursor;
 mod player_loader_inactive_pixels;
 mod player_loader_pixels;

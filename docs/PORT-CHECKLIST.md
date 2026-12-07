@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 88, PORTED 105, PARTIAL 62, MISSING 1 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 93, PORTED 100, PARTIAL 62, MISSING 1 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 34.4 % (88 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 36.3 % (93 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -138,23 +138,23 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Hit circle: Argon appearance and approach | PROVEN | `argon_playfield.rs` (`ui/argon-playfield`, 28 dumps) |
 | Hit circle: Triangles (default skin) | PROVEN | `triangles_playfield.rs` (`ui/triangles-playfield`) |
 | Hit circle: legacy skin | PROVEN | `legacy_playfield.rs` (`ui/legacy-playfield`) |
-| Hit circle: miss and hit states | PORTED | `circle_states.rs` (no golden) |
+| Hit circle: miss and hit states | PROVEN | `play_states.rs` `missed_and_late_hit_objects_with_ball_and_follow_circle_match_lazer` (golden `ui/play-states/mixed.json`: lazer's own `Player` playing the perturbed replay `repeat_sliders.NM.mixed`, 17 snapshots with missed circles and slider heads, Meh and Ok hits; geometry 0.5 px, colour and alpha 1/255). One exception, an ignored test with the numbers: 10 ms after an Ok on a slider head the head's two `CircularContainer` corner radii are 0.83 and 0.69 px off (quad and alpha equal; lazer's draw read a size between our steps, LEAD); `circle_states.rs` keeps the STRONG source checks |
 | Hit circle: stacking | PARTIAL | `argon/scene.rs:208`: "ties in StartTime are not ordered by reverse child id ... when a map has two circles on one time" |
 | Hit circle: hidden approach (Hidden) | PROVEN | `mods_playfield.rs` (`ui/mods-hd`) |
 | Slider: body | PROVEN | `slider_meshes.rs` (`bezier_heavy.NM.autoplay.json`); `argon_playfield.rs` |
 | Slider: snaking in and out | PROVEN | `settings_effects.rs` (`snaking-off.json`) |
-| Slider: ball | PORTED | index `ArgonSliderBall.cs` to `argon/skin.rs` |
+| Slider: ball | PROVEN | `ArgonSliderBall` / `DrawableSliderBall` nodes in `argon_playfield.rs` (autoplay) and `play_states.rs` (dropped sliders, same compare) |
 | Slider: head, tail, ticks, repeat arrows | PROVEN | `settings_effects.rs` (repeat arrow fade-in in the commit) and `argon_playfield.rs` |
 | Slider: legacy body | PARTIAL | `legacy/slider.rs:8`: "no oracle pixel golden of a legacy slider body exists" |
 | Slider: legacy skin missing piece fallback | PARTIAL | `legacy/slider.rs:11`: "a skin without `sliderfollowcircle` ... falls through to lazer's default pieces in lazer; here the piece is left" out |
-| Slider: follow circle | PORTED | index `FollowCircle.cs` to `draw.rs` |
+| Slider: follow circle | PROVEN | `ArgonFollowCircle` nodes in `argon_playfield.rs` (press, tracking) and `play_states.rs` (release on a dropped slider; planted 150 to 120 ms release makes it fail by 1.33 px) |
 | Reverse arrow | PROVEN | `settings_effects.rs` (repeat arrow fade-in) |
 | Spinner: glow and disc (Argon) | PROVEN | `spinner_glow_pixels.rs` (`ui/spinner-glow-argon-a`, `spinner-glow-triangles-a`) |
 | Spinner: objects and timing | PROVEN | `spinner_pool.rs` (`*.NM.autoplay.json`) |
 | Spinner: rotation and spm | PORTED | index `SpinnerRotationTracker.cs` to `play.rs` |
 | Spinner: legacy blinking bar | PARTIAL | `legacy/spinner.rs:386`: "`RNG.NextBool` draws from the process's seeded generator ... so the blinking bar differs" |
-| Follow points | PORTED | `playfield/follow_points.rs` |
-| Judgement pieces (Great, Ok, Meh, Miss) | PORTED | `argon/playfield` judgement pieces (index `ArgonJudgementPiece.cs`) |
+| Follow points | PROVEN | `FollowPointRenderer` subtrees in `argon_playfield.rs` and `play_states.rs` `follow_points_match_lazer_in_a_missed_play` (planted 400 to 380 ms fade fails by 0.04 alpha) |
+| Judgement pieces (Great, Ok, Meh, Miss) | PROVEN | Great: `argon_playfield.rs`; Ok, Meh, Miss: `play_states.rs` `judgement_pieces_ok_meh_miss_match_lazer` (the `JudgementContainer` subtree: position, rotation, scale, alpha through their 800 ms drift; planted miss rotation 40 to 30 fails) |
 | Combo colours | PROVEN | `settings_effects.rs` (`combo-norm-80.json`) |
 | Kiai flash (legacy) | PARTIAL | `legacy/circle.rs:7`: "`LegacyKiaiFlashingDrawable` is a `BeatSyncedContainer`" with its flash shortcut |
 | Break overlay (arrows, counters) | PROVEN | `mods_playfield.rs` (`ui/break-fl`, `break-fl-pixels`) |
