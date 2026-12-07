@@ -22,6 +22,7 @@ pub mod fixture;
 pub mod fps_view;
 pub mod frame;
 pub mod game;
+pub mod handoff;
 pub mod hidden;
 pub mod hub;
 pub mod icon;

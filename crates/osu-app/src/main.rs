@@ -42,6 +42,11 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: args::Args) -> Result<(), String> {
+    // A game is already running and these are map or skin files: it imports them, this launch ends.
+    if args.osz.is_none() && args.osu.is_none() && osu_app::handoff::hand_over(&args.words) {
+        eprintln!("import: handed to the running game");
+        return Ok(());
+    }
     // lazer's fonts, pictures, sounds and shaders come from the player's own lazer install (nothing of ppy's is
     // bundled): copied to a cache folder on the first launch and after a lazer update. A run that opens no window
     // goes on without them (its screens say what is missing); a window needs them.

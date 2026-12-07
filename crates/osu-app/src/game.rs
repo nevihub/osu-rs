@@ -305,6 +305,12 @@ pub fn prepare_run(args: &Args) -> RunPrep {
 /// Shows the song menu and the plays it starts, until the player quits.
 /// Runs the menu and the plays it starts, in one window, until the player quits.
 pub fn run(args: Args) -> Result<(), String> {
+    // A later launch with .osz / .osk files hands them to this window (see `crate::handoff`); same road as a drop.
+    // The listener lives as long as the process.
+    {
+        let a = args.clone();
+        std::mem::forget(crate::handoff::listen(move |files| files.into_iter().for_each(|f| crate::dropped::drop_file(f, &a))));
+    }
     // The library (the index of ~82k difficulties) opens on a helper thread while this one opens the sound device.
     let opening = {
         let args = args.clone();
