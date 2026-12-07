@@ -263,7 +263,7 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("snaking_out", true, true),
     flag_spec("hit_animations", true, true),
     flag_spec("cursor_trail", true, true),
-    flag_spec("cursor_ripples", false, false),
+    flag_spec("cursor_ripples", false, true),
     // osu-rs: lazer has no such setting (it logs in). Off: osu-rs makes no network request. Shown only with `app_extras`.
     flag_spec("online_downloads", false, true),
     // Input > Tablet: osu-rs has no tablet driver (the user decided), so the whole subsection is shown disabled

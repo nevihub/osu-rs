@@ -257,6 +257,8 @@ pub enum ModSelectHotkeyStyle {
 }
 
 pub struct ModSelect {
+    /// the columns built, left to right
+    column_types: &'static [ModType],
     pub root: NodeId,
     /// `ModColumn.hotkeyStyle`
     hotkey_style: ModSelectHotkeyStyle,
@@ -359,9 +361,21 @@ fn from_hsv(h: f32, s: f32, v: f32) -> Color4 {
 
 impl ModSelect {
     /// `new UserModSelectOverlay` under `parent`, loaded and shown (the oracle's frame 0 pushes it).
+    // osu-rs: no Fun column (user decision 2026-12-07: a practice client has no Fun mods); `new_with_fun` builds lazer's five columns.
     pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: ModSelectEnv) -> ModSelect {
+        Self::build(tree, input, parent, env, false)
+    }
+
+    /// The overlay as lazer builds it, with the Fun column and every mod pickable: for the compares with the oracle only.
+    pub fn new_with_fun(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: ModSelectEnv) -> ModSelect {
+        Self::build(tree, input, parent, env, true)
+    }
+
+    fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: ModSelectEnv, with_fun: bool) -> ModSelect {
         let p = GREEN;
         let selection = Rc::new(RefCell::new(Selection::new()));
+        selection.borrow_mut().restrict_fun = !with_fun;
+        let column_types: &'static [ModType] = if with_fun { &ModType::COLUMNS } else { &ModType::COLUMNS[..4] };
         let root = named(tree, parent, "UserModSelectOverlay");
         rel(tree, root, Axes::BOTH);
         let inner = tree.add(root, Kind::Container);
@@ -406,7 +420,7 @@ impl ModSelect {
         tree.set_margin(flow, MarginPadding { left: 70.0, right: 70.0, ..MarginPadding::ZERO });
         tree.set_padding(flow, pad(0.0, 0.0, 10.0, 0.0));
         let mut columns = Vec::new();
-        for ty in ModType::COLUMNS {
+        for &ty in column_types {
             columns.push(build_column(tree, input, flow, ty, &env));
         }
         column_scroll.set_scrollbar_visible(true);
@@ -453,7 +467,7 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), popovers: None, add_preset: None, pending_create: false, mods: KeyMods::default(), now: 0.0 }
+        ModSelect { column_types, root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), popovers: None, add_preset: None, pending_create: false, mods: KeyMods::default(), now: 0.0 }
     }
 
     /// The setting's value (`ModColumn` creates its handler again when the bindable changes).
@@ -739,7 +753,7 @@ impl ModSelect {
             self.key_events.borrow_mut().push(ModSelectEvent::Close);
         }
         // panel clicks: `ModSelectPanel.Action`
-        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+        for (ci, ty) in self.column_types.iter().enumerate() {
             let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
             for (pi, def) in defs.iter().enumerate() {
                 if self.columns[ci].panels[pi].input.clicked.replace(false) {
@@ -758,7 +772,7 @@ impl ModSelect {
             let s = self.selection.borrow();
             (s.active.clone(), s.selected())
         };
-        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+        for (ci, ty) in self.column_types.iter().enumerate() {
             for (pi, def) in ModDef::of_type(*ty).enumerate() {
                 let idx = def.index();
                 // IncompatibilityDisplayingModPanel.updateIncompatibility
@@ -1663,7 +1677,7 @@ impl ModSelect {
     fn apply_search_term(&mut self, tree: &mut Tree) {
         let term = self.search.text().to_string();
         let terms: Vec<&str> = term.split(' ').filter(|t| !t.is_empty()).collect();
-        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+        for (ci, ty) in self.column_types.iter().enumerate() {
             let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
             for (pi, def) in defs.iter().enumerate() {
                 let matching = mod_matches(def, &terms);
@@ -1684,7 +1698,7 @@ impl ModSelect {
         let term = self.search.text().to_string();
         // the visible mods of the present columns, in column order
         let mut visible: Vec<(usize, usize, &'static ModDef)> = Vec::new();
-        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+        for (ci, ty) in self.column_types.iter().enumerate() {
             if !self.columns[ci].panels.iter().any(|p| p.visible) {
                 continue;
             }
@@ -1756,7 +1770,7 @@ impl ModSelect {
         }
         // `AllAvailableMods.SingleOrDefault(m => m.Preselected.Value)`
         let mut found = None;
-        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+        for (ci, ty) in self.column_types.iter().enumerate() {
             for (pi, def) in ModDef::of_type(*ty).enumerate() {
                 if self.columns[ci].panels[pi].is_preselected() {
                     found = Some(def.index());
@@ -1976,7 +1990,7 @@ impl ModSelect {
         if self.mods.ctrl || self.mods.alt {
             return false;
         }
-        for (ci, ty) in ModType::COLUMNS.iter().enumerate() {
+        for (ci, ty) in self.column_types.iter().enumerate() {
             // createHotkeyHandler: only the difficulty and automation columns have one
             if sequential_hotkeys(*ty).is_empty() {
                 continue;

@@ -188,11 +188,13 @@ pub struct PlaySettings {
     pub display_judgements: bool,
     /// `OsuRulesetSetting.ShowCursorTrail`
     pub cursor_trail: bool,
+    /// `OsuRulesetSetting.ShowCursorRipples` (lazer's default is off)
+    pub cursor_ripples: bool,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
-        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true }
+        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true, cursor_ripples: false }
     }
 }
 
@@ -318,6 +320,7 @@ impl Capture {
         playfield.set_visibility(visibility);
         playfield.display_judgements = cfg.display_judgements;
         playfield.set_show_cursor_trail(&mut tree, cfg.cursor_trail);
+        playfield.set_show_cursor_ripples(cfg.cursor_ripples);
         // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)
         let flashlight_node = codes.contains("FL").then(|| {
             let node = crate::playfield::flashlight::add_node(&mut tree, tree_root);

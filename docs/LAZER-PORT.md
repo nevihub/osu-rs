@@ -9,7 +9,9 @@ Decided by the user on 2026-12-04: osu-rs becomes a literal one-to-one port of o
 - Gameplay with lazer's default skins (Argon, Triangles) and legacy skins as lazer's legacy transformers draw them.
 - Lazer's key bindings, UI sounds, hover and click feedback, hold-to-quit, keyboard navigation.
 
-**Out:** online and multiplayer of every kind (login, rankings, chat, beatmap listing, spectating, playlists, news, wiki), editor, skin editor, storyboards, video, other rulesets, the first-run setup wizard.
+**Out:** online and multiplayer of every kind (login, rankings, chat, beatmap listing, spectating, playlists, news, wiki), editor, skin editor, storyboards, video, other rulesets, the first-run setup wizard, and lazer's Fun mods (user decision 2026-12-07: osu-rs is a practice client).
+
+**Known, deliberate difference from lazer: mod select has no Fun column.** Its four other columns, the header, search, presets and footer are lazer's. Presets lose any Fun mod they hold when loaded (one with nothing left is dropped), nothing can switch a Fun mod on, and old files that name one still load. Lazer scores and replays that carry Fun mods are still read, shown on results and leaderboards as lazer shows them, and given pp as osu-pp computes it; only picking one is gone. The mod select tests keep their lazer goldens: `tests/it/mod_select*.rs` build lazer's own five-column overlay (`ModSelectSlice::new`) for the full compares, and `shipped_tree_differs_from_the_oracle_only_by_the_fun_column` compares the shipped overlay (`new_shipped`) with the same golden and allows only the Fun column's nodes to be missing.
 
 **Ours, kept on top (practice tools, not in lazer):** speed keys, seek, section loop, offset keys, difficulty overrides, stats overlay, diagnostics. These must not change any lazer behaviour while unused, and they live in our own overlays.
 

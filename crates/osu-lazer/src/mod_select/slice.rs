@@ -73,7 +73,17 @@ pub struct ModSelectSlice {
 }
 
 impl ModSelectSlice {
+    /// lazer's own overlay (the Fun column, every mod pickable): what the oracle compares run against.
     pub fn new(cfg: SliceConfig) -> ModSelectSlice {
+        Self::build(cfg, true)
+    }
+
+    /// The overlay as osu-rs ships it, with no Fun column (user decision 2026-12-07).
+    pub fn new_shipped(cfg: SliceConfig) -> ModSelectSlice {
+        Self::build(cfg, false)
+    }
+
+    fn build(cfg: SliceConfig, with_fun: bool) -> ModSelectSlice {
         let size = v2(cfg.width as f32, cfg.height as f32);
         rng::reseed(rng::ORACLE_SEED);
         let mut tree = Tree::new();
@@ -103,9 +113,8 @@ impl ModSelectSlice {
         let circulars = Circulars::default();
         let playback = LastHoverPlayback::default();
         let env = ModSelectEnv::load(&cfg.assets, playback.clone(), circulars.clone());
-        let overlay = ModSelect::new(&mut tree, &mut input, host, env.clone());
-        // the slice is compared with lazer's own overlay, which lets every mod be picked
-        overlay.selection.borrow_mut().restrict_fun = false;
+        let overlay = if with_fun { ModSelect::new_with_fun(&mut tree, &mut input, host, env.clone()) } else { ModSelect::new(&mut tree, &mut input, host, env.clone()) };
+        // the slice is compared with lazer's own overlay, which has the Fun column and lets every mod be picked
         let shell = build_screen_footer(&mut tree, &mut input, host, &env, &cfg.assets, circulars.clone(), playback);
         let footer = ModFooter::new(&mut tree, &mut input, shell.slot, &env, &cfg.map);
         ModSelectSlice {

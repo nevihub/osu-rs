@@ -126,16 +126,6 @@ How the code maps onto lazer and osu-framework: [`docs/ARCHITECTURE.md`](docs/AR
 
 </details>
 
-## Code signing policy
+## Licence and code signing
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (pending: releases stay unsigned until SignPath approves the project). Who builds, reviews and approves releases, and every network request osu-rs makes: [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md).
-
-## Licence
-
-osu-rs is MIT licensed. It ports MIT code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map).
-
-<sub><i>Their notices are in <code>LICENSES/</code>, and ported code is marked with <code>// lazer:</code> comments.</i></sub>
-
-<sub><i>Lazer's game resources are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not in this repo.</i></sub>
-
-<sub><i>osu-rs is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.</i></sub>
+<sub>MIT licensed. Ports MIT code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map); their notices are in <code>LICENSES/</code>. Lazer's game resources are under [CC BY-NC 4.0](https://github.com/ppy/osu-resources/blob/master/LICENCE.md) and are not in this repo. Not affiliated with or endorsed by ppy Pty Ltd; "osu!" is a trademark of ppy Pty Ltd. Code signing policy: free code signing by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org), pending approval, so releases are unsigned for now. Who builds and approves releases, and every network request osu-rs makes: [<code>docs/CODE-SIGNING.md</code>](docs/CODE-SIGNING.md).</sub>

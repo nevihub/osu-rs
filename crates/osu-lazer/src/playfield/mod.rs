@@ -12,6 +12,7 @@ pub mod blinds;
 pub mod border;
 pub mod capture;
 pub mod cursor;
+pub mod cursor_ripples;
 pub mod cursor_trail;
 pub mod dho;
 pub mod flashlight;
@@ -342,6 +343,11 @@ impl Playfield {
     /// `OsuRulesetSetting.ShowCursorTrail` (see `Cursor::set_show_trail`).
     pub fn set_show_cursor_trail(&mut self, tree: &mut Tree, show: bool) {
         self.cursor.set_show_trail(tree, show);
+    }
+
+    /// `OsuRulesetSetting.ShowCursorRipples` (see `Cursor::set_show_ripples`).
+    pub fn set_show_cursor_ripples(&mut self, show: bool) {
+        self.cursor.set_show_ripples(show);
     }
 
     /// How many cursor trail parts the last frame draws (tests, `playfield_check`).

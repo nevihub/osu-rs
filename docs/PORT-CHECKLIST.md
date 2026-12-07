@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 72, PORTED 120, PARTIAL 61, MISSING 3 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 74, PORTED 120, PARTIAL 61, MISSING 1 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 28.1 % (72 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 28.9 % (74 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -174,7 +174,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Playfield cursor | PORTED | `playfield/cursor.rs`; index `OsuCursor.cs` |
 | Cursor rotation | PARTIAL | `playfield/cursor.rs:233`: "the rotation ... written as the value the looping transform has at each frame" (no reset on pop) |
 | Cursor trail | PROVEN | `settings_effects.rs` (`cursor-trail-off.json`) |
-| Cursor ripples | MISSING | commit c8700e9/b316f14: "cursor ripples ... have no effect yet" |
+| Cursor ripples | PROVEN | `settings_effects.rs` `cursor_ripples_on_match_lazer` (`cursor-ripples/ripples-on.json`); `no_alloc` `clicking_ripples_do_not_allocate_in_steady_state`; shortcut: a file skin's `cursor-ripple` is not drawn |
 | Cursor size (gameplay and auto) | PORTED | `settings/sections.rs` |
 | Hold-to-menu button | PROVEN | `hold_oracle.rs` (`hold-button`) |
 | Click-to-resume cursor (pause) | PARTIAL | `resume.rs:13`: "only the mouse buttons resume (`OsuAction.LeftButton` / `RightButton` also come from the hit keys in lazer)" |
@@ -259,7 +259,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Cursor trail | PROVEN | `settings_effects.rs` (`cursor-trail-off.json`) |
 | Setting: Combo colour normalisation | PROVEN | `settings_effects.rs` (`combo-norm-80.json`) |
 | Setting: Increase first object visibility | PROVEN | `settings_effects.rs` (`first-object-vis-off.json`) |
-| Setting: Cursor ripples | MISSING | commit b316f14: no effect yet |
+| Setting: Cursor ripples | PROVEN | `settings_effects.rs` `cursor_ripples_on_match_lazer` (`cursor-ripples/ripples-on.json`) |
 | Setting: Always show key overlay | PORTED | `settings/sections.rs` |
 | Setting: Always show gameplay leaderboard | PARTIAL | `hud/leaderboard.rs:100` (taken as on) |
 | Setting: Always show hold for menu button | PORTED | `settings/sections.rs` |

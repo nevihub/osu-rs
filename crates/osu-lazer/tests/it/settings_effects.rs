@@ -23,8 +23,13 @@ fn run(py: &str, args: &[&Path]) -> Result<String, String> {
 
 /// `golden`: the file name under `reference/golden/settings-effects`.
 fn check(golden: &str, mods: &str, cfg: PlaySettings) {
+    check_in("settings-effects", golden, mods, cfg);
+}
+
+/// `dir`: the folder under `reference/golden`.
+fn check_in(dir_name: &str, golden: &str, mods: &str, cfg: PlaySettings) {
     let map = "linear";
-    let dump = root().join(format!("reference/golden/settings-effects/{golden}.json"));
+    let dump = root().join(format!("reference/golden/{dir_name}/{golden}.json"));
     let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     let Some(py) = python().filter(|_| ok) else {
         skipped!("python, {} or the lazer assets are missing", dump.display());
@@ -84,4 +89,14 @@ fn first_object_visibility_off_matches_lazer() {
 #[test]
 fn cursor_trail_off_matches_lazer() {
     check("cursor-trail-off", "", PlaySettings { cursor_trail: false, ..Default::default() });
+}
+
+/// `osu:ShowCursorRipples=on` with the autoplay's clicks: a `CursorRipple` per key press under the `CursorRippleVisualiser` (position, the
+/// ring's scale from 0.1 to 1 over 700 ms with `Easing.Out`, the alpha fading linearly, the expiry that drops it from the visualiser's
+/// children). Golden `reference/golden/cursor-ripples/ripples-on.json`, made with `lazer-oracle ui-tree player --map reference/maps/linear.osu
+/// --only-present --skin argon --step-ms 4 --setting osu:ShowCursorRipples=on --times 5856,6156,6272,6356,6556,6676,6816,6956,7300,7600`
+/// twice, with identical snapshots (everything but `wall_ms`). PROVEN by this compare.
+#[test]
+fn cursor_ripples_on_match_lazer() {
+    check_in("cursor-ripples", "ripples-on", "", PlaySettings { cursor_ripples: true, ..Default::default() });
 }

@@ -126,6 +126,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "snaking_out" => s.snaking_out = *v,
             "hit_animations" => s.hit_animations = *v,
             "cursor_trail" => s.cursor_trail = *v,
+            "cursor_ripples" => s.cursor_ripples = *v,
             "first_object_vis" => s.first_object_vis = *v,
             // a control of a feature osu-rs does not have is disabled and never reports a change
             other => debug_assert!(false, "no setting behind the flag {other}"),
@@ -257,6 +258,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("snaking_out").set_silent(s.snaking_out);
     m.flag("hit_animations").set_silent(s.hit_animations);
     m.flag("cursor_trail").set_silent(s.cursor_trail);
+    m.flag("cursor_ripples").set_silent(s.cursor_ripples);
     m.flag("first_object_vis").set_silent(s.first_object_vis);
     m.num("combo_norm").set_silent(s.combo_norm as f64);
     sync_scaling_rows(m, s.scaling_mode.min(3) as usize);

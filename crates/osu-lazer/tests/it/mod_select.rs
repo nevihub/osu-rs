@@ -285,3 +285,72 @@ fn fun_mods_cannot_be_selected() {
     s.set_active(ModDef::find("TR").expect("TR").index(), true);
     assert!(s.selected().iter().any(|m| m.def.acronym == "TR"));
 }
+
+fn count_nodes(tree: &osu_ui::Tree, root: osu_ui::NodeId) -> usize {
+    1 + tree.node(root).children.iter().map(|c| count_nodes(tree, *c)).sum::<usize>()
+}
+
+fn find_named(tree: &osu_ui::Tree, root: osu_ui::NodeId, name: &str) -> Option<osu_ui::NodeId> {
+    let node = tree.node(root);
+    if node.type_name == Some(name) || node.name == name {
+        return Some(root);
+    }
+    node.children.iter().find_map(|c| find_named(tree, *c, name))
+}
+
+/// The shipped overlay has no Fun column (user decision 2026-12-07: osu-rs is a practice client, so lazer's Fun mods are out of scope).
+/// That is the one deliberate difference from lazer's tree. The shipped tree is compared with the same golden (`probe-a.json`) as
+/// `tree_matches_the_oracle_at_1080p`: from 1000 ms on, every difference is a node "only in A" (the oracle's Fun column, its 439-node
+/// subtree, counted in lazer's own tree here) and nothing is only in B; every other node (1306 - 439) matches, with the same
+/// limits as the full compare except the horizontal scrollbar of the column scroll, which is shorter without the column (geometry).
+#[test]
+fn shipped_tree_differs_from_the_oracle_only_by_the_fun_column() {
+    let golden = root().join("reference/golden/ui/mod-select/probe-a.json");
+    let (Some(py), true) = (python(), golden.exists()) else {
+        skipped!("python or {} is missing", golden.display());
+        return;
+    };
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let cfg = || SliceConfig { width: 1920, height: 1080, snapshot_times: TIMES.to_vec(), assets: assets.clone(), script: serde_json::Value::Null, map: ORACLE_MAP };
+    let mut full = ModSelectSlice::new(cfg());
+    full.run(3000.0);
+    let mut s = ModSelectSlice::new_shipped(cfg());
+    s.run(3000.0);
+    let flow = find_named(&full.tree, full.tree.root(), "ColumnFlowContainer").expect("the column flow");
+    let fun = *full.tree.node(flow).children.last().expect("the Fun column");
+    let fun_nodes = count_nodes(&full.tree, fun);
+    assert_eq!(count_nodes(&full.tree, full.tree.root()) - count_nodes(&s.tree, s.tree.root()), fun_nodes, "the shipped tree lacks exactly the Fun column");
+    let shipped_flow = find_named(&s.tree, s.tree.root(), "ColumnFlowContainer").expect("the column flow");
+    assert_eq!(s.tree.node(shipped_flow).children.len(), 4);
+
+    let out = std::env::temp_dir().join(format!("osu-lazer-mod-select-shipped-{}.json", std::process::id()));
+    s.write_document(&out, "mod-select").expect("write the dump");
+    let text = compare(py, &golden, &out);
+    std::fs::remove_file(&out).ok();
+    let mut checked = 0;
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.strip_prefix("tree t=") else { continue };
+        let time: f64 = rest.split_whitespace().next().expect("time").parse().expect("time number");
+        if time < 1000.0 {
+            continue;
+        }
+        assert!(line.contains(&format!("nodes matched {}", 1306 - fun_nodes)), "t={time}: {line}");
+        let cats = lines.next().expect("category line");
+        let found: HashMap<String, usize> = cats.split(':').nth(1).unwrap_or("").split(',').filter_map(|kv| kv.trim().split_once('=')).map(|(k, v)| (k.to_string(), v.parse().expect("count"))).collect();
+        // the tool reports 401 of the Fun column's nodes as missing (the other 38 are masked-away ones it does not count)
+        assert_eq!(found.get("structure"), Some(&401), "t={time}: {cats}");
+        for (category, count) in &found {
+            if category != "structure" {
+                assert!(*count <= limit(time, category), "t={time}: {category} {count} > {} ({cats})", limit(time, category));
+            }
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 2, "the frames from 1000 ms on:
+{text}");
+}

@@ -46,5 +46,50 @@ pub fn load_lazer() -> Vec<ModPreset> {
 pub fn load_all() -> Vec<ModPreset> {
     let mut all = load_lazer();
     all.extend(load_own());
-    all
+    without_fun_mods(all)
+}
+
+/// osu-rs: a preset loses its Fun mods (user decision 2026-12-07: a practice client has none), and one left with no mod is dropped.
+pub fn without_fun_mods(presets: Vec<ModPreset>) -> Vec<ModPreset> {
+    presets
+        .into_iter()
+        .filter_map(|mut p| {
+            let had = p.mods.len();
+            p.mods.retain(|m| !m.def.is_unavailable());
+            (had == 0 || !p.mods.is_empty()).then_some(p)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_lazer::mod_select::model::{Mod, ModDef};
+    use osu_lazer::mod_select::presets::PresetSource;
+
+    fn preset(name: &str, codes: &[&str]) -> ModPreset {
+        ModPreset {
+            name: name.into(),
+            description: String::new(),
+            mods: codes.iter().map(|c| Mod::new(ModDef::find(c).expect("a mod"))).collect(),
+            source: PresetSource::Own,
+        }
+    }
+
+    /// User decision 2026-12-07: a preset loses its Fun mods, and one that is only Fun mods is dropped.
+    #[test]
+    fn presets_lose_their_fun_mods() {
+        let kept = without_fun_mods(vec![preset("a", &["HD", "TR"]), preset("b", &["TR", "MG"]), preset("c", &["DT"])]);
+        let got: Vec<(&str, Vec<&str>)> = kept.iter().map(|p| (p.name.as_str(), p.mods.iter().map(|m| m.def.acronym).collect())).collect();
+        assert_eq!(got, vec![("a", vec!["HD"]), ("c", vec!["DT"])]);
+    }
+
+    /// An old file of own presets with a Fun mod in it still loads, and the Fun mod is gone from what the column shows.
+    #[test]
+    fn an_old_preset_file_with_a_fun_mod_loads() {
+        let text = own_presets_to_json(&[preset("old", &["HD", "TR"])]);
+        let kept = without_fun_mods(own_presets_from_json(&text));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].mods.iter().map(|m| m.def.acronym).collect::<Vec<_>>(), vec!["HD"]);
+    }
 }

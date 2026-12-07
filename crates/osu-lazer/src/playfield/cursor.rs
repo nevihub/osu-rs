@@ -10,10 +10,11 @@
 //! quads are `CursorTrail`'s, the renderer draws them as textured quads.
 //!
 //! Unfinished:
-//! - ripples: `OsuRulesetSetting.ShowCursorRipples` is off by default; the visualiser holds its pool only (as in the oracle's dump).
+//! - ripples (`cursor_ripples.rs`): a file skin's `cursor-ripple` is not drawn, the default ring is.
 //! - `ModScaleAdjust` is 1 (no mod of osu-rs sets it); `GameplayCursorSize` and `AutoCursorSize` come in through `set_scale`.
 //! - the popped-out state (`PopOut`: fade to 0.05, scale 0.8) is not reached by a replay.
 
+use super::cursor_ripples::CursorRipples;
 use super::cursor_trail::{CursorTrail, TrailParams};
 use super::particles::CursorParticles;
 use crate::legacy::LegacyFieldSkin;
@@ -69,6 +70,8 @@ pub struct Cursor {
     right: bool,
     /// `LegacyCursorParticles` of a file skin that has `star2`
     particles: Option<CursorParticles>,
+    /// `CursorRippleVisualiser`
+    ripples: CursorRipples,
 }
 
 impl Cursor {
@@ -122,11 +125,7 @@ impl Cursor {
         }
 
         // rippleVisualiser = new CursorRippleVisualiser(): AddInternal(ripplePool)
-        let ripples = tree.add(fade, Kind::Container);
-        tree.set_type_name(ripples, "CursorRippleVisualiser");
-        tree.set_relative_size_axes(ripples, Axes::BOTH);
-        let pool = tree.add(ripples, Kind::Container);
-        tree.set_type_name(pool, "DrawablePool");
+        let ripples = CursorRipples::add(tree, fade);
 
         // new SkinnableDrawable(CursorParticles): the Argon skin has none
         let particles = tree.add(fade, Kind::Container);
@@ -240,7 +239,7 @@ impl Cursor {
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false, particles: spewers }
+        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
@@ -265,6 +264,8 @@ impl Cursor {
             if now && !was {
                 self.down_count += 1;
                 self.update_expanded_state(tree);
+                // CursorRippleVisualiser.OnPressed
+                self.ripples.on_pressed(tree, x, y);
             } else if !now && was {
                 // Math.Max(0, downCount - 1)
                 self.down_count = (self.down_count - 1).max(0);
@@ -341,6 +342,12 @@ impl Cursor {
     pub fn set_scale(&mut self, tree: &mut Tree, scale: f32) {
         tree.set_scale(self.scale_container, v2(scale, scale));
         self.trail.set_cursor_scale(v2(scale, scale));
+        self.ripples.set_cursor_scale(scale);
+    }
+
+    /// `OsuRulesetSetting.ShowCursorRipples` (`showRipples`; off by default).
+    pub fn set_show_ripples(&mut self, show: bool) {
+        self.ripples.set_show(show);
     }
 
     /// Turns the trail's drawing off or on (measurements).
@@ -364,6 +371,7 @@ impl Cursor {
     /// `CircularContainer.Update` of the cursor's circles, for the draw tree generation of this pass.
     pub fn update_circulars(&self, tree: &mut Tree) {
         update_circulars(tree, &self.circulars);
+        self.ripples.update_circulars(tree);
     }
 }
 

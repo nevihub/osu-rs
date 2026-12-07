@@ -4,6 +4,7 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"
 
 mod circle;
 mod counting;
+mod cursor_ripples;
 mod hud;
 mod pause_slice;
 mod playfield;

@@ -535,6 +535,7 @@ impl LazerField {
         playfield.set_visibility(vis);
         // lazer: `OsuCursorContainer` fades the trail to 0 when `ShowCursorTrail` is off (shortcut: no 200 ms fade, the trail has no parts at the play's start)
         playfield.set_show_cursor_trail(&mut self.tree, cfg.cursor_trail);
+        playfield.set_show_cursor_ripples(cfg.cursor_ripples);
         // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)
         let flashlight = self.extras.flashlight.map(|_| {
             let node = flashlight::add_node(&mut self.tree, content);

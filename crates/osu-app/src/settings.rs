@@ -273,6 +273,8 @@ pub struct Settings {
     pub hit_animations: bool,
     /// lazer: `OsuRulesetSetting.ShowCursorTrail` (default on).
     pub cursor_trail: bool,
+    /// lazer: `OsuRulesetSetting.ShowCursorRipples` (default off).
+    pub cursor_ripples: bool,
     /// lazer: `OsuSetting.IncreaseFirstObjectVisibility` (default on).
     pub first_object_vis: bool,
     /// lazer: `OsuSetting.ComboColourNormalisationAmount` (0 to 1, default 0.2).
@@ -360,6 +362,7 @@ impl Default for Settings {
             snaking_out: true,
             hit_animations: true,
             cursor_trail: true,
+            cursor_ripples: false,
             first_object_vis: true,
             combo_norm: 0.2,
             playfield_border: 0,
@@ -461,6 +464,7 @@ impl Settings {
             "snaking_out_sliders": self.snaking_out,
             "hit_animations": self.hit_animations,
             "show_cursor_trail": self.cursor_trail,
+            "show_cursor_ripples": self.cursor_ripples,
             "increase_first_object_visibility": self.first_object_vis,
             "combo_colour_normalisation": self.combo_norm,
             "playfield_border_style": PLAYFIELD_BORDER_NAMES[self.playfield_border.min(2) as usize],
@@ -653,6 +657,9 @@ impl Settings {
         }
         if let Some(b) = flag("show_cursor_trail") {
             s.cursor_trail = b;
+        }
+        if let Some(b) = flag("show_cursor_ripples") {
+            s.cursor_ripples = b;
         }
         if let Some(b) = flag("increase_first_object_visibility") {
             s.first_object_vis = b;
