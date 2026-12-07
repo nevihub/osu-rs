@@ -157,6 +157,8 @@ impl Nested {
         };
         let root = tree.add_with_depth(parent, Kind::Container, depth);
         tree.set_type_name(root, type_name);
+        // lazer: DrawableHitObject.UpdateSubTreeMasking => false
+        tree.set_skip_masking(root, true);
         tree.set_remove_completed_transforms(root, false);
         // DrawableHitObject.Update loads the samples the first time it runs (`samplesLoaded`), see `load_complete`
         let sound = add_sound_chain(tree, root);

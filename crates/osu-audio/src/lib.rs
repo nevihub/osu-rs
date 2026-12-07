@@ -41,6 +41,10 @@ pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LO
 /// new [`AudioEngine::play_sample_with`] replaces the oldest voice of the same
 /// sample (or, if that sample has no voice, the oldest voice of any sample).
 pub const MAX_VOICES: usize = crate::mixer::MAX_VOICES;
+/// osu-framework's `Sample.DEFAULT_CONCURRENCY`: how many copies of a sample sound at once when nothing sets it.
+pub const DEFAULT_CONCURRENCY: usize = 2;
+/// lazer's `OsuGameBase.SAMPLE_CONCURRENCY`, set on every sample store (the game's, the skin's and the beatmap's).
+pub const SAMPLE_CONCURRENCY: usize = 6;
 
 use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
@@ -322,13 +326,15 @@ pub struct LoopHandle {
 struct SampleSource {
     samples: Vec<f32>,
     rate: u32,
+    /// `Sample.PlaybackConcurrency`
+    concurrency: usize,
 }
 
 impl SampleSource {
     fn for_device(&self, device_rate: u32) -> Arc<SampleBuffer> {
         let samples = resample_stereo_offline(&self.samples, self.rate, device_rate);
         let frames = samples.len() / 2;
-        Arc::new(SampleBuffer { samples, frames })
+        Arc::new(SampleBuffer { samples, frames, concurrency: self.concurrency })
     }
 }
 
@@ -1138,12 +1144,23 @@ impl AudioEngine {
     /// mono or stereo), GSM 6.10 and Microsoft ADPCM WAV (bit-exact with BASS), MP3 and OGG Vorbis load. An empty file and a WAV that has a
     /// header and no audio load as a silent sample: playing it does nothing. Any other
     /// file that does not decode is an error.
+    ///
+    /// The sample sounds up to [`SAMPLE_CONCURRENCY`] times at once, as lazer sets it for every sample store it has.
     pub fn load_sample(&self, bytes: Vec<u8>) -> Result<SampleId, AudioError> {
+        self.load_sample_with_concurrency(bytes, SAMPLE_CONCURRENCY)
+    }
+
+    /// Like [`load_sample`](Self::load_sample) with the number of copies of the sample that sound at once
+    /// (`Sample.PlaybackConcurrency`; [`DEFAULT_CONCURRENCY`] is the framework's own default, [`SAMPLE_CONCURRENCY`] lazer's). A play
+    /// beyond it silences the copy that has played longest (BASS's `SampleOverrideLongestPlaying`). Clamped to `1..=MAX_VOICES`.
+    pub fn load_sample_with_concurrency(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleId, AudioError> {
         let decoded = decode_sample_bytes(bytes, self.cfg.gapless)?;
         let source = SampleSource {
             samples: decoded.samples,
             rate: decoded.sample_rate,
+            concurrency: concurrency.clamp(1, MAX_VOICES),
         };
+
 
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
@@ -1165,6 +1182,13 @@ impl AudioEngine {
         ctrl.sources.push(source);
         self.sample_count.store(ctrl.next_sample_id, Ordering::Release);
         Ok(id)
+    }
+
+    /// The length in ms of a short sound as [`load_sample`](Self::load_sample) decodes it (lazer: `DrawableSample.Length`,
+    /// `Bass.ChannelBytes2Seconds(SampleId, Bass.ChannelGetLength(SampleId))`). No engine is needed.
+    pub fn sample_duration_ms(bytes: Vec<u8>) -> Result<f64, AudioError> {
+        let d = decode_sample_bytes(bytes, AudioConfig::default().gapless)?;
+        Ok(d.samples.len() as f64 / 2.0 * 1000.0 / f64::from(d.sample_rate.max(1)))
     }
 
     /// Triggers a previously loaded hit-sound sample at `volume` (`0.0..=1.0+`), centred.

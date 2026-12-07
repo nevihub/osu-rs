@@ -1907,7 +1907,7 @@ impl App {
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
-            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, auto: self.args.auto };
+            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto };
             let started = Instant::now();
             h.update(self.judge.as_mut(), &view);
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);

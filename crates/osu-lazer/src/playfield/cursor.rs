@@ -1,5 +1,5 @@
 //! `OsuCursorContainer` with the Argon cursor (or, for the Triangles skin, lazer's `DefaultCursor` and `DefaultCursorTrail`): the cursor that follows the replay's position and expands while a key is down, the trail
-//! node, the ripple visualiser and the (empty) particles.
+//! node, the ripple visualiser and the particles of a file skin.
 //!
 //! lazer: osu.Game.Rulesets.Osu/UI/Cursor/OsuCursorContainer.cs, OsuCursor.cs, CursorRippleVisualiser.cs, CursorTrail.cs,
 //! osu.Game.Rulesets.Osu/UI/Cursor/SkinnableCursor.cs (`Expand`, `Contract`), osu.Game.Rulesets.Osu/Skinning/Argon/ArgonCursor.cs,
@@ -15,6 +15,7 @@
 //! - the popped-out state (`PopOut`: fade to 0.05, scale 0.8) is not reached by a replay.
 
 use super::cursor_trail::{CursorTrail, TrailParams};
+use super::particles::CursorParticles;
 use crate::legacy::LegacyFieldSkin;
 use crate::argon::colour::{color4_bytes, darken, opacity};
 use crate::argon::pieces::{add_circle, add_circular_container, gradient_vertical, update_circulars};
@@ -66,6 +67,8 @@ pub struct Cursor {
     down_count: i32,
     left: bool,
     right: bool,
+    /// `LegacyCursorParticles` of a file skin that has `star2`
+    particles: Option<CursorParticles>,
 }
 
 impl Cursor {
@@ -129,13 +132,16 @@ impl Cursor {
         let particles = tree.add(fade, Kind::Container);
         tree.set_type_name(particles, "SkinnableDrawable");
         tree.set_relative_size_axes(particles, Axes::BOTH);
-        if legacy.is_some_and(|l| l.cursor.particles) {
+        let mut spewers = None;
+        if let Some(l) = legacy.filter(|l| l.cursor.particles.is_some()) {
             // LegacyCursorParticles: a `CompositeDrawable` whose two `ParticleSpewer`s (break and kiai) are not present until they are active
-            // shortcut: the spewers are not built, so no star particles fly during a break or a tracked kiai slider or spinner; upgrade
-            // when the particle spewer (`osu.Game/Graphics/ParticleSpewer.cs`) is ported
+            // the two `ParticleSpewer`s (break and kiai) are absent until they are active (`particles.rs`)
             let p = tree.add(particles, Kind::Container);
             tree.set_type_name(p, "LegacyCursorParticles");
             centre(tree, p);
+            if let Some(tex) = &l.cursor.particles {
+                spewers = Some(CursorParticles::add(tree, p, tex.clone(), l.config.star_break_additive));
+            }
         } else {
             let empty = tree.add(particles, Kind::Container);
             tree.set_type_name(empty, "EmptyDrawable");
@@ -234,7 +240,7 @@ impl Cursor {
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false }
+        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false, particles: spewers }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
@@ -247,6 +253,12 @@ impl Cursor {
             self.last_mouse = Some((x, y));
             let screen = tree.to_screen_space(self.fade, v2(x, y));
             self.trail.on_mouse_move(tree, screen);
+            if let Some(p) = self.particles.as_mut() {
+                p.on_mouse_move(screen);
+            }
+        }
+        if let Some(p) = self.particles.as_mut() {
+            p.set_keys(left, right);
         }
         for (button, now) in [(0, left), (1, right)] {
             let was = if button == 0 { self.left } else { self.right };
@@ -287,7 +299,7 @@ impl Cursor {
     /// The update of `OsuCursorContainer` and the trail, before the tree's update: `trail.NewPartScale = ActiveCursor.CurrentExpandedScale`
     /// (what the expand target had after the last update, as the container's `Update` runs before its children's) and `CursorTrail.Update`
     /// (the trail's own clock, in ms).
-    pub fn pre_update(&mut self, tree: &mut Tree, trail_clock: f64) {
+    pub fn pre_update(&mut self, tree: &mut Tree, trail_clock: f64, time: f64) {
         self.trail.new_part_scale = tree.node(self.expand_target).scale;
         // `trail.PartRotation = ActiveCursor.CurrentRotation` (read before the spin of this frame, as the container updates first)
         self.trail.part_rotation = tree.node(self.expand_target).rotation;
@@ -298,11 +310,30 @@ impl Cursor {
             }
         }
         self.trail.update(tree, trail_clock);
+        if let Some(p) = self.particles.as_mut() {
+            p.update(tree, time);
+        }
     }
 
     /// `CursorTrail`'s draw node: the quads of the parts that have not faded, into the trail node (after the frame's update).
     pub fn build_trail(&self, tree: &mut Tree) {
         self.trail.build_quads(tree);
+        if let Some(p) = self.particles.as_ref() {
+            p.build_quads(tree);
+        }
+    }
+
+    /// Whether the skin's cursor has particles to spew (`LegacyCursorParticles`).
+    pub fn has_particles(&self) -> bool {
+        self.particles.is_some()
+    }
+
+    /// `Player.IsBreakTime` (the break spewer's `Active`) and `LegacyCursorParticles.Update`'s kiai result (the kiai spewer's).
+    pub fn set_particle_state(&mut self, in_break: bool, kiai_tracked: bool) {
+        if let Some(p) = self.particles.as_mut() {
+            p.set_break_time(in_break);
+            p.set_kiai_tracked(kiai_tracked);
+        }
     }
 
     /// lazer: OsuCursor `cursorScale.BindValueChanged` (`cursorScaleContainer.Scale`) and OsuCursorContainer.updateTrailScale

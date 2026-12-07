@@ -52,6 +52,8 @@ pub struct LegacyFieldConfig {
     pub cursor_centre: bool,
     /// `OsuSkinConfiguration.CursorTrailRotate` (`LegacyCursorTrail.AllowPartRotation`): default true.
     pub cursor_trail_rotate: bool,
+    /// `OsuSkinColour.StarBreakAdditive` (`LegacyCursorParticles`): the skin's, else (255, 182, 193).
+    pub star_break_additive: Color4,
 }
 
 impl Default for LegacyFieldConfig {
@@ -76,6 +78,7 @@ impl Default for LegacyFieldConfig {
             cursor_rotate: true,
             cursor_centre: true,
             cursor_trail_rotate: true,
+            star_break_additive: Color4::new(1.0, 182.0 / 255.0, 193.0 / 255.0, 1.0),
         }
     }
 }
@@ -172,8 +175,9 @@ pub struct CursorPics {
     pub middle: Option<Texture>,
     /// `cursortrail`: a skin without it has no `LegacyCursorTrail`.
     pub trail: Option<Texture>,
-    /// `GetTexture("star2") != null`: the skin has `LegacyCursorParticles`.
-    pub particles: bool,
+    /// `GetTexture("star2")` with `ScaleAdjust * STABLE_MAGIC_SCALE_FACTOR` (`LegacyCursorParticles.load`); a skin without it has no
+    /// `LegacyCursorParticles`.
+    pub particles: Option<Texture>,
     /// `LegacyCursorTrail.DisjointTrail`: the source of `cursor` has no `cursormiddle`.
     pub disjoint_trail: bool,
 }
@@ -328,7 +332,7 @@ impl LegacyFieldSkin {
             cursor: cursor_layer.and_then(|l| src.texture_in(l, "cursor")).and_then(|i| magic(&i)),
             middle: cursor_layer.and_then(|l| src.texture_in(l, "cursormiddle")).and_then(|i| magic(&i)),
             trail: src.find_provider("cursortrail").and_then(|l| src.texture_in(l, "cursortrail")).and_then(|i| magic(&i)),
-            particles: src.texture("star2").is_some(),
+            particles: src.texture("star2").and_then(|i| magic(&i)),
             disjoint_trail: cursor_layer.is_none_or(|l| src.texture_in(l, "cursormiddle").is_none()),
         };
         Ok(LegacyFieldSkin {

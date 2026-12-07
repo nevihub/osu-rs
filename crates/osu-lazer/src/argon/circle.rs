@@ -239,6 +239,8 @@ impl DrawableHitCircle {
 
         let root = tree.add_with_depth(parent, Kind::Container, depth);
         tree.set_type_name(root, obj.type_name);
+        // lazer: DrawableHitObject.UpdateSubTreeMasking => false
+        tree.set_skip_masking(root, true);
         // PoolableDrawableWithLifetime.RemoveCompletedTransforms => false
         tree.set_remove_completed_transforms(root, false);
 

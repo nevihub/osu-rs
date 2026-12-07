@@ -41,10 +41,8 @@ pub struct LoadReport {
 }
 
 /// lazer lets each sample sound up to 6 times at once and silences the longest-playing one beyond that
-/// (`OsuGameBase.SAMPLE_CONCURRENCY`, BASS `SampleOverrideLongestPlaying`).
-// shortcut: osu-audio only has a global limit of `MAX_VOICES` and replaces the oldest voice of the same sample when
-// all are busy, so a very dense pile of one sound plays more than 6 copies at once; upgrade by a per-sample voice
-// limit in osu-audio (proposal in the report).
+/// (`OsuGameBase.SAMPLE_CONCURRENCY`, BASS `SampleOverrideLongestPlaying`): every sample here is loaded with
+/// `osu_audio::SAMPLE_CONCURRENCY`.
 pub struct SoundPlayer {
     plan: Arc<SoundPlan>,
     ids: Vec<Option<SampleId>>,
@@ -67,7 +65,7 @@ impl SoundPlayer {
                 ids.push(None);
                 continue;
             }
-            match audio.load_sample(f.bytes.clone()) {
+            match audio.load_sample_with_concurrency(f.bytes.clone(), osu_audio::SAMPLE_CONCURRENCY) {
                 Ok(id) => ids.push(Some(id)),
                 Err(osu_audio::AudioError::SampleBankFull) => {
                     full = true;

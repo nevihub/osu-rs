@@ -60,6 +60,8 @@ impl SpinnerTick {
         let t = spinner.ticks[k];
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, if t.bonus { "DrawableSpinnerBonusTick" } else { "DrawableSpinnerTick" });
+        // lazer: DrawableHitObject.UpdateSubTreeMasking => false
+        tree.set_skip_masking(root, true);
         tree.set_remove_completed_transforms(root, false);
         tree.set_remove_when_not_alive(root, false);
         // DrawableHitObject.IsPresent: `base.IsPresent || (State == Idle && Clock.CurrentTime >= LifetimeStart)`.
@@ -258,6 +260,8 @@ impl DrawableSpinner {
     fn build(tree: &mut Tree, root: NodeId, obj: &HitObject, skin: &ArgonSkin) -> DrawableSpinner {
         let sp = spinner_of(obj);
         tree.set_type_name(root, "DrawableSpinner");
+        // lazer: DrawableHitObject.UpdateSubTreeMasking => false
+        tree.set_skip_masking(root, true);
         tree.set_remove_completed_transforms(root, false);
         // DrawableHitObject.load: `Samples`
         let samples = add_sound_chain(tree, root);

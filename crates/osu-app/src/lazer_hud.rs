@@ -109,6 +109,7 @@ impl LegacySkinSource for StackSource {
             cursor_rotate: stack.cursor_rotate(),
             cursor_centre: stack.cursor_centre(),
             cursor_trail_rotate: stack.config(|c| c.cursor_trail_rotate()).is_none_or(|l| l.value),
+            star_break_additive: colour(stack.star_break_additive()),
         }
     }
 
@@ -137,13 +138,15 @@ struct PpFeed {
     /// Objects sent to the calculator.
     fed: u32,
     last: Option<f64>,
+    /// The speed the calculator rates the map at.
+    rate: f64,
 }
 
 const PP_NONE: u64 = u64::MAX;
 
 impl PpFeed {
-    fn start(bytes: Arc<[u8]>, mods: &Mods, extras: &ModExtras) -> Option<Self> {
-        let m = pp_mods(mods, extras);
+    fn start(bytes: Arc<[u8]>, mods: &Mods, extras: &ModExtras, rate: f64) -> Option<Self> {
+        let m = pp_mods(mods, extras, rate);
         let (tx, rx) = std::sync::mpsc::channel::<osu_pp::Judged>();
         let out = Arc::new(std::sync::atomic::AtomicU64::new(PP_NONE));
         let put = Arc::clone(&out);
@@ -160,7 +163,7 @@ impl PpFeed {
                 }
             })
             .ok()?;
-        Some(Self { tx, out, fed: 0, last: None })
+        Some(Self { tx, out, fed: 0, last: None, rate })
     }
 
     /// The pp after every object the calculator has taken so far.
@@ -201,7 +204,7 @@ impl PpFeed {
 // lazer: OsuPerformanceCalculator reads NF (the miss multiplier), SO, RX, AP, HD, TC, FL and Classic's NoSliderHeadAccuracy (lazer's
 // usingClassicSliderAccuracy) from `score.Mods`, and the difficulty calculator HD, TC and FL for the ratings; Sudden Death and Perfect
 // change nothing in either, so they are not passed.
-fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
+fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
     let mut bits = 0;
     if extras.no_fail {
         bits |= 1;
@@ -227,10 +230,13 @@ fn pp_mods(m: &Mods, extras: &ModExtras) -> osu_pp::Mods {
     if m.assist.autopilot {
         bits |= 8192;
     }
+    // the same rule as the saved score's pp (`lazer_flow`): a speed with no DT, NC, HT or DC among the play's codes is a
+    // practice speed, no mod, so lazer's score multiplier does not see it
+    let plain_rate = !extras.play_codes(m).iter().any(|c| matches!(*c, "DT" | "NC" | "HT" | "DC"));
     osu_pp::Mods {
         bits,
-        plain_rate: false,
-        clock_rate: ((m.rate - 1.0).abs() > 1e-9).then_some(m.rate),
+        plain_rate,
+        clock_rate: ((rate - 1.0).abs() > 1e-9).then_some(rate),
         ar: m.overrides.ar,
         cs: m.overrides.cs,
         od: m.overrides.od,
@@ -250,6 +256,8 @@ pub struct PlayView<'a> {
     pub keys: &'a KeyOverlay,
     pub window: [f32; 2],
     pub mods: &'a Mods,
+    /// The play's speed now: the mods' rate, or the practice speed a `--rate` or the speed keys set. The live pp rates the map at it.
+    pub rate: f64,
     /// The game plays itself (a replay is loaded).
     pub auto: bool,
 }
@@ -419,6 +427,12 @@ impl LazerHud {
             KeyState { count: (v.keys.count[1] + v.keys.count[3]) as i32, down: v.keys.down[1] || v.keys.down[3] },
             KeyState::default(),
         ];
+        // a new practice speed rates the map again: the calculator starts over at it
+        if self.pp.as_ref().is_some_and(|p| (p.rate - v.rate).abs() > 1e-9)
+            && let Some(bytes) = self.map_bytes.as_ref()
+        {
+            self.pp = PpFeed::start(Arc::clone(bytes), v.mods, &self.extras, v.rate);
+        }
         if let (Some(pp), Some(j)) = (self.pp.as_mut(), judge.field_judge()) {
             state.performance_points = pp.update(j);
         }
@@ -463,7 +477,7 @@ impl LazerHud {
         let layer = playfield_layer(pf, v.window);
         let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer, legacy: self.legacy.as_ref().filter(|_| self.skin == HudSkin::Legacy).map(|(_, s)| s.clone()) });
         self.built = Some(Built { host, hud, epoch });
-        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras));
+        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras, v.rate));
     }
 
     /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).
@@ -536,17 +550,27 @@ mod tests {
     #[test]
     fn pp_gets_the_mods_lazers_calculator_reads() {
         let mods = Mods::from_codes("HD+DT").unwrap();
-        let none = pp_mods(&mods, &ModExtras::default());
+        let none = pp_mods(&mods, &ModExtras::default(), mods.rate);
         assert_eq!(none.bits, 8);
         assert!(!none.traceable && !none.hd_only_fade_approach_circles);
         let extras = ModExtras { no_fail: true, flashlight: Some(FlashlightSettings::default()), only_fade_approach_circles: true, ..ModExtras::default() };
-        let m = pp_mods(&mods, &extras);
+        let m = pp_mods(&mods, &extras, mods.rate);
         assert_eq!(m.bits, 8 | 1 | 1024, "HD, NF and FL");
         assert!(m.hd_only_fade_approach_circles);
         assert_eq!(m.clock_rate, Some(1.5));
-        let tc = pp_mods(&Mods::none(), &ModExtras { traceable: true, ..ModExtras::default() });
+        let tc = pp_mods(&Mods::none(), &ModExtras { traceable: true, ..ModExtras::default() }, 1.0);
         assert!(tc.traceable && tc.bits == 0);
         // Sudden Death and Perfect change neither calculator
-        assert_eq!(pp_mods(&Mods::none(), &ModExtras { sudden_death: true, ..ModExtras::default() }).bits, 0);
+        assert_eq!(pp_mods(&Mods::none(), &ModExtras { sudden_death: true, ..ModExtras::default() }, 1.0).bits, 0);
+        assert!(!none.plain_rate && !m.plain_rate, "DT is a mod");
+    }
+
+    #[test]
+    fn pp_takes_the_practice_speed_as_a_plain_rate() {
+        // no speed mod, a practice speed (`--rate`, the speed keys)
+        let m = pp_mods(&Mods::none(), &ModExtras::default(), 1.3);
+        assert_eq!(m.clock_rate, Some(1.3));
+        assert!(m.plain_rate);
+        assert_eq!(pp_mods(&Mods::none(), &ModExtras::default(), 1.0).clock_rate, None);
     }
 }

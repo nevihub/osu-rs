@@ -149,6 +149,8 @@ impl DrawableSlider {
 
         let root = tree.add_with_depth(parent, Kind::Container, depth);
         tree.set_type_name(root, "DrawableSlider");
+        // lazer: DrawableHitObject.UpdateSubTreeMasking => false
+        tree.set_skip_masking(root, true);
         tree.set_remove_completed_transforms(root, false);
         // DrawableHitObject.load: `Samples = new PausableSkinnableSound`; DrawableSlider.LoadSamples: the tail's samples
         let samples = add_samples(tree, root, &slider.tail_samples);

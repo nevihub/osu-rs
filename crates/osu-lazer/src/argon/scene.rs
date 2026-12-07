@@ -69,6 +69,8 @@ impl Stage {
 
         let playfield = tree.add(scaling, Kind::Container);
         tree.set_type_name(playfield, "OsuPlayfield");
+        // lazer: OsuPlayfield.UpdateSubTreeMasking => false
+        tree.set_skip_masking(playfield, true);
         tree.set_anchor(playfield, Anchor::CENTRE);
         tree.set_origin(playfield, Anchor::CENTRE);
         tree.set_relative_size_axes(playfield, Axes::BOTH);

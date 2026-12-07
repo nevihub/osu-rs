@@ -376,6 +376,7 @@ impl LazerField {
             }
             b.playfield.set_clock(&mut self.tree, v.t);
             b.playfield.set_trail_clock(self.started.elapsed().as_secs_f64() * 1000.0);
+            b.playfield.set_break_time(v.in_break);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
             b.playfield.begin_frame(&mut self.tree, j, &raised);
             if let (Some(node), Some(settings)) = (b.flashlight, self.extras.flashlight) {

@@ -17,6 +17,7 @@ pub mod flashlight;
 pub mod follow_points;
 pub mod judgement;
 pub mod nested;
+pub mod particles;
 pub mod slider;
 pub mod spinner;
 
@@ -110,6 +111,8 @@ pub struct Playfield {
     last_time: f64,
     /// the tracking each slider saw in the pass before (`SliderInputManager` updates after the slider's own `Update`)
     seen_tracking: Vec<bool>,
+    /// `Player.IsBreakTime`, set by the host each frame (`set_break_time`)
+    break_time: bool,
     /// finished `DrawableSlider`s waiting in the pool (the next slider created reuses one)
     free_sliders: usize,
     /// lazer: the pools of the slider's tail, repeat and tick drawables
@@ -214,7 +217,7 @@ impl Playfield {
         // OsuPlayfield: the cursor container is added after the layers (`Playfield.Cursor`), in front of them
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone(), skin.legacy.as_deref());
         let len = objects.len();
-        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
+        Playfield { stage, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -301,6 +304,11 @@ impl Playfield {
     pub fn to_window(window: [f32; 2], x: f32, y: f32) -> [f32; 2] {
         let s = Self::pixels_per_osu_pixel(window);
         [window[0] / 2.0 + (x - 256.0) * s, window[1] / 2.0 + (y - 192.0) * s + 8.0 * s]
+    }
+
+    /// `Player.IsBreakTime` at this frame's time: the legacy cursor's break particles spew while it is true.
+    pub fn set_break_time(&mut self, in_break: bool) {
+        self.break_time = in_break;
     }
 
     /// The replay's input of the pass (the cursor's position and keys), at the clock's time: the input phase of the frame.
@@ -634,8 +642,24 @@ impl Playfield {
                 _ => {}
             }
         }
+        // lazer: LegacyCursorParticles.Update: the kiai spewer is active while the clock is in a kiai section and a live object of a kiai
+        // section is tracked (`isTracking`: a slider's `Tracking`, a spinner's `RotationTracker.Tracking`); the break spewer follows
+        // `Player.IsBreakTime`
+        if self.cursor.has_particles() {
+            let kiai_now = self.map.control_points.effect_point_at(time).kiai;
+            let kiai_tracked = kiai_now
+                && self.live.iter().any(|&i| {
+                    self.map.objects[i].kiai
+                        && match &self.slots[i] {
+                            Slot::Slider(s) => s.tracking(),
+                            Slot::Spinner(_) => judge.spinner_view(i).is_some_and(|v| v.spinning),
+                            _ => false,
+                        }
+                });
+            self.cursor.set_particle_state(self.break_time, kiai_tracked);
+        }
         // OsuCursorContainer.Update and CursorTrail.Update run in the tree's update
-        self.cursor.pre_update(tree, self.trail_clock.unwrap_or(time));
+        self.cursor.pre_update(tree, self.trail_clock.unwrap_or(time), time);
         tree.update();
         self.judgements.prune(tree, time);
         self.flush_judgements(tree);

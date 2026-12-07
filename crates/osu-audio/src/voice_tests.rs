@@ -121,6 +121,34 @@ fn ref_file(rel: &str) -> Vec<u8> {
     std::fs::read(&p).unwrap_or_else(|e| panic!("test file {} missing: {e}", p.display()))
 }
 
+// ---- per-sample concurrency and length -------------------------------------------
+
+#[test]
+fn a_dense_pile_of_one_sample_sounds_as_many_copies_as_its_concurrency() {
+    // lazer: 6 copies of a sample at once (`OsuGameBase.SAMPLE_CONCURRENCY`); the framework's default is 2
+    for (concurrency, expected) in [(None, 6), (Some(DEFAULT_CONCURRENCY), 2), (Some(1), 1)] {
+        let (engine, mut dev) = fake(48_000, 480);
+        let wav = const_wav(48_000, 48_000, 0.1);
+        let id = match concurrency {
+            None => engine.load_sample(wav).unwrap(),
+            Some(c) => engine.load_sample_with_concurrency(wav, c).unwrap(),
+        };
+        for _ in 0..20 {
+            engine.play_sample(id, 1.0);
+        }
+        let out = dev.step();
+        let level = out[100];
+        assert!((level - 0.1 * expected as f32).abs() < 1e-5, "{expected} copies of 0.1 sound together, got {level}");
+    }
+}
+
+#[test]
+fn a_sample_has_the_length_of_its_decoded_file() {
+    let ms = AudioEngine::sample_duration_ms(const_wav(48_000, 4_800, 0.5)).unwrap();
+    assert!((ms - 100.0).abs() < 1e-6, "{ms}");
+    assert!(AudioEngine::sample_duration_ms(vec![1, 2, 3]).is_err());
+}
+
 // ---- per-play volume and balance ----------------------------------------------
 
 #[test]
@@ -189,14 +217,14 @@ fn unknown_sample_ids_and_bad_numbers_are_harmless() {
 
 // ---- voice replacement ----------------------------------------------------------
 
-/// Each sample is a long constant; each play has its own volume, so the output level
+/// (Loaded with no per-sample limit, so only the global one of `MAX_VOICES` acts.) Each sample is a long constant; each play has its own volume, so the output level
 /// tells exactly which voices are still sounding.
 #[test]
 fn when_voices_are_full_the_oldest_voice_of_the_same_sample_is_replaced() {
     let (engine, mut dev) = fake(48_000, 480);
-    let a = engine.load_sample(const_wav(48_000, 48_000, 0.0002)).unwrap();
-    let b = engine.load_sample(const_wav(48_000, 48_000, 0.0002)).unwrap();
-    let c = engine.load_sample(const_wav(48_000, 48_000, 0.0002)).unwrap();
+    let a = engine.load_sample_with_concurrency(const_wav(48_000, 48_000, 0.0002), MAX_VOICES).unwrap();
+    let b = engine.load_sample_with_concurrency(const_wav(48_000, 48_000, 0.0002), MAX_VOICES).unwrap();
+    let c = engine.load_sample_with_concurrency(const_wav(48_000, 48_000, 0.0002), MAX_VOICES).unwrap();
     let level = |dev: &mut FakeAudioDevice| dev.step()[0] / 0.0002;
     let near = |x: f32, want: f32| (x - want).abs() < want * 1e-3 + 1e-3;
 
@@ -842,7 +870,7 @@ fn ratio_one_is_the_plain_play_and_bad_ratios_are_clamped() {
 #[test]
 fn pitched_voices_replace_like_plain_ones_when_the_bank_is_full() {
     let (engine, mut dev) = fake(48_000, 480);
-    let id = engine.load_sample(const_wav(48_000, 48_000, 0.001)).unwrap();
+    let id = engine.load_sample_with_concurrency(const_wav(48_000, 48_000, 0.001), MAX_VOICES).unwrap();
     for i in 0..(64 + 10) {
         assert!(engine.play_sample_pitched(id, 1.0, 0.0, 0.9 + (i % 5) as f32 * 0.05));
     }

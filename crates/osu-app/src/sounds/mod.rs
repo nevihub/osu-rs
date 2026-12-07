@@ -36,7 +36,7 @@ pub fn fail_sound_file(skin: Option<&str>) -> Option<Vec<u8>> {
 
 /// The length of a sample file in ms (0 when it does not decode).
 fn sample_length_ms(bytes: Vec<u8>) -> f64 {
-    osu_audio::AudioEngine::decode_music_segment(bytes, false, 0.0, 600_000.0, &|| false).map_or(0.0, |d| d.duration_ms())
+    osu_audio::AudioEngine::sample_duration_ms(bytes).unwrap_or(0.0)
 }
 
 /// The length in ms of the file each spinner's bonus samples resolved to in `plan` (lazer: `DrawableSample.Length`), by

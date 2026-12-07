@@ -50,6 +50,9 @@ const SNAP_FORWARD_THRESHOLD_MS: f64 = 100.0;
 pub(crate) struct SampleBuffer {
     pub samples: Vec<f32>,
     pub frames: usize,
+    /// How many copies of this sample sound at once (`Sample.PlaybackConcurrency`, BASS's `SampleLoad` `max`): a play beyond it silences
+    /// the longest-playing copy of the same sample (`BassFlags.SampleOverrideLongestPlaying`).
+    pub concurrency: usize,
 }
 
 /// Commands pushed from the control thread to the audio callback via `rtrb`.
@@ -332,6 +335,7 @@ impl Mixer {
         if sample.frames == 0 {
             return false;
         }
+        let concurrency = sample.concurrency.max(1);
         let id = SampleId(t.sample);
         let volume = clean_volume(t.volume);
         let (pl, pr) = pan_gains(clean_balance(t.balance));
@@ -344,6 +348,15 @@ impl Mixer {
             gain_r: volume * pr,
             seq: self.voice_seq,
         };
+        // lazer: Sample.PlaybackConcurrency with BassFlags.SampleOverrideLongestPlaying: at its limit a sample's new play takes over the
+        // copy that has played longest
+        let (playing, longest) = self.voices.iter().enumerate().filter(|(_, v)| v.id == id).fold((0usize, None::<(usize, u64)>), |(n, best), (i, v)| (n + 1, best.filter(|&(_, s)| s <= v.seq).or(Some((i, v.seq)))));
+        if playing >= concurrency
+            && let Some((i, _)) = longest
+        {
+            self.voices[i] = voice;
+            return true;
+        }
         if self.voices.len() < self.voices.capacity() {
             self.voices.push(voice);
             return true;
@@ -977,7 +990,7 @@ mod tests {
             );
             let frames = 48_000 * 60;
             let samples: Vec<f32> = (0..frames * 2).map(|i| ((i / 2) as f32 * 0.03).sin() * 0.1).collect();
-            tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples, frames }) }).unwrap();
+            tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples, frames, concurrency: MAX_VOICES }) }).unwrap();
             let mut out = vec![0.0f32; 128 * 2];
             m.render(&mut out, Duration::from_millis(5));
             if let Some(ratio) = ratio {
@@ -1024,7 +1037,7 @@ mod tests {
             false,
         );
         let long = 48_000;
-        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long }) }).unwrap();
+        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long, concurrency: MAX_VOICES }) }).unwrap();
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
         shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0 });
@@ -1033,10 +1046,39 @@ mod tests {
         }
         assert_eq!(m.voices.len(), 1, "the voice plays past frame 38 400");
         // the voice is now beyond the new sample's length; the swap and the next callbacks must neither panic nor play it
-        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.2; 1000 * 2], frames: 1000 }) }).unwrap();
+        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.2; 1000 * 2], frames: 1000, concurrency: MAX_VOICES }) }).unwrap();
         m.render(&mut out, Duration::from_millis(5));
         assert!(m.voices.is_empty());
         assert!(out.iter().all(|x| *x == 0.0), "no part of the new sample plays for the old voice");
+    }
+
+    /// lazer: `Sample.PlaybackConcurrency` with `SampleOverrideLongestPlaying`: a sample with a limit of 3 sounds three copies at once,
+    /// the fourth play takes over the copy that started first, and another sample's copies are left alone.
+    #[test]
+    fn a_sample_sounds_at_most_its_concurrency_and_loses_its_longest_playing_copy() {
+        let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
+        let (mut tx, rx) = RingBuffer::new(64);
+        let (g_tx, _g_rx) = RingBuffer::new(16);
+        let mut m = Mixer::new(rx, g_tx, shared.clock.clone(), shared.stats.clone(), shared.volumes.clone(), shared.track_fx.clone(), shared.triggers.clone(), shared.loops.clone(), 48_000, 2, 0.0, SpeedMode::default(), false);
+        let long = 48_000;
+        for (id, concurrency) in [(0, 3), (1, 6)] {
+            tx.push(Cmd::RegisterSample { id: SampleId(id), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long, concurrency }) }).unwrap();
+        }
+        let mut out = vec![0.0f32; 128 * 2];
+        m.render(&mut out, Duration::from_millis(5));
+        let play = |sample| shared.triggers.push(Trigger { sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0 });
+        play(1);
+        for _ in 0..5 {
+            play(0);
+        }
+        m.render(&mut out, Duration::from_millis(5));
+        let of = |m: &Mixer, id: u32| m.voices.iter().filter(|v| v.id.0 == id).count();
+        assert_eq!(of(&m, 0), 3, "a limit of 3 holds");
+        assert_eq!(of(&m, 1), 1, "the other sample keeps its copy");
+        // the copies that remain are the three played last (seq 4, 5, 6 of 2..=6: the first two of sample 0 were taken over)
+        let mut seqs: Vec<u64> = m.voices.iter().filter(|v| v.id.0 == 0).map(|v| v.seq).collect();
+        seqs.sort_unstable();
+        assert_eq!(seqs, vec![4, 5, 6]);
     }
 
     /// Rough cost of one 128-frame callback at 1.0 speed (run with `--ignored --nocapture`; set

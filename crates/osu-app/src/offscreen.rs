@@ -244,7 +244,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             if at < t
                 && let Some(hud) = lazer_hud.as_mut()
             {
-                hud.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: [w as f32, h as f32], mods: &args.mods, auto: replay.is_some() });
+                hud.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: [w as f32, h as f32], mods: &args.mods, rate: args.mods.rate, auto: replay.is_some() });
             }
         }
         let info = HudInfo {
@@ -278,7 +278,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             board: board.clone(),
         };
         if let Some(h) = lazer_hud.as_mut() {
-            h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, auto: replay.is_some() });
+            h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, rate: args.mods.rate, auto: replay.is_some() });
             hud_at = Some(t);
         }
         if let Some(lf) = lazer_field.as_mut() {
