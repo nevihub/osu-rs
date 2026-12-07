@@ -74,8 +74,8 @@
 <text x="20" y="1018" font-size="14" font-weight="600" fill="#0b0b0b">Install size</text>
 <text x="20" y="1035" font-size="12" fill="#6b6b6b">MB on disk, without maps, scores or replays</text>
 <text x="20" y="1060" font-size="12" fill="#6b6b6b">osu-rs</text>
-<path d="M102,1048 h79.62162162162163 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-79.62162162162163 z" fill="#257de0"/>
-<text x="191.622" y="1060" font-size="12" fill="#0b0b0b">104 MB</text>
+<path d="M102,1048 h98.919 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-98.919 z" fill="#257de0"/>
+<text x="210.919" y="1060" font-size="12" fill="#0b0b0b">128 MB</text>
 <text x="20" y="1088" font-size="12" fill="#6b6b6b">osu! stable</text>
 <path d="M102,1076 h72.38513513513513 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-72.38513513513513 z" fill="#f47230"/>
 <text x="184.385" y="1088" font-size="12" fill="#0b0b0b">95 MB</text>
@@ -88,7 +88,7 @@
 <text x="20" y="1208" font-size="11.5" fill="#6b6b6b">(Windows composes its frames: most of its ~9 ms). Stable on</text>
 <text x="20" y="1224" font-size="11.5" fill="#6b6b6b">another map at its 1000 fps cap; osu-rs and lazer uncapped. Taken</text>
 <text x="20" y="1240" font-size="11.5" fill="#6b6b6b">before the lazer menus were ported (launch is now ~1.0 s for osu-</text>
-<text x="20" y="1256" font-size="11.5" fill="#6b6b6b">rs). Audio: 127 key presses, shared mode. Size: osu-rs includes</text>
-<text x="20" y="1272" font-size="11.5" fill="#6b6b6b">the lazer pictures and sounds it uses and ~18 MB of map lists (the</text>
-<text x="20" y="1288" font-size="11.5" fill="#6b6b6b">exe alone is 13 MB); download 65 MB vs lazer's 180 MB.</text>
+<text x="20" y="1256" font-size="11.5" fill="#6b6b6b">rs). Audio: 127 key presses, shared mode. Size: osu-rs is the</text>
+<text x="20" y="1272" font-size="11.5" fill="#6b6b6b">18 MB program plus 110 MB of lazer's pictures, sounds and fonts</text>
+<text x="20" y="1288" font-size="11.5" fill="#6b6b6b">(from lazer or downloaded once); download 8 MB vs lazer's 180 MB.</text>
 </svg>

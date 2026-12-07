@@ -71,8 +71,8 @@
 <text x="20" y="544" font-size="14" font-weight="600" fill="#0b0b0b">Install size</text>
 <text x="20" y="561" font-size="12" fill="#6b6b6b">MB on disk, without maps, scores or replays</text>
 <text x="20" y="586" font-size="12" fill="#6b6b6b">osu-rs</text>
-<path d="M102,574 h79.62162162162163 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-79.62162162162163 z" fill="#257de0"/>
-<text x="191.6216216216216" y="586" font-size="12" fill="#0b0b0b">104 MB</text>
+<path d="M102,574 h98.919 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-98.919 z" fill="#257de0"/>
+<text x="210.919" y="586" font-size="12" fill="#0b0b0b">128 MB</text>
 <text x="20" y="614" font-size="12" fill="#6b6b6b">osu! stable</text>
 <path d="M102,602 h72.38513513513513 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-72.38513513513513 z" fill="#f47230"/>
 <text x="184.38513513513513" y="614" font-size="12" fill="#0b0b0b">95 MB</text>
@@ -82,5 +82,5 @@
 <text x="20" y="688" font-size="11.5" fill="#6b6b6b">Megalovania (Auto), 1080p, 280 Hz, Ryzen 5 5600X + RTX 2060, PresentMon. Rough beta numbers from one PC, not a quiet-PC run.</text>
 <text x="20" y="704" font-size="11.5" fill="#6b6b6b">osu-rs and stable in exclusive fullscreen; lazer as it ran here (Windows composes its frames: most of its ~9 ms). Stable on another map at its</text>
 <text x="20" y="720" font-size="11.5" fill="#6b6b6b">1000 fps cap; osu-rs and lazer uncapped. Taken before the lazer menus were ported (launch is now ~1.0 s for osu-rs). Audio: 127 key presses, shared</text>
-<text x="20" y="736" font-size="11.5" fill="#6b6b6b">mode. Size: osu-rs includes the lazer pictures and sounds it uses and ~18 MB of map lists (the exe alone is 13 MB); download 65 MB vs lazer's 180 MB.</text>
+<text x="20" y="736" font-size="11.5" fill="#6b6b6b">mode. Size: the 18 MB program plus 110 MB of lazer's pictures, sounds and fonts (copied from lazer or downloaded once); download 8 MB vs lazer's 180 MB.</text>
 </svg>

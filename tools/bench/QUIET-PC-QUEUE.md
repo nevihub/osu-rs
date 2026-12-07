@@ -21,6 +21,13 @@ To measure:
 3. DX12 as the default: its start-up cost (about 0.7 s and 25 MB more) with a pipeline cache and the device made off the main thread.
 4. Exclusive fullscreen against windowed, for both backends (only on a quiet PC: it changes the display mode).
 
+## README chart (asked for on 2026-12-06)
+
+The chart in `docs/bench/` still has the 2026-12-05 timing numbers; only the install size (128 MB) and download size (8 MB) are new.
+Re-run with `tools/bench/run_bench.py` for osu-rs (now with lazer's menus and the legacy-skin playfield), lazer on `V:/lazer-bench`,
+and stable: delay to screen, worst 1 % frame time, memory, CPU, launch to first content, key to hit sound. The four SVGs were hand-made
+with no script in the repo: write `tools/readme/bench_chart.py` (wide and narrow, light and dark, like `roadmap.py`) and redraw them.
+
 ## Release numbers
 
 The public benchmark against lazer and stable (`docs/LAUNCH-AUDIT.md`): frames shown late, the slowest 1 % and 0.1 % of frames,

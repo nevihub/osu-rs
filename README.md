@@ -15,7 +15,7 @@ osu-rs is an unofficial practice client for osu!standard. It plays osu!standard 
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
   <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-  <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU, launch time, install size" src="docs/bench/bench-light.svg">
+  <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU, launch time, install size (osu-rs 128 MB, stable 95 MB, lazer 296 MB)" src="docs/bench/bench-light.svg">
 </picture>
 
 | Same map, same PC | osu-rs | lazer |
