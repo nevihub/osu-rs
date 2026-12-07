@@ -1672,9 +1672,12 @@ impl Renderer {
     // lazer: osu.Game/Graphics/Containers/ScalingContainer.cs (the sizable container's `Masking` and `CornerRadius`), osu.Framework sh_Masking.h
     fn prepare_rounded_frame(&mut self, composite: &mut Scene, view: [f32; 4], radius: f32) -> Option<wgpu::TextureView> {
         let (w, h) = (self.width, self.height);
-        let x = view[0].clamp(0.0, w as f32 - 1.0).floor();
-        let y = view[1].clamp(0.0, h as f32 - 1.0).floor();
-        let (vw, vh) = (view[2].clamp(1.0, w as f32 - x).floor(), view[3].clamp(1.0, h as f32 - y).floor());
+        // the frame's float rectangle (x, y, vw, vh) and the whole pixels that hold it (x0, y0, aw, ah)
+        let x = view[0].clamp(0.0, w as f32 - 1.0);
+        let y = view[1].clamp(0.0, h as f32 - 1.0);
+        let (vw, vh) = (view[2].clamp(1.0, w as f32 - x), view[3].clamp(1.0, h as f32 - y));
+        let (x0, y0) = (x.floor(), y.floor());
+        let (aw, ah) = (((x + vw).ceil() - x0).min(w as f32 - x0), ((y + vh).ceil() - y0).min(h as f32 - y0));
         let stale = self.frame_pic.as_ref().is_none_or(|(_, size)| *size != [w, h]);
         if stale {
             if let Some((id, _)) = self.frame_pic.take() {
@@ -1712,7 +1715,7 @@ impl Renderer {
         let (id, _) = self.frame_pic?;
         let tv = self.pictures[id as usize].as_ref()?.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let info = MaskingInfo {
-            screen_space_aabb: [x as i32, y as i32, vw as i32, vh as i32],
+            screen_space_aabb: [x0 as i32, y0 as i32, aw as i32, ah as i32],
             masking_rect: [0.0, 0.0, vw, vh],
             to_masking_space: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-x, -y, 1.0]],
             corner_radius: radius,
@@ -1722,9 +1725,9 @@ impl Renderer {
             ..Default::default()
         };
         composite.push_masking(&info);
-        let quad = Corners { tl: [x, y], tr: [x + vw, y], bl: [x, y + vh], br: [x + vw, y + vh] };
+        let quad = Corners { tl: [x0, y0], tr: [x0 + aw, y0], bl: [x0, y0 + ah], br: [x0 + aw, y0 + ah] };
         let mut q = UiQuad::new(UiTexture::Picture(crate::PictureId(id)), quad, Corners::splat([1.0, 1.0, 1.0, 1.0]));
-        q.texture_rect = Some([0.0, 0.0, vw / w as f32, vh / h as f32]);
+        q.texture_rect = Some([0.0, 0.0, aw / w as f32, ah / h as f32]);
         q.blend = Blend::Alpha;
         composite.ui_quad(&q);
         composite.pop_masking();
@@ -1746,14 +1749,17 @@ impl Renderer {
         if scene.ui.quads > 0 {
             self.prepare_ui(scene);
         }
-        // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size
+        // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size. Its corner is not
+        // rounded to a whole pixel (lazer draws the sizable container's float rectangle): the viewport takes the fraction, the scissor the
+        // whole pixels that cover it.
         let vs = crate::layout::view_state();
         let vrect = if mode.use_view { scene.view.or(vs.view) } else { None }.map(|v| {
-            let x = v[0].clamp(0.0, self.width as f32 - 1.0).floor();
-            let y = v[1].clamp(0.0, self.height as f32 - 1.0).floor();
-            [x, y, v[2].clamp(1.0, self.width as f32 - x).floor(), v[3].clamp(1.0, self.height as f32 - y).floor()]
+            let x = v[0].clamp(0.0, self.width as f32 - 1.0);
+            let y = v[1].clamp(0.0, self.height as f32 - 1.0);
+            [x, y, v[2].clamp(1.0, self.width as f32 - x), v[3].clamp(1.0, self.height as f32 - y)]
         });
-        let vrect = if mode.offscreen { vrect.map(|v| [0.0, 0.0, v[2], v[3]]) } else { vrect };
+        // drawn into a texture of its own, the frame sits at its fraction of the texture's first pixel
+        let vrect = if mode.offscreen { vrect.map(|v| [v[0].fract(), v[1].fract(), v[2], v[3]]) } else { vrect };
         let (vw, vh) = vrect.map_or((self.width as f32, self.height as f32), |v| (v[2], v[3]));
         self.builder.window = [vw, vh];
         self.builder.view_origin = vrect.map_or([0.0; 2], |v| [v[0], v[1]]);
@@ -1845,7 +1851,10 @@ impl Renderer {
                             main_begun = true;
                             if let Some(v) = vrect {
                                 pass.set_viewport(v[0], v[1], v[2], v[3], 0.0, 1.0);
-                                pass.set_scissor_rect(v[0] as u32, v[1] as u32, v[2] as u32, v[3] as u32);
+                                let (sx, sy) = (v[0].floor(), v[1].floor());
+                                let sw = ((v[0] + v[2]).ceil() - sx).min(self.width as f32 - sx);
+                                let sh = ((v[1] + v[3]).ceil() - sy).min(self.height as f32 - sy);
+                                pass.set_scissor_rect(sx as u32, sy as u32, sw as u32, sh as u32);
                             }
                         }
                     }

@@ -231,7 +231,8 @@ pub fn show_preview() {
 }
 
 fn px(r: [f32; 4], window: [f32; 2]) -> [f32; 4] {
-    [(r[0] * window[0]).round(), (r[1] * window[1]).round(), (r[2] * window[0]).round().max(1.0), (r[3] * window[1]).round().max(1.0)]
+    // not rounded to whole pixels: lazer lays the sizable container out at its float rectangle (the renderer takes the fraction)
+    [r[0] * window[0], r[1] * window[1], (r[2] * window[0]).max(1.0), (r[3] * window[1]).max(1.0)]
 }
 
 fn is_full(r: [f32; 4]) -> bool {
@@ -348,7 +349,7 @@ mod tests {
         set(Config { mode: ScalingMode::Gameplay, ..Config::default() });
         show_preview();
         let (r, a) = preview([100.0, 100.0]).expect("shown");
-        assert_eq!(r, [10.0, 10.0, 80.0, 80.0]);
+        assert!(r.iter().zip([10.0, 10.0, 80.0, 80.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{r:?}");
         assert!(a > 0.45 && a <= 0.5, "{a}");
         set(Config::default());
     }

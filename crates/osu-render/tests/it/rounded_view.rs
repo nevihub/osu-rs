@@ -37,15 +37,20 @@ fn coverage(p: [f32; 3], back: [f32; 3], front: [f32; 3]) -> f32 {
 }
 
 fn render(radius: f32) -> image::RgbaImage {
+    render_in(VIEW, radius)
+}
+
+fn render_in(view: [f32; 4], radius: f32) -> image::RgbaImage {
     let mut r = renderer();
     let mut under = Scene::new();
     under.set_window_space(true);
     under.rect([0.0, 0.0], [1280.0, 720.0], [BACK[0] / 255.0, BACK[1] / 255.0, BACK[2] / 255.0, 1.0]);
     let mut s = Scene::new();
-    s.view = Some(VIEW);
+    s.view = Some(view);
     s.corner_radius = radius;
     s.set_window_space(true);
-    s.rect([0.0, 0.0], [VIEW[2], VIEW[3]], [FRONT[0] / 255.0, FRONT[1] / 255.0, FRONT[2] / 255.0, 1.0]);
+    // the content overhangs the frame, as lazer's does (a child past the masked container): only the mask shades the edge
+    s.rect([-8.0, -8.0], [view[2] + 16.0, view[3] + 16.0], [FRONT[0] / 255.0, FRONT[1] / 255.0, FRONT[2] / 255.0, 1.0]);
     s.under = Some(Box::new(under));
     r.render(&s).unwrap();
     r.read_pixels().unwrap()
@@ -103,4 +108,46 @@ fn corner_coverage_matches_lazer() {
         assert_eq!(px(&ours, 1022, 300), FRONT);
         assert_eq!(px(&ours, 400, 107), BACK);
     }
+}
+
+/// PROVEN against the oracle (if its golden exists): a frame whose top is at y = 71.28 (lazer's `ScalingContainer` at position 0.33 x 0.3 of
+/// 720; the corner is not rounded to a whole pixel) shades its edge rows as lazer does: the first row is 0.22 covered and the one above none (the bottom edge lies over the busy backdrop and is not compared), the
+/// shader's coverage is the pixel centre's distance inside the edge). Two oracle runs gave identical frames.
+///
+/// ```text
+/// lazer-oracle ui-tree player --only-present --pixels --map reference/maps/linear.osu --skin argon --times 6500 --size 1280x720 \
+///   --scaling <Everything|ExcludeOverlays> --scaling-rect 0.2,0.1,0.6,0.7 -o reference/golden/ui-scaling-frac/<Mode>.json
+/// ```
+#[test]
+fn fractional_frame_edges_match_lazer() {
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui-scaling-frac/Everything.t6500.png");
+    if !golden.exists() {
+        eprintln!("SKIPPED: {} is missing (see this test's doc)", golden.display());
+        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");
+        return;
+    }
+    let lazer = image::open(golden).unwrap().to_rgba8();
+    let ours = render_in([256.0, 71.28, 768.0, 504.0], 10.0);
+    let mut worst = (0.0f32, String::new());
+    let mut n = 0;
+    // away from the corners; the oracle's frame is not flat, so each column is read against its own backdrop and frame pixels
+    for x in (300..980).step_by(20) {
+        for (y, back_row, front_row) in [(70, 68, 74), (71, 68, 74), (72, 68, 74)] {
+            let (back, front) = (px(&lazer, x, back_row), px(&lazer, x, front_row));
+            if (0..3).map(|k| (front[k] - back[k]).abs()).fold(0.0, f32::max) < 20.0 {
+                continue;
+            }
+            n += 1;
+            let theirs = coverage(px(&lazer, x, y), back, front);
+            let mine = coverage(px(&ours, x, y), BACK, FRONT);
+            let d = (theirs - mine).abs();
+            if d > worst.0 {
+                worst = (d, format!("({x}, {y}): lazer {theirs:.3}, ours {mine:.3}"));
+            }
+        }
+    }
+    assert!(n >= 20, "only {n} edge samples had contrast");
+    assert!(worst.0 <= 0.08, "edge coverage differs from lazer by {:.3} at {}", worst.0, worst.1);
+    let c = coverage(px(&ours, 600, 71), BACK, FRONT);
+    assert!((c - 0.22).abs() < 0.05, "first row coverage {c}");
 }

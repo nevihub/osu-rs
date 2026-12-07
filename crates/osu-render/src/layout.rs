@@ -71,7 +71,7 @@ pub fn view_state() -> ViewState {
 /// The size the screens lay out for: the view's, or the surface's `(width, height)`.
 pub fn view_size(surface: (u32, u32)) -> (u32, u32) {
     match view_state().view {
-        Some(v) => ((v[2].max(1.0)) as u32, (v[3].max(1.0)) as u32),
+        Some(v) => (v[2].round().max(1.0) as u32, v[3].round().max(1.0) as u32),
         None => surface,
     }
 }

@@ -48,6 +48,9 @@ pub struct HoldFrame {
     /// `HoldButton.Confirm` ran this frame: `Some(progress)`, 1 when a hold completed (`BeginConfirm`'s transform finished), 0 for a press that
     /// confirms at once (`AlwaysRequireHoldingForPause` off). The button then plays its confirm animation and ignores `progress` meanwhile.
     pub confirm: Option<f64>,
+    /// A pause (or fail) overlay is shown over the HUD: `OverlayContainer.OnHover` returns true while it is present, so the button below loses
+    /// hover from the next frame (PROVEN: oracle `pause-hud`, the hint text starts its 500 ms fade-out at the frame after `Player.Pause()`).
+    pub blocked: bool,
 }
 
 /// `HoldButton.Confirm`'s animation: the overlay circle `ScaleTo(0, 100)`, `Then().FadeOut().ScaleTo(1).FadeIn(500)`, then the icon
@@ -150,8 +153,9 @@ impl HoldForMenuButton {
             let c = v2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
             self.positional_adjust = p.distance(c) / scale.max(1e-6) / 100.0;
         }
-        // OnHover / OnHoverLost (only while the button takes the pointer)
-        let over = f.pointer.is_some_and(|p| self.hit(tree, p, f.always_show));
+        // OnHover / OnHoverLost (only while the button takes the pointer and no overlay blocks it)
+        // lazer: osu-framework OverlayContainer.OnHover => BlockPositionalInput; GameplayMenuOverlay.ReceivePositionalInputAt => true
+        let over = !f.blocked && f.pointer.is_some_and(|p| self.hit(tree, p, f.always_show));
         if over != self.hovered {
             self.hovered = over;
             self.text_fade = Some((tree.node(self.text).alpha, if over { 1.0 } else { 0.0 }, now));

@@ -122,6 +122,8 @@ namespace LazerOracle
 
         /// <summary>--offset-step delta@time (player-loader): at that time (ms after the screen is ready) the loader's BeatmapOffsetControl.Current.Value moves by delta (a slider drag or an offset key).</summary>
         public static string? OffsetStep;
+        /// <summary>--pause-at ms (player targets): Player.Pause() is called at that time (the real pause, which a replay-less play allows).</summary>
+        public static double? PauseAt;
 
         /// <summary>--set-folder DIR (player targets): the files of DIR (the map's .osu given by --map, its pictures, sounds and skin.ini) are zipped into an .osz and imported into the scratch realm, and the player plays that imported set, so lazer's own
         /// <c>LegacyBeatmapSkin</c> and <c>BeatmapSkinProvidingContainer</c> serve the map's own skin files (a bare .osu has none).</summary>
@@ -518,6 +520,8 @@ namespace LazerOracle
             private Func<bool>? setImportDone;
             private Action? offsetStepAction;
             private double offsetStepAt;
+            private Action? pauseAction;
+            private double pauseAt;
             private int updates;
             private long wallStart;
 
@@ -752,6 +756,15 @@ namespace LazerOracle
                                 RootDescription = "Player screen (autoplay)";
                                 // lazer's own IsBreakTime, the break tracker's period and the flashlight's state at each snapshot
                                 snapshotExtra = () => UiPlayerProbe.Extra(player);
+                            }
+
+                            if (PauseAt != null)
+                            {
+                                pauseAt = PauseAt.Value;
+                                pauseAction = () => { // a replay cannot be paused (Player.pausingSupportedByCurrentState); the autoplay is made to count as a live play for this one call
+                                    var ruleset = (osu.Game.Rulesets.UI.DrawableRuleset)typeof(Player).GetProperty("DrawableRuleset", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                    ruleset.HasReplayLoaded.Value = false;
+                                    bool ok = player.Pause(); System.Console.Error.WriteLine($"pause-at: Pause()={ok} paused={player.GameplayClockContainer.IsPaused.Value} time={player.GameplayClockContainer.CurrentTime}"); if (!ok) throw new InvalidOperationException("--pause-at: Player.Pause() refused"); };
                             }
 
                             deferredPush = () => stack.Push(player);
@@ -1557,6 +1570,13 @@ namespace LazerOracle
                     var step = offsetStepAction;
                     offsetStepAction = null;
                     step();
+                }
+                else if (startHostTime != null && pauseAction != null && Clock.CurrentTime - startHostTime.Value + 1e-6 >= pauseAt)
+                {
+                    var pause = pauseAction;
+                    pauseAction = null;
+                    System.Console.Error.WriteLine($"pause-at: firing at host {Clock.CurrentTime - startHostTime.Value}");
+                    pause();
                 }
                 else if (startHostTime != null && TraceOn)
                     FreezeHost!.Frozen = screensLoading();

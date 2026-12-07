@@ -48,6 +48,9 @@ struct Rig {
     time: f64,
     /// the game's scaled content, whose alpha the pause fades
     content: NodeId,
+    /// the host time a pause overlay starts to take the pointer, if any
+    block_at: f64,
+    press_at: f64,
 }
 
 impl Rig {
@@ -71,7 +74,7 @@ impl Rig {
         let hold = HoldForMenuButton::add(&mut tree, flow, &mut circulars);
         osu_lazer::hud::util::update_circulars(&mut tree, &circulars);
         tree.update();
-        Rig { tree, hold, t0: Instant::now(), confirmed: None, time: 0.0, content }
+        Rig { tree, hold, t0: Instant::now(), confirmed: None, time: 0.0, content, block_at: f64::INFINITY, press_at: PRESS_AT }
     }
 
     /// One 4 ms frame of the host at `time`.
@@ -82,7 +85,7 @@ impl Rig {
                 pointer = Some(v2(x, y));
             }
         }
-        let held = time - PRESS_AT;
+        let held = time - self.press_at;
         let progress = if held < 0.0 {
             0.0
         } else {
@@ -94,13 +97,13 @@ impl Rig {
             self.confirmed = Some(time);
             1.0
         });
-        // The action pauses the play: the pause overlay takes the pointer from the next frame on (the button's hover is lost, its text fades out),
-        // and the HUD fades out over 250 ms (what the oracle's draw colours show above the button).
+        // The oracle's play is a replay, which cannot be paused: the completed hold exits the player, whose `Player.fadeOut` fades the whole screen
+        // over 250 ms linear (`this.FadeOut(250)`; what the oracle's draw colours show above the button), and the button gets no more pointer.
         let since = self.confirmed.map(|c| time - c);
         let pointer = pointer.filter(|_| since.is_none_or(|s| s <= 0.0));
         let fade = since.map_or(1.0, |s| (1.0 - s / 250.0).clamp(0.0, 1.0) as f32);
         self.tree.set_alpha(self.content, fade);
-        let frame = HoldFrame { progress: if self.confirmed.is_some() { 0.0 } else { progress }, pointer, always_show: true, hold_delay: HOLD_MS, confirm };
+        let frame = HoldFrame { progress: if self.confirmed.is_some() { 0.0 } else { progress }, pointer, always_show: true, hold_delay: HOLD_MS, confirm, blocked: time >= self.block_at };
         self.hold.update(&mut self.tree, &frame, self.t0 + Duration::from_secs_f64(time / 1000.0));
         self.tree.update();
         self.time = time;
@@ -164,9 +167,9 @@ fn present_nodes(rig: &Rig) -> Vec<Value> {
     out
 }
 
-/// The snapshots up to 3200 ms with their host times. The last one (3300) is left out: once the pause has stopped the gameplay clock the HUD's
-/// transforms run on, the oracle's animations advance at a different rate (its overlay circle's fade-in is at 0.296, not 0.4), and the gameplay
-/// time of those frames is not repeatable between oracle runs.
+/// The snapshots up to 3200 ms with their host times. The last one (3300) is left out: once the player has exited, its gameplay clock runs on wall
+/// time in the oracle (the clock is pinned to the host's steps only while the player is the current screen), so the animations that follow it
+/// advance at a different rate (its overlay circle's fade-in is at 0.296, not 0.4) and the gameplay time is not repeatable between oracle runs.
 fn snapshots(g: &Value) -> Vec<(&Value, f64)> {
     g["snapshots"].as_array().expect("snapshots").iter().map(|s| (s, s["host_time"].as_f64().expect("host_time"))).filter(|(_, t)| *t <= 3200.0).collect()
 }
@@ -246,4 +249,36 @@ fn ring_fill_matches_lazer_over_a_hold() {
     }
     assert!(seen_partial >= 2, "the snapshots catch the ring part filled ({seen_partial} times)");
     assert!(worst.0 <= 0.05, "the ring's lit part differs from lazer's by {:.3}: {}", worst.0, worst.1);
+}
+
+/// PROVEN against the oracle `pause-hud` (two identical runs, `Player.Pause()` at 2800 ms of a play whose pointer rests on the button): the pause
+/// overlay (`OverlayContainer.OnHover => true`) takes the pointer from the next frame, so the button's hint text starts its 500 ms `OutQuint`
+/// fade-out at 2804 ms; the HUD's alpha does not change (`ShowHud` stays true: the pause only makes `IsPlaying` false).
+#[test]
+fn pause_takes_the_pointer_from_the_button_and_leaves_the_hud() {
+    let path = root().join("reference/golden/pause-hud/pause.json");
+    if !path.exists() || !root().join(".assets/lazer/Fonts.Torus.Torus-Bold.bin").exists() {
+        skipped!("{} or .assets/lazer is missing (see reference/golden/pause-hud)", path.display());
+        return;
+    }
+    let g: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("golden json");
+    let mut rig = Rig::new();
+    rig.press_at = f64::INFINITY;
+    // `Player.Pause()` runs in the frame at 2800 ms; the overlay is present (alpha > 0) in the frame after
+    rig.block_at = 2804.0;
+    let mut checked = 0;
+    for snap in g["snapshots"].as_array().expect("snapshots") {
+        let time = snap["host_time"].as_f64().expect("host_time");
+        rig.advance_to(time);
+        let nodes = snap["nodes"].as_array().unwrap();
+        let head = nodes.iter().find(|n| n["type"] == "HoldForMenuButton").and_then(|n| n["path"].as_str()).expect("the button").to_string();
+        // the hint text: the only sprite text under the button; absent (not present) once it has faded out
+        let theirs = nodes.iter().find(|n| n["type"] == "OsuSpriteText" && n["path"].as_str().unwrap().starts_with(&head)).map_or(0.0, |n| n["alpha"].as_f64().unwrap());
+        let ours = present_nodes(&rig).iter().find(|n| n["type"] == "OsuSpriteText").map_or(0.0, |n| n["alpha"].as_f64().unwrap());
+        assert!((theirs - ours).abs() <= 0.01, "t={time}: the hint text's alpha is {ours} but lazer's is {theirs}");
+        let hud = nodes.iter().find(|n| n["type"] == "HUDOverlay").map(|n| n["alpha"].as_f64().unwrap());
+        assert_eq!(hud, Some(1.0), "t={time}: the HUD keeps its alpha on pause");
+        checked += 1;
+    }
+    assert!(checked >= 15, "only {checked} snapshots");
 }
