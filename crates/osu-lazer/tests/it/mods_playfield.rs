@@ -274,3 +274,51 @@ fn target_practice_matches_lazer() {
     }
     check_with("linear", "mods-tp", "TP:Seed=1234;Metronome=false", Some(replay));
 }
+
+/// Blinds against lazer's own `DrawableOsuBlinds` (oracle `ui-tree player --map linear.osu --mods BL`, golden `reference/golden/ui/mods-bl`):
+/// at each of the seven snapshots the four `ModBlindsPanel` quads (the edges of the panels) must equal ours. The health that closes the
+/// panels is fed pass by pass from the autoplay judge golden `linear.NM.auto.judge.json` (`pass_health`; Blinds changes no judgement and
+/// the autoplay is the same), so nothing is inferred. The map has no break.
+#[test]
+fn blinds_panels_match_lazer() {
+    let dump = root().join("reference/golden/ui/mods-bl/linear.json");
+    let judge = root().join("reference/golden/linear.NM.auto.judge.json");
+    let objects = root().join("reference/golden/linear.NM.objects.json");
+    if !dump.exists() || !judge.exists() || !objects.exists() {
+        skipped!("the Blinds dump, the autoplay judge golden or the objects golden is missing");
+        return;
+    }
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap() };
+    let (dump, judge, objs) = (read(&dump), read(&judge), read(&objects));
+    let passes: Vec<f64> = judge["passes"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let healths: Vec<f64> = judge["pass_health"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let map = std::fs::read_to_string(root().join("reference/maps/linear.osu")).unwrap();
+    let events = map.split("[Events]").nth(1).unwrap().split("[TimingPoints]").next().unwrap();
+    assert!(!events.lines().any(|l| l.starts_with("2,") || l.starts_with("Break,")), "linear.osu has a break; the test assumes none");
+    let first = &objs["objects"][0];
+    let (start, preempt) = (first["start_time"].as_f64().unwrap(), first["time_preempt"].as_f64().unwrap());
+    let mut b = osu_lazer::playfield::blinds::Blinds::new(Some((start, preempt)), []);
+    let mut worst = 0.0f32;
+    let mut next = 0usize;
+    let mut health = 1.0;
+    for snap in dump["snapshots"].as_array().unwrap() {
+        let t = snap["gameplay_time"].as_f64().unwrap();
+        while next < passes.len() && passes[next] <= t {
+            health = healths[next];
+            b.layout(passes[next], health, (384.0, 1536.0), 1920.0);
+            next += 1;
+        }
+        let l = b.layout(t, health, (384.0, 1536.0), 1920.0);
+        let panels: Vec<&serde_json::Value> = snap["nodes"].as_array().unwrap().iter().filter(|n| n["type"] == "ModBlindsPanel").collect();
+        assert_eq!(panels.len(), 4);
+        let q = |i: usize, k: usize| panels[i]["quad"][k].as_f64().unwrap() as f32;
+        // panels 0 and 2 are the dim background panels (fixed at the widened playfield's edges), 1 and 3 the moving ones; the left pair
+        // is measured at its right edge (quad x of corner 1), the right pair at its left edge (corner 0)
+        for (ours, theirs, what) in [(l.bg_left_x, q(0, 2), "left background panel"), (l.panel_left_x, q(1, 2), "left moving panel"), (l.bg_right_x, q(2, 0), "right background panel"), (l.panel_right_x, q(3, 0), "right moving panel")] {
+            let d = (ours - theirs).abs();
+            worst = worst.max(d);
+            assert!(d < 0.5, "t={t}: {what}: ours {ours}, lazer {theirs}");
+        }
+    }
+    eprintln!("blinds: worst panel edge difference {worst} px over 7 snapshots");
+}

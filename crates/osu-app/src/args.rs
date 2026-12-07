@@ -230,6 +230,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                 let (core, extras) = crate::mod_extras::ModExtras::split_codes(&value(&mut it, "--mods")?)?;
                 a.mods = Mods::from_codes(&core).map_err(|e| e.to_string())?;
                 a.extras = extras;
+                a.extras.apply_score_flags(&mut a.mods);
             }
             "--rate" => a.rate = Some(number(&mut it, "--rate")?),
             "--index" => a.index = Some(value(&mut it, "--index")?.into()),
@@ -363,6 +364,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         let setup = crate::replays::setup_of(&crate::replays::read(p)?)?;
         a.mods = setup.mods;
         a.extras = setup.extras;
+        a.extras.apply_score_flags(&mut a.mods);
         a.rate = Some(a.mods.rate).filter(|r| (r - 1.0).abs() > 1e-9);
     }
     a.mods.check().map_err(|e| e.to_string())?;

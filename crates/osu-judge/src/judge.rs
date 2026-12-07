@@ -384,7 +384,7 @@ impl Judge {
         let mut health = HealthState::new(&map);
         // lazer: OsuModTargetPractice.ApplyToHealthProcessor: it fails like Sudden Death
         if map.mods.target_practice.is_some() {
-            health.set_conditions(crate::health::FailConditions { sudden_death: true, perfect: false });
+            health.set_conditions(crate::health::FailConditions { sudden_death: true, perfect: false, ..Default::default() });
         }
         let rate = map.mods.rate;
         let gameplay_start = map.objects.first().map_or(f64::NEG_INFINITY, |o| o.start_time - o.time_preempt.max(2000.0));

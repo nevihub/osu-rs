@@ -88,8 +88,10 @@ pub struct HealthSetup {
 /// `HealthProcessor.FailConditions`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FailConditions {
-    /// lazer: ModSuddenDeath: `result.Type.AffectsCombo() && !result.IsHit`. (`OsuModSuddenDeath.FailOnSliderTail` stays off, its default.)
+    /// lazer: ModSuddenDeath: `result.Type.AffectsCombo() && !result.IsHit`. 
     pub sudden_death: bool,
+    /// lazer: `OsuModSuddenDeath.FailOnSliderTail` (with Sudden Death): also a slider tail that is not hit, which only counts as `IgnoreMiss`.
+    pub slider_tail: bool,
     /// lazer: ModPerfect: a result that is not the judgement's maximum, for every judgement that has to do with combo or accuracy.
     pub perfect: bool,
 }
@@ -97,7 +99,16 @@ pub struct FailConditions {
 impl FailConditions {
     /// Whether `result` (of a judgement whose best result is `max_result`) meets one of the conditions.
     pub fn met_by(&self, result: HitResult, max_result: HitResult) -> bool {
+        self.met_by_class(result, max_result, false)
+    }
+
+    /// [`FailConditions::met_by`] knowing whether the result belongs to a slider tail.
+    pub(crate) fn met_by_class(&self, result: HitResult, max_result: HitResult, slider_tail: bool) -> bool {
         if self.sudden_death && result.affects_combo() && !result.is_hit() {
+            return true;
+        }
+        // lazer: OsuModSuddenDeath.FailCondition: `FailOnSliderTail.Value && result.HitObject is SliderTailCircle && !result.IsHit`
+        if self.sudden_death && self.slider_tail && slider_tail && !result.is_hit() {
             return true;
         }
         let relevant = |r: HitResult| r.affects_accuracy() || r.affects_combo();
@@ -635,7 +646,7 @@ impl HealthState {
         self.value = (before + change).clamp(0.0, 1.0);
 
         // lazer: the default fail condition, except for bonus results and IgnoreHit.
-        let meets = (!(max_result.is_bonus() || result == HitResult::IgnoreHit) && 0.0 > self.value - DOUBLE_EPSILON) || self.conditions.met_by(result, max_result);
+        let meets = (!(max_result.is_bonus() || result == HitResult::IgnoreHit) && 0.0 > self.value - DOUBLE_EPSILON) || self.conditions.met_by_class(result, max_result, class == HealthClass::SliderTail);
 
         if meets && self.lives > 0 {
             // lazer: ModEasyWithExtraLives.PerformFail (IApplicableFailOverride): with retries left the play goes on, health is
@@ -662,7 +673,7 @@ mod fail_condition_tests {
 
     #[test]
     fn sudden_death_fails_on_a_combo_break_only() {
-        let sd = FailConditions { sudden_death: true, perfect: false };
+        let sd = FailConditions { sudden_death: true, perfect: false, ..FailConditions::default() };
         assert!(sd.met_by(HitResult::Miss, HitResult::Great));
         assert!(!sd.met_by(HitResult::Meh, HitResult::Great));
         assert!(!sd.met_by(HitResult::Ok, HitResult::Great));
@@ -672,7 +683,7 @@ mod fail_condition_tests {
 
     #[test]
     fn perfect_fails_on_anything_below_the_maximum() {
-        let pf = FailConditions { sudden_death: false, perfect: true };
+        let pf = FailConditions { sudden_death: false, perfect: true, ..FailConditions::default() };
         assert!(pf.met_by(HitResult::Ok, HitResult::Great));
         assert!(pf.met_by(HitResult::Miss, HitResult::Great));
         assert!(pf.met_by(HitResult::LargeTickMiss, HitResult::LargeTickHit));

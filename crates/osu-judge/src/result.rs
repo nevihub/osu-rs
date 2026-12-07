@@ -367,6 +367,11 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= (0.8 - f64::max(0.0, 0.1 * (f64::from(mods.easy_retries) - 2.0))).max(0.4);
     }
 
+    // lazer: OsuScoreMultiplierCalculatorV2: `Single<OsuModNoFail>(hasMultiplier: 0.5)`
+    if mods.no_fail {
+        result *= 0.5;
+    }
+
     if mods.hard_rock {
         result *= 1.09;
     }
@@ -385,7 +390,10 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= 0.95;
     }
 
-    if mods.hidden {
+    // lazer: `Combination<OsuModHidden, OsuModBlinds>` and `Single<OsuModBlinds>` are both 1.24 (Hidden's own 1.04 does not add to it)
+    if mods.blinds {
+        result *= 1.24;
+    } else if mods.hidden {
         result *= 1.04;
     }
 

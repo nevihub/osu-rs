@@ -15,6 +15,8 @@ pub struct ModExtras {
     pub flashlight: Option<FlashlightSettings>,
     pub no_fail: bool,
     pub sudden_death: bool,
+    /// lazer: `OsuModSuddenDeath.FailOnSliderTail` (set by `--mods SD:FailOnSliderTail=true`; the mod screen's `PlayOptions` do not carry it yet)
+    pub sudden_death_slider_tail: bool,
     pub perfect: bool,
     /// lazer: `ModFailCondition.RestartOnFail` of Sudden Death or Perfect: the play restarts at once when it fails.
     pub restart_on_fail: bool,
@@ -44,6 +46,7 @@ impl ModExtras {
             }),
             no_fail: o.no_fail,
             sudden_death: o.sudden_death,
+            sudden_death_slider_tail: false,
             perfect: o.perfect,
             restart_on_fail: o.sudden_death && o.sudden_death_restart || o.perfect && o.perfect_restart,
             nightcore: o.nightcore,
@@ -117,8 +120,10 @@ impl ModExtras {
                             Some((k, v)) if k.eq_ignore_ascii_case("Restart") => {
                                 restart = v.parse::<bool>().map_err(|_| format!("{up}: Restart needs true or false, got {v:?}"))?
                             }
-                            // shortcut: Sudden Death's "FailOnSliderTail" is a setting of the mod select only, not played; port it with the judge's fail rule
-                            Some((k, _)) if k.eq_ignore_ascii_case("FailOnSliderTail") => {}
+                            // lazer: OsuModSuddenDeath.FailOnSliderTail (proven against the oracle by `reference/golden/mods-proof/*.SDT.*`)
+                            Some((k, v)) if sd && k.eq_ignore_ascii_case("FailOnSliderTail") => {
+                                extras.sudden_death_slider_tail = v.parse::<bool>().map_err(|_| format!("{up}: FailOnSliderTail needs true or false, got {v:?}"))?
+                            }
                             _ => return Err(format!("{up}: unknown setting {a:?}")),
                         }
                     }
@@ -149,8 +154,14 @@ impl ModExtras {
         VisibilityMods { hidden, only_fade_approach_circles: self.only_fade_approach_circles, traceable: self.traceable, increase_first_object_visibility: true, target_practice: self.target_practice }
     }
 
+    /// Puts No Fail and Blinds into the play's [`osu_core::Mods`], which only reads them for the score multiplier.
+    pub fn apply_score_flags(&self, mods: &mut osu_core::Mods) {
+        mods.no_fail = self.no_fail;
+        mods.blinds = self.blinds;
+    }
+
     pub fn fail_conditions(&self) -> FailConditions {
-        FailConditions { sudden_death: self.sudden_death || self.target_practice, perfect: self.perfect }
+        FailConditions { sudden_death: self.sudden_death || self.target_practice, slider_tail: self.sudden_death && self.sudden_death_slider_tail, perfect: self.perfect }
     }
 
     /// Whether the play really ends when it fails: `--fail`, or Sudden Death or Perfect, and never with No Fail.

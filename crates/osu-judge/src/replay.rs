@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use osu_core::{PlayableBeatmap, Vec2};
 
-use crate::health::{FailInfo, HealthSetup};
+use crate::health::{FailConditions, FailInfo, HealthSetup};
 use crate::assist::InputSource;
 use crate::judge::Judge;
 use crate::result::{Judgement, ScoreState};
@@ -367,8 +367,12 @@ impl Iterator for ReplayPasses {
 /// A judge for a replay. Its input comes from a replay: lazer's own replays hold the keys (Relax presses nothing), but the frames of
 /// a Relax golden are those of a legacy score, which have no key presses, so Relax presses (lazer: `OsuModRelax.ApplyToPlayer`,
 /// `IsLegacyScore`).
-fn replay_judge(map: &Arc<PlayableBeatmap>, autopilot: Option<&[ReplayFrame]>) -> Judge {
+fn replay_judge(map: &Arc<PlayableBeatmap>, autopilot: Option<&[ReplayFrame]>, conditions: FailConditions) -> Judge {
     let mut judge = Judge::new(Arc::clone(map));
+    // (the default would wipe Target Practice's own Sudden Death rule)
+    if conditions != FailConditions::default() {
+        judge.set_fail_conditions(conditions);
+    }
     judge.set_input_source(if map.mods.assist.relax { InputSource::LegacyReplay } else { InputSource::Replay });
 
     if let Some(frames) = autopilot {
@@ -397,7 +401,12 @@ pub fn run_replay_observed(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], ob
 /// [`run_replay_observed`] for a map with Autopilot: `autopilot` are the frames of lazer's `OsuAutoGenerator` the mod follows (the replay's
 /// own cursor is applied first, then Autopilot moves it). Without them Autopilot stops the judge with a message.
 pub fn run_replay_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    let mut judge = replay_judge(&map, autopilot);
+    run_replay_conditions(map, frames, autopilot, FailConditions::default(), observer)
+}
+
+/// [`run_replay_autopilot`] with the fail conditions of Sudden Death or Perfect on (they only set `would_fail`; the play is not stopped).
+pub fn run_replay_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, autopilot, conditions);
 
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut passes: Vec<f64> = Vec::new();
@@ -484,7 +493,12 @@ pub fn run_replay_at(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], passes: 
 
 /// [`run_replay_at`] for a map with Autopilot (see [`run_replay_autopilot`]).
 pub fn run_replay_at_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, passes: &[f64]) -> ReplayOutcome {
-    let mut judge = replay_judge(&map, autopilot);
+    run_replay_at_conditions(map, frames, autopilot, FailConditions::default(), passes)
+}
+
+/// [`run_replay_at_autopilot`] with the fail conditions of Sudden Death or Perfect on.
+pub fn run_replay_at_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, passes: &[f64]) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, autopilot, conditions);
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut cursor = FrameCursor::new(frames);
     let mut seen = Vec::with_capacity(passes.len());

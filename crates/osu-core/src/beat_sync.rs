@@ -82,11 +82,19 @@ pub fn nightcore_events(cp: &ControlPoints, slider_tick_rate: f64, from: f64, un
     const BARS_PER_SEGMENT: i64 = 4;
     let play_hats = (slider_tick_rate % 2.0).abs() <= 1e-3;
     let mut out = Vec::new();
+    // lazer: NightcoreBeatContainer.lastBeat (starts at -1)
+    let mut last_beat = -1i64;
     for b in beats(cp, DIVISOR, from, until) {
         // lazer plays from the first beat of the segment the play began in; beats with a negative index never play
         if b.index < 0 {
             continue;
         }
+        // lazer: playBeatFor `if (lastBeat == beatIndex) return;`: the first beat of a new timing point has index 0 again, so it is silent
+        // when the beat before it (of the old point) had index 0 too (proven on multi_bpm.osu at 8285 ms)
+        if b.index == last_beat {
+            continue;
+        }
+        last_beat = b.index;
         let beats_per_bar = i64::from(b.timing.time_signature);
         let segment_length = beats_per_bar * i64::from(DIVISOR) * BARS_PER_SEGMENT;
         let beat_in_segment = b.index % segment_length;

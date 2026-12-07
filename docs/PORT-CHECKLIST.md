@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 74, PORTED 120, PARTIAL 61, MISSING 1 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 88, PORTED 105, PARTIAL 62, MISSING 1 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 28.9 % (74 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 34.4 % (88 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -90,29 +90,29 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod: Hard Rock | PROVEN | `golden.rs` (`*.HR.objects.json`) |
 | Mod: Hidden | PROVEN | `mods_playfield.rs` (`ui/mods-hd`) |
 | Mod: Double Time | PROVEN | `golden.rs` (`*.DT.objects.json`) |
-| Mod: Half Time | PORTED | `golden.rs` covers only the `EZ+HT` objects golden (Easy and Half Time together); no Half Time-only golden |
-| Mod: Nightcore | PORTED | `osu-core/src/mods.rs` rate change; index `NightcoreMod` mark |
-| Mod: Daycore | PORTED | `osu-core/src/mods.rs` rate change |
+| Mod: Half Time | PROVEN | `osu-judge/tests/it/golden_judge.rs` (`every_judge_file_matches_lazer`: every judgement, time offset, score and health against the oracle, `mods-proof/{stacks,repeat_sliders,spinner_heavy}.HT.{auto,mixed}`, 6 files, two identical oracle runs each; the `EZ+HT` objects golden in `golden.rs` covers the objects). A replay played back at a rate is judged on generated passes that are not rate aware (`shortcut:` in the test) |
+| Mod: Nightcore | PROVEN | judge files `mods-proof/*.NC.{auto,mixed}` (rate 1.5, same test as Half Time) and the drum beats: `osu-core/tests/it/mod_goldens.rs` `nightcore_beats_match_lazer` against `mods-proof/ui-nc/{linear,multi_bpm,long_hard}.json` (oracle `ui-tree player --mods NC --trace`; 201 beats, worst 6 ms = one host frame). Fix found: lazer skips a beat whose index equals the last played one (the first beat of a timing point that follows one beat of the old point), ours played it (`beat_sync.rs`). The hat (tick rate a multiple of 2) is not covered: no reference map has one |
+| Mod: Daycore | PROVEN | judge files `mods-proof/*.DC.{auto,mixed}` (rate 0.75; the oracle needed `DC` added to `SUPPORTED_MODS`), `golden_judge.rs` |
 | Mod: Mirror | PROVEN | `golden.rs` (`*.MR_Reflection=*.objects.json`) |
 | Mod: Random | PARTIAL | pp off by 1e-7 with Hard Rock (slider path) per commit 24c32d7 |
 | Mod: Difficulty Adjust | PROVEN | `golden.rs` (`DA_ApproachRate` objects goldens) |
 | Mod: Traceable | OUT | Fun mod, out of scope for a practice client |
 | Mod: Flashlight | PROVEN | `mods_playfield.rs` (`ui/mods-fl-break` family) and `lazer_flashlight.rs` (no golden) |
-| Mod: Blinds | PORTED | `playfield/blinds.rs` (src-level golden reference, not a test) |
+| Mod: Blinds | PROVEN | `osu-lazer/tests/it/mods_playfield.rs` `blinds_panels_match_lazer` (the four `ModBlindsPanel` quads at 7 snapshots of golden `ui/mods-bl`, health from the judge golden, worst 0.45 px: the shortcut in `blinds.rs` about the ease start is that difference); score multiplier 1.24 (also with Hidden) by `mods-proof/stacks.BL.*` and `stacks.HD+BL.*` judge files. Fix found: the Blinds score multiplier was missing |
 | Mod: Classic | PROVEN | `classic_skin_compare.rs` (`ui/mods-cl-classic/linear.json`) |
 | Mod: Autoplay | PROVEN | `appfix.rs` (`*.NM.autoplay.json`) |
-| Mod: Relax | PORTED | `osu-judge`/replay path; pp PROVEN by `pp-mods` (commit 24c32d7) |
-| Mod: Autopilot | PORTED | pp PROVEN by `pp-mods` (commit 24c32d7) |
-| Mod: Cinema | PORTED | `app.rs` (mod hides the HUD) |
-| Mod: Target Practice | PORTED | `osu-core/src/mods.rs` (`TP`); pp PROVEN by `pp-mods` |
-| Mod: Accuracy Challenge | PORTED | `osu-core/src/mods.rs` (`AC`) |
-| Mod: Perfect | PORTED | `osu-judge` fail rule; pp PROVEN by `pp-mods` |
-| Mod: No Fail | PORTED | `osu-judge` health |
-| Mod: Sudden Death | PARTIAL | `mod_extras.rs:120`: "Sudden Death's \"FailOnSliderTail\" is a setting of the mod select only, not played" |
-| Mod: Spun Out | PORTED | `osu-judge/src/judge.rs` (index `OsuModSpunOut.cs`) |
-| Mod: Strict Tracking | PORTED | index `OsuModStrictTracking.cs` to `judge.rs` |
-| Mod: Single Tap | PORTED | index `OsuModSingleTap.cs` to `mods.rs` |
-| Mod: Alternate | PORTED | index `OsuModAlternate.cs` to `mods.rs` |
+| Mod: Relax | PROVEN | `golden_judge.rs` against `*.RX.{auto,aim,sliders,spinners,mixed}` and `HR+RX` (4 maps); pp by `pp-mods` |
+| Mod: Autopilot | PROVEN | `golden_judge.rs` against `*.AP.{auto,timing,notelock,mixed}` and `AP+HR`; pp by `pp-mods` |
+| Mod: Cinema | PARTIAL | judgements and score PROVEN: `golden_judge.rs` against `mods-proof/stacks.CN.{auto,mixed}`. The hidden playfield and HUD are read, not compared: oracle `mods-proof/ui-cn/linear.json` shows `DrawableOsuRuleset` and the HUD components at alpha 0 and the background undimmed, and `frame.rs` draws only the picture; no test renders ours |
+| Mod: Target Practice | PROVEN | objects and judge goldens `TP_Seed=*`, `HR+TP`, `HD+TP` (`golden.rs`, `golden_judge.rs`), the playfield `mods_playfield.rs` `target_practice_matches_lazer` (golden `ui/mods-tp`); pp by `pp-mods` |
+| Mod: Accuracy Challenge | PROVEN | `golden_judge.rs` against `*.AC.*`, `AC-std97`, `AC-max999` (`stacks`, `repeat_sliders`; auto, aim, mixed) |
+| Mod: Perfect | PROVEN | `golden_judge.rs` against `mods-proof/{stacks,repeat_sliders,spinner_heavy}.PF.{auto,mixed}` (judgements, score, health and the `would_fail` judgement and time) |
+| Mod: No Fail | PROVEN | `golden_judge.rs` against `mods-proof/*.NF.{auto,mixed}`. Fix found: the score multiplier 0.5 was missing (lazer 500000, ours 1000000 on the auto play); `osu_core::Mods` now carries `no_fail` and `blinds` for it and the app sets them from its extras |
+| Mod: Sudden Death | PARTIAL | judgements and `would_fail` PROVEN: `golden_judge.rs` against `mods-proof/*.SD.*` and `*.SDT.*` (`SD:FailOnSliderTail=true`, ported in `health.rs`; `--mods SD:FailOnSliderTail=true` plays it). The mod screen cannot set it: `osu_menu::PlayOptions` has no field for it (proposal for osu-menu) |
+| Mod: Spun Out | PROVEN | `golden_judge.rs` against `*.SO.{auto,spinners,mixed}` (`spinner_heavy`, `stacks`, `catmull`) |
+| Mod: Strict Tracking | PROVEN | `golden_judge.rs` against `*.ST.{auto,sliders,aim,mixed}` and `HD+ST` (4 maps) |
+| Mod: Single Tap | PROVEN | `golden_judge.rs` against `*.SG.{auto,timing,notelock,mixed}` |
+| Mod: Alternate | PROVEN | `golden_judge.rs` against `*.AL.{auto,timing,notelock,mixed}` |
 | Mod: Magnetised | OUT | Fun mod, out of scope for a practice client |
 | Mod: Deflate | OUT | Fun mod, out of scope for a practice client |
 | Mod: Muted | OUT | Fun mod, out of scope for a practice client |

@@ -175,6 +175,11 @@ pub struct Mods {
     pub target_practice: Option<TargetPracticeMod>,
     /// The input, assist and judging mods.
     pub assist: AssistMods,
+    /// No Fail (`NF`) and Blinds (`BL`) change no rule of the map or the judge; they are here for the score multiplier only
+    /// (lazer: `OsuScoreMultiplierCalculatorV2`: 0.5 and 1.24). Not part of [`Mods::codes`]: the game keeps them with its other
+    /// play-only mods.
+    pub no_fail: bool,
+    pub blinds: bool,
 }
 
 impl Default for Mods {
@@ -198,6 +203,8 @@ impl Mods {
             random: None,
             target_practice: None,
             assist: AssistMods::none(),
+            no_fail: false,
+            blinds: false,
         }
     }
 
@@ -326,6 +333,8 @@ impl Mods {
                     }
                 }
                 "HD" => m.hidden = true,
+                "NF" => m.no_fail = true,
+                "BL" => m.blinds = true,
                 "DT" => m.rate = 1.5,
                 "HT" => m.rate = 0.75,
                 "RX" => m.assist.relax = true,

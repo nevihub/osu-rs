@@ -992,6 +992,7 @@ impl Game<'_, '_, '_> {
         a.mods = launch.mods;
         add_stable_rules(&mut a.mods);
         a.extras = launch.extras;
+        a.extras.apply_score_flags(&mut a.mods);
         a.rate = Some(launch.rate);
         // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
         a.auto |= launch.auto;
