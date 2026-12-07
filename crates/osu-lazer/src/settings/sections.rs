@@ -373,6 +373,11 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         flag(tree, input, sx, flow, m, "osu! music theme", "menu_music");
         keywords(sx, &["intro", "welcome"]);
         choice(tree, input, sx, flow, m, "Intro sequence", "intro_sequence");
+        // osu-rs: lazer has no such setting; this row exists only with app_extras, so the oracle compares never see it
+        if c.app_extras {
+            choice(tree, input, sx, flow, m, "Intro flash (osu-rs extra)", "intro_flash");
+            keywords(sx, &["intro", "flash", "white", "bright", "eyes"]);
+        }
         choice(tree, input, sx, flow, m, "Background source", "background_source");
         choice(tree, input, sx, flow, m, "Seasonal backgrounds", "seasonal");
         let flow = sub(tree, sx, &mut s, "OracleUiSongSelect", "Song Select");

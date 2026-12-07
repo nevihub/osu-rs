@@ -296,6 +296,8 @@ pub struct Settings {
     pub screenshot_png: bool,
     /// osu-rs's own: the stats overlay (Ctrl+F11) as an index: 0 detail rows beside the playfield (default), 1 lazer's FPS box with the rows on hover.
     pub stats_style: u8,
+    /// osu-rs's own: the white flash ending the Triangles intro as an index: Full (lazer) 0, Dimmed 1 (default, a quarter as bright), Off 2.
+    pub intro_flash: u8,
     /// lazer: `OsuSetting.IntroSequence` as an index: Circles 0, Welcome 1, Triangles 2 (default), Random 3.
     pub intro_sequence: u8,
     /// lazer: `OsuSetting.MenuBackgroundSource` as an index: Skin 0 (default), Beatmap 1, BeatmapWithStoryboard 2 (read as Beatmap).
@@ -380,6 +382,7 @@ impl Default for Settings {
             release_beta: true,
             screenshot_png: false,
             intro_sequence: 2,
+            intro_flash: 1,
             stats_style: 0,
             background_source: 0,
             seasonal: 1,
@@ -478,6 +481,7 @@ impl Settings {
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
             "stats_overlay_style": name_at(&["Beside", "FpsBox"], self.stats_style),
+            "intro_flash": name_at(&["Full", "Dimmed", "Off"], self.intro_flash),
             "intro_sequence": name_at(&["Circles", "Welcome", "Triangles", "Random"], self.intro_sequence),
             "menu_background_source": name_at(&["Skin", "Beatmap", "BeatmapWithStoryboard"], self.background_source),
             "seasonal_background_mode": name_at(&["Always", "Sometimes", "Never"], self.seasonal),
@@ -704,6 +708,9 @@ impl Settings {
         if let Some(i) = pick("stats_overlay_style", &["Beside", "FpsBox"]) {
             s.stats_style = i;
         }
+        if let Some(i) = pick("intro_flash", &["Full", "Dimmed", "Off"]) {
+            s.intro_flash = i;
+        }
         if let Some(i) = pick("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"]) {
             s.intro_sequence = i;
         }
@@ -921,6 +928,7 @@ static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
+static INTRO_FLASH: AtomicU32 = AtomicU32::new(1);
 static STATS_STYLE: AtomicU32 = AtomicU32::new(0);
 static STAR_FOUNTAINS: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
@@ -969,6 +977,7 @@ fn publish(s: &Settings) {
     osu_lazer::mod_select::overlay::set_global_text_search_starts_active(s.mod_search_active);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
+    INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
     STATS_STYLE.store(u32::from(s.stats_style), Ordering::Relaxed);
     STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
@@ -1203,6 +1212,12 @@ pub fn menu_music() -> bool {
     MENU_MUSIC.load(Ordering::Relaxed)
 }
 
+/// The Triangles intro's closing flash (osu-rs's own): Full (lazer) 0, Dimmed 1, Off 2.
+pub fn intro_flash() -> u8 {
+    let _ = cell();
+    INTRO_FLASH.load(Ordering::Relaxed) as u8
+}
+
 /// The intro the game starts with (lazer: `IntroSequence`): Circles 0, Welcome 1, Triangles 2, Random 3.
 pub fn intro_sequence() -> u8 {
     let _ = cell();
@@ -1360,6 +1375,18 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);
+    }
+
+    /// The intro flash dims by default, and each choice survives a save and load under its name.
+    #[test]
+    fn intro_flash_defaults_to_dimmed_and_round_trips() {
+        assert_eq!(Settings::default().intro_flash, 1);
+        assert_eq!(Settings::default().to_json()["intro_flash"], "Dimmed");
+        for (i, name) in ["Full", "Dimmed", "Off"].iter().enumerate() {
+            let s = Settings { intro_flash: i as u8, ..Settings::default() };
+            assert_eq!(s.to_json()["intro_flash"], *name);
+            assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()), s);
+        }
     }
 
     /// The gameplay settings of lazer's defaults (cursor rotation, red fade, no border, map colours, no hold) and a file with them changed.

@@ -13,7 +13,7 @@ use osu_lazer::actions::global_action_bindings;
 use osu_lazer::dialog::{add_dialog_overlay, confirm_exit_content, DialogOverlay};
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::results::accuracy::Fixups;
-use osu_lazer::main_menu::intro::{game_wide_flash, outro_logo, IntroEvent};
+use osu_lazer::main_menu::intro::{game_wide_flash_for, outro_logo, IntroEvent};
 use osu_lazer::main_menu::intro_any::{Intro, IntroKind};
 use osu_lazer::main_menu::{Amplitudes, Assets, BeatSource, EffectPoint, MainMenuEvent, MainMenuScreen, MenuConfig, OsuLogo, ScreenConfig, TimingPoint};
 use osu_lazer::main_menu::events::Outbox;
@@ -594,7 +594,7 @@ impl LazerMenu {
             }
         }
         if intro.has_flash() {
-            game_wide_flash(&mut self.tree, self.game);
+            game_wide_flash_for(&mut self.tree, self.game, crate::settings::intro_flash());
         }
         lead.push(MenuAction::IntroFinished);
         true

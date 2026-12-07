@@ -15,6 +15,8 @@ Decided by the user on 2026-12-04: osu-rs becomes a literal one-to-one port of o
 
 **Known, deliberate difference from lazer: options open during play.** Lazer disables overlays while the player is playing (`Player.cs` sets `OverlayActivation.Disabled` while `LocalUserPlayingState.Playing`). osu-rs lets the player open options mid-play as a practice extra: opening them pauses play first, through the same pause the pause key uses (user decision 2026-12-07).
 
+**Known, deliberate difference from lazer: the intro flash is dimmed.** Lazer's Triangles intro ends with `GameWideFlash`, a white additive box that fades out from alpha 1 over 1000 ms (`Easing.Out`). By default osu-rs starts the same box at alpha 0.25 and fades it over the same time with the same easing (user request 2026-12-07, eye comfort). The setting "Intro flash (osu-rs extra)" (`intro_flash`) has three choices: "Full (lazer)" restores lazer's flash exactly, "Dimmed" (default), and "Off" adds no box. The intro oracle tests build the intro without the flash, so they are not affected; `main_menu::intro::flash_tests` check the start alpha of each choice.
+
 **Ours, kept on top (practice tools, not in lazer):** speed keys, seek, section loop, offset keys, difficulty overrides, stats overlay, diagnostics. These must not change any lazer behaviour while unused, and they live in our own overlays.
 
 ## Three separate choices

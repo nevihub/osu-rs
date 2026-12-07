@@ -361,6 +361,24 @@ pub fn game_wide_flash(tree: &mut Tree, parent: NodeId) -> NodeId {
     n
 }
 
+/// [`game_wide_flash`] for an osu-rs flash choice (`Settings::intro_flash`): 0 Full is lazer's flash exactly, 1 Dimmed starts at
+/// [`DIMMED_FLASH_ALPHA`] and fades out over the same time with the same easing, 2 Off adds nothing. (osu-rs's own, eye comfort.)
+pub fn game_wide_flash_for(tree: &mut Tree, parent: NodeId, choice: u8) -> Option<NodeId> {
+    match choice {
+        0 => Some(game_wide_flash(tree, parent)),
+        1 => {
+            let n = game_wide_flash(tree, parent);
+            let s = tree.apply_op(n, Op::FadeTo { alpha: DIMMED_FLASH_ALPHA, duration: 0.0, easing: Easing::None });
+            tree.seq_append_op(s, Op::FadeOut { duration: FLASH_LENGTH, easing: Easing::Out });
+            Some(n)
+        }
+        _ => None,
+    }
+}
+
+/// The first alpha of the dimmed flash (a quarter of lazer's).
+pub const DIMMED_FLASH_ALPHA: f32 = 0.25;
+
 /// The exit's logo (lazer: `IntroScreen.LogoArriving(logo, resuming: true)`, run on the logo when the main menu is left for good).
 ///
 /// `OsuScreen.applyArrivingDefaults` appends it with `logo.AppendAnimatingAction(.., waitForPrevious: true)` (the logo's own scheduler, so it
@@ -396,4 +414,41 @@ fn triangle(tree: &mut Tree, parent: NodeId) -> NodeId {
     tree.set_sprite_triangle(t, true);
     tree.set_size(t, v2(1.0, 1.0));
     t
+}
+
+#[cfg(test)]
+mod flash_tests {
+    use super::*;
+
+    fn flash_alpha(choice: u8, at: f64) -> Option<f32> {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        tree.set_clock_time(ClockId(0), 0.0);
+        let n = game_wide_flash_for(&mut tree, root, choice);
+        tree.update();
+        let has_node = tree.node(root).children.iter().any(|c| tree.node(*c).type_name == Some("GameWideFlash"));
+        assert_eq!(has_node, n.is_some(), "choice {choice}: node present only when a flash was made");
+        tree.set_clock_time(ClockId(0), at);
+        tree.update();
+        n.map(|n| tree.node(n).alpha)
+    }
+
+    /// The flash right after the intro ends: Full is lazer's 1.0, Dimmed a quarter of it, Off adds no node.
+    #[test]
+    fn flash_starts_at_full_dimmed_or_not_at_all() {
+        assert!((flash_alpha(0, 0.0).unwrap() - 1.0).abs() < 1e-6);
+        assert!((flash_alpha(1, 0.0).unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(flash_alpha(2, 0.0), None);
+    }
+
+    /// Dimmed fades with the same easing and length: at every time it is a quarter of Full, and it is gone after FLASH_LENGTH.
+    #[test]
+    fn dimmed_flash_is_a_quarter_of_full_all_the_way() {
+        for t in [100.0, 400.0, 700.0, 999.0] {
+            let (f, d) = (flash_alpha(0, t).unwrap(), flash_alpha(1, t).unwrap());
+            assert!((d - f * 0.25).abs() < 1e-4, "t={t}: full {f}, dimmed {d}");
+        }
+        assert!(flash_alpha(1, FLASH_LENGTH + 1.0).unwrap() < 1e-6);
+    }
 }
