@@ -33,7 +33,13 @@ impl Stamp {
 
 /// Where the default cache lives: `%APPDATA%\osu-rs\cache` (Windows), else `$XDG_CACHE_HOME/osu-rs` or
 /// `$HOME/.cache/osu-rs`. `None` when the environment names none.
+///
+/// Test and example builds (cargo puts them in `deps` and `examples`) get `None`: tests that opened a big index made in a temp folder
+/// each left one more cache file in the player's folder (227 files, 800 MB by 2026-12-06). A test of the cache passes its own folder.
 pub fn default_cache_dir() -> Option<PathBuf> {
+    if built_for_tests() {
+        return None;
+    }
     if let Some(a) = std::env::var_os("APPDATA") {
         return Some(PathBuf::from(a).join("osu-rs").join("cache"));
     }
@@ -41,6 +47,12 @@ pub fn default_cache_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(x).join("osu-rs"));
     }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("osu-rs"))
+}
+
+/// Whether this program is a cargo test or example binary (its folder is `deps` or `examples`).
+fn built_for_tests() -> bool {
+    cfg!(test)
+        || std::env::current_exe().ok().and_then(|e| e.parent().and_then(|d| d.file_name()).map(|n| n == "deps" || n == "examples")).unwrap_or(false)
 }
 
 /// The cache file for an index file: one per index path.
